@@ -1,6 +1,7 @@
 import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
     BuildRLSAllowedExpression,
+    BuildRLSFilteredRoleBranches,
     BuildRLSViewWrapperOuterColumnMap,
     ComputeRLSEntityRuleHash,
     DEFAULT_RLS_BYPASS_ROLE,
@@ -28,6 +29,7 @@ const PROTECTED_ACL_SUBSTRATE_OBJECTS = new Set<string>([
     'recordaccessgrant',
     'recordhierarchyclosure',
     'principalgroupmember',
+    'usereffectiveprincipal',
     'vwusereffectiveprincipals',
     'vwuserheldauthorizations',
 ]);
@@ -36,12 +38,13 @@ const PROTECTED_ACL_SUBSTRATE_CANONICAL_NAMES: Readonly<Record<string, string>> 
     recordaccessgrant: 'RecordAccessGrant',
     recordhierarchyclosure: 'RecordHierarchyClosure',
     principalgroupmember: 'PrincipalGroupMember',
+    usereffectiveprincipal: 'UserEffectivePrincipal',
     vwusereffectiveprincipals: 'vwUserEffectivePrincipals',
     vwuserheldauthorizations: 'vwUserHeldAuthorizations',
 });
 
 const PROTECTED_ACL_SUBSTRATE_REGEX =
-    /\b(RecordAccessGrant|RecordHierarchyClosure|PrincipalGroupMember|vwUserEffectivePrincipals|vwUserHeldAuthorizations)\b/gi;
+    /\b(RecordAccessGrant|RecordHierarchyClosure|PrincipalGroupMember|UserEffectivePrincipal|vwUserEffectivePrincipals|vwUserHeldAuthorizations)\b/gi;
 
 function opRuleRequiresSecurityDefinerHelper(opRule: RLSOperationEnforcementRule): boolean {
     if (opRule.RequiresSelfReferenceHelper) {
@@ -275,35 +278,28 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 // (`mj_rls_bypass`, non-superuser). Inside the helper, `current_user` becomes `bypassRole`,
                 // so BOTH self-referencing RLS subqueries (preventing infinite recursion under FORCE RLS) AND
                 // lookups against locked-down ACL substrate objects (`RecordAccessGrant`, `RecordHierarchyClosure`,
-                // `PrincipalGroupMember`, `vwUserEffectivePrincipals`, `vwUserHeldAuthorizations` — all revoked
-                // from `cdp_*` / `PUBLIC`) evaluate safely for `cdp_UI` callers!
-                // Emit a single LANGUAGE sql STABLE SECURITY DEFINER function rather than PL/pgSQL:
-                // PostgreSQL caches the SQL function's plan once per statement without PL/pgSQL SPI
-                // re-planning overhead (W4 benchmark: 12ms vs 685ms on owner pagination, 6.6ms vs 198ms
-                // on openConversation).
-                const helperAllowed = BuildRLSAllowedExpression(POSTGRESQL_RLS_PRIMITIVES, {
-                    Entity: entity,
-                    Rules: rules,
-                    OperationRule: opRule,
-                    BypassRoleName: null,
-                    OuterColumnMap: outerColMap,
-                    PreserveViews: false,
-                    InlineParentJoins: true,
-                });
+                // `PrincipalGroupMember`, `UserEffectivePrincipal`, `vwUserEffectivePrincipals`,
+                // `vwUserHeldAuthorizations` — all revoked from `cdp_*` / `PUBLIC`) evaluate safely for `cdp_UI` callers!
+                // Emit a LANGUAGE plpgsql STABLE SECURITY DEFINER function with an explicit IF-ladder so:
+                // 1. PostgreSQL's SPI plan cache retains compiled plans across statements for the session
+                //    (eliminating 7-13 ms / thousands-of-catalog-buffer per-statement re-planning on
+                //    polymorphic RecordGrant predicates).
+                // 2. Role branches, cheap scalar owner checks, and nullable column guards short-circuit
+                //    imperatively BEFORE PostgreSQL ever evaluates downstream subquery InitPlans.
+                const plpgsqlBody = buildPGPlpgsqlHelperBody(entity, rules, opRule, outerColMap);
                 const paramTypes = helperCols.map(col => resolvePGColumnType(entity, col, options)).join(', ');
                 statements.push(
                     [
                         `CREATE OR REPLACE FUNCTION ${fnQ}(${paramDecls.join(', ')})`,
                         `RETURNS boolean`,
-                        `LANGUAGE sql`,
+                        `LANGUAGE plpgsql`,
                         `STABLE`,
                         `SECURITY DEFINER`,
                         `SET search_path = pg_catalog, ${schemaQ}, pg_temp`,
                         `AS $mj_rls_fn$`,
                         `    -- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
                         `    -- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}`,
-                        `    SELECT`,
-                        IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(helperAllowed), 4) + `;`,
+                        plpgsqlBody,
                         `$mj_rls_fn$;`,
                     ].join('\n')
                 );
@@ -824,4 +820,336 @@ function buildPGIndexName(tableName: string, columns: readonly string[]): string
     // PostgreSQL NAMEDATALEN limit is 63 bytes: append an 8-char hash suffix when truncating
     // so two distinct long composite column lists never collide on the same 63-byte prefix.
     return raw.length <= 63 ? raw : `${raw.slice(0, 54)}_${fnv1aHex8(raw)}`;
+}
+
+function isSQLIdentChar(ch: string | undefined): boolean {
+    return ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
+}
+
+/**
+ * Advances past a SQL string literal, quoted identifier, dollar-quoted string, or comment
+ * starting at `sql[i]`. Returns the new index after the skipped token, or `-1` if `sql[i]`
+ * does not begin a quoted/comment token.
+ */
+function skipPGSQLNonCodeToken(sql: string, i: number): number {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === '-' && next === '-') {
+        const nl = sql.indexOf('\n', i + 2);
+        return nl === -1 ? sql.length : nl + 1;
+    }
+    if (ch === '/' && next === '*') {
+        const end = sql.indexOf('*/', i + 2);
+        return end === -1 ? sql.length : end + 2;
+    }
+    if (ch === "'") {
+        let j = i + 1;
+        while (j < sql.length) {
+            if (sql[j] === "'") {
+                if (sql[j + 1] === "'") {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j++;
+        }
+        return sql.length;
+    }
+    if (ch === '"') {
+        let j = i + 1;
+        while (j < sql.length) {
+            if (sql[j] === '"') {
+                if (sql[j + 1] === '"') {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j++;
+        }
+        return sql.length;
+    }
+    if (ch === '$') {
+        const match = /^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/.exec(sql.slice(i));
+        if (match) {
+            const tag = match[0];
+            const closeIdx = sql.indexOf(tag, i + tag.length);
+            return closeIdx === -1 ? sql.length : closeIdx + tag.length;
+        }
+    }
+    return -1;
+}
+
+/**
+ * Strips redundant outer balanced parentheses wrapping an entire SQL expression.
+ */
+function stripOuterBalancedParens(sql: string): string {
+    let current = sql.trim();
+    while (current.startsWith('(') && current.endsWith(')')) {
+        let depth = 0;
+        let wrapsEntire = true;
+        for (let i = 0; i < current.length; i++) {
+            const skipped = skipPGSQLNonCodeToken(current, i);
+            if (skipped !== -1) {
+                i = skipped - 1;
+                continue;
+            }
+            const ch = current[i];
+            if (ch === '(') {
+                depth++;
+            } else if (ch === ')') {
+                depth--;
+                if (depth === 0 && i < current.length - 1) {
+                    wrapsEntire = false;
+                    break;
+                }
+            }
+        }
+        if (!wrapsEntire || depth !== 0) {
+            break;
+        }
+        current = current.slice(1, -1).trim();
+    }
+    return current;
+}
+
+const SQL_BETWEEN_KEYWORD = 'BETWEEN';
+const SQL_SELECT_KEYWORD = 'SELECT';
+const PLPGSQL_INDENT_STEP = 4;
+
+/**
+ * Splits a SQL boolean expression on top-level (`depth === 0`) `OR` or `AND` keywords outside
+ * string literals, quoted identifiers, and comments. Respects `BETWEEN ... AND ...` when
+ * splitting on `AND`.
+ */
+function splitTopLevelPGSQLByKeyword(sql: string, keyword: 'OR' | 'AND'): string[] {
+    const trimmed = stripOuterBalancedParens(sql);
+    if (trimmed.length === 0) {
+        return [];
+    }
+    const kwLen = keyword.length;
+    const betweenLen = SQL_BETWEEN_KEYWORD.length;
+    const parts: string[] = [];
+    let depth = 0;
+    let pendingBetweenAnd = 0;
+    let partStart = 0;
+
+    for (let i = 0; i < trimmed.length; i++) {
+        const skipped = skipPGSQLNonCodeToken(trimmed, i);
+        if (skipped !== -1) {
+            i = skipped - 1;
+            continue;
+        }
+        const ch = trimmed[i];
+        if (ch === '(') {
+            depth++;
+            continue;
+        }
+        if (ch === ')') {
+            depth = Math.max(0, depth - 1);
+            continue;
+        }
+        if (depth !== 0) {
+            continue;
+        }
+        if (
+            keyword === 'AND' &&
+            !isSQLIdentChar(trimmed[i - 1]) &&
+            trimmed.slice(i, i + betweenLen).toUpperCase() === SQL_BETWEEN_KEYWORD &&
+            !isSQLIdentChar(trimmed[i + betweenLen])
+        ) {
+            pendingBetweenAnd++;
+            i += betweenLen - 1;
+            continue;
+        }
+        if (
+            !isSQLIdentChar(trimmed[i - 1]) &&
+            trimmed.slice(i, i + kwLen).toUpperCase() === keyword &&
+            !isSQLIdentChar(trimmed[i + kwLen])
+        ) {
+            if (keyword === 'AND' && pendingBetweenAnd > 0) {
+                pendingBetweenAnd--;
+                i += kwLen - 1;
+                continue;
+            }
+            const chunk = trimmed.slice(partStart, i).trim();
+            if (chunk.length > 0) {
+                parts.push(chunk);
+            }
+            partStart = i + kwLen;
+            i += kwLen - 1;
+        }
+    }
+
+    const tail = trimmed.slice(partStart).trim();
+    if (tail.length > 0) {
+        parts.push(tail);
+    }
+    return parts.length > 0 ? parts : [trimmed];
+}
+
+/**
+ * Returns true if `sql` contains a `SELECT` keyword outside string literals, identifiers, and comments.
+ */
+function containsPGSelectKeyword(sql: string): boolean {
+    const selectLen = SQL_SELECT_KEYWORD.length;
+    for (let i = 0; i < sql.length; i++) {
+        const skipped = skipPGSQLNonCodeToken(sql, i);
+        if (skipped !== -1) {
+            i = skipped - 1;
+            continue;
+        }
+        if (
+            !isSQLIdentChar(sql[i - 1]) &&
+            sql.slice(i, i + selectLen).toUpperCase() === SQL_SELECT_KEYWORD &&
+            !isSQLIdentChar(sql[i + selectLen])
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Renders one subquery-bearing disjunct inside a PL/pgSQL role block. If the disjunct is a
+ * top-level `AND` conjunction containing cheap scalar guard(s) (e.g. `p_anchortype IS NOT NULL`)
+ * ahead of subquery conjunct(s), emits nested `IF` statements so PostgreSQL never evaluates the
+ * subquery SPI plan when the scalar guard is false or NULL.
+ */
+function renderPGSubqueryDisjunctCheck(disjunctSql: string, indentSpaces: number): string {
+    const pad = ' '.repeat(indentSpaces);
+    const andParts = splitTopLevelPGSQLByKeyword(disjunctSql, 'AND');
+    if (andParts.length > 1) {
+        const scalarGuards = andParts.filter(p => !containsPGSelectKeyword(p));
+        const subqueryParts = andParts.filter(p => containsPGSelectKeyword(p));
+        if (scalarGuards.length > 0 && subqueryParts.length > 0) {
+            const guardExpr = scalarGuards.map(g => `(${g})`).join(' AND ');
+            const innerExpr = subqueryParts.map(s => `(${s})`).join('\nAND ');
+            return [
+                `${pad}IF COALESCE((${guardExpr}), FALSE) THEN`,
+                `${pad}    IF COALESCE((`,
+                IndentSQLBlock(innerExpr, indentSpaces + PLPGSQL_INDENT_STEP * 2),
+                `${pad}    ), FALSE) THEN`,
+                `${pad}        RETURN TRUE;`,
+                `${pad}    END IF;`,
+                `${pad}END IF;`,
+            ].join('\n');
+        }
+    }
+    return [
+        `${pad}IF COALESCE((`,
+        IndentSQLBlock(disjunctSql, indentSpaces + PLPGSQL_INDENT_STEP),
+        `${pad}), FALSE) THEN`,
+        `${pad}    RETURN TRUE;`,
+        `${pad}END IF;`,
+    ].join('\n');
+}
+
+/**
+ * Builds an imperative PL/pgSQL `DECLARE ... BEGIN ... END;` body for a PostgreSQL
+ * `SECURITY DEFINER` RLS helper function. Evaluates user presence, deny roles, exempt roles,
+ * each filtered role branch, cheap scalar disjuncts, and subquery disjuncts in an explicit
+ * short-circuit `IF`-ladder so PostgreSQL skips unheld role branches and subquery InitPlans
+ * on fast-path hits (exempt users, owners, unanchored rows).
+ */
+function buildPGPlpgsqlHelperBody(
+    entity: EntityInfo,
+    rules: RLSEntityEnforcementRules,
+    opRule: RLSOperationEnforcementRule,
+    outerColMap: Readonly<Record<string, string>>
+): string {
+    if (!opRule.HasAnyGrant) {
+        return ['BEGIN', '    RETURN FALSE;', 'END;'].join('\n');
+    }
+
+    const bodyLines: string[] = [
+        `DECLARE`,
+        `    v_role_ids text[];`,
+        `BEGIN`,
+        `    IF NULLIF(current_setting('mj.user_id', true), '') IS NULL THEN`,
+        `        RETURN FALSE;`,
+        `    END IF;`,
+        `    v_role_ids := string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',');`,
+    ];
+
+    if (opRule.DeniedRoleIDs.length > 0) {
+        const deniedNames = (
+            opRule.DeniedRoles && opRule.DeniedRoles.length > 0
+                ? opRule.DeniedRoles
+                : opRule.DeniedRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        const deniedArr = opRule.DeniedRoleIDs.map(id => `'${escapePGString(id.toLowerCase())}'`).join(', ');
+        bodyLines.push(
+            `    /* Denied Role(s): ${deniedNames.join(', ')} */`,
+            `    IF v_role_ids && ARRAY[${deniedArr}]::text[] THEN`,
+            `        RETURN FALSE;`,
+            `    END IF;`
+        );
+    }
+
+    if (opRule.ExemptRoleIDs.length > 0) {
+        const exemptNames = (
+            opRule.ExemptRoles && opRule.ExemptRoles.length > 0
+                ? opRule.ExemptRoles
+                : opRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        const exemptArr = opRule.ExemptRoleIDs.map(id => `'${escapePGString(id.toLowerCase())}'`).join(', ');
+        const exemptComment = exemptNames.length === 1
+            ? `/* Role: ${exemptNames[0]} (exempt — no filter) */`
+            : `/* Roles: ${exemptNames.join(', ')} (exempt — no filter) */`;
+        bodyLines.push(
+            `    ${exemptComment}`,
+            `    IF v_role_ids && ARRAY[${exemptArr}]::text[] THEN`,
+            `        RETURN TRUE;`,
+            `    END IF;`
+        );
+    }
+
+    const groupedBranches = BuildRLSFilteredRoleBranches(POSTGRESQL_RLS_PRIMITIVES, {
+        Entity: entity,
+        Rules: rules,
+        OperationRule: opRule,
+        BypassRoleName: null,
+        OuterColumnMap: outerColMap,
+        PreserveViews: false,
+        InlineParentJoins: true,
+    });
+
+    for (const group of groupedBranches) {
+        const commentLine =
+            group.RoleLabels.length === 1
+                ? `    /* Role: ${group.RoleLabels[0]} | Filter: ${group.FilterName} */`
+                : `    /* Roles: ${group.RoleLabels.join(', ')} | Filter: ${group.FilterName} */`;
+        const roleCondition =
+            group.RoleIDs.length === 1
+                ? `'${escapePGString(group.RoleIDs[0].toLowerCase())}' = ANY(v_role_ids)`
+                : `v_role_ids && ARRAY[${group.RoleIDs.map(id => `'${escapePGString(id.toLowerCase())}'`).join(', ')}]::text[]`;
+
+        bodyLines.push(commentLine, `    IF ${roleCondition} THEN`);
+
+        const disjuncts = splitTopLevelPGSQLByKeyword(group.FilterSQL, 'OR');
+        const scalarDisjuncts = disjuncts.filter(d => !containsPGSelectKeyword(d));
+        const subqueryDisjuncts = disjuncts.filter(d => containsPGSelectKeyword(d));
+
+        if (scalarDisjuncts.length > 0) {
+            const scalarExpr = scalarDisjuncts.map(d => `(${d})`).join('\nOR ');
+            bodyLines.push(
+                `        IF COALESCE((`,
+                IndentSQLBlock(scalarExpr, PLPGSQL_INDENT_STEP * 3),
+                `        ), FALSE) THEN`,
+                `            RETURN TRUE;`,
+                `        END IF;`
+            );
+        }
+
+        for (const sq of subqueryDisjuncts) {
+            bodyLines.push(renderPGSubqueryDisjunctCheck(sq, PLPGSQL_INDENT_STEP * 2));
+        }
+
+        bodyLines.push(`    END IF;`);
+    }
+
+    bodyLines.push(`    RETURN FALSE;`, `END;`);
+    return bodyLines.join('\n');
 }
