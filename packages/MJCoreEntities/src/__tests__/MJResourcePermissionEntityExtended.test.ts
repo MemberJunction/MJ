@@ -168,18 +168,26 @@ function makeUser(id: string, type: string): UserInfo {
 }
 
 /** A stored grant row for `granteeId`, with `caller` as the context user. */
-function storedGrant(granteeId: string, status: MJResourcePermissionEntity['Status'], caller: UserInfo): TestEntity {
+function storedGrant(
+    granteeId: string,
+    status: MJResourcePermissionEntity['Status'],
+    caller: UserInfo,
+    sharedByUserId: string | null = null,
+): TestEntity {
     const entity = new MJResourcePermissionEntityExtended(new EntityInfo()) as TestEntity;
     entity.Type = 'User';
     entity.UserID = granteeId;
     entity.Status = status;
     entity.PermissionLevel = 'View';
+    entity.SharedByUserID = sharedByUserId;
     entity.MarkStored();
     entity.ContextCurrentUser = caller;
     return entity;
 }
 
 const regularCaller = makeUser(UUID_CALLER, 'User');
+const resourceOwner = makeUser(UUID_OWNER, 'User');
+const ownerTypeCaller = makeUser(UUID_CALLER, 'Owner');
 
 describe('MJResourcePermissionEntityExtended update and delete authorization', () => {
     beforeEach(() => {
@@ -236,5 +244,58 @@ describe('MJResourcePermissionEntityExtended update and delete authorization', (
 
         expect(saved).toBe(false);
         expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('allows the resource owner to change a grant permission level', async () => {
+        const entity = storedGrant(UUID_GRANTEE, 'Approved', resourceOwner);
+        entity.PermissionLevel = 'Edit';
+
+        const saved = await entity.Save();
+
+        expect(saved).toBe(true);
+        expect(mocks.superSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows a grantee to revoke their own grant', async () => {
+        const entity = storedGrant(UUID_CALLER, 'Approved', regularCaller);
+        entity.Status = 'Revoked';
+
+        const saved = await entity.Save();
+
+        expect(saved).toBe(true);
+        expect(mocks.superSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows the grantor to revoke a grant they created', async () => {
+        const entity = storedGrant(UUID_GRANTEE, 'Approved', regularCaller, UUID_CALLER);
+        entity.Status = 'Revoked';
+
+        const saved = await entity.Save();
+
+        expect(saved).toBe(true);
+        expect(mocks.superSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows a grantee to delete their own grant', async () => {
+        const entity = storedGrant(UUID_CALLER, 'Approved', regularCaller);
+
+        const deleted = await entity.Delete();
+
+        expect(deleted).toBe(true);
+        expect(mocks.superDelete).toHaveBeenCalledTimes(1);
+    });
+
+    it('exempts an Owner-type user from grant update and delete restrictions', async () => {
+        const grantToUpdate = storedGrant(UUID_GRANTEE, 'Approved', ownerTypeCaller);
+        grantToUpdate.PermissionLevel = 'Owner';
+        const grantToDelete = storedGrant(UUID_GRANTEE, 'Approved', ownerTypeCaller);
+
+        const saved = await grantToUpdate.Save();
+        const deleted = await grantToDelete.Delete();
+
+        expect(saved).toBe(true);
+        expect(deleted).toBe(true);
+        expect(mocks.superSave).toHaveBeenCalledTimes(1);
+        expect(mocks.superDelete).toHaveBeenCalledTimes(1);
     });
 });

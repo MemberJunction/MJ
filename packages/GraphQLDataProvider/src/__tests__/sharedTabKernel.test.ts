@@ -963,6 +963,40 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(oldTab.ConfigData.Token).toBe(freshToken);
     });
 
+    it('keeps the newer token already held by the kernel when a tab with an older token joins, and updates the joining tab', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const freshToken = makeTestJwt(nowSeconds + 3600, 'fresh-tab');
+        const expiredToken = makeTestJwt(nowSeconds - 3600, 'stale-tab');
+
+        const freshTab = createTestTabProvider({
+            sessionId: 'fresh-first-tab',
+            token: freshToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(freshTab);
+        freshTab.SubscribeToCacheInvalidation();
+        await freshTab.SharedTabKernel!.WaitUntilReady();
+
+        const staleTab = createTestTabProvider({
+            sessionId: 'stale-joining-tab',
+            token: expiredToken,
+            kernelEnv: createKernelWorkerEnv(host),
+        });
+        providersToDispose.push(staleTab);
+        staleTab.SubscribeToCacheInvalidation();
+        await staleTab.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+
+        expect(freshTab.ConfigData.Token).toBe(freshToken);
+        expect(staleTab.ConfigData.Token).toBe(freshToken);
+    });
+
     // ── 4. Cross-Tab RunView L1, In-Flight Coalescing, Batch Splitting & Failover ─
 
     it('coalesces 10 concurrent RunView/RunViewsWithCacheCheck requests to 1 backend query, splits partial batches, isolates mutations, and invalidates on mutation', async () => {

@@ -7,6 +7,7 @@ import { EntityInfo, type BaseEntity, type IMetadataProvider } from '@memberjunc
 import { AngularAdapterService } from '@memberjunction/ng-react';
 import { renderComponentFixture, query, text } from '@memberjunction/ng-test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IsArtifactVersionWrittenByUser } from '../../utils/component-run-consent.util';
 import { ComponentArtifactViewerComponent } from './component-artifact-viewer.component';
 
 @Component({ standalone: false, selector: 'mj-react-component', template: '<div class="stub-react-component"></div>' })
@@ -40,12 +41,13 @@ class FeedbackPanelStub {
 function makeComponentArtifactVersion(
   content: string,
   author: { UserID: string | null; User: string | null } = { UserID: null, User: null },
+  overrides: { id?: string; versionNumber?: number } = {},
 ): MJArtifactVersionEntity {
   const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
   Object.defineProperties(ver, {
-    ID: { value: 'ver-comp-1', configurable: true, enumerable: true },
+    ID: { value: overrides.id ?? 'ver-comp-1', configurable: true, enumerable: true },
     ArtifactID: { value: '', configurable: true, enumerable: true },
-    VersionNumber: { value: 1, configurable: true, enumerable: true },
+    VersionNumber: { value: overrides.versionNumber ?? 1, configurable: true, enumerable: true },
     Content: { value: content, configurable: true, enumerable: true },
     Configuration: { value: '{}', configurable: true, enumerable: true },
     UserID: { value: author.UserID, configurable: true, enumerable: true },
@@ -102,6 +104,34 @@ describe('ComponentArtifactViewerComponent code written by a different user', ()
 
     expect(query(fixture, '.stub-react-component')).toBeNull();
     expect(query(fixture, '.run-consent')).not.toBeNull();
+  });
+
+  it('resets RunApproved when switching to a different version written by another user', () => {
+    const fixture = renderViewerForAuthor({ UserID: OTHER_USER_ID, User: 'Alice Author' });
+
+    (query(fixture, '.run-consent button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.RunApproved).toBe(true);
+    expect(query(fixture, '.stub-react-component')).not.toBeNull();
+
+    const nextSpec = JSON.stringify({ name: 'SharedWidgetV2', code: 'function SharedWidgetV2() { return null; }' });
+    const nextVersion = makeComponentArtifactVersion(
+      nextSpec,
+      { UserID: OTHER_USER_ID, User: 'Bob Author' },
+      { id: 'ver-comp-2', versionNumber: 2 },
+    );
+    fixture.componentRef.setInput('artifactVersion', nextVersion);
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.RunApproved).toBe(false);
+    expect(query(fixture, '.stub-react-component')).toBeNull();
+    expect(text(fixture, '.run-consent')).toContain('Bob Author');
+  });
+
+  it('treats missing version and missing user as not written by the viewer', () => {
+    expect(IsArtifactVersionWrittenByUser(null, null)).toBe(false);
+    expect(IsArtifactVersionWrittenByUser(undefined, undefined)).toBe(false);
   });
   it('does not mount a form spec without top-level code until the viewer agrees', async () => {
     const entity = new EntityInfo({

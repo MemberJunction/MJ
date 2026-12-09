@@ -60,4 +60,22 @@ describe('MCPClientManager connection ID filters', () => {
             "MCPServerID = '22222222-3333-4444-5555-666666666666' AND ToolName = 'tool''name'",
         ]);
     });
+
+    it('escapes single quotes in category name when looking up an action category', async () => {
+        const spy = spyOnRunView();
+        const manager = new MCPClientManager() as unknown as {
+            findOrCreateCategory(
+                name: string,
+                parentId: string | null,
+                description: string,
+                user: UserInfo,
+            ): Promise<string | null>;
+        };
+
+        await manager.findOrCreateCategory("O'Reilly", null, 'Category description', contextUser);
+
+        expect(filtersSent(spy)).toEqual([
+            "Name='O''Reilly' AND ParentID IS NULL",
+        ]);
+    });
 });

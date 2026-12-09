@@ -113,6 +113,29 @@ describe('MCP bearer token email verification', () => {
     await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: false }), 'marks the email address as not verified');
   });
 
+  it('refuses a token whose Entra xms_edov claim is false in default mode', async () => {
+    await expectRefused(signToken({ email: OWNER_EMAIL, xms_edov: false }), 'marks the email address as not verified');
+  });
+
+  it.each([0, '0', 'unexpected'])(
+    'refuses a token with email_verified=%j in default mode',
+    async (value) => {
+      await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: value }), 'marks the email address as not verified');
+    },
+  );
+
+  it('accepts a token with email and no email_verified claim in default mode', async () => {
+    const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL })), gateConfig);
+    expect(result.authenticated).toBe(true);
+    expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+  });
+
+  it('accepts a token with preferred_username and no email_verified claim in default mode', async () => {
+    const result = await AuthenticateRequest(bearerRequest(signToken({ preferred_username: OWNER_EMAIL })), gateConfig);
+    expect(result.authenticated).toBe(true);
+    expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+  });
+
   describe('with requireVerifiedEmail on the provider', () => {
     beforeEach(() => registerProvider(true));
 
@@ -122,6 +145,24 @@ describe('MCP bearer token email verification', () => {
 
     it('refuses a token whose only address is the preferred_username claim', async () => {
       await expectRefused(signToken({ preferred_username: OWNER_EMAIL, email_verified: true }), 'requires a verified email claim');
+    });
+
+    it('accepts a token with valid email and email_verified: true', async () => {
+      const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: true })), gateConfig);
+      expect(result.authenticated).toBe(true);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+    });
+
+    it('accepts a Cognito-style token with valid email and email_verified: "true"', async () => {
+      const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, email_verified: 'true' })), gateConfig);
+      expect(result.authenticated).toBe(true);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
+    });
+
+    it('accepts an Entra-style token with valid email and xms_edov: true', async () => {
+      const result = await AuthenticateRequest(bearerRequest(signToken({ email: OWNER_EMAIL, xms_edov: true })), gateConfig);
+      expect(result.authenticated).toBe(true);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL, 'Owner', 'User', undefined, undefined, true);
     });
   });
 });

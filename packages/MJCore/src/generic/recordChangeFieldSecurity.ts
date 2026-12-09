@@ -1,3 +1,4 @@
+import { ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { EntityInfo } from "./entityInfo";
 import { UserInfo } from "./securityInfo";
 
@@ -115,6 +116,120 @@ export function ProjectRecordChangePayloadJSON(raw: unknown, deniedLowercase: Se
     return { Withhold: false, Value: JSON.stringify(kept) };
 }
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
+
+function needsEncryptedMask(value: unknown): boolean {
+    return value !== null && value !== undefined && value !== '' && value !== ENCRYPTED_SENTINEL;
+}
+
+function isSafeStaticChangeDescription(value: unknown): boolean {
+    if (value === null || value === undefined) {
+        return true;
+    }
+    if (typeof value !== 'string') {
+        return false;
+    }
+    const trimmed = value.trim();
+    return trimmed.length === 0 || trimmed === 'Record Created' || trimmed === 'Record Deleted';
+}
+
+function isMatchingChangeEntry(value: unknown, fieldSetLowercase: ReadonlySet<string>): boolean {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return false;
+    }
+    const field = (value as Record<string, unknown>)['field'];
+    return typeof field === 'string' && fieldSetLowercase.has(field.trim().toLowerCase());
+}
+
+interface JSONPayloadMaskResult extends RecordChangePayloadProjection {
+    Changed: boolean;
+    MaskedEncryptedValue: boolean;
+}
+
+/**
+ * Projects a Record Change JSON payload column by dropping FLS-denied fields and masking
+ * non-null, non-sentinel values of encrypted fields to {@link ENCRYPTED_SENTINEL}.
+ */
+function projectJSONPayloadWithEncryption(
+    raw: unknown,
+    deniedLowercase: ReadonlySet<string>,
+    encryptedLowercase: ReadonlySet<string>,
+    isChangesJSON: boolean
+): JSONPayloadMaskResult {
+    if (raw === null || raw === undefined) {
+        return { Withhold: false, Value: raw, Changed: false, MaskedEncryptedValue: false };
+    }
+    if (typeof raw !== 'string') {
+        return { Withhold: true, Changed: true, MaskedEncryptedValue: encryptedLowercase.size > 0 };
+    }
+    if (raw.trim().length === 0) {
+        return { Withhold: false, Value: raw, Changed: false, MaskedEncryptedValue: false };
+    }
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        return { Withhold: true, Changed: true, MaskedEncryptedValue: encryptedLowercase.size > 0 };
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return { Withhold: true, Changed: true, MaskedEncryptedValue: encryptedLowercase.size > 0 };
+    }
+
+    const source = parsed as Record<string, unknown>;
+    const kept: Record<string, unknown> = {};
+    let changed = false;
+    let maskedEncryptedValue = false;
+
+    for (const key of Object.keys(source)) {
+        const keyLower = key.trim().toLowerCase();
+        const val = source[key];
+
+        if (deniedLowercase.size > 0 && (deniedLowercase.has(keyLower) || isMatchingChangeEntry(val, deniedLowercase))) {
+            changed = true;
+            continue;
+        }
+
+        const isEncrypted = encryptedLowercase.size > 0
+            && (encryptedLowercase.has(keyLower) || isMatchingChangeEntry(val, encryptedLowercase));
+        if (isEncrypted) {
+            if (isChangesJSON && typeof val === 'object' && val !== null && !Array.isArray(val)) {
+                const entry = val as Record<string, unknown>;
+                let nextEntry: Record<string, unknown> | null = null;
+                if ('oldValue' in entry && needsEncryptedMask(entry['oldValue'])) {
+                    nextEntry ??= { ...entry };
+                    nextEntry['oldValue'] = ENCRYPTED_SENTINEL;
+                }
+                if ('newValue' in entry && needsEncryptedMask(entry['newValue'])) {
+                    nextEntry ??= { ...entry };
+                    nextEntry['newValue'] = ENCRYPTED_SENTINEL;
+                }
+                if (nextEntry) {
+                    kept[key] = nextEntry;
+                    changed = true;
+                    maskedEncryptedValue = true;
+                } else {
+                    kept[key] = val;
+                }
+            } else if (needsEncryptedMask(val)) {
+                kept[key] = ENCRYPTED_SENTINEL;
+                changed = true;
+                maskedEncryptedValue = true;
+            } else {
+                kept[key] = val;
+            }
+            continue;
+        }
+
+        kept[key] = val;
+    }
+
+    if (!changed) {
+        return { Withhold: false, Value: raw, Changed: false, MaskedEncryptedValue: false };
+    }
+    return { Withhold: false, Value: JSON.stringify(kept), Changed: true, MaskedEncryptedValue: maskedEncryptedValue };
+}
+
 /**
  * A `ChangesJSON` entry is `{ field, oldValue, newValue }` stored under a key that is that same
  * field name, so the key check already catches it. This second check costs one property read and
@@ -122,11 +237,7 @@ export function ProjectRecordChangePayloadJSON(raw: unknown, deniedLowercase: Se
  * `DatabaseProviderBase.DiffObjects`, or hand-edited. Where they disagree, the entry is dropped.
  */
 function isDeniedChangeEntry(value: unknown, deniedLowercase: Set<string>): boolean {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-        return false;
-    }
-    const field = (value as Record<string, unknown>)['field'];
-    return typeof field === 'string' && deniedLowercase.has(field.trim().toLowerCase());
+    return isMatchingChangeEntry(value, deniedLowercase);
 }
 
 /**
@@ -178,8 +289,11 @@ type RecordChangePayloadKeys = {
  * request. Construct one projector per request, never one per row.
  */
 export class RecordChangeFieldSecurityProjector {
-    private readonly deniedByEntityID = new Map<string, Set<string> | null>();
+    private readonly entityByIDCache = new Map<string, EntityInfo | null>();
+    private readonly deniedByEntityID = new Map<string, Set<string>>();
+    private readonly encryptedByEntityID = new Map<string, Set<string>>();
     private carriesDenials: boolean | null = null;
+    private encryptedEntitiesExist: boolean | null = null;
     private payloadKeys: RecordChangePayloadKeys | null | undefined = undefined;
 
     constructor(
@@ -210,7 +324,7 @@ export class RecordChangeFieldSecurityProjector {
      * own frozen objects are handed back by reference exactly as they are today.
      */
     public ProjectRows<T>(rows: T[]): T[] {
-        if (!rows?.length || !this.callerCarriesDenials()) {
+        if (!rows?.length || (!this.callerCarriesDenials() && !this.hasEncryptedEntities())) {
             return rows;
         }
         let mutated = false;
@@ -229,7 +343,7 @@ export class RecordChangeFieldSecurityProjector {
      * there is nothing to project.
      */
     public ProjectRow<T>(row: T): T {
-        if (!row || !this.callerCarriesDenials()) {
+        if (!row || (!this.callerCarriesDenials() && !this.hasEncryptedEntities())) {
             return row;
         }
         return this.projectOne(row);
@@ -237,12 +351,6 @@ export class RecordChangeFieldSecurityProjector {
 
     /**
      * Whether this caller is denied ANY field on ANY field-security-enabled entity.
-     *
-     * The whole projector is a no-op for everyone else, and this gate is what makes that true —
-     * including for the fail-closed branch in {@link deniedFieldsFor}, which would otherwise blank
-     * audit rows on deployments that never enabled field security at all. Cost is one pass over
-     * the entity list plus one denied-set walk per ENABLED entity, and the flag is off on every
-     * entity an administrator has not explicitly opted in.
      *
      * Public because the WRITE side needs the same question: a caller who could have been served a
      * narrowed payload must not be allowed to write one back. See
@@ -261,6 +369,16 @@ export class RecordChangeFieldSecurityProjector {
         return this.carriesDenials;
     }
 
+    /** Whether any entity in metadata has at least one field marked for encryption. */
+    private hasEncryptedEntities(): boolean {
+        if (this.encryptedEntitiesExist === null) {
+            this.encryptedEntitiesExist = this.provider.Entities.some(
+                (e) => (e.EncryptedFields?.length ?? 0) > 0
+            );
+        }
+        return this.encryptedEntitiesExist;
+    }
+
     private projectOne<T>(row: T): T {
         const source = row as Record<string, unknown>;
         if (!source || typeof source !== 'object') {
@@ -270,60 +388,119 @@ export class RecordChangeFieldSecurityProjector {
         if (!keys) {
             return row; // the caller selected none of the payload columns — nothing to protect
         }
-        const denied = this.deniedFieldsFor(source, keys);
-        if (denied !== null && denied.size === 0) {
-            return row; // caller reads every field on the entity this row is about
+
+        const hasFLSDenials = this.callerCarriesDenials();
+        if (!keys.EntityID) {
+            return this.withholdAllPayloadColumns(source, keys) as T;
+        }
+        const rawEntityID = source[keys.EntityID];
+        if (typeof rawEntityID !== 'string' || rawEntityID.trim().length === 0) {
+            return this.withholdAllPayloadColumns(source, keys) as T;
         }
 
+        const entity = this.resolveEntity(rawEntityID);
+        if (!entity) {
+            return hasFLSDenials ? (this.withholdAllPayloadColumns(source, keys) as T) : row;
+        }
+
+        const denied = hasFLSDenials ? this.deniedFieldsForEntity(rawEntityID, entity) : EMPTY_STRING_SET;
+        const encrypted = this.encryptedFieldsForEntity(rawEntityID, entity);
+        if (denied.size === 0 && encrypted.size === 0) {
+            return row;
+        }
+
+        let projected: Record<string, unknown> | null = null;
+        let hasChangesJSONColumn = false;
+        let maskedEncryptedChange = false;
+
+        if (denied.size > 0) {
+            projected = { ...source };
+            if (keys.Prose) {
+                delete projected[keys.Prose];
+            }
+        }
+
+        for (const key of keys.JSON) {
+            const isChangesJSON = key.trim().toLowerCase() === 'changesjson';
+            if (isChangesJSON) {
+                hasChangesJSONColumn = true;
+            }
+            const result = projectJSONPayloadWithEncryption(source[key], denied, encrypted, isChangesJSON);
+            if (isChangesJSON && (result.MaskedEncryptedValue || result.Withhold)) {
+                maskedEncryptedChange = true;
+            }
+            if (result.Withhold) {
+                projected ??= { ...source };
+                delete projected[key];
+            } else if (result.Changed) {
+                projected ??= { ...source };
+                projected[key] = result.Value;
+            }
+        }
+
+        if (denied.size === 0 && encrypted.size > 0 && keys.Prose) {
+            const shouldWithholdProse = maskedEncryptedChange
+                || (!hasChangesJSONColumn && !isSafeStaticChangeDescription(source[keys.Prose]));
+            if (shouldWithholdProse) {
+                projected ??= { ...source };
+                delete projected[keys.Prose];
+            }
+        }
+
+        return (projected ?? row) as T;
+    }
+
+    private withholdAllPayloadColumns(source: Record<string, unknown>, keys: RecordChangePayloadKeys): Record<string, unknown> {
         const projected: Record<string, unknown> = { ...source };
         if (keys.Prose) {
             delete projected[keys.Prose];
         }
         for (const key of keys.JSON) {
-            if (denied === null) {
-                delete projected[key];
-                continue;
-            }
-            const result = ProjectRecordChangePayloadJSON(source[key], denied);
-            if (result.Withhold) {
-                delete projected[key];
-            } else {
-                projected[key] = result.Value;
-            }
+            delete projected[key];
         }
-        return projected as T;
+        return projected;
     }
 
-    /**
-     * The denied-read set for the entity a Record Change row is ABOUT, or `null` to fail closed.
-     *
-     * **`null` drops all three payload columns.** Two shapes reach it and both have to. The first
-     * is an `EntityID` that no longer resolves to a known entity. The second is the one that
-     * decides the policy: a row that does not carry `EntityID` at all. A caller can ask for
-     * `Fields: ['ChangesJSON']` and nothing else, and field narrowing runs BEFORE this projection
-     * — so failing open on a missing `EntityID` would be a one-parameter bypass of the entire
-     * control.
-     *
-     * The cost of failing closed is paid only by callers who already carry denials somewhere (see
-     * {@link callerCarriesDenials}), and lands on audit rows for entities that are gone from
-     * metadata — rows for which no caller can render an entity name either way.
-     */
-    private deniedFieldsFor(source: Record<string, unknown>, keys: RecordChangePayloadKeys): Set<string> | null {
-        if (!keys.EntityID) {
-            return null;
+    private resolveEntity(rawEntityID: string): EntityInfo | null {
+        const cached = this.entityByIDCache.get(rawEntityID);
+        if (cached !== undefined) {
+            return cached;
         }
-        const rawEntityID = source[keys.EntityID];
-        if (typeof rawEntityID !== 'string' || rawEntityID.trim().length === 0) {
-            return null;
-        }
+        const entity = this.provider.EntityByID(rawEntityID) ?? null;
+        this.entityByIDCache.set(rawEntityID, entity);
+        return entity;
+    }
+
+    private deniedFieldsForEntity(rawEntityID: string, entity: EntityInfo): Set<string> {
         const cached = this.deniedByEntityID.get(rawEntityID);
         if (cached !== undefined) {
             return cached;
         }
-        const entity = this.provider.EntityByID(rawEntityID);
-        const denied = entity ? entity.GetDeniedReadFields(this.user) : null;
+        const denied = entity.GetDeniedReadFields(this.user);
         this.deniedByEntityID.set(rawEntityID, denied);
         return denied;
+    }
+
+    private encryptedFieldsForEntity(rawEntityID: string, entity: EntityInfo): Set<string> {
+        const cached = this.encryptedByEntityID.get(rawEntityID);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const encrypted = new Set<string>();
+        for (const e of [entity, ...(entity.ParentChain ?? [])]) {
+            const fields = e.EncryptedFields ?? e.Fields?.filter((f) => f.Encrypt) ?? [];
+            for (const f of fields) {
+                if (!f.Encrypt) {
+                    continue;
+                }
+                encrypted.add(f.Name.trim().toLowerCase());
+                if (f.CodeName) {
+                    encrypted.add(f.CodeName.trim().toLowerCase());
+                }
+            }
+        }
+        this.encryptedByEntityID.set(rawEntityID, encrypted);
+        return encrypted;
     }
 
     /**

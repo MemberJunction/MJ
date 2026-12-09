@@ -43,6 +43,7 @@ import { UpdateListItemStatusAction } from '../custom/lists/update-list-item-sta
 import { AddRecordsToListAction } from '../custom/lists/add-records-to-list.action';
 import { GetListRecordsAction } from '../custom/lists/get-list-records.action';
 import { GetRecordListMembershipAction } from '../custom/lists/get-record-list-membership.action';
+import { CreateListAction } from '../custom/lists/create-list.action';
 
 type ParamShape = { Name: string; Type: 'Input' | 'Output'; Value: unknown };
 interface Runnable {
@@ -175,6 +176,13 @@ describe('list action filter values', () => {
       runViewMock.mockResolvedValue({ Success: false, ErrorMessage: 'provider-detail-marker' });
       const result = await run(new GetRecordListMembershipAction(), [['RecordID', 'r1'], ['EntityID', LIST_ID]]);
       expect(result.Message).not.toContain('provider-detail-marker');
+    });
+  });
+
+  describe('Create List', () => {
+    it('escapes single quotes in EntityName when looking up the entity', async () => {
+      await run(new CreateListAction(), [['Name', 'Priority List'], ['EntityName', "Org's Contacts"]]);
+      expect(filters()).toContain("Name = 'Org''s Contacts'");
     });
   });
 });

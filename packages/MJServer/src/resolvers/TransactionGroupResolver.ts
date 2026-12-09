@@ -416,8 +416,10 @@ export class TransactionResolver extends ResolverBase {
      *
      * - each `Define` reads a primary key field of an item the group creates;
      * - each `Use` has a `Define` of the same name;
-     * - each `Use` writes a foreign key field of a different item that the group creates, and that
-     *   key relates to the entity of the `Define` item (and to its key field).
+     * - each `Use` writes a foreign key field of a different item that the group creates, either a
+     *   direct foreign key to the `Define` item's entity and key field or a polymorphic foreign key
+     *   (`EntityIDFieldName`) whose sibling entity-ID field in the `Use` item's payload matches the
+     *   `Define` item's entity.
      */
     protected AssertNetworkVariablesLinkNewRecords(group: TransactionInputType, entityObjects: BaseEntity[]): void {
         const variables = group.Variables ?? [];
@@ -434,7 +436,7 @@ export class TransactionResolver extends ResolverBase {
                 this.refuseVariable(useVar, 'it has no Define');
             }
             for (const def of matches) {
-                this.assertUseWritesForeignKeyTo(useVar, def, entityObjects);
+                this.assertUseWritesForeignKeyTo(useVar, def, group, entityObjects);
             }
         }
     }
@@ -469,20 +471,74 @@ export class TransactionResolver extends ResolverBase {
         }
     }
 
-    /** Refuses a `Use` that does not write a foreign key of another item to the `Define` item's entity. */
-    private assertUseWritesForeignKeyTo(useVar: TransactionVariableInputType, def: TransactionVariableInputType, entityObjects: BaseEntity[]): void {
+    /** Refuses a `Use` that does not write a direct or polymorphic foreign key of another item to the `Define` item's entity. */
+    private assertUseWritesForeignKeyTo(
+        useVar: TransactionVariableInputType,
+        def: TransactionVariableInputType,
+        group: TransactionInputType,
+        entityObjects: BaseEntity[],
+    ): void {
         if (useVar.ItemIndex === def.ItemIndex) {
             this.refuseVariable(useVar, 'a Use must write a different item than its Define');
         }
-        const field = this.findVariableField(entityObjects[useVar.ItemIndex], useVar);
+        const useEntity = entityObjects[useVar.ItemIndex];
+        const field = this.findVariableField(useEntity, useVar);
         const defineEntity = entityObjects[def.ItemIndex]?.EntityInfo;
         const defineField = this.findVariableField(entityObjects[def.ItemIndex], def);
-        if (!field?.RelatedEntityID || !defineEntity || !UUIDsEqual(field.RelatedEntityID, defineEntity.ID)) {
+        if (!field || !defineEntity) {
             this.refuseVariable(useVar, `a Use must write a foreign key field that relates to '${defineEntity?.Name ?? 'the Define item'}'`);
         }
-        if (field.RelatedEntityFieldName && defineField && field.RelatedEntityFieldName.trim().toLowerCase() !== defineField.Name.trim().toLowerCase()) {
-            this.refuseVariable(useVar, 'a Use must write a foreign key field that relates to the field its Define reads');
+        if (field.RelatedEntityID && UUIDsEqual(field.RelatedEntityID, defineEntity.ID)) {
+            if (field.RelatedEntityFieldName && defineField && field.RelatedEntityFieldName.trim().toLowerCase() !== defineField.Name.trim().toLowerCase()) {
+                this.refuseVariable(useVar, 'a Use must write a foreign key field that relates to the field its Define reads');
+            }
+            return;
         }
+        if (this.matchesPolymorphicForeignKey(field, useVar, group, useEntity, defineEntity)) {
+            return;
+        }
+        this.refuseVariable(useVar, `a Use must write a foreign key field that relates to '${defineEntity.Name}'`);
+    }
+
+    /**
+     * True when `field` declares a polymorphic foreign key (`EntityIDFieldName`) whose sibling
+     * entity-ID field on the `Use` item carries `defineEntity.ID` in the item's payload and is not
+     * overwritten by another `Use` variable.
+     */
+    private matchesPolymorphicForeignKey(
+        field: EntityFieldInfo,
+        useVar: TransactionVariableInputType,
+        group: TransactionInputType,
+        useEntity: BaseEntity | undefined,
+        defineEntity: EntityInfo,
+    ): boolean {
+        const entityIdFieldName = field.EntityIDFieldName?.trim();
+        if (!entityIdFieldName || !useEntity?.EntityInfo) {
+            return false;
+        }
+        const siblingField = FindEntityFieldByCodeNameOrName(useEntity.EntityInfo, entityIdFieldName);
+        if (!siblingField) {
+            return false;
+        }
+        const siblingOverwrittenByUse = (group.Variables ?? []).some((v) =>
+            v.Type === TransactionVariableType.Use &&
+            v.ItemIndex === useVar.ItemIndex &&
+            this.findVariableField(useEntity, v)?.Name === siblingField.Name
+        );
+        if (siblingOverwrittenByUse) {
+            return false;
+        }
+        const payload = SafeJSONParse<Record<string, unknown>>(group.Items[useVar.ItemIndex]?.EntityObjectJSON);
+        if (!payload || typeof payload !== 'object') {
+            return false;
+        }
+        let rawValue: unknown = undefined;
+        for (const [key, value] of Object.entries(payload)) {
+            if (FindEntityFieldByCodeNameOrName(useEntity.EntityInfo, key)?.Name === siblingField.Name) {
+                rawValue = value;
+            }
+        }
+        return typeof rawValue === 'string' && rawValue.trim().length > 0 && UUIDsEqual(rawValue, defineEntity.ID);
     }
 
     /** The entity field a variable names, by name or code name. */

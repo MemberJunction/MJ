@@ -1,6 +1,7 @@
 /**
  * Test Runtime Action runs only Runtime actions the caller may run, runs inline code only for an
- * Owner-type caller, and never lets caller input turn on the `allowAny*` permissions.
+ * Owner-type caller, keeps an Owner's supplied `allowAny*` permissions, and always disables
+ * outbound network access on the ephemeral action.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RunView, type RunViewParams } from '@memberjunction/core';
@@ -35,7 +36,10 @@ const REGULAR_USER = { ID: '44444444-4444-4444-8444-444444444444', Type: 'User',
 
 type EphemeralAction = {
     CodeApprovalStatus?: string;
-    RuntimeActionConfigurationObject?: { permissions?: Record<string, unknown> };
+    RuntimeActionConfigurationObject?: {
+        permissions?: Record<string, unknown>;
+        limits?: Record<string, unknown>;
+    };
     NewRecord(): void;
 };
 
@@ -99,16 +103,35 @@ describe('TestRuntimeActionAction authorization', () => {
         expect(result).toMatchObject({ Success: false, ResultCode: 'OWNER_REQUIRED' });
     });
 
-    it('does not let the supplied configuration turn on the allowAny permissions', async () => {
+    it('keeps supplied allowAny permissions for an Owner while disabling outbound network access', async () => {
         const config = {
-            permissions: { allowedActions: [], allowedAgents: [], allowedEntities: [], allowAnyAction: true, allowAnyEntity: true, allowAnyAgent: true },
+            permissions: {
+                allowedActions: [],
+                allowedAgents: [],
+                allowedEntities: [],
+                allowAnyAction: true,
+                allowAnyEntity: true,
+                allowAnyAgent: true,
+            },
+            limits: {
+                maxMemoryMB: 128,
+                networkAccess: true,
+                allowedNetworkHosts: ['api.example.com'],
+            },
         };
         await run({ Params: [param('Code', 'return {};'), param('Configuration', config)], ContextUser: OWNER });
 
-        const permissions = actionsPassedToRun().map((a) => a.RuntimeActionConfigurationObject?.permissions ?? {});
-        expect(permissions.length).toBeGreaterThan(0);
-        for (const p of permissions) {
-            expect([p.allowAnyAction, p.allowAnyEntity, p.allowAnyAgent].filter((flag) => flag === true)).toEqual([]);
+        const configs = actionsPassedToRun().map((a) => a.RuntimeActionConfigurationObject);
+        expect(configs.length).toBeGreaterThan(0);
+        for (const cfg of configs) {
+            expect(cfg?.permissions).toMatchObject({
+                allowAnyAction: true,
+                allowAnyEntity: true,
+                allowAnyAgent: true,
+            });
+            expect(cfg?.limits?.networkAccess).toBe(false);
+            expect(cfg?.limits?.allowedNetworkHosts).toBeUndefined();
+            expect(cfg?.limits?.maxMemoryMB).toBe(128);
         }
     });
 });

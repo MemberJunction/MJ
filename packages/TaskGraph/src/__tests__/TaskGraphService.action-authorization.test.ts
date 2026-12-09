@@ -48,6 +48,15 @@ const REGULAR_USER = {
 
 type ActionAuthorizationRow = { ActionID: string; AuthorizationID: string };
 
+type EntityActionRow = { ID: string; ActionID: string; Status: string; RunMode: string };
+
+const DEFAULT_ENTITY_ACTION: EntityActionRow = {
+    ID: ENTITY_ACTION,
+    ActionID: RESERVE,
+    Status: 'Active',
+    RunMode: 'Durable',
+};
+
 /**
  * Answers the reads Submit makes. `actionAuthorizations` are the `MJ: Action Authorizations` rows;
  * `compensations` maps an action to the compensation action its metadata names. The agent run is
@@ -58,6 +67,7 @@ function fakeRunView(
     actionAuthorizations: ActionAuthorizationRow[],
     compensations: Record<string, string> = {},
     agentReads: { runs: AgentRunRow[]; agentActions: AgentActionRow[] } = DEFAULT_AGENT_READS,
+    entityAction: EntityActionRow = DEFAULT_ENTITY_ACTION,
 ) {
     const answer = async (params: RunViewParams) => {
         const filter = params.ExtraFilter ?? '';
@@ -82,7 +92,7 @@ function fakeRunView(
             case 'MJ: AI Agent Actions':
                 return { Success: true, Results: agentReads.agentActions.filter((r) => mentioned(r.AgentID)) };
             case 'MJ: Entity Actions':
-                return { Success: true, Results: [{ ID: ENTITY_ACTION, ActionID: RESERVE, Status: 'Active', RunMode: 'Durable' }] };
+                return { Success: true, Results: [entityAction] };
             default:
                 return { Success: true, Results: [] };
         }
@@ -232,6 +242,36 @@ describe('TaskGraphService.Submit action authorization', () => {
         expect(outcome.Success).toBe(false);
         expect(outcome.ErrorMessage).toContain(`not authorized to run action ${RELEASE}`);
         expect(outcome.ErrorMessage).not.toContain(RESERVE);
+        expect(saved).toEqual([]);
+    });
+
+    it('gives no exemption for an inactive entity-action binding', async () => {
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(
+            fakeRunView([], {}, DEFAULT_AGENT_READS, { ...DEFAULT_ENTITY_ACTION, Status: 'Disabled' }) as unknown as RunView,
+        );
+        const saved: string[] = [];
+
+        const outcome = await new TaskGraphService().Submit(spec(), {
+            EnvironmentID: '', Provider: provider(saved), ContextUser: REGULAR_USER, EntityActionID: ENTITY_ACTION,
+        });
+
+        expect(outcome.Success).toBe(false);
+        expect(outcome.ErrorMessage).toContain(`not authorized to run action ${RESERVE}`);
+        expect(saved).toEqual([]);
+    });
+
+    it('gives no exemption for a non-durable entity-action binding', async () => {
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(
+            fakeRunView([], {}, DEFAULT_AGENT_READS, { ...DEFAULT_ENTITY_ACTION, RunMode: 'Synchronous' }) as unknown as RunView,
+        );
+        const saved: string[] = [];
+
+        const outcome = await new TaskGraphService().Submit(spec(), {
+            EnvironmentID: '', Provider: provider(saved), ContextUser: REGULAR_USER, EntityActionID: ENTITY_ACTION,
+        });
+
+        expect(outcome.Success).toBe(false);
+        expect(outcome.ErrorMessage).toContain(`not authorized to run action ${RESERVE}`);
         expect(saved).toEqual([]);
     });
 

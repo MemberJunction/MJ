@@ -140,3 +140,42 @@ describe('PostgreSQLDataProvider field-name quoting and rewrites keep comments a
         expect(elapsedMs).toBeLessThan(1000);
     });
 });
+
+type ProviderWithAssert = ProviderWithTransform & {
+    assertTransformAddsNoCode(before: string, after: string): void;
+};
+
+describe('PostgreSQLDataProvider assertTransformAddsNoCode refusals', () => {
+    const entity = entityWithFields([
+        { name: 'Name', tsType: EntityFieldTSType.String },
+        { name: 'IsActive', tsType: EntityFieldTSType.Boolean },
+    ]);
+
+    it('refuses a clause with an unterminated string literal that cannot be classified', () => {
+        const provider = new PostgreSQLDataProvider() as unknown as ProviderWithTransform;
+        expect(() => provider.TransformExternalSQLClause(`Name = 'unterminated`, entity)).toThrow(
+            'Invalid SQL clause: the text cannot be read as PostgreSQL SQL',
+        );
+    });
+
+    it('refuses a clause with an unterminated block comment that cannot be classified', () => {
+        const provider = new PostgreSQLDataProvider() as unknown as ProviderWithTransform;
+        expect(() => provider.TransformExternalSQLClause(`Name = 'ok' /* unterminated`, entity)).toThrow(
+            'Invalid SQL clause: the text cannot be read as PostgreSQL SQL',
+        );
+    });
+
+    it('refuses a rewrite that introduces an unexpected code word', () => {
+        const provider = new PostgreSQLDataProvider() as unknown as ProviderWithAssert;
+        expect(() => provider.assertTransformAddsNoCode(`Name = 'ok'`, `Name = 'ok' OR SELECT 1`)).toThrow(
+            'Invalid SQL clause: the PostgreSQL rewrite changed which text is code',
+        );
+    });
+
+    it('refuses a rewrite that introduces an unexpected code word in an ISJSON clause', () => {
+        const provider = new PostgreSQLDataProvider() as unknown as ProviderWithAssert;
+        expect(() =>
+            provider.assertTransformAddsNoCode(`ISJSON(Name) = 1`, `ISJSON(Name) = 1 OR DROP`),
+        ).toThrow('Invalid SQL clause: the PostgreSQL rewrite changed which text is code');
+    });
+});

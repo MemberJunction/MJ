@@ -18,6 +18,9 @@ const { mockConfig, cachedUsers } = vi.hoisted(() => ({
       newUserLimitedToAuthorizedDomains: false,
       newUserAuthorizedDomains: [] as string[],
       newUserRoles: [] as string[],
+      inviteOnly: false,
+      requireVerifiedEmail: false,
+      verifiedEmailOptionalProviders: [] as string[],
     },
     databaseSettings: { metadataCacheRefreshInterval: 0 },
   },
@@ -134,6 +137,8 @@ describe('GetUserPayload email verification', () => {
     cachedUsers.length = 0;
     cachedUsers.push({ ID: 'OWNER-ID', Email: OWNER_EMAIL, IsActive: true, UserRoles: [] });
     mockConfig.userHandling.autoCreateNewUsers = false;
+    mockConfig.userHandling.inviteOnly = false;
+    mockConfig.userHandling.requireVerifiedEmail = false;
     vi.spyOn(console, 'log').mockImplementation(() => {});
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -152,12 +157,37 @@ describe('GetUserPayload email verification', () => {
     await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: 'false' }), REASON_MARKED_UNVERIFIED);
   });
 
+  it('refuses a token whose Entra xms_edov claim is false in default mode', async () => {
+    await expectRefused(signToken({ email: OWNER_EMAIL, xms_edov: false }), REASON_MARKED_UNVERIFIED);
+  });
+
+  it('refuses a token with email_verified: true when Entra xms_edov is false in default mode', async () => {
+    await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: true, xms_edov: false }), REASON_MARKED_UNVERIFIED);
+  });
+
+  it.each([0, '0', 'unexpected', { verified: true }])(
+    'refuses a token with invalid or falsy email_verified value (%j) in default mode',
+    async (value) => {
+      await expectRefused(signToken({ email: OWNER_EMAIL, email_verified: value }), REASON_MARKED_UNVERIFIED);
+    },
+  );
+
   it('does not create a new user from a token whose email_verified claim is false', async () => {
     cachedUsers.length = 0;
     mockConfig.userHandling.autoCreateNewUsers = true;
     const createSpy = vi.spyOn(NewUserBase.prototype, 'createNewUser').mockResolvedValue(null);
     await expectRefused(signToken({ email: 'newcomer@corp.example', email_verified: false }), REASON_MARKED_UNVERIFIED);
     expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('normalizes Cognito "true" and Entra xms_edov: true onto UserPayload.emailVerified', async () => {
+    const cognitoResult = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, email_verified: 'true' })}`, 's1', []);
+    expect(cognitoResult.userRecord.ID).toBe('OWNER-ID');
+    expect(cognitoResult.emailVerified).toBe(true);
+
+    const entraResult = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, xms_edov: true })}`, 's1', []);
+    expect(entraResult.userRecord.ID).toBe('OWNER-ID');
+    expect(entraResult.emailVerified).toBe(true);
   });
 
   describe('with requireVerifiedEmail on the provider', () => {
@@ -172,10 +202,40 @@ describe('GetUserPayload email verification', () => {
     it('refuses a token whose only address is the preferred_username claim', async () => {
       await expectRefused(signToken({ preferred_username: OWNER_EMAIL, email_verified: true }), REASON_NO_EMAIL_CLAIM);
     });
+
+    it('accepts a token with valid email and email_verified: true', async () => {
+      const result = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, email_verified: true })}`, 's1', []);
+      expect(result.userRecord.ID).toBe('OWNER-ID');
+      expect(result.emailVerified).toBe(true);
+    });
+
+    it('accepts a Cognito-style token with valid email and email_verified: "true"', async () => {
+      const result = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, email_verified: 'true' })}`, 's1', []);
+      expect(result.userRecord.ID).toBe('OWNER-ID');
+      expect(result.emailVerified).toBe(true);
+    });
+
+    it('accepts an Entra-style token with valid email and xms_edov: true', async () => {
+      const result = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, xms_edov: true })}`, 's1', []);
+      expect(result.userRecord.ID).toBe('OWNER-ID');
+      expect(result.emailVerified).toBe(true);
+    });
+
+    it('accepts an MJ magic-link token when verification claims are omitted', async () => {
+      const result = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, mj_magic_link: true })}`, 's1', []);
+      expect(result.userRecord.ID).toBe('OWNER-ID');
+    });
   });
 
   it('applies the strict rule when requireVerifiedEmail is the text "true"', async () => {
     registerTestProvider({ requireVerifiedEmail: 'true' });
     await expectRefused(signToken({ email: OWNER_EMAIL }), REASON_CLAIM_NOT_TRUE);
+  });
+
+  it('accepts an Entra-style token with xms_edov: true when global userHandling.requireVerifiedEmail is enabled', async () => {
+    mockConfig.userHandling.requireVerifiedEmail = true;
+    const result = await GetUserPayload(`Bearer ${signToken({ email: OWNER_EMAIL, xms_edov: true })}`, 's1', []);
+    expect(result.userRecord.ID).toBe('OWNER-ID');
+    expect(result.emailVerified).toBe(true);
   });
 });

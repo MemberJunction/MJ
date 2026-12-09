@@ -892,10 +892,10 @@ interface UpstreamIdentityClaims extends jwt.JwtPayload {
 
 /**
  * Picks the email address of an upstream token with the same rule as MJServer sign-in.
- * A token whose `email_verified` claim is false is refused. The strict rule applies when the
- * configured upstream provider (`upstream.providerName`) or the provider for the token's `iss`
- * has `requireVerifiedEmail` on; then only a verified `email` claim is used. Otherwise the address
- * is `email`, then `preferred_username`, `unique_name` or `upn`.
+ * A token whose `email_verified` or Entra ID `xms_edov` claim normalizes to false is refused.
+ * The strict rule applies when the configured upstream provider (`upstream.providerName`) or
+ * the provider for the token's `iss` has `requireVerifiedEmail` on; then only a verified `email`
+ * claim is used. Otherwise the address is `email`, then `preferred_username`, `unique_name` or `upn`.
  */
 async function screenUpstreamEmail(
   decoded: UpstreamIdentityClaims,

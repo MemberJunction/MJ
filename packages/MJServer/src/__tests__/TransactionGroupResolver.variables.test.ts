@@ -29,6 +29,8 @@ import { BuildUser } from './fieldSecurityFixtures.js';
 const PROJECTS_ID = 'entity-projects';
 const TASKS_ID = 'entity-tasks';
 const USERS_ID = 'entity-users';
+const GRAPH_EDGES_ID = 'entity-graph-edges';
+const ENTITIES_ID = 'entity-entities';
 
 type FieldInit = Record<string, unknown>;
 
@@ -61,9 +63,21 @@ function TasksEntity(): EntityInfo {
     return entityInit(TASKS_ID, 'Tasks', [
         { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
         { Name: 'ProjectID', Type: 'uniqueidentifier', RelatedEntityID: PROJECTS_ID, RelatedEntity: 'Projects', RelatedEntityFieldName: 'ID' },
+        { Name: 'ProjectCode', Type: 'nvarchar', RelatedEntityID: PROJECTS_ID, RelatedEntity: 'Projects', RelatedEntityFieldName: 'Code' },
         { Name: 'AssigneeID', Type: 'uniqueidentifier', RelatedEntityID: USERS_ID, RelatedEntity: 'Users', RelatedEntityFieldName: 'ID' },
         { Name: 'ParentTaskID', Type: 'uniqueidentifier', RelatedEntityID: TASKS_ID, RelatedEntity: 'Tasks', RelatedEntityFieldName: 'ID' },
         { Name: 'Notes' },
+    ]);
+}
+
+/** `GraphEdges`: polymorphic source/target record keys paired with sibling entity-ID fields. */
+function GraphEdgesEntity(): EntityInfo {
+    return entityInit(GRAPH_EDGES_ID, 'Graph Edges', [
+        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+        { Name: 'SourceEntityID', Type: 'uniqueidentifier', RelatedEntityID: ENTITIES_ID, RelatedEntity: 'Entities', RelatedEntityFieldName: 'ID' },
+        { Name: 'SourceRecordID', Type: 'nvarchar', EntityIDFieldName: 'SourceEntityID' },
+        { Name: 'TargetEntityID', Type: 'uniqueidentifier', RelatedEntityID: ENTITIES_ID, RelatedEntity: 'Entities', RelatedEntityFieldName: 'ID' },
+        { Name: 'TargetRecordID', Type: 'nvarchar', EntityIDFieldName: 'TargetEntityID' },
     ]);
 }
 
@@ -179,6 +193,39 @@ describe('ExecuteTransactionGroup: transaction variables from a network caller',
     ])('refuses a Use on %s item, also on a writable key to the Define entity', async (_label, operation) => {
         const existingTask: ItemSpec = { Entity: new FakeEntity(TasksEntity()), Operation: operation, Values: { ID: 't-1', Notes: 'edited' } };
         await expectRefused([newTask(), existingTask], [define(0, 'ID'), use(1, 'ParentTaskID')], 'a Use must write an item that the group creates');
+    });
+
+    it('refuses a Use on a foreign key whose RelatedEntityFieldName does not match the Define field', async () => {
+        await expectRefused([newProject(), newTask()], [define(0, 'ID'), use(1, 'ProjectCode')], 'a Use must write a foreign key field that relates to the field its Define reads');
+    });
+
+    it('accepts a Use on a polymorphic foreign key when the sibling EntityIDFieldName matches the Define entity', async () => {
+        const edge: ItemSpec = {
+            Entity: new FakeEntity(GraphEdgesEntity()),
+            Operation: TransactionOperationType.Create,
+            Values: { SourceEntityID: PROJECTS_ID.toUpperCase(), TargetEntityID: TASKS_ID, TargetRecordID: 't-1' },
+        };
+        const items = [newProject(), edge];
+        const tg = new FakeTransactionGroup();
+        const context = buildContext(items.map((i) => i.Entity), BuildUser([]), tg);
+
+        const result = await new TransactionResolver().ExecuteTransactionGroup(groupOf(items, [define(0, 'ID'), use(1, 'SourceRecordID')]), context);
+
+        expect(result.Success).toBe(true);
+        expect((tg.Variables as TransactionVariable[]).map((v) => v.FieldName)).toEqual(['ID', 'SourceRecordID']);
+    });
+
+    it.each([
+        ['mismatched', { SourceEntityID: USERS_ID }],
+        ['missing', {}],
+        ['null', { SourceEntityID: null }],
+    ])('refuses a Use on a polymorphic foreign key when the sibling EntityIDFieldName is %s', async (_label, values) => {
+        const edge: ItemSpec = {
+            Entity: new FakeEntity(GraphEdgesEntity()),
+            Operation: TransactionOperationType.Create,
+            Values: values,
+        };
+        await expectRefused([newProject(), edge], [define(0, 'ID'), use(1, 'SourceRecordID')], "a Use must write a foreign key field that relates to 'Projects'");
     });
 
     it('registers each variable with the entity field name, whatever case and spaces the caller sent', async () => {

@@ -19,6 +19,8 @@ import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js'
 import {
   EvaluateExternalEmailVerification,
   IsInviteOnlyMode,
+  IsVerifiedEmailRequired,
+  ReadTokenEmailVerifiedStatus,
 } from './auth/inviteOnlyPolicy.js';
 import {
   InviteOnlyAuthenticationError,
@@ -634,17 +636,19 @@ export const GetUserPayload = async (
       AuthCache.set(authCacheKey, payload);
     }
 
-    // Enforce invite-only / verified-email gate before user lookup/provisioning.
+    // Enforce global invite-only / verified-email gate before user lookup/provisioning.
     const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
     const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
-    const emailVerification = EvaluateExternalEmailVerification({
-      Payload: payload,
-      UserHandling: configInfo.userHandling,
-      ProviderName: matchedProvider?.name,
-      Issuer: issuer,
-    });
-    if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
-      throw new InviteOnlyAuthenticationError(emailVerification.Reason);
+    if (IsVerifiedEmailRequired(configInfo.userHandling)) {
+      const emailVerification = EvaluateExternalEmailVerification({
+        Payload: payload,
+        UserHandling: configInfo.userHandling,
+        ProviderName: matchedProvider?.name,
+        Issuer: issuer,
+      });
+      if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
+        throw new InviteOnlyAuthenticationError(emailVerification.Reason);
+      }
     }
 
     // Use provider to extract user information
@@ -715,9 +719,8 @@ export const GetUserPayload = async (
       });
     }
 
-    // The IdP's OIDC email_verified assertion, read off the JWKS-verified payload. Standard
-    // claim name across Auth0/Okta/Cognito/WorkOS; MSAL and others simply omit it (undefined).
-    const emailVerified = typeof payload.email_verified === 'boolean' ? payload.email_verified : undefined;
+    // Normalized verification status from the verified payload (`email_verified` or Entra ID `xms_edov`).
+    const emailVerified = ReadTokenEmailVerifiedStatus(payload);
 
     // Automatic claim-on-login — once per issued token (deduped, own prefix so it can't eat the
     // audit's first-seen slot), fire-and-forget so it never adds latency. Discovers pending

@@ -17,9 +17,8 @@ import { ActionEngineServer } from '@memberjunction/actions';
  *   - A freshly-generated code payload that hasn't been persisted yet
  *     (Code + RuntimeActionConfiguration passed directly, no DB record
  *     required). This path uses a throwaway in-memory MJActionEntity and runs
- *     only for an Owner-type caller; anyone else gets OWNER_REQUIRED. The
- *     `allowAny*` permissions of the supplied configuration are always
- *     turned off.
+ *     only for an Owner-type caller; anyone else gets OWNER_REQUIRED. Outbound
+ *     network access is always disabled on the ephemeral action.
  *
  * Test cases are evaluated in sequence; expected outputs (if provided) are
  * compared to actual outputs with structural deep equality.
@@ -165,11 +164,10 @@ export class TestRuntimeActionAction extends BaseAction {
 
     /**
      * Builds an in-memory MJActionEntity instance pre-populated with the
-     * supplied inline code + config, Approved, with `allowAny*` permissions
-     * turned off and outbound network access disabled (`limits.networkAccess`
-     * forced to `false`, `allowedNetworkHosts` cleared). Call it only for an
-     * Owner-type caller. This record is NOT saved — it only exists for the
-     * duration of this action.
+     * supplied inline code + config, Approved, with outbound network access
+     * disabled (`limits.networkAccess` forced to `false`, `allowedNetworkHosts`
+     * cleared). Call it only for an Owner-type caller. This record is NOT
+     * saved — it only exists for the duration of this action.
      */
     private async buildEphemeralAction(
         params: RunActionParams,
@@ -200,7 +198,7 @@ export class TestRuntimeActionAction extends BaseAction {
             limits: rawLimits,
         };
         // Typed accessor handles JSON serialization.
-        entity.RuntimeActionConfigurationObject = withoutAllowAnyPermissions(sanitizedConfig) as never;
+        entity.RuntimeActionConfigurationObject = sanitizedConfig as never;
         return entity;
     }
 
@@ -321,18 +319,6 @@ interface CaseResult {
     output: Record<string, unknown>;
     expectedOutput: Record<string, unknown> | null;
     elapsedMs: number;
-}
-
-/** A copy of the configuration whose `allowAnyEntity`, `allowAnyAction` and `allowAnyAgent` permissions are off. */
-function withoutAllowAnyPermissions(config: Record<string, unknown>): Record<string, unknown> {
-    const permissions = config.permissions;
-    if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) {
-        return config;
-    }
-    return {
-        ...config,
-        permissions: { ...(permissions as Record<string, unknown>), allowAnyEntity: false, allowAnyAction: false, allowAnyAgent: false },
-    };
 }
 
 function fail(resultCode: string, message: string): ActionResultSimple {

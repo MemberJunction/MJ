@@ -39,7 +39,7 @@
  * @module @memberjunction/encryption
  */
 
-import { RegisterClass } from '@memberjunction/global';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER, RegisterClass } from '@memberjunction/global';
 import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { ActionResultSimple, RunActionParams, ActionParam } from '@memberjunction/actions-base';
 import { EncryptionEngine } from '../EncryptionEngine';
@@ -294,6 +294,16 @@ export class EnableFieldEncryptionAction {
                 offset += batchSize;
             }
 
+            // Step 5: Scrub pre-existing plaintext values for this field from MJ: Record Changes
+            await this.scrubRecordChangesForField(
+                rv,
+                entityInfo.ID,
+                fieldName,
+                fieldInfo.CodeName,
+                batchSize,
+                contextUser
+            );
+
             // Also count records that were already encrypted (query separately)
             const alreadyEncryptedResult = await rv.RunView({
                 EntityName: entityName,
@@ -330,6 +340,207 @@ export class EnableFieldEncryptionAction {
                 error: message
             };
         }
+    }
+
+    /**
+     * Scans existing MJ: Record Changes rows for `entityId` in batches and replaces non-sentinel
+     * plaintext values of the newly encrypted field with {@link ENCRYPTED_SENTINEL}.
+     */
+    private async scrubRecordChangesForField(
+        rv: RunView,
+        entityId: string,
+        fieldName: string,
+        codeName: string | undefined,
+        batchSize: number,
+        contextUser?: UserInfo
+    ): Promise<number> {
+        const fieldNamesLower = new Set<string>([fieldName.trim().toLowerCase()]);
+        if (codeName && codeName.trim().length > 0) {
+            fieldNamesLower.add(codeName.trim().toLowerCase());
+        }
+
+        const escapedEntityId = entityId.replace(/'/g, "''");
+        let startRow = 0;
+        let hasMore = true;
+        let scrubbedCount = 0;
+
+        while (hasMore) {
+            const rcResult = await rv.RunView({
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: `EntityID = '${escapedEntityId}'`,
+                OrderBy: 'ID',
+                StartRow: startRow,
+                MaxRows: batchSize,
+                SkipTotalRowCount: true,
+                ResultType: 'entity_object'
+            }, contextUser);
+
+            if (!rcResult.Success) {
+                LogError(`Failed to query MJ: Record Changes for EntityID ${entityId} while scrubbing ${fieldName}`);
+                break;
+            }
+
+            const rows = rcResult.Results ?? [];
+            hasMore = rows.length === batchSize;
+            if (rows.length === 0) {
+                break;
+            }
+
+            for (const rc of rows) {
+                const { changesModified, scrubbedChanges } = this.scrubChangesJSON(rc.Get('ChangesJSON'), fieldNamesLower);
+                const { fullRecordModified, scrubbedFullRecord } = this.scrubFullRecordJSON(rc.Get('FullRecordJSON'), fieldNamesLower);
+
+                if (!changesModified && !fullRecordModified) {
+                    continue;
+                }
+
+                if (changesModified && scrubbedChanges !== undefined) {
+                    rc.Set('ChangesJSON', JSON.stringify(scrubbedChanges));
+                    const rebuiltDescription = this.buildChangesDescription(scrubbedChanges);
+                    rc.Set('ChangesDescription', rebuiltDescription || ENCRYPTED_SENTINEL);
+                }
+
+                if (fullRecordModified && scrubbedFullRecord !== undefined) {
+                    rc.Set('FullRecordJSON', JSON.stringify(scrubbedFullRecord));
+                }
+
+                try {
+                    const saved = await rc.Save();
+                    if (saved) {
+                        scrubbedCount++;
+                    } else {
+                        LogError(`Failed to save scrubbed Record Change row for EntityID ${entityId} (${fieldName})`);
+                    }
+                } catch (rcError) {
+                    const msg = rcError instanceof Error ? rcError.message : String(rcError);
+                    LogError(`Error saving scrubbed Record Change row for EntityID ${entityId} (${fieldName}): ${msg}`);
+                }
+            }
+
+            startRow += batchSize;
+        }
+
+        if (scrubbedCount > 0) {
+            LogStatus(`Scrubbed ${scrubbedCount} MJ: Record Changes row(s) for ${fieldName}`);
+        }
+        return scrubbedCount;
+    }
+
+    private scrubChangesJSON(
+        raw: unknown,
+        fieldNamesLower: ReadonlySet<string>
+    ): { changesModified: boolean; scrubbedChanges?: Record<string, unknown> } {
+        const parsed = this.parsePlainObject(raw);
+        if (!parsed) {
+            return { changesModified: false };
+        }
+
+        let changesModified = false;
+        for (const key of Object.keys(parsed)) {
+            const val = parsed[key];
+            const matchesKey = fieldNamesLower.has(key.trim().toLowerCase());
+            const matchesInnerField = typeof val === 'object'
+                && val !== null
+                && !Array.isArray(val)
+                && typeof (val as Record<string, unknown>)['field'] === 'string'
+                && fieldNamesLower.has(String((val as Record<string, unknown>)['field']).trim().toLowerCase());
+
+            if (!matchesKey && !matchesInnerField) {
+                continue;
+            }
+
+            if (typeof val === 'object' && val !== null && !Array.isArray(val)) {
+                const entry = val as Record<string, unknown>;
+                if ('oldValue' in entry && this.needsScrubbing(entry['oldValue'], false)) {
+                    entry['oldValue'] = ENCRYPTED_SENTINEL;
+                    changesModified = true;
+                }
+                if ('newValue' in entry && this.needsScrubbing(entry['newValue'], false)) {
+                    entry['newValue'] = ENCRYPTED_SENTINEL;
+                    changesModified = true;
+                }
+            } else if (this.needsScrubbing(val, false)) {
+                parsed[key] = ENCRYPTED_SENTINEL;
+                changesModified = true;
+            }
+        }
+
+        return changesModified ? { changesModified: true, scrubbedChanges: parsed } : { changesModified: false };
+    }
+
+    private scrubFullRecordJSON(
+        raw: unknown,
+        fieldNamesLower: ReadonlySet<string>
+    ): { fullRecordModified: boolean; scrubbedFullRecord?: Record<string, unknown> } {
+        const parsed = this.parsePlainObject(raw);
+        if (!parsed) {
+            return { fullRecordModified: false };
+        }
+
+        let fullRecordModified = false;
+        for (const key of Object.keys(parsed)) {
+            if (!fieldNamesLower.has(key.trim().toLowerCase())) {
+                continue;
+            }
+            if (this.needsScrubbing(parsed[key], true)) {
+                parsed[key] = ENCRYPTED_SENTINEL;
+                fullRecordModified = true;
+            }
+        }
+
+        return fullRecordModified ? { fullRecordModified: true, scrubbedFullRecord: parsed } : { fullRecordModified: false };
+    }
+
+    private parsePlainObject(raw: unknown): Record<string, unknown> | null {
+        if (typeof raw !== 'string' || raw.trim().length === 0) {
+            return null;
+        }
+        try {
+            const parsed: unknown = JSON.parse(raw);
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+                return parsed as Record<string, unknown>;
+            }
+        } catch {
+            return null;
+        }
+        return null;
+    }
+
+    private needsScrubbing(value: unknown, preserveCiphertext: boolean): boolean {
+        if (value === null || value === undefined || value === '' || value === ENCRYPTED_SENTINEL) {
+            return false;
+        }
+        if (preserveCiphertext && typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER)) {
+            return false;
+        }
+        return true;
+    }
+
+    private buildChangesDescription(changes: Record<string, unknown>): string {
+        const lines: string[] = [];
+        for (const key of Object.keys(changes)) {
+            const entry = changes[key];
+            if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+                continue;
+            }
+            const change = entry as { field?: unknown; oldValue?: unknown; newValue?: unknown };
+            const label = typeof change.field === 'string' ? change.field : key;
+            const oldVal = change.oldValue;
+            const newVal = change.newValue;
+            if (oldVal && newVal) {
+                lines.push(`${label} changed from ${this.trimDescriptionValue(oldVal)} to ${this.trimDescriptionValue(newVal)}`);
+            } else if (newVal) {
+                lines.push(`${label} set to ${this.trimDescriptionValue(newVal)}`);
+            } else if (oldVal) {
+                lines.push(`${label} cleared from ${this.trimDescriptionValue(oldVal)}`);
+            }
+        }
+        return lines.join('\n');
+    }
+
+    private trimDescriptionValue(value: unknown, maxLength: number = 200): string {
+        const str = String(value);
+        return str.length > maxLength ? `${str.substring(0, maxLength)}...` : str;
     }
 
     /**

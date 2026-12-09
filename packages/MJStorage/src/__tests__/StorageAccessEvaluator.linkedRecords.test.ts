@@ -9,6 +9,7 @@ import type { IMetadataProvider, RunViewParams, RunViewResult } from '@memberjun
 import { StorageAccessEvaluator } from '../StorageAccessEvaluator';
 
 const PROVIDER_S3 = 'FFFFFFFF-0000-4000-8000-00000000000F';
+const FILES_ENTITY_ID = 'BBBBBBBB-0000-4000-8000-00000000000B';
 const SESSIONS_ENTITY_ID = 'AAAAAAAA-0000-4000-8000-00000000000A';
 const RECORDING_FILE_ID = 'F0000000-0000-4000-8000-000000000001';
 const SESSION_OF_ALICE = '50000000-0000-4000-8000-000000000001';
@@ -19,6 +20,21 @@ function makeUser(id: string): UserInfo {
 }
 const bob = makeUser('22222222-0000-4000-8000-000000000002');
 const systemUser = makeUser('33333333-0000-4000-8000-000000000003');
+
+/** An `MJ: Files` entity whose read access for the caller is either row-filtered or unfiltered. */
+function makeFilesEntity(readFilterWhereClause: string): EntityInfo {
+    const info = new EntityInfo({
+        ID: FILES_ENTITY_ID,
+        Name: 'MJ: Files',
+        SchemaName: '__mj',
+        BaseTable: 'File',
+        BaseView: 'vwFiles',
+        Fields: [{ ID: 'ff1', EntityID: FILES_ENTITY_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }],
+    });
+    vi.spyOn(info, 'GetUserPermisions').mockReturnValue({ CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false });
+    vi.spyOn(info, 'GetEffectiveRowFilterWhereClause').mockReturnValue(readFilterWhereClause);
+    return info;
+}
 
 /** A sessions entity the caller may read only through a row filter (only their own sessions). */
 function makeSessionsEntity(): EntityInfo {
@@ -82,6 +98,52 @@ describe('StorageAccessEvaluator — files linked to records', () => {
 
     it('refuses a file linked only to a record the caller cannot read', async () => {
         const unreadable = await evaluator.UnreadableTrackedObjectKeys(PROVIDER_S3, [RECORDING_KEY], bob, provider);
+        expect([...unreadable]).toEqual([RECORDING_KEY]);
+    });
+
+    it('allows a file readable through MJ: Files read RLS (e.g. direct grant or attachment) even when also linked to an unreadable record', async () => {
+        const sessions = makeSessionsEntity();
+        const files = makeFilesEntity(`ID IN (SELECT RecordUUID FROM __mj.RecordAccessGrant WHERE UserID = '${bob.ID}')`);
+        const rlsProvider = {
+            Entities: [files, sessions],
+            EntityByID: (id: string) => {
+                if (id.toUpperCase() === SESSIONS_ENTITY_ID) return sessions;
+                if (id.toUpperCase() === FILES_ENTITY_ID) return files;
+                return undefined;
+            },
+            EntityByName: (name: string) => {
+                if (name === sessions.Name) return sessions;
+                if (name === files.Name) return files;
+                return undefined;
+            },
+            RunView: vi.fn(async (p: RunViewParams, u?: UserInfo) => answer(p, u)),
+            RunViews: vi.fn(async (ps: RunViewParams[], u?: UserInfo) => ps.map(p => answer(p, u))),
+        } as unknown as IMetadataProvider;
+
+        const unreadable = await evaluator.UnreadableTrackedObjectKeys(PROVIDER_S3, [RECORDING_KEY], bob, rlsProvider);
+        expect([...unreadable]).toEqual([]);
+    });
+
+    it('still refuses a file linked only to an unreadable record when MJ: Files has unfiltered read for the caller', async () => {
+        const sessions = makeSessionsEntity();
+        const files = makeFilesEntity('');
+        const unfilteredProvider = {
+            Entities: [files, sessions],
+            EntityByID: (id: string) => {
+                if (id.toUpperCase() === SESSIONS_ENTITY_ID) return sessions;
+                if (id.toUpperCase() === FILES_ENTITY_ID) return files;
+                return undefined;
+            },
+            EntityByName: (name: string) => {
+                if (name === sessions.Name) return sessions;
+                if (name === files.Name) return files;
+                return undefined;
+            },
+            RunView: vi.fn(async (p: RunViewParams, u?: UserInfo) => answer(p, u)),
+            RunViews: vi.fn(async (ps: RunViewParams[], u?: UserInfo) => ps.map(p => answer(p, u))),
+        } as unknown as IMetadataProvider;
+
+        const unreadable = await evaluator.UnreadableTrackedObjectKeys(PROVIDER_S3, [RECORDING_KEY], bob, unfilteredProvider);
         expect([...unreadable]).toEqual([RECORDING_KEY]);
     });
 });

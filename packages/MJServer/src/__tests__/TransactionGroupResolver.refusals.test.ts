@@ -303,8 +303,11 @@ describe('ExecuteTransactionGroup — rows refused server-side (issue #4309)', (
         // row only if the variable is already on the group when its Save() runs.
         const variablesAtSave: number[] = [];
         class RecordingEntity extends FakeEntity {
-            constructor(entityName: string, public readonly EntityInfo: EntityInfo) {
+            constructor(entityName: string, private readonly recordingEntityInfo: EntityInfo) {
                 super(entityName, { accepts: true });
+            }
+            public override get EntityInfo(): EntityInfo {
+                return this.recordingEntityInfo;
             }
             public override async Save(): Promise<boolean> {
                 variablesAtSave.push(this.TransactionGroup?.Variables.length ?? -1);

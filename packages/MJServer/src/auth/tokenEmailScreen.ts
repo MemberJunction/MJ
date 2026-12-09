@@ -1,15 +1,18 @@
 /**
  * Decides which email address of a signature-checked IdP token the user lookup may use.
  *
- * - A token whose `email_verified` claim is false (boolean or text) is always refused.
- * - A provider configured with `requireVerifiedEmail: true` also needs `email_verified` to be true,
- *   and only its `email` claim is used: `preferred_username`, `cognito:username` and similar
- *   fallbacks are not email claims and the provider does not verify them.
+ * - A token whose `email_verified` or Entra ID `xms_edov` claim normalizes to false is always refused.
+ * - A provider configured with `requireVerifiedEmail: true` requires a verified claim (`email_verified`
+ *   or `xms_edov` normalizing to true, or an MJ magic-link token when claims are omitted), and only its
+ *   `email` claim is used: `preferred_username`, `cognito:username` and similar fallbacks are ignored.
  */
 import type { JwtPayload } from 'jsonwebtoken';
 import { LogError, type AuthProviderConfig } from '@memberjunction/core';
 import { AuthProviderFactory, type IAuthProvider } from '@memberjunction/auth-providers';
+import { NormalizeEmailVerifiedClaim, ReadTokenEmailVerifiedStatus } from './inviteOnlyPolicy.js';
 import { EmailsMatch, type LoginIdentityClaims } from './loginEmailResolution.js';
+
+export { NormalizeEmailVerifiedClaim, ReadTokenEmailVerifiedStatus };
 
 const providersRequiringVerifiedEmail = new WeakSet<IAuthProvider>();
 
@@ -48,18 +51,9 @@ export function IssuerRequiresVerifiedEmail(issuer: string | undefined): boolean
   return AuthProviderFactory.Instance.getAllByIssuer(issuer).some((p) => providersRequiringVerifiedEmail.has(p));
 }
 
-/** Reads the OIDC `email_verified` claim. Accepts a boolean or the text "true"/"false"; anything else is undefined. */
+/** Reads the combined `email_verified` / `xms_edov` status using the shared claim normalizer. */
 export function ReadEmailVerifiedClaim(payload: JwtPayload): boolean | undefined {
-  const raw: unknown = payload.email_verified;
-  if (typeof raw === 'boolean') {
-    return raw;
-  }
-  if (typeof raw === 'string') {
-    const text = raw.trim().toLowerCase();
-    if (text === 'true') return true;
-    if (text === 'false') return false;
-  }
-  return undefined;
+  return ReadTokenEmailVerifiedStatus(payload);
 }
 
 /**
@@ -71,15 +65,15 @@ export function ReadEmailVerifiedClaim(payload: JwtPayload): boolean | undefined
  * @param requireVerifiedEmail the provider's `requireVerifiedEmail` setting
  */
 export function ScreenTokenEmailClaims(payload: JwtPayload, claims: LoginIdentityClaims, requireVerifiedEmail: boolean): TokenEmailScreenResult {
-  const emailVerified = ReadEmailVerifiedClaim(payload);
+  const emailVerified = ReadTokenEmailVerifiedStatus(payload);
   if (emailVerified === false) {
     return { Claims: null, Reason: 'the identity provider marks the email address as not verified' };
   }
   if (!requireVerifiedEmail) {
     return { Claims: claims };
   }
-  if (emailVerified !== true) {
-    return { Claims: null, Reason: 'the provider requires email_verified to be true and the token does not assert it' };
+  if (emailVerified !== true && payload['mj_magic_link'] !== true) {
+    return { Claims: null, Reason: 'the provider requires email_verified to be true (or xms_edov) and the token does not assert it' };
   }
   const emailClaim = typeof payload.email === 'string' ? payload.email : undefined;
   if (!claims.email || !EmailsMatch(claims.email, emailClaim)) {

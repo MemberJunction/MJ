@@ -154,6 +154,31 @@ describe('OAuth proxy upstream token email verification', () => {
     await expectRefused({ email: OWNER_EMAIL, email_verified: false }, 'marks the email address as not verified');
   });
 
+  it('refuses an upstream token whose Entra xms_edov claim is false in default mode', async () => {
+    await expectRefused({ email: OWNER_EMAIL, xms_edov: false }, 'marks the email address as not verified');
+  });
+
+  it.each([0, '0', 'unexpected'])(
+    'refuses an upstream token with email_verified=%j in default mode',
+    async (value) => {
+      await expectRefused({ email: OWNER_EMAIL, email_verified: value }, 'marks the email address as not verified');
+    },
+  );
+
+  it('accepts an upstream token with email and no email_verified claim in default mode', async () => {
+    upstreamReturns({ email: OWNER_EMAIL });
+    const status = await dispatchCallback(router);
+    expect(status).toBe(302);
+    expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
+  });
+
+  it('accepts an upstream token with upn and no email_verified claim in default mode', async () => {
+    upstreamReturns({ upn: OWNER_EMAIL });
+    const status = await dispatchCallback(router);
+    expect(status).toBe(302);
+    expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
+  });
+
   describe('with requireVerifiedEmail on the provider', () => {
     beforeEach(() => registerProvider(true));
 
@@ -171,6 +196,27 @@ describe('OAuth proxy upstream token email verification', () => {
 
     it('refuses an upstream token whose only address is the upn claim', async () => {
       await expectRefused({ upn: OWNER_EMAIL, email_verified: true }, 'requires a verified email claim');
+    });
+
+    it('accepts an upstream token with valid email and email_verified: true', async () => {
+      upstreamReturns({ email: OWNER_EMAIL, email_verified: true });
+      const status = await dispatchCallback(router);
+      expect(status).toBe(302);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
+    });
+
+    it('accepts a Cognito-style upstream token with valid email and email_verified: "true"', async () => {
+      upstreamReturns({ email: OWNER_EMAIL, email_verified: 'true' });
+      const status = await dispatchCallback(router);
+      expect(status).toBe(302);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
+    });
+
+    it('accepts an Entra-style upstream token with valid email and xms_edov: true', async () => {
+      upstreamReturns({ email: OWNER_EMAIL, xms_edov: true });
+      const status = await dispatchCallback(router);
+      expect(status).toBe(302);
+      expect(mockVerifyUserRecord).toHaveBeenCalledWith(OWNER_EMAIL);
     });
   });
 });

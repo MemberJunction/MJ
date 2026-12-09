@@ -1070,7 +1070,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
         // Try to find existing category
         const existingResult = await rv.RunView<MJActionCategoryEntity>({
             EntityName: 'MJ: Action Categories',
-            ExtraFilter: `Name='${name}' AND ${parentFilter}`,
+            ExtraFilter: `Name='${EscapeSQLString(name)}' AND ${parentFilter}`,
             ResultType: 'entity_object'
         }, contextUser);
 
@@ -1131,7 +1131,7 @@ export class MCPClientManager extends BaseSingleton<MCPClientManager> {
             // Check if an action with this name already exists in the category
             const existingResult = await rv.RunView<MJActionEntity>({
                 EntityName: 'MJ: Actions',
-                ExtraFilter: `Name='${tool.ToolName.replace(/'/g, "''")}' AND CategoryID='${categoryId}'`,
+                ExtraFilter: `Name='${EscapeSQLString(tool.ToolName)}' AND CategoryID='${categoryId}'`,
                 ResultType: 'entity_object'
             }, contextUser);
 

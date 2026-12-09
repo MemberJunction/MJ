@@ -28,7 +28,9 @@
  */
 import {
     CompositeKey,
+    EntityPermissionType,
     IMetadataProvider,
+    IsPostRunViewProtectedEntity,
     LogError,
     Metadata,
     ParseStoredRecordKey,
@@ -530,8 +532,9 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
     }
 
     /**
-     * Which of `fileIDs` `user` may read (batched, never truncated); `null` when a read fails. The `MJ: Files` row must be
-     * readable as the user, and a file linked to records through `MJ: File Entity Record Links` also needs at least one
+     * Which of `fileIDs` `user` may read (batched, never truncated); `null` when a read fails.
+     * The `MJ: Files` row must be readable as the user. When `MJ: Files` is not already row-filtered
+     * for `user`, a file linked through `MJ: File Entity Record Links` also needs at least one
      * linked record the user can read.
      */
     private async readableFileIDs(fileIDs: string[], user: UserInfo, provider: IMetadataProvider): Promise<Set<string> | null> {
@@ -539,7 +542,26 @@ export class StorageAccessEvaluator extends BaseSingleton<StorageAccessEvaluator
         if (!rowReadable || rowReadable.size === 0) {
             return rowReadable;
         }
+        if (this.filesEntityIsRowFilteredForUser(user, provider)) {
+            return rowReadable;
+        }
         return this.dropFilesWithUnreadableLinks(rowReadable, user, provider);
+    }
+
+    /**
+     * True when `MJ: Files` already enforces row-level read filtering for `user` via a read RLS
+     * filter or a `PostRunView` security hook, so {@link fileRowsReadableByUser} already evaluated
+     * per-row access across direct grants, attachments, and record links.
+     */
+    private filesEntityIsRowFilteredForUser(user: UserInfo, provider: IMetadataProvider): boolean {
+        if (IsPostRunViewProtectedEntity('MJ: Files')) {
+            return true;
+        }
+        const filesEntity = typeof provider.EntityByName === 'function' ? provider.EntityByName('MJ: Files') : undefined;
+        if (!filesEntity || typeof filesEntity.GetEffectiveRowFilterWhereClause !== 'function') {
+            return false;
+        }
+        return filesEntity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0;
     }
 
     /** Which of `fileIDs` have an `MJ: Files` row `user` may read, asked as the user; `null` when a read fails. */
