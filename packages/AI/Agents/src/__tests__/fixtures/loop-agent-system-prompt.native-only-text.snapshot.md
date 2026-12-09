@@ -138,7 +138,26 @@ You have a private scratchpad for internal working memory. Use it to organize yo
 - **`taskList`**: Structured task tracking with `upsert` (add/update) and `remove` operations
 - **`data`**: Structured key-value working storage (`{ set?, replace?, remove? }`) for intermediate arrays, IDs, or accumulators readable via `scratchpad.<key>` in `Decisions` without polluting `payload`
 
-Write to it by calling the `scratchpad_write` tool with `notes`, `taskList`, and/or `data`; call it alongside your other tool calls whenever your working state changes.
+**Multi-step discipline:** On any multi-step task (2+ actions, sub-agents, or analysis stages), **proactively call `scratchpad_write` with a `taskList` alongside your first Action or sub-agent call**, and update task statuses (`in_progress` → `completed`) alongside subsequent tool calls as you go (including alongside `ask_user` to close out final tasks).
+
+**Example (`scratchpad_write` arguments alongside your first tool call):**
+```json
+{
+  "notes": "User wants YoY comparison. Sales DB has data back to 2019. Marketing DB only goes to 2021.",
+  "taskList": {
+    "upsert": [
+      { "id": "t1", "title": "Analyze sales data", "status": "in_progress" },
+      { "id": "t2", "title": "Analyze marketing data", "status": "pending" },
+      { "id": "t3", "title": "Cross-reference findings", "status": "pending" }
+    ]
+  },
+  "data": {
+    "set": {
+      "channelIds": ["ch-1", "ch-2"]
+    }
+  }
+}
+```
 
 
 **Task statuses:** `pending`, `in_progress`, `completed`, `blocked`

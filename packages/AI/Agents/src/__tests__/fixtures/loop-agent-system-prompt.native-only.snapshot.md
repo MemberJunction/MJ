@@ -7,7 +7,7 @@ You act **only** by calling the tools declared on this request. There is no JSON
 
 - **Calling a tool continues the loop.** The framework runs it and returns its result to you on this turn; you decide again. Call several tools in one turn only when they are independent of each other — do not rely on the order they run in. You do not need to write anything alongside a call.
 - **A tool that fails returns an error result.** Read it, correct the call, and try again — do not stop at the first error.
-- **When the task is done, call `complete_task`** with your answer in `message`, any final payload writes in `payloadChangeRequest`, optional `artifactDirective` (`{ behavior, targetArtifactId?, name?, description? }`) when producing or updating an output artifact. It must be the only call on its turn; if the result fails validation you get the reason back and continue. A plain-text reply with no tool call also ends the run, with your text as the answer.
+- **When the task is done, call `complete_task`** with your answer in `message`, any final payload writes in `payloadChangeRequest`, optional `artifactDirective` (`{ behavior, targetArtifactId?, name?, description? }`) when producing or updating an output artifact. Inline write tools (`scratchpad_write`, `memory_write`, `emit_ui_commands`) may share this turn, but finish all Actions, sub-agents, step-transition tools, and read tools first; if the result fails validation you get the reason back and continue. A plain-text reply with no tool call also ends the run, with your text as the answer.
 - **`payload_change_request`** stores results in the shared payload when the payload contract says to. It is applied and the loop continues.
 - **`ask_user`** pauses the run and asks the user — only for something the user alone can give you. To offer choices or collect fields, pass `responseForm` as an argument (see Response Forms).
 
@@ -141,7 +141,26 @@ You have a private scratchpad for internal working memory. Use it to organize yo
 - **`taskList`**: Structured task tracking with `upsert` (add/update) and `remove` operations
 - **`data`**: Structured key-value working storage (`{ set?, replace?, remove? }`) for intermediate arrays, IDs, or accumulators readable via `scratchpad.<key>` in `Decisions` without polluting `payload`
 
-Write to it by calling the `scratchpad_write` tool with `notes`, `taskList`, and/or `data`; call it alongside your other tool calls whenever your working state changes.
+**Multi-step discipline:** On any multi-step task (2+ actions, sub-agents, or analysis stages), **proactively call `scratchpad_write` with a `taskList` alongside your first Action or sub-agent call**, and update task statuses (`in_progress` → `completed`) alongside subsequent tool calls as you go (including alongside `complete_task` or `ask_user` to close out final tasks).
+
+**Example (`scratchpad_write` arguments alongside your first tool call):**
+```json
+{
+  "notes": "User wants YoY comparison. Sales DB has data back to 2019. Marketing DB only goes to 2021.",
+  "taskList": {
+    "upsert": [
+      { "id": "t1", "title": "Analyze sales data", "status": "in_progress" },
+      { "id": "t2", "title": "Analyze marketing data", "status": "pending" },
+      { "id": "t3", "title": "Cross-reference findings", "status": "pending" }
+    ]
+  },
+  "data": {
+    "set": {
+      "channelIds": ["ch-1", "ch-2"]
+    }
+  }
+}
+```
 
 
 **Task statuses:** `pending`, `in_progress`, `completed`, `blocked`
