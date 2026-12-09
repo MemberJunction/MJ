@@ -198,6 +198,14 @@ export function IsRelativeDateValue(value: unknown): value is RelativeDateValue 
     );
 }
 
+let cachedZoneCalendarDay: {
+    timeZone: string;
+    utcMinute: number;
+    year: number;
+    month: number;
+    day: number;
+} | null = null;
+
 /**
  * Resolves a {@link RelativeDateValue} to a calendar-day start (`00:00:00.000Z`) anchor
  * relative to `now` (defaults to `new Date()`) in `timeZone` (defaults to `'UTC'`, matching
@@ -217,12 +225,33 @@ export function ResolveRelativeDateValue(
         throw new Error('Invalid reference clock Date supplied to ResolveRelativeDateValue.');
     }
     const offset = value.relative === 'last' ? -value.amount : value.amount;
-    const calendarDate = ResolveContextToken(
-        'Context.Today',
-        { Amount: offset, Unit: 'day' },
-        { Now: now, TimeZone: timeZone },
-    );
-    return new Date(`${calendarDate}T00:00:00.000Z`);
+
+    // Fast path for UTC / omitted zone: pure integer Date.UTC math with zero Intl formatter overhead.
+    if (timeZone === undefined || timeZone === 'UTC') {
+        return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset));
+    }
+
+    // Real IANA zone: resolve today's calendar day via Context.Today and memoize per (timeZone, UTC minute).
+    // A zone's calendar date cannot change within one UTC minute (offsets and DST transitions are whole minutes),
+    // and invalid zones throw inside ResolveContextToken before updating the cache.
+    const utcMinute = Math.floor(now.getTime() / 60_000);
+    if (
+        cachedZoneCalendarDay &&
+        cachedZoneCalendarDay.timeZone === timeZone &&
+        cachedZoneCalendarDay.utcMinute === utcMinute
+    ) {
+        return new Date(
+            Date.UTC(cachedZoneCalendarDay.year, cachedZoneCalendarDay.month - 1, cachedZoneCalendarDay.day + offset),
+        );
+    }
+
+    const todayStr = ResolveContextToken('Context.Today', undefined, { Now: now, TimeZone: timeZone });
+    const [yearStr, monthStr, dayStr] = todayStr.split('-');
+    const year = Number(yearStr);
+    const month = Number(monthStr);
+    const day = Number(dayStr);
+    cachedZoneCalendarDay = { timeZone, utcMinute, year, month, day };
+    return new Date(Date.UTC(year, month - 1, day + offset));
 }
 
 /**

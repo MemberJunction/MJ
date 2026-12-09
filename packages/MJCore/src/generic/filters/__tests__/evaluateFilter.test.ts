@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { ResolveContextToken } from '../../contextTokens';
 import { CompositeFilter } from '../compositeFilter';
 import {
     FormatFilterField,
@@ -366,5 +367,119 @@ describe('UserViewRequiresRuntimeFilterCompilation / ParseRuntimeCompiledUserVie
         expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: false, SmartFilterEnabled: false, FilterState: '' })).toBe(false);
         expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: false, SmartFilterEnabled: false, FilterState: '{not-json' })).toBe(false);
         expect(UserViewRequiresRuntimeFilterCompilation(null)).toBe(false);
+    });
+});
+
+describe('ResolveRelativeDateValue — memoization parity, bounded Intl construction, and invalid-zone fail-closed', () => {
+    it('matches Context.Today across DST/half-hour/extreme zones, 7-minute sweeps, and both directions, and matches legacy UTC arithmetic for no-zone/UTC', () => {
+        const zones = [
+            'UTC',
+            'America/Chicago',
+            'Pacific/Auckland',
+            'Asia/Kolkata',
+            'Asia/Kathmandu',
+            'Australia/Lord_Howe',
+            'Pacific/Kiritimati',
+            'Pacific/Pago_Pago',
+        ];
+        const windows: Array<[string, string]> = [
+            ['2026-03-07T00:00:00.000Z', '2026-03-09T23:59:59.000Z'],
+            ['2026-10-31T00:00:00.000Z', '2026-11-02T23:59:59.000Z'],
+            ['2026-12-31T00:00:00.000Z', '2027-01-01T23:59:59.000Z'],
+        ];
+        const amounts = [1, 7, 3650] as const;
+        const directions = ['last', 'next'] as const;
+        const stepMs = 7 * 60 * 1000;
+
+        const instants: Date[] = [];
+        for (const [startIso, endIso] of windows) {
+            const start = Date.parse(startIso);
+            const end = Date.parse(endIso);
+            for (let t = start; t <= end; t += stepMs) {
+                instants.push(new Date(t));
+            }
+        }
+
+        // Check parity against ResolveContextToken for every (zone, instant, direction, amount).
+        // Iterate instant-first per zone so both cache misses (new minute) and cache hits (6 calls per minute) are exercised.
+        for (const tz of zones) {
+            for (const now of instants) {
+                for (const relative of directions) {
+                    for (const amount of amounts) {
+                        const offset = relative === 'last' ? -amount : amount;
+                        const actual = ResolveRelativeDateValue({ relative, amount, unit: 'days' }, now, tz);
+                        const expectedIso = `${ResolveContextToken('Context.Today', { Amount: offset, Unit: 'day' }, { Now: now, TimeZone: tz })}T00:00:00.000Z`;
+                        expect(actual.toISOString()).toBe(expectedIso);
+                    }
+                }
+            }
+        }
+
+        // No-zone and 'UTC' match legacy Date.UTC arithmetic across the entire sweep.
+        for (const now of instants) {
+            for (const relative of directions) {
+                for (const amount of amounts) {
+                    const offset = relative === 'last' ? -amount : amount;
+                    const expectedMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset);
+                    expect(ResolveRelativeDateValue({ relative, amount, unit: 'days' }, now).getTime()).toBe(expectedMs);
+                    expect(ResolveRelativeDateValue({ relative, amount, unit: 'days' }, now, 'UTC').getTime()).toBe(expectedMs);
+                }
+            }
+        }
+    });
+
+    it('constructs Intl.DateTimeFormat zero times without a zone and a small constant number of times for 1,000 rows in one zone', () => {
+        const filter = CompositeFilter.FromDescriptor({
+            logic: 'and',
+            filters: [{ field: 'CreatedAt', operator: 'gte', value: { relative: 'last', amount: 7, unit: 'days' } }],
+        });
+        const now = new Date('2026-06-15T02:00:00.000Z');
+        const rows = Array.from({ length: 1000 }, (_, i) => ({
+            '': { CreatedAt: new Date(now.getTime() - (i % 14) * 86_400_000) },
+        }));
+
+        const OriginalDateTimeFormat = Intl.DateTimeFormat;
+        const dtfSpy = vi
+            .spyOn(Intl, 'DateTimeFormat')
+            .mockImplementation(
+                function (
+                    this: unknown,
+                    locales?: Intl.LocalesArgument,
+                    options?: Intl.DateTimeFormatOptions,
+                ) {
+                    return new OriginalDateTimeFormat(locales, options);
+                } as unknown as typeof Intl.DateTimeFormat,
+            );
+        try {
+            // 1. No zone -> 0 Intl.DateTimeFormat constructions
+            for (const row of rows) {
+                filter.Evaluate(row, { now });
+            }
+            expect(dtfSpy).toHaveBeenCalledTimes(0);
+
+            // 2. Explicit 'UTC' -> 0 Intl.DateTimeFormat constructions
+            for (const row of rows) {
+                filter.Evaluate(row, { now, timeZone: 'UTC' });
+            }
+            expect(dtfSpy).toHaveBeenCalledTimes(0);
+
+            // 3. Real zone (fresh instant so cache starts cold) -> constant 2 constructions (IsValidTimeZone + wallClockIn) across all 1,000 rows
+            const freshNow = new Date('2026-08-20T03:17:00.000Z');
+            for (const row of rows) {
+                filter.Evaluate(row, { now: freshNow, timeZone: 'America/Chicago' });
+            }
+            expect(dtfSpy).toHaveBeenCalledTimes(2);
+        } finally {
+            dtfSpy.mockRestore();
+        }
+    });
+
+    it('never caches an invalid time zone and throws on repeated calls', () => {
+        const now = new Date('2026-06-15T12:00:00.000Z');
+        const val = { relative: 'last' as const, amount: 7, unit: 'days' as const };
+        expect(() => ResolveRelativeDateValue(val, now, 'Mars/Olympus_Mons')).toThrow(/Invalid time zone/i);
+        expect(() => ResolveRelativeDateValue(val, now, 'Mars/Olympus_Mons')).toThrow(/Invalid time zone/i);
+        expect(() => ResolveRelativeDateValue(val, now, '')).toThrow(/Invalid time zone/i);
+        expect(() => ResolveRelativeDateValue(val, now, '')).toThrow(/Invalid time zone/i);
     });
 });
