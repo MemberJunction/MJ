@@ -17280,6 +17280,9 @@ importers:
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Agents
+      '@memberjunction/computer-use-engine':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/MJComputerUse
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore
