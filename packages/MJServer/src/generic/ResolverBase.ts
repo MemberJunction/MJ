@@ -120,6 +120,13 @@ const SharedFieldMapper = new FieldMapper();
  * immutability, server-only lifecycle columns, and `Outcome` state transitions on `Dirty` and stored
  * `OldValue` in `MJCommentEntityServer` and `MJFieldSuggestionEntityServer`, so the baseline must
  * always come from the stored row rather than client-supplied `OldValues___`.
+ *
+ * `mj: resource permissions` is refused a change to its grant fields (status, level, grantee, resource, grantor,
+ * time window) without grant rights, a rule that decides on `Dirty` and reads the stored grantee and grantor, so
+ * the baseline must be the stored row.
+ *
+ * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
+ * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -150,6 +157,8 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: communication logs',
   'mj: communication endpoint principals',
   'mj: metadata overrides',
+  'mj: resource permissions',
+  'mj: user routines',
 ]);
 
 interface ActiveEntitySessionListener {
