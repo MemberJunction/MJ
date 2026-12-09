@@ -17,13 +17,14 @@ import {
     MJUserViewEntity_ISortStateItem,
     MJViewTypeEntity,
 } from '@memberjunction/core-entities';
-import { AgentUserPolicyEngine, TypedActionPolicyGuard } from '@memberjunction/ai-core-plus';
+import { AgentUserPolicyEngine, type OpenResourceCommand, TypedActionPolicyGuard } from '@memberjunction/ai-core-plus';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     BuildViewNavigationOutputs,
     CollectDeniedReadFieldNames,
+    type UserViewJsonValue,
 } from './user-view-validation';
 
 /** Shape used to inspect optional read-only tool policy flags stamped on `params.Context`. */
@@ -60,6 +61,37 @@ export interface UserViewDraftSpec {
     SmartFilterPrompt?: string | null;
 }
 
+/** JSON-safe projected summary of an accessible `MJ: User Views` record. */
+export interface UserViewListItemDTO {
+    ViewID: string;
+    Name: string;
+    Description: string | null;
+    EntityID: string;
+    EntityName: string;
+    ViewTypeID: string | null;
+    ViewTypeName: string;
+    IsShared: boolean;
+    IsDefault: boolean;
+    IsOwner: boolean;
+    UserID: string;
+    DeepLinkUrl: string;
+    DirectViewUrl: string;
+    OpenResourceCommand: OpenResourceCommand;
+    Columns?: MJUserViewEntity_IGridColumnSetting[];
+    SortState?: MJUserViewEntity_ISortStateItem[];
+    FilterState?: MJUserViewEntity_IFilterState;
+}
+
+/** Strongly-typed output parameter values emitted by User View actions. */
+export type UserViewOutputParamValue =
+    | string
+    | number
+    | boolean
+    | null
+    | OpenResourceCommand
+    | UserViewDraftSpec
+    | UserViewListItemDTO[];
+
 /**
  * Shared base class for `Create User View`, `Update User View`, and `List User Views` actions.
  * Centralizes ContextUser enforcement, multi-provider resolution, entity permission & RLS checks,
@@ -94,7 +126,7 @@ export abstract class BaseUserViewAction extends BaseAction {
         return { user: params.ContextUser };
     }
 
-    protected GetParamValue(params: RunActionParams, name: string): unknown {
+    protected GetParamValue(params: RunActionParams, name: string): UserViewJsonValue | undefined {
         const lower = name.trim().toLowerCase();
         const found = params.Params?.find(
             (p) => p.Name?.trim().toLowerCase() === lower && p.Type?.trim().toLowerCase() !== 'output'
@@ -133,7 +165,7 @@ export abstract class BaseUserViewAction extends BaseAction {
         params: RunActionParams,
         primaryName: string,
         fallbackName?: string
-    ): { provided: boolean; value?: unknown; error?: ActionResultSimple } {
+    ): { provided: boolean; value?: UserViewJsonValue; error?: ActionResultSimple } {
         let raw = this.GetParamValue(params, primaryName);
         if ((raw === undefined || raw === null) && fallbackName) {
             raw = this.GetParamValue(params, fallbackName);
@@ -147,7 +179,8 @@ export abstract class BaseUserViewAction extends BaseAction {
                 return { provided: false };
             }
             try {
-                return { provided: true, value: JSON.parse(trimmed) };
+                const parsed: UserViewJsonValue = JSON.parse(trimmed);
+                return { provided: true, value: parsed };
             } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 return {
@@ -164,7 +197,7 @@ export abstract class BaseUserViewAction extends BaseAction {
         return { provided: true, value: raw };
     }
 
-    protected SetOutputParam(params: RunActionParams, name: string, value: unknown): void {
+    protected SetOutputParam(params: RunActionParams, name: string, value: UserViewOutputParamValue): void {
         const existing = params.Params?.find((p) => p.Name?.trim().toLowerCase() === name.toLowerCase());
         if (existing) {
             existing.Value = value;
@@ -505,7 +538,7 @@ export abstract class BaseUserViewAction extends BaseAction {
     ): Promise<{ totalRowCount: number } | { error: ActionResultSimple }> {
         const rv = this.ResolveRunView(params);
         try {
-            const dryRunResult = await rv.RunView<Record<string, unknown>>(
+            const dryRunResult = await rv.RunView<Record<string, UserViewJsonValue>>(
                 {
                     EntityName: entityInfo.Name,
                     ...(extraFilter ? { ExtraFilter: extraFilter } : {}),

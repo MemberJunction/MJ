@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import {
     EntityFieldInfo,
@@ -14,9 +14,40 @@ import {
     UserInfo,
     UserRoleInfo,
 } from '@memberjunction/core';
-import { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
+import {
+    MJUserViewEntityExtended,
+    MJUserViewEntity_IDisplayState,
+    MJUserViewEntity_IFilterState,
+    MJUserViewEntity_IGridState,
+    MJUserViewEntity_ISortStateItem,
+    MJViewTypeEntity,
+} from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine, type OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import { CopyScalarsAndArrays, UUIDsEqual } from '@memberjunction/global';
+import type { UserViewDraftSpec, UserViewListItemDTO, UserViewOutputParamValue } from '../custom/views/base-user-view.action';
+import type { UserViewJsonValue } from '../custom/views/user-view-validation';
+
+interface MockDryRunRow {
+    ID: string;
+    Name?: string;
+}
+
+interface MockRunViewResult {
+    Success: boolean;
+    Results?: Array<Partial<MJViewTypeEntity> | MockViewStub | MockDryRunRow>;
+    TotalRowCount?: number;
+    ErrorMessage?: string;
+}
+
+interface MockActionContext {
+    AgentID?: string;
+    ToolPolicy?: string;
+}
+
+interface MetadataSyncInfo {
+    lastModified?: string;
+    checksum?: string;
+}
 
 const { runViewMock } = vi.hoisted(() => ({
     runViewMock: vi.fn(),
@@ -28,7 +59,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         public static FromMetadataProvider(): MockRunView {
             return new MockRunView();
         }
-        public RunView(params: RunViewParams, contextUser?: UserInfo): Promise<unknown> {
+        public RunView(params: RunViewParams, contextUser?: UserInfo): Promise<MockRunViewResult> {
             return runViewMock(params, contextUser);
         }
     }
@@ -213,10 +244,10 @@ interface MockViewStub {
     SmartFilterEnabled: boolean;
     SmartFilterPrompt: string | null;
     SmartFilterWhereClause: string | null;
-    GridStateObject: Record<string, unknown> | null;
-    FilterStateObject: Record<string, unknown> | null;
-    SortStateObject: Array<Record<string, unknown>> | null;
-    DisplayStateObject: Record<string, unknown> | null;
+    GridStateObject: MJUserViewEntity_IGridState | null;
+    FilterStateObject: MJUserViewEntity_IFilterState | null;
+    SortStateObject: MJUserViewEntity_ISortStateItem[] | null;
+    DisplayStateObject: MJUserViewEntity_IDisplayState | null;
     UserCanEdit: boolean;
     UserCanView: boolean;
     LatestResult: { CompleteMessage: string } | null;
@@ -271,7 +302,7 @@ function makeProvider(entities: EntityInfo[], viewStubFactory: () => MockViewStu
     const providerStub: Partial<IMetadataProvider> = {
         Entities: entities,
         EntityByName: (name: string) => entities.find((e) => e.Name.trim().toLowerCase() === name.trim().toLowerCase()),
-        GetEntityObject: vi.fn(getEntityObject),
+        GetEntityObject: getEntityObject,
     };
     return providerStub as IMetadataProvider;
 }
@@ -281,7 +312,7 @@ function makeRunParams(
     contextUser: UserInfo | null | undefined,
     inputParams: ActionParam[],
     provider?: IMetadataProvider,
-    context?: Record<string, unknown>
+    context?: MockActionContext
 ): RunActionParams {
     const params: RunActionParams = {
         Action: { ID: 'act-1', Name: actionName } as RunActionParams['Action'],
@@ -296,11 +327,13 @@ function makeRunParams(
     return params;
 }
 
-function getOutput(params: RunActionParams, name: string): unknown {
-    return params.Params.find((p) => p.Name.toLowerCase() === name.toLowerCase())?.Value;
+function getOutput(params: RunActionParams, name: string): UserViewOutputParamValue | undefined {
+    return params.Params.find((p) => p.Name.toLowerCase() === name.toLowerCase())?.Value as
+        | UserViewOutputParamValue
+        | undefined;
 }
 
-function setupDefaultRunView(dryRunOverride?: (p: RunViewParams) => unknown, seededViews: MockViewStub[] = []): void {
+function setupDefaultRunView(dryRunOverride?: (p: RunViewParams) => MockRunViewResult, seededViews: MockViewStub[] = []): void {
     const viewTypes: Partial<MJViewTypeEntity>[] = [
         { ID: GRID_VIEW_TYPE_ID, Name: 'Grid', DisplayName: 'Grid', DriverClass: 'GridViewType', IsActive: true },
         { ID: CARDS_VIEW_TYPE_ID, Name: 'Cards', DisplayName: 'Cards', DriverClass: 'CardsViewType', IsActive: true },
@@ -693,11 +726,11 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         expect(createBlocked.Success).toBe(false);
         expect(createBlocked.ResultCode).toBe('POLICY_DENIED');
         expect(viewStub.Save).not.toHaveBeenCalled();
-        const draftSpec = getOutput(createReadOnlyParams, 'DraftViewSpec') as { EntityName: string; Name: string; Columns: Array<{ Name: string }> };
+        const draftSpec = getOutput(createReadOnlyParams, 'DraftViewSpec') as UserViewDraftSpec;
         expect(draftSpec).toBeDefined();
         expect(draftSpec.EntityName).toBe('Employees');
         expect(draftSpec.Name).toBe('Draft View');
-        expect(draftSpec.Columns.map((c) => c.Name)).not.toContain('Salary');
+        expect((draftSpec.Columns ?? []).map((c) => c.Name)).not.toContain('Salary');
 
         // 2. Async-local executing agent read-only ceiling
         const updateReadOnlyParams = makeRunParams(
@@ -710,7 +743,7 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => ownedView),
             { AgentID: AGENT_ID }
         );
-        const updateBlocked = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(
+        const updateBlocked = await AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext<ActionResultSimple>(
             AGENT_ID,
             () => new UpdateUserViewAction().Run(updateReadOnlyParams),
             undefined,
@@ -731,13 +764,7 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         );
         const listRes = await new ListUserViewsAction().Run(listParams);
         expect(listRes.Success).toBe(true);
-        const views = getOutput(listParams, 'Views') as Array<{
-            ViewID: string;
-            ViewTypeName: string;
-            DeepLinkUrl: string;
-            DirectViewUrl: string;
-            Columns?: Array<{ Name: string }>;
-        }>;
+        const views = getOutput(listParams, 'Views') as UserViewListItemDTO[];
         expect(views).toHaveLength(1);
         expect(views[0].ViewID).toBe('V-OWNED-1');
         expect(views[0].ViewTypeName).toBe('Cards');
@@ -801,7 +828,7 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         }
         const serialized = JSON.parse(JSON.stringify(CopyScalarsAndArrays(createParams.Params))) as Record<
             string,
-            { Name: string; Value: unknown; Type: string }
+            { Name: string; Value: UserViewJsonValue; Type: string }
         >;
         const serializedList = Object.values(serialized);
         expect(serializedList.some((p) => p.Name === 'DeepLinkUrl')).toBe(true);
@@ -834,10 +861,10 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         const actionsJson = JSON.parse(fs.readFileSync(actionsPath, 'utf8')) as Array<{
             fields: { Name: string; DriverClass: string; Config?: { sideEffectLevel?: string } };
             primaryKey?: { ID?: string };
-            sync?: unknown;
+            sync?: MetadataSyncInfo;
             relatedEntities?: {
-                'MJ: Action Params'?: Array<{ fields: { Name: string; Type: string }; primaryKey?: { ID?: string }; sync?: unknown }>;
-                'MJ: Action Result Codes'?: Array<{ fields: { ResultCode: string }; primaryKey?: { ID?: string }; sync?: unknown }>;
+                'MJ: Action Params'?: Array<{ fields: { Name: string; Type: string }; primaryKey?: { ID?: string }; sync?: MetadataSyncInfo }>;
+                'MJ: Action Result Codes'?: Array<{ fields: { ResultCode: string }; primaryKey?: { ID?: string }; sync?: MetadataSyncInfo }>;
             };
         }>;
         expect(actionsJson.map((a) => a.fields.Name)).toEqual([

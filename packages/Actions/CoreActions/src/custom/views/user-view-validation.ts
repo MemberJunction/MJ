@@ -11,6 +11,17 @@ import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 
+/** JSON scalar primitive supported across User View action parameters and filter leaves. */
+export type UserViewJsonScalar = string | number | boolean | null;
+
+/** JSON object map used for dynamic User View parameter validation. */
+export interface UserViewJsonObject {
+    [key: string]: UserViewJsonValue | undefined;
+}
+
+/** Recursive JSON value accepted by User View parameter parsers and validators. */
+export type UserViewJsonValue = UserViewJsonScalar | UserViewJsonObject | UserViewJsonValue[];
+
 /** Non-exported internal column input accepted by Create/Update User View. */
 export type UserViewColumnInput = string | Partial<MJUserViewEntity_IGridColumnSetting>;
 
@@ -152,7 +163,7 @@ export function ScrubDeniedColumnSettings(
  * Parses, validates, and FLS-checks explicit `Columns` input into canonical `MJUserViewEntity_IGridColumnSetting[]`.
  */
 export function ValidateAndBuildColumns(
-    rawColumns: unknown,
+    rawColumns: UserViewJsonValue | undefined,
     entityInfo: EntityInfo,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
@@ -217,7 +228,7 @@ export function ValidateAndBuildColumns(
  * Parses, validates, and FLS-checks `SortBy` input into canonical `MJUserViewEntity_ISortStateItem[]`.
  */
 export function ValidateAndNormalizeSortBy(
-    rawSortBy: unknown,
+    rawSortBy: UserViewJsonValue | undefined,
     entityInfo: EntityInfo,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
@@ -257,7 +268,7 @@ export function ValidateAndNormalizeSortBy(
 }
 
 function parseSortByItems(
-    rawSortBy: unknown
+    rawSortBy: UserViewJsonValue | undefined
 ): { items: Array<{ field: string; direction: 'asc' | 'desc' }> } | { error: string } {
     if (typeof rawSortBy === 'string') {
         const trimmed = rawSortBy.trim();
@@ -284,16 +295,27 @@ function parseSortByItems(
     if (Array.isArray(rawSortBy)) {
         const items: Array<{ field: string; direction: 'asc' | 'desc' }> = [];
         for (let i = 0; i < rawSortBy.length; i++) {
-            const raw = rawSortBy[i] as { field?: unknown; direction?: unknown; dir?: unknown } | null | undefined;
-            if (!raw || typeof raw !== 'object' || typeof raw.field !== 'string' || !raw.field.trim()) {
+            const raw = rawSortBy[i];
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
                 return { error: `SortBy[${i}] must be an object with a non-empty 'field' string.` };
             }
-            const dirCandidate = typeof raw.direction === 'string' ? raw.direction : typeof raw.dir === 'string' ? raw.dir : 'asc';
+            const rawField = raw['field'];
+            if (typeof rawField !== 'string' || !rawField.trim()) {
+                return { error: `SortBy[${i}] must be an object with a non-empty 'field' string.` };
+            }
+            const rawDirection = raw['direction'];
+            const rawDir = raw['dir'];
+            const dirCandidate =
+                typeof rawDirection === 'string'
+                    ? rawDirection
+                    : typeof rawDir === 'string'
+                      ? rawDir
+                      : 'asc';
             const dirLower = dirCandidate.trim().toLowerCase();
             if (dirLower !== 'asc' && dirLower !== 'desc') {
                 return { error: `SortBy[${i}] has invalid direction '${dirCandidate}'. Use 'asc' or 'desc'.` };
             }
-            items.push({ field: raw.field.trim(), direction: dirLower });
+            items.push({ field: rawField.trim(), direction: dirLower });
         }
         return { items };
     }
@@ -305,7 +327,7 @@ function parseSortByItems(
  * Validates and FLS-checks a `FilterState` composite tree, normalizing field names to canonical entity field names.
  */
 export function ValidateAndNormalizeFilterState(
-    rawFilter: unknown,
+    rawFilter: UserViewJsonValue | undefined,
     entityInfo: EntityInfo,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
@@ -322,11 +344,10 @@ export function ValidateAndNormalizeFilterState(
         };
     }
 
-    const candidate = rawFilter as Partial<MJUserViewEntity_IFilterState> & Partial<MJUserViewEntity_IFilterItem>;
     // Support convenience single-leaf object by wrapping in an 'and' group
-    if (typeof candidate.field === 'string' && !Array.isArray(candidate.filters)) {
+    if (typeof rawFilter['field'] === 'string' && !Array.isArray(rawFilter['filters'])) {
         const leafResult = validateFilterNode(
-            candidate,
+            rawFilter,
             entityInfo,
             deniedReadFields,
             agentDeniedPatterns,
@@ -338,18 +359,19 @@ export function ValidateAndNormalizeFilterState(
         return { filterState: { logic: 'and', filters: [leafResult.node] } };
     }
 
-    const rawLogic = typeof candidate.logic === 'string' ? candidate.logic.trim().toLowerCase() : 'and';
+    const rawLogic = typeof rawFilter['logic'] === 'string' ? rawFilter['logic'].trim().toLowerCase() : 'and';
     if (rawLogic !== 'and' && rawLogic !== 'or') {
         return {
             error: {
                 Success: false,
                 ResultCode: 'INVALID_FILTER',
-                Message: `FilterStateJson logic must be 'and' or 'or' (received '${String(candidate.logic)}').`,
+                Message: `FilterStateJson logic must be 'and' or 'or' (received '${String(rawFilter['logic'])}').`,
                 Params: params.Params,
             },
         };
     }
-    if (!Array.isArray(candidate.filters)) {
+    const rawFilters = rawFilter['filters'];
+    if (!Array.isArray(rawFilters)) {
         return {
             error: {
                 Success: false,
@@ -361,7 +383,7 @@ export function ValidateAndNormalizeFilterState(
     }
 
     const normalizedChildren: MJUserViewEntity_IFilterItem[] = [];
-    for (const child of candidate.filters) {
+    for (const child of rawFilters) {
         const checked = validateFilterNode(child, entityInfo, deniedReadFields, agentDeniedPatterns, params);
         if ('error' in checked) {
             return checked;
@@ -378,7 +400,7 @@ export function ValidateAndNormalizeFilterState(
 }
 
 function validateFilterNode(
-    node: unknown,
+    node: UserViewJsonValue | undefined,
     entityInfo: EntityInfo,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
@@ -395,9 +417,10 @@ function validateFilterNode(
         };
     }
 
-    const item = node as Partial<MJUserViewEntity_IFilterItem>;
-    if (Array.isArray(item.filters) || typeof item.logic === 'string') {
-        const rawLogic = typeof item.logic === 'string' ? item.logic.trim().toLowerCase() : 'and';
+    const nestedFilters = node['filters'];
+    const nestedLogic = node['logic'];
+    if (Array.isArray(nestedFilters) || typeof nestedLogic === 'string') {
+        const rawLogic = typeof nestedLogic === 'string' ? nestedLogic.trim().toLowerCase() : 'and';
         if (rawLogic !== 'and' && rawLogic !== 'or') {
             return {
                 error: {
@@ -408,7 +431,7 @@ function validateFilterNode(
                 },
             };
         }
-        if (!Array.isArray(item.filters)) {
+        if (!Array.isArray(nestedFilters)) {
             return {
                 error: {
                     Success: false,
@@ -419,7 +442,7 @@ function validateFilterNode(
             };
         }
         const children: MJUserViewEntity_IFilterItem[] = [];
-        for (const child of item.filters) {
+        for (const child of nestedFilters) {
             const res = validateFilterNode(child, entityInfo, deniedReadFields, agentDeniedPatterns, params);
             if ('error' in res) {
                 return res;
@@ -429,7 +452,8 @@ function validateFilterNode(
         return { node: { logic: rawLogic, filters: children } };
     }
 
-    if (typeof item.field !== 'string' || !item.field.trim()) {
+    const rawField = node['field'];
+    if (typeof rawField !== 'string' || !rawField.trim()) {
         return {
             error: {
                 Success: false,
@@ -439,18 +463,19 @@ function validateFilterNode(
             },
         };
     }
-    if (typeof item.operator !== 'string' || !item.operator.trim()) {
+    const rawOperator = node['operator'];
+    if (typeof rawOperator !== 'string' || !rawOperator.trim()) {
         return {
             error: {
                 Success: false,
                 ResultCode: 'INVALID_FILTER',
-                Message: `Filter leaf node for field '${item.field}' must specify a non-empty "operator" string.`,
+                Message: `Filter leaf node for field '${rawField}' must specify a non-empty "operator" string.`,
                 Params: params.Params,
             },
         };
     }
 
-    const fieldName = item.field.trim();
+    const fieldName = rawField.trim();
     if (IsFieldReadDenied(fieldName, deniedReadFields, agentDeniedPatterns)) {
         return {
             error: flsDeniedError(fieldName, entityInfo.Name, 'FilterStateJson', params),
@@ -464,11 +489,19 @@ function validateFilterNode(
         };
     }
 
+    const rawValue = node['value'];
+    let leafValue: MJUserViewEntity_IFilterItem['value'];
+    if (typeof rawValue === 'string' || typeof rawValue === 'number' || typeof rawValue === 'boolean') {
+        leafValue = rawValue;
+    } else if (rawValue === null) {
+        leafValue = null;
+    }
+
     return {
         node: {
             field: fieldMeta.Name,
-            operator: item.operator.trim(),
-            ...(item.value !== undefined ? { value: item.value } : {}),
+            operator: rawOperator.trim(),
+            ...(leafValue !== undefined ? { value: leafValue } : {}),
         },
     };
 }
@@ -478,7 +511,7 @@ function validateFilterNode(
  * and ensures no field-referencing properties inside `DisplayState` touch FLS-denied fields.
  */
 export function ValidateDisplayState(
-    rawDisplayState: unknown,
+    rawDisplayState: UserViewJsonValue | undefined,
     entityInfo: EntityInfo,
     deniedReadFields: ReadonlySet<string>,
     agentDeniedPatterns: readonly string[],
@@ -495,7 +528,7 @@ export function ValidateDisplayState(
         };
     }
 
-    const state = rawDisplayState as Record<string, unknown>;
+    const state: UserViewJsonObject = rawDisplayState;
     const altBaseView = state['alternateBaseView'] ?? state['AlternateBaseView'];
     if (typeof altBaseView === 'string' && altBaseView.trim().length > 0) {
         const abv = entityInfo.GetAlternateBaseView?.(altBaseView.trim());
@@ -527,7 +560,7 @@ export function ValidateDisplayState(
     return { displayState: normalized };
 }
 
-function normalizeDefaultMode(rawMode: unknown): MJUserViewEntity_IDisplayState['defaultMode'] {
+function normalizeDefaultMode(rawMode: UserViewJsonValue | undefined): MJUserViewEntity_IDisplayState['defaultMode'] {
     if (typeof rawMode === 'string') {
         const lower = rawMode.trim().toLowerCase();
         if (lower === 'cards' || lower === 'timeline' || lower === 'grid') {
@@ -537,7 +570,7 @@ function normalizeDefaultMode(rawMode: unknown): MJUserViewEntity_IDisplayState[
     return 'grid';
 }
 
-function extractDisplayStateFieldRefs(node: unknown): string[] {
+function extractDisplayStateFieldRefs(node: UserViewJsonValue | undefined): string[] {
     const refs: string[] = [];
     if (!node || typeof node !== 'object') {
         return refs;
@@ -549,8 +582,7 @@ function extractDisplayStateFieldRefs(node: unknown): string[] {
         return refs;
     }
 
-    const record = node as Record<string, unknown>;
-    for (const [key, value] of Object.entries(record)) {
+    for (const [key, value] of Object.entries(node)) {
         const keyLower = key.trim().toLowerCase();
         if (DISPLAY_STATE_FIELD_KEYS.has(keyLower)) {
             if (typeof value === 'string' && value.trim()) {
@@ -559,9 +591,8 @@ function extractDisplayStateFieldRefs(node: unknown): string[] {
                 for (const item of value) {
                     if (typeof item === 'string' && item.trim()) {
                         refs.push(item.trim());
-                    } else if (item && typeof item === 'object') {
-                        const itemObj = item as Record<string, unknown>;
-                        const candidate = itemObj['Name'] ?? itemObj['field'] ?? itemObj['fieldName'];
+                    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+                        const candidate = item['Name'] ?? item['field'] ?? item['fieldName'];
                         if (typeof candidate === 'string' && candidate.trim()) {
                             refs.push(candidate.trim());
                         }

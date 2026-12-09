@@ -10,35 +10,14 @@ import {
     MJViewTypeEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IndexByUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import type { OpenResourceCommand } from '@memberjunction/ai-core-plus';
-import { BaseUserViewAction } from './base-user-view.action';
+import { BaseUserViewAction, type UserViewListItemDTO } from './base-user-view.action';
 import {
     BuildViewNavigationOutputs,
     CollectDeniedFieldsInFilterState,
     IsFieldReadDenied,
     ScrubDeniedColumnSettings,
+    type UserViewJsonValue,
 } from './user-view-validation';
-
-/** JSON-safe projected summary of an accessible `MJ: User Views` record. */
-interface UserViewListItemDTO {
-    ViewID: string;
-    Name: string;
-    Description: string | null;
-    EntityID: string;
-    EntityName: string;
-    ViewTypeID: string | null;
-    ViewTypeName: string;
-    IsShared: boolean;
-    IsDefault: boolean;
-    IsOwner: boolean;
-    UserID: string;
-    DeepLinkUrl: string;
-    DirectViewUrl: string;
-    OpenResourceCommand: OpenResourceCommand;
-    Columns?: MJUserViewEntity_IGridColumnSetting[];
-    SortState?: MJUserViewEntity_ISortStateItem[];
-    FilterState?: MJUserViewEntity_IFilterState;
-}
 
 /**
  * Typed read-only CoreAction that lists `MJ: User Views` readable by `ContextUser`, optionally
@@ -178,7 +157,7 @@ export class ListUserViewsAction extends BaseUserViewAction {
         };
     }
 
-    private clampMaxRows(raw: unknown): number {
+    private clampMaxRows(raw: UserViewJsonValue | undefined): number {
         if (raw === undefined || raw === null) {
             return ListUserViewsAction.DEFAULT_MAX_ROWS;
         }
