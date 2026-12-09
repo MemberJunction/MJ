@@ -21,6 +21,7 @@ import { InteractiveElement, BoundingBox } from '../types/browser.js';
 import { TraceTarget } from '../types/trace.js';
 import { ReresolveTarget, ShouldAcceptHeal } from '../engine/replay.js';
 import { IsBlockedByDismissableOverlay, DismissOverlay } from './overlay-dismiss.js';
+import { ResolveClickPosition } from './click-point.js';
 
 /** Raw per-element record the in-page probe returns (plain JSON, browser context). */
 interface RawInteractiveElement {
@@ -30,6 +31,8 @@ interface RawInteractiveElement {
     /** Nearest labeled ancestor region as `role:name`; '' when there is none. */
     scope: string;
     value: string | null;
+    /** Option labels of a `<select>`; null for every other element. */
+    options: string[] | null;
     x: number;
     y: number;
     width: number;
@@ -62,7 +65,8 @@ const DEFAULT_PROBE_TIMEOUT_MS = 10000;
  */
 export async function ExtractInteractiveElements(
     page: Page | null,
-    timeoutMs: number = DEFAULT_PROBE_TIMEOUT_MS
+    timeoutMs: number = DEFAULT_PROBE_TIMEOUT_MS,
+    wholePage: boolean = false
 ): Promise<InteractiveElement[]> {
     if (!page) {
         return [];
@@ -74,7 +78,7 @@ export async function ExtractInteractiveElements(
         const expiry = new Promise<null>(resolve => {
             timer = setTimeout(() => resolve(null), timeoutMs);
         });
-        const raws = await Promise.race([page.evaluate(INTERACTIVITYPROBE), expiry]);
+        const raws = await Promise.race([page.evaluate(INTERACTIVITYPROBE, wholePage), expiry]);
         if (raws === null) {
             return [];
         }
@@ -105,6 +109,7 @@ function toInteractiveElement(r: RawInteractiveElement, index: number): Interact
     el.Selector = `xpath=${r.xpath}`;
     el.Scope = r.scope || undefined;
     el.Value = r.value ?? undefined;
+    el.Options = r.options ?? undefined;
     el.Scrollable = r.scrollable;
     el.Disabled = r.disabled;
     if (r.width > 0 && r.height > 0) {
@@ -197,21 +202,38 @@ async function actOnElement(
     }
 }
 
-/** Click an extracted element via its locator, honoring click-count/button/modifiers. */
+/**
+ * Click an extracted element via its locator, honoring click-count/button/modifiers. The click
+ * goes to the point that a replay of the step clicks ({@link ResolveClickPosition}), so a click
+ * on a container does not start a link or button inside it.
+ */
 export async function ClickInteractiveElement(
     page: Page,
     element: InteractiveElement,
     opts: { clickCount?: number; button?: 'left' | 'right' | 'middle'; modifiers?: Array<'Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta'> },
     actionTimeoutMs: number
 ): Promise<void> {
-    await actOnElement(page, element, actionTimeoutMs, (locator, timeout) =>
-        locator.click({
+    await actOnElement(page, element, actionTimeoutMs, async (locator, timeout) => {
+        const position = await ResolveClickPosition(locator);
+        await locator.click({
             timeout,
             clickCount: opts.clickCount ?? 1,
             button: opts.button ?? 'left',
+            ...(position ? { position } : {}),
             ...(opts.modifiers?.length ? { modifiers: opts.modifiers } : {}),
-        })
-    );
+        });
+    });
+}
+
+/** Move the mouse over an extracted element, at the point a click on it would use. */
+export async function HoverInteractiveElement(page: Page, element: InteractiveElement, actionTimeoutMs: number): Promise<void> {
+    await actOnElement(page, element, actionTimeoutMs, (locator, timeout) => HoverLocator(locator, timeout));
+}
+
+/** Move the mouse over a located element, at the point a click on it would use. */
+export async function HoverLocator(locator: Locator, timeout: number): Promise<void> {
+    const position = await ResolveClickPosition(locator);
+    await locator.hover({ timeout, ...(position ? { position } : {}) });
 }
 
 /** @deprecated Use {@link ClickInteractiveElement}. */
@@ -240,6 +262,18 @@ export async function TypeIntoInteractiveElement(
     });
 }
 
+/** Choose the option with the given label on an extracted dropdown via its locator. */
+export async function SelectOptionOfInteractiveElement(
+    page: Page,
+    element: InteractiveElement,
+    option: string,
+    actionTimeoutMs: number
+): Promise<void> {
+    await actOnElement(page, element, actionTimeoutMs, async (locator, timeout) => {
+        await locator.selectOption({ label: option }, { timeout });
+    });
+}
+
 /** @deprecated Use {@link TypeIntoInteractiveElement}. */
 export async function typeIntoInteractiveElement(
     page: Page,
@@ -257,7 +291,7 @@ export async function typeIntoInteractiveElement(
  * scrollable/disabled/value flags. Kept as a single self-contained function so
  * it captures no Node closure state.
  */
-export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
+export const INTERACTIVITYPROBE = (wholePage: boolean = false): RawInteractiveElement[] => {
     const INTERACTIVE_SELECTOR = [
         'a[href]', 'button', 'input', 'select', 'textarea', 'summary',
         '[role="button"]', '[role="link"]', '[role="checkbox"]', '[role="radio"]',
@@ -394,8 +428,7 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
     const vh = window.innerHeight;
     const seen = new Set<Element>();
 
-    document.querySelectorAll(INTERACTIVE_SELECTOR).forEach(node => {
-        const el = node as HTMLElement;
+    const offer = (el: HTMLElement): void => {
         if (seen.has(el)) return;
         seen.add(el);
 
@@ -431,10 +464,14 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) return;
         // Viewport + near-viewport (one screen of slack each way) so off-screen bloat is filtered.
-        if (rect.bottom < -vh || rect.top > vh * 2 || rect.right < -vw || rect.left > vw * 2) return;
+        // A whole-page search keeps every element, wherever it is.
+        if (!wholePage && (rect.bottom < -vh || rect.top > vh * 2 || rect.right < -vw || rect.left > vw * 2)) return;
 
         const disabled = (el as HTMLInputElement).disabled === true || el.getAttribute('aria-disabled') === 'true';
         const isFormValue = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
+        const isSelect = el instanceof HTMLSelectElement;
+        const optionLabels = isSelect ? Array.from(el.options).map(o => (o.label || o.text || '').trim()) : [];
+        const selectedLabel = isSelect && el.selectedIndex >= 0 ? optionLabels[el.selectedIndex] : '';
         const scrollable = (el.scrollHeight > el.clientHeight + 4) &&
             (style.overflowY === 'auto' || style.overflowY === 'scroll');
 
@@ -443,7 +480,8 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
             name: nameOf(el),
             xpath: xpathOf(el),
             scope: scopeOf(el),
-            value: isFormValue ? String((el as HTMLInputElement).value ?? '') : null,
+            value: isSelect ? selectedLabel : isFormValue ? String((el as HTMLInputElement).value ?? '') : null,
+            options: isSelect ? optionLabels : null,
             x: rect.left,
             y: rect.top,
             width: rect.width,
@@ -451,6 +489,21 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
             scrollable,
             disabled,
         });
+    };
+
+    document.querySelectorAll(INTERACTIVE_SELECTOR).forEach(node => offer(node as HTMLElement));
+
+    // Elements that are clickable only by style: a pointer cursor and no interactive role, for
+    // example a card with a framework click handler. Only the outermost such element is offered,
+    // and never one inside an interactive element (a tabindex alone does not count).
+    document.body.querySelectorAll('*').forEach(node => {
+        const el = node as HTMLElement;
+        if (seen.has(el) || el.tagName === 'LABEL') return;
+        if (window.getComputedStyle(el).cursor !== 'pointer') return;
+        const parent = el.parentElement;
+        if (parent && window.getComputedStyle(parent).cursor === 'pointer') return;
+        if (el.closest(INTERACTIVE_WITHOUT_TABINDEX)) return;
+        offer(el);
     });
 
     return results;

@@ -15,15 +15,17 @@ import { ComputerUseResult } from '../types/results.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
 import {
     ActionExecutionResult,
+    ClickAction,
     ClickElementAction,
+    KeyDownAction,
+    KeyUpAction,
     TypeIntoElementAction,
     NavigateAction,
     WaitAction,
     DragAction,
     KeypressAction,
     InteractiveElement,
-    BrowserAction,
-} from '../types/browser.js';
+    BrowserAction, ScrollAction, SelectOptionAction, HoverElementAction, TypeAction } from '../types/browser.js';
 import { ToolCallRecord } from '../types/tools.js';
 import { ComputerUseTrace, TraceStep, TraceTarget, TraceActionMethod } from '../types/trace.js';
 
@@ -202,6 +204,103 @@ function clickEl(index: number): ClickElementAction {
 }
 
 describe('recordTrace (distillation)', () => {
+    it('stores the checkpoints the judge confirmed on the first replay step of that recorded step', () => {
+        const open = new StepRecord();
+        open.StepNumber = 1;
+        open.UrlBefore = 'http://localhost:4200/app/admin';
+        open.InteractiveElements = [element(1, 'button', 'Share', 'xpath=/b[1]')];
+        open.ActionResults = [ok(clickEl(1))];
+        const look = new StepRecord();
+        look.StepNumber = 2;
+        look.UrlBefore = 'http://localhost:4200/app/admin';
+        look.CheckpointsConfirmed = ['share-dialog'];
+        const close = new StepRecord();
+        close.StepNumber = 3;
+        close.UrlBefore = 'http://localhost:4200/app/admin';
+        close.InteractiveElements = [element(2, 'button', 'Cancel', 'xpath=/b[2]')];
+        close.ActionResults = [ok(clickEl(2))];
+
+        const trace = RecordTrace({ result: completedResult([open, look, close]), testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(2);
+        expect(trace.Steps[0].CheckpointsSeen).toBeUndefined();
+        expect(trace.Steps[1].CheckpointsSeen).toEqual(['share-dialog']);
+    });
+
+    it('stores the checkpoints confirmed after the last action as end checkpoints', () => {
+        const open = new StepRecord();
+        open.StepNumber = 1;
+        open.UrlBefore = 'http://localhost:4200/app/admin';
+        open.InteractiveElements = [element(1, 'button', 'Share', 'xpath=/b[1]')];
+        open.ActionResults = [ok(clickEl(1))];
+        const look = new StepRecord();
+        look.StepNumber = 2;
+        look.UrlBefore = 'http://localhost:4200/app/admin';
+        look.CheckpointsConfirmed = ['share-dialog'];
+
+        const trace = RecordTrace({ result: completedResult([open, look]), testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].CheckpointsSeen).toBeUndefined();
+        expect(trace.EndCheckpoints).toEqual(['share-dialog']);
+    });
+
+    it('records a selected dropdown option with the dropdown as its target', () => {
+        const select = Object.assign(new SelectOptionAction(), { Index: 3, Option: 'Entity Permissions' });
+        const pick = new StepRecord();
+        pick.StepNumber = 1;
+        pick.UrlBefore = 'http://localhost:4200/app/permissions';
+        pick.InteractiveElements = [element(3, 'combobox', 'Domain', 'xpath=/select[1]')];
+        pick.ActionResults = [ok(select)];
+
+        const result = completedResult([pick]);
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].Action).toMatchObject({ Method: 'select', Text: 'Entity Permissions' });
+        expect(trace.Steps[0].Action.Target).toMatchObject({ Role: 'combobox', Name: 'Domain', Selector: 'xpath=/select[1]' });
+    });
+
+    it('records a hover over a listed element with the element as its target', () => {
+        const hover = Object.assign(new HoverElementAction(), { Index: 68 });
+        const look = new StepRecord();
+        look.StepNumber = 1;
+        look.UrlBefore = 'http://localhost:4200/app/actions/Explorer';
+        look.InteractiveElements = [element(68, 'generic', 'Activate Form Contribution Version', 'xpath=/div[1]')];
+        look.ActionResults = [ok(hover)];
+
+        const result = completedResult([look]);
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].Action.Method).toBe('hover');
+        expect(trace.Steps[0].Action.Target).toMatchObject({ Name: 'Activate Form Contribution Version', Selector: 'xpath=/div[1]' });
+        expect(trace.Steps[0].Precondition.WaitForTarget).toBe(true);
+    });
+
+    it('keeps the focused element known across a hover', () => {
+        const click = clickEl(1);
+        const hover = Object.assign(new HoverElementAction(), { Index: 2 });
+        const type = Object.assign(new TypeAction(), { Text: 'abc' });
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.InteractiveElements = [element(1, 'textbox', 'Search', 'xpath=/input[1]'), element(2, 'row', 'Row', 'xpath=/div[2]')];
+        step.ActionResults = [ok(click), ok(hover), ok(type)];
+
+        expect(IsRecordableRun(completedResult([step])).recordable).toBe(true);
+    });
+
+    it('records a scroll with its delta and its point', () => {
+        const scroll = Object.assign(new ScrollAction(), { DeltaY: -500, X: 400, Y: 300 });
+        const look = new StepRecord();
+        look.StepNumber = 1;
+        look.UrlBefore = 'http://localhost:4200/app/routines';
+        look.ActionResults = [ok(scroll)];
+
+        const trace = RecordTrace({ result: completedResult([look]), testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].Action).toMatchObject({ Method: 'scroll', DeltaX: 0, DeltaY: -500, PointX: 400, PointY: 300 });
+        expect(trace.Steps[0].Precondition.WaitForTarget).toBe(false);
+    });
+
     it('stamps the envelope fields', () => {
         const trace = RecordTrace({
             result: completedResult([]),
@@ -256,6 +355,97 @@ describe('recordTrace (distillation)', () => {
         expect(trace.Steps[0].Precondition.UrlPattern).toBe('http://x/form');
         expect(trace.Steps[1].Action.Method).toBe('keypress');
         expect(trace.Steps[1].Precondition.UrlPattern).toBeUndefined();   // not the first action
+    });
+
+    it('records the modifier keys of a click on a listed element', () => {
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/app/home';
+        step.InteractiveElements = [element(4, 'tab', 'Queries', 'xpath=/nav/a[4]')];
+        step.ActionResults = [ok(Object.assign(clickEl(4), { Modifiers: ['Shift'] }))];
+
+        const trace = RecordTrace({ result: completedResult([step]), testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps[0].Action).toMatchObject({ Method: 'click', Modifiers: ['Shift'] });
+    });
+
+    it('records every modifier of a selector click together with its button and click count', () => {
+        const click = Object.assign(new ClickAction(), { Selector: '#row-2', Button: 'right', ClickCount: 2, Modifiers: ['ControlOrMeta', 'Alt'] });
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/app/grid';
+        step.ActionResults = [ok(click)];
+
+        const trace = RecordTrace({ result: completedResult([step]), testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps[0].Action).toMatchObject({ Method: 'click', Button: 'right', ClickCount: 2, Modifiers: ['ControlOrMeta', 'Alt'] });
+    });
+
+    it('stores a key held with KeyDown on the clicks made while it is held, and no step for the key itself', () => {
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/app/chat';
+        step.InteractiveElements = [element(1, 'option', 'Chat A', '#a'), element(2, 'option', 'Chat B', '#b'), element(3, 'button', 'Done', '#done')];
+        step.ActionResults = [
+            ok(Object.assign(new KeyDownAction(), { Key: 'Control' })),
+            ok(clickEl(1)),
+            ok(Object.assign(clickEl(2), { Modifiers: ['Control', 'Shift'] })),
+            ok(Object.assign(new KeyUpAction(), { Key: 'Control' })),
+            ok(clickEl(3)),
+        ];
+
+        const result = completedResult([step]);
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps.map(s => s.Action.Modifiers)).toEqual([['Control'], ['Control', 'Shift'], undefined]);
+    });
+
+    it('keeps a held key across steps until its KeyUp, and adds it to a key press', () => {
+        const hold = new StepRecord();
+        hold.StepNumber = 1;
+        hold.UrlBefore = 'http://x/app/list';
+        hold.ActionResults = [ok(Object.assign(new KeyDownAction(), { Key: 'shift' }))];
+        const pick = new StepRecord();
+        pick.StepNumber = 2;
+        pick.UrlBefore = 'http://x/app/list';
+        pick.InteractiveElements = [element(7, 'row', 'Row 7', '#r7')];
+        pick.ActionResults = [ok(clickEl(7)), ok(Object.assign(new KeypressAction(), { Key: 'ArrowDown' }))];
+        const release = new StepRecord();
+        release.StepNumber = 3;
+        release.UrlBefore = 'http://x/app/list';
+        release.ActionResults = [ok(Object.assign(new KeyUpAction(), { Key: 'Shift' }))];
+
+        const result = completedResult([hold, pick, release]);
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(2);
+        expect(trace.Steps[0].Action.Modifiers).toEqual(['Shift']);
+        expect(trace.Steps[1].Action.Key).toBe('Shift+ArrowDown');
+    });
+
+    it('refuses a run that types while a modifier key is held', () => {
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/form';
+        step.InteractiveElements = [element(1, 'textbox', 'Name', '#name')];
+        step.ActionResults = [
+            ok(Object.assign(new KeyDownAction(), { Key: 'Shift' })),
+            ok(Object.assign(new TypeIntoElementAction(), { Index: 1, Text: 'abc' })),
+        ];
+
+        const res = IsRecordableRun(completedResult([step]));
+        expect(res.recordable).toBe(false);
+        expect(res.reason).toContain('while Shift was held');
+    });
+
+    it('records a key press with modifiers as one chord', () => {
+        const step = new StepRecord();
+        step.StepNumber = 1;
+        step.UrlBefore = 'http://x/form';
+        step.UrlAfter = 'http://x/form';
+        const selectAll = new KeypressAction(); selectAll.Key = 'a'; selectAll.Modifiers = ['ControlOrMeta'];
+        step.ActionResults = [ok(selectAll)];
+
+        const trace = RecordTrace({ result: completedResult([step]), testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps[0].Action.Key).toBe('ControlOrMeta+a');
     });
 
     it('drops Wait/Scroll and failed actions', () => {

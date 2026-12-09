@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Locator, Page } from 'playwright';
 
-import { ClickInteractiveElement, TypeIntoInteractiveElement } from '../browser/element-extraction.js';
+import { ClickInteractiveElement, HoverInteractiveElement, TypeIntoInteractiveElement } from '../browser/element-extraction.js';
 import { InteractiveElement } from '../types/browser.js';
 
 const STALE_XPATH = 'xpath=/html/body[1]/div[1]/button[1]';
@@ -272,5 +272,42 @@ describe('dismissable-overlay recovery', () => {
         await ClickInteractiveElement(page, chosen(), {}, TIMEOUT);
 
         expect(keys).not.toContain('Escape');
+    });
+});
+
+describe('the point of an action on a listed element', () => {
+    /** A row whose center is on a nested button; a free point of the row is 850,20. */
+    const ROW_SAMPLES = [
+        { X: 600, Y: 20, OnTarget: true, OnNestedControl: true },
+        { X: 850, Y: 20, OnTarget: true, OnNestedControl: false },
+    ];
+
+    function rowPage() {
+        const calls: Array<{ kind: string; options: Record<string, unknown> }> = [];
+        const self = {
+            first: () => self,
+            evaluate: vi.fn().mockResolvedValue(ROW_SAMPLES),
+            click: async (options: Record<string, unknown>) => { calls.push({ kind: 'click', options }); },
+            hover: async (options: Record<string, unknown>) => { calls.push({ kind: 'hover', options }); },
+        };
+        const page = { locator: vi.fn().mockReturnValue(self) } as unknown as Page;
+        return { page, calls };
+    }
+
+    it('clicks a free point of the element, the point that replay clicks', async () => {
+        const { page, calls } = rowPage();
+
+        await ClickInteractiveElement(page, chosen({ Role: 'div', Name: 'Row 7' }), {}, TIMEOUT);
+
+        expect(calls).toHaveLength(1);
+        expect(calls[0].options).toMatchObject({ position: { x: 850, y: 20 } });
+    });
+
+    it('hovers over a free point of the element', async () => {
+        const { page, calls } = rowPage();
+
+        await HoverInteractiveElement(page, chosen({ Role: 'div', Name: 'Row 7' }), TIMEOUT);
+
+        expect(calls).toEqual([{ kind: 'hover', options: { timeout: 2000, position: { x: 850, y: 20 } } }]);
     });
 });

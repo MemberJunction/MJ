@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T065 - MCP Test Tool Wizard Steps",
     "Description": "Exercises the flagship inline Test Tool wizard (TestStep select/configure/results state machine) \u2014 a bespoke multi-step dialog unlike any generic form or grid interaction.",
-    "InputDefinition": "{\n  \"goal\": \"Assume you are already logged in at http://localhost:4200. Open the AI app via the application switcher dropdown next to the logo (NOT Ctrl+K), open the MCP section, then go to the Tools tab. Click the 'Test Tool' button in the header to open the 'Test MCP Tool' dialog. Confirm the dialog shows a three-step wizard with a step indicator reading '1. Select', '2. Configure', '3. Results', and that the Select step presents Server, Connection, and Tool selectors (with a tool search box). Seeing the multi-step Test Tool wizard render on the Select step is success \u2014 you do NOT need to pick a real tool or actually execute anything (there may be no servers/connections configured). Pages can take 10-30s to load in this resource-constrained environment \u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Assume you are already logged in at http://localhost:4200. Open the AI app via the application switcher dropdown next to the logo (NOT Ctrl+K), open the MCP section, then go to the Tools tab. Click the 'Test Tool' button in the header to open the 'Test MCP Tool' dialog. Confirm the dialog shows a three-step wizard with a step indicator reading '1. Select', '2. Configure', '3. Results', and that the Select step presents Server, Connection, and Tool selectors (with a tool search box). Seeing the multi-step Test Tool wizard render on the Select step is success \\u2014 you do NOT need to pick a real tool or actually execute anything (there may be no servers/connections configured). Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t065@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The 'Test MCP Tool' dialog opens with a visible step indicator showing 1. Select, 2. Configure, 3. Results\",\n    \"The Select step shows Server, Connection, and Tool selection controls (dropdowns plus a tool search box)\",\n    \"The dialog has Next and Cancel actions and can be closed\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t065-mcp-test-tool-wizard-steps.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,mcp",

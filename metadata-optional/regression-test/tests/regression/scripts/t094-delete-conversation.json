@@ -1,0 +1,180 @@
+{
+  "TestId": "87EBD34C-219A-48D7-A1E5-56FC731CD3A9",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "e6e2bc7d",
+  "RecordedAt": "2026-12-02T12:22:55.776Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am on the Home page and see the 'Chat' application card under 'My applications' (index 15). I will click it to open the Chat application.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 82,
+            "YMin": 581,
+            "XMax": 352,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The Chat application is open, but the conversations sidebar is collapsed. I will click 'Show conversations' (index 19) to open the left sidebar.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show conversations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 20,
+            "YMin": 73,
+            "XMax": 52,
+            "YMax": 105
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The sidebar is open and 'Scratch conversation (safe to delete)' is visible at index 34. I will click it to select it and reveal its '...' more options menu.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Scratch conversation (safe to delete)\nSeeded regression fixture — T094's delete target. Expendable by design.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[5]",
+          "BoundingBox": {
+            "XMin": 0,
+            "YMin": 509,
+            "XMax": 299,
+            "YMax": 554
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Scratch conversation (safe to delete)' is selected and its 'More options' (...) button is visible at index 17. I will click it to open the menu.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More options",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[5]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 266,
+            "YMin": 518,
+            "XMax": 294,
+            "YMax": 546
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'More options' menu is open and the 'Delete' button is visible at index 22. I will click it.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[2]/button[5]",
+          "BoundingBox": {
+            "XMin": 267,
+            "YMin": 475,
+            "XMax": 455,
+            "YMax": 511
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    },
+    {
+      "Instruction": "The Delete Conversations confirmation modal is open. I will click the 'Delete' button (index 36) to confirm the deletion.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Delete",
+          "Selector": "xpath=/html/body[1]/mj-dialog-container-internal[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 435,
+            "YMin": 413,
+            "XMax": 518,
+            "YMax": 457
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/chat/Conversations?conversationId={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

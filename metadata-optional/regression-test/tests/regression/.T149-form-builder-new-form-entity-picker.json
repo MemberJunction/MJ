@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T149 - Form Builder New Form Entity Picker",
-    "Description": "Exercises the new-form flow + fb-entity-picker search-and-select popover (OnEntityPicked) — a bespoke entity-binding control distinct from generic dropdowns.",
-    "InputDefinition": "{\n  \"goal\": \"In Component Studio → Form Studio, click the '+ New' button above the Forms rail to start a new form. In the center toolbar, click the entity picker button ('Pick entity…') to open its popover, type into its 'Search entities…' box, and select an entity from the filtered list. Verify the picker closes and the chosen entity name shows in the toolbar, and the center pane transitions from the 'Pick an entity to start' prompt toward the editor. You may also set a form name in the 'Form name…' input. Pages can take 10-30s to load — wait, don't navigate away. Seeing the entity picker filter and bind an entity is success — you do NOT need to save the form.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "Exercises the new-form flow + fb-entity-picker search-and-select popover (OnEntityPicked) \u2014 a bespoke entity-binding control distinct from generic dropdowns.",
+    "InputDefinition": "{\n  \"goal\": \"In Component Studio \\u2192 Form Studio, click the '+ New' button above the Forms rail to start a new form. In the center toolbar, click the entity picker button ('Pick entity\\u2026') to open its popover, type into its 'Search entities\\u2026' box, and select an entity from the filtered list. Verify the picker closes and the chosen entity name shows in the toolbar, and the center pane transitions from the 'Pick an entity to start' prompt toward the editor. You may also set a form name in the 'Form name\\u2026' input. Pages can take 10-30s to load \\u2014 wait, don't navigate away. Seeing the entity picker filter and bind an entity is success \\u2014 you do NOT need to save the form.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t149@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Clicking '+ New' begins a new form and the center shows an entity picker prompt\",\n    \"Opening the entity picker, searching, and selecting an entity binds that entity (its name appears in the toolbar and the empty 'pick an entity' prompt clears)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t149-form-builder-new-form-entity-picker.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,component-studio",

@@ -1,0 +1,19 @@
+{
+  "conversations": [
+    "cu-t092@regression.test",
+    "cu-t094@regression.test",
+    "cu-t096@regression.test",
+    "cu-t097@regression.test",
+    "cu-t098@regression.test",
+    "cu-t100@regression.test"
+  ],
+  "lists": [
+    "cu-t109@regression.test",
+    "cu-t112@regression.test"
+  ],
+  "dashboards": [
+    { "user": "cu-t048@regression.test", "name": "CU List Test A" },
+    { "user": "cu-t048@regression.test", "name": "CU List Test B" },
+    { "user": "cu-t051@regression.test", "name": "CU Toolbar Test" }
+  ]
+}

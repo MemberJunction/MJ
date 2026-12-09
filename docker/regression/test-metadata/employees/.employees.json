@@ -1,0 +1,1792 @@
+[
+  {
+    "fields": {
+      "FirstName": "Avery",
+      "LastName": "Castillo",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Director of Data",
+      "Email": "avery.castillo@aurora-analytics.example",
+      "Active": true,
+      "Phone": "555-0101"
+    },
+    "primaryKey": {
+      "ID": "AB791C20-21AD-4D77-862D-D629FB641C8B"
+    },
+    "relatedEntities": {
+      "MJ: Employee Skills": [
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Data Analysis"
+          },
+          "primaryKey": {
+            "ID": "E55F0B14-FDCD-5735-92A7-C1A3A4DBE577"
+          }
+        },
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=SQL"
+          },
+          "primaryKey": {
+            "ID": "7F253ECC-C9C7-5261-BD78-B8BD7CD65EC3"
+          }
+        },
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Public Speaking"
+          },
+          "primaryKey": {
+            "ID": "5FF94D35-1D4C-5609-835C-443F83283104"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Brooke",
+      "LastName": "Nakamura",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Senior Analyst",
+      "Email": "brooke.nakamura@aurora-analytics.example",
+      "Active": true,
+      "Phone": "555-0102",
+      "SupervisorID": "@lookup:MJ: Employees.Email=avery.castillo@aurora-analytics.example"
+    },
+    "primaryKey": {
+      "ID": "1AEACAD2-2BE6-5AD3-A64B-5656F2BD9BE2"
+    },
+    "relatedEntities": {
+      "MJ: Employee Skills": [
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Data Analysis"
+          },
+          "primaryKey": {
+            "ID": "9F024C94-F33D-5706-BD89-6F6A0E4D7269"
+          }
+        },
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Technical Writing"
+          },
+          "primaryKey": {
+            "ID": "C5D82D49-9ED3-5110-B881-89DCB72734BA"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Carlos",
+      "LastName": "Mendes",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Operations Manager",
+      "Email": "carlos.mendes@bluewater-logistics.example",
+      "Active": true,
+      "Phone": "555-0103"
+    },
+    "primaryKey": {
+      "ID": "53891C96-C089-5CE0-A8FC-D0D4E3E630C3"
+    },
+    "relatedEntities": {
+      "MJ: Employee Skills": [
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Project Management"
+          },
+          "primaryKey": {
+            "ID": "16A43762-701D-56D7-9326-7D279AB17B11"
+          }
+        },
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Vendor Management"
+          },
+          "primaryKey": {
+            "ID": "5569E1E0-2CFB-5882-81A5-67EF4FEC3669"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Dalia",
+      "LastName": "Hassan",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Plant Supervisor",
+      "Email": "dalia.hassan@cobalt-manufacturing.example",
+      "Active": true,
+      "Phone": "555-0104"
+    },
+    "primaryKey": {
+      "ID": "5EF3EBDC-B62E-5265-BAFA-7B0A881E90F7"
+    },
+    "relatedEntities": {
+      "MJ: Employee Skills": [
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Budgeting"
+          },
+          "primaryKey": {
+            "ID": "1260C176-0811-5F92-BCB0-26F659166CF1"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ethan",
+      "LastName": "Brooks",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Managing Editor",
+      "Email": "ethan.brooks@driftwood-media.example",
+      "Active": true,
+      "Phone": "555-0105"
+    },
+    "primaryKey": {
+      "ID": "EDF8DE71-DF96-5116-98DC-89486C9F0553"
+    },
+    "relatedEntities": {
+      "MJ: Employee Skills": [
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Technical Writing"
+          },
+          "primaryKey": {
+            "ID": "E13D711C-D014-5A20-9162-BFE91126E6F0"
+          }
+        },
+        {
+          "fields": {
+            "EmployeeID": "@parent:ID",
+            "SkillID": "@lookup:MJ: Skills.Name=Public Speaking"
+          },
+          "primaryKey": {
+            "ID": "5B606B70-A19E-561D-A6AF-CC5D9B466840"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Farah",
+      "LastName": "Qureshi",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Junior Analyst",
+      "Email": "farah.qureshi@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=avery.castillo@aurora-analytics.example"
+    },
+    "primaryKey": {
+      "ID": "046B75F8-4559-5600-90A9-E09AFB58ACA9"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Gideon",
+      "LastName": "Park",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Dispatcher",
+      "Email": "gideon.park@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "B94EB0AE-364E-47D7-BFE9-ADDF37C5DBA9"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Hana",
+      "LastName": "Kimura",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Clinic Coordinator",
+      "Email": "hana.kimura@evergreen-health.example",
+      "Active": true
+    },
+    "primaryKey": {
+      "ID": "DD11E8DD-4C45-4FE1-ACED-74C67943EDF9"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ivan",
+      "LastName": "Petrov",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Machinist",
+      "Email": "ivan.petrov@cobalt-manufacturing.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "7E37B4A8-701D-51E4-866B-7FACCBDA5BAC"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Aaron",
+      "LastName": "Kaplan",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Analyst",
+      "Email": "aaron.kaplan@aurora-analytics.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "BCEDF68F-55EA-585F-92F7-A9CD1CD00650"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Yusuf",
+      "LastName": "Gallagher",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Account Manager",
+      "Email": "yusuf.gallagher@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "10DD5BF6-CFD3-5DA5-9BFA-EA900767AAAD"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Samir",
+      "LastName": "Fofana",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Coordinator",
+      "Email": "samir.fofana@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "D421C315-8249-508A-B7C6-066D9494490B"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Elias",
+      "LastName": "Rahman",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Engineer",
+      "Email": "elias.rahman@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "3F3991D6-D0E6-5719-B93B-8FAA995CF836"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Valerie",
+      "LastName": "Pereira",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Specialist",
+      "Email": "valerie.pereira@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "5565ADCC-DF14-57F5-BF16-19D47B2BD6DC"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Yusuf",
+      "LastName": "Lindqvist",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Technician",
+      "Email": "yusuf.lindqvist@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "74964BBB-55EF-50EA-A4F4-BA30FFD131C4"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Bianca",
+      "LastName": "Gallagher",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Team Lead",
+      "Email": "bianca.gallagher@bluewater-logistics.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "AB78BDE2-AE54-586C-9DBE-850765AD7CEA"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Kenji",
+      "LastName": "Abbott",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Planner",
+      "Email": "kenji.abbott@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "ED51AF9A-7012-5C9D-84C6-6D2F696E5F0D"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Aaron",
+      "LastName": "Dimitrov",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Analyst",
+      "Email": "aaron.dimitrov@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "5A4A16D5-5FCC-5FCE-A8EA-88B9A576AC60"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Bianca",
+      "LastName": "Jovanovic",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Account Manager",
+      "Email": "bianca.jovanovic@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "6E53FCBC-80FA-5D2F-8017-133BEFC38471"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ximena",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Coordinator",
+      "Email": "ximena.banerjee@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "D228078E-23B9-5566-AA9B-7844B100FE6B"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Elias",
+      "LastName": "Fofana",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Engineer",
+      "Email": "elias.fofana@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "43FEA93C-20A6-5C3F-BD5E-947DCA53FB7B"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Paige",
+      "LastName": "Hoang",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Specialist",
+      "Email": "paige.hoang@cobalt-manufacturing.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "16F0DA2A-39F3-5271-93DE-2D55AD719F08"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Helena",
+      "LastName": "Ibarra",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Technician",
+      "Email": "helena.ibarra@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "0189E59D-B6C9-5EF5-ACC1-CF1C919CADA1"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Isaac",
+      "LastName": "Rahman",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Team Lead",
+      "Email": "isaac.rahman@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "E2266935-3433-5AE2-A134-C422DEC36789"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Umar",
+      "LastName": "Silva",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Planner",
+      "Email": "umar.silva@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "72E23EC3-3164-5F32-88F6-EE85A1C92C00"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Wesley",
+      "LastName": "Gallagher",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Analyst",
+      "Email": "wesley.gallagher@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "D85AB200-47BD-594B-A620-ACAB90C0BE7F"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ximena",
+      "LastName": "Rahman",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Account Manager",
+      "Email": "ximena.rahman@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "021AE6E6-F8BF-5B85-AB3F-F071D4CA2317"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Rosa",
+      "LastName": "Hoang",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Coordinator",
+      "Email": "rosa.hoang@driftwood-media.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "B2B13080-18AD-59AA-83CD-ED011D60CAA8"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Omar",
+      "LastName": "Abbott",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Engineer",
+      "Email": "omar.abbott@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "B09EBF01-3713-5269-8602-B394D3904FEF"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Samir",
+      "LastName": "Tanaka",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Specialist",
+      "Email": "samir.tanaka@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "87B30511-8C5C-53F2-BED8-2244099F253F"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Mateo",
+      "LastName": "Dimitrov",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Technician",
+      "Email": "mateo.dimitrov@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "7BADDA7B-11C6-59A2-BE3B-B62712641530"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Valerie",
+      "LastName": "Quigley",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Team Lead",
+      "Email": "valerie.quigley@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "5A9339EA-8C51-587F-BC7E-E382CF68F925"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Tessa",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Planner",
+      "Email": "tessa.banerjee@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "7CF57CAF-8E8E-5C53-8CEE-FC700D698728"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Kenji",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Analyst",
+      "Email": "kenji.moreau@evergreen-health.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "3A8674F1-1237-5D38-83A5-AB0A7DB71F31"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Tessa",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Account Manager",
+      "Email": "tessa.moreau@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "8FC75095-C520-5CBC-862E-398CFE070D6C"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Leila",
+      "LastName": "Novak",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Coordinator",
+      "Email": "leila.novak@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "562F1957-778A-5483-A897-90E0566D0124"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Valerie",
+      "LastName": "Ibarra",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Engineer",
+      "Email": "valerie.ibarra@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "843B87F1-EB6B-5B81-A118-1438EB22E702"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Caleb",
+      "LastName": "Dimitrov",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Specialist",
+      "Email": "caleb.dimitrov@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "1DEEF92A-D368-57FC-AE1A-D2C13D08FC25"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Omar",
+      "LastName": "Gallagher",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Technician",
+      "Email": "omar.gallagher@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "057C3AC0-FFC0-5731-816F-50143E8527D2"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Rosa",
+      "LastName": "Rahman",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Team Lead",
+      "Email": "rosa.rahman@aurora-analytics.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "326B05E3-88DB-502A-8D1A-A4805CACD379"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Gabriel",
+      "LastName": "Eriksen",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Planner",
+      "Email": "gabriel.eriksen@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "194FACC1-8897-5048-BE4C-A035C67A390B"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Mateo",
+      "LastName": "Okoye",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Analyst",
+      "Email": "mateo.okoye@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "C2FC9495-B420-56A9-82E5-2F0CAE41F27F"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Rosa",
+      "LastName": "Kaplan",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Account Manager",
+      "Email": "rosa.kaplan@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "FFA4D15A-69A0-56DA-B384-B478EF94DACC"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ximena",
+      "LastName": "Dimitrov",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Coordinator",
+      "Email": "ximena.dimitrov@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "1ECA7123-93D0-5C52-A70A-5C40B819048D"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Umar",
+      "LastName": "Tanaka",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Engineer",
+      "Email": "umar.tanaka@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "175ADF70-2675-5952-A005-EE1BF30A87BB"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Tessa",
+      "LastName": "Silva",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Specialist",
+      "Email": "tessa.silva@bluewater-logistics.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "498AC47E-DA30-528D-9587-2368A980CDE2"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Umar",
+      "LastName": "Hoang",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Technician",
+      "Email": "umar.hoang@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "4882B9AD-73C9-5F63-ABAD-A09A3BF3E0FD"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Aaron",
+      "LastName": "Ibarra",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Team Lead",
+      "Email": "aaron.ibarra@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "3FD45402-31A3-5321-B8AB-F3BF5E6C8D68"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Paige",
+      "LastName": "Quigley",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Planner",
+      "Email": "paige.quigley@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "4D53F7A8-74C1-5E69-AB4A-8C18454C8221"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Quentin",
+      "LastName": "Fofana",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Analyst",
+      "Email": "quentin.fofana@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "AE5F0F2D-AF01-58BC-8815-AF6975A4C40D"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Samir",
+      "LastName": "Novak",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Account Manager",
+      "Email": "samir.novak@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "F828BAD0-DEFB-5162-96F1-4B50F4876EB2"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Omar",
+      "LastName": "Tanaka",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Coordinator",
+      "Email": "omar.tanaka@cobalt-manufacturing.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "13222C42-494B-5439-A51F-856D8BBC4900"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Isaac",
+      "LastName": "Cruz",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Engineer",
+      "Email": "isaac.cruz@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "EFED7B48-8861-5431-BA8F-A4EEE16EABA7"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Umar",
+      "LastName": "Okoye",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Specialist",
+      "Email": "umar.okoye@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "3287AEB5-4E8C-58FA-8148-2DD1A36A509F"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Yusuf",
+      "LastName": "Eriksen",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Technician",
+      "Email": "yusuf.eriksen@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "14AAF9C1-E9BC-5351-B1B9-8983AD52F051"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Quentin",
+      "LastName": "Eriksen",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Team Lead",
+      "Email": "quentin.eriksen@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "C201D44D-B524-5805-83C0-53AFB4140ED8"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Bianca",
+      "LastName": "Tanaka",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Planner",
+      "Email": "bianca.tanaka@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "D750A852-8547-5F4A-88DF-F758A9CCC677"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Fiona",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Analyst",
+      "Email": "fiona.banerjee@driftwood-media.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "0F6CE835-1B3E-5B8E-B9F4-8952D843AC36"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Leila",
+      "LastName": "Hoang",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Account Manager",
+      "Email": "leila.hoang@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "F4EE1B30-FB57-522A-A73A-3FD9C84ACA95"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Helena",
+      "LastName": "Jovanovic",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Coordinator",
+      "Email": "helena.jovanovic@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "55F6E6A3-C9E1-4904-A680-34B489CC803B"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Quentin",
+      "LastName": "Abbott",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Engineer",
+      "Email": "quentin.abbott@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "430BBA4A-A6B2-588D-9D02-31B23BB74BEE"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Samir",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Specialist",
+      "Email": "samir.moreau@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "D79FACF9-8EB7-56A6-B60D-25A67EF16018"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ximena",
+      "LastName": "Tanaka",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Technician",
+      "Email": "ximena.tanaka@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "DFC31392-B0AD-59B0-95FF-35320DBDE048"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Isaac",
+      "LastName": "Pereira",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Team Lead",
+      "Email": "isaac.pereira@evergreen-health.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "DB473564-44C3-5D8A-90E4-7B227E24CA7B"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Quentin",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Planner",
+      "Email": "quentin.moreau@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "9CFFC4BD-B343-5584-BD1C-80B58847E2F8"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Omar",
+      "LastName": "Lindqvist",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Analyst",
+      "Email": "omar.lindqvist@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "9F71BD89-4685-56D2-AA87-369F6130552F"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ximena",
+      "LastName": "Gallagher",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Account Manager",
+      "Email": "ximena.gallagher@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "017F3655-9264-5C58-A9C4-86AD1AA68407"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Samir",
+      "LastName": "Kaplan",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Coordinator",
+      "Email": "samir.kaplan@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "09710B2A-53A6-5B46-A07F-2AE372931067"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Umar",
+      "LastName": "Eriksen",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Engineer",
+      "Email": "umar.eriksen@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "A4DDD6BE-B2FC-5FC0-ACA5-E0614180AAC6"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Omar",
+      "LastName": "Okoye",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Specialist",
+      "Email": "omar.okoye@aurora-analytics.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "5E63289E-BC6C-5B89-BB19-15CBD87C837A"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Valerie",
+      "LastName": "Eriksen",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Technician",
+      "Email": "valerie.eriksen@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "1D93C1AD-C052-5E6F-9206-7850871FABD7"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Bianca",
+      "LastName": "Ibarra",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Team Lead",
+      "Email": "bianca.ibarra@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "F0810866-D693-575F-B549-D591A413EE3E"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Jasmine",
+      "LastName": "Eriksen",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Planner",
+      "Email": "jasmine.eriksen@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "CE0BC3BA-4F4A-54C8-8E58-D557695858FF"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Nadia",
+      "LastName": "Dimitrov",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Analyst",
+      "Email": "nadia.dimitrov@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "9DA95BA0-5FA7-5EE0-B3E7-9D71570CA23C"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Samir",
+      "LastName": "Eriksen",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Account Manager",
+      "Email": "samir.eriksen@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "C67798D3-0DAC-5A53-B0BC-CE92E6DC76A2"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Rosa",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Coordinator",
+      "Email": "rosa.moreau@bluewater-logistics.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "B874FD18-B59A-56B3-9A77-D3388701007F"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Gabriel",
+      "LastName": "Pereira",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Engineer",
+      "Email": "gabriel.pereira@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "3AB93A74-CBBE-56FB-BBFD-3D1AF7F62DAF"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Tessa",
+      "LastName": "Abbott",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Specialist",
+      "Email": "tessa.abbott@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "8A7805F1-1BD8-5026-BCAD-EA078301CC55"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Paige",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Technician",
+      "Email": "paige.banerjee@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "29174746-33A6-5F84-A769-CB8C5E98CAD0"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Gabriel",
+      "LastName": "Rahman",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Team Lead",
+      "Email": "gabriel.rahman@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "86D20AEB-07F2-504E-BDBE-27E2D9850C24"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Elias",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Planner",
+      "Email": "elias.banerjee@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "18E3E610-8CDA-5633-893D-9729E970B406"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Valerie",
+      "LastName": "Jovanovic",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Analyst",
+      "Email": "valerie.jovanovic@cobalt-manufacturing.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "1D435F6D-F7CA-5BFD-8D78-E96F5D7AC506"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Caleb",
+      "LastName": "Novak",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Account Manager",
+      "Email": "caleb.novak@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "363E262B-EFDE-53B1-9327-6579A28C833B"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Aaron",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Coordinator",
+      "Email": "aaron.banerjee@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "17D6991B-D8BB-5AA0-9783-BEFB0E4DB740"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Yusuf",
+      "LastName": "Ibarra",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Engineer",
+      "Email": "yusuf.ibarra@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "E7A88905-CC5B-56C5-8DE9-8A535E35D86D"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Aaron",
+      "LastName": "Cruz",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Specialist",
+      "Email": "aaron.cruz@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "F597C93A-7E34-5AFB-A932-77D427400682"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ximena",
+      "LastName": "Abbott",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Technician",
+      "Email": "ximena.abbott@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "79D2675C-E3AC-5DFD-A39B-C850C2FDC573"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Rosa",
+      "LastName": "Abbott",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Team Lead",
+      "Email": "rosa.abbott@driftwood-media.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "55C3618D-9181-5F23-89F0-3CD247BDF6A8"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Tessa",
+      "LastName": "Dimitrov",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Planner",
+      "Email": "tessa.dimitrov@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "A40C3A2B-20C2-5264-97FE-619F6DD3BFB5"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Helena",
+      "LastName": "Silva",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Analyst",
+      "Email": "helena.silva@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "22076307-B410-5EF0-AA4F-FE3625F00643"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Nadia",
+      "LastName": "Jovanovic",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Account Manager",
+      "Email": "nadia.jovanovic@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "8FD4AE42-9B55-582A-A99C-DCCBE36BCCD8"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Mateo",
+      "LastName": "Cruz",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Coordinator",
+      "Email": "mateo.cruz@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "DF0F57E9-0065-51E3-894D-6C42692F4928"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Valerie",
+      "LastName": "Rahman",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Engineer",
+      "Email": "valerie.rahman@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "EFD21810-D294-52C7-BCB0-93EE04EEFA79"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Caleb",
+      "LastName": "Pereira",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Specialist",
+      "Email": "caleb.pereira@evergreen-health.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "3DB85E67-A27B-596F-9C58-A66242579B78"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Wesley",
+      "LastName": "Hoang",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Technician",
+      "Email": "wesley.hoang@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "ABDFA86C-4794-5621-831F-4581CBE7A587"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Jasmine",
+      "LastName": "Abbott",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Team Lead",
+      "Email": "jasmine.abbott@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "649006C1-3990-5CBF-9FEC-9B0AC33308A6"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Yusuf",
+      "LastName": "Rahman",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Planner",
+      "Email": "yusuf.rahman@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "7D23FB11-2CA3-5C98-A62A-5BFEA75FDB5F"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Yusuf",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Analyst",
+      "Email": "yusuf.moreau@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "98F26184-10F7-5540-B49F-D25C395E4545"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Gabriel",
+      "LastName": "Abbott",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Account Manager",
+      "Email": "gabriel.abbott@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "79A50889-9CC6-5591-9A9D-B499FED52006"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Omar",
+      "LastName": "Pereira",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Coordinator",
+      "Email": "omar.pereira@aurora-analytics.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "69745E88-6016-5523-A992-13DECC4BB5F7"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Fiona",
+      "LastName": "Quigley",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Engineer",
+      "Email": "fiona.quigley@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "780E267A-C685-5967-B39C-167D5E768EC8"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Mateo",
+      "LastName": "Quigley",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Specialist",
+      "Email": "mateo.quigley@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "7B4BA9A9-C707-54DC-A094-16950B8A711B"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Isaac",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Technician",
+      "Email": "isaac.banerjee@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "4AAD37C3-63B0-5E2E-B79C-251D2A4F10DF"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Tessa",
+      "LastName": "Tanaka",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Team Lead",
+      "Email": "tessa.tanaka@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "7C020715-0F55-54C1-B3C2-E327953F5116"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Kenji",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Planner",
+      "Email": "kenji.banerjee@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "D767DA61-F6FA-5B96-8E67-288616553FD4"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Tessa",
+      "LastName": "Jovanovic",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Analyst",
+      "Email": "tessa.jovanovic@bluewater-logistics.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "3DF6CB6D-4EC9-54D6-BEEB-A8B9ED1EDD9F"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Fiona",
+      "LastName": "Rahman",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Account Manager",
+      "Email": "fiona.rahman@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "4D07EE70-2285-5F78-AEE2-B78FF60C0A3A"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Helena",
+      "LastName": "Banerjee",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Coordinator",
+      "Email": "helena.banerjee@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "E854F63A-F33D-5122-9F98-E1685CEC8EB8"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Ximena",
+      "LastName": "Ibarra",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Engineer",
+      "Email": "ximena.ibarra@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "A0EC36C8-CD29-527A-859A-BF86A4D52319"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Aaron",
+      "LastName": "Novak",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Specialist",
+      "Email": "aaron.novak@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "FC8861CE-EB4C-5882-8946-E2260F5F2E35"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Mateo",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Technician",
+      "Email": "mateo.moreau@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "DAE58097-5A56-5A5E-99BA-E3EAB5F587DB"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Paige",
+      "LastName": "Jovanovic",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Team Lead",
+      "Email": "paige.jovanovic@cobalt-manufacturing.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "0FAD1589-DB74-5E79-8E3F-0A5A6B13F293"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Paige",
+      "LastName": "Okoye",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Planner",
+      "Email": "paige.okoye@driftwood-media.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "BE09661A-7483-5779-9BF9-E82B046710FF"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Paige",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Analyst",
+      "Email": "paige.moreau@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "BDF45C8F-0705-5605-A015-E451D3510AC8"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Bianca",
+      "LastName": "Fofana",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Account Manager",
+      "Email": "bianca.fofana@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "F2E1B215-8CF3-551A-AEC1-37553092593A"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Bianca",
+      "LastName": "Eriksen",
+      "CompanyID": "@lookup:MJ: Companies.Name=Bluewater Logistics",
+      "Title": "Coordinator",
+      "Email": "bianca.eriksen@bluewater-logistics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=carlos.mendes@bluewater-logistics.example"
+    },
+    "primaryKey": {
+      "ID": "63DBBF06-0468-57F4-95D7-D726717DC1C3"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Jasmine",
+      "LastName": "Lindqvist",
+      "CompanyID": "@lookup:MJ: Companies.Name=Cobalt Manufacturing",
+      "Title": "Engineer",
+      "Email": "jasmine.lindqvist@cobalt-manufacturing.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "E8891F2E-3F67-57AC-8FDB-281874B69CCF"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Fiona",
+      "LastName": "Gallagher",
+      "CompanyID": "@lookup:MJ: Companies.Name=Driftwood Media",
+      "Title": "Specialist",
+      "Email": "fiona.gallagher@driftwood-media.example",
+      "Active": false,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "00E95EBA-E327-58D7-A591-72446A7630AB"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Samir",
+      "LastName": "Lindqvist",
+      "CompanyID": "@lookup:MJ: Companies.Name=Evergreen Health",
+      "Title": "Technician",
+      "Email": "samir.lindqvist@evergreen-health.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=dalia.hassan@cobalt-manufacturing.example"
+    },
+    "primaryKey": {
+      "ID": "2BDC533B-6181-5E7C-995A-F01FF4653793"
+    }
+  },
+  {
+    "fields": {
+      "FirstName": "Zoe",
+      "LastName": "Moreau",
+      "CompanyID": "@lookup:MJ: Companies.Name=Aurora Analytics",
+      "Title": "Team Lead",
+      "Email": "zoe.moreau@aurora-analytics.example",
+      "Active": true,
+      "SupervisorID": "@lookup:MJ: Employees.Email=ethan.brooks@driftwood-media.example"
+    },
+    "primaryKey": {
+      "ID": "74149DF6-264D-5C40-8031-EC5742537E44"
+    }
+  }
+]

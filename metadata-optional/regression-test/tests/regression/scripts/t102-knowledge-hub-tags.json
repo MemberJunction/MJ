@@ -1,0 +1,387 @@
+{
+  "TestId": "5AD5D62C-DED0-413B-A96B-77B529F58A99",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "087281b7",
+  "RecordedAt": "2026-12-02T08:10:57.333Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click the application switcher dropdown next to the logo to switch to Knowledge Hub.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'Knowledge Hub' is available at index 39. Clicking it to switch to the Knowledge Hub app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Knowledge Hub",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[35]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 1167,
+            "XMax": 778,
+            "YMax": 1246
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      }
+    },
+    {
+      "Instruction": "We are in the Knowledge Hub app. Next, I will click 'Tags' in the top navigation bar (index 4) to open the Tags section.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Tags",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 432,
+            "YMin": 13,
+            "XMax": 523,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Classify"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "We are on the Tags page. Next, I will click 'Taxonomy' (index 14) in the left navigation to go to the Taxonomy section for checkpoint 1 (taxonomy-tree).",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Taxonomy",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 189,
+            "XMax": 231,
+            "YMax": 224
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "We are on the Taxonomy Governance Tree View, and the 'follow-up' tag is selected with its stats (Items Tagged, Avg Weight, Children, Depth) and action toolbar (Add Child / Rename / Move / Merge Into..",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "type",
+        "Text": "genai-test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "e.g. \"GenAI\"",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[6]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 684,
+            "YMin": 1107,
+            "XMax": 920,
+            "YMax": 1140
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      },
+      "CheckpointsSeen": [
+        "taxonomy-tree"
+      ]
+    },
+    {
+      "Instruction": "We are on the Taxonomy Governance Tree View, and the 'follow-up' tag is selected with its stats (Items Tagged, Avg Weight, Children, Depth) and action toolbar (Add Child / Rename / Move / Merge Into..",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "+ Add",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[6]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1173,
+            "YMin": 1107,
+            "XMax": 1235,
+            "YMax": 1140
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We are on the Taxonomy Governance Tree View, and the 'follow-up' tag is selected with its stats (Items Tagged, Avg Weight, Children, Depth) and action toolbar (Add Child / Rename / Move / Merge Into..",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288,
+        "PointX": 896,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The synonym 'genai-test' now appears in the Synonyms list. I will click its Remove control (index 53) to remove it and complete the synonym-round-trip checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "span",
+          "Name": "Remove",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-body-interior[1]/div[1]/div[1]/div[1]/div[2]/div[6]/div[3]/span[2]",
+          "BoundingBox": {
+            "XMin": 1200,
+            "YMin": 662,
+            "XMax": 1224,
+            "YMax": 685
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "The 'Remove Synonym' confirmation dialog is open. I will click the 'Remove' button (index 40) to confirm removing 'genai-test'.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Remove",
+          "Selector": "xpath=/html/body[1]/mj-confirm-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "alertdialog:Remove Synonym",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 404,
+            "XMax": 562,
+            "YMax": 448
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "The synonym 'genai-test' has been removed and 'No synonyms yet.' is now displayed, completing the synonym-round-trip checkpoint. Next, I will click 'Health' (index 16) in the left navigation to procee",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Health",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[4]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 266,
+            "XMax": 231,
+            "YMax": 302
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      },
+      "CheckpointsSeen": [
+        "synonym-round-trip"
+      ]
+    },
+    {
+      "Instruction": "We are on the Tag Health section. I will click the 'Rebuild stale embeddings' button (index 17) to trigger the rebuild and verify it is accepted.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Rebuild stale embeddings",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 902,
+            "YMin": 176,
+            "XMax": 1130,
+            "YMax": 210
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "The 'Rebuild embeddings' confirmation dialog is open. I will click 'Confirm' (index 28) to start the rebuild.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Confirm",
+          "Selector": "xpath=/html/body[1]/mj-confirm-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "alertdialog:Rebuild embeddings",
+          "BoundingBox": {
+            "XMin": 460,
+            "YMin": 427,
+            "XMax": 561,
+            "YMax": 471
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    },
+    {
+      "Instruction": "The 'Rebuild embeddings' modal has closed after clicking Confirm, indicating the rebuild action was accepted. This completes the 'rebuild-embeddings' checkpoint. Next, I will click 'Overview' (index 1",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Overview\n0",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 149,
+            "XMax": 231,
+            "YMax": 187
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      },
+      "CheckpointsSeen": [
+        "rebuild-embeddings"
+      ]
+    },
+    {
+      "Instruction": "We are on the Overview section, which shows 0 unique tags across all content sources and 'No tags yet'. I will type 'test' into the 'Search tags...' box (index 17) to verify the search behavior on the",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Action": {
+        "Method": "type",
+        "Text": "test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search tags...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-tags-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 1047,
+            "YMin": 241,
+            "XMax": 1247,
+            "YMax": 272
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Tags",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "library-search-drilldown"
+  ]
+}

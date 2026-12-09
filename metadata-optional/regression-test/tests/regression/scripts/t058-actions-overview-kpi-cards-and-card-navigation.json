@@ -1,0 +1,128 @@
+{
+  "TestId": "B6F581A1-69C5-4B13-9EF5-FBC571D0C729",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "daf61544",
+  "RecordedAt": "2026-12-03T16:50:38.965Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am on the Home page. I need to open the application switcher dropdown next to the logo to switch to the 'Actions' application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open, and 'Actions' is listed as element [27]. I will click it to switch to the Actions application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Actions",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[23]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 811,
+            "XMax": 778,
+            "YMax": 890
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "The Actions Overview page has loaded with all KPI metric cards visible (Total Actions, Total Executions, Categories, AI Generated). Next, I will click the 'AI Generated' metric card [16] to verify tha",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "AI Generated: 2",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-actions-overview[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-surface[1]/div[1]/mj-stat-tile[4]",
+          "BoundingBox": {
+            "XMin": 966,
+            "YMin": 227,
+            "XMax": 1256,
+            "YMax": 346
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "Clicking 'AI Generated' worked: the 'Filters' button now displays a badge with '1'. Next, I will click the 'Total Actions' metric card [13] to clear the filters and verify the badge disappears.",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Total Actions: 667",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-actions-overview[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-surface[1]/div[1]/mj-stat-tile[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 228,
+            "XMax": 314,
+            "YMax": 347
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/actions/Overview",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

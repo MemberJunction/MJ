@@ -1,0 +1,370 @@
+{
+  "TestId": "902B51C8-8CB3-4EEE-ABCD-D156C89BBED1",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "a863aade",
+  "RecordedAt": "2026-12-02T07:34:11.124Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am on the Home page. I need to open the AI application using the application switcher dropdown next to the logo.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'AI' is visible under RECENT. I will click it to open the AI application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "AI",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 252
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      }
+    },
+    {
+      "Instruction": "We are in the AI application Overview page. There is an 'Open Analytics' button [12] right on the page. I will click it to open the Analytics section.",
+      "UrlBefore": "http://localhost:4200/app/ai/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Analytics",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-overview-hub[1]/div[1]/div[2]/mj-card[1]",
+          "BoundingBox": {
+            "XMin": 64,
+            "YMin": 317,
+            "XMax": 435,
+            "YMax": 575
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "We are in AI Analytics, currently on Model Performance. To exercise (1) section-switching, I will click 'Executive Summary' [12] in the left navigation rail, then next click another section like 'Cost",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Executive Summary",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 149,
+            "XMax": 231,
+            "YMax": 184
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "Executive Summary is now loaded. To complete (1) section-switching, I will click 'Cost & Budget' [16] in the left navigation rail and signal the 'section-switching' checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cost & Budget",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[5]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 299,
+            "XMax": 231,
+            "YMax": 335
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "We are now on Cost & Budget after switching from Executive Summary, completing (1) section-switching. Next, I will click the '30d' time-range chip [26] to exercise (2) time-range-chips.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "30d",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-chip[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1008,
+            "YMin": 241,
+            "XMax": 1057,
+            "YMax": 270
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      },
+      "CheckpointsSeen": [
+        "section-switching"
+      ]
+    },
+    {
+      "Instruction": "The 30d time-range chip is now active and the Cost & Budget metrics refreshed, completing (2) time-range-chips. Next, for (3) compare-toggle, Cost & Budget does not have a Compare button in its toolba",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Executive Summary",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 149,
+            "XMax": 231,
+            "YMax": 184
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      },
+      "CheckpointsSeen": [
+        "time-range-chips"
+      ]
+    },
+    {
+      "Instruction": "Executive Summary has the 'Compare' button [24] in its toolbar. I will click it to turn comparison mode on, then click it again next step to turn it off.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Compare",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1138,
+            "YMin": 176,
+            "XMax": 1247,
+            "YMax": 210
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "The Compare button [24] is now active (blue) and comparison deltas are visible. I will click Compare [24] again to turn comparison mode off, completing the compare-toggle checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Compare",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1138,
+            "YMin": 176,
+            "XMax": 1247,
+            "YMax": 210
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "The Compare button is now turned off (grey/unselected state). Next, I will click 'Model Performance' [15] in the left navigation rail to exercise its Sort By and Vendor filter controls.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Model Performance",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[4]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 261,
+            "XMax": 231,
+            "YMax": 297
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "We are now on the Model Performance section. I will click the 'Filters' button [24] to reveal the Sort By and Vendor filter controls.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-ai-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1145,
+            "YMin": 176,
+            "XMax": 1247,
+            "YMax": 210
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      },
+      "CheckpointsSeen": [
+        "compare-toggle"
+      ]
+    },
+    {
+      "Instruction": "The Filters popover is open, showing Sort By [28] and Vendor [29] comboboxes. I will click Sort By [28] to open its options and select a different sort order.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Sort By",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 944,
+            "YMin": 277,
+            "XMax": 1230,
+            "YMax": 315
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "The Sort By dropdown is open. I will click 'By Cost' [32] to change the sort order and observe the Model Performance Leaderboard update.",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "option",
+          "Name": "By Cost",
+          "Selector": "xpath=/html/body[1]/div[1]/div[2]/div[2]/div[1]/div[2]",
+          "Scope": "listbox:Sort By",
+          "BoundingBox": {
+            "XMin": 945,
+            "YMin": 356,
+            "XMax": 1229,
+            "YMax": 392
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/ai/Analytics",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "model-performance-controls"
+  ]
+}

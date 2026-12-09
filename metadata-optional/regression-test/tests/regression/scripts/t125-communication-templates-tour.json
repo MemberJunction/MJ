@@ -1,0 +1,240 @@
+{
+  "TestId": "B96D18C5-C3E1-420E-921D-3F0AC89AB3F3",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "c851fce9",
+  "RecordedAt": "2026-11-22T19:02:48.476Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click on the application switcher dropdown (current: Home) or the Communication app card to navigate to the Communication app.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application \u2014 current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher dialog is open with a 'Find an app...' input field focused (or available). I will type 'Communication' into the 'Find an app...' field (index 2) or click the Communication app",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "type",
+        "Text": "Communication",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Find an app",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Application launcher",
+          "BoundingBox": {
+            "XMin": 256,
+            "YMin": 113,
+            "XMax": 1000,
+            "YMax": 135
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "We are now in the Communication app! Next, we need to open its 'Templates' section. Looking at the top bar, we see 'New Message', 'Monitor', 'Logs', and 'More 3' button. Let's click 'More 3' or look f",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 671,
+            "YMin": 13,
+            "XMax": 786,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      }
+    },
+    {
+      "Instruction": "Click on 'Templates' in the opened 'More' dropdown (index 8) to navigate to the Templates section.",
+      "UrlBefore": "http://localhost:4200/app/communication/Monitor",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Templates",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 625,
+            "YMin": 96,
+            "XMax": 823,
+            "YMax": 133
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Monitor"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/communication/Templates"
+      }
+    },
+    {
+      "Instruction": "We are now on Communication -> Templates page! Checkpoint 1 'templates-search-filter' is reached. First, I will test the search input by typing 'Agent' to see cards narrow, then type a nonsense term '",
+      "UrlBefore": "http://localhost:4200/app/communication/Templates",
+      "Action": {
+        "Method": "type",
+        "Text": "Agent",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search templates...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 909,
+            "YMin": 159,
+            "XMax": 1132,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Templates"
+      }
+    },
+    {
+      "Instruction": "We are currently on checkpoint 'templates-search-filter'. Typing 'Agent' successfully filtered the template cards (e.g., ActionSmith Agent Prompt, Agent Completion - Email, etc.). Now, to complete the",
+      "UrlBefore": "http://localhost:4200/app/communication/Templates",
+      "Action": {
+        "Method": "type",
+        "Text": "zzzqqq",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search templates...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 909,
+            "YMin": 159,
+            "XMax": 1132,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Templates"
+      }
+    },
+    {
+      "Instruction": "We confirmed the 'No templates found matching your criteria' empty state for nonsense search 'zzzqqq'. Setting checkpointReached to 'templates-search-filter', then clearing search and clicking '+ New ",
+      "UrlBefore": "http://localhost:4200/app/communication/Templates",
+      "Action": {
+        "Method": "type",
+        "Text": "",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search templates...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 909,
+            "YMin": 159,
+            "XMax": 1132,
+            "YMax": 182
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Templates"
+      }
+    },
+    {
+      "Instruction": "We confirmed the 'No templates found matching your criteria' empty state for nonsense search 'zzzqqq'. Setting checkpointReached to 'templates-search-filter', then clearing search and clicking '+ New ",
+      "UrlBefore": "http://localhost:4200/app/communication/Templates",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Template",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-templates-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1118,
+            "YMin": 84,
+            "XMax": 1256,
+            "YMax": 117
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/communication/record/MJ:%20Templates/new"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/communication/record/MJ:%20Templates/new",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "new-template",
+    "templates-search-filter"
+  ]
+}

@@ -160,6 +160,49 @@ describe('dispatchRun tier selection', () => {
         expect(out.fellBackToLlm).toBe(false);
     });
 
+    it('CU_REPLAY_ALLOW_LLM_FALLBACK=false stops the fallback for a test that allows it', async () => {
+        process.env.CU_REPLAY_ALLOW_LLM_FALLBACK = 'false';
+        try {
+            const engine = new StubEngine(result('Failed', { diverged: 1 }), result('Completed'));
+            const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, params(), {}, ctx(fakeTest(scriptJson())));
+
+            expect(engine.runCalls).toBe(0);
+            expect(out.result.Status).toBe('Failed');
+            expect(out.fellBackToLlm).toBe(false);
+        } finally {
+            delete process.env.CU_REPLAY_ALLOW_LLM_FALLBACK;
+        }
+    });
+
+    it('CU_REPLAY_ALLOW_LLM_FALLBACK=false fails a test whose goal changed after its script was recorded, without the model', async () => {
+        process.env.CU_REPLAY_ALLOW_LLM_FALLBACK = 'false';
+        try {
+            const engine = new StubEngine(result('Completed'), result('Completed'));
+            const changed = params();
+            changed.Goal = 'log in, then open Settings';
+            const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, changed, {}, ctx(fakeTest(scriptJson())));
+
+            expect(engine.runCalls).toBe(0);
+            expect(engine.replayCalls).toBe(0);
+            expect(out.result.Status).toBe('Failed');
+            expect(out.result.FinalJudgeVerdict?.Reason).toContain('goal text changed');
+            expect(out.fellBackToLlm).toBe(false);
+        } finally {
+            delete process.env.CU_REPLAY_ALLOW_LLM_FALLBACK;
+        }
+    });
+
+    it('AllowLLMFallback:false fails a test whose goal changed after its script was recorded, without the model', async () => {
+        const config = { ...scriptJson(), AllowLLMFallback: false } as MJTestEntity_ITestConfiguration;
+        const engine = new StubEngine(result('Completed'), result('Completed'));
+        const changed = params();
+        changed.Goal = 'log in, then open Settings';
+        const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, changed, {}, ctx(fakeTest(config)));
+
+        expect(engine.runCalls).toBe(0);
+        expect(out.result.Status).toBe('Failed');
+    });
+
     it('leaves the stored script untouched when replay mutates the trace it was given', async () => {
         const test = fakeTest(scriptJson('#old'));
         class MutatingEngine extends StubEngine {
@@ -182,6 +225,21 @@ describe('dispatchRun tier selection', () => {
 
         expect(engine.replayCalls).toBe(0);
         expect(out.tier).toBe('llm');
+    });
+
+    it('CU_FORCE_TIER=llm runs the model from the start for a test that has a script', async () => {
+        process.env.CU_FORCE_TIER = 'llm';
+        try {
+            const engine = new StubEngine(result('Completed'), result('Completed'));
+            const out = await driver.dispatch(engine as unknown as MJComputerUseEngine, params(), {}, ctx(fakeTest(scriptJson())));
+
+            expect(engine.replayCalls).toBe(0);
+            expect(engine.runCalls).toBe(1);
+            expect(out.tier).toBe('llm');
+            expect(out.fellBackToLlm).toBe(false);
+        } finally {
+            delete process.env.CU_FORCE_TIER;
+        }
     });
 });
 
@@ -229,10 +287,10 @@ describe('maybeRecordScript gating', () => {
         expect(test.ConfigurationObject?.ReplayScript?.Steps[0].Action.Target?.Selector).toBe('#old');
     });
 
-    it('a green fallback lands in the PENDING slot, leaving the promoted script alone', async () => {
+    it('does not record a green fallback, because the model started from what the failed replay left', async () => {
         const test = fakeTest(scriptJson());
         await driver.record(recordArgs(test, { tier: 'llm', fellBackToLlm: true }));
-        expect(test.ConfigurationObject?.PendingReplayScript).toBeDefined();
+        expect(test.ConfigurationObject?.PendingReplayScript).toBeUndefined();
         expect(test.ConfigurationObject?.ReplayScript?.Steps[0].Action.Target?.Selector).toBe('#old');
     });
 

@@ -62,15 +62,15 @@
       "MJ: List Categories": [
         {
           "fields": {
-            "Name": "My Members",
-            "Description": "Curated lists of members I follow",
+            "Name": "My Employees",
+            "Description": "Lists of employees I follow",
             "UserID": "@parent:ID"
           }
         },
         {
           "fields": {
-            "Name": "Events",
-            "Description": "Events I'm tracking or attending",
+            "Name": "Companies",
+            "Description": "Companies I work with",
             "UserID": "@parent:ID"
           }
         }
@@ -78,73 +78,74 @@
       "MJ: Lists": [
         {
           "fields": {
-            "Name": "VIP Members",
-            "Description": "Members flagged as VIP for outreach",
+            "Name": "Key Employees",
+            "Description": "Employees I contact most",
             "UserID": "@parent:ID",
-            "EntityID": "@lookup:MJ: Entities.Name=Members",
-            "CategoryID": "@lookup:MJ: List Categories.Name=My Members&UserID=@parent:ID"
+            "EntityID": "@lookup:MJ: Entities.Name=MJ: Employees",
+            "CategoryID": "@lookup:MJ: List Categories.Name=My Employees&UserID=@parent:ID"
           }
         },
         {
           "fields": {
-            "Name": "Recent Sign-ups",
-            "Description": "Members who joined in the last 30 days",
+            "Name": "New Hires",
+            "Description": "Employees who started this quarter",
             "UserID": "@parent:ID",
-            "EntityID": "@lookup:MJ: Entities.Name=Members",
-            "CategoryID": "@lookup:MJ: List Categories.Name=My Members&UserID=@parent:ID"
+            "EntityID": "@lookup:MJ: Entities.Name=MJ: Employees",
+            "CategoryID": "@lookup:MJ: List Categories.Name=My Employees&UserID=@parent:ID"
           }
         },
         {
           "fields": {
-            "Name": "Spring Events",
-            "Description": "Events scheduled for the Spring season",
+            "Name": "Partner Companies",
+            "Description": "Companies in the partner program",
             "UserID": "@parent:ID",
-            "EntityID": "@lookup:MJ: Entities.Name=Events",
-            "CategoryID": "@lookup:MJ: List Categories.Name=Events&UserID=@parent:ID"
+            "EntityID": "@lookup:MJ: Entities.Name=MJ: Companies",
+            "CategoryID": "@lookup:MJ: List Categories.Name=Companies&UserID=@parent:ID"
           }
         }
       ],
       "MJ: User View Categories": [
         {
           "fields": {
-            "Name": "Members Views",
+            "Name": "Employee Views",
             "UserID": "@parent:ID",
-            "EntityID": "@lookup:MJ: Entities.Name=Members"
+            "EntityID": "@lookup:MJ: Entities.Name=MJ: Employees"
           }
         }
       ],
       "MJ: User Views": [
         {
           "fields": {
-            "Name": "All Active Members",
-            "Description": "Members where IsActive = 1, sorted by JoinDate desc",
+            "Name": "Active Employees",
+            "Description": "Employees where Active is on",
             "UserID": "@parent:ID",
-            "EntityID": "@lookup:MJ: Entities.Name=Members",
-            "CategoryID": "@lookup:MJ: User View Categories.Name=Members Views&UserID=@parent:ID",
+            "EntityID": "@lookup:MJ: Entities.Name=MJ: Employees",
+            "CategoryID": "@lookup:MJ: User View Categories.Name=Employee Views&UserID=@parent:ID",
             "IsShared": false,
             "IsDefault": true,
-            "WhereClause": "IsActive = 1"
+            "WhereClause": "Active = 1"
           }
         },
         {
           "fields": {
-            "Name": "All Members",
-            "Description": "Default view of all members",
+            "Name": "All Employees",
+            "Description": "All employees",
             "UserID": "@parent:ID",
-            "EntityID": "@lookup:MJ: Entities.Name=Members",
-            "CategoryID": "@lookup:MJ: User View Categories.Name=Members Views&UserID=@parent:ID",
+            "EntityID": "@lookup:MJ: Entities.Name=MJ: Employees",
+            "CategoryID": "@lookup:MJ: User View Categories.Name=Employee Views&UserID=@parent:ID",
             "IsShared": false,
             "IsDefault": false
           }
         },
         {
           "fields": {
-            "Name": "Upcoming Events",
-            "Description": "Events with StartDate in the future",
+            "Name": "Companies With A Website",
+            "Description": "Companies that have a website",
             "UserID": "@parent:ID",
-            "EntityID": "@lookup:MJ: Entities.Name=Events",
+            "EntityID": "@lookup:MJ: Entities.Name=MJ: Companies",
             "IsShared": false,
-            "IsDefault": false
+            "IsDefault": false,
+            "WhereClause": "Website IS NOT NULL"
           }
         }
       ],
@@ -160,8 +161,8 @@
         {
           "fields": {
             "UserID": "@parent:ID",
-            "Title": "VIP Members list updated",
-            "Message": "5 new members were added to your 'VIP Members' list automatically based on recent activity.",
+            "Title": "Key Employees list updated",
+            "Message": "5 employees were added to your 'Key Employees' list automatically based on recent activity.",
             "Unread": true
           }
         },
@@ -174,6 +175,9 @@
           }
         }
       ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Users.Email=computeruse@bluecypress.io?create&Name=computeruse@bluecypress.io&Type=User"
     }
   }
 ]

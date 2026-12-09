@@ -10,6 +10,8 @@
  *   - each test has a primaryKey UUID, the Computer Use TypeID, a Description, a Status, an
  *     InputDefinition goal and startUrl, judge criteria (judgeValidationCriteria or checkpoints),
  *     and Tags with exactly one of P0-P3 plus `regression`;
+ *   - each `app:<name>` tag names an Open App in `open-apps.json` of the suite folder, and a test whose goal
+ *     names an entity of one of those apps has the tag of that app;
  *   - every `@file:` reference in a test's Configuration resolves, and every file under
  *     `tests/regression/scripts/` is referenced by a test;
  *   - no Computer Use test record lives under `metadata/tests/`.
@@ -33,6 +35,9 @@ export const TESTS_DIR = `${TESTS_ENTITY_DIR}/regression`;
 export const SCRIPTS_DIR = `${TESTS_DIR}/scripts`;
 export const SUITE_FILE = `${SUITE_DIR}/test-suites/.regression-suite.json`;
 export const LEAK_DIR = 'metadata/tests';
+/** The Open Apps a test can need: `{ Apps: { <app name>: { EntityPrefix } } }`. */
+export const APPS_FILE = `${SUITE_DIR}/open-apps.json`;
+const APP_TAG_PREFIX = 'app:';
 
 const COMPUTER_USE_TYPE = '@lookup:MJ: Test Types.Name=Computer Use';
 const MEMBER_ENTITY = 'MJ: Test Suite Tests';
@@ -109,8 +114,35 @@ function recordId(record) {
     return UUID_RE.test(id) ? id.toUpperCase() : null;
 }
 
+/** The Open Apps of the suite by name, or an empty object when the suite has no app file. */
+function readApps(repoRoot, problems) {
+    if (!existsSync(join(repoRoot, APPS_FILE))) return {};
+    const parsed = readJson(join(repoRoot, APPS_FILE));
+    if (parsed.error || !isPlainObject(parsed.value?.Apps)) {
+        problems.push(`${APPS_FILE}: must be a JSON object with an "Apps" object`);
+        return {};
+    }
+    return parsed.value.Apps;
+}
+
+/** Checks the `app:` tags of one test against the known apps and the entities its goal names. */
+function checkAppTags(rel, tags, input, apps, problems) {
+    const known = Object.keys(apps).sort();
+    const named = tags.filter((t) => t.startsWith(APP_TAG_PREFIX)).map((t) => t.slice(APP_TAG_PREFIX.length));
+    for (const name of named) {
+        if (!Object.hasOwn(apps, name)) problems.push(`${rel}: ${APP_TAG_PREFIX}${name} is not a known Open App (known: ${known.join(', ')})`);
+    }
+    const text = `${input?.goal ?? ''} ${input?.startUrl ?? ''}`.replaceAll('%20', ' ');
+    for (const name of known) {
+        const prefix = `${apps[name].EntityPrefix}: `;
+        if (apps[name].EntityPrefix && text.includes(prefix) && !named.includes(name)) {
+            problems.push(`${rel}: the goal names an entity of ${name} ("${prefix}") but Tags has no ${APP_TAG_PREFIX}${name}`);
+        }
+    }
+}
+
 /** Checks one test record. Returns its summary, or null when it has no fields. */
-function checkTestRecord(rel, numberText, record, problems) {
+function checkTestRecord(rel, numberText, record, apps, problems) {
     const fields = record?.fields;
     if (!isPlainObject(fields)) {
         problems.push(`${rel}: missing "fields"`);
@@ -133,6 +165,15 @@ function checkTestRecord(rel, numberText, record, problems) {
     } else {
         if (!isNonEmptyString(input.goal)) problems.push(`${rel}: InputDefinition.goal is empty`);
         if (!isNonEmptyString(input.startUrl)) problems.push(`${rel}: InputDefinition.startUrl is empty`);
+        const devUser = `cu-t${numberText}@regression.test`;
+        const bindings = Array.isArray(input.auth?.bindings) ? input.auth.bindings : [];
+        const hasOwnUser = bindings.length === 1
+            && bindings[0]?.method?.Type === 'APIKey'
+            && bindings[0].method.HeaderName === 'X-MJ-Dev-User'
+            && bindings[0].method.Key === devUser;
+        if (!hasOwnUser) {
+            problems.push(`${rel}: InputDefinition.auth.bindings must hold one APIKey method with HeaderName "X-MJ-Dev-User" and Key "${devUser}" (each test logs in as its own user)`);
+        }
     }
 
     const expected = asObject(fields.ExpectedOutcomes);
@@ -147,6 +188,7 @@ function checkTestRecord(rel, numberText, record, problems) {
         problems.push(`${rel}: Tags must contain exactly one of P0, P1, P2, P3`);
     }
     if (!tags.includes('regression')) problems.push(`${rel}: Tags must contain "regression"`);
+    checkAppTags(rel, tags, input, apps, problems);
 
     if (!isPlainObject(fields.Configuration)) problems.push(`${rel}: Configuration must be a JSON object`);
 
@@ -161,6 +203,7 @@ function checkTestRecord(rel, numberText, record, problems) {
 
 function readTests(repoRoot, problems) {
     const tests = [];
+    const apps = readApps(repoRoot, problems);
     for (const entry of readdirSync(join(repoRoot, TESTS_DIR), { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
         const rel = `${TESTS_DIR}/${entry.name}`;
@@ -174,7 +217,7 @@ function readTests(repoRoot, problems) {
             problems.push(`${rel}: invalid JSON (${parsed.error})`);
             continue;
         }
-        const test = checkTestRecord(rel, match[1], parsed.value, problems);
+        const test = checkTestRecord(rel, match[1], parsed.value, apps, problems);
         if (test) tests.push(test);
     }
     return tests;

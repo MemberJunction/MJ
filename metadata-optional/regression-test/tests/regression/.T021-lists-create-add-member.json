@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T021 - Lists Create and Populate",
-    "Description": "Verifies that a new list can be created in the Lists app for the Members entity and that at least one Member record can be added to it and shown in the list.",
-    "InputDefinition": "{\n  \"goal\": \"Open the Lists app using the application switcher dropdown next to the logo (NOT the Ctrl+K search box). In the Lists section, use the Create list action to create a new list named 'Regression Test List 2' for the Members entity — when choosing the entity for the list, select the one named exactly 'Members' (NOT 'Memberships', 'Membership Types', or any other Member-prefixed entity). Then add at least one Member record to the list. Confirm success by reaching a state where the new list 'Regression Test List 2' exists and displays the added Member record. Pages can take 10-30s to load in this resource-constrained env - wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"A list named 'Regression Test List 2' was created for the Members entity\",\n    \"At least one Member record has been added to the list\",\n    \"The list view displays the added Member record (a populated row, not an empty list)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Verifies that a new list can be created in the Lists app for the Employees entity and that at least one Employees record can be added to it and shown in the list.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Lists app using the application switcher dropdown next to the logo (NOT the Ctrl+K search box). In the Lists section, use the Create list action to create a new list named 'Regression Test List 2' for the Employees entity \\u2014 when choosing the entity for the list, select the one named exactly 'Employees' (it can show as 'MJ: Employees'; NOT 'Employee Skills', 'Employee Roles', or any other similar entity). Then add at least one Employees record (for example Avery Castillo) to the list. Confirm success by reaching a state where the new list 'Regression Test List 2' exists and displays the added Employees record. Pages can take 10-30s to load in this resource-constrained env - wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t021@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"A list named 'Regression Test List 2' was created for the Employees entity\",\n    \"At least one Employees record has been added to the list\",\n    \"The list view displays the added Employees record (a populated row, not an empty list)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 50,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t021-lists-create-and-populate.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,lists",

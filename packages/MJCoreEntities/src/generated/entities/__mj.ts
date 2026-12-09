@@ -138422,6 +138422,8 @@ export interface MJTestEntity_IReplayScript {
     Steps: MJTestEntity_IReplayScriptStep[];
     /** Final goal-level deterministic assertions. */
     GoalPostconditions: MJTestEntity_IReplayScriptGoalPostcondition[];
+    /** Tour checkpoints the recording run confirmed on the screen after the last step. */
+    EndCheckpoints?: string[];
 }
 
 /** Viewport at record time. */
@@ -138439,12 +138441,16 @@ export interface MJTestEntity_IReplayScriptStep {
     Action: MJTestEntity_IReplayScriptAction;
     Precondition: MJTestEntity_IReplayScriptPrecondition;
     Postcondition?: MJTestEntity_IReplayScriptPostcondition;
+    /** Tour checkpoints the recording run confirmed on the screen at the start of this step. */
+    CheckpointsSeen?: string[];
 }
 
 /** The deterministic subset of browser actions a step can record — elements, never pixels. */
 export type MJTestEntity_IReplayScriptActionMethod =
     | 'click'
     | 'type'
+    | 'select'
+    | 'hover'
     | 'navigate'
     | 'keypress'
     | 'scroll'
@@ -138456,9 +138462,9 @@ export type MJTestEntity_IReplayScriptActionMethod =
 /** Only the fields relevant to {@link MJTestEntity_IReplayScriptAction.Method} are populated. */
 export interface MJTestEntity_IReplayScriptAction {
     Method: MJTestEntity_IReplayScriptActionMethod;
-    /** Target for click / type / scroll actions. */
+    /** Target for click / type / select / hover / scroll actions. */
     Target?: MJTestEntity_IReplayScriptTarget;
-    /** Text to type, possibly with `%placeholder%` variable tokens. */
+    /** Text to type, or the label of the option to choose (select); can hold `%placeholder%` variable tokens. */
     Text?: string;
     /** Key or chord to press. */
     Key?: string;
@@ -138469,8 +138475,16 @@ export interface MJTestEntity_IReplayScriptAction {
     /** 1 = single click, 2 = double. */
     ClickCount?: number;
     Button?: 'left' | 'right' | 'middle';
+    /** Modifier keys held during the click; absent for a plain click. */
+    Modifiers?: ('Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta')[];
     /** Wait duration in ms. */
     DurationMs?: number;
+    /** Scroll delta in pixels (scroll); positive is right / down. */
+    DeltaX?: number;
+    DeltaY?: number;
+    /** Point the scroll is made at, in the action space (scroll); absent for a page scroll. */
+    PointX?: number;
+    PointY?: number;
 }
 
 /**

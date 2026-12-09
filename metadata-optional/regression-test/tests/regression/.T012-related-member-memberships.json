@@ -1,10 +1,10 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
-    "Name": "T012 - Entity Form Related Records Member",
-    "Description": "Verifies a Member record form shows its related-records sections.",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'Members' entity grid \u2014 type 'Members' in the LEFT sidebar 'Search record types...' box and click the EXACT 'Members' match (not 'Board Members'/'Memberships'/etc.); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=Members. Then click a member row and click 'Open Full Record'. The Member form has MANY related-records sections (Memberships, Event Registrations, Invoices, Certifications, Enrollments, etc.). Scroll down the form to the related-records area and open/expand ANY ONE related section; verify it displays that member's related rows (or a valid empty-state). Opening any one related section satisfies the goal \u2014 you do NOT need a specific one. Pages can take 10-30s to load \u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"A Member record full form is open\",\n    \"At least one related-records section is shown with related rows or a valid empty-state\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Name": "T012 - Entity Form Related Records Employee",
+    "Description": "Verifies an Employees record form (Avery Castillo) shows its related-records sections.",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Employees' entity grid \\u2014 type 'Employees' in the LEFT sidebar 'Search record types...' box and click the EXACT 'Employees' match (not 'Employee Skills'/'Employee Roles'); if that is giving you trouble, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees. Type 'Castillo' in the grid's filter box ('Filter records...'), click the row for Avery Castillo, then click 'Open Full Record'. The Employees form has related-records sections (for example Employee Skills, and the employees she supervises). Open/expand ANY ONE related section; verify it displays her related rows (or a valid empty-state). Opening any one related section satisfies the goal \\u2014 you do NOT need a specific one. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t012@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"An Employees record full form (Avery Castillo) is open\",\n    \"At least one related-records section is shown with related rows (for example her skills Data Analysis, SQL, Public Speaking, or her reports Brooke Nakamura and Farah Qureshi) or a valid empty-state\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 50,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t012-entity-form-related-records-employee.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,related",

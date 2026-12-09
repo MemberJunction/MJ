@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T090 - Send Message And User Bubble Render",
-    "Description": "Exercises the full message-send round-trip (message-input onTextSubmitted -> conversation create -> message-list render + in-progress AI time-pill) — the primary write path of the chat feature.",
-    "InputDefinition": "{\n  \"goal\": \"Open the application switcher, choose 'Chat', wait for the workspace, and start a new conversation. Type a short message such as 'Hello, what can you help me with?' into the composer at the bottom and press Enter (or click the send button). Confirm the message is accepted: your typed text appears as a user message bubble in the conversation thread, and the app shows it is working on a response (a processing/typing indicator, a spinning status on the message, or an AI response beginning to appear). Seeing your message posted and the app begin processing is success — you do NOT need to wait for the full agent answer. Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "Exercises the full message-send round-trip (message-input onTextSubmitted -> conversation create -> message-list render + in-progress AI time-pill) \u2014 the primary write path of the chat feature.",
+    "InputDefinition": "{\n  \"goal\": \"Open the application switcher, choose 'Chat', wait for the workspace, and start a new conversation. Type a short message such as 'Hello, what can you help me with?' into the composer at the bottom and press Enter (or click the send button). Confirm the message is accepted: your typed text appears as a user message bubble in the conversation thread, and the app shows it is working on a response (a processing/typing indicator, a spinning status on the message, or an AI response beginning to appear). Seeing your message posted and the app begin processing is success \\u2014 you do NOT need to wait for the full agent answer. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t090@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The typed message posts and appears as a user message bubble in the thread\",\n    \"After sending, a processing/typing/working indicator or an AI response starting to render is visible\",\n    \"The composer clears or is disabled while processing (message was consumed, not left in the input)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t090-send-message-and-user-bubble-render.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,chat",

@@ -1,0 +1,259 @@
+{
+  "TestId": "9FC067DF-6E41-4A67-8345-2D89181188EC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "fd1e96c7",
+  "RecordedAt": "2026-12-02T08:26:26.563Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click the application switcher dropdown button next to the logo to find and switch to the Routines app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'Routines' is visible under RECENT at index [4]. Click it to switch to the Routines app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Routines",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 265
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "We are in the Routines app and the list is empty ('0 of 0 routines', 'No Routines Yet'). Per the instructions, if there are no routine cards at all, that is acceptable for routine-run-history. I will ",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "type",
+        "Text": "test",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search routines...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 927,
+            "YMin": 194,
+            "XMax": 1129,
+            "YMax": 217
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      },
+      "CheckpointsSeen": [
+        "routine-run-history"
+      ]
+    },
+    {
+      "Instruction": "We are in the Routines app and the list is empty ('0 of 0 routines', 'No Routines Yet'). Per the instructions, if there are no routine cards at all, that is acceptable for routine-run-history. I will ",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1154,
+            "YMin": 188,
+            "XMax": 1256,
+            "YMax": 222
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Filters popover is open with the Status combobox [14] showing 'All statuses'. Click it to open the status options.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Status",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 953,
+            "YMin": 289,
+            "XMax": 1239,
+            "YMax": 327
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "The Status dropdown is open. Click 'Active' [17] to select a status other than 'All statuses'.",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "option",
+          "Name": "Active",
+          "Selector": "xpath=/html/body[1]/div[1]/div[2]/div[2]/div[1]/div[2]",
+          "Scope": "listbox:Status",
+          "BoundingBox": {
+            "XMin": 954,
+            "YMin": 368,
+            "XMax": 1238,
+            "YMax": 404
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "Active status is now selected (Filters 1 badge is visible). Next, click 'Reset filters' [16] and clear the 'Search routines...' [11] input box to restore the unfiltered list, completing the routines-s",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 1125,
+            "YMin": 358,
+            "XMax": 1239,
+            "YMax": 387
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines/My%20Routines"
+      }
+    },
+    {
+      "Instruction": "Active status is now selected (Filters 1 badge is visible). Next, click 'Reset filters' [16] and clear the 'Search routines...' [11] input box to restore the unfiltered list, completing the routines-s",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search routines...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 901,
+            "YMin": 194,
+            "XMax": 1103,
+            "YMax": 217
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Active status is now selected (Filters 1 badge is visible). Next, click 'Reset filters' [16] and clear the 'Search routines...' [11] input box to restore the unfiltered list, completing the routines-s",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Active status is now selected (Filters 1 badge is visible). Next, click 'Reset filters' [16] and clear the 'Search routines...' [11] input box to restore the unfiltered list, completing the routines-s",
+      "UrlBefore": "http://localhost:4200/app/routines/My%20Routines",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Backspace"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/routines/My%20Routines",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "routines-search-filter"
+  ]
+}

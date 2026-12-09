@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { ComputerUseTrace, TraceStep } from '@memberjunction/computer-use';
 import {
     DEFAULT_CONSOLE_LOG_LEVEL,
     FailureSignals,
@@ -13,6 +14,8 @@ import {
     IsSevereBrowserFault,
     MergeComputerUseConfig,
     PartitionGatingOracles,
+    ReadReplayRunOverrides,
+    ResolveBrowserSession,
     RecordsReplayScript,
     ResolveReplayHeal,
     ReadSuiteComputerUseConfig,
@@ -431,6 +434,13 @@ describe('mergeComputerUseConfig (/ D7 precedence)', () => {
         expect(merged.generation).toEqual({ temperature: 0, effortLevel: 50 });
     });
 
+    it('merges judgeGeneration leaf by leaf, with the per-test leaf first', () => {
+        const suite = { judgeGeneration: { temperature: 0, effortLevel: 10 } };
+        const perTest: ComputerUseTestConfig = { judgeGeneration: { effortLevel: 50 } };
+        const merged = MergeComputerUseConfig(suite, perTest);
+        expect(merged.judgeGeneration).toEqual({ temperature: 0, effortLevel: 50 });
+    });
+
     it('per-test generation leaf overrides the same suite leaf', () => {
         const suite = { generation: { temperature: 0, effortLevel: 10 } };
         const perTest: ComputerUseTestConfig = { generation: { temperature: 0.7 } };
@@ -543,5 +553,60 @@ describe('ResolveRunValidationCriteria', () => {
     it('rejects a list whose weights are all 0', () => {
         expect(() => ResolveRunValidationCriteria([{ criterion: 'A', weight: 0 }]))
             .toThrow('ExpectedOutcomes.judgeValidationCriteria: Every criterion has weight 0, so none counts toward the score: give at least one a weight above 0');
+    });
+});
+
+describe('ReadReplayRunOverrides', () => {
+    it('returns no overrides when the variables are not set', () => {
+        expect(ReadReplayRunOverrides({})).toEqual({});
+    });
+
+    it('reads the fallback switch', () => {
+        expect(ReadReplayRunOverrides({ CU_REPLAY_ALLOW_LLM_FALLBACK: 'false' }).AllowLLMFallback).toBe(false);
+        expect(ReadReplayRunOverrides({ CU_REPLAY_ALLOW_LLM_FALLBACK: '0' }).AllowLLMFallback).toBe(false);
+        expect(ReadReplayRunOverrides({ CU_REPLAY_ALLOW_LLM_FALLBACK: 'TRUE' }).AllowLLMFallback).toBe(true);
+    });
+
+    it('reads the heal policy and ignores a value that is not a policy', () => {
+        expect(ReadReplayRunOverrides({ CU_REPLAY_HEAL: 'deterministic' }).ReplayHeal).toBe('deterministic');
+        expect(ReadReplayRunOverrides({ CU_REPLAY_HEAL: ' Off ' }).ReplayHeal).toBe('off');
+        expect(ReadReplayRunOverrides({ CU_REPLAY_HEAL: 'sometimes' }).ReplayHeal).toBeUndefined();
+    });
+
+    it('reads the recording switch', () => {
+        expect(ReadReplayRunOverrides({ CU_RECORD_REPLAY_SCRIPT: 'false' }).RecordReplayScript).toBe(false);
+        expect(ReadReplayRunOverrides({ CU_RECORD_REPLAY_SCRIPT: 'maybe' }).RecordReplayScript).toBeUndefined();
+    });
+
+    it('reads the forced tier and ignores a value that is not a tier', () => {
+        expect(ReadReplayRunOverrides({ CU_FORCE_TIER: ' LLM ' }).ForceTier).toBe('llm');
+        expect(ReadReplayRunOverrides({ CU_FORCE_TIER: 'replay-with-heal' }).ForceTier).toBe('replay-with-heal');
+        expect(ReadReplayRunOverrides({ CU_FORCE_TIER: 'model' }).ForceTier).toBeUndefined();
+    });
+});
+
+describe('ResolveBrowserSession', () => {
+    function scriptTyping(...texts: string[]): ComputerUseTrace {
+        const t = new ComputerUseTrace();
+        t.Steps = texts.map(text => {
+            const s = new TraceStep();
+            s.Action.Method = 'type';
+            s.Action.Text = text;
+            return s;
+        });
+        return t;
+    }
+
+    it('uses a context with no saved session when the script types a password variable', () => {
+        expect(ResolveBrowserSession({}, scriptTyping('%authUsername%', '%authPassword%'))).toBe('new-clean');
+    });
+
+    it('keeps the default context when the script has no login steps', () => {
+        expect(ResolveBrowserSession({}, scriptTyping('Rodriguez'))).toBe('new');
+        expect(ResolveBrowserSession({}, undefined)).toBe('new');
+    });
+
+    it('keeps a session strategy that the test sets', () => {
+        expect(ResolveBrowserSession({ browserSession: 'shared:suite' }, scriptTyping('%authPassword%'))).toBe('shared:suite');
     });
 });

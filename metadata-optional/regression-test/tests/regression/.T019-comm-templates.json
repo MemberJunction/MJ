@@ -3,7 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T019 - Communication Templates",
     "Description": "Verifies the Communication app's Templates section renders its template list and that opening a template shows its editor/detail view without crashing.",
-    "InputDefinition": "{\n  \"goal\": \"Using the application switcher dropdown next to the logo (NOT the Ctrl+K search box), open the Communication app, then open its Templates section. Confirm the templates list renders (it has many template rows), then open one template and confirm its editor/detail view appears showing the template's CONTENT — a 'Contents' section with the template Text (which may include mustache-style placeholder parameters written in double curly braces) and possibly a 'Template Includes' area. (These are MJ Templates whose body is the Contents/Text — there is NOT a separate 'subject'+'body' field pair, so do not look for those.) Pages can take 10-30s to load in this resource-constrained environment - wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/communication\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "InputDefinition": "{\n  \"goal\": \"Using the application switcher dropdown next to the logo (NOT the Ctrl+K search box), open the Communication app, then open its Templates section. Confirm the templates list renders (it has many template rows), then open one template and confirm its editor/detail view appears showing the template's CONTENT \\u2014 a 'Contents' section with the template Text (which may include mustache-style placeholder parameters written in double curly braces) and possibly a 'Template Includes' area. (These are MJ Templates whose body is the Contents/Text \\u2014 there is NOT a separate 'subject'+'body' field pair, so do not look for those.) Pages can take 10-30s to load in this resource-constrained environment - wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/communication\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t019@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"The Communication app is open with the Templates section selected\",\n    \"The templates list/grid renders (rows or a valid empty-state)\",\n    \"After opening a template, an editor/detail view shows the template's content (a 'Contents' section with template Text, possibly with {{ }} parameters or Template Includes)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t019-communication-templates.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,communication",

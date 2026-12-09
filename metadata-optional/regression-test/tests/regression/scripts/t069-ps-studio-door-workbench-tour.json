@@ -1,0 +1,503 @@
+{
+  "TestId": "6FC23A4B-28D8-421C-BE16-B080A00B329A",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "241b8ae1",
+  "RecordedAt": "2026-12-02T07:38:03.357Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click the application switcher dropdown next to the logo to open the list of applications and select Predictive Studio.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open and 'Predictive Studio' is visible at index [4] under RECENT. Clicking it to switch to Predictive Studio.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Predictive Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 265
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Predictions"
+      }
+    },
+    {
+      "Instruction": "We are in Predictive Studio on the Predictions tab. Next, I will click the 'Studio' nav item at index [4] to open the analyst workbench.",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Predictions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 471,
+            "YMin": 13,
+            "XMax": 578,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Predictions"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio"
+      }
+    },
+    {
+      "Instruction": "We are in Predictive Studio -> Studio on the Overview section. To complete checkpoint (1) studio-section-nav, I will click through internal sections in the left-nav, starting with 'Training Pipelines'",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Training Pipelines",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[4]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 392,
+            "XMax": 169,
+            "YMax": 424
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=pipelines"
+      }
+    },
+    {
+      "Instruction": "The main content area swapped from Overview to Training Pipelines (header subtitle and body changed). I will set checkpointReached to 'studio-section-nav' and click 'Algorithm Catalog' at index [16] t",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=pipelines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Algorithm Catalog",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[5]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 442,
+            "XMax": 169,
+            "YMax": 474
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=pipelines"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Experiments' in the left-nav to continue verifying section navigation for checkpoint (1) studio-section-nav.",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Experiments",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[6]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 507,
+            "XMax": 169,
+            "YMax": 539
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=experiments"
+      }
+    },
+    {
+      "Instruction": "Experiments loaded with 'No experiment sessions yet'. Clicking 'Compare Runs' at index [18] to finish verifying internal section navigation for (1) studio-section-nav, then we will navigate to Overvie",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=experiments",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Compare Runs",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[7]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 525,
+            "XMax": 169,
+            "YMax": 557
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=experiments"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=compare"
+      }
+    },
+    {
+      "Instruction": "We have clicked through Training Pipelines, Algorithm Catalog, Experiments, and Compare Runs, and confirmed the main content area swaps to a different panel each time. Setting checkpointReached to 'st",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=compare",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Overview",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 212,
+            "XMax": 169,
+            "YMax": 244
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=compare"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=home"
+      },
+      "CheckpointsSeen": [
+        "studio-section-nav"
+      ]
+    },
+    {
+      "Instruction": "Overview is active and renders the hero band ('Build a predictive model'), KPI strip (0 PUBLISHED, 0 ACTIVE EXPERIMENTS, — HIGHEST HOLDOUT AUC, 0 SCORED THIS WEEK), three entry-path cards ('Start from",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Browse catalog",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/as-split[1]/as-split-area[1]/section[1]/ps-home[1]/div[1]/div[2]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 579,
+            "YMin": 594,
+            "XMax": 732,
+            "YMax": 627
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Browse catalog' navigated to Algorithm Catalog, confirming the Overview entry-path card works. Now proceeding to checkpoint (3) training-pipelines by clicking 'Training Pipelines' [15] in th",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Training Pipelines",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[4]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 392,
+            "XMax": 169,
+            "YMax": 424
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=pipelines"
+      },
+      "CheckpointsSeen": [
+        "studio-overview",
+        "experiments-kanban"
+      ]
+    },
+    {
+      "Instruction": "Training Pipelines is open and shows the 'No training pipelines yet' empty state, satisfying checkpoint (4) pipeline-validate. Now clicking 'Algorithm Catalog' [16] in the left-nav to proceed to (5) a",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=pipelines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Algorithm Catalog",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[5]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 442,
+            "XMax": 169,
+            "YMax": 474
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=pipelines"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      },
+      "CheckpointsSeen": [
+        "training-pipelines",
+        "pipeline-validate"
+      ]
+    },
+    {
+      "Instruction": "We are on the Algorithm Catalog page. To test (5) algorithm-catalog-guide, I will click the 'Binary classification (yes/no)' scenario chip [19] to see the recommendation banner and card re-ranking/hig",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Binary classification (yes/no)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/as-split[1]/as-split-area[1]/section[1]/ps-catalog[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 215,
+            "YMin": 252,
+            "XMax": 435,
+            "YMax": 282
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Binary classification (yes/no)' displayed the recommendation banner ('For Binary classification (yes/no), your top pick(s): XGBoost') and re-ranked/highlighted XGBoost as Primary. Setting ch",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Clear",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/as-split[1]/as-split-area[1]/section[1]/ps-catalog[1]/div[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 215,
+            "YMin": 332,
+            "XMax": 274,
+            "YMax": 348
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Clear' reset the recommendation banner and card highlighting/order. Now proceeding to checkpoint (6) algorithm-catalog-detail by clicking 'Details' [26] on the LightGBM card.",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/as-split[1]/as-split-area[1]/section[1]/ps-catalog[1]/div[1]/div[2]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 223,
+            "YMin": 650,
+            "XMax": 319,
+            "YMax": 684
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      },
+      "CheckpointsSeen": [
+        "algorithm-catalog-guide"
+      ]
+    },
+    {
+      "Instruction": "Clicking 'Details' on the LightGBM card expanded the inline detail panel (visible below the buttons), satisfying checkpoint (6) algorithm-catalog-detail. Setting checkpointReached to 'algorithm-catalo",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/as-split[1]/as-split-area[1]/section[1]/ps-catalog[1]/div[1]/div[2]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 223,
+            "YMin": 635,
+            "XMax": 319,
+            "YMax": 669
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=catalog"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Details' on the LightGBM card expanded the inline detail panel (visible below the buttons), satisfying checkpoint (6) algorithm-catalog-detail. Setting checkpointReached to 'algorithm-catalo",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=catalog",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Experiments",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[6]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 507,
+            "XMax": 169,
+            "YMax": 539
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=experiments"
+      }
+    },
+    {
+      "Instruction": "Experiments is open and shows the 'No experiment sessions yet' empty state, satisfying checkpoint (7) experiments-kanban. Setting checkpointReached to 'experiments-kanban' and clicking 'Compare Runs' ",
+      "UrlBefore": "http://localhost:4200/app/predictive-studio/Studio?section=experiments",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Compare Runs",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-ps-studio-resource[1]/mj-page-body-interior[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/button[7]",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 525,
+            "XMax": 169,
+            "YMax": 557
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=experiments"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=compare"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/predictive-studio/Studio?section=compare",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "compare-runs",
+    "algorithm-catalog-detail"
+  ]
+}

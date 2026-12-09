@@ -1,0 +1,207 @@
+{
+  "TestId": "0E8B376E-9E55-43B8-B7D8-951E15A3E258",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "c208968d",
+  "RecordedAt": "2026-11-22T20:15:30.251Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are already in the Permissions app. We need to click 'Audit Log' link in the top/nav bar. Element [5] is link 'Audit Log'.",
+      "UrlBefore": "http://localhost:4200/app/permissions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Audit Log",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 605,
+            "YMin": 13,
+            "XMax": 726,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
+      }
+    },
+    {
+      "Instruction": "We are now on the Audit Log surface. We see 'No query yet' empty-state, confirming section (1) audit-timeline-query. We will click 'Query' to run the timeline query.",
+      "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-audit-log-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 499,
+            "XMax": 132,
+            "YMax": 543
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
+      }
+    },
+    {
+      "Instruction": "The 'From:' date input is focused. Typing into a date field directly via fill can fail if format is unexpected, so let's type digits '11012026' or choose a domain filter. Actually, let's select an opt",
+      "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Domain:",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-audit-log-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/select[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 197,
+            "XMax": 1256,
+            "YMax": 235
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
+      },
+      "CheckpointsSeen": [
+        "audit-timeline-query"
+      ]
+    },
+    {
+      "Instruction": "The 'From:' date input is focused. Typing into a date field directly via fill can fail if format is unexpected, so let's type digits '11012026' or choose a domain filter. Actually, let's select an opt",
+      "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ArrowDown"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The 'From:' date input is focused. Typing into a date field directly via fill can fail if format is unexpected, so let's type digits '11012026' or choose a domain filter. Actually, let's select an opt",
+      "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Enter"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Domain filter is currently set to 'AI Skill Permissions'. We need to click 'Query' [14] to execute the filtered query, then click 'Reset' [15] to reset filters back to defaults ('All domains', 'Any us",
+      "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-audit-log-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 498,
+            "XMax": 132,
+            "YMax": 542
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
+      }
+    },
+    {
+      "Instruction": "We set Domain to 'AI Skill Permissions'. Now we need to click 'Query' [14] to execute the filtered search (or confirm 'No audit entries found' / entries table), then click 'Reset' [15] to clear filter",
+      "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Query",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-audit-log-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 497,
+            "XMax": 132,
+            "YMax": 541
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
+      }
+    },
+    {
+      "Instruction": "We have set a non-default filter (Domain: AI Skill Permissions) and ran a Query, producing the 'No audit entries found' state. Now we click the 'Reset' button [15] to clear filters back to defaults ('",
+      "UrlBefore": "http://localhost:4200/app/permissions/Audit%20Log",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-audit-log-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 144,
+            "YMin": 499,
+            "XMax": 248,
+            "YMax": 543
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/permissions/Audit%20Log",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "audit-reset-filters"
+  ]
+}

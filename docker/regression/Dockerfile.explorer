@@ -7,6 +7,7 @@ FROM node:24-slim AS builder
 
 ARG AUTH0_DOMAIN
 ARG AUTH0_CLIENTID
+ARG EXPLORER_AUTH_TYPE=auth0
 
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential python3 \
     && rm -rf /var/lib/apt/lists/*
@@ -38,6 +39,20 @@ COPY docker/regression/.docker-generated/GeneratedEntities/ ./packages/Generated
 COPY docker/regression/scripts/ ./docker/regression/scripts/
 
 RUN NODE_OPTIONS=--max-old-space-size=8192 pnpm install --frozen-lockfile
+
+# Package step for the Open Apps pinned in open-apps.json (see scripts/open-apps.cjs). It needs
+# mj.config.cjs, because it writes dynamicPackages, entityPackageName and excludeSchemas into it.
+# GITHUB_TOKEN is a BuildKit secret (compose build.secrets), so it is in no image layer; without
+# it, public repos still install.
+COPY docker/MJAPI/docker.config.cjs ./mj.config.cjs
+COPY docker/regression/open-apps.json ./docker/regression/open-apps.json
+COPY docker/regression/scripts/open-apps.cjs ./docker/regression/scripts/open-apps.cjs
+COPY docker/regression/scripts/lib/open-apps-status.cjs ./docker/regression/scripts/lib/open-apps-status.cjs
+COPY docker/regression/scripts/lib/client-imports.cjs ./docker/regression/scripts/lib/client-imports.cjs
+COPY docker/regression/scripts/lib/app-package-pins.cjs ./docker/regression/scripts/lib/app-package-pins.cjs
+COPY .github/scripts/lib/open-app-gaps.mjs ./.github/scripts/lib/open-app-gaps.mjs
+RUN --mount=type=secret,id=github_token NODE_OPTIONS=--max-old-space-size=8192 node docker/regression/scripts/open-apps.cjs packages
+# The Explorer prebuild turns dynamicPackages.client into imports, so the build runs after this.
 
 # Generate environment.ts — GRAPHQL_URI must be an absolute URL because
 # graphql-request v7+ validates with new URL() which rejects relative paths.

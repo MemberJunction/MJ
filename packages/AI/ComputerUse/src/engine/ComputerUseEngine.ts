@@ -46,6 +46,7 @@ import {
     ActionExecutionResult,
     NavigateAction,
     ClickAction,
+    RefreshAction,
     ScrollAction,
     ElementInfo,
     InteractiveElement,
@@ -74,11 +75,20 @@ import { TraceUrlMatches, HashGoal } from './trace.js';
 import {
     PlanReplayActions,
     EvaluatePrecondition,
+    EntryUrlMatches,
+    ClassifyTargetIdentity,
+    DescribeReplayedStep,
+    REPLAY_STEP_NOT_DONE,
+    ReplayScreenshotDepth,
+    TargetIdentity,
     EvaluatePostcondition,
+    ExitUrlMatches,
+    SiteRootRedirectTarget,
     TargetSelector,
     ReresolveTarget,
     ShouldAcceptHeal,
     IsSelectorHealable,
+    WithVariableValues,
 } from './replay.js';
 import type { GuardResult } from './replay.js';
 import {
@@ -98,6 +108,8 @@ import {
     FindCheckpoint,
     CheckpointVisualCriteria,
     SelectCheckpointFrame,
+    SelectCheckpointWindowFrames,
+    VisualMetCheckpointNames,
     BuildFailureMemo,
 } from './verdict.js';
 import type { ComputerUseFailureReason } from '../types/results.js';
@@ -312,7 +324,7 @@ export class ComputerUseEngine {
         this.cancelled = false;
         this.abortController = new AbortController();
         this.activeParams = params;
-        const context = new RunContext(params);
+        const context = new RunContext(params, ReplayScreenshotDepth(params.ScreenshotHistoryDepth, trace.Steps.length));
         const replay = new ReplayInfo();
 
         this.log(`Replay starting — Test ${trace.TestId}, ${trace.Steps.length} recorded steps`);
@@ -325,7 +337,7 @@ export class ComputerUseEngine {
             await this.startTracingIfRequested(params);
             await this.runGlobalAuthCallback();
             await this.navigateToStartUrl(params, context);
-            result = await this.executeReplayLoop(trace, context, replay);
+            result = await this.executeReplayLoop(WithVariableValues(trace, params.VariableValues ?? {}), context, replay);
             return result;
         } catch (error) {
             if (error instanceof CancellationError) {
@@ -804,7 +816,10 @@ export class ComputerUseEngine {
                 const metBefore = CountMetCheckpoints(context.Params.Checkpoints, context.CheckpointState);
                 this.updateCheckpointLatches(context, step);
                 if (step.JudgeVerdict) {
-                    LatchVisualFromVerdict(context.Params.Checkpoints, context.CheckpointState, step.JudgeVerdict, stepNumber);
+                    const confirmedBefore = VisualMetCheckpointNames(context.Params.Checkpoints, context.CheckpointState);
+                    LatchVisualFromVerdict(context.Params.Checkpoints, context.CheckpointState, step.JudgeVerdict, stepNumber, step.JudgedCheckpoint);
+                    step.CheckpointsConfirmed = VisualMetCheckpointNames(context.Params.Checkpoints, context.CheckpointState)
+                        .filter(name => !confirmedBefore.includes(name));
                 }
                 // A newly-latched checkpoint IS progress, so the loop detectors
  // must start over. Without this, a tour dies on
@@ -1333,7 +1348,7 @@ export class ComputerUseEngine {
         // judge cost. A not-Done or absent verdict returns Failed so the driver
         // falls back to the LLM tier. Tours are scored on latch state instead.
         if (IsCheckpointRun(context.Params.Checkpoints)) {
-            return await this.buildReplayCheckpointResult(context, replay, trace.Steps.length);
+            return await this.buildReplayCheckpointResult(context, replay, trace);
         }
 
         if (context.Params.ValidationCriteria && context.Params.ValidationCriteria.length > 0) {
@@ -1392,11 +1407,12 @@ export class ComputerUseEngine {
 
     /**
      * Score a fully-replayed checkpoint tour from its latch state. Sections latched
-     * deterministically during replay; any checkpoint with still-pending visual
-     * criteria gets one end-state judge call narrowed to those criteria, skipped
-     * entirely when nothing is pending (so a URL-anchored tour replays with zero LLM
-     * cost). The synthesized verdict is always returned so the goal-completion
-     * oracle can't fall through to "no judge verdict available".
+     * deterministically during replay; each checkpoint with still-pending visual
+     * criteria is judged on its own frame, then on the frames between its neighbors
+     * and at the end state ({@link judgeReplayCheckpoints}). Nothing is judged when
+     * nothing is pending (so a URL-anchored tour replays with zero LLM cost). The
+     * synthesized verdict is always returned so the goal-completion oracle can't
+     * fall through to "no judge verdict available".
      *
      * Strict: passes iff every checkpoint is met, so a partial tour returns Failed
      * and the driver falls back to the LLM tier instead of false-passing.
@@ -1404,20 +1420,10 @@ export class ComputerUseEngine {
     private async buildReplayCheckpointResult(
         context: RunContext,
         replay: ReplayInfo,
-        stepNumber: number
+        trace: ComputerUseTrace
     ): Promise<ComputerUseResult> {
         const checkpoints = context.Params.Checkpoints ?? [];
-        await this.judgeCheckpointsAgainstOwnFrames(context, checkpoints);
-
-        const pendingVisual = UnlatchedVisualCriteria(checkpoints, context.CheckpointState);
-        if (pendingVisual.length > 0) {
-            const verdict = await this.judgeReplayEndState(context, stepNumber);
-            if (verdict) {
-                LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, stepNumber);
-            }
-        } else {
-            this.log(`Replay — all checkpoint sections latched deterministically; no judge call needed`);
-        }
+        await this.judgeReplayCheckpoints(context, checkpoints, trace);
 
         const verdict = SynthesizeCheckpointVerdict(checkpoints, context.CheckpointState);
         const allMet = AllCheckpointsMet(checkpoints, context.CheckpointState);
@@ -1454,26 +1460,122 @@ export class ComputerUseEngine {
      * the honest price of verifying N independent visual claims.
      *
      * A checkpoint with no URL anchor, or one the trajectory never reached, is
-     * left alone for the end-state pass that follows.
+     * left alone for the passes that follow. Records the frame step of each
+     * checkpoint confirmed here in `confirmedAt`, and returns the frame step of
+     * each own frame that did not confirm its checkpoint (by lower-case name).
      */
-    private async judgeCheckpointsAgainstOwnFrames(context: RunContext, checkpoints: RunCheckpoint[]): Promise<void> {
-        const frames = this.replayFrames(context);
-        if (frames.length === 0) {
-            return;
-        }
+    private async judgeCheckpointsAgainstOwnFrames(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        trace: ComputerUseTrace,
+        frames: ReplayFrame[],
+        confirmedAt: Map<string, number>
+    ): Promise<Map<string, number>> {
+        const rejectedAt = new Map<string, number>();
         const volatile = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
         for (const cp of checkpoints) {
-            if (CheckpointVisualCriteria(checkpoints, context.CheckpointState, cp.Name).length === 0) {
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
                 continue;   // nothing visual pending for this section
             }
-            const frame = SelectCheckpointFrame(cp, frames, volatile);
+            const frame = SelectCheckpointFrame(cp, frames, volatile, trace.Steps, trace.EndCheckpoints);
             if (!frame) {
-                continue;   // no URL anchor, or never reached — the end-state pass covers it
+                continue;   // no recorded step and no URL anchor, or never reached — the later passes cover it
             }
             const verdict = await this.judgeReplayFrame(context, frame, cp.Name);
             if (verdict) {
                 LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, frame.stepNumber, cp.Name);
-                this.log(`Replay — checkpoint "${cp.Name}" judged at its own frame (step ${frame.stepNumber}, ${frame.url})`);
+                this.log(`Replay — checkpoint "${cp.Name}" judged at its own frame (step ${frame.stepNumber}, ${frame.url}): Done=${verdict.Done}. ${verdict.Reason}`);
+            }
+            const outcome = this.hasPendingVisual(context, checkpoints, cp) ? rejectedAt : confirmedAt;
+            outcome.set(cp.Name.trim().toLowerCase(), frame.stepNumber);
+        }
+        return rejectedAt;
+    }
+
+    /**
+     * Judges the visual criteria of every checkpoint that replay did not latch.
+     *
+     * Each checkpoint is first judged on its own frame. A checkpoint that its own
+     * frame did not confirm is then judged on the frames between its neighbors in the
+     * tour, and then at the end state. A checkpoint with no frame of its own (for
+     * example one the recording run confirmed only at the end) is judged at the end
+     * state first, because the end state is the frame of the last section, and then
+     * on the frames between its neighbors. Checkpoints are taken in tour order, so the
+     * frame that confirms one checkpoint bounds the window of the next.
+     */
+    private async judgeReplayCheckpoints(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        trace: ComputerUseTrace
+    ): Promise<void> {
+        const frames = this.replayFrames(context);
+        const confirmedAt = new Map<string, number>();
+        const rejectedAt = await this.judgeCheckpointsAgainstOwnFrames(context, checkpoints, trace, frames, confirmedAt);
+        if (!checkpoints.some(cp => this.hasPendingVisual(context, checkpoints, cp))) {
+            this.log(`Replay — all checkpoint sections latched deterministically; no judge call needed`);
+            return;
+        }
+        for (const cp of checkpoints) {
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
+                continue;
+            }
+            const ownStep = rejectedAt.get(cp.Name.trim().toLowerCase());
+            if (ownStep !== undefined) {
+                await this.judgeCheckpointInWindow(context, checkpoints, cp, frames, confirmedAt, ownStep);
+            }
+            if (this.hasPendingVisual(context, checkpoints, cp)) {
+                await this.judgeCheckpointAtEndState(context, checkpoints, cp, trace.Steps.length);
+            }
+            if (ownStep === undefined && this.hasPendingVisual(context, checkpoints, cp)) {
+                await this.judgeCheckpointInWindow(context, checkpoints, cp, frames, confirmedAt);
+            }
+        }
+    }
+
+    /** True while a checkpoint has visual criteria that no judge call has confirmed. */
+    private hasPendingVisual(context: RunContext, checkpoints: RunCheckpoint[], cp: RunCheckpoint): boolean {
+        return CheckpointVisualCriteria(checkpoints, context.CheckpointState, cp.Name).length > 0;
+    }
+
+    /** Judges one checkpoint at the end state of the replay. */
+    private async judgeCheckpointAtEndState(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        cp: RunCheckpoint,
+        stepNumber: number
+    ): Promise<void> {
+        const verdict = await this.judgeReplayEndState(context, stepNumber, cp.Name);
+        if (verdict) {
+            LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, stepNumber, cp.Name);
+            this.log(`Replay — checkpoint "${cp.Name}" judged at the end state: Done=${verdict.Done}. ${verdict.Reason}`);
+        }
+    }
+
+    /**
+     * Judges one checkpoint on the frames between its neighbors in the tour
+     * ({@link SelectCheckpointWindowFrames}), oldest first, until a frame confirms it.
+     * Records the confirming frame step in `confirmedAt`.
+     */
+    private async judgeCheckpointInWindow(
+        context: RunContext,
+        checkpoints: RunCheckpoint[],
+        cp: RunCheckpoint,
+        frames: ReplayFrame[],
+        confirmedAt: Map<string, number>,
+        skipStep?: number
+    ): Promise<void> {
+        const volatileParams = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
+        const window = SelectCheckpointWindowFrames(cp, checkpoints, frames, confirmedAt, { SkipStep: skipStep, VolatileParams: volatileParams });
+        for (const frame of window) {
+            const verdict = await this.judgeReplayFrame(context, frame, cp.Name);
+            if (!verdict) {
+                continue;
+            }
+            LatchVisualFromVerdict(checkpoints, context.CheckpointState, verdict, frame.stepNumber, cp.Name);
+            this.log(`Replay — checkpoint "${cp.Name}" judged on a frame between its neighbors (step ${frame.stepNumber}, ${frame.url}): Done=${verdict.Done}. ${verdict.Reason}`);
+            if (!this.hasPendingVisual(context, checkpoints, cp)) {
+                confirmedAt.set(cp.Name.trim().toLowerCase(), frame.stepNumber);
+                return;
             }
         }
     }
@@ -1487,6 +1589,9 @@ export class ComputerUseEngine {
 
     /**
      * Judge ONE checkpoint's pending visual criteria against one recorded frame.
+     * The judge also gets the frames of the steps before it, up to the screenshot
+     * history depth, so that it can confirm a change (a row added and then removed),
+     * and the summary of those steps only.
      *
      * The screenshot hash is deliberately withheld: it is what keys the
      * cross-attempt judge cache, and that key is (goal, url, frame) with no notion
@@ -1500,32 +1605,91 @@ export class ComputerUseEngine {
         checkpointName: string
     ): Promise<JudgeVerdict | undefined> {
         const savedUrl = context.CurrentUrl;
+        const earlierCount = Math.max(0, context.Params.ScreenshotHistoryDepth - 1);
+        const earlier = earlierCount === 0
+            ? []
+            : this.replayFrames(context).filter(f => f.stepNumber < frame.stepNumber).map(f => f.screenshot).slice(-earlierCount);
+        const savedScreenshots = context.ReplaceScreenshots([...earlier, frame.screenshot]);
+        const savedSteps = context.StepHistory;
+        context.StepHistory = savedSteps.filter(s => s.StepNumber < frame.stepNumber);
         try {
-            context.AddScreenshot(frame.screenshot);
+            this.judgeWithHistory = true;
             context.CurrentUrl = frame.url;
             return await this.evaluateJudge(context, frame.stepNumber, true, '', '', checkpointName);
         } catch (error) {
             this.logError(`Replay frame judge for checkpoint "${checkpointName}" failed`, error);
             return undefined;
         } finally {
+            this.judgeWithHistory = false;
+            context.ReplaceScreenshots(savedScreenshots);
+            context.StepHistory = savedSteps;
             context.CurrentUrl = savedUrl;
         }
     }
 
+    /** True while a judge call must get the screenshot history as images. */
+    private judgeWithHistory = false;
+
+    /** Longest wait for the page to change after an end-state verdict that did not confirm the goal. */
+    private static readonly REPLAY_LATE_CHANGE_WAIT_MS = 6000;
+
+    /**
+     * Judges the end state of a replay. When the verdict does not confirm the goal and the
+     * page then changes (data that loads late, with no busy marker), judges one more time.
+     */
     private async judgeReplayEndState(
         context: RunContext,
-        stepNumber: number
+        stepNumber: number,
+        checkpointName?: string
     ): Promise<JudgeVerdict | undefined> {
         try {
-            await this.settleBeforePerception(context);
-            const screenshot = await this.captureScreenshot(context);
-            context.AddScreenshot(screenshot);
-            context.CurrentUrl = this.browserAdapter.CurrentUrl;
-            return await this.evaluateJudge(context, stepNumber, true, ComputePerceptualHash(screenshot), '');
+            this.judgeWithHistory = true;
+            const first = await this.judgeCurrentFrame(context, stepNumber, checkpointName);
+            const waitMs = Math.min(ComputerUseEngine.REPLAY_LATE_CHANGE_WAIT_MS, this.replayGuardTimeoutMs());
+            if (first.verdict.Done === true || !(await this.waitForFrameChange(first.screenshot, waitMs))) {
+                return first.verdict;
+            }
+            this.log('Replay — the page changed after the end-state verdict; judging one more time');
+            return (await this.judgeCurrentFrame(context, stepNumber, checkpointName)).verdict;
         } catch (error) {
             this.logError('Replay end-state judge evaluation failed', error);
             return undefined;
+        } finally {
+            this.judgeWithHistory = false;
         }
+    }
+
+    /** Settles, captures the current frame and asks the judge about it. */
+    private async judgeCurrentFrame(
+        context: RunContext,
+        stepNumber: number,
+        checkpointName?: string
+    ): Promise<{ screenshot: string; verdict: JudgeVerdict }> {
+        await this.settleBeforePerception(context);
+        const screenshot = await this.captureScreenshot(context);
+        context.AddScreenshot(screenshot);
+        context.CurrentUrl = this.browserAdapter.CurrentUrl;
+        // A call for one checkpoint gets no screenshot hash: the judge cache key has no notion of which criteria were asked.
+        const hash = checkpointName ? '' : ComputePerceptualHash(screenshot);
+        const verdict = await this.evaluateJudge(context, stepNumber, true, hash, '', checkpointName);
+        return { screenshot, verdict };
+    }
+
+    /** Polls until the page looks different from the given frame. Returns false on timeout. */
+    private async waitForFrameChange(baseline: string, timeoutMs: number): Promise<boolean> {
+        const baselineHash = ComputePerceptualHash(baseline);
+        const start = performance.now();
+        while (performance.now() - start < timeoutMs) {
+            this.ensureNotCancelled();
+            await this.delay(ComputerUseEngine.REPLAY_POLL_MS);
+            const frame = await this.browserAdapter.CaptureScreenshot();
+            const hash = ComputePerceptualHash(frame);
+            const changed = baselineHash && hash ? hash !== baselineHash : frame !== baseline;
+            if (changed) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1545,7 +1709,48 @@ export class ComputerUseEngine {
         const result = new ReplayStepResult();
         result.StepIndex = index;
         result.Instruction = traceStep.Instruction;
+        const step = await this.beginReplayStep(traceStep, index, context, volatile);
+        const diverge = (reason: string) => this.divergeOrHeal(trace, index, context, step, result, reason);
 
+        const { target, redone } = await this.identifyReplayTarget(trace, index, context, volatile, values);
+        step.InteractiveElements = target.elements;
+        if (target.identity === 'different') {
+            return diverge('target identity — the recorded selector now points at a different element and no element matches the recorded role and name');
+        }
+
+        const pre = await this.replayPrecondition(traceStep, volatile);
+        if (!pre.pass) {
+            return diverge(`precondition — ${pre.reason}`);
+        }
+        const actionFailure = await this.runReplayActions(traceStep, step, context, values);
+        if (actionFailure) {
+            return diverge(actionFailure);
+        }
+        const post = await this.replayPostcondition(traceStep, volatile);
+        if (!post.pass) {
+            return diverge(`postcondition — ${post.reason}`);
+        }
+
+        // A re-pointed selector counts as a heal even though it was corrected
+        // before the action rather than after a failed one: it is the same
+        // re-resolution behind the same confidence gate, and the heal RATE is what
+        // demotes a drifting script back to the LLM tier. Reporting these as plain
+        // hits would let a script drift arbitrarily far while looking pristine.
+        const repointed = target.repointed || redone;
+        result.Outcome = repointed ? 'healed' : 'hit';
+        result.Detail = redone
+            ? 'healed: repeated the previous action, which had no effect the first time'
+            : repointed ? 'healed: re-pointed a drifted selector before acting' : 'ok';
+        return { result, step };
+    }
+
+    /** Settles the page, waits for the entry URL and starts the record of a replay step. */
+    private async beginReplayStep(
+        traceStep: TraceStep,
+        index: number,
+        context: RunContext,
+        volatile: string[]
+    ): Promise<StepRecord> {
         const step = new StepRecord();
         step.StepNumber = index + 1;
         step.StartedAt = Date.now();
@@ -1555,70 +1760,87 @@ export class ComputerUseEngine {
         step.SettleReason = settle.reason;
         this.ensureNotCancelled();
 
+        // A route change started by the previous step can still be in flight.
+        await this.waitForEntryUrl(traceStep, volatile, this.replayGuardTimeoutMs());
+
+        // An action on the site root before the app's redirect of it can stop that redirect.
+        const redirectTarget = SiteRootRedirectTarget(traceStep, this.browserAdapter.CurrentUrl);
+        if (redirectTarget) {
+            await this.waitForSiteRootRedirect(context, redirectTarget, volatile, index === 0);
+        }
+
         const screenshot = await this.captureScreenshot(context);
         step.Screenshot = screenshot;
         step.ScreenshotHash = ComputePerceptualHash(screenshot);
         step.UrlBefore = this.browserAdapter.CurrentUrl;
         step.Url = step.UrlBefore;
         step.UrlAfter = step.UrlBefore;
-        step.ControllerReasoning = `[replay] ${traceStep.Instruction}`;
+        step.ControllerReasoning = REPLAY_STEP_NOT_DONE;
         context.CurrentUrl = step.UrlBefore;
+        return step;
+    }
 
-        // One perception per replay step, with two consumers: confirming the
-        // recorded selector still points at the recorded element (below), and
-        // latching checkpoints whose assertions name elements rather than URLs.
-        step.InteractiveElements = await this.safeExtractElements();
-
-        // Re-point only while we are on the page the step was recorded on. The live
-        // element list on the WRONG page still contains same-named controls, so an
-        // ungated re-point rewrites the target to a control that merely shares a
-        // role and name — flow drift repaired as if it were selector drift. The
-        // precondition below would still catch it, but only when the step happened
-        // to record a UrlPattern; without this the rewritten selector is what the
-        // rest of the step acts on.
-        const onRecordedPage = !traceStep.Precondition?.UrlPattern
-            || TraceUrlMatches(traceStep.Precondition.UrlPattern, this.browserAdapter.CurrentUrl, volatile);
-        const repointed = onRecordedPage
-            && this.repointDriftedSelector(traceStep, step.InteractiveElements, step.StepNumber, context.Params.ReplayHeal ?? 'llm');
-
-        const pre = await this.replayPrecondition(traceStep, volatile);
-        if (!pre.pass) {
-            return this.divergeOrHeal(trace, index, context, step, result, `precondition — ${pre.reason}`);
+    /**
+     * Perceives until the recorded target of a step is identified or the bound passes.
+     * Re-pointing is tried only on the page the step was recorded on: the wrong page can
+     * hold controls with the same role and name. When the target is absent, the previous
+     * action is repeated one time. An identity of 'different' is reported only when
+     * the step must not act.
+     */
+    private async identifyReplayTarget(
+        trace: ComputerUseTrace,
+        index: number,
+        context: RunContext,
+        volatile: string[],
+        values: Record<string, string>
+    ): Promise<{ target: { elements: InteractiveElement[]; repointed: boolean; identity: TargetIdentity }; redone: boolean }> {
+        const traceStep = trace.Steps[index];
+        const onRecordedPage = EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile);
+        const heal = context.Params.ReplayHeal ?? 'llm';
+        const canHeal = onRecordedPage && heal !== 'off';
+        let target = await this.resolveReplayTarget(traceStep, index + 1, canHeal ? heal : 'off');
+        let redone = false;
+        if (canHeal && target.identity === 'absent' && index > 0) {
+            redone = await this.redoPreviousAction(trace.Steps[index - 1], index, context, values);
+            if (redone) {
+                target = await this.resolveReplayTarget(traceStep, index + 1, heal);
+                redone = target.identity === 'confirmed' || target.identity === 'similar';
+            }
         }
+        if (!canHeal && target.identity === 'different') {
+            target = { ...target, identity: 'unknown' };
+        }
+        return { target, redone };
+    }
 
+    /** Runs the recorded actions of a step. Returns the reason of the failure, if one occurs. */
+    private async runReplayActions(
+        traceStep: TraceStep,
+        step: StepRecord,
+        context: RunContext,
+        values: Record<string, string>
+    ): Promise<string | undefined> {
         const actions = PlanReplayActions(traceStep, values);
         if (actions.length === 0) {
-            return this.divergeOrHeal(trace, index, context, step, result, 'no replayable action (missing recorded selector)');
+            return 'no replayable action (missing recorded selector)';
         }
         step.ActionsRequested = actions;
         step.ActionResults = [];
         const actionStart = performance.now();
         for (const action of actions) {
             this.ensureNotCancelled();
-            const r = await this.executeSingleBrowserAction(action, context);
+            const r = await this.executeReplayAction(action, context);
             step.ActionResults.push(r);
             if (!r.Success) {
                 step.ActionMs = performance.now() - actionStart;
-                return this.divergeOrHeal(trace, index, context, step, result, `action ${action.Type} failed — ${r.Error ?? 'unknown'}`);
+                return `action ${action.Type} failed — ${r.Error ?? 'unknown'}`;
             }
         }
         step.ActionMs = performance.now() - actionStart;
         step.UrlAfter = this.browserAdapter.CurrentUrl;
         context.CurrentUrl = step.UrlAfter;
-
-        const post = await this.replayPostcondition(traceStep, volatile);
-        if (!post.pass) {
-            return this.divergeOrHeal(trace, index, context, step, result, `postcondition — ${post.reason}`);
-        }
-
-        // A re-pointed selector counts as a heal even though it was corrected
-        // before the action rather than after a failed one: it is the same
-        // re-resolution behind the same confidence gate, and the heal RATE is what
-        // demotes a drifting script back to the LLM tier. Reporting these as plain
-        // hits would let a script drift arbitrarily far while looking pristine.
-        result.Outcome = repointed ? 'healed' : 'hit';
-        result.Detail = repointed ? 'healed: re-pointed a drifted selector before acting' : 'ok';
-        return { result, step };
+        step.ControllerReasoning = DescribeReplayedStep(traceStep);
+        return undefined;
     }
 
     /**
@@ -1639,6 +1861,7 @@ export class ComputerUseEngine {
             result.Outcome = 'healed';
             result.Detail = `healed after: ${reason}`;
             step.UrlAfter = this.browserAdapter.CurrentUrl;
+            step.ControllerReasoning = DescribeReplayedStep(trace.Steps[index]);
             context.CurrentUrl = step.UrlAfter;
         } else {
             result.Outcome = 'diverged';
@@ -1777,9 +2000,7 @@ export class ComputerUseEngine {
     /** Evaluate a replay step's precondition against the live page (bounded wait). */
     private async replayPrecondition(traceStep: TraceStep, volatile: string[]): Promise<GuardResult> {
         const pre = traceStep.Precondition;
-        const urlMatched = pre.UrlPattern
-            ? TraceUrlMatches(pre.UrlPattern, this.browserAdapter.CurrentUrl, volatile)
-            : true;
+        const urlMatched = EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile);
         const sel = TargetSelector(traceStep);
         const targetChecked = pre.WaitForTarget && sel !== undefined;
         let targetVisible = false;
@@ -1796,7 +2017,8 @@ export class ComputerUseEngine {
             return { pass: true, reason: 'no postcondition recorded' };
         }
         const urlMatched = post.UrlPattern
-            ? await this.waitForUrlMatch(post.UrlPattern, volatile, this.replayGuardTimeoutMs())
+            ? ExitUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile)
+                || await this.waitForUrlMatch(post.UrlPattern, volatile, this.replayGuardTimeoutMs())
             : true;
         const sel = post.ExpectVisible?.Selector;
         const expectChecked = sel !== undefined;
@@ -1847,6 +2069,36 @@ export class ComputerUseEngine {
     }
 
     /**
+     * Waits for the app to leave the site root for `target`. An app that stays on the site root
+     * before the first step does not react to navigation, so the page is reloaded one time.
+     */
+    private async waitForSiteRootRedirect(context: RunContext, target: string, volatile: string[], mayReload: boolean): Promise<void> {
+        const timeoutMs = this.replayGuardTimeoutMs();
+        if (await this.waitForUrlMatch(target, volatile, timeoutMs) || !mayReload) {
+            return;
+        }
+        this.log(`Replay — WARNING: the app stayed on the site root for ${timeoutMs}ms and did not go to ${target}; reloading the page`);
+        await this.browserAdapter.ExecuteAction(new RefreshAction());
+        await this.settleBeforePerception(context);
+        await this.waitForUrlMatch(target, volatile, timeoutMs);
+    }
+
+    /** Poll until the live page is an acceptable entry page for the step, bounded by `timeoutMs`. */
+    private async waitForEntryUrl(traceStep: TraceStep, volatile: string[], timeoutMs: number): Promise<boolean> {
+        const start = performance.now();
+        for (;;) {
+            this.ensureNotCancelled();
+            if (EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile)) {
+                return true;
+            }
+            if (performance.now() - start >= timeoutMs) {
+                return false;
+            }
+            await this.delay(ComputerUseEngine.REPLAY_URL_POLL_MS);
+        }
+    }
+
+    /**
      * Settle, perceive once more, and latch any checkpoint the final state satisfies.
      *
      * Deliberately latch-only: no screenshot, no judge, no step appended to the run.
@@ -1873,72 +2125,127 @@ export class ComputerUseEngine {
         }
     }
 
+    /** Shortest time between two replayed clicks on one element. A shorter gap makes a double click. */
+    private static readonly REPLAY_SAME_TARGET_CLICK_GAP_MS = 700;
+
+    /** Selector and time of the last replayed click. */
+    private lastReplayClick?: { selector: string; at: number };
+
+    /** Runs one replay action. Two clicks on one element are kept apart so the browser sees two single clicks. */
+    private async executeReplayAction(action: BrowserAction, context: RunContext): Promise<ActionExecutionResult> {
+        if (action.Type === 'Click' && action.Selector) {
+            const last = this.lastReplayClick;
+            const wait = last && last.selector === action.Selector
+                ? ComputerUseEngine.REPLAY_SAME_TARGET_CLICK_GAP_MS - (performance.now() - last.at)
+                : 0;
+            if (wait > 0) {
+                await this.delay(wait);
+            }
+        }
+        const result = await this.executeSingleBrowserAction(action, context);
+        if (action.Type === 'Click' && action.Selector) {
+            this.lastReplayClick = { selector: action.Selector, at: performance.now() };
+        }
+        return result;
+    }
+
     /**
-     * Re-point a recorded selector that no longer identifies the element it named.
-     *
-     * A recorded selector is an absolute path. After a DOM reshuffle it often still
-     * resolves — to a *different* element — so the click succeeds mechanically and
-     * does the wrong thing. The postcondition catches the consequence a step later,
-     * by which point {@link healReplayStep} rightly refuses to help: re-clicking
-     * after a wrong click has already landed is not safe.
-     *
-     * The trace records role+name alongside the selector precisely so replay can
-     * check identity *before* acting. On a confident mismatch the step is re-pointed
-     * in place; otherwise everything is left exactly as recorded, so this can only
-     * correct a drifted step, never destabilise a sound one.
+     * Repeats the click or key press of the previous step one time. Used when the
+     * target of the current step did not appear: a replay acts faster than a person,
+     * and an action can land before the page is ready to handle it. Typed text and
+     * navigation are not repeated. Returns true when the action ran again.
      */
-    private repointDriftedSelector(
+    private async redoPreviousAction(
+        previous: TraceStep,
+        index: number,
+        context: RunContext,
+        values: Record<string, string>
+    ): Promise<boolean> {
+        const method = previous.Action.Method;
+        if (method !== 'click' && method !== 'keypress') {
+            return false;
+        }
+        this.log(`Replay step ${index + 1} — target did not appear; repeating the ${method} of step ${index} one time`);
+        for (const action of PlanReplayActions(previous, values)) {
+            this.ensureNotCancelled();
+            const r = await this.executeReplayAction(action, context);
+            if (!r.Success) {
+                return false;
+            }
+        }
+        await this.settleBeforePerception(context);
+        return true;
+    }
+
+    /** Grace period for a target whose name changed only in a small part. */
+    private static readonly REPLAY_SIMILAR_NAME_GRACE_MS = 1_500;
+
+    /**
+     * Perceives the page until the recorded target of a step is identified, bounded by
+     * the replay guard timeout. The target is identified when the element at the recorded
+     * selector has the recorded role and name, or when one confident match elsewhere
+     * lets the selector be re-pointed. With heal 'off' the page is perceived one time
+     * and the recorded selector is used as recorded.
+     */
+    private async resolveReplayTarget(
         traceStep: TraceStep,
-        elements: InteractiveElement[],
         stepNumber: number,
         heal: ReplayHealPolicy
-    ): boolean {
-        if (heal === 'off') {
-            return false;   // the recorded selector is the contract; drift is the finding
-        }
+    ): Promise<{ elements: InteractiveElement[]; repointed: boolean; identity: TargetIdentity }> {
         const recorded = traceStep.Action.Target;
-        if (!recorded?.Selector || (!recorded.Role && !recorded.Name)) {
-            return false;   // nothing recorded to verify against
+        const timeoutMs = this.replayGuardTimeoutMs();
+        const start = performance.now();
+        for (;;) {
+            this.ensureNotCancelled();
+            const elements = await this.safeExtractElements();
+            const identity = recorded ? ClassifyTargetIdentity(recorded, elements) : 'unknown';
+            const elapsed = performance.now() - start;
+            const settled = identity === 'confirmed'
+                || (identity === 'unknown' && elements.length > 0)
+                || (identity === 'similar' && elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS);
+            if (heal === 'off' || !recorded || settled) {
+                return { elements, repointed: false, identity };
+            }
+            const resolution = ReresolveTarget(recorded, elements);
+            const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
+            if (identity !== 'unknown' && ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector) {
+                this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${label}"; re-pointed (${resolution.reason})`);
+                recorded.Selector = resolution.selector;
+                return { elements, repointed: true, identity: 'confirmed' };
+            }
+            const offscreen = elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS && identity !== 'unknown'
+                ? await this.findTargetInWholePage(recorded)
+                : undefined;
+            if (offscreen) {
+                this.log(`Replay step ${stepNumber} — "${label}" is outside the viewport; re-pointed to it`);
+                recorded.Selector = offscreen;
+                return { elements, repointed: true, identity: 'confirmed' };
+            }
+            if (elapsed >= timeoutMs) {
+                this.log(
+                    `Replay step ${stepNumber} — "${label}" was not identified within ${Math.round(timeoutMs)}ms: ` +
+                    `selector state ${identity}, ${resolution.reason} (confidence ${resolution.confidence}, ${elements.length} elements perceived)`
+                );
+                return { elements, repointed: false, identity };
+            }
+            await this.delay(ComputerUseEngine.REPLAY_POLL_MS);
         }
-        if (elements.length === 0) {
-            // Perceiving NOTHING is not the same as perceiving a changed page,
-            // and it silently disables the whole heal ladder: without a live
-            // list there is nothing to re-resolve against, so the recorded
-            // selector is used unverified and any failure downstream looks like
-            // app drift. Say so, or the next investigation starts from a guess.
-            this.log(
-                `Replay step ${stepNumber} — perceived NO interactive elements; ` +
-                `cannot verify or re-point "${[recorded.Role, recorded.Name].filter(Boolean).join(' ')}" ` +
-                `(heal ladder unavailable this step)`
-            );
-            return false;
+    }
+
+    /**
+     * Looks for the recorded element in the whole page, not only near the viewport.
+     * Returns its selector when one element matches with enough confidence.
+     */
+    private async findTargetInWholePage(recorded: TraceTarget): Promise<string | undefined> {
+        let all: InteractiveElement[];
+        try {
+            all = await this.browserAdapter.ExtractAllInteractiveElements();
+        } catch {
+            return undefined;
         }
-        const live = elements.find(e => e.Selector === recorded.Selector);
-        const identityHolds =
-            live !== undefined &&
-            (!recorded.Role || (live.Role ?? '').trim().toLowerCase() === recorded.Role.trim().toLowerCase()) &&
-            (!recorded.Name || (live.Name ?? '').trim().toLowerCase() === recorded.Name.trim().toLowerCase());
-        if (identityHolds) {
-            return false;
-        }
-        const resolution = ReresolveTarget(recorded, elements);
-        if (!ShouldAcceptHeal(resolution.confidence) || !resolution.selector || resolution.selector === recorded.Selector) {
-            // Say why. A decline means the recorded selector is about to be used
-            // even though it no longer names the recorded element — the click then
-            // lands somewhere arbitrary and only a postcondition catches it, one
-            // step too late to explain. Without this the failure reads as "the app
-            // navigated somewhere else" and costs an instrumented re-run to unpick.
-            this.log(
-                `Replay step ${stepNumber} — recorded selector no longer identifies ` +
-                `"${[recorded.Role, recorded.Name].filter(Boolean).join(' ')}" and was NOT re-pointed: ` +
-                `${resolution.reason} (confidence ${resolution.confidence}, ${elements.length} elements perceived)`
-            );
-            return false;   // no confident alternative — proceed as recorded and let the guards judge
-        }
-        const identity = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
-        this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${identity}"; re-pointed (${resolution.reason})`);
-        recorded.Selector = resolution.selector;
-        return true;
+        const resolution = ReresolveTarget(recorded, all);
+        const found = ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector;
+        return found ? resolution.selector : undefined;
     }
 
     /** Poll for an element to become attached + visible, bounded by `timeoutMs`. */
@@ -2014,6 +2321,12 @@ export class ComputerUseEngine {
             // Cancellation checkpoint: a Stop() during settle already
             // broke the poll delay — bail before paying for screenshot + LLM.
             this.ensureNotCancelled();
+
+            // The entry URL is the URL of the page the controller sees: a route change
+            // that lands during the settle (a saved new record gets its ID) belongs to it.
+            step.UrlBefore = this.browserAdapter.CurrentUrl;
+            step.Url = step.UrlBefore;
+            step.UrlAfter = step.UrlBefore;
 
             // 2. Capture screenshot + perceptual hash
             const screenshotStart = performance.now();
@@ -2133,6 +2446,7 @@ export class ComputerUseEngine {
                     this.log(`Step ${stepNumber} — evaluating judge (controller request)`);
                 }
                 const judgeStart = performance.now();
+                step.JudgedCheckpoint = signaledCheckpoint;
                 step.JudgeVerdict = await this.evaluateJudge(context, stepNumber, controllerRequestedJudgement, step.ScreenshotHash, diagnosticsDigest, signaledCheckpoint);
                 step.JudgeMs = performance.now() - judgeStart;
                 context.LastJudgedHash = step.ScreenshotHash;
@@ -2822,6 +3136,7 @@ export class ComputerUseEngine {
         judgeContext.CurrentScreenshot = context.CurrentScreenshot;
         judgeContext.CurrentScreenshotHash = currentScreenshotHash;
         judgeContext.ScreenshotHistory = context.ScreenshotHistory;
+        judgeContext.IncludeScreenshotHistory = this.judgeWithHistory;
         judgeContext.StepHistory = context.StepHistory;
         judgeContext.StepNumber = stepNumber;
         judgeContext.MaxSteps = context.Params.MaxSteps;
@@ -3184,7 +3499,7 @@ export class ComputerUseEngine {
     private renderInteractiveElementsSection(elementList: string | undefined): string {
         if (!elementList) return '';
 
-        return `## Interactive Elements (this page)\nEach line is \`[index] role "name"\`. A \`*\` marks an element new since the previous step; \`|SCROLL|\` marks a scrollable container.\n${elementList}\n**Prefer targeting these by index** — \`{ "Type": "ClickElement", "Index": 12 }\` or \`{ "Type": "TypeIntoElement", "Index": 13, "Text": "…" }\` — over estimating coordinates. Index targeting waits for the element and clicks it precisely. Fall back to coordinate Click only for elements not in this list (e.g. canvas/custom-rendered surfaces).`;
+        return `## Interactive Elements (this page)\nEach line is \`[index] role "name"\`. A \`*\` marks an element new since the previous step; \`|SCROLL|\` marks a scrollable container. A dropdown shows its selected option after \`=\` and its choices after \`options:\`; change it with \`SelectOption\`.\n${elementList}\n**Prefer targeting these by index** — \`{ "Type": "ClickElement", "Index": 12 }\` or \`{ "Type": "TypeIntoElement", "Index": 13, "Text": "…" }\` — over estimating coordinates. Index targeting waits for the element and clicks it precisely. Fall back to coordinate Click only for elements not in this list (e.g. canvas/custom-rendered surfaces).`;
     }
 
     private renderPreviousStepsSection(summary: string | undefined): string {

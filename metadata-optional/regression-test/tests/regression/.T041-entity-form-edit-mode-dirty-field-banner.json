@@ -2,8 +2,8 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T041 - Entity Form Edit-Mode Dirty Field Banner",
-    "Description": "Tests the live dirty-field-tracking banner (DirtyFieldDisplayNames count + names, ShowEditBanner) — distinct from the edit-and-save round-trips (T201-T209) and from discard (T204); the observable here is the real-time change-tracking display, not persistence.",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'Events' entity via the LEFT sidebar 'Search record types...' box, click an event row, then 'Open Full Record'. Click Edit to enter edit mode — an edit banner appears at the top. Modify one editable text field (e.g. Location or Description) to a new value. Confirm the banner updates to show a count of modified fields (e.g. '1 field modified') and lists the changed field name(s). Success is the banner reflecting the dirty-field count/name after your edit — you do NOT need to save. Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "Description": "Tests the live dirty-field-tracking banner (DirtyFieldDisplayNames count + names, ShowEditBanner) \u2014 distinct from the edit-and-save round-trips (T201-T209) and from discard (T204); the observable here is the real-time change-tracking display, not persistence.",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Companies' entity via the LEFT sidebar 'Search record types...' box (type 'Companies', click the exact match 'Companies'; or navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Companies), click the 'Aurora Analytics' row, then 'Open Full Record'. Click Edit to enter edit mode \\u2014 an edit banner appears at the top. Modify one editable text field (e.g. Description or Domain) to a new value. Confirm the banner updates to show a count of modified fields (e.g. '1 field modified') and lists the changed field name(s). Success is the banner reflecting the dirty-field count/name after your edit \\u2014 you do NOT need to save. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t041@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
     "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Entering edit mode shows an edit banner with Save/Discard actions\",\n    \"After editing a field, the banner reports the number of modified fields and/or names the changed field\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t041-entity-form-edit-mode-dirty-field-banner.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,form",

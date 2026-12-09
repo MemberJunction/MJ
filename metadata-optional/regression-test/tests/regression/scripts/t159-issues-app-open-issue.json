@@ -1,0 +1,155 @@
+{
+  "TestId": "60091CB8-4C3A-4E21-8967-6B18FE06A5B9",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "c08405e0",
+  "RecordedAt": "2026-11-23T00:55:15.641Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I need to find issue MC-0031 (or 'Gorsemere'). I can use the 'Search issues...' search box [index 14] to filter for 'MC-0031'.",
+      "UrlBefore": "http://localhost:4200/app/issues",
+      "Action": {
+        "Method": "type",
+        "Text": "MC-0031",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search issues...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/bizapps-issues-section-resource[1]/bizapps-issues-dashboard-page[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 20,
+            "YMin": 245,
+            "XMax": 280,
+            "YMax": 277
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/issues"
+      }
+    },
+    {
+      "Instruction": "The board view is filtered by MC-0031 and shows 'No issues in this stage' across New, Triaged, In Progress, Waiting on Reporter (because MC-0031 might be Resolved or Closed, or list view shows all sta",
+      "UrlBefore": "http://localhost:4200/app/issues",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "List",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/bizapps-issues-section-resource[1]/bizapps-issues-dashboard-page[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1036,
+            "YMin": 108,
+            "XMax": 1099,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/issues"
+      }
+    },
+    {
+      "Instruction": "In the List view, searching for 'MC-0031' still yields no results under the current filter criteria (likely because MC-0031 is resolved or closed, or 'MC-0031' is not matched by this specific quick fi",
+      "UrlBefore": "http://localhost:4200/app/issues",
+      "Action": {
+        "Method": "type",
+        "Text": "Gorsemere",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search issues...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/bizapps-issues-section-resource[1]/bizapps-issues-dashboard-page[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 20,
+            "YMin": 245,
+            "XMax": 280,
+            "YMax": 277
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/issues"
+      }
+    },
+    {
+      "Instruction": "Searching 'Gorsemere' in the local Issues search box returned no results. I will clear the search box to see all issues, or use Global Search (Ctrl+K) / Data Explorer to locate MC-0031 / Gorsemere.",
+      "UrlBefore": "http://localhost:4200/app/issues",
+      "Action": {
+        "Method": "type",
+        "Text": "MC-0031",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search everything...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 891,
+            "YMin": 11,
+            "XMax": 1045,
+            "YMax": 49
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/issues"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/search/MC-0031?minRelevance=30"
+      }
+    },
+    {
+      "Instruction": "The global search dropdown shows MC-0031 (Issues) right at the top. Alternatively, the main page behind it also lists MC-0031. Clicking the first search result in the dropdown or the main page result ",
+      "UrlBefore": "http://localhost:4200/app/home/search/MC-0031?minRelevance=30",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "MC-0031\nIssues\n50%",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-suggest[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 557,
+            "YMin": 60,
+            "XMax": 1115,
+            "YMax": 104
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/search/MC-0031?minRelevance=30"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/record/MJ_BizApps_Issues:%20Issues/ID%7C{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/home/record/MJ_BizApps_Issues:%20Issues/ID%7C{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

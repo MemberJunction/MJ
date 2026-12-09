@@ -33,7 +33,15 @@ const T001 = {
     TypeID: '@lookup:MJ: Test Types.Name=Computer Use',
     Name: 'T001 - Login Smoke',
     Description: 'Logs in.',
-    InputDefinition: JSON.stringify({ goal: 'Log in.', startUrl: 'http://localhost:4200' }, null, 2),
+    InputDefinition: JSON.stringify(
+      {
+        goal: 'Log in.',
+        startUrl: 'http://localhost:4200',
+        auth: { bindings: [{ domains: ['localhost'], method: { Type: 'APIKey', Key: 'cu-t001@regression.test', HeaderName: 'X-MJ-Dev-User' } }] },
+      },
+      null,
+      2,
+    ),
     ExpectedOutcomes: JSON.stringify({ judgeValidationCriteria: ['Logged in'] }, null, 2),
     Configuration: {
       maxSteps: 35,
@@ -155,6 +163,15 @@ describe('BuildScaffold', () => {
     }
   });
 
+  it('logs the new test in as its own dev login user', () => {
+    const input = JSON.parse(JSON.parse(BuildScaffold(makeRepo(), OPTIONS).TestFileContent).fields.InputDefinition);
+
+    expect(input.allowedDomains).toEqual(['localhost']);
+    expect(input.auth.bindings).toEqual([
+      { domains: ['localhost'], method: { Type: 'APIKey', Key: 'cu-t002@regression.test', HeaderName: 'X-MJ-Dev-User' } },
+    ]);
+  });
+
   it('keeps the login exclusion when the test starts at the app root', () => {
     const record = JSON.parse(BuildScaffold(makeRepo(), { ...OPTIONS, StartPath: '' }).TestFileContent);
     expect(JSON.parse(record.fields.ExpectedOutcomes).finalUrlPattern).toBe('^http://localhost:4200(?!/login|/callback)');
@@ -194,5 +211,10 @@ describe('WriteScaffold', () => {
     const result = BuildScaffold(root, OPTIONS);
     WriteScaffold(root, result);
     expect(() => WriteScaffold(root, result)).toThrow('already exists');
+  });
+
+  it('adds an app tag for each Open App the test needs', () => {
+    const result = BuildScaffold(makeRepo(), { ...OPTIONS, Apps: ['mj-committees', ' More-Cheese-Demo ', ''] });
+    expect(JSON.parse(result.TestFileContent).fields.Tags).toBe('P1,regression,form-builder,app:mj-committees,app:more-cheese-demo');
   });
 });

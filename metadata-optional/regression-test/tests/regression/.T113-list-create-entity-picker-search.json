@@ -2,9 +2,9 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "T113 - List Create Entity Picker Search",
-    "Description": "Exercises the custom fixed-position entity-picker portal (filterEntities/openEntityDropdown) plus the required-field save gating — distinct from a plain HTML select and from the generic record-create form.",
-    "InputDefinition": "{\n  \"goal\": \"Assume you are already logged in at http://localhost:4200. Open the application switcher dropdown next to the logo, select the Lists application, and on the default 'Lists' (Browse) section click the 'New List' button. In the 'Create New List' dialog, click the 'Entity *' field (placeholder 'Search and select an entity') and type a few letters of an entity name. Pages can take 10-30s to load in this resource-constrained environment — wait, don't navigate away. Success is that a searchable dropdown appears and narrows to entities matching what you typed, and picking one fills the Entity field. Note that the 'Create' button stays disabled until BOTH a Name and an Entity are provided. Do NOT need to actually create the list — cancel after verifying the picker filters and the Create-button gating.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Typing in the 'Entity *' field opens a dropdown that narrows to matching entities, and selecting one populates the field\",\n    \"The 'Create' button is disabled until both Name and Entity are set (verifiable by observing it enable only after both are filled)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Exercises the custom fixed-position entity-picker portal (filterEntities/openEntityDropdown) plus the required-field save gating \u2014 distinct from a plain HTML select and from the generic record-create form.",
+    "InputDefinition": "{\n  \"goal\": \"Assume you are already logged in at http://localhost:4200. Open the application switcher dropdown next to the logo, select the Lists application, and on the default 'Lists' (Browse) section click the 'New List' button. In the 'Create New List' dialog, click the 'Entity *' field (placeholder 'Search and select an entity') and type a few letters of an entity name. Pages can take 10-30s to load in this resource-constrained environment \\u2014 wait, don't navigate away. Success is that a searchable dropdown appears and narrows to entities matching what you typed, and picking one fills the Entity field. Note that the 'Create' button stays disabled until BOTH a Name and an Entity are provided. Leave the Name field EMPTY, pick an entity, and stop with the dialog still open: the Entity field filled, the Name field empty and the 'Create' button disabled. Do NOT create the list and do NOT cancel the dialog.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t113@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Typing in the 'Entity *' field opens a dropdown that narrows to matching entities, and selecting one populates the field\",\n    \"The 'Create New List' dialog is open with the Entity field filled and the Name field empty, and its 'Create' button is shown disabled\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 35,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t113-list-create-entity-picker-search.json"
     },
     "Status": "Active",
     "Tags": "P3,regression,lists",

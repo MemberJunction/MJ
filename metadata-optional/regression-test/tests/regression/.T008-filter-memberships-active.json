@@ -1,10 +1,10 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
-    "Name": "T008 - Data Explorer Filter Memberships by Status",
-    "Description": "Verifies that a column/value filter on the Memberships grid can restrict results to Status = Active.",
-    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown next to the logo (NOT the Ctrl+K global search) and go to Data Explorer, then its Data section. In the left-hand entity tree open the 'Memberships' entity. Wait patiently if the grid is slow to load (10-30s in this resource-constrained environment). Then apply a filter on the Status column (or via the grid's search/filter controls) so that only records with Status = 'Active' are shown. Success is reached when the grid is visibly filtered to active memberships.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"The Memberships entity grid is open in the Data Explorer Data section\",\n    \"A filter restricting Status to 'Active' has been applied to the grid\",\n    \"The visible rows show Status = 'Active' (no other status values appear in the filtered results)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Name": "T008 - Data Explorer Filter Employees by Active",
+    "Description": "Verifies that a column/value filter on the Employees grid can restrict results to Active = true.",
+    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown next to the logo (NOT the Ctrl+K global search) and go to Data Explorer, then its Data section. In the left-hand entity tree open the 'Employees' entity (entity name 'MJ: Employees'; if it is hard to find, navigate directly to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees). Wait patiently if the grid is slow to load (10-30s in this resource-constrained environment). Then apply a filter on the Active column (or via the grid's search/filter controls) so that only records with Active = true (checked) are shown. Success is reached when the grid is visibly filtered to active employees.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t008@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"The Employees entity grid is open in the Data Explorer Data section\",\n    \"A filter restricting Active to true (checked) has been applied to the grid\",\n    \"The visible rows show Active = true (no inactive employees, such as Ivan Petrov, appear in the filtered results)\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 40,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t008-data-explorer-filter-employees-by-active.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,filter",

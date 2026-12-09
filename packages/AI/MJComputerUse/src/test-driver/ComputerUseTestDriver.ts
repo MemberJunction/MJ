@@ -85,8 +85,8 @@ import {
     GoalPostcondition,
     TraceTarget,
 } from '@memberjunction/computer-use';
-import type { AuthMethod, ComputerUseResult, BrowserDiagnosticEvent, ReplayTier, ReplayInfo } from '@memberjunction/computer-use';
-import { BaseBrowserAdapter } from '@memberjunction/computer-use';
+import type { AuthMethod, BrowserDiagnosticEvent, ReplayTier, ReplayInfo } from '@memberjunction/computer-use';
+import { BaseBrowserAdapter, ComputerUseResult, JudgeVerdict } from '@memberjunction/computer-use';
 
 import { MJComputerUseEngine } from '../engine/MJComputerUseEngine.js';
 import { MJRunComputerUseParams, PromptEntityRef, ActionRef } from '../types/mj-params.js';
@@ -116,6 +116,7 @@ import {
     ShouldRetainArtifact,
     ComputeDivergence,
     UsesElementGrounding,
+    ReadReplayRunOverrides, ResolveBrowserSession,
     RecordsReplayScript,
     ResolveReplayHeal,
     type ConsoleLogLevel,
@@ -187,6 +188,10 @@ export function BuildAppProfile(config: ComputerUseTestConfig): AppProfile {
 export function buildAppProfile(config: ComputerUseTestConfig): AppProfile {
  return BuildAppProfile(config);
 }
+
+/** Why a model run that followed a failed replay is not recorded. The regression lanes match its first words. */
+export const AFTER_FAILED_REPLAY_REFUSAL =
+    'the model ran after a failed replay, so it did not start from a clean state; run the test with CU_FORCE_TIER=llm to record a new script';
 
 /**
  * Test driver for Computer Use browser automation tests.
@@ -670,10 +675,13 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         // Element-grounded perception: on unless a test opts out. A coordinate click
         // records no durable target, so grounding is the precondition for replay.
         params.ElementGrounding = UsesElementGrounding(config);
-        params.ReplayHeal = ResolveReplayHeal(config);
+        params.ReplayHeal = ReadReplayRunOverrides(process.env).ReplayHeal ?? ResolveReplayHeal(config);
         // Per-test controller generation overrides: determinism knobs.
         if (config.generation) {
             params.ControllerGeneration = config.generation;
+        }
+        if (config.judgeGeneration) {
+            params.JudgeGeneration = config.judgeGeneration;
         }
 
         // Adaptive settle profile: MJ-Explorer defaults, config-overridable.
@@ -792,7 +800,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         // than recycled, so teardown can skip the between-test state scrub
         // (a wasted app boot). The legacy "shared:*"/literal-key modes recycle
         // the context and still need the scrub, so they stay non-ephemeral.
-        const strategy = config.browserSession ?? 'new';
+        const strategy = ResolveBrowserSession(config, LoadScript(context.test));
         params.EphemeralContext = strategy === 'new' || strategy === 'new-clean';
 
         // Pre-flight: probe MJAPI health before starting the test
@@ -870,7 +878,9 @@ export class ComputerUseTestDriver extends BaseTestDriver {
     /**
      * Tier dispatch: read the script off the test row, pick a tier, replay or run.
      * A diverged replay falls back to `engine.Run` within this attempt unless the
-     * test sets `AllowLLMFallback: false`.
+     * test or the run sets `AllowLLMFallback: false`. With that setting, a script
+     * that cannot be used (for example, the goal changed after it was recorded)
+     * fails the test instead of running the model; a forced tier still runs.
      *
      * Returns the tier that PRODUCED the result — a fallback reports 'llm' — so the
      * caller gates recording correctly. `replayInfo` is returned either way, so the
@@ -885,9 +895,12 @@ export class ComputerUseTestDriver extends BaseTestDriver {
     ): Promise<{ result: ComputerUseResult; tier: ReplayTier; replayInfo?: ReplayInfo; fellBackToLlm: boolean }> {
         const trace = LoadScript(context.test);
         const appBuildHash = process.env.APP_BUILD_HASH ?? '';
-        const decision = config.forceTier
-            ? { tier: config.forceTier, reason: 'forced by config.forceTier' }
-            : decideReplayTier({ trace, currentGoal: params.Goal, currentBuildHash: appBuildHash });
+        const runTier = ReadReplayRunOverrides(process.env).ForceTier;
+        const decision = runTier
+            ? { tier: runTier, reason: 'forced for this run by CU_FORCE_TIER' }
+            : config.forceTier
+                ? { tier: config.forceTier, reason: 'forced by config.forceTier' }
+                : decideReplayTier({ trace, currentGoal: params.Goal, currentBuildHash: appBuildHash });
 
         if (decision.tier !== 'llm' && trace) {
             this.logToTestRun(context, 'info', `Tier: ${decision.tier} — ${decision.reason}`);
@@ -898,10 +911,10 @@ export class ComputerUseTestDriver extends BaseTestDriver {
 
             // Pinned to deterministic execution: a stale script is a finding, so the
             // divergence stands and the script is left exactly as recorded.
-            if (!AllowsLLMFallback(context.test)) {
+            if (!(ReadReplayRunOverrides(process.env).AllowLLMFallback ?? AllowsLLMFallback(context.test))) {
                 this.logToTestRun(context, 'warn',
-                    `Replay failed (${replayResult.Replay?.Diverged ?? 0} diverged step(s)) and this test sets ` +
-                    `Configuration.AllowLLMFallback = false — reporting the divergence instead of re-deriving the goal`);
+                    `Replay failed (${replayResult.Replay?.Diverged ?? 0} diverged step(s)) and LLM fallback is off for this test or this run ` +
+                    `— reporting the divergence instead of re-deriving the goal`);
                 return { result: replayResult, tier: decision.tier, replayInfo: replayResult.Replay, fellBackToLlm: false };
             }
             // The LLM leg restarts CLEAN — deliberately NOT fed `replayResult.
@@ -911,12 +924,17 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // performed was already done.
             this.logToTestRun(context, 'warn',
                 `Replay failed (${replayResult.Replay?.Diverged ?? 0} diverged step(s)) — the stored script is stale for this build; ` +
-                `restarting clean on the LLM tier and re-recording it`);
+                `restarting on the LLM tier`);
             onLlmRestart?.();
             const llmResult = await engine.Run(params);
             return { result: llmResult, tier: 'llm', replayInfo: replayResult.Replay, fellBackToLlm: true };
         }
 
+        const forced = !!(runTier || config.forceTier);
+        if (trace && !forced && !(ReadReplayRunOverrides(process.env).AllowLLMFallback ?? AllowsLLMFallback(context.test))) {
+            this.logToTestRun(context, 'warn', `Script not used (${decision.reason}) and the model is off for this test or this run — reporting a failure`);
+            return { result: this.unusableScriptResult(decision.reason), tier: 'llm', fellBackToLlm: false };
+        }
         if (decision.tier !== 'llm') {
             this.logToTestRun(context, 'info', `Tier: llm — '${decision.tier}' requested but this test has no script yet`);
         }
@@ -924,14 +942,26 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         return { result, tier: 'llm', fellBackToLlm: false };
     }
 
+    /** A failed result for a test whose stored script cannot be used when the model is off. */
+    private unusableScriptResult(reason: string): ComputerUseResult {
+        const verdict = new JudgeVerdict();
+        verdict.Reason = `the replay script cannot be used (${reason}) and the model is off, so the script must be recorded again`;
+        const result = new ComputerUseResult();
+        result.Status = 'Failed';
+        result.FinalJudgeVerdict = verdict;
+        return result;
+    }
+
     /**
      * Overwrite the test row's replay script when a green LLM leg is recordable.
      *
      * Skipped outright when the test sets `recordReplayScript: false`. Otherwise
-     * all four gates are required: the leg was LLM (re-recording a replay would
-     * launder healed selectors in without re-deriving them), status Passed, every
-     * gating oracle green, and the engine's own `isRecordableRun`. A save failure
-     * is logged and swallowed — it costs the next run a re-record.
+     * all five gates are required: the leg was LLM (re-recording a replay would
+     * launder healed selectors in without re-deriving them), the LLM leg did not
+     * follow a failed replay (the replay changed saved settings and data, so the
+     * model did not start from the state a replay starts from), status Passed,
+     * every gating oracle green, and the engine's own `isRecordableRun`. A save
+     * failure is logged and swallowed — it costs the next run a re-record.
      */
     protected async maybeRecordScript(args: {
         result: ComputerUseResult;
@@ -947,7 +977,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
     }): Promise<void> {
         const { result, status, gating, tier, fellBackToLlm, runParams, input, variableValues, context, config } = args;
 
-        if (!RecordsReplayScript(config)) {
+        if (!(ReadReplayRunOverrides(process.env).RecordReplayScript ?? RecordsReplayScript(config))) {
             return;
         }
         const ranLlmLeg = tier === 'llm' || fellBackToLlm;
@@ -955,6 +985,10 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             return;
         }
         if (gating.length > 0 && !gating.every(r => r.passed)) {
+            return;
+        }
+        if (fellBackToLlm) {
+            this.logToTestRun(context, 'info', `Not recording trace: ${AFTER_FAILED_REPLAY_REFUSAL}`);
             return;
         }
         const recordable = isRecordableRun(result);
@@ -1091,7 +1125,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         config: ComputerUseTestConfig,
         context: DriverExecutionContext
     ): Promise<BaseBrowserAdapter | null> {
-        const strategy = config.browserSession ?? 'new';
+        const strategy = ResolveBrowserSession(config, LoadScript(context.test));
 
         // "new-clean" — return null so engine builds its own truly-fresh adapter
         // (no engine-pool involvement, no state replay).

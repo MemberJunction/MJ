@@ -1,7 +1,8 @@
 # MemberJunction Full-Stack Regression Test Environment
 #
 # Architecture:
-#   sqlserver → db-setup (migrations + AssociationDB + CodeGen) → mjapi → mjexplorer → test-runner
+#   sqlserver → db-setup (migrations + CodeGen + the Open Apps in open-apps.json, which hold the demo data)
+#             → mjapi → mjexplorer → test-runner
 #
 # Usage (from repo root, via the MJ CLI):
 #   cp docker/regression/.env.test.example docker/regression/.env.test
@@ -69,6 +70,7 @@ services:
     build:
       context: ../..
       dockerfile: docker/regression/Dockerfile.db-setup
+      secrets: [github_token]
     depends_on:
       sqlserver:
         condition: service_healthy
@@ -77,10 +79,32 @@ services:
       CODEGEN_DB_USERNAME: sa
       CODEGEN_DB_PASSWORD: "${TEST_SA_PASSWORD:-TestPassword123!}"
       # CodeGen's advanced generation parses CHECK constraints into field
-      # validators with these keys. Demo email/URL field types do not come from
-      # here — scripts/set-demo-field-types.cjs sets them.
+      # validators with these keys.
       AI_VENDOR_API_KEY__GeminiLLM: "${AI_VENDOR_API_KEY__GeminiLLM:-}"
       AI_VENDOR_API_KEY__AnthropicLLM: "${AI_VENDOR_API_KEY__AnthropicLLM:-}"
+      # Database step of the Open Apps in open-apps.json (scripts/open-apps.cjs). GITHUB_TOKEN is
+      # optional: rate limits and private repos. MJ_INSTALL_USER_EMAIL is empty by default, so no
+      # app's template user is copied (see REGRESSION_TESTING.md). The template is never set as the
+      # new-user template, because that would edit this container's mj.config.cjs only.
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      MJ_INSTALL_USER_EMAIL: "${MJ_INSTALL_USER_EMAIL:-}"
+      MJ_INSTALL_TEMPLATE_FOR_NEW_USERS: "no"
+      MORECHEESE_SHARED_KEY: "${MORECHEESE_SHARED_KEY:-}"
+      # The Open App install writes the status of each app here; the lanes read it. With
+      # OPEN_APPS_STRICT=true the install stops at the first app that fails.
+      APPS_STATUS_FILE: /app/test-results/apps-status.json
+      OPEN_APPS_STRICT: "${OPEN_APPS_STRICT:-false}"
+      # The shared test user. Its lists are the source of the list copies in test-user-fixtures.json.
+      TEST_UID: "${TEST_UID:-}"
+    # The test users are made here, before MJAPI starts (scripts/setup-per-test-users.cjs).
+    # Mounted, like in the test-runner, so that a change to them needs no image build.
+    volumes:
+      - ./db-setup-entrypoint.sh:/app/db-setup-entrypoint.sh:ro
+      - ./scripts:/app/docker/regression/scripts:ro
+      - ./test-metadata:/app/test-metadata:ro
+      - ./test-results:/app/test-results
+      - ./test-user-fixtures.json:/app/docker/regression/test-user-fixtures.json:ro
+      - ../../metadata-optional:/app/metadata-optional:ro
 
   # Form generator — opt-in service (profile: gen-forms) that runs codegen
   # against a temporary DB and writes Angular entity-form components to a
@@ -92,6 +116,7 @@ services:
     build:
       context: ../..
       dockerfile: docker/regression/Dockerfile.db-setup
+      secrets: [github_token]
     depends_on:
       sqlserver:
         condition: service_healthy
@@ -100,8 +125,7 @@ services:
       CODEGEN_DB_USERNAME: sa
       CODEGEN_DB_PASSWORD: "${TEST_SA_PASSWORD:-TestPassword123!}"
       # CodeGen's advanced generation parses CHECK constraints into field
-      # validators with these keys. Demo email/URL field types do not come from
-      # here — scripts/set-demo-field-types.cjs sets them.
+      # validators with these keys.
       AI_VENDOR_API_KEY__GeminiLLM: "${AI_VENDOR_API_KEY__GeminiLLM:-}"
       AI_VENDOR_API_KEY__AnthropicLLM: "${AI_VENDOR_API_KEY__AnthropicLLM:-}"
     entrypoint: ["/bin/bash", "/app/form-gen-entrypoint.sh"]
@@ -123,10 +147,9 @@ services:
       # them up via Dockerfile.explorer's overlay COPY.
       - ./.docker-generated/GeneratedEntities:/app/packages/GeneratedEntities/src/generated
       # CodeGen's GraphQLServer output writes TypeGraphQL resolvers for non-core
-      # entities (e.g. AssociationDemo). MJAPI compiles these into its bundle at
-      # build time, so without them the GraphQL schema is missing types like
-      # CreateAssociationDemoMemberInput and queries against demo entities fail
-      # with 'Unknown type' / 'ID|null' errors.
+      # entities. MJAPI compiles these into its bundle at build time. The Open
+      # Apps are not installed here (their resolvers ship in their packages), so
+      # this holds only what the stack's own schema needs.
       - ./.docker-generated/MJAPI-generated:/app/packages/MJAPI/src/generated
 
   mjapi:
@@ -134,6 +157,7 @@ services:
     build:
       context: ../..
       dockerfile: docker/regression/Dockerfile.api
+      secrets: [github_token]
     depends_on:
       db-setup:
         condition: service_completed_successfully
@@ -147,6 +171,14 @@ services:
       AUTH0_CLIENT_SECRET: "${AUTH0_CLIENT_SECRET:-}"
       GRAPHQL_PORT: "4000"
       NODE_ENV: test
+      # Local dev login: each test logs in as its own user through dev-auth-proxy, with no
+      # Auth0 round trip. MJAPI refuses to start with this on when NODE_ENV is production.
+      MJ_DEV_AUTH_ENABLED: "${MJ_DEV_AUTH_ENABLED:-true}"
+      # Decrypts MoreCheese's shipped credentials (Skip dashboards, Dropbox source). Optional.
+      MORECHEESE_SHARED_KEY: "${MORECHEESE_SHARED_KEY:-}"
+      # Model keys for the agents that tests run in Explorer (for example Sage in chat).
+      AI_VENDOR_API_KEY__GeminiLLM: "${AI_VENDOR_API_KEY__GeminiLLM:-}"
+      AI_VENDOR_API_KEY__AnthropicLLM: "${AI_VENDOR_API_KEY__AnthropicLLM:-}"
     ports:
       - "14000:4000"
     # Auto-restart if MJAPI crashes (e.g. OOM under heavy regression load)
@@ -159,14 +191,34 @@ services:
       retries: 30
       start_period: 30s
 
+  # Dev login proxy (scripts/dev-auth-proxy.cjs). It shares the network of the MJAPI
+  # container, because MJAPI accepts a dev login only from loopback. The test-runner sends
+  # localhost:4200 to it (mjapi:4200); it passes all but the login request to mjexplorer.
+  dev-auth-proxy:
+    profiles: ["full"]
+    image: node:24-slim
+    network_mode: "service:mjapi"
+    depends_on:
+      mjapi:
+        condition: service_healthy
+    environment:
+      GRAPHQL_PORT: "4000"
+    command: ["node", "/proxy/dev-auth-proxy.cjs"]
+    volumes:
+      - ./scripts/dev-auth-proxy.cjs:/proxy/dev-auth-proxy.cjs:ro
+    restart: on-failure:5
+
   mjexplorer:
     profiles: ["full"]
     build:
       context: ../..
       dockerfile: docker/regression/Dockerfile.explorer
+      secrets: [github_token]
       args:
         AUTH0_DOMAIN: "${AUTH0_DOMAIN:-}"
         AUTH0_CLIENTID: "${AUTH0_CLIENTID:-${AUTH0_CLIENT_ID:-}}"
+        # 'local' = dev login (the regression tests need it); 'auth0' = Auth0 login.
+        EXPLORER_AUTH_TYPE: "${EXPLORER_AUTH_TYPE:-local}"
     depends_on:
       mjapi:
         condition: service_healthy
@@ -181,6 +233,7 @@ services:
     build:
       context: ../..
       dockerfile: docker/regression/Dockerfile.test-runner
+      secrets: [github_token]
     depends_on:
       # `required: false` lets compose skip these deps when the targets
       # aren't in the active profile (Modes B/C/D run remote-target with no
@@ -190,6 +243,9 @@ services:
         condition: service_healthy
         required: false
       mjexplorer:
+        condition: service_started
+        required: false
+      dev-auth-proxy:
         condition: service_started
         required: false
     # Make the host machine reachable from inside the container as
@@ -213,6 +269,8 @@ services:
       AI_VENDOR_API_KEY__GeminiLLM: "${AI_VENDOR_API_KEY__GeminiLLM:-}"
       AI_VENDOR_API_KEY__AnthropicLLM: "${AI_VENDOR_API_KEY__AnthropicLLM:-}"
       BASE_URL: "http://mjexplorer:4200"
+      # Same value as the mjexplorer build arg. With 'local', localhost:4200 goes to dev-auth-proxy.
+      EXPLORER_AUTH_TYPE: "${EXPLORER_AUTH_TYPE:-local}"
       API_URL: "http://mjapi:4000"
       MAX_PARALLEL_WORKERS: "${MAX_PARALLEL_WORKERS:-4}"
       # Optional archive flow — when ARCHIVE_DB_DATABASE is set, the entrypoint
@@ -240,6 +298,15 @@ services:
       # Comma-separated exact test names. When set, only those suite tests run
       # (`mj test regression up --test`).
       TEST_NAMES: "${TEST_NAMES:-}"
+      # Replay script run switches (all optional). SCRIPTED_LOGIN=true logs in
+      # one time with a script. The CU_* switches are read by the Computer Use
+      # test driver: model fallback on/off, selector heal mode, script recording, and
+      # the tier of every test (CU_FORCE_TIER=llm skips the replay).
+      SCRIPTED_LOGIN: "${SCRIPTED_LOGIN:-}"
+      CU_REPLAY_ALLOW_LLM_FALLBACK: "${CU_REPLAY_ALLOW_LLM_FALLBACK:-}"
+      CU_REPLAY_HEAL: "${CU_REPLAY_HEAL:-}"
+      CU_RECORD_REPLAY_SCRIPT: "${CU_RECORD_REPLAY_SCRIPT:-}"
+      CU_FORCE_TIER: "${CU_FORCE_TIER:-}"
       EXTRA_METADATA_DIRS: "${EXTRA_METADATA_DIRS:-}"
       # Variable-substitution payload for `{{baseUrl}}`, `{{authUsername}}`,
       # etc. inside test JSONs. Mode A leaves these empty; the entrypoint
@@ -284,3 +351,9 @@ services:
       # into the JSON files after a push.
       - ../../metadata-optional:/app/metadata-optional
       - ./test-metadata:/app/test-metadata:ro
+
+# BuildKit secret for the Open Apps' package step in every image build. Read from the host's
+# GITHUB_TOKEN; when it is unset the secret is empty and public repos still install.
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN

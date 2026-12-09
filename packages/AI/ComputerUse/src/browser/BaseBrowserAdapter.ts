@@ -176,6 +176,15 @@ export abstract class BaseBrowserAdapter {
     }
 
     /**
+     * Returns the interactive elements of the whole page, including those far outside the
+     * viewport (for example, low in a long scrolling list). The indices of this list are not
+     * valid for `ClickElement`/`TypeIntoElement`; use the selectors.
+     */
+    public async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+        return [];
+    }
+
+    /**
      * Run a self-contained function (no closure state; it is serialized into the page) against the
      * live DOM and return its result. Default returns `null` so adapters without a live DOM don't
      * break; adapters backed by a real page override this. `null` also means the call timed out.

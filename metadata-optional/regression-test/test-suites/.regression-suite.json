@@ -9,6 +9,9 @@
         "elementGrounding": true,
         "generation": {
           "temperature": 0
+        },
+        "judgeGeneration": {
+          "temperature": 0
         }
       }
     }
@@ -108,7 +111,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T007 - Data Explorer Search Members",
+          "TestID": "@lookup:MJ: Tests.Name=T007 - Data Explorer Search Employees",
           "Sequence": 7,
           "Status": "Active"
         },
@@ -123,7 +126,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T008 - Data Explorer Filter Memberships by Status",
+          "TestID": "@lookup:MJ: Tests.Name=T008 - Data Explorer Filter Employees by Active",
           "Sequence": 8,
           "Status": "Active"
         },
@@ -138,7 +141,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T009 - Data Explorer Sort Members",
+          "TestID": "@lookup:MJ: Tests.Name=T009 - Data Explorer Sort Employees",
           "Sequence": 9,
           "Status": "Active"
         },
@@ -153,7 +156,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T010 - Data Explorer Paginate Members",
+          "TestID": "@lookup:MJ: Tests.Name=T010 - Data Explorer Paginate Employees",
           "Sequence": 10,
           "Status": "Active"
         },
@@ -168,7 +171,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T011 - Entity Form Create Event",
+          "TestID": "@lookup:MJ: Tests.Name=T011 - Entity Form Create Employee",
           "Sequence": 11,
           "Status": "Active"
         },
@@ -183,7 +186,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T012 - Entity Form Related Records Member",
+          "TestID": "@lookup:MJ: Tests.Name=T012 - Entity Form Related Records Employee",
           "Sequence": 12,
           "Status": "Active"
         },
@@ -333,7 +336,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T022 - Global Search Member",
+          "TestID": "@lookup:MJ: Tests.Name=T022 - Global Search",
           "Sequence": 22,
           "Status": "Active"
         },
@@ -363,7 +366,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T024 - Toggle Event Boolean and Save",
+          "TestID": "@lookup:MJ: Tests.Name=T024 - Toggle Employee Boolean and Save",
           "Sequence": 24,
           "Status": "Active"
         },
@@ -408,7 +411,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T027 - Events Edit Workflow",
+          "TestID": "@lookup:MJ: Tests.Name=T027 - Employee Edit Workflow",
           "Sequence": 27,
           "Status": "Active"
         },
@@ -528,7 +531,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T035 - Products Configure-View Panel",
+          "TestID": "@lookup:MJ: Tests.Name=T035 - Employees Configure-View Panel",
           "Sequence": 35,
           "Status": "Active"
         },
@@ -543,7 +546,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T036 - Products Grid-Toolbar Actions",
+          "TestID": "@lookup:MJ: Tests.Name=T036 - Employees Grid-Toolbar Actions",
           "Sequence": 36,
           "Status": "Active"
         },
@@ -573,7 +576,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T038 - Products View Toolbar",
+          "TestID": "@lookup:MJ: Tests.Name=T038 - Employees View Toolbar",
           "Sequence": 38,
           "Status": "Active"
         },
@@ -588,7 +591,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T039 - Event Registrations FK Field Search",
+          "TestID": "@lookup:MJ: Tests.Name=T039 - Employees FK Field Search",
           "Sequence": 39,
           "Status": "Active"
         },
@@ -603,7 +606,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T040 - Members Form Section and Toolbar Controls",
+          "TestID": "@lookup:MJ: Tests.Name=T040 - Employees Form Section and Toolbar Controls",
           "Sequence": 40,
           "Status": "Active"
         },
@@ -633,7 +636,7 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T042 - Events Record Change History Drawer",
+          "TestID": "@lookup:MJ: Tests.Name=T042 - Employees Record Change History Drawer",
           "Sequence": 42,
           "Status": "Active"
         },
@@ -2349,6 +2352,83 @@
         },
         "primaryKey": {
           "ID": "1A83E183-5784-43F3-B6F6-5F6752087D26"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T157 - People Form MoreCheese Membership Section",
+          "Sequence": 157,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "407C8E27-5627-49BC-9767-1402A6A03E19"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T158 - Committees Meeting Record",
+          "Sequence": 158,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1C5A2331-E780-4D5F-84CB-CE85E58CEB1E"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T159 - Issues App Open Issue",
+          "Sequence": 159,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "D2E1699F-747B-4819-BCB4-5FD89C3940BD"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T160 - Routines Editor Advanced Options",
+          "Sequence": 160,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "8F8E1C5A-D253-4FB0-A287-5FCD4F10A12B"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T161 - Entity Form New Record Tab Return",
+          "Sequence": 161,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "D410F0E7-9103-4B53-914B-9566C90A2FDA"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T162 - New Record Form Banner Names The New Record",
+          "Sequence": 162,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F8A9ECAC-0EC6-459A-8CF3-093F209F38B2"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T163 - MoreCheese Competition Entry Form",
+          "Sequence": 163,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "24B6CCB8-98A4-484D-B2CC-383864FB61C4"
         }
       }
     ]

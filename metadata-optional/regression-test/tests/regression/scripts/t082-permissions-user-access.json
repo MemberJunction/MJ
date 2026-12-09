@@ -1,0 +1,107 @@
+{
+  "TestId": "8C95AD40-DA57-4593-A011-5833D7B3308F",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "ef35896e",
+  "RecordedAt": "2026-12-02T08:00:07.476Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The Permissions app is already open on the User Access tab, showing the User Access Report with the auto-selected user cu-t082@regression.test and '733 permissions across 3 domains' with collapsible d",
+      "UrlBefore": "http://localhost:4200/app/permissions",
+      "Action": {
+        "Method": "select",
+        "Text": "%authUsername% — %authUsername%",
+        "Target": {
+          "Role": "combobox",
+          "Name": "User:",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/select[1]",
+          "BoundingBox": {
+            "XMin": 24,
+            "YMin": 196,
+            "XMax": 1256,
+            "YMax": 234
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions"
+      },
+      "CheckpointsSeen": [
+        "access-report-loads"
+      ]
+    },
+    {
+      "Instruction": "The User: dropdown now shows '%authUsername% — %authUsername%' and the report updated, completing the 'access-switch-user' checkpoint. Next, I will click the 'Application Roles' domain accordion panel",
+      "UrlBefore": "http://localhost:4200/app/permissions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Application Roles\n49",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 25,
+            "YMin": 372,
+            "XMax": 1219,
+            "YMax": 409
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions"
+      },
+      "CheckpointsSeen": [
+        "access-switch-user"
+      ]
+    },
+    {
+      "Instruction": "The 'Application Roles' domain accordion panel is now expanded, revealing the permissions table with Resource, Type, Actions, and Effect (ALLOW) columns. I will click the 'Application Roles' panel hea",
+      "UrlBefore": "http://localhost:4200/app/permissions",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Application Roles\n49",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-permissions-user-access-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[3]/mj-accordion-panel[2]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 25,
+            "YMin": 372,
+            "XMax": 1219,
+            "YMax": 409
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/permissions"
+      },
+      "CheckpointsSeen": [
+        "access-domain-expand"
+      ]
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/permissions",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

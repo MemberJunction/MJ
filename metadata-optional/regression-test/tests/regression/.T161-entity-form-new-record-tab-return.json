@@ -1,0 +1,54 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T161 - Entity Form New Record Tab Return",
+    "Description": "Verifies that a record saved from a new-record form keeps its own tab. After the user leaves the tab and comes back, the saved record shows, not a blank new form.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Data Explorer app from the home page. Click the 'Search your data...' box, type 'Companies' and press Enter, then click the 'Companies' result, the entity that lists companies. Click the New Record button. A new Companies form opens in its own tab. Fill the Name field with 'Regression Tab Return' and the Description field with 'REG-TAB-RETURN', fill any other required fields, and click 'Save Changes' as the only action of that step. Wait until the save finishes and the form shows the saved record. On the next step, click the Data Explorer tab in the tab strip at the top of the page, the tab that shows the Companies grid. When the grid shows, click the tab of the new record 'Regression Tab Return' in the same tab strip. SUCCESS is this state: the record tab is active again, its form shows Name 'Regression Tab Return' and Description 'REG-TAB-RETURN' as a saved record, the page stays responsive, and there is no second tab for the same record. Pages can take 10-30s to load. Wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t161@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"A Companies record named 'Regression Tab Return' was created and saved with no error\",\n    \"After a switch to the Companies grid tab and back, the record tab shows Name 'Regression Tab Return' and Description 'REG-TAB-RETURN', not a blank new-record form\",\n    \"The tab strip shows only one tab for 'Regression Tab Return', and the page stays responsive\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 35
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t161-entity-form-new-record-tab-return.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,crud",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "E6DE58A6-7CCF-4180-B99B-B0217B755AD5"
+  }
+}

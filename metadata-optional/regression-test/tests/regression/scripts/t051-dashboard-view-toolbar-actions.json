@@ -1,0 +1,342 @@
+{
+  "TestId": "0A683189-636C-41AE-A335-9C2077F1499B",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "2bb4ee5d",
+  "RecordedAt": "2026-12-02T00:44:48.201Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am on the Home page. I will click the application switcher dropdown next to the logo to select the 'Dashboards' application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open. I will click 'Dashboards' (index 4) to switch to the Dashboards application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Dashboards",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
+          "Scope": "group:Recent applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 186,
+            "XMax": 492,
+            "YMax": 265
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      }
+    },
+    {
+      "Instruction": "We are on the Dashboards Library page and can see 'CU Toolbar Test'. I will click 'Open CU Toolbar Test' (index 24) to open it in view mode.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/Library",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open CU Toolbar Test",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-browser-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-dashboard-browser[1]/div[1]/div[3]/mj-dashboard-card[1]/mj-card[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 277,
+            "YMin": 521,
+            "XMax": 568,
+            "YMax": 539
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/Library"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are on 'CU Toolbar Test' in view mode. I will click the 'Share dashboard' icon (index 13) to open the Share dialog for checkpoint 1 (dashboard-share-dialog).",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Share dashboard",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/span[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1103,
+            "YMin": 80,
+            "XMax": 1147,
+            "YMax": 112
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "The Share \"CU Toolbar Test\" dialog is open with all expected elements (search box, People with access showing Owner, Not shared with anyone yet, Cancel and Save buttons). This satisfies the dashboard-",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/mj-dashboard-share-dialog[1]/mj-resource-share-dialog[1]/mj-window[1]/div[1]/div[2]/div[1]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 739,
+            "YMin": 628,
+            "XMax": 821,
+            "YMax": 662
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      },
+      "CheckpointsSeen": [
+        "dashboard-share-dialog"
+      ]
+    },
+    {
+      "Instruction": "The Share dialog is closed and we are back in view mode. I will click 'Edit' (index 14) to enter edit mode for the dashboard-add-part checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Edit",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 1172,
+            "YMin": 79,
+            "XMax": 1248,
+            "YMax": 112
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are now in edit mode (Editing badge visible, header shows Add part, Properties, Save, Cancel). I will click 'Add part' (index 13) to open the 'Add a part' dialog.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add part",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 833,
+            "YMin": 90,
+            "XMax": 940,
+            "YMax": 124
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "The 'Add a part' dialog is open with the 'Part type' tiles (View, Query, Artifact, Web page, Component), satisfying the dashboard-add-part checkpoint. I will click 'Cancel' (index 33) to close the dia",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/mj-dashboard-part-dialog[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[2]",
+          "Scope": "dialog:Add a part",
+          "BoundingBox": {
+            "XMin": 498,
+            "YMin": 624,
+            "XMax": 590,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      },
+      "CheckpointsSeen": [
+        "dashboard-add-part"
+      ]
+    },
+    {
+      "Instruction": "The 'Add a part' dialog is closed. I will click 'Cancel' (index 16) in the dashboard header to leave edit mode and return to view mode.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Cancel",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/button[5]",
+          "BoundingBox": {
+            "XMin": 1176,
+            "YMin": 90,
+            "XMax": 1248,
+            "YMax": 124
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are back in view mode on 'CU Toolbar Test'. I will click the '+ Add to' dropdown (index 12) to open the menu for the dashboard-pin-to-home checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add to",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/span[1]/mj-dashboard-add-to-menu[1]/span[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 991,
+            "YMin": 78,
+            "XMax": 1095,
+            "YMax": 114
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "The '+ Add to' menu is open, showing 'HOME', 'Pin card' ('A thumbnail card in Pinned'), and 'Share with people or roles...'. I will click 'Pin card' (index 13) to pin the dashboard to Home.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "menuitem",
+          "Name": "Pin card\nA thumbnail card in Pinned",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/span[1]/mj-dashboard-add-to-menu[1]/span[1]/div[1]/button[1]",
+          "Scope": "menu:Add to",
+          "BoundingBox": {
+            "XMin": 782,
+            "YMin": 153,
+            "XMax": 1088,
+            "YMax": 199
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    },
+    {
+      "Instruction": "I clicked 'Pin card' in the previous step and the menu closed. Now I will reopen the '+ Add to' dropdown (index 12) to confirm that the 'Pin card' item shows a green '✓ Added' badge.",
+      "UrlBefore": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add to",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-dashboard-resource[1]/div[1]/as-split[1]/as-split-area[1]/mj-dashboard-editor[1]/header[1]/div[2]/span[1]/mj-dashboard-add-to-menu[1]/span[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 991,
+            "YMin": 78,
+            "XMax": 1095,
+            "YMax": 114
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/dashboards/dashboard/{uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "dashboard-pin-to-home"
+  ]
+}

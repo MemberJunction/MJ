@@ -1,0 +1,217 @@
+{
+  "TestId": "F0D76B03-303C-4CC3-BAB0-AB5E7621DBB0",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "bb80fb8a",
+  "RecordedAt": "2026-11-22T18:53:38.084Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Clicking 'New Routine' to open the routine editor.",
+      "UrlBefore": "http://localhost:4200/app/routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New Routine",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1129,
+            "YMin": 101,
+            "XMax": 1256,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines"
+      }
+    },
+    {
+      "Instruction": "We are now at section 1: schedule-frequency-builder. The routine editor is rendered. Let's click 'Weekly' (or 'Daily') then 'Advanced (cron)' to test frequency changing, or scroll down slightly if nee",
+      "UrlBefore": "http://localhost:4200/app/routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Weekly",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/section[1]/div[4]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 184,
+            "YMin": 618,
+            "XMax": 255,
+            "YMax": 647
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines"
+      }
+    },
+    {
+      "Instruction": "We are now at section 1: schedule-frequency-builder. The routine editor is rendered. Let's click 'Weekly' (or 'Daily') then 'Advanced (cron)' to test frequency changing, or scroll down slightly if nee",
+      "UrlBefore": "http://localhost:4200/app/routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Advanced (cron)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/section[1]/div[4]/div[1]/button[5]",
+          "BoundingBox": {
+            "XMin": 330,
+            "YMin": 618,
+            "XMax": 454,
+            "YMax": 647
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We clicked Weekly then Advanced, confirming that the schedule detail inputs changed (from day-of-week/time picker to Cron expression box with schedule preview line 'Every Monday at 9:00 AM'). We set c",
+      "UrlBefore": "http://localhost:4200/app/routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Routine",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 634,
+            "XMax": 206,
+            "YMax": 678
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines"
+      },
+      "CheckpointsSeen": [
+        "schedule-frequency-builder"
+      ]
+    },
+    {
+      "Instruction": "Click 'Create Routine' [Index 23] without filling in Name or selecting an agent to trigger required field validation while setting checkpoint to required-field-validation.",
+      "UrlBefore": "http://localhost:4200/app/routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Routine",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 632,
+            "XMax": 206,
+            "YMax": 676
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Create Routine' on the button below to trigger the validation error block for required fields (Name and Agent).",
+      "UrlBefore": "http://localhost:4200/app/routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Routine",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 632,
+            "XMax": 206,
+            "YMax": 676
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines"
+      }
+    },
+    {
+      "Instruction": "We need to trigger the validation errors by clicking 'Create Routine' (element [23]). However, since the editor form is scrolled down, let's scroll up or click directly on element [23] to see validati",
+      "UrlBefore": "http://localhost:4200/app/routines",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Routine",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-user-routines-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-user-routines-command-center[1]/div[1]/div[1]/mj-new-routine[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 40,
+            "YMin": 632,
+            "XMax": 206,
+            "YMax": 676
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/routines"
+      }
+    },
+    {
+      "Instruction": "We need to trigger the validation errors by clicking 'Create Routine' (element [23]). However, since the editor form is scrolled down, let's scroll up or click directly on element [23] to see validati",
+      "UrlBefore": "http://localhost:4200/app/routines",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": -360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/routines",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "required-field-validation"
+  ]
+}

@@ -1,10 +1,10 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
-    "Name": "T011 - Entity Form Create Event",
-    "Description": "Verifies the Event create form + required-field handling (save or validation).",
-    "InputDefinition": "{\n  \"goal\": \"Open the 'Events' entity via the sidebar 'Search record types...' box, click New/Create. Fill Name='Regression Test Event', Start Date and End Date, and the required dropdowns Event Type and Status (the Status dropdown is FURTHER DOWN the form — scroll all the way to the bottom to find it; click it, then click an option). Click 'Save Changes' (top banner). SUCCESS = the record saves (confirmation or it appears in the grid) OR — if a required dropdown proves unreliable to set after genuine attempts — the form correctly BLOCKS the save with a required-field validation message (e.g. 'Status cannot be null'), which still demonstrates the create+validation workflow functions. A crash or blank screen is a fail. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"A new Event create form opened and text/date fields were filled\",\n    \"Either the record saved OR the form correctly enforced a required field with a validation message\",\n    \"No crash, raw error stack, or blank white screen\"\n  ]\n}",
+    "Name": "T011 - Entity Form Create Employee",
+    "Description": "Verifies the Employee create form + required-field handling (save or validation).",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'Employees' entity via the sidebar 'Search record types...' box (or navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Employees), click New/Create. Fill First Name='Regression', Last Name='Test Employee', pick Company = 'Evergreen Health' in the Company lookup (type 'Evergreen' and pick the match), set Email = 'regression.employee@evergreen-health.example' and Title = 'Regression Tester'. Click 'Save Changes' (top banner). SUCCESS = the record saves (confirmation or it appears in the grid) OR \\u2014 if a required field proves unreliable to set after genuine attempts \\u2014 the form correctly BLOCKS the save with a required-field validation message (e.g. 'Company cannot be null'), which still demonstrates the create+validation workflow functions. A crash or blank screen is a fail. Pages can take 10-30s to load \\u2014 wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t011@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 50,\n  \"judgeValidationCriteria\": [\n    \"A new Employee create form opened and the text fields were filled\",\n    \"Either the record saved OR the form correctly enforced a required field with a validation message\",\n    \"No crash, raw error stack, or blank white screen\"\n  ]\n}",
     "Configuration": {
       "headless": true,
       "maxSteps": 50,
@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t011-entity-form-create-employee.json"
     },
     "Status": "Active",
     "Tags": "P1,regression,crud",

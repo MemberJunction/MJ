@@ -9,7 +9,8 @@
 
 import { ComputerUseResult } from '../types/results.js';
 import { StepRecord } from '../types/judge.js';
-import type { BrowserAction, ClickAction, InteractiveElement, BoundingBox } from '../types/browser.js';
+import type { ActionExecutionResult, BrowserAction, ClickAction, InteractiveElement, KeyModifier } from '../types/browser.js';
+import { BoundingBox, ToKeyModifier } from '../types/browser.js';
 import {
     ComputerUseTrace,
     TraceStep,
@@ -260,15 +261,58 @@ const RECORDABLE_METHODS: Record<string, TraceActionMethod> = {
     ClickElement: 'click',
     Type: 'type',
     TypeIntoElement: 'type',
+    SelectOption: 'select',
+    HoverElement: 'hover',
     Keypress: 'keypress',
     Navigate: 'navigate',
     GoBack: 'goBack',
     GoForward: 'goForward',
     Refresh: 'refresh',
+    Scroll: 'scroll',
 };
 
 /** Action types that are legal in a recordable run but produce NO trace step. */
-const DROPPED_TYPES = new Set(['Wait', 'Scroll']);
+const DROPPED_TYPES = new Set(['Wait']);
+
+/** Action types that store the modifier keys held while they run. */
+const MODIFIER_CARRYING_TYPES = new Set(['Click', 'ClickElement', 'Keypress']);
+
+/**
+ * Applies a KeyDown / KeyUp of a modifier key to the keys held now. Returns true when
+ * the action was a KeyDown or KeyUp; such an action makes no trace step.
+ */
+function updateHeldModifiers(held: KeyModifier[], action: BrowserAction): boolean {
+    if (action.Type !== 'KeyDown' && action.Type !== 'KeyUp') {
+        return false;
+    }
+    const modifier = ToKeyModifier(action.Key);
+    if (!modifier) {
+        return true;
+    }
+    const at = held.indexOf(modifier);
+    if (action.Type === 'KeyDown' && at < 0) {
+        held.push(modifier);
+    } else if (action.Type === 'KeyUp' && at >= 0) {
+        held.splice(at, 1);
+    }
+    return true;
+}
+
+/** The keys held from earlier KeyDown actions, then the action's own modifiers, each one time. */
+function combineModifiers(held: KeyModifier[], own: KeyModifier[] | undefined): KeyModifier[] {
+    return [...held, ...(own ?? []).filter(m => !held.includes(m))];
+}
+
+/** Why a held-key action or an action made while a key is held cannot be recorded, or undefined when it can. */
+function heldKeyRefusal(stepNumber: number, action: BrowserAction, held: KeyModifier[]): string | undefined {
+    if ((action.Type === 'KeyDown' || action.Type === 'KeyUp') && !ToKeyModifier(action.Key)) {
+        return `step ${stepNumber} held the key "${action.Key}" (a recorded run can hold only Shift, Control, Alt or Meta)`;
+    }
+    if (held.length > 0 && action.Type in RECORDABLE_METHODS && !MODIFIER_CARRYING_TYPES.has(action.Type)) {
+        return `step ${stepNumber} used ${action.Type} while ${held.join('+')} was held (a held key is stored only on a click or a key press)`;
+    }
+    return undefined;
+}
 
 /**
  * Fraction of the union two boxes must share before they are treated as the same
@@ -329,6 +373,98 @@ export function ResolveElementByBox(
     return bestScore >= BOX_MATCH_MIN_OVERLAP ? best : undefined;
 }
 
+/** Side of the square that stands for a click with a point and no box, in pixels. */
+const POINT_CLICK_BOX_SIZE = 24;
+
+/** Largest area of an element under the click point, as a multiple of the click box area. */
+const POINT_MATCH_MAX_AREA_RATIO = 4;
+
+function boxArea(b: BoundingBox): number {
+    return Math.max(0, b.XMax - b.XMin) * Math.max(0, b.YMax - b.YMin);
+}
+
+/** The box of a coordinate click: its own box, or a small square around its point. */
+function clickBox(action: ClickAction): BoundingBox | undefined {
+    if (action.BoundingBox) {
+        return action.BoundingBox;
+    }
+    if (!(action.X > 0 || action.Y > 0)) {
+        return undefined;
+    }
+    const half = POINT_CLICK_BOX_SIZE / 2;
+    const b = new BoundingBox();
+    b.XMin = action.X - half; b.XMax = action.X + half;
+    b.YMin = action.Y - half; b.YMax = action.Y + half;
+    return b;
+}
+
+/**
+ * The extracted element a coordinate click landed on. First the element whose box agrees with
+ * the click box ({@link ResolveElementByBox}); if there is none, the smallest element that
+ * holds the click point and is not much larger than the click box. A large container under the
+ * point is not a match: a replayed click on its center can hit a different control.
+ *
+ * `hitSelector` is the selector of the topmost DOM element at the click point, when the
+ * adapter read it. An element is then a match only if it is that element or holds it, so an
+ * element that a popover covers is not taken for the control on top of it.
+ */
+export function ResolveClickedElement(
+    action: ClickAction,
+    elements: InteractiveElement[],
+    hitSelector?: string
+): InteractiveElement | undefined {
+    const box = clickBox(action);
+    if (!box) {
+        return undefined;
+    }
+    if (hitSelector) {
+        elements = elements.filter(el => holdsSelector(el.Selector, hitSelector));
+    }
+    const byBox = ResolveElementByBox(box, elements);
+    if (byBox) {
+        return byBox;
+    }
+    const x = (box.XMin + box.XMax) / 2;
+    const y = (box.YMin + box.YMax) / 2;
+    const maxArea = boxArea(box) * POINT_MATCH_MAX_AREA_RATIO;
+    let best: InteractiveElement | undefined;
+    for (const el of elements) {
+        const b = el.BoundingBox;
+        if (!b || el.Scrollable || x < b.XMin || x > b.XMax || y < b.YMin || y > b.YMax || boxArea(b) > maxArea) {
+            continue;
+        }
+        if (!best || boxArea(b) < boxArea(best.BoundingBox as BoundingBox)) {
+            best = el;
+        }
+    }
+    return best;
+}
+
+/** True when `inner` is the element at `outer` or one of its descendants (absolute XPath selectors). */
+function holdsSelector(outer: string | undefined, inner: string): boolean {
+    return outer !== undefined && (inner === outer || inner.startsWith(`${outer}/`));
+}
+
+/** Describes the extracted elements under a click point, for the refusal reason. */
+function describeElementsUnderClick(action: ClickAction, elements: InteractiveElement[]): string {
+    const box = clickBox(action);
+    if (!box) {
+        return 'the click has no point';
+    }
+    const x = (box.XMin + box.XMax) / 2;
+    const y = (box.YMin + box.YMax) / 2;
+    const under = elements.filter(el => {
+        const b = el.BoundingBox;
+        return b !== undefined && x >= b.XMin && x <= b.XMax && y >= b.YMin && y <= b.YMax;
+    });
+    const listed = under.slice(0, 3).map(el => {
+        const b = el.BoundingBox as BoundingBox;
+        return `${el.Role} "${el.Name}" ${Math.round(b.XMax - b.XMin)}x${Math.round(b.YMax - b.YMin)}`;
+    });
+    const size = `${Math.round(box.XMax - box.XMin)}x${Math.round(box.YMax - box.YMin)}`;
+    return `click box ${size} at ${Math.round(x)},${Math.round(y)}; elements under the point: ${listed.join('; ') || 'none'}`;
+}
+
 /** @deprecated Use {@link ResolveElementByBox}. */
 export function resolveElementByBox(
     box: BoundingBox | undefined,
@@ -355,6 +491,20 @@ function isUngroundedType(action: BrowserAction): boolean {
     return action.Type === 'Type' && !action.Selector;
 }
 
+/** Action types that give the keyboard focus to their target element. */
+const FOCUS_GIVING_TYPES = new Set(['Click', 'ClickElement', 'TypeIntoElement']);
+
+/** Action types that keep the keyboard focus where it is. */
+const FOCUS_KEEPING_TYPES = new Set(['Type', 'Keypress', 'Wait', 'Scroll', 'HoverElement']);
+
+/** Whether the focused element is known after `action`, given whether it was known before. */
+function focusAfter(action: BrowserAction, focusKnown: boolean): boolean {
+    if (FOCUS_GIVING_TYPES.has(action.Type) || (action.Type === 'Type' && action.Selector)) {
+        return true;
+    }
+    return focusKnown && FOCUS_KEEPING_TYPES.has(action.Type);
+}
+
 /**
  * Whether a run is clean enough to record as a trace. Returns a reason on
  * refusal so the caller can log why a pass was not recorded. Layer 2 should
@@ -370,6 +520,9 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
     if (result.FailureReason) {
         return { recordable: false, reason: `carries a failure reason (${result.FailureReason})` };
     }
+    // True while the element that has the keyboard focus is known from an earlier recorded action.
+    let focusKnown = false;
+    const held: KeyModifier[] = [];
     for (const step of result.Steps) {
         if (step.Error) {
             return { recordable: false, reason: `step ${step.StepNumber} errored` };
@@ -377,7 +530,15 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
         if (step.ToolCalls.length > 0) {
             return { recordable: false, reason: `step ${step.StepNumber} used tool calls (not deterministically replayable)` };
         }
-        for (const action of successfulActions(step)) {
+        for (const { Action: action, HitSelector: hitSelector } of successfulResults(step)) {
+            const heldRefusal = heldKeyRefusal(step.StepNumber, action, held);
+            if (heldRefusal) {
+                return { recordable: false, reason: heldRefusal };
+            }
+            // A held modifier key keeps the focus where it is and makes no step of its own.
+            if (updateHeldModifiers(held, action)) {
+                continue;
+            }
             if (!DROPPED_TYPES.has(action.Type) && !(action.Type in RECORDABLE_METHODS)) {
                 return { recordable: false, reason: `step ${step.StepNumber} used non-replayable action ${action.Type}` };
             }
@@ -385,13 +546,14 @@ export function IsRecordableRun(result: ComputerUseResult): { recordable: boolea
             // with neither a selector to act on nor a role/name to heal from. Such a
             // step diverges on every future run, so the whole trace is worthless —
             // refuse it here rather than storing a script that dies mid-trajectory.
-            if (isUngroundedClick(action) && !ResolveElementByBox(action.BoundingBox, step.InteractiveElements)) {
+            if (isUngroundedClick(action) && !ResolveClickedElement(action, step.InteractiveElements, hitSelector)) {
                 return {
                     recordable: false,
-                    reason: `step ${step.StepNumber} used a coordinate click that matches no extracted element (nothing to replay or heal from)`,
+                    reason: `step ${step.StepNumber} used a coordinate click that matches no extracted element (nothing to replay or heal from) [${describeElementsUnderClick(action, step.InteractiveElements)}]`,
                 };
             }
-            if (isUngroundedType(action)) {
+            focusKnown = focusAfter(action, focusKnown);
+            if (isUngroundedType(action) && !focusKnown) {
                 return {
                     recordable: false,
                     reason: `step ${step.StepNumber} used a type action with no element selector (nothing to replay or heal from)`,
@@ -428,8 +590,19 @@ export function RecordTrace(options: RecordTraceOptions): ComputerUseTrace {
     }
     trace.Viewport = viewport;
 
+    let pendingCheckpoints: string[] = [];
+    const held: KeyModifier[] = [];
     for (const step of options.result.Steps) {
-        trace.Steps.push(...distillStep(step, volatile, appOrigin, options.variableValues));
+        pendingCheckpoints.push(...(step.CheckpointsConfirmed ?? []));
+        const distilled = distillStep(step, volatile, appOrigin, held, options.variableValues);
+        if (distilled.length > 0 && pendingCheckpoints.length > 0) {
+            distilled[0].CheckpointsSeen = pendingCheckpoints;
+            pendingCheckpoints = [];
+        }
+        trace.Steps.push(...distilled);
+    }
+    if (pendingCheckpoints.length > 0) {
+        trace.EndCheckpoints = pendingCheckpoints;
     }
 
     // Final sweep: every string in the finished trace, not just the fields someone
@@ -468,8 +641,12 @@ export function hashGoal(goal: string): string {
 // ─── Internals ─────────────────────────────────────────────
 
 /** The successfully-executed actions of a step, in order. */
+function successfulResults(step: StepRecord): ActionExecutionResult[] {
+    return step.ActionResults.filter(r => r.Success);
+}
+
 function successfulActions(step: StepRecord): BrowserAction[] {
-    return step.ActionResults.filter(r => r.Success).map(r => r.Action);
+    return successfulResults(step).map(r => r.Action);
 }
 
 /**
@@ -477,11 +654,14 @@ function successfulActions(step: StepRecord): BrowserAction[] {
  * successfully-executed, replayable action. The parent step's instruction +
  * urlBefore ride along; the first emitted step carries the URL precondition and
  * the last carries the navigation postcondition (when the step changed URL).
+ * `held` holds the modifier keys held at the start of the step; the step's
+ * KeyDown / KeyUp actions change it.
  */
 function distillStep(
     step: StepRecord,
     volatile: string[],
     appOrigin: string | undefined,
+    held: KeyModifier[],
     variableValues?: Record<string, string>
 ): TraceStep[] {
     const urlBefore = LocalizeTraceUrl(NormalizeTraceUrl(step.UrlBefore || step.Url, volatile), appOrigin);
@@ -495,13 +675,21 @@ function distillStep(
     const instruction = compactInstruction(tokenize(step.ControllerReasoning, variableValues) ?? '');
     const elementsByIndex = indexElements(step.InteractiveElements);
 
-    const actions = successfulActions(step).filter(a => a.Type in RECORDABLE_METHODS);
+    const results: ActionExecutionResult[] = [];
+    const heldDuring: KeyModifier[][] = [];
+    for (const r of successfulResults(step)) {
+        if (!updateHeldModifiers(held, r.Action) && r.Action.Type in RECORDABLE_METHODS) {
+            results.push(r);
+            heldDuring.push([...held]);
+        }
+    }
+    const actions = results.map(r => r.Action);
     const out: TraceStep[] = [];
     actions.forEach((action, i) => {
         const traceStep = new TraceStep();
         traceStep.Instruction = instruction;
         traceStep.UrlBefore = urlBefore;
-        traceStep.Action = mapAction(action, elementsByIndex, volatile, variableValues);
+        traceStep.Action = mapAction(action, elementsByIndex, volatile, heldDuring[i], variableValues, results[i].HitSelector);
 
         const pre = new StepPrecondition();
         pre.WaitForTarget = traceStep.Action.Target !== undefined;
@@ -533,12 +721,22 @@ function indexElements(elements: InteractiveElement[]): Map<number, InteractiveE
     return map;
 }
 
-/** Translate one recordable browser action into a {@link TraceAction}. */
+/** Stores the modifier keys of a click on its trace action; a plain click stores none. */
+function setClickModifiers(ta: TraceAction, held: KeyModifier[], own: KeyModifier[] | undefined): void {
+    const modifiers = combineModifiers(held, own);
+    if (modifiers.length > 0) {
+        ta.Modifiers = modifiers;
+    }
+}
+
+/** Translate one recordable browser action into a {@link TraceAction}. `held` holds the modifier keys held from earlier KeyDown actions. */
 function mapAction(
     action: BrowserAction,
     elementsByIndex: Map<number, InteractiveElement>,
     volatile: string[],
-    variableValues?: Record<string, string>
+    held: KeyModifier[],
+    variableValues?: Record<string, string>,
+    hitSelector?: string
 ): TraceAction {
     const ta = new TraceAction();
     ta.Method = RECORDABLE_METHODS[action.Type];
@@ -547,17 +745,19 @@ function mapAction(
         case 'Click':
             ta.Button = action.Button;
             ta.ClickCount = action.ClickCount;
+            setClickModifiers(ta, held, action.Modifiers);
             // A coordinate click names no element, so recover the one it landed on
             // from its box — that yields the same role/name/selector a ClickElement
             // would have recorded, and so the same replayability and healability.
             // `isRecordableRun` has already refused the run if this cannot resolve.
             ta.Target =
-                targetFromElement(ResolveElementByBox(action.BoundingBox, [...elementsByIndex.values()]))
+                targetFromElement(ResolveClickedElement(action, [...elementsByIndex.values()], hitSelector))
                 ?? targetFromSelectorOrBox(action.Selector, action.BoundingBox);
             break;
         case 'ClickElement':
             ta.Button = action.Button;
             ta.ClickCount = action.ClickCount;
+            setClickModifiers(ta, held, action.Modifiers);
             ta.Target = targetFromElement(elementsByIndex.get(action.Index));
             break;
         case 'Type':
@@ -569,11 +769,26 @@ function mapAction(
             ta.PressEnter = action.PressEnter;
             ta.Target = targetFromElement(elementsByIndex.get(action.Index));
             break;
+        case 'SelectOption':
+            ta.Text = tokenize(action.Option, variableValues);
+            ta.Target = action.Selector ? targetFromSelectorOrBox(action.Selector) : targetFromElement(elementsByIndex.get(action.Index));
+            break;
+        case 'HoverElement':
+            ta.Target = action.Selector ? targetFromSelectorOrBox(action.Selector) : targetFromElement(elementsByIndex.get(action.Index));
+            break;
         case 'Keypress':
-            ta.Key = action.Key;
+            // Held keys, modifiers and key are stored as one chord, for example "ControlOrMeta+a".
+            ta.Key = [...combineModifiers(held, action.Modifiers), action.Key].join('+');
             break;
         case 'Navigate':
             ta.Url = tokenize(NormalizeTraceUrl(action.Url, volatile), variableValues);
+            break;
+        case 'Scroll':
+            ta.DeltaX = action.DeltaX;
+            ta.DeltaY = action.DeltaY;
+            ta.PointX = action.X;
+            ta.PointY = action.Y;
+            ta.Target = targetFromSelectorOrBox(action.Selector);
             break;
         // GoBack / GoForward / Refresh carry no fields.
     }

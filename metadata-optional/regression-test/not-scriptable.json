@@ -1,0 +1,18 @@
+{
+  "T036 - Employees Grid-Toolbar Actions": {
+    "reason": "step 2 used a coordinate click that matches no extracted element (nothing to replay or heal from)",
+    "since": "2026-12-02"
+  },
+  "T059 - Actions Explorer List Controls": {
+    "reason": "step 8 used a coordinate click that matches no extracted element (nothing to replay or heal from)",
+    "since": "2026-12-03"
+  },
+  "T062 - Actions Execution Monitor": {
+    "reason": "step 18 used a coordinate click that matches no extracted element (nothing to replay or heal from)",
+    "since": "2026-12-02"
+  },
+  "T104 - Knowledge Hub Duplicates": {
+    "reason": "step 8 used a coordinate click that matches no extracted element (nothing to replay or heal from) [click box 346x126 at 224,621; elements under the point: none]",
+    "since": "2026-12-02"
+  }
+}
