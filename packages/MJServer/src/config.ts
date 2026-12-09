@@ -22,6 +22,8 @@ import {
   AgentSessionsSchema,
   ConversationDetailReconcilerDefaultsFromEnv,
   ConversationDetailReconcilerSchema,
+  TaskGraphDispatcherDefaultsFromEnv,
+  TaskGraphDispatcherSchema,
 } from './backgroundSweepConfigUnits.js';
 
 const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
@@ -1366,6 +1368,7 @@ const configInfoSchema = z.object({
   agentRunWatchdog: AgentRunWatchdogSchema.optional().default({}),
   conversationDetailReconciler: ConversationDetailReconcilerSchema.optional().default({}),
   integrationSyncWorker: integrationSyncWorkerSchema.optional().default({}),
+  taskGraphDispatcher: TaskGraphDispatcherSchema.optional().default({}),
   workQueue: WorkQueueSchema.optional().default({}),
   telemetry: telemetrySchema.optional().default({}),
   queryDialects: queryDialectSchema.optional().default({}),
@@ -1628,6 +1631,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   agentSessions: AgentSessionsDefaultsFromEnv(process.env),
   conversationDetailReconciler: ConversationDetailReconcilerDefaultsFromEnv(process.env),
   agentRunWatchdog: AgentRunWatchdogDefaultsFromEnv(process.env),
+  // Task-graph dispatcher tuning (env MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS); empty keeps the dispatcher's defaults.
+  taskGraphDispatcher: TaskGraphDispatcherDefaultsFromEnv(process.env),
 
   // Integration sync worker defaults (off — syncs run inline unless a worker is enabled)
   integrationSyncWorker: {
