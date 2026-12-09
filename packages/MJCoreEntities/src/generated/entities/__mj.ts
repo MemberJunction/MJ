@@ -369,6 +369,7 @@ import type {
   MJMaterializedResultQueryEntityType,
   MJMaterializedResultEntityType,
   MJMeetingParticipantEntityType,
+  MJMeetingProviderAccountEntityType,
   MJMeetingProviderEntityType,
   MJMeetingEntityType,
   MJMetadataOverrideEntityType,
@@ -107159,6 +107160,252 @@ export class MJMeetingParticipantEntity extends BaseEntity<MJMeetingParticipantE
     */
     get Agent(): string | null {
         return this.Get('Agent');
+    }
+}
+
+
+/**
+ * MJ: Meeting Provider Accounts - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MeetingProviderAccount
+ * * Base View: vwMeetingProviderAccounts
+ * * @description Named meeting provider accounts (for example corporate Zoom, divisional Teams, or regional Google Meet tenants) linked to MJ: Meeting Providers, optional MJ: Credentials, and default MJStorage recording sync destinations.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Meeting Provider Accounts')
+export class MJMeetingProviderAccountEntity extends BaseEntity<MJMeetingProviderAccountEntityType> {
+    /**
+    * Loads the MJ: Meeting Provider Accounts record from the database
+    * @param ID: string - primary key value to load the MJ: Meeting Provider Accounts record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMeetingProviderAccountEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MeetingProviderID
+    * * Display Name: Meeting Provider ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Meeting Providers (vwMeetingProviders.ID)
+    * * Description: Meeting platform registry entry (MJ: Meeting Providers) that this account belongs to.
+    */
+    get MeetingProviderID(): string {
+        return this.Get('MeetingProviderID');
+    }
+    set MeetingProviderID(value: string) {
+        this.Set('MeetingProviderID', value);
+    }
+
+    /**
+    * * Field Name: CredentialID
+    * * Display Name: Credential ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Optional MJ: Credentials record supplying organization-wide API credentials for this meeting provider account.
+    */
+    get CredentialID(): string | null {
+        return this.Get('CredentialID');
+    }
+    set CredentialID(value: string | null) {
+        this.Set('CredentialID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Human-readable display name identifying this meeting provider account.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional description of this meeting provider account, its tenant scope, and intended usage.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Error
+    *   * Inactive
+    *   * Pending
+    * * Description: Operational lifecycle status of this meeting provider account (Active, Inactive, Pending, or Error).
+    */
+    get Status(): 'Active' | 'Error' | 'Inactive' | 'Pending' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Error' | 'Inactive' | 'Pending') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: IsDefault
+    * * Display Name: Is Default
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Indicates whether this active account is the default account for its MeetingProviderID when callers do not pass an explicit MeetingProviderAccountID.
+    */
+    get IsDefault(): boolean {
+        return this.Get('IsDefault');
+    }
+    set IsDefault(value: boolean) {
+        this.Set('IsDefault', value);
+    }
+
+    /**
+    * * Field Name: DefaultStorageAccountID
+    * * Display Name: Default Storage Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: File Storage Accounts (vwFileStorageAccounts.ID)
+    * * Description: Optional default MJ: File Storage Accounts record where recordings pulled through this meeting provider account are archived.
+    */
+    get DefaultStorageAccountID(): string | null {
+        return this.Get('DefaultStorageAccountID');
+    }
+    set DefaultStorageAccountID(value: string | null) {
+        this.Set('DefaultStorageAccountID', value);
+    }
+
+    /**
+    * * Field Name: DefaultBaseDirectory
+    * * Display Name: Default Base Directory
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional default base directory prefix inside DefaultStorageAccountID used when syncing recordings from this account.
+    */
+    get DefaultBaseDirectory(): string | null {
+        return this.Get('DefaultBaseDirectory');
+    }
+    set DefaultBaseDirectory(value: string | null) {
+        this.Set('DefaultBaseDirectory', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON configuration specifying account-level defaults such as media selection, directory mode, naming templates, date format, and max file size.
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * * Field Name: LastVerifiedAt
+    * * Display Name: Last Verified At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when connectivity and credentials for this meeting provider account were last verified.
+    */
+    get LastVerifiedAt(): Date | null {
+        return this.Get('LastVerifiedAt');
+    }
+    set LastVerifiedAt(value: Date | null) {
+        this.Set('LastVerifiedAt', value);
+    }
+
+    /**
+    * * Field Name: LastErrorMessage
+    * * Display Name: Last Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Most recent non-secret error message recorded during verification or meeting/recording operations for this account.
+    */
+    get LastErrorMessage(): string | null {
+        return this.Get('LastErrorMessage');
+    }
+    set LastErrorMessage(value: string | null) {
+        this.Set('LastErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: MeetingProvider
+    * * Display Name: Meeting Provider
+    * * SQL Data Type: nvarchar(100)
+    */
+    get MeetingProvider(): string | null {
+        return this.Get('MeetingProvider');
+    }
+
+    /**
+    * * Field Name: Credential
+    * * Display Name: Credential
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Credential(): string | null {
+        return this.Get('Credential');
+    }
+
+    /**
+    * * Field Name: DefaultStorageAccount
+    * * Display Name: Default Storage Account
+    * * SQL Data Type: nvarchar(200)
+    */
+    get DefaultStorageAccount(): string | null {
+        return this.Get('DefaultStorageAccount');
     }
 }
 
