@@ -2174,7 +2174,18 @@ export class ResolverBase {
       ?? UserCache.Users.find((u) => u.Email.toLowerCase().trim() === userPayload?.email.toLowerCase().trim());
     if (!user) throw new Error(`User ${userPayload?.email} not found in metadata`);
 
-    const baseClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    let baseClause: string;
+    if (typeof provider.RewriteRowFilterForTargetRelation === 'function' && entityInfo.BaseView) {
+      const rawClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, '');
+      const rewrittenClause = rawClause
+        ? provider.RewriteRowFilterForTargetRelation(rawClause, entityInfo, entityInfo.BaseView, entityInfo.SchemaName, user)
+        : '';
+      baseClause = rewrittenClause
+        ? `${returnPrefix && returnPrefix.length > 0 ? returnPrefix + ' ' : ''}${rewrittenClause}`
+        : '';
+    } else {
+      baseClause = entityInfo.GetEffectiveRowFilterWhereClause(user, type, returnPrefix);
+    }
     if (
       entityInfo.Name === 'MJ: User Connected Account Tokens' ||
       entityInfo.Name === 'MJ: User Connected Accounts' ||
