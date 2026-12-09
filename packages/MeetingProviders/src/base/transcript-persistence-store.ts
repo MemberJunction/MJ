@@ -15,7 +15,7 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
-import type { ParsedTranscript } from './transcript-parsing';
+import type { ParsedTranscript } from './transcript-parsing.js';
 
 const TRANSCRIPTION_RUN_ENTITY_NAME = 'MJ: Transcription Runs' as const;
 const TRANSCRIPT_SEGMENT_ENTITY_NAME = 'MJ: Transcript Segments' as const;

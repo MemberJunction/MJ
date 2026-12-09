@@ -1,15 +1,17 @@
 import { type IMetadataProvider, RunView, type UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
     EvaluateConnectedAccountAccess,
-    MJMeetingProviderEntity,
-    MJUserConnectedAccountEntity,
-    MJUserConnectedAccountTokenEntity,
+    type MJMeetingProviderAccountEntity,
+    type MJMeetingProviderEntity,
+    type MJUserConnectedAccountEntity,
+    type MJUserConnectedAccountTokenEntity,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
+import { EscapeSQLString, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { MEETING_PROVIDER_ACCOUNT_ENTITY_NAME } from '../engine/meeting-provider-engine.js';
 
 /**
  * Non-logged server-only OAuth token payload decrypted from
@@ -32,18 +34,20 @@ export interface StoredUserOAuthTokenPayload {
 export type ResolvedCredentialMode = 'UserOAuth' | 'OrgCredential';
 
 /**
- * Resolved credential bundle passed from {@link BaseTranscriptSource} to concrete platform drivers.
+ * Resolved credential bundle passed from `BaseTranscriptSource` / `BaseMeetingProvider` to concrete drivers.
  *
  * Security contract:
  * - `Mode === 'UserOAuth'` means tokens came from `contextUser`'s own `Connected` account in
  *   `MJ: User Connected Accounts` + `MJ: User Connected Account Tokens`.
- * - `Mode === 'OrgCredential'` means credentials came from the administrator-configured
- *   `MeetingProvider.OrgCredentialID` via `CredentialEngine`, which REQUIRES base-class
- *   host/attendee authorization BEFORE any transcript download or persistence.
+ * - `Mode === 'OrgCredential'` means credentials came from an active `MJ: Meeting Provider Accounts`
+ *   row (explicit or default) or legacy `MeetingProvider.OrgCredentialID` via `CredentialEngine`,
+ *   which REQUIRES base-class host/attendee authorization BEFORE any transcript or recording access.
  */
 export interface ResolvedMeetingCredential {
     Mode: ResolvedCredentialMode;
     Provider: MJMeetingProviderEntity;
+    /** Active `MJ: Meeting Provider Accounts` row when resolved via an account (explicit or default). */
+    ProviderAccount?: MJMeetingProviderAccountEntity;
     ConnectedAccount?: MJUserConnectedAccountEntity;
     UserAccessToken?: string;
     UserTokenPayload?: StoredUserOAuthTokenPayload;
@@ -60,12 +64,14 @@ export interface ResolvedMeetingCredential {
     VerifiedExternalAccountIDs?: readonly string[];
 }
 
-/** Optional binding, scope, and provider context when resolving meeting credentials on behalf of an agent or application. */
+/** Optional binding, scope, account, and provider context when resolving meeting credentials. */
 export interface MeetingCredentialResolveOptions {
     AgentId?: string | null;
     ApplicationId?: string | null;
     RequiredScopes?: readonly string[];
     RequireExplicitBinding?: boolean;
+    /** Optional explicit `MJ: Meeting Provider Accounts.ID` overriding the provider's default account. */
+    MeetingProviderAccountID?: string | null;
     Provider?: IMetadataProvider;
 }
 
@@ -83,6 +89,9 @@ export interface IMeetingCredentialResolver {
 
 /** Upper bound on connected accounts checked per user+type lookup. */
 const MAX_MEETING_CONNECTED_ACCOUNTS = 25;
+/** Upper bound on active provider accounts inspected when selecting a default org account. */
+const MAX_MEETING_PROVIDER_ACCOUNTS = 50;
+
 function extractAccessToken(payload: StoredUserOAuthTokenPayload | null): string | null {
     if (!payload) {
         return null;
@@ -115,19 +124,20 @@ type UserOAuthResolutionOutcome =
     | { Status: 'no_account' };
 
 /**
- * Default credential resolver for {@link BaseTranscriptSource} and {@link BaseMeetingProvider}:
+ * Default credential resolver for `BaseTranscriptSource` and `BaseMeetingProvider`.
  *
+ * Strict 4-tier credential resolution precedence:
  * 1. **Per-user OAuth FIRST:** Queries `MJ: User Connected Accounts` for `contextUser.ID` +
- *    `provider.ConnectedAccountProvider` (all non-`Disconnected` accounts), enforces type enablement
- *    and fail-closed polymorphic bindings via {@link EvaluateConnectedAccountAccess}, and loads
- *    the encrypted 1:1 token vault row strictly under `System` authority.
- * 2. **No silent escalation on denial, revocation, or expiry:** When the user HAS a non-`Disconnected`
- *    connected account for the provider that is denied (unbound agent/app, disabled binding, disabled
- *    account type, insufficient scope), revoked, errored, or expired (or missing token), fails closed
- *    (`null`) instead of silently falling back to the broader `OrgCredential`.
- * 3. **Org-wide fallback SECOND:** Only when the user has zero non-`Disconnected` connected accounts for
- *    the provider, resolves `provider.OrgCredentialID` via `CredentialEngine.Instance.GetCredential(...)`
- *    under `System` authority.
+ *    `provider.ConnectedAccountProvider`. If the user has a non-`Disconnected` account that is
+ *    denied, revoked, errored, or expired, fails closed (`null`) without escalating to org credentials.
+ * 2. **Explicit `MeetingProviderAccountID` SECOND:** When `options.MeetingProviderAccountID` is
+ *    supplied, loads that active `MJ: Meeting Provider Accounts` row, verifies it belongs to
+ *    `provider.ID`, and resolves its `CredentialID` via `CredentialEngine` (fails closed if invalid
+ *    or inactive).
+ * 3. **Default active `MJ: Meeting Provider Accounts` row THIRD:** Resolves the active `IsDefault = 1`
+ *    account for `provider.ID` and loads its `CredentialID` via `CredentialEngine`.
+ * 4. **Legacy `MeetingProvider.OrgCredentialID` FOURTH:** Falls back to `provider.OrgCredentialID`
+ *    for backward compatibility with pre-account configurations.
  */
 export class DefaultMeetingCredentialResolver implements IMeetingCredentialResolver {
     private readonly subsystem: string;
@@ -150,7 +160,7 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             );
         }
 
-        // 1. Per-user OAuth connection FIRST (also captures server-verified external identity if connected)
+        // 1. Per-user OAuth connection FIRST
         const userOutcome = await this.tryResolveUserOAuth(provider, contextUser, systemUser, options);
         if (userOutcome.Status === 'resolved') {
             return userOutcome.Credential;
@@ -160,13 +170,35 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             return null;
         }
 
-        // 2. Organization-wide credential FALLBACK (only when no non-Disconnected user account exists)
-        const orgCred = await this.tryResolveOrgCredential(provider, systemUser, options?.Provider);
-        if (orgCred) {
-            return orgCred;
+        // 2. Explicit MeetingProviderAccountID SECOND (fail closed if explicitly requested account is invalid/inactive)
+        const explicitAccountId = options?.MeetingProviderAccountID?.trim() || null;
+        if (explicitAccountId) {
+            return this.tryResolveExplicitProviderAccount(
+                provider,
+                explicitAccountId,
+                systemUser,
+                options?.Provider
+            );
         }
 
-        return null;
+        // 3. Default active MJ: Meeting Provider Accounts row THIRD
+        const defaultAccountCred = await this.tryResolveDefaultProviderAccount(
+            provider,
+            systemUser,
+            options?.Provider
+        );
+        if (defaultAccountCred) {
+            return defaultAccountCred;
+        }
+
+        // 4. Legacy MeetingProvider.OrgCredentialID FOURTH
+        return this.tryResolveOrgCredentialById(
+            provider,
+            provider.OrgCredentialID,
+            undefined,
+            systemUser,
+            options?.Provider
+        );
     }
 
     private async tryResolveUserOAuth(
@@ -241,7 +273,6 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
             const parsedPayload = SafeJSONParse<StoredUserOAuthTokenPayload>(tokenRow.EncryptedTokenJSON);
             const accessToken = extractAccessToken(parsedPayload);
             if (!accessToken || isTokenExpired(account, parsedPayload)) {
-                // Expired or missing token on a connected account must fail closed rather than silently escalating to OrgCredential.
                 anyAccessDenied = true;
                 continue;
             }
@@ -276,19 +307,90 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
         return anyAccessDenied ? { Status: 'denied' } : { Status: 'no_account' };
     }
 
-    private async tryResolveOrgCredential(
+    private async tryResolveExplicitProviderAccount(
+        provider: MJMeetingProviderEntity,
+        accountId: string,
+        systemUser: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<ResolvedMeetingCredential | null> {
+        const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
+        const result = await rv.RunView<MJMeetingProviderAccountEntity>(
+            {
+                EntityName: MEETING_PROVIDER_ACCOUNT_ENTITY_NAME,
+                ExtraFilter: `ID = '${EscapeSQLString(accountId)}' AND Status = 'Active'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!result.Success || result.Results.length === 0) {
+            return null;
+        }
+        const account = result.Results[0];
+        if (!UUIDsEqual(account.MeetingProviderID, provider.ID) || account.Status !== 'Active') {
+            return null;
+        }
+        return this.tryResolveOrgCredentialById(
+            provider,
+            account.CredentialID,
+            account,
+            systemUser,
+            metadataProvider
+        );
+    }
+
+    private async tryResolveDefaultProviderAccount(
         provider: MJMeetingProviderEntity,
         systemUser: UserInfo,
         metadataProvider?: IMetadataProvider
     ): Promise<ResolvedMeetingCredential | null> {
-        const orgCredentialId = provider.OrgCredentialID?.trim();
-        if (!orgCredentialId) {
+        const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
+        const result = await rv.RunView<MJMeetingProviderAccountEntity>(
+            {
+                EntityName: MEETING_PROVIDER_ACCOUNT_ENTITY_NAME,
+                ExtraFilter: `MeetingProviderID = '${EscapeSQLString(provider.ID)}' AND Status = 'Active' AND IsDefault = 1`,
+                MaxRows: MAX_MEETING_PROVIDER_ACCOUNTS,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!result.Success || result.Results.length === 0) {
+            return null;
+        }
+        const defaultAccount = result.Results.find(
+            (a) =>
+                UUIDsEqual(a.MeetingProviderID, provider.ID) &&
+                a.Status === 'Active' &&
+                a.IsDefault === true &&
+                Boolean(a.CredentialID?.trim())
+        );
+        if (!defaultAccount) {
+            return null;
+        }
+        return this.tryResolveOrgCredentialById(
+            provider,
+            defaultAccount.CredentialID,
+            defaultAccount,
+            systemUser,
+            metadataProvider
+        );
+    }
+
+    private async tryResolveOrgCredentialById(
+        provider: MJMeetingProviderEntity,
+        credentialId: string | null | undefined,
+        providerAccount: MJMeetingProviderAccountEntity | undefined,
+        systemUser: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<ResolvedMeetingCredential | null> {
+        const trimmedCredId = credentialId?.trim();
+        if (!trimmedCredId) {
             return null;
         }
 
         await CredentialEngine.Instance.Config(false, systemUser, metadataProvider);
         const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>('', {
-            credentialId: orgCredentialId,
+            credentialId: trimmedCredId,
             contextUser: systemUser,
             subsystem: this.subsystem,
         });
@@ -301,6 +403,7 @@ export class DefaultMeetingCredentialResolver implements IMeetingCredentialResol
         return {
             Mode: 'OrgCredential',
             Provider: provider,
+            ...(providerAccount ? { ProviderAccount: providerAccount } : {}),
             OrgCredentialValues: values,
         };
     }

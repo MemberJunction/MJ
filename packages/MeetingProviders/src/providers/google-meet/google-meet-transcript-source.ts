@@ -11,18 +11,29 @@ import {
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
     type TranscriptSourceReference,
-} from './base-transcript-source';
-import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
+} from '../../base/base-transcript-source.js';
+import type { ResolvedMeetingCredential } from '../../base/meeting-provider-credentials.js';
+import {
+    DownloadBoundedRecording,
+    GOOGLE_RECORDING_HOST_POLICY,
+} from '../../base/meeting-recording-download.js';
+import type {
+    DownloadedRecordingContent,
+    MeetingRecordingDescriptor,
+    MeetingRecordingMediaKind,
+} from '../../base/meeting-recording-types.js';
 import {
     ParseGoogleMeetTranscriptEntries,
     type GoogleMeetTranscriptEntryInput,
-} from './transcript-parsing';
+} from '../../base/transcript-parsing.js';
 
 const GOOGLE_MEET_API_BASE = 'https://meet.googleapis.com/v2';
+const GOOGLE_DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const GOOGLE_CALENDAR_API_BASE = 'https://www.googleapis.com/calendar/v3';
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
 const GOOGLE_MEET_READONLY_SCOPE = 'https://www.googleapis.com/auth/meetings.space.readonly';
+const GOOGLE_DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const GOOGLE_CALENDAR_EVENTS_READONLY_SCOPE = 'https://www.googleapis.com/auth/calendar.events.readonly';
 const GOOGLE_USERINFO_EMAIL_SCOPE = 'https://www.googleapis.com/auth/userinfo.email';
 /** Per-request HTTP timeout (15s) for Google Meet & Calendar API calls. */
@@ -120,6 +131,29 @@ interface GoogleMeetEntriesListResponse {
     nextPageToken?: string;
 }
 
+interface GoogleMeetRecordingResource {
+    name?: string;
+    state?: 'STATE_UNSPECIFIED' | 'STARTED' | 'ENDED' | 'FILE_GENERATED';
+    startTime?: string;
+    endTime?: string;
+    driveDestination?: {
+        file?: string;
+        exportUri?: string;
+    };
+}
+
+interface GoogleMeetRecordingsListResponse {
+    recordings?: GoogleMeetRecordingResource[];
+    nextPageToken?: string;
+}
+
+interface GoogleDriveFileMetadata {
+    id?: string;
+    name?: string;
+    mimeType?: string;
+    size?: string | number;
+}
+
 interface GoogleCachedToken {
     accessToken: string;
     expiresAtMs: number;
@@ -197,6 +231,52 @@ function normalizeResourcePath(resourceName: string, expectedPrefix: string): st
         throw new Error(`Invalid Google Meet resource name '${resourceName}'.`);
     }
     return trimmed;
+}
+
+function classifyGoogleDriveRecording(
+    metadata: GoogleDriveFileMetadata | null
+): { MediaKind: MeetingRecordingMediaKind; FileExtension: string; MimeType: string } {
+    const mime = (metadata?.mimeType ?? '').trim().toLowerCase();
+    const fileName = (metadata?.name ?? '').trim().toLowerCase();
+    const extMatch = /\.([a-z0-9]{2,5})$/.exec(fileName);
+    const nameExt = extMatch ? extMatch[1] : '';
+
+    const isAudio =
+        mime.startsWith('audio/') ||
+        nameExt === 'm4a' ||
+        nameExt === 'mp3' ||
+        nameExt === 'wav' ||
+        nameExt === 'aac' ||
+        nameExt === 'ogg';
+
+    if (isAudio) {
+        if (mime === 'audio/mpeg' || nameExt === 'mp3') {
+            return { MediaKind: 'audio', FileExtension: 'mp3', MimeType: 'audio/mpeg' };
+        }
+        if (mime === 'audio/wav' || mime === 'audio/x-wav' || nameExt === 'wav') {
+            return { MediaKind: 'audio', FileExtension: 'wav', MimeType: 'audio/wav' };
+        }
+        if (mime === 'audio/webm' || nameExt === 'webm') {
+            return { MediaKind: 'audio', FileExtension: 'webm', MimeType: 'audio/webm' };
+        }
+        return {
+            MediaKind: 'audio',
+            FileExtension: nameExt || 'm4a',
+            MimeType: mime || 'audio/mp4',
+        };
+    }
+
+    if (mime === 'video/webm' || nameExt === 'webm') {
+        return { MediaKind: 'video', FileExtension: 'webm', MimeType: 'video/webm' };
+    }
+    if (mime === 'video/quicktime' || nameExt === 'mov') {
+        return { MediaKind: 'video', FileExtension: 'mov', MimeType: 'video/quicktime' };
+    }
+    return {
+        MediaKind: 'video',
+        FileExtension: nameExt || 'mp4',
+        MimeType: mime || 'video/mp4',
+    };
 }
 
 /**
@@ -485,6 +565,159 @@ export class GoogleMeetTranscriptSource extends BaseTranscriptSource {
             LanguageCode: detectedLanguage,
             DurationMs: parsed.DurationMs ?? reference.DurationMs ?? null,
         };
+    }
+
+    /**
+     * Queries Google Meet `conferenceRecords/{id}/recordings`, inspects Drive file metadata
+     * (`mimeType`, `size`, `name`) for each generated `driveDestination.file`, and maps audio/video
+     * recordings to {@link MeetingRecordingDescriptor} entries.
+     */
+    public override async FetchRecordingCatalog(
+        request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential | null,
+        contextUser: UserInfo,
+        pinnedInstance?: PinnedMeetingInstance | null
+    ): Promise<MeetingRecordingDescriptor[]> {
+        if (!credential) {
+            return [];
+        }
+
+        const meetToken = await this.getAccessToken(credential, contextUser);
+        let recordPath: string | null = null;
+        if (pinnedInstance?.InstanceID) {
+            recordPath = normalizeResourcePath(pinnedInstance.InstanceID, 'conferenceRecords/');
+        } else {
+            const conferenceRecord = await this.resolveConferenceRecord(request, meetToken);
+            if (conferenceRecord?.name) {
+                recordPath = normalizeResourcePath(conferenceRecord.name, 'conferenceRecords/');
+            }
+        }
+        if (!recordPath) {
+            return [];
+        }
+
+        const recordingsUrl = `${GOOGLE_MEET_API_BASE}/${recordPath}/recordings`;
+        const response = await fetch(recordingsUrl, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${meetToken}`,
+                Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
+        });
+
+        if (response.status === 404) {
+            return [];
+        }
+        if (!response.ok) {
+            const detail = await response.text();
+            throw this.BuildSanitizedProviderError('recordings lookup', response.status, detail);
+        }
+
+        const data = (await response.json()) as GoogleMeetRecordingsListResponse;
+        const readyRecordings = (data.recordings ?? []).filter(
+            (rec) =>
+                Boolean(rec.driveDestination?.file?.trim()) &&
+                (!rec.state || rec.state === 'FILE_GENERATED')
+        );
+        if (readyRecordings.length === 0) {
+            return [];
+        }
+
+        const driveToken = await this.getDriveAccessToken(credential, contextUser);
+        const descriptors: MeetingRecordingDescriptor[] = [];
+
+        for (const rec of readyRecordings) {
+            const fileId = rec.driveDestination!.file!.trim();
+            if (!/^[A-Za-z0-9_-]+$/.test(fileId)) {
+                throw new Error(`Invalid Google Drive file identifier '${fileId}' returned by Google Meet.`);
+            }
+
+            const driveMeta = await this.fetchDriveFileMetadata(fileId, driveToken);
+            const classified = classifyGoogleDriveRecording(driveMeta);
+            const parsedSize = driveMeta?.size !== undefined ? Number(driveMeta.size) : Number.NaN;
+            const durationMs = this.ComputeIsoDurationMs(rec.startTime, rec.endTime);
+
+            descriptors.push({
+                ProviderRecordingID: rec.name?.trim() || fileId,
+                MediaKind: classified.MediaKind,
+                RecordingType: classified.MediaKind === 'audio' ? 'meet_audio' : 'meet_recording',
+                FileExtension: classified.FileExtension,
+                MimeType: classified.MimeType,
+                SizeBytes: Number.isFinite(parsedSize) && parsedSize >= 0 ? parsedSize : undefined,
+                DownloadUrl: `${GOOGLE_DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`,
+                RecordingStart: rec.startTime,
+                RecordingEnd: rec.endTime,
+                DurationMs: durationMs ?? undefined,
+                ProviderMetadata: {
+                    conferenceRecordName: recordPath,
+                    driveFileId: fileId,
+                    ...(driveMeta?.name ? { driveFileName: driveMeta.name } : {}),
+                },
+            });
+        }
+
+        return descriptors;
+    }
+
+    /**
+     * Downloads a Google Meet recording from Google Drive (`/drive/v3/files/{fileId}?alt=media`)
+     * with strict `www.googleapis.com` / `*.googleusercontent.com` host validation and bounded bytes.
+     */
+    public override async DownloadRecordingContent(
+        descriptor: MeetingRecordingDescriptor,
+        credential: ResolvedMeetingCredential | null,
+        contextUser: UserInfo,
+        maxBytes?: number
+    ): Promise<DownloadedRecordingContent> {
+        if (!credential) {
+            throw new Error('GoogleMeetTranscriptSource requires resolved credentials to download recordings.');
+        }
+
+        const driveToken = await this.getDriveAccessToken(credential, contextUser);
+        return DownloadBoundedRecording({
+            DownloadUrl: descriptor.DownloadUrl,
+            AccessToken: driveToken,
+            Policy: GOOGLE_RECORDING_HOST_POLICY,
+            FallbackMimeType: descriptor.MimeType,
+            MaxBytes: maxBytes,
+            BuildError: (actionLabel, status, detail) =>
+                this.BuildSanitizedProviderError(actionLabel, status, detail),
+        });
+    }
+
+    private async getDriveAccessToken(
+        credential: ResolvedMeetingCredential,
+        contextUser: UserInfo
+    ): Promise<string> {
+        if (credential.Mode === 'UserOAuth') {
+            const token = credential.UserAccessToken?.trim();
+            if (!token) {
+                throw new Error('Per-user Google OAuth connection does not contain a valid access token.');
+            }
+            return token;
+        }
+        const subjectEmail = this.resolveDelegatedSubjectEmail(credential, contextUser);
+        return this.getDwdTokenForSubject(credential, subjectEmail, GOOGLE_DRIVE_READONLY_SCOPE);
+    }
+
+    private async fetchDriveFileMetadata(
+        fileId: string,
+        driveAccessToken: string
+    ): Promise<GoogleDriveFileMetadata | null> {
+        const metaUrl = `${GOOGLE_DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType,size`;
+        const resp = await fetch(metaUrl, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${driveAccessToken}`,
+                Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(GOOGLE_REQUEST_TIMEOUT_MS),
+        });
+        if (!resp.ok) {
+            return null;
+        }
+        return (await resp.json()) as GoogleDriveFileMetadata;
     }
 
     private async resolveConferenceRecord(
