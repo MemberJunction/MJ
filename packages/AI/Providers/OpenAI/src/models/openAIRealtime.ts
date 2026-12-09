@@ -27,9 +27,12 @@ import {
     RenderRealtimeMemorySeedAsContextNote,
     RenderLateToolResultNote,
     REALTIME_CONNECTION_SETUP_TIMEOUT_MS,
+    IsRealtimeOutputMode,
     type RealtimeDriverFacts,
     type RealtimeInputFrame,
+    type RealtimeListenOnlyOptions,
     type RealtimeMemorySeed,
+    type RealtimeOutputMode,
     type RealtimeReconnectContext,
     type RealtimeContextNoteOptions,
 } from '@memberjunction/ai';
@@ -124,6 +127,8 @@ interface RealtimeSessionGAFields {
     parallel_tool_calls?: boolean;
     /** Whether server-side session/conversation resumption is enabled (`resumption.enabled`). */
     resumption?: { enabled: boolean };
+    /** Native GA output modalities (`['text']` for listen-only sessions, omitting TTS audio synthesis). */
+    output_modalities?: Array<'text' | 'audio'>;
 }
 
 /** The SDK session-create request widened with the GA fields the SDK typings don't declare yet. */
@@ -174,6 +179,8 @@ export interface OpenAIRealtimeProfile {
     supportsMcpTools: boolean;
     /** Whether the provider accepts an output voice at `audio.output.voice`. */
     supportsVoiceOutput: boolean;
+    /** Whether the provider supports native text-only output (`output_modalities: ['text']`). */
+    supportsTextOnlyOutput?: boolean;
     /**
      * Whether the provider supports LIVE turn-mode reconfiguration via a partial `session.update`
      * (drives both the session's `Capabilities.CanReconfigureTurnMode` and whether `Reconfigure`
@@ -301,6 +308,7 @@ export const OPENAI_REALTIME_PROFILE: OpenAIRealtimeProfile = {
     supportsParallelToolCalls: true,
     supportsMcpTools: true,
     supportsVoiceOutput: true,
+    supportsTextOnlyOutput: true,
     supportsLiveReconfigure: true,
     supportsDynamicToolSet: true,
     unexpectedCloseMessage: 'OpenAI realtime connection closed unexpectedly',
@@ -351,11 +359,14 @@ interface ExtractedRealtimeFeatures {
     sampleRate?: number;
     /** See {@link ExtractedRealtimeFeatures.endpoint}. */
     proxyBaseUrl?: string;
-    /**
-     * OpenAI Live's SDP broker origin. No driver in this family reads it, but a co-agent's provider bag keyed
+    /** OpenAI Live's SDP broker origin. No driver in this family reads it, but a co-agent's provider bag keyed
      * `openai` is filed onto OpenAI Realtime as well as OpenAI Live. See {@link ExtractedRealtimeFeatures.endpoint}.
      */
     brokerBaseUrl?: string;
+    /** Output modality extracted from the Config bag (`outputMode`), scrubbed before forwarding to wire. */
+    outputMode?: RealtimeOutputMode;
+    /** Listen-only turn cadence options extracted from the Config bag (`listenOnly`), scrubbed before forwarding to wire. */
+    listenOnly?: RealtimeListenOnlyOptions;
     /** The remaining bag entries, safe to spread into the session payload. */
     rest: JSONObject;
 }
@@ -477,9 +488,16 @@ export function ExtractRealtimeFeatures(config: JSONObject | undefined): Extract
     delete bag.brokerBaseUrl;
     const brokerBaseUrl = typeof rawBroker === 'string' && rawBroker.trim().length > 0 ? rawBroker.trim() : undefined;
 
+    const outputModeBag = rest as JSONObject & { outputMode?: unknown; listenOnly?: unknown };
+    const outputMode = IsRealtimeOutputMode(outputModeBag.outputMode) ? outputModeBag.outputMode : undefined;
+    delete outputModeBag.outputMode;
+    const rawListenOnly = outputModeBag.listenOnly;
+    delete outputModeBag.listenOnly;
+    const listenOnly = isPlainObject(rawListenOnly) ? (rawListenOnly as RealtimeListenOnlyOptions) : undefined;
+
     const scrubbedRest = ScrubRealtimeSharedConfigKeys(rest) as JSONObject;
 
-    return { effortLevel, parallelToolCalls, mcpTools, voice, disableAutoResponse, turnDetection, inputTranscriptionModel, endpoint, sampleRate, proxyBaseUrl, brokerBaseUrl, rest: scrubbedRest };
+    return { effortLevel, parallelToolCalls, mcpTools, voice, disableAutoResponse, turnDetection, inputTranscriptionModel, endpoint, sampleRate, proxyBaseUrl, brokerBaseUrl, outputMode, listenOnly, rest: scrubbedRest };
 }
 
 /**
@@ -709,6 +727,21 @@ function withoutOutputVoice(
 }
 
 /**
+ * Returns a copy of `audio` without the entire `output` block, for `'listen-only'` sessions
+ * where TTS audio generation must be omitted completely (zero TTS billing).
+ */
+function withoutAudioOutput(
+    audio: RealtimeSessionCreateRequest['audio'] | undefined,
+): RealtimeSessionCreateRequest['audio'] | undefined {
+    if (!audio || !isPlainObject(audio)) {
+        return audio;
+    }
+    const copy = { ...audio };
+    delete copy.output;
+    return Object.keys(copy).length > 0 ? copy : undefined;
+}
+
+/**
  * Builds the provider session payload (minus `model`, `tools` and the GA features, which the caller
  * adds). Both topologies call this — the client-direct mint and the server-bridged `session.update` —
  * so the payload is built once and a raw `audio` override in the Config bag merges into the built
@@ -720,23 +753,45 @@ function withoutOutputVoice(
  * @param profile The provider profile.
  * @param features The features extracted from the Config bag.
  * @param instructions The system prompt; omitted from the payload when undefined.
+ * @param outputModeOverride Explicit `params.OutputMode` (wins over Config bag when `'listen-only'`).
+ * @param listenOnlyOverride Explicit `params.ListenOnly` turn-cadence options.
  * @returns The session payload.
  */
 export function BuildSessionPayload(
     profile: OpenAIRealtimeProfile,
     features: ExtractedRealtimeFeatures,
     instructions: string | undefined,
+    outputModeOverride?: RealtimeOutputMode,
+    listenOnlyOverride?: RealtimeListenOnlyOptions,
 ): GARealtimeSessionCreateRequest {
-    const turnDetection = profile.buildTurnDetection(features.disableAutoResponse, features.turnDetection);
+    const effectiveOutputMode =
+        outputModeOverride === 'listen-only' || features.outputMode === 'listen-only'
+            ? 'listen-only'
+            : (outputModeOverride ?? features.outputMode);
+    const effectiveListenOnly = listenOnlyOverride ?? features.listenOnly;
+    const isListenOnly = effectiveOutputMode === 'listen-only';
+    const suppressAutoResponse =
+        features.disableAutoResponse ||
+        (isListenOnly && effectiveListenOnly?.TurnCadence !== 'vad-silent');
+
+    const turnDetection = profile.buildTurnDetection(suppressAutoResponse, features.turnDetection);
     const { audio: audioOverride, ...rest } = features.rest;
-    const merged = MergeAudioOverride(BuildAudioBlock(profile, features, turnDetection), audioOverride, features.disableAutoResponse, profile.defaultTurnDetectionType);
-    const voiced = profile.supportsVoiceOutput ? merged : withoutOutputVoice(merged);
+    const merged = MergeAudioOverride(
+        BuildAudioBlock(profile, features, turnDetection),
+        audioOverride,
+        suppressAutoResponse,
+        profile.defaultTurnDetectionType,
+    );
+    const voiced = isListenOnly
+        ? withoutAudioOutput(merged)
+        : (profile.supportsVoiceOutput ? merged : withoutOutputVoice(merged));
     const audio = voiced && Object.keys(voiced).length > 0 ? voiced : undefined;
     return {
         type: 'realtime',
         ...(instructions !== undefined ? { instructions } : {}),
         ...(audio ? { audio } : {}),
         ...rest,
+        ...(isListenOnly && profile.supportsTextOnlyOutput !== false ? { output_modalities: ['text'] } : {}),
     };
 }
 
@@ -831,6 +886,7 @@ export class OpenAIRealtime extends BaseRealtimeModel {
     public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {
         ProviderMaxSessionSeconds: 3600,
         SupportedTurnSettings: { Mode: 'exact', Eagerness: 'exact', SilenceDurationMs: 'exact', Threshold: 'exact' },
+        SupportsTrueTextOnlyOutput: true,
     };
 
     public static override readonly SupportsDynamicToolSet = OPENAI_REALTIME_PROFILE.supportsDynamicToolSet;
@@ -986,7 +1042,12 @@ export class OpenAIRealtime extends BaseRealtimeModel {
         // The OUTPUT voice comes from the effective config's per-provider voice (`params.Config.voice`,
         // shaped by GetProviderVoiceSettings) — this is what lets a co-agent's configured voice OR a
         // per-session override actually take effect in the client-direct topology.
-        const session = BuildSessionPayload(profile, features, params.SystemPrompt);
+        const effectiveOutputMode: RealtimeOutputMode | undefined =
+            params.OutputMode === 'listen-only' || features.outputMode === 'listen-only'
+                ? 'listen-only'
+                : (params.OutputMode ?? features.outputMode);
+        const effectiveListenOnly = params.ListenOnly ?? features.listenOnly;
+        const session = BuildSessionPayload(profile, features, params.SystemPrompt, effectiveOutputMode, effectiveListenOnly);
         session.model = params.Model;
         if (params.Tools && params.Tools.length > 0) {
             session.tools = mapRealtimeTools(params.Tools);
@@ -1004,6 +1065,8 @@ export class OpenAIRealtime extends BaseRealtimeModel {
             ...(timing.ConnectionMaxSeconds !== undefined ? { ConnectionMaxSeconds: timing.ConnectionMaxSeconds } : {}),
             ReconnectBufferSeconds: timing.ReconnectBufferSeconds,
             TrustNativeResumption: timing.TrustNativeResumption,
+            ...(effectiveOutputMode ? { OutputMode: effectiveOutputMode } : {}),
+            ...(effectiveListenOnly ? { ListenOnly: effectiveListenOnly } : {}),
         };
     }
 }
@@ -1462,11 +1525,29 @@ export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealt
         const caps: RealtimeSessionCapabilities = {
             ...this.driverFacts,
             CanReconfigureTurnMode: this.profile.supportsLiveReconfigure,
+            SupportsTextOnlyOutput: this.profile.supportsTextOnlyOutput !== false,
+            SupportsSilentAudioMode: true,
         };
         if (this.profile.supportsDynamicToolSet) {
             caps.SupportsDynamicToolSet = true;
         }
         return caps;
+    }
+
+    /**
+     * Deletes a previously committed conversation item from OpenAI's active socket context
+     * (`conversation.item.delete`), keeping the live context lean after rolling compaction.
+     */
+    public DeleteConversationItem(itemId: string): boolean {
+        const trimmed = itemId?.trim();
+        if (!trimmed || this.closedByConsumer) {
+            return false;
+        }
+        this.connection.send({
+            type: 'conversation.item.delete',
+            item_id: trimmed,
+        } as RealtimeClientEvent);
+        return true;
     }
 
     /**
@@ -1819,6 +1900,20 @@ export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealt
                 this.RecordResumptionHandle(handle.trim());
             }
         }
+        if (rawType === 'response.text.delta') {
+            const delta = (event as { delta?: string }).delta;
+            if (typeof delta === 'string') {
+                return this.emitTranscript('assistant', delta, false);
+            }
+            return;
+        }
+        if (rawType === 'response.text.done') {
+            const text = (event as { text?: string }).text;
+            if (typeof text === 'string') {
+                return this.emitTranscript('assistant', text, true);
+            }
+            return;
+        }
         switch (event.type) {
             case 'response.output_audio.delta':
                 return this.handleAudioDelta(event.delta);
@@ -1826,6 +1921,10 @@ export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealt
                 return this.emitTranscript('assistant', event.delta, false);
             case 'response.output_audio_transcript.done':
                 return this.emitTranscript('assistant', event.transcript, true);
+            case 'response.output_text.delta':
+                return this.emitTranscript('assistant', event.delta, false);
+            case 'response.output_text.done':
+                return this.emitTranscript('assistant', event.text, true);
             case 'conversation.item.input_audio_transcription.delta':
                 return this.emitTranscript('user', event.delta ?? '', false);
             case 'conversation.item.input_audio_transcription.completed':
@@ -2108,7 +2207,13 @@ export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealt
         this.lastFeatures = features;
         // Opts into USER input transcription (as CreateClientSession does) so user-role transcripts flow
         // server-bridged too; see BuildSessionPayload for how the audio block and raw override merge.
-        const session = BuildSessionPayload(this.profile, features, systemPrompt);
+        const session = BuildSessionPayload(
+            this.profile,
+            features,
+            systemPrompt,
+            this.initialParams?.OutputMode,
+            this.initialParams?.ListenOnly,
+        );
         // Read from what is sent: a bag `audio.input.transcription: null` turns transcription off.
         this.transcribesUserInput = isPlainObject(session.audio?.input?.transcription);
         if (this.profile.supportsNativeResumption && !this.zeroDataRetention) {

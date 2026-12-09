@@ -58,3 +58,72 @@ describe('ai-verify fetchById bounded poll (WI4, #3251)', () => {
         expect(err.message).not.toMatch(/within 700ms/);
     });
 });
+
+describe('VerifyPromptRun native tool-call empty-text acceptance (L1)', () => {
+    beforeEach(() => {
+        runViewMock.mockReset();
+    });
+
+    const mockPromptRunRow = (overrides: Record<string, unknown>) => {
+        runViewMock.mockResolvedValue({
+            Success: true,
+            ErrorMessage: '',
+            Results: [
+                {
+                    ID: 'pr-1',
+                    Status: 'Completed',
+                    CompletedAt: new Date().toISOString(),
+                    Success: true,
+                    Result: '',
+                    ExecutionTimeMS: 120,
+                    ToolCallingMode: null,
+                    ErrorMessage: null,
+                    ...overrides,
+                },
+            ],
+        });
+    };
+
+    it.each(['NativeImplicit', 'Native', 'NativeRecovered'])(
+        'passes when Result is empty on a clean %s tool-call turn (no ErrorMessage)',
+        async (mode) => {
+            mockPromptRunRow({ Result: '', ToolCallingMode: mode, ErrorMessage: null });
+            const row = await VerifyPromptRun('pr-native', user);
+            expect(row.ToolCallingMode).toBe(mode);
+        }
+    );
+
+    it('passes when Result is null on a clean NativeImplicit tool-call turn', async () => {
+        mockPromptRunRow({ Result: null, ToolCallingMode: 'NativeImplicit', ErrorMessage: '' });
+        const row = await VerifyPromptRun('pr-native-null', user);
+        expect(row.ToolCallingMode).toBe('NativeImplicit');
+    });
+
+    it.each([null, 'Envelope', 'NativeFallback'])(
+        'still fails when Result is empty in non-native mode (%s)',
+        async (mode) => {
+            mockPromptRunRow({ Result: '', ToolCallingMode: mode, ErrorMessage: null });
+            await expect(VerifyPromptRun('pr-empty-non-native', user)).rejects.toThrow(
+                /succeeded but Result is empty/
+            );
+        }
+    );
+
+    it('still fails when Result is empty in NativeImplicit mode AND ErrorMessage was recorded (broken empty non-tool-call turn)', async () => {
+        mockPromptRunRow({
+            Result: '',
+            ToolCallingMode: 'NativeImplicit',
+            ErrorMessage: 'Failed to parse result into expected format; raw output saved instead',
+        });
+        await expect(VerifyPromptRun('pr-broken-empty', user)).rejects.toThrow(
+            /succeeded but Result is empty/
+        );
+    });
+
+    it('still fails when ExecutionTimeMS is not recorded even on a NativeImplicit tool-call turn', async () => {
+        mockPromptRunRow({ Result: '', ToolCallingMode: 'NativeImplicit', ErrorMessage: null, ExecutionTimeMS: 0 });
+        await expect(VerifyPromptRun('pr-no-timing', user)).rejects.toThrow(
+            /ExecutionTimeMS not recorded/
+        );
+    });
+});

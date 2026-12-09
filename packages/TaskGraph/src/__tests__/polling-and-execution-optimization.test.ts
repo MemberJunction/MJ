@@ -82,7 +82,7 @@ function makeChildTask(fields: {
 }): MJTaskEntity & { Save: ReturnType<typeof vi.fn>; Load: ReturnType<typeof vi.fn> } {
     const saveFn = vi.fn().mockResolvedValue(true);
     const loadFn = vi.fn().mockResolvedValue(true);
-    return {
+    const row: Record<string, unknown> = {
         ID: fields.ID,
         ParentID: fields.ParentID,
         Name: fields.Name,
@@ -104,7 +104,10 @@ function makeChildTask(fields: {
         ConfigurationObject: fields.ConfigurationObject ?? null,
         Save: saveFn,
         Load: loadFn,
-    } as unknown as MJTaskEntity & { Save: ReturnType<typeof vi.fn>; Load: ReturnType<typeof vi.fn> };
+    };
+    // A BaseEntity's GetAll(): its field values, without the methods (the idle-graph fingerprint reads it).
+    row.GetAll = () => Object.fromEntries(Object.entries(row).filter(([, v]) => typeof v !== 'function'));
+    return row as unknown as MJTaskEntity & { Save: ReturnType<typeof vi.fn>; Load: ReturnType<typeof vi.fn> };
 }
 
 function makeDependency(id: string, taskId: string, dependsOnTaskId: string): MJTaskDependencyEntity {

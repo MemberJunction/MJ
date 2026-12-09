@@ -4,7 +4,7 @@
     "Description": "Record meetings from your browser, pin live timestamped scratchpad notes, transcribe audio, generate enhanced notes, and publish MJ Docs.",
     "Icon": "fa-solid fa-microphone-lines",
     "DefaultForNewUser": true,
-    "DefaultSequence": 17,
+    "DefaultSequence": 30,
     "Color": "#e11d48",
     "Status": "Active",
     "DefaultNavItems": [
@@ -15,17 +15,6 @@
         "ResourceType": "Custom",
         "DriverClass": "NotetakerStudioResource",
         "isDefault": true
-      },
-      {
-        "Label": "Templates",
-        "Description": "Browse system templates and create or customize your personal meeting note templates",
-        "Icon": "fa-solid fa-file-lines",
-        "ResourceType": "Custom",
-        "DriverClass": "ViewResource",
-        "Configuration": {
-          "Entity": "MJ: Notetaker Templates"
-        },
-        "isDefault": false
       }
     ]
   },

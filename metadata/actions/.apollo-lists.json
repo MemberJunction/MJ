@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Apollo - Get Lists",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists the Apollo labels (lists and tags) with each one's kind. Run this to discover the exact list names the other Apollo list actions require.",
       "DriverClass": "ApolloGetListsAction",
       "Type": "Custom",
@@ -432,6 +435,9 @@
   {
     "fields": {
       "Name": "Apollo - Get List Accounts",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Pages through the accounts in an Apollo list, addressed by exact list name.",
       "DriverClass": "ApolloGetListAccountsAction",
       "Type": "Custom",
@@ -761,6 +767,9 @@
   {
     "fields": {
       "Name": "Apollo - Get List Contacts",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Pages through the contacts in an Apollo list, addressed by exact list name.",
       "DriverClass": "ApolloGetListContactsAction",
       "Type": "Custom",
@@ -1090,6 +1099,9 @@
   {
     "fields": {
       "Name": "Apollo - Search People",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches Apollo's people database for net-new prospects by organization, title and seniority. Does NOT return emails or phones — that is Apollo's design for this endpoint. At least one filter should be supplied; Apollo accepts a request with none and returns an unhelpfully broad result.",
       "DriverClass": "ApolloSearchPeopleAction",
       "Type": "Custom",

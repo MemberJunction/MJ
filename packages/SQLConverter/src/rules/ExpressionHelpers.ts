@@ -1046,7 +1046,7 @@ export function AddNullsNotDistinct(sql: string): string {
   return TransformCodeOnly(sql, (code) => {
     if (/\bNULLS\s+(?:NOT\s+)?DISTINCT\b/i.test(code)) return code;
     if (/^\s*CREATE\s+UNIQUE\s+INDEX\b/i.test(code)) {
-      return code.replace(/(\bON\s+\S+?\s*\([^)]*\))/i, '$1 NULLS NOT DISTINCT');
+      return code.replace(/(\bON\s+\S+?\s*\([^)]*\)(?:\s+INCLUDE\s*\([^)]*\))?)/i, '$1 NULLS NOT DISTINCT');
     }
     return code.replace(/\bUNIQUE\s*\(/gi, 'UNIQUE NULLS NOT DISTINCT (');
   });

@@ -3048,7 +3048,40 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT233 - Messaging Adapters Security and Routing",
+            "TestID": "@lookup:MJ: Tests.Name=IT233 - RLS Transaction Speed and Cold-Compile Regression Guards",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2E710F4F-5D38-46D2-ABD0-6AFF7F1B7549"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT234 - Agent Relationship Mapping",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "304E756A-3C61-4CC6-B818-F9C90169B6DD"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT235 - Notetaker Live Call Agent Narrowing, Read-Only Policy, Cards Provenance and Org Governance",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "A3294544-EDA2-49EF-B436-CC8693CFF229"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT236 - Messaging Adapters Security and Routing",
             "Sequence": 49,
             "Status": "Active"
           },

@@ -191,6 +191,12 @@ describe('HoldoutCarve.RollingOriginCarve', () => {
 });
 
 describe('HoldoutCarve.DescribeCarveRefusal', () => {
+  // A7b N1c/C4 (D6-T14b-19): an empty unit read as "choose a larger fraction", which names nothing a repair can fix.
+  it('a seeded-random carve over no rows at all says the unit resolved no row', () => {
+    expect(HoldoutCarve.DescribeCarveRefusal({ kind: 'seeded-random-side-empty', side: 'locked-holdout', fraction: 0.25, rows: 0 }))
+      .toBe('The unit resolved no row to carve: its entity holds no row whose outcome is known. Target the entity that holds the rows the request is about, and leave a snapshot of a stored outcome without a label window or censoring.');
+  });
+
   it('states each refusal in one sentence naming its values', () => {
     expect(HoldoutCarve.DescribeCarveRefusal({ kind: 'no-holdout-rows', cutoff: '2024-01-01', holdoutEnd: '2025-01-01' }))
       .toBe('No row is dated on or after the cutoff 2024-01-01 and before 2025-01-01; there is nothing to test on. Choose an earlier cutoff.');

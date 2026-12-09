@@ -3,6 +3,7 @@
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
     "Name": "IT211 - Canon Wave 3: Unified Visibility, Per-Graph Permissions, and Concept Read Security",
     "Description": "Real-database deterministic security checks for Canon Factory Run Wave 3 (D6, D7, D3, D4, D31, D43, Finding 298, Frozen Tests #1-#6 and #10, and Slice 10 canon.* Application Settings RLS; W3A1-W3A6) against SQL Server and PostgreSQL as restricted non-Owner users.",
+    "MaxExecutionTimeMS": 300000,
     "InputDefinition": {},
     "ExpectedOutcomes": {
       "summary": "All six Wave 3 access-control checks (W3A1-W3A6) pass against SQL Server and PostgreSQL with zero visibility leaks, RLS-vs-preload parity, canon.* Application Settings RLS enforcement, and clean teardown."

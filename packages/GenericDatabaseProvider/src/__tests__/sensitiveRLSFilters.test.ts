@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
     BuildRLSSessionStamp,
     EMPTY_RLS_SESSION_STAMP,
+    EntityInfo,
     RLS_SESSION_KEYS,
     RowLevelSecurityFilterInfo,
     UserInfo,
@@ -205,5 +206,38 @@ describe('Sensitive RLS filter generator, formatting, rule hashing, and SupportS
         expect(hash1).toBe(hash2);
         expect(hash1).toMatch(/^[a-f0-9]{64}$/);
         expect(ExtractRLSRuleHashFromSQL(`-- ${RLS_RULE_HASH_MARKER_PREFIX} ${hash1}\nSELECT 1`)).toBe(hash1);
+
+        // Role grouping: multiple roles bound to the exact same FilterID emit the predicate SQL ONCE
+        const multiRoleOp: RLSOperationEnforcementRule = {
+            ...opRule,
+            DeniedRoleIDs: [],
+            DeniedRoles: [],
+            ExemptRoleIDs: [],
+            ExemptRoles: [],
+            FilteredRoles: [
+                opRule.FilteredRoles[0],
+                {
+                    ...opRule.FilteredRoles[0],
+                    RoleID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                    RoleName: 'Developer',
+                },
+                {
+                    ...opRule.FilteredRoles[0],
+                    RoleID: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+                    RoleName: 'Integration',
+                },
+            ],
+        };
+        const mockEntity = new EntityInfo({ ID: '33333333-3333-4333-8333-333333333333', Name: 'MJ: Conversations', SchemaName: '__mj', BaseTable: 'Conversation', BaseView: 'vwConversations' });
+        Object.defineProperty(mockEntity, 'Fields', { value: [{ ID: 'f1', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }], configurable: true });
+        const groupedExpr = BuildRLSAllowedExpression(primitives, {
+            Entity: mockEntity,
+            Rules: { ...rules, Operations: { ...rules.Operations, Read: multiRoleOp } },
+            OperationRule: multiRoleOp,
+            BypassRoleName: 'mj_rls_bypass',
+        });
+        expect(groupedExpr).toContain('/* Roles: UI, Developer, Integration | Filter: UI: Accessible Conversations */');
+        expect(groupedExpr).toContain('ROLE_IN(e0afccec-6a37-ef11-86d4-000d3a4e707e,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb,cccccccc-cccc-4ccc-8ccc-cccccccccccc)');
+        expect(groupedExpr.split("[UserID] = SESSION_CONTEXT(N'mj.user_id')").length - 1).toBe(1);
     });
 });

@@ -1,0 +1,332 @@
+{
+  "TestId": "86A2215D-D672-4994-AD8E-F64E372F970C",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "e75c204f",
+  "RecordedAt": "2026-12-05T15:27:18.357Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I am on the Home page. I need to open the application switcher dropdown next to the logo to switch to Knowledge Hub.",
+      "UrlBefore": "%baseUrl%/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and 'Knowledge Hub' is visible under RECENT at index 5. Clicking it to switch to Knowledge Hub.",
+      "UrlBefore": "%baseUrl%/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Knowledge Hub",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[2]",
+          "Scope": "group:Recent applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 186,
+            "XMax": 778,
+            "YMax": 265
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Classify"
+      }
+    },
+    {
+      "Instruction": "I am now in Knowledge Hub (Classify). To navigate to Vectors, I will click 'More navigation items' (index 4) in the top bar.",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 429,
+            "YMin": 13,
+            "XMax": 547,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Classify"
+      }
+    },
+    {
+      "Instruction": "The More navigation menu is open and 'Vectors' is at index 11. Clicking it to navigate to the Vectors section.",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Classify",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Vectors",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[6]",
+          "BoundingBox": {
+            "XMin": 431,
+            "YMin": 250,
+            "XMax": 629,
+            "YMax": 288
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Classify"
+      },
+      "Postcondition": {
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors"
+      }
+    },
+    {
+      "Instruction": "We have arrived at the Vector Management screen. It renders the 4 KPI cards (Total Vectors, Entities Synced, Last Sync, Vector Indexes), the Entity Sync Status table (Entity, Document, Type, Vectors, ",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Operations View",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1224,
+            "YMin": 86,
+            "XMax": 1252,
+            "YMax": 114
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors"
+      }
+    },
+    {
+      "Instruction": "Clicking the 'Sync' button (index 15) on the first row to confirm it enters a syncing/disabled state.",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Sync now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/div[2]/table[1]/tbody[1]/tr[1]/td[7]/button[1]",
+          "BoundingBox": {
+            "XMin": 750,
+            "YMin": 475,
+            "XMax": 819,
+            "YMax": 501
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors"
+      }
+    },
+    {
+      "Instruction": "The Sync button responded (showing 'Vectorization failed for MJ: Entities' and updating the row status to Error). Now moving to the second section: clicking the 'Suggest Document' button (index 14) in",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Use AI to suggest an Entity Document template",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 637,
+            "YMin": 381,
+            "XMax": 789,
+            "YMax": 409
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors"
+      }
+    },
+    {
+      "Instruction": "The AI Document Suggestion slide-in panel is now open, showing the searchable entity picker, use-case selector (Duplicate Detection / Search), and Generate Template button. Setting checkpointReached t",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Search and select an entity...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 824,
+            "YMin": 113,
+            "XMax": 1256,
+            "YMax": 148
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors"
+      }
+    },
+    {
+      "Instruction": "The entity picker dropdown is open with the 'Filter entities...' input at index 60. Typing 'Users' into it to filter and select an entity.",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Action": {
+        "Method": "type",
+        "Text": "Users",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter entities...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 860,
+            "YMin": 163,
+            "XMax": 1241,
+            "YMax": 180
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors"
+      }
+    },
+    {
+      "Instruction": "The entity picker dropdown is covering the use-case buttons. I will click the entity picker button (index 59) to close the dropdown, then click the 'Search' use-case button (index 62).",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Search and select an entity...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 824,
+            "YMin": 113,
+            "XMax": 1256,
+            "YMax": 148
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors"
+      }
+    },
+    {
+      "Instruction": "The entity picker dropdown is covering the use-case buttons. I will click the entity picker button (index 59) to close the dropdown, then click the 'Search' use-case button (index 62).",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Search",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/div[1]/div[2]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1005,
+            "YMin": 186,
+            "XMax": 1099,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The entity dropdown was closed and the 'Search' use case was selected. Since the entity list is empty in this environment, 'Generate Template' remains disabled. Now closing the AI Document Suggestion ",
+      "UrlBefore": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-vector-management-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1236,
+            "YMin": 20,
+            "XMax": 1256,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/knowledge-hub/Vectors",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

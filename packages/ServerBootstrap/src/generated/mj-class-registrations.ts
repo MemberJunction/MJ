@@ -60,13 +60,14 @@ import {
     CohereReranker,
 } from '@memberjunction/ai-cohere';
 
-// @memberjunction/ai-gemini (5 classes)
+// @memberjunction/ai-gemini (6 classes)
 import {
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
     GeminiLLM,
     GeminiRealtime,
+    GeminiSpeechToText,
 } from '@memberjunction/ai-gemini';
 
 // @memberjunction/ai-groq (2 classes)
@@ -1451,7 +1452,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (74 classes)
+// @memberjunction/ai-agents (76 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1471,6 +1472,7 @@ import {
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
+    CardsChannelServer,
     ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
@@ -1503,6 +1505,7 @@ import {
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
     NotetakerAppendScratchpadAnchorOperation,
+    NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
     NotetakerIngestShardOperation,
@@ -1591,11 +1594,12 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (25 classes)
+// @memberjunction/content-pipeline (26 classes)
 import {
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
+    DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
@@ -1666,7 +1670,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (153 classes)
+// @memberjunction/core-entities-server (154 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1737,6 +1741,7 @@ import {
     MJDashboardEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
+    MJEntityAccessPolicyEntityServer,
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
@@ -1864,7 +1869,7 @@ import {
     StewardFeaturePipelineVersionAction,
 } from '@memberjunction/feature-pipelines-engine';
 
-// @memberjunction/predictive-studio (30 classes)
+// @memberjunction/predictive-studio (31 classes)
 import {
     DraftEvaluationProtocolAction,
     DraftPredictionUnitAction,
@@ -1883,6 +1888,7 @@ import {
     PredictiveStudioPredictionRetentionJobDriver,
     PredictiveStudioPromoteModelAction,
     PredictiveStudioPromoteModelServerOperation,
+    PredictiveStudioPromptHelper,
     PredictiveStudioRegistryCheckJobDriver,
     PredictiveStudioRunExperimentAction,
     PredictiveStudioRunFeaturePipelineServerOperation,
@@ -2276,6 +2282,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     GeminiImageGenerator,
     GeminiLLM,
     GeminiRealtime,
+    GeminiSpeechToText,
     GroqAudioGenerator,
     GroqLLM,
     HeyGenVideoGenerator,
@@ -2457,11 +2464,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAISkillActionEntity,
     MJAISkillEntity,
     MJAISkillPermissionEntity,
-    MJAISkillSearchScopeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAISkillSearchScopeEntity,
     MJAISkillSubAgentEntity,
     MJAIUsageTypeEntity,
     MJAIVendorEntity,
@@ -2661,11 +2668,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityRelationshipEntity,
     MJEntitySettingEntity,
     MJEntityUniqueKeyEntity,
-    MJEnvironmentEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
     MJErrorLogEntity,
     MJExperimentEntity,
@@ -2865,11 +2872,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSignatureRequestLogEntity,
     MJSignatureRequestRecipientEntity,
     MJSkillEntity,
-    MJStateProvinceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJStateProvinceEntity,
     MJTagAuditLogEntity,
     MJTagCoOccurrenceEntity,
     MJTagEntity,
@@ -3069,11 +3076,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     FacebookCreatePostAction,
     FacebookGetPageInsightsAction,
     FacebookGetPagePostsAction,
-    FacebookGetPostInsightsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    FacebookGetPostInsightsAction,
     FacebookRespondToCommentsAction,
     FacebookSchedulePostAction,
     FacebookSearchPostsAction,
@@ -3273,11 +3280,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     LLMRubricEvaluator,
     SubmitHumanRubricAction,
     AzureAISearchProvider,
-    BGEReRanker,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    BGEReRanker,
     CohereReRanker,
     DecisionReRanker,
     ElasticsearchSearchProvider,
@@ -3312,6 +3319,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
+    CardsChannelServer,
     ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
@@ -3344,6 +3352,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
     NotetakerAppendScratchpadAnchorOperation,
+    NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
     NotetakerIngestShardOperation,
@@ -3405,6 +3414,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
+    DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
@@ -3474,14 +3484,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
     MJAIAgentLearningCycleProposalEntityServer,
-    MJAIAgentLearningCycleProposalSourceEntityServer,
-    MJAIAgentModalityEntityServer,
-    MJAIAgentNoteEntityServer,
-    MJAIAgentPersonaEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentLearningCycleProposalSourceEntityServer,
+    MJAIAgentModalityEntityServer,
+    MJAIAgentNoteEntityServer,
+    MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
@@ -3534,6 +3544,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJDashboardEntityServer,
     MJDataContextItemEntityServer,
     MJDuplicateRunEntityServer,
+    MJEntityAccessPolicyEntityServer,
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
@@ -3656,6 +3667,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioPredictionRetentionJobDriver,
     PredictiveStudioPromoteModelAction,
     PredictiveStudioPromoteModelServerOperation,
+    PredictiveStudioPromptHelper,
     PredictiveStudioRegistryCheckJobDriver,
     PredictiveStudioRunExperimentAction,
     PredictiveStudioRunFeaturePipelineServerOperation,
@@ -3676,16 +3688,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RemoteRenderDriver,
     VideoStudioAgent,
     VideoStudioArtDirectorAgent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     VideoStudioCriticAgent,
     VideoStudioMotionEngineerAgent,
     VideoStudioPreProductionAgent,
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
     BraveWebSearchProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     DuckDuckGoWebSearchProvider,
     GoogleCustomSearchWebSearchProvider,
     PerplexityWebSearchProvider,
@@ -3880,16 +3892,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     ScheduledGeocodingAction,
     ScopedSearchAction,
     SearchAction,
@@ -4007,7 +4019,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1698;
+export const CLASS_REGISTRATIONS_COUNT = 1704;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

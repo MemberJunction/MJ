@@ -83,8 +83,13 @@
 
     <!-- Spacer -->
     <div class="spacer"></div>
-    <!-- Actions (activity, notifications, user menu) -->
+    <!-- Actions (recording indicator, search, activity, notifications, user menu) -->
     <div class="header-actions">
+      <!-- Persistent active Notetaker recording pill (hidden while viewing Notetaker Studio tab) -->
+      <mj-notetaker-recording-pill
+        [Hidden]="IsViewingNotetakerStudioTab"
+        (JumpRequested)="OnJumpToNotetakerRecording()">
+      </mj-notetaker-recording-pill>
       <!-- Universal Search — right-anchored with the action cluster, static width
            (2026-07 review consensus: visible when space permits, never resizes).
            Omnibar ON: a button styled as an input — clicking (or Ctrl/Cmd+K) opens

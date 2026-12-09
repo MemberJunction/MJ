@@ -2,7 +2,7 @@ import { BaseEntity, BaseEntityEvent } from "./baseEntity";
 import { IsTransportError } from './transportError';
 import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
-import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
+import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetItemResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
 import { RecordChangeFieldSecurityProjector } from "./recordChangeFieldSecurity";
 import { ComputeRRF, ScoredCandidate } from "./scoring/ReciprocalRankFusion";
 import { RunQueryParams } from "./runQuery";
@@ -196,7 +196,6 @@ export type EntityMetadataRow = BaseMetadataRow & {
     EntityOrganicKeys?: unknown[];
     EntityAlternateBaseViews?: unknown[];
     EntityUniqueKeys?: unknown[];
-    EntityIndexes?: unknown[];
 };
 export type EntityFieldMetadataRow = BaseMetadataRow & {
     ID: string;
@@ -216,12 +215,6 @@ export type OrganicKeyMetadataRow = BaseMetadataRow & {
     EntityOrganicKeyRelatedEntities?: unknown[];
 };
 export type OrganicKeyRelatedEntityMetadataRow = BaseMetadataRow & { EntityOrganicKeyID: string };
-export type EntityIndexMetadataRow = BaseMetadataRow & {
-    ID: string;
-    EntityID: string;
-    EntityIndexFields?: unknown[];
-};
-export type EntityIndexFieldMetadataRow = BaseMetadataRow & { EntityIndexID: string };
 
 /**
  * Options controlling mutability vs. frozen-reference preservation in {@link ProjectRowsToFields}.
@@ -1085,7 +1078,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
     private _entityIndexesMetadataGeneration = 0;
     private _entityIndexesLoadedGeneration = -1;
-    private _entityIndexesLoadPromise: Promise<void> | null = null;
+    private _entityIndexesLoadPromise: Promise<boolean> | null = null;
     private _entityIndexesLastFailedAt = 0;
     private _entityIndexesLastFailedGeneration = -1;
     private _entityIndexesSystemUserFallbackWarned = false;
@@ -1138,9 +1131,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * index rows (~8–10% overhead). Failed attempts back off for {@link EntityIndexesFailureCooldownMs}
      * within the current metadata generation so callers do not retry-storm on every request.
      */
-    public async EnsureEntityIndexesLoaded(contextUser?: UserInfo): Promise<void> {
+    public async EnsureEntityIndexesLoaded(contextUser?: UserInfo): Promise<boolean> {
         if (this.EntityIndexesLoaded) {
-            return;
+            return true;
         }
         if (this._entityIndexesLoadPromise) {
             return this._entityIndexesLoadPromise;
@@ -1151,9 +1144,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             ProviderBase.EntityIndexesFailureCooldownMs > 0 &&
             (Date.now() - this._entityIndexesLastFailedAt) < ProviderBase.EntityIndexesFailureCooldownMs
         ) {
-            return;
+            return false;
         }
-        const loadPromise = (async (): Promise<void> => {
+        const loadPromise = (async (): Promise<boolean> => {
             try {
                 if (!this.EntityByName('MJ: Entity Indices') || !this.EntityByName('MJ: Entity Index Fields')) {
                     if (this._entityIndexesMetadataGeneration === gen) {
@@ -1161,13 +1154,31 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         this._entityIndexesLastFailedAt = 0;
                         this._entityIndexesLastFailedGeneration = -1;
                     }
-                    return;
+                    return true;
                 }
                 const loadUser = await this.resolveEntityIndexLoadUser(contextUser);
                 const results = await this.RunViews<Record<string, unknown>>(
                     [
-                        { EntityName: 'MJ: Entity Indices', ResultType: 'simple', IgnoreMaxRows: true },
-                        { EntityName: 'MJ: Entity Index Fields', ResultType: 'simple', IgnoreMaxRows: true },
+                        {
+                            EntityName: 'MJ: Entity Indices',
+                            Fields: [
+                                'ID', 'EntityID', 'Entity', 'Name', 'IndexType', 'NativeType',
+                                'IsUnique', 'IsPrimaryKey', 'IsClustered',
+                                'FilterDefinition', 'HasExpressions', 'Source', 'Status', 'Description',
+                            ],
+                            ExtraFilter: "Status <> 'Rejected'",
+                            ResultType: 'simple',
+                            IgnoreMaxRows: true,
+                        },
+                        {
+                            EntityName: 'MJ: Entity Index Fields',
+                            Fields: [
+                                'ID', 'EntityIndexID', 'EntityFieldID', 'EntityField', 'Expression',
+                                'Sequence', 'Role', 'SortDirection',
+                            ],
+                            ResultType: 'simple',
+                            IgnoreMaxRows: true,
+                        },
                     ],
                     loadUser,
                 );
@@ -1181,10 +1192,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         `indices=${results?.[0]?.ErrorMessage ?? 'no result'}, ` +
                         `fields=${results?.[1]?.ErrorMessage ?? 'no result'}`,
                     );
-                    return;
+                    return false;
                 }
                 if (this._entityIndexesMetadataGeneration !== gen) {
-                    return;
+                    return false;
                 }
                 const fieldsByIndexId = new Map<string, Record<string, unknown>[]>();
                 for (const row of results[1].Results ?? []) {
@@ -1223,12 +1234,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 this._entityIndexesLastFailedAt = 0;
                 this._entityIndexesLastFailedGeneration = -1;
                 this._entityIndexesLoadedGeneration = gen;
+                return true;
             } catch (e) {
                 if (this._entityIndexesMetadataGeneration === gen) {
                     this._entityIndexesLastFailedGeneration = gen;
                     this._entityIndexesLastFailedAt = Date.now();
                 }
                 LogError(`EnsureEntityIndexesLoaded threw: ${e instanceof Error ? e.message : String(e)}`);
+                return false;
             } finally {
                 if (this._entityIndexesLoadPromise === loadPromise) {
                     this._entityIndexesLoadPromise = null;
@@ -7599,8 +7612,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     simpleMetadata.EntityFieldPermissions,
                     simpleMetadata.EntityAlternateBaseViews,
                     simpleMetadata.EntityUniqueKeys,
-                    simpleMetadata.EntityIndexes,
-                    simpleMetadata.EntityIndexFields,
                 );
 
                 // Post Process the Applications, because we want to handle the sub-objects properly.
@@ -7747,8 +7758,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         fieldPermissions?: EntityFieldPermissionMetadataRow[],
         alternateBaseViews?: EntityChildMetadataRow[],
         uniqueKeys?: EntityChildMetadataRow[],
-        entityIndexes?: EntityIndexMetadataRow[],
-        entityIndexFields?: EntityIndexFieldMetadataRow[],
     ): EntityInfo[] {
         const result: EntityInfo[] = [];
 
@@ -7785,14 +7794,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
         }
 
-        // Link index field rows to their parent indexes (skipped when absent to keep payloads compact)
-        if (entityIndexes && entityIndexes.length > 0 && entityIndexFields && entityIndexFields.length > 0) {
-            const fieldsByIndexId = this.groupByNormalizedUUID(entityIndexFields, f => f.EntityIndexID);
-            for (const idx of entityIndexes) {
-                idx.EntityIndexFields = fieldsByIndexId.get(NormalizeUUID(idx.ID)) || [];
-            }
-        }
-
         const fieldsByEntityId = this.groupByNormalizedUUID(fields, f => f.EntityID);
         const permissionsByEntityId = this.groupByNormalizedUUID(permissions, p => p.EntityID);
         const relationshipsByEntityId = this.groupByNormalizedUUID(relationships, r => r.EntityID);
@@ -7806,9 +7807,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const uniqueKeysByEntityId = uniqueKeys && uniqueKeys.length > 0
             ? this.groupByNormalizedUUID(uniqueKeys, uk => uk.EntityID)
             : new Map<string, EntityChildMetadataRow[]>();
-        const indexesByEntityId = entityIndexes && entityIndexes.length > 0
-            ? this.groupByNormalizedUUID(entityIndexes, idx => idx.EntityID)
-            : new Map<string, EntityIndexMetadataRow[]>();
 
         for (const e of sortedEntities) {
             const entityIdKey = NormalizeUUID(e.ID);
@@ -7828,9 +7826,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
             if (uniqueKeys) {
                 e.EntityUniqueKeys = uniqueKeysByEntityId.get(entityIdKey) || [];
-            }
-            if (entityIndexes) {
-                e.EntityIndexes = indexesByEntityId.get(entityIdKey) || [];
             }
             result.push(new EntityInfo(e, this));
         }
@@ -8481,6 +8476,29 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param forceRefresh When true, bypasses all caching and fetches fresh data from the database
      */
     public abstract GetDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[], contextUser?: UserInfo, providerToUse?: IMetadataProvider, forceRefresh?: boolean): Promise<DatasetResultType>;
+
+    /**
+     * Fetches only the specified `itemCodes` of a dataset. Subclasses (`GenericDatabaseProvider`,
+     * `GraphQLDataProvider`) override this to query/transfer only the requested items; the default
+     * implementation falls back to `GetDatasetByName` and filters the returned items.
+     */
+    public async GetDatasetItemsByCode(
+        datasetName: string,
+        itemCodes: string[],
+        itemFilters?: DatasetItemFilterType[],
+        contextUser?: UserInfo,
+        providerToUse?: IMetadataProvider,
+    ): Promise<DatasetResultType> {
+        const full = await this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse);
+        if (!full?.Success || !Array.isArray(full.Results) || !itemCodes || itemCodes.length === 0) {
+            return full;
+        }
+        const wanted = new Set(itemCodes.map((c) => c.trim().toLowerCase()));
+        return {
+            ...full,
+            Results: full.Results.filter((item) => wanted.has((item.Code ?? '').trim().toLowerCase())),
+        };
+    }
     /**
      * Retrieves the date status information for a dataset and all its items from the server. This method will match the datasetName and itemFilters to the server's dataset and item filters to determine a match
      * @param datasetName 
@@ -8553,6 +8571,32 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     return cachedDataset;
                 }
             }
+
+            // Warm-stale delta sync: when only a subset of dataset items changed since our cached
+            // copy, fetch ONLY those stale item codes via GetDatasetItemsByCode and merge them into
+            // the cached dataset instead of downloading the entire dataset wholesale.
+            if (
+                status?.Success &&
+                Array.isArray(status.EntityUpdateDates) &&
+                status.EntityUpdateDates.length > 1 &&
+                Array.isArray(cachedDataset.Results) &&
+                cachedDataset.Results.length > 0 &&
+                this.supportsNativeDatasetItemDelta()
+            ) {
+                const staleCodes = this.findStaleDatasetItemCodes(cachedDataset, status, localDate);
+                if (staleCodes.length > 0 && staleCodes.length < status.EntityUpdateDates.length) {
+                    try {
+                        const delta = await this.GetDatasetItemsByCode(datasetName, staleCodes, itemFilters, contextUser, providerToUse);
+                        if (delta?.Success && Array.isArray(delta.Results)) {
+                            const merged = this.mergeDatasetItemDelta(cachedDataset, delta, status);
+                            await this.CacheDataset(datasetName, itemFilters, merged);
+                            return merged;
+                        }
+                    } catch {
+                        // Fall through to full GetDatasetByName (e.g. older server without GetDatasetItemsByCode)
+                    }
+                }
+            }
         }
 
         // Cold path or stale: fetch from server and cache only when the load succeeded.
@@ -8561,6 +8605,102 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             await this.CacheDataset(datasetName, itemFilters, dataset);
         }
         return dataset;
+    }
+
+    /**
+     * Subclasses that implement true item-filtered transport (such as `GraphQLDataProvider` and
+     * `GenericDatabaseProvider`) return `true` so `GetAndCacheDatasetByName` uses delta sync
+     * when warm-stale instead of falling back to a full `GetDatasetByName` download.
+     */
+    protected supportsNativeDatasetItemDelta(): boolean {
+        return false;
+    }
+
+    private findStaleDatasetItemCodes(
+        cachedDataset: DatasetResultType,
+        status: DatasetStatusResultType,
+        localDate: Date,
+    ): string[] {
+        const cachedByCode = new Map<string, DatasetItemResultType>();
+        const cachedByEntityId = IndexByUUID(
+            cachedDataset.Results.filter((r) => Boolean(r?.EntityID)),
+            (r) => r.EntityID,
+        );
+        const cachedByEntityName = new Map<string, DatasetItemResultType>();
+        for (const item of cachedDataset.Results) {
+            if (item?.Code) {
+                cachedByCode.set(item.Code.trim().toLowerCase(), item);
+            }
+            if (item?.EntityName) {
+                cachedByEntityName.set(item.EntityName.trim().toLowerCase(), item);
+            }
+        }
+
+        const staleCodes: string[] = [];
+        for (const statusEntry of status.EntityUpdateDates ?? []) {
+            const matchedCached =
+                (statusEntry.EntityID ? cachedByEntityId.Get(statusEntry.EntityID) : undefined) ??
+                (statusEntry.EntityName ? cachedByEntityName.get(statusEntry.EntityName.trim().toLowerCase()) : undefined);
+            const code = matchedCached?.Code;
+            if (!code) {
+                // Status entry is not yet in cached results — cannot delta-fetch without its item code; trigger full fetch.
+                return (status.EntityUpdateDates ?? []).map((_, idx) => `__unknown_${idx}`);
+            }
+            const cachedItem = cachedByCode.get(code.trim().toLowerCase());
+            if (!cachedItem) {
+                staleCodes.push(code);
+                continue;
+            }
+            const cachedCount = Array.isArray(cachedItem.Results) ? cachedItem.Results.length : -1;
+            if (typeof statusEntry.RowCount === 'number' && cachedCount !== statusEntry.RowCount) {
+                staleCodes.push(code);
+                continue;
+            }
+            const serverItemDate = this.validDatasetDate(statusEntry.UpdateDate);
+            const cachedItemDate = this.validDatasetDate(cachedItem.LatestUpdateDate) ?? localDate;
+            if (serverItemDate && serverItemDate.getTime() > cachedItemDate.getTime()) {
+                staleCodes.push(code);
+            }
+        }
+        return staleCodes;
+    }
+
+    private mergeDatasetItemDelta(
+        cachedDataset: DatasetResultType,
+        delta: DatasetResultType,
+        status: DatasetStatusResultType,
+    ): DatasetResultType {
+        const deltaByCode = new Map<string, DatasetItemResultType>();
+        for (const item of delta.Results) {
+            if (item?.Code) {
+                deltaByCode.set(item.Code.trim().toLowerCase(), item);
+            }
+        }
+        const mergedResults: DatasetItemResultType[] = [];
+        const seen = new Set<string>();
+        for (const existing of cachedDataset.Results) {
+            const key = (existing.Code ?? '').trim().toLowerCase();
+            if (!key) {
+                continue;
+            }
+            seen.add(key);
+            mergedResults.push(deltaByCode.get(key) ?? existing);
+        }
+        for (const item of delta.Results) {
+            const key = (item.Code ?? '').trim().toLowerCase();
+            if (key && !seen.has(key)) {
+                seen.add(key);
+                mergedResults.push(item);
+            }
+        }
+        return {
+            DatasetID: delta.DatasetID || cachedDataset.DatasetID,
+            DatasetName: delta.DatasetName || cachedDataset.DatasetName,
+            Success: true,
+            Status: 'Success',
+            LatestUpdateDate: this.validDatasetDate(status.LatestUpdateDate) ?? delta.LatestUpdateDate ?? cachedDataset.LatestUpdateDate,
+            Results: mergedResults,
+        };
     }
 
 
@@ -9037,9 +9177,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         this._entityIndexesLoadPromise = null;
         this._entityIndexesLastFailedAt = 0;
         this._entityIndexesLastFailedGeneration = -1;
-        if (res?.AllEntities?.some(e => (e?.Indexes?.length ?? 0) > 0) ?? false) {
-            this._entityIndexesLoadedGeneration = this._entityIndexesMetadataGeneration;
-        }
         this.RebuildEntityMaps();
     }
 

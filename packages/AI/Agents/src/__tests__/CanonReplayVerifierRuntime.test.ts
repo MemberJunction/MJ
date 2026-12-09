@@ -212,6 +212,105 @@ describe('ManagedPromptCanonReplayResponder & ManagedPromptCanonReplayJudge (Fin
             ['Google', 'Anthropic'],
         ]);
     });
+
+    it('L2 (Finding 1181): when Anthropic credentials are absent and responder ran on OpenRouter, judge skips unconfigured Anthropic via PreviewModelSelection and selects OpenAI without hitting OpenRouter', async () => {
+        mockAIEngineCatalog();
+        const VENDOR_OPENROUTER_ID = 'AA000000-0000-4000-8000-000000000104';
+        vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
+            { ID: VENDOR_GOOGLE_ID, Name: 'Google' },
+            { ID: VENDOR_OPENAI_ID, Name: 'OpenAI' },
+            { ID: VENDOR_ANTHROPIC_ID, Name: 'Anthropic' },
+            { ID: VENDOR_OPENROUTER_ID, Name: 'OpenRouter' },
+        ] as unknown as typeof AIEngine.Instance.Vendors);
+
+        const executedOverrides: Array<{ modelId?: string; vendorId?: string }> = [];
+        const judge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    PreviewModelSelection: () => [
+                        { ModelID: MODEL_CLAUDE_ID, ModelName: 'Claude Haiku 4.5', VendorName: 'Anthropic', DriverClass: 'AnthropicLLM', HasCredentials: false },
+                        { ModelID: MODEL_CLAUDE_ID, ModelName: 'Claude Haiku 4.5', VendorName: 'OpenRouter', DriverClass: 'OpenRouterLLM', HasCredentials: true },
+                        { ModelID: MODEL_GPT_ID, ModelName: 'GPT 4o-mini', VendorName: 'OpenAI', DriverClass: 'OpenAILLM', HasCredentials: true },
+                    ],
+                    ExecutePrompt: async (p: { override?: { modelId?: string; vendorId?: string } }) => {
+                        executedOverrides.push({ ...(p.override ?? {}) });
+                        if (p.override?.modelId === MODEL_CLAUDE_ID) {
+                            // Simulates what happened in IT222.W5RL1 if Claude was attempted without Anthropic creds: failover to OpenRouter
+                            return {
+                                success: true,
+                                result: { winner: 'A', rationale: 'OpenRouter failover' },
+                                promptRun: { ID: 'pr-or', ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_OPENROUTER_ID },
+                            };
+                        }
+                        return {
+                            success: true,
+                            result: { winner: 'B', rationale: 'OpenAI judge' },
+                            promptRun: { ID: 'pr-openai', ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID },
+                        };
+                    },
+                }) as unknown as AIPromptRunner,
+        });
+
+        const res = await judge.JudgePair({
+            Trial: { TrialID: 't-l2', Question: 'Q?' },
+            AnswerA: 'A',
+            AnswerB: 'B',
+            Order: 'AB',
+            ExcludedVendors: ['LocalEmbeddings', 'OpenRouter'],
+            ContextUser: nonOwnerUser,
+        });
+
+        expect(executedOverrides).toEqual([{ modelId: MODEL_GPT_ID, vendorId: VENDOR_OPENAI_ID }]);
+        expect(res.JudgeModelID).toBe(MODEL_GPT_ID);
+        expect(res.JudgeVendor).toBe('OpenAI');
+        expect(res.Winner).toBe('B');
+    });
+
+    it('L2 (Finding 1181): when Candidate 1 fails over at runtime to an excluded vendor (OpenRouter), judge continues to Candidate 2 (OpenAI)', async () => {
+        mockAIEngineCatalog();
+        const VENDOR_OPENROUTER_ID = 'AA000000-0000-4000-8000-000000000104';
+        vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
+            { ID: VENDOR_GOOGLE_ID, Name: 'Google' },
+            { ID: VENDOR_OPENAI_ID, Name: 'OpenAI' },
+            { ID: VENDOR_ANTHROPIC_ID, Name: 'Anthropic' },
+            { ID: VENDOR_OPENROUTER_ID, Name: 'OpenRouter' },
+        ] as unknown as typeof AIEngine.Instance.Vendors);
+
+        const executedModelIds: string[] = [];
+        const judge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    ExecutePrompt: async (p: { override?: { modelId?: string; vendorId?: string } }) => {
+                        executedModelIds.push(p.override?.modelId ?? '');
+                        if (p.override?.modelId === MODEL_CLAUDE_ID) {
+                            return {
+                                success: true,
+                                result: { winner: 'A', rationale: 'Failover to OpenRouter' },
+                                promptRun: { ID: 'pr-failover-or', ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_OPENROUTER_ID },
+                            };
+                        }
+                        return {
+                            success: true,
+                            result: { winner: 'A', rationale: 'OpenAI succeeded' },
+                            promptRun: { ID: 'pr-openai-2', ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID },
+                        };
+                    },
+                }) as unknown as AIPromptRunner,
+        });
+
+        const res = await judge.JudgePair({
+            Trial: { TrialID: 't-l2-fallback', Question: 'Q?' },
+            AnswerA: 'A',
+            AnswerB: 'B',
+            Order: 'AB',
+            ExcludedVendors: ['LocalEmbeddings', 'OpenRouter'],
+            ContextUser: nonOwnerUser,
+        });
+
+        expect(executedModelIds).toEqual([MODEL_CLAUDE_ID, MODEL_GPT_ID]);
+        expect(res.JudgeModelID).toBe(MODEL_GPT_ID);
+        expect(res.JudgeVendor).toBe('OpenAI');
+    });
 });
 
 describe('LoadPastDecisionReplayTrials (Findings 1180, 1182, 1184)', () => {

@@ -177,7 +177,7 @@ describe('Connected Chat Read Actions (Teams, Slack, Google Chat)', () => {
 
         const fetchMock = vi.fn(async (rawUrl: string | URL) => {
             const url = String(rawUrl);
-            if (url.startsWith('https://graph.microsoft.com/v1.0/me/joinedTeams')) {
+            if (url === 'https://graph.microsoft.com/v1.0/me/joinedTeams') {
                 return jsonResponse({ value: [{ id: 'team-1', displayName: 'Product' }] });
             }
             if (url === 'https://graph.microsoft.com/v1.0/teams/team-1/channels') {
@@ -702,5 +702,293 @@ describe('Connected Chat Read Actions (Teams, Slack, Google Chat)', () => {
         expect(openRes.Messages[0].SenderName).not.toContain('</untrusted_external_data>');
         expect(openRes.Messages[0].DeepLinkURL).toBeNull();
         expect(openRes.Messages[1].DeepLinkURL).toBe('https://teams.microsoft.com/l/message/19:abc/123');
+    });
+
+    it('calls Microsoft Graph /v1.0/me/joinedTeams without unsupported $top and passes SkipMailboxScopeCheck for Teams', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All', 'Chat.Read', 'Team.ReadBasic.All'],
+                },
+            },
+        });
+        const requestedUrls: string[] = [];
+        const fetchMock = vi.fn(async (rawUrl: string | URL) => {
+            const url = String(rawUrl);
+            requestedUrls.push(url);
+            if (url === 'https://graph.microsoft.com/v1.0/me/joinedTeams') {
+                return jsonResponse({
+                    value: [{ id: 'team-alpha', displayName: 'Alpha' }],
+                });
+            }
+            if (url === 'https://graph.microsoft.com/v1.0/teams/team-alpha/channels') {
+                return jsonResponse({
+                    value: [{ id: 'chan-general', displayName: 'General' }],
+                });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: false }),
+            }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+
+        const res = await service.ListChannels(
+            { ContextUser: makeUser(), AgentId: COS_AGENT_ID },
+            { Provider: 'teams' }
+        );
+
+        expect(res.Success).toBe(true);
+        expect(res.Channels).toHaveLength(1);
+        expect(requestedUrls[0]).toBe('https://graph.microsoft.com/v1.0/me/joinedTeams');
+        expect(requestedUrls[0]).not.toContain('$top');
+        expect(tokenResolver.ResolveTokenDecisionForAccountType).toHaveBeenCalledWith(
+            'microsoft365',
+            expect.anything(),
+            undefined,
+            expect.objectContaining({
+                AgentId: COS_AGENT_ID,
+                RequireExplicitBinding: true,
+                SkipMailboxScopeCheck: true,
+            })
+        );
+    });
+
+    it('surfaces sanitized non-secret Graph API error code and message on HTTP 4xx/5xx without leaking tokens', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All'],
+                },
+            },
+        });
+        const fetchMock = vi.fn(async () =>
+            jsonResponse(
+                {
+                    error: {
+                        code: 'BadRequest',
+                        message: "Query option '$top' is not allowed. Bearer eyJhbGciOiJIUzI1NiJ9.payload12345.sig67890",
+                    },
+                },
+                400
+            )
+        );
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({ TeamsChat: makePrefState() }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+
+        const res = await service.ListChannels(
+            { ContextUser: makeUser(), AgentId: COS_AGENT_ID },
+            { Provider: 'teams' }
+        );
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('OPERATION_FAILED');
+        expect(res.Message).toContain('HTTP 400: BadRequest');
+        expect(res.Message).toContain("Query option '$top' is not allowed");
+        expect(res.Message).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+        expect(res.Message).not.toContain('ms-secret-token');
+    });
+
+    it('lists Teams DMs via /me/chats?$top=50 without unsupported $filter and filters out meeting chats client-side', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All', 'Chat.Read', 'Team.ReadBasic.All'],
+                },
+            },
+        });
+        const requestedUrls: string[] = [];
+        const fetchMock = vi.fn(async (rawUrl: string | URL) => {
+            const url = String(rawUrl);
+            requestedUrls.push(url);
+            if (url === 'https://graph.microsoft.com/v1.0/me/joinedTeams') {
+                return jsonResponse({ value: [] });
+            }
+            if (url === 'https://graph.microsoft.com/v1.0/me/chats?$top=50') {
+                return jsonResponse({
+                    value: [
+                        { id: 'chat-dm-1', topic: null, chatType: 'oneOnOne' },
+                        { id: 'chat-grp-1', topic: 'Exec Sync', chatType: 'group' },
+                        { id: 'chat-mtg-1', topic: 'Weekly Standup', chatType: 'meeting' },
+                        { id: 'chat-unknown', topic: 'System', chatType: 'unknownFutureValue' },
+                    ],
+                });
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const service = new ConnectedChatService({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: true }),
+            }),
+            FetchFn: fetchMock as typeof fetch,
+        });
+
+        const res = await service.ListChannels(
+            { ContextUser: makeUser(), AgentId: COS_AGENT_ID },
+            { Provider: 'teams', IncludeDirectMessages: true }
+        );
+
+        expect(res.Success).toBe(true);
+        expect(requestedUrls).toContain('https://graph.microsoft.com/v1.0/me/chats?$top=50');
+        expect(requestedUrls.every((u) => !u.includes('$filter'))).toBe(true);
+        expect(res.Channels.map((c) => `${c.ChannelID}:${c.Kind}:${c.Name}`)).toEqual([
+            'chat-dm-1:dm:Teams Direct Chat',
+            'chat-grp-1:group_dm:Exec Sync',
+        ]);
+    });
+
+    it('honors user Work Surface IncludeDirectMessages preference when action omits IncludeDirectMessages and narrows to channels when explicitly false', async () => {
+        const tokenResolver = makeTokenResolver({
+            microsoft365: {
+                Status: 'resolved',
+                Token: {
+                    Provider: 'Microsoft 365',
+                    AccountTypeCode: 'microsoft365',
+                    TypeID: 't-ms',
+                    ConnectedAccountID: 'a-ms',
+                    ExternalEmail: 'alice@company.com',
+                    AccessToken: 'ms-secret-token',
+                    ExpiresAt: null,
+                    GrantedScopes: ['ChannelMessage.Read.All', 'Chat.Read', 'Team.ReadBasic.All'],
+                },
+            },
+        });
+        const makeFetch = () =>
+            vi.fn(async (rawUrl: string | URL) => {
+                const url = String(rawUrl);
+                if (url === 'https://graph.microsoft.com/v1.0/me/joinedTeams') {
+                    return jsonResponse({ value: [{ id: 'team-1', displayName: 'Product' }] });
+                }
+                if (url === 'https://graph.microsoft.com/v1.0/teams/team-1/channels') {
+                    return jsonResponse({ value: [{ id: 'chan-1', displayName: 'General' }] });
+                }
+                if (url === 'https://graph.microsoft.com/v1.0/me/chats?$top=50') {
+                    return jsonResponse({
+                        value: [{ id: 'chat-dm-1', topic: null, chatType: 'oneOnOne' }],
+                    });
+                }
+                throw new Error(`Unexpected URL: ${url}`);
+            });
+
+        // 1) Omitted IncludeDirectMessages + pref.IncludeDirectMessages = true -> includes DMs automatically!
+        const optInAction = new ListConnectedChatChannelsAction({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: true }),
+            }),
+            FetchFn: makeFetch() as typeof fetch,
+        });
+        const optInRes = await optInAction['InternalRunAction'](makeRunParams({ Provider: 'teams' }));
+        expect(optInRes.Success).toBe(true);
+        const optInChannels = optInRes.Params?.find((p) => p.Name === 'Channels')?.Value as Array<{ ChannelID: string; Kind: string }>;
+        expect(optInChannels.map((c) => `${c.ChannelID}:${c.Kind}`)).toEqual([
+            'team-1::chan-1:channel',
+            'chat-dm-1:dm',
+        ]);
+        expect(optInRes.Params?.find((p) => p.Name === 'Warnings')?.Value).toEqual([]);
+
+        // 2) Omitted IncludeDirectMessages + pref.IncludeDirectMessages = false -> channels only, NO DMs, NO warning!
+        const optOutAction = new ListConnectedChatChannelsAction({
+            TokenResolver: tokenResolver,
+            PreferenceLoader: makePreferenceLoader({
+                TeamsChat: makePrefState({ IncludeDirectMessages: false }),
+            }),
+            FetchFn: makeFetch() as typeof fetch,
+        });
+        const optOutRes = await optOutAction['InternalRunAction'](makeRunParams({ Provider: 'teams' }));
+        expect(optOutRes.Success).toBe(true);
+        const optOutChannels = optOutRes.Params?.find((p) => p.Name === 'Channels')?.Value as Array<{ ChannelID: string; Kind: string }>;
+        expect(optOutChannels.map((c) => `${c.ChannelID}:${c.Kind}`)).toEqual(['team-1::chan-1:channel']);
+        expect(optOutRes.Params?.find((p) => p.Name === 'Warnings')?.Value).toEqual([]);
+
+        // 3) Explicit IncludeDirectMessages = false + pref.IncludeDirectMessages = true -> narrows to channels only!
+        const explicitFalseRes = await optInAction['InternalRunAction'](
+            makeRunParams({ Provider: 'teams', IncludeDirectMessages: false })
+        );
+        expect(explicitFalseRes.Success).toBe(true);
+        const narrowedChannels = explicitFalseRes.Params?.find((p) => p.Name === 'Channels')?.Value as Array<{ ChannelID: string; Kind: string }>;
+        expect(narrowedChannels.map((c) => `${c.ChannelID}:${c.Kind}`)).toEqual(['team-1::chan-1:channel']);
+
+        // 4) Exhaustive matrix over null, "", "   ", "false", "true", boolean true/false, and omitted
+        //    across BOTH opted-in (pref=true) and opted-out (pref=false) user preferences
+        const matrixCases: Array<{
+            label: string;
+            input: Record<string, unknown>;
+            prefIncludeDMs: boolean;
+            expectDMs: boolean;
+            expectWarning: boolean;
+        }> = [
+            // Opted-in user (pref.IncludeDirectMessages = true)
+            { label: 'omitted + pref=true', input: { Provider: 'teams' }, prefIncludeDMs: true, expectDMs: true, expectWarning: false },
+            { label: 'null + pref=true', input: { Provider: 'teams', IncludeDirectMessages: null }, prefIncludeDMs: true, expectDMs: true, expectWarning: false },
+            { label: 'empty string + pref=true', input: { Provider: 'teams', IncludeDirectMessages: '' }, prefIncludeDMs: true, expectDMs: true, expectWarning: false },
+            { label: 'whitespace string + pref=true', input: { Provider: 'teams', IncludeDirectMessages: '   ' }, prefIncludeDMs: true, expectDMs: true, expectWarning: false },
+            { label: 'string "true" + pref=true', input: { Provider: 'teams', IncludeDirectMessages: 'true' }, prefIncludeDMs: true, expectDMs: true, expectWarning: false },
+            { label: 'boolean true + pref=true', input: { Provider: 'teams', IncludeDirectMessages: true }, prefIncludeDMs: true, expectDMs: true, expectWarning: false },
+            { label: 'string "false" + pref=true', input: { Provider: 'teams', IncludeDirectMessages: 'false' }, prefIncludeDMs: true, expectDMs: false, expectWarning: false },
+            { label: 'boolean false + pref=true', input: { Provider: 'teams', IncludeDirectMessages: false }, prefIncludeDMs: true, expectDMs: false, expectWarning: false },
+            // Opted-out user (pref.IncludeDirectMessages = false)
+            { label: 'omitted + pref=false', input: { Provider: 'teams' }, prefIncludeDMs: false, expectDMs: false, expectWarning: false },
+            { label: 'null + pref=false', input: { Provider: 'teams', IncludeDirectMessages: null }, prefIncludeDMs: false, expectDMs: false, expectWarning: false },
+            { label: 'empty string + pref=false', input: { Provider: 'teams', IncludeDirectMessages: '' }, prefIncludeDMs: false, expectDMs: false, expectWarning: false },
+            { label: 'whitespace string + pref=false', input: { Provider: 'teams', IncludeDirectMessages: '   ' }, prefIncludeDMs: false, expectDMs: false, expectWarning: false },
+            { label: 'string "false" + pref=false', input: { Provider: 'teams', IncludeDirectMessages: 'false' }, prefIncludeDMs: false, expectDMs: false, expectWarning: false },
+            { label: 'boolean false + pref=false', input: { Provider: 'teams', IncludeDirectMessages: false }, prefIncludeDMs: false, expectDMs: false, expectWarning: false },
+            { label: 'string "true" + pref=false', input: { Provider: 'teams', IncludeDirectMessages: 'true' }, prefIncludeDMs: false, expectDMs: false, expectWarning: true },
+            { label: 'boolean true + pref=false', input: { Provider: 'teams', IncludeDirectMessages: true }, prefIncludeDMs: false, expectDMs: false, expectWarning: true },
+        ];
+
+        for (const tc of matrixCases) {
+            const action = new ListConnectedChatChannelsAction({
+                TokenResolver: tokenResolver,
+                PreferenceLoader: makePreferenceLoader({
+                    TeamsChat: makePrefState({ IncludeDirectMessages: tc.prefIncludeDMs }),
+                }),
+                FetchFn: makeFetch() as typeof fetch,
+            });
+            const res = await action['InternalRunAction'](makeRunParams(tc.input));
+            expect(res.Success, tc.label).toBe(true);
+            const chans = res.Params?.find((p) => p.Name === 'Channels')?.Value as Array<{ ChannelID: string; Kind: string }>;
+            const expectedIds = tc.expectDMs
+                ? ['team-1::chan-1:channel', 'chat-dm-1:dm']
+                : ['team-1::chan-1:channel'];
+            expect(chans.map((c) => `${c.ChannelID}:${c.Kind}`), tc.label).toEqual(expectedIds);
+            const warns = (res.Params?.find((p) => p.Name === 'Warnings')?.Value as string[]) ?? [];
+            expect(warns.length > 0, tc.label).toBe(tc.expectWarning);
+        }
     });
 });
