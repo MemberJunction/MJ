@@ -13,13 +13,16 @@
       @if (ShowLabel) {
         <div class="mj-forms-field-label-row">
           <label class="mj-forms-field-label" [innerHTML]="HighlightedDisplayName"></label>
-          <ng-container *ngTemplateOutlet="fieldCommentsBadgeTpl"></ng-container>
-          @if (HasTimeTravelDiff) {
-            <span class="mj-forms-time-travel-badge" title="This field's value at the previewed historical version differs from the current live record">
-              <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
-              Changed
-            </span>
-          }
+          <span class="mj-forms-field-label-actions">
+            <mj-field-override-badge [FieldName]="FieldName" [Record]="Record"></mj-field-override-badge>
+            <ng-container *ngTemplateOutlet="fieldCommentsBadgeTpl"></ng-container>
+            @if (HasTimeTravelDiff) {
+              <span class="mj-forms-time-travel-badge" title="This field's value at the previewed historical version differs from the current live record">
+                <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                Changed
+              </span>
+            }
+          </span>
         </div>
       }
       <div class="mj-forms-field-control">
@@ -205,8 +208,11 @@
       @if (ShowLabel) {
         <div class="mj-forms-field-label-row">
           <label class="mj-forms-field-label" [innerHTML]="HighlightedDisplayName"></label>
-          <ng-container *ngTemplateOutlet="fieldCommentsBadgeTpl"></ng-container>
-          <ng-container *ngTemplateOutlet="fieldEditIndicatorsTpl"></ng-container>
+          <span class="mj-forms-field-label-actions">
+            <mj-field-override-badge [FieldName]="FieldName" [Record]="Record"></mj-field-override-badge>
+            <ng-container *ngTemplateOutlet="fieldEditIndicatorsTpl"></ng-container>
+            <ng-container *ngTemplateOutlet="fieldCommentsBadgeTpl"></ng-container>
+          </span>
         </div>
       }
       <div class="mj-forms-field-control">
@@ -502,12 +508,41 @@
             (blur)="OnJsonBlur()"></textarea>
         }
         @else if (EditRichTextMode !== 'plain') {
-          <!-- Markdown / HTML / Code long-text: edit raw with a syntax-highlighted code editor -->
-          <mj-code-editor
-            class="mj-forms-field-input--code"
-            [value]="FormatValue()"
-            [language]="CodeEditorLanguage"
-            (change)="OnCodeEditorChange($event)"></mj-code-editor>
+          <!-- Long-text with a rich format. Explicit ExtendedType = 'HTML' fields open visually
+               by default with a Source switch, unless the value holds a whole document
+               (<html>/<head>/<body>/doctype), embedded <style> block, or template syntax.
+               Auto-detected HTML fields (ExtendedType = null) open in Source by default with
+               Visual available via the toggle. Markdown and Code edit as raw source.
+               Wrapped in one block child so .mj-forms-field-control's flex row gives the
+               editor full width with the toggle stacked above it. -->
+          <div class="mj-forms-field-rich-edit">
+            @if (EditRichTextMode === 'html') {
+              <mj-view-toggle
+                class="mj-forms-field-html-toggle"
+                [Options]="HtmlEditorModeOptions"
+                [ActiveKey]="HtmlEditorMode"
+                (KeyChange)="SetHtmlEditorMode($event)"></mj-view-toggle>
+            }
+            @if (EditRichTextMode === 'html' && HtmlEditorMode === 'visual') {
+              <mj-html-editor
+                #htmlEditor
+                class="mj-forms-field-input--rich"
+                [Html]="FormatValue()"
+                [Config]="HtmlEditorConfig"
+                [AriaLabel]="FieldInfo?.DisplayNameOrName ?? 'HTML'"
+                MinHeight="160px"
+                MaxHeight="480px"
+                ImagePaste="event"
+                (PasteImage)="OnHtmlEditorPasteImage($event, htmlEditor)"
+                (ContentChange)="OnHtmlEditorChange($event)"></mj-html-editor>
+            } @else {
+              <mj-code-editor
+                class="mj-forms-field-input--code"
+                [value]="FormatValue()"
+                [language]="CodeEditorLanguage"
+                (change)="OnCodeEditorChange($event)"></mj-code-editor>
+            }
+          </div>
         }
         @else {
           @switch (Type) {
@@ -666,20 +701,27 @@
 
 <!-- Shared template for edit-mode field indicators (Original Value Popover & Auto-Merged Badge) -->
 <ng-template #fieldEditIndicatorsTpl>
-  @if (EditMode && IsFieldDirty && !ActiveConflict) {
-    <div class="mj-forms-field__history-wrap"
-         (mouseenter)="ShowOriginalValuePopover = true"
-         (mouseleave)="ShowOriginalValuePopover = false">
-      <button type="button"
+  @if (EditMode && IsDirty && !ActiveConflict) {
+    <div class="mj-forms-field__history-wrap">
+      <button #historyTrigger
+              type="button"
               class="mj-forms-field__history-trigger"
               title="Original value"
               aria-label="Original value"
               [attr.aria-expanded]="ShowOriginalValuePopover"
-              (click)="ToggleOriginalValuePopover($event)">
+              (mouseenter)="OnOriginalValueMouseEnter(historyTrigger)"
+              (mouseleave)="OnOriginalValueMouseLeave()"
+              (click)="ToggleOriginalValuePopover($event, historyTrigger)">
         <i class="fa-solid fa-clock-rotate-left"></i>
       </button>
       @if (ShowOriginalValuePopover) {
-        <div class="mj-forms-field__history-popover" role="dialog" aria-label="Original value">
+        <div class="mj-forms-field__history-popover"
+             [class.mj-forms-field__history-popover--above]="OriginalValuePopoverAbove"
+             [ngStyle]="OriginalValuePopoverStyle"
+             role="dialog"
+             aria-label="Original value"
+             (mouseenter)="OnOriginalValuePopoverMouseEnter()"
+             (mouseleave)="OnOriginalValuePopoverMouseLeave()">
           <div class="mj-forms-field__history-popover-header">Original value</div>
           <div class="mj-forms-field__history-popover-value">{{ FormattedOriginalValue }}</div>
           <button type="button"

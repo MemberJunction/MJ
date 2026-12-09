@@ -19,15 +19,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Job status filter (Active, Disabled)",
+            "Description": "Job status filter (Active, Disabled, Expired, Paused, Pending)",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "7A38F803-FE38-46C5-AB01-6C1AC028C4CB"
           },
           "sync": {
-            "lastModified": "2025-12-30T23:07:27.179Z",
-            "checksum": "ccc0ee7a4cce5f1bd8c3aa0d63f0328981a333ed537726165863883b18d69eb1"
+            "lastModified": "2026-12-02T00:02:44.693Z",
+            "checksum": "41096939d254ccb359d56d350fbdb9bc8686a1a48b5b28170b90999e015dce34"
           }
         },
         {
@@ -37,15 +37,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Filter by job type ID",
+            "Description": "Filter by job type UUID or name (e.g., 'Agent', 'Action')",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "F778D5D1-368B-45A2-92B8-E313282B158D"
           },
           "sync": {
-            "lastModified": "2025-12-30T23:07:27.181Z",
-            "checksum": "b3fab544368108288e66b3427386d087acb7ffd4b896a46455d16609ce15e97e"
+            "lastModified": "2026-12-02T00:02:44.699Z",
+            "checksum": "a422e2e468a85d1678108b4d2d61dca48106274ef9cc8ead6d2249f1cb15b339"
           }
         },
         {
@@ -126,17 +126,17 @@
             "ActionID": "@parent:ID",
             "Name": "Jobs",
             "Type": "Output",
-            "ValueType": "BaseEntity Sub-Class",
+            "ValueType": "Simple Object",
             "IsArray": true,
-            "Description": "Array of ScheduledJobEntity records matching the filter criteria",
+            "Description": "Array of scheduled job summary objects matching the filter criteria",
             "IsRequired": true
           },
           "primaryKey": {
             "ID": "795C7DF1-E970-47F5-BB50-FA2364D78528"
           },
           "sync": {
-            "lastModified": "2025-12-30T23:07:27.193Z",
-            "checksum": "cbd87b6c0181fbbf6b949562001e4779101aa4971c19e0e02108fae28888d026"
+            "lastModified": "2026-12-02T00:02:44.717Z",
+            "checksum": "86ce6a871d93c1788a97c9073c5218b8185ef7dd8eed2faad8efa90f9c8b2675"
           }
         }
       ],
@@ -237,15 +237,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "ID of the job type (e.g., Agent or Action)",
+            "Description": "Job type UUID or name (e.g., 'Agent', 'Action') from MJ: Scheduled Job Types",
             "IsRequired": true
           },
           "primaryKey": {
             "ID": "9B7DBC6E-2EE4-42C1-B9D6-3D0EB09A1507"
           },
           "sync": {
-            "lastModified": "2025-12-30T23:07:27.316Z",
-            "checksum": "5d8d926c94bc9d0da41708a25606bb91dfe93942f0da56188c7b6cb445784181"
+            "lastModified": "2026-12-02T00:02:44.725Z",
+            "checksum": "a6758edb20a22f78be0ec1610b1b133c9e833661ebb6b0cbc19d69f1da181cd4"
           }
         },
         {

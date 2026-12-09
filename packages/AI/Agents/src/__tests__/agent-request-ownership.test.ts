@@ -11,6 +11,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ValidationResult } from '@memberjunction/global';
 import { ServerOperationScopeManager } from '@memberjunction/core';
 import { TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
+import { GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION } from '@memberjunction/core-entities';
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/global')>();
@@ -121,6 +122,59 @@ describe('MJAIAgentRequestEntityServer.Validate — ownership', () => {
         r.ContextCurrentUser = null;
         expect(r.Validate().Success).toBe(true);
     });
+
+    it('Finding 416 & 541 & 564: refuses creating a Canon governance request outside server create scope (including Canon Reviewer agent with non-Canon type and client-boundary masking), while still allowing non-Owner answering of unassigned server-created requests', () => {
+        // Direct/client create outside GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION is refused (Finding 541)
+        const clientCreate = makeRequest();
+        clientCreate.IsSaved = false;
+        clientCreate.AgentID = '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411';
+        clientCreate.RequestForUserID = null;
+        clientCreate.ContextCurrentUser = { ID: ME, Type: 'User' };
+        const clientCreateRes = clientCreate.Validate();
+        expect(clientCreateRes.Success).toBe(false);
+        expect(clientCreateRes.Errors.map((e) => e.Message).join(' ')).toMatch(/server-authorized Canon governance workflows/i);
+
+        // Finding 563: create keyed ONLY on Canon Reviewer agent with a non-Canon RequestTypeID is also refused
+        const agentOnlyCreate = makeRequest();
+        agentOnlyCreate.IsSaved = false;
+        agentOnlyCreate.AgentID = '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411';
+        (agentOnlyCreate as unknown as { RequestTypeID?: string }).RequestTypeID = '11111111-1111-4111-8111-111111111111';
+        agentOnlyCreate.RequestForUserID = ME;
+        agentOnlyCreate.ContextCurrentUser = { ID: ME, Type: 'User' };
+        expect(agentOnlyCreate.Validate().Success).toBe(false);
+
+        // Finding 563: outer server create frame masked by RunInClientCrudBoundary MUST still be refused
+        const maskedResult = ServerOperationScopeManager.Instance.RunWithAuthority(
+            { operationKey: GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: AI Agent Requests'], userId: ME },
+            () => ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => clientCreate.Validate()),
+        );
+        expect(maskedResult.Success).toBe(false);
+
+        // Server-scoped create succeeds
+        const serverCreateRes = ServerOperationScopeManager.Instance.RunWithAuthority(
+            { operationKey: GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION, source: 'ServerEngine', allowedEntities: ['MJ: AI Agent Requests'], userId: ME },
+            () => clientCreate.Validate(),
+        );
+        expect(serverCreateRes.Success).toBe(true);
+
+        // Finding 416 preserved: answering an already-saved unassigned Canon review request as a non-Owner without reassigning it is allowed
+        const answered = makeRequest();
+        answered.IsSaved = true;
+        answered.AgentID = '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411';
+        answered.RequestForUserID = null;
+        answered.SetFieldState('RequestForUserID', { Dirty: false, OldValue: null });
+        answered.ContextCurrentUser = { ID: ME, Type: 'User' };
+        expect(answered.Validate().Success).toBe(true);
+
+        // Reassigning RequestForUserID to someone else remains refused
+        const reassigned = makeRequest();
+        reassigned.IsSaved = true;
+        reassigned.AgentID = '8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411';
+        reassigned.RequestForUserID = THEM;
+        reassigned.SetFieldState('RequestForUserID', { Dirty: true, OldValue: null });
+        reassigned.ContextCurrentUser = { ID: ME, Type: 'User' };
+        expect(reassigned.Validate().Success).toBe(false);
+    });
 });
 
 describe('MJAIAgentRequestEntityServer — who answered', () => {
@@ -131,7 +185,7 @@ describe('MJAIAgentRequestEntityServer — who answered', () => {
         r.RequestForUserID = ME;
         // Only the dispatcher creates a workflow request, so a create here is an agent's request.
         r.OriginatingTaskID = opts.saved ? 'task-1' : null;
-        r.Status = 'Approved';
+        r.Status = opts.saved ? 'Approved' : 'Responded';
         if (opts.saved) r.SetFieldState('Status', { Dirty: true, OldValue: 'Requested' });
         r.ResponseByUserID = THEM;
         r.ContextCurrentUser = opts.user;
@@ -265,5 +319,11 @@ describe('MJAIAgentRequestEntityServer — workflow requests', () => {
         const answering = workflowRequest({ saved: true, stored: 'Requested', next: 'Approved' });
         answering.SetFieldState('ResponseData', { Dirty: true, OldValue: null });
         expect(refusedFields(answering)).toEqual([]);
+    });
+});
+
+describe('MJAIAgentRequestEntityServer — transaction groups', () => {
+    it('opts in to EnforceSyncValidateOnTransactionVariable', () => {
+        expect(makeRequest().EnforceSyncValidateOnTransactionVariable).toBe(true);
     });
 });

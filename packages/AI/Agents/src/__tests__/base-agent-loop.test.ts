@@ -67,6 +67,7 @@ import { UserInfo as CoreUserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import nunjucks from 'nunjucks';
 import { AGENT_SPECIALIZATION_TAG, RUNTIME_STATE_TAG } from '../constants';
+import type { ArtifactToolCall, StoredToolResult } from '../ArtifactToolManager';
 
 // ============================================================================
 // Module mocks (boundaries only)
@@ -1350,19 +1351,104 @@ describe('BaseAgent.Execute — a While whose condition cannot be evaluated', ()
         expect(whileStep?.ErrorMessage).toContain('could not be evaluated');
     });
 
-    it('a model that keeps emitting the bad While is stopped by the per-run iteration limit', async () => {
-        // The consecutive-failed-steps breaker cannot catch this: each prompt's While decision
-        // resets it, so the run alternates Prompt → Failed While until an iteration limit trips.
-        harness.agent = makeAgentRow({ MaxIterationsPerRun: 4 });
+    it('a model that keeps emitting the same bad While ends the run Failed after 3 failures (#4832)', async () => {
+        // The consecutive-failed-steps counter cannot catch this: each prompt's While decision resets
+        // it. The repeated-failing-step guard keys on the decision itself, so no iteration limit is set.
         const { agent, runner } = makeAgent([() => llmEnvelope(badWhile())]);
 
         const result = await agent.Execute(makeParams({ payload: { count: 0 } }));
 
         expect(result.success).toBe(false);
-        expect(runner.Calls).toHaveLength(4);
+        expect(runner.Calls).toHaveLength(3);
         expect(harness.run.Status).toBe('Failed');
-        expect(harness.run.ErrorMessage).toContain('Maximum iteration limit of 4 exceeded');
+        expect(harness.run.ErrorMessage).toContain('Agent repeated the same failing While step 3 times');
+        expect(harness.run.ErrorMessage).toContain('could not be evaluated');
         expect(harness.steps.filter((s) => s.StepType === 'While').map((s) => s.Status)).toEqual(['Failed', 'Failed', 'Failed']);
+    });
+
+    it('a model that changes its While after each failure is not stopped by the guard', async () => {
+        // Same failure, different decision each turn: the count starts over every time.
+        const variant = (n: number): LoopAgentResponse => ({
+            ...badWhile(),
+            nextStep: { type: 'While', while: { condition: `payload.count${n} =`, itemVariable: 'attempt', action: { name: ACTION_NAME, params: {} } } },
+        });
+        const { agent, runner } = makeAgent([
+            () => llmEnvelope(variant(1)),
+            () => llmEnvelope(variant(2)),
+            () => llmEnvelope(variant(3)),
+            () => llmEnvelope(variant(4)),
+            () => llmEnvelope(successEnvelope()),
+        ]);
+
+        const result = await agent.Execute(makeParams({ payload: { count: 0 } }));
+
+        expect(result.success).toBe(true);
+        expect(runner.Calls).toHaveLength(5);
+        expect(harness.run.Status).toBe('Completed');
+    });
+
+    it('a While failing between two other failures of the same While starts the count over', async () => {
+        const other: LoopAgentResponse = {
+            ...badWhile(),
+            nextStep: { type: 'While', while: { condition: 'payload.other =', itemVariable: 'attempt', action: { name: ACTION_NAME, params: {} } } },
+        };
+        const { agent, runner } = makeAgent([
+            () => llmEnvelope(badWhile()),
+            () => llmEnvelope(badWhile()),
+            () => llmEnvelope(other),
+            () => llmEnvelope(badWhile()),
+            () => llmEnvelope(badWhile()),
+            () => llmEnvelope(successEnvelope()),
+        ]);
+
+        const result = await agent.Execute(makeParams({ payload: { count: 0 } }));
+
+        expect(result.success).toBe(true);
+        expect(runner.Calls).toHaveLength(6);
+    });
+});
+
+describe('BaseAgent.Execute — an action call the circuit breaker keeps blocking (#4832)', () => {
+    const failingAction = () => ({
+        Success: false,
+        Message: 'Upstream rejected the request',
+        Params: [],
+        Result: { ResultCode: 'FAILED' },
+        LogEntry: { ID: ACTION_LOG_ID },
+    });
+
+    it('a re-issued blocked action ends the run Failed after it is blocked 3 times', async () => {
+        // Two identical failures trip the identical-arguments rule; every later identical call is
+        // blocked without dispatching and comes back as a non-Failed step, so only the
+        // repeated-failing-step guard can end the cycle.
+        harness.runAction = failingAction;
+        const { agent, runner } = makeAgent([() => llmEnvelope(actionsEnvelope())]);
+
+        const result = await agent.Execute(makeParams());
+
+        expect(result.success).toBe(false);
+        expect(harness.runActionCalls).toHaveLength(2); // the blocked calls never reach the engine
+        expect(runner.Calls).toHaveLength(5);
+        expect(harness.run.Status).toBe('Failed');
+        expect(harness.run.ErrorMessage).toContain('Agent repeated the same failing Actions step 3 times');
+        expect(harness.run.ErrorMessage).toContain('failed 2 times with identical arguments');
+    });
+
+    it('a dispatched action that keeps failing is left to the circuit breaker, not counted by the guard', async () => {
+        // Failures that reached the engine do not count: the breaker gives the model its own budget
+        // first. The run continues once the model changes course.
+        harness.runAction = failingAction;
+        const { agent, runner } = makeAgent([
+            () => llmEnvelope(actionsEnvelope()),
+            () => llmEnvelope(actionsEnvelope()),
+            () => llmEnvelope(successEnvelope()),
+        ]);
+
+        const result = await agent.Execute(makeParams());
+
+        expect(result.success).toBe(true);
+        expect(harness.runActionCalls).toHaveLength(2);
+        expect(runner.Calls).toHaveLength(3);
     });
 });
 
@@ -1881,7 +1967,7 @@ describe('BaseAgent.Execute — decisions on a turn', () => {
         expect(harness.run.TotalCompletionTokensUsed).toBe(DECISION_RUN.TokensCompletionRollup);
     });
 
-    it('stops the run at MaxCostPerRun when the decision calls alone exceed it', async () => {
+    it('pauses non-destructively at MaxCostPerRun when the decision calls alone exceed it', async () => {
         harness.agent = makeAgentRow({ MaxCostPerRun: 0.001, AgentTypePromptParams: DECISIONS_ON });
         answerDecisions();
         const { agent } = makeAgent([
@@ -1892,7 +1978,9 @@ describe('BaseAgent.Execute — decisions on a turn', () => {
         const result = await agent.Execute(makeParams());
 
         expect(result.success).toBe(false);
-        expect(harness.run.ErrorMessage).toContain('Maximum cost limit of $0.001 exceeded');
+        expect(result.paused).toBe(true);
+        expect(harness.run.Status).toBe('Paused');
+        expect(harness.run.Message).toContain('0.001');
         expect(harness.runActionCalls).toHaveLength(0);
     });
 
@@ -2284,7 +2372,7 @@ describe("BaseAgent.Execute — a memory rerank's cost", () => {
         expect(harness.run.TotalPromptTokensUsed).toBe(RERANK_RUN.TokensPromptRollup);
     });
 
-    it('stops the run at MaxCostPerRun when the rerank alone exceeds it', async () => {
+    it('pauses non-destructively at MaxCostPerRun when the rerank alone exceeds it', async () => {
         harness.agent = makeAgentRow({ InjectNotes: true, MaxCostPerRun: 0.001 });
         rerankNotesWithCost();
         const { agent } = makeAgent([
@@ -2295,7 +2383,9 @@ describe("BaseAgent.Execute — a memory rerank's cost", () => {
         const result = await agent.Execute(makeParams());
 
         expect(result.success).toBe(false);
-        expect(harness.run.ErrorMessage).toContain('Maximum cost limit of $0.001 exceeded');
+        expect(result.paused).toBe(true);
+        expect(harness.run.Status).toBe('Paused');
+        expect(harness.run.Message).toContain('0.001');
         expect(harness.runActionCalls).toHaveLength(0);
     });
 
@@ -3734,13 +3824,23 @@ describe('BaseAgent.Execute — native-only control plane: framework capabilitie
         expect(runner.Calls[0].tools?.map((t) => t.name) ?? []).not.toContain('memory_write');
     });
 
-    it('declares no framework tools for an agent that did not opt in', async () => {
+    it('declares scratchpad_write and loop control tools even without NativeOnly, while honoring includeScratchpadDocs: false', async () => {
         const { agent, runner } = makeAgent([() => llmEnvelope(successEnvelope())]);
 
         await agent.Execute(makeParams());
 
-        expect(runner.Calls[0].tools?.map((t) => t.name) ?? []).not.toContain('scratchpad_write');
+        expect(runner.Calls[0].tools?.map((t) => t.name) ?? []).toContain('scratchpad_write');
+        expect(runner.Calls[0].tools?.map((t) => t.name) ?? []).toContain('run_foreach');
         expect(runner.Calls[0].data?._NATIVE_ONLY_REQUESTED).toBeUndefined();
+
+        const noPadParams: ExecuteAgentParams = {
+            ...makeParams(),
+            TrustReservedRunData: true,
+            data: { __agentTypePromptParams: { includeScratchpadDocs: false } },
+        };
+        const { agent: noPadAgent, runner: noPadRunner } = makeAgent([() => llmEnvelope(successEnvelope())]);
+        await noPadAgent.Execute(noPadParams);
+        expect(noPadRunner.Calls[0].tools?.map((t) => t.name) ?? []).not.toContain('scratchpad_write');
     });
 });
 
@@ -4340,6 +4440,47 @@ describe('BaseAgent.Execute — a relocated specialization renders the template 
         // ...and rendered with the data the subclass added after super.preparePromptParams().
         expect(trailing).toContain('Known queries: NOTE-FROM-SUBCLASS');
         expect(trailing).toContain('"summary":"draft"');
+    });
+});
+
+describe('BaseAgent.Execute — envelope-mode inline tool calls record an assistant JSON turn before results', () => {
+    /** Stubs artifact tool execution so the real loop exercises Prompt → ArtifactTool → Next Turn. */
+    class ArtifactToolLoopAgent extends HarnessAgent {
+        protected override async executeArtifactToolCallsAsSteps(
+            calls: ArtifactToolCall[],
+            _params: ExecuteAgentParams
+        ): Promise<StoredToolResult[]> {
+            return calls.map((c) => ({
+                artifactId: c.artifactId,
+                tool: c.tool,
+                input: c.input,
+                result: { success: false, data: null, errorMessage: 'Invalid JSON: failed to parse artifact content.' },
+                timestamp: new Date(0),
+                durationMs: 1,
+            }));
+        }
+    }
+
+    it('pushes an assistant JSON call turn immediately before Artifact tool result on bare artifactToolCalls', async () => {
+        const calls = [{ artifactId: 'A', tool: 'json_path', input: { path: '$.truncated' } }];
+        const agent = new ArtifactToolLoopAgent();
+        const runner = new ScriptedPromptRunner([
+            () => llmEnvelope({ artifactToolCalls: calls } as LoopAgentResponse),
+            () => llmEnvelope(successEnvelope({ message: 'Reported malformed JSON error cleanly' })),
+        ]);
+        (agent as unknown as AgentInternals)._promptRunner = runner;
+
+        const result = await agent.Execute(makeParams());
+
+        expect(result.success).toBe(true);
+        expect(runner.Calls).toHaveLength(2);
+        const turn2NonVolatile = (runner.Calls[1].conversationMessages ?? []).filter(
+            (m) => (m as AgentChatMessage).metadata?.volatileState !== true
+        );
+        expect(turn2NonVolatile.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+        expect(JSON.parse(String(turn2NonVolatile[1].content))).toEqual({ artifactToolCalls: calls });
+        expect(String(turn2NonVolatile[2].content)).toContain('Artifact tool result:');
+        expect(String(turn2NonVolatile[2].content)).toContain('Invalid JSON: failed to parse artifact content.');
     });
 });
 

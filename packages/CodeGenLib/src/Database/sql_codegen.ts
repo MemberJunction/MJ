@@ -4,8 +4,8 @@ import * as fs from 'fs';
 import path from 'path';
 
 import { SQLUtilityBase } from './sql';
-import type { SQLPassFailure } from './sqlPassFailures';
-import { CodeGenDatabaseProvider, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically } from './codeGenDatabaseProvider';
+import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
+import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically } from './codeGenDatabaseProvider';
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
 import { EntityInCustomBaseViewRefreshScope, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
@@ -14,7 +14,7 @@ import { ManageMetadataBase, ViewRegenEntry } from './manage-metadata';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { CombineFiles, LogIf, SortBySequenceAndCreatedAt } from '../Misc/util';
 import { MJEntityEntity } from '@memberjunction/core-entities';
-import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { SQLLogging } from '../Misc/sql_logging';
 import { TempBatchFile } from '../Misc/temp_batch_file';
 import { writeFileIfChanged as writeFileIfChangedShared } from '../Misc/file-write';
@@ -48,6 +48,237 @@ export function entitiesNotInExcludedSchemas<T extends { SchemaName: string }>(
 ): T[] {
     return EntitiesNotInExcludedSchemas(entities, excludeSchemas);
 }
+
+/** Precomputed SQL fragments for phased provider execution, avoiding double SQL generation and database queries. */
+export interface PrecomputedEntityPhasedSQL {
+    TvfSQL: string;
+    ViewSQL: string;
+    CrudCreateSQL: string;
+    CrudUpdateSQL: string;
+    CrudDeleteSQL: string;
+    FtsSQL: string;
+    ViewPermSQL: string;
+}
+
+/**
+ * Maximum concurrent entities processed per wave during phased PostgreSQL code generation.
+ * Capped at 6 to bound concurrent pooled `pg.PoolClient` checkouts per wave well below
+ * the default 10-connection `pg.Pool` limit, leaving headroom for `42P16` fallback
+ * introspection queries and metadata reads.
+ */
+export const MAX_PG_PHASED_WAVE_CONCURRENCY = 6;
+
+/**
+ * Partitions entities into waves where all entities within each wave can be executed concurrently
+ * without SQL object creation or dependency conflicts on PostgreSQL.
+ *
+ * Conflict rules:
+ *   1. Direct FK / IS-A parent dependency: referencing entities run in later waves than referenced entities.
+ *   2. 2-hop shared-dependent conflict: two entities both joined into a third entity's view never share a wave.
+ *   3. Custom / layered / alternate base view entities are isolated into singleton waves.
+ *   4. Topological wave assignment ensures referenced views exist before dependent views update.
+ */
+export function PartitionEntitiesIntoConflictFreeWaves(entities: EntityInfo[], maxWaveSize: number): EntityInfo[][] {
+    if (entities.length === 0) {
+        return [];
+    }
+    if (maxWaveSize <= 1 || entities.length <= 1) {
+        return entities.map(e => [e]);
+    }
+
+    // Assign each entity an index 0..N-1 and map NormalizeUUID(e.ID) -> index
+    const idToIndex = new Map<string, number>();
+    for (let i = 0; i < entities.length; i++) {
+        const e = entities[i];
+        if (e.ID) {
+            idToIndex.set(NormalizeUUID(e.ID), i);
+        }
+    }
+
+    // For each entity i, collect all referenced entity indices refs[i]
+    // i depends on j (j must be executed before or in an earlier wave than i)
+    const refs: Array<Set<number>> = entities.map(() => new Set<number>());
+    for (let i = 0; i < entities.length; i++) {
+        const e = entities[i];
+        const eRefs = refs[i];
+
+        // Every f.RelatedEntityID on e.Fields
+        for (const f of e.Fields ?? []) {
+            if (f.RelatedEntityID) {
+                const j = idToIndex.get(NormalizeUUID(f.RelatedEntityID));
+                if (j !== undefined && j !== i) {
+                    eRefs.add(j);
+                }
+            }
+        }
+
+        // e.ParentID
+        if (e.ParentID) {
+            const j = idToIndex.get(NormalizeUUID(e.ParentID));
+            if (j !== undefined && j !== i) {
+                eRefs.add(j);
+            }
+        }
+
+        // every p.ID in e.ParentChain ?? []
+        for (const p of e.ParentChain ?? []) {
+            if (p?.ID) {
+                const j = idToIndex.get(NormalizeUUID(p.ID));
+                if (j !== undefined && j !== i) {
+                    eRefs.add(j);
+                }
+            }
+        }
+    }
+
+    // Build undirected conflicts: Array<Set<number>>
+    const conflicts: Array<Set<number>> = entities.map(() => new Set<number>());
+    for (let i = 0; i < entities.length; i++) {
+        for (const j of refs[i]) {
+            conflicts[i].add(j);
+            conflicts[j].add(i);
+        }
+    }
+
+    // 2-hop shared-dependent edge:
+    // for each entity w, if w references both a and b, a and b conflict
+    for (let w = 0; w < entities.length; w++) {
+        const arr = Array.from(refs[w]);
+        for (let aIdx = 0; aIdx < arr.length; aIdx++) {
+            const a = arr[aIdx];
+            for (let bIdx = aIdx + 1; bIdx < arr.length; bIdx++) {
+                const b = arr[bIdx];
+                if (a !== b) {
+                    conflicts[a].add(b);
+                    conflicts[b].add(a);
+                }
+            }
+        }
+    }
+
+    // Custom / layered / alternate base view isolation
+    const isIsolated = (e: EntityInfo): boolean => {
+        return !e.BaseViewGenerated || e.HasLayeredBaseView || ((e.AlternateBaseViews?.length ?? 0) > 0);
+    };
+
+    // Topological + 2-hop conflict wave assignment using Kahn's algorithm over refs
+    // In refs: i references j => j must come before i (j is a dependency of i).
+    // inDegree[i] is the number of unplaced dependencies of i.
+    const inDegree: number[] = refs.map(r => r.size);
+    const dependentsOf: Array<number[]> = entities.map(() => []);
+    for (let i = 0; i < entities.length; i++) {
+        for (const j of refs[i]) {
+            dependentsOf[j].push(i);
+        }
+    }
+
+    const placed = new Set<number>();
+    const waves: EntityInfo[][] = [];
+    const waveIndices: Array<Set<number>> = [];
+    const waveIsIsolated: boolean[] = [];
+    const entityWaveIndex = new Map<number, number>();
+
+    while (placed.size < entities.length) {
+        // Ready candidates: unplaced entities with inDegree === 0
+        let readyCandidates: number[] = [];
+        for (let i = 0; i < entities.length; i++) {
+            if (!placed.has(i) && inDegree[i] === 0) {
+                readyCandidates.push(i);
+            }
+        }
+
+        // If cycle exists, break cycle deterministically by picking unplaced entity with smallest index
+        if (readyCandidates.length === 0) {
+            let bestIndex = -1;
+            let minDegree = Infinity;
+            for (let i = 0; i < entities.length; i++) {
+                if (!placed.has(i)) {
+                    if (inDegree[i] < minDegree || (inDegree[i] === minDegree && (bestIndex === -1 || i < bestIndex))) {
+                        minDegree = inDegree[i];
+                        bestIndex = i;
+                    }
+                }
+            }
+            readyCandidates = [bestIndex];
+        }
+
+        // Process ready candidates deterministically in index order
+        readyCandidates.sort((a, b) => a - b);
+        for (const curr of readyCandidates) {
+            if (placed.has(curr)) continue;
+
+            const e = entities[curr];
+            const isolated = isIsolated(e);
+
+            // minWave: must be strictly greater than wave index of any already-placed dependency j in refs[curr]
+            let minWave = 0;
+            for (const j of refs[curr]) {
+                const jWave = entityWaveIndex.get(j);
+                if (jWave !== undefined) {
+                    minWave = Math.max(minWave, jWave + 1);
+                }
+            }
+
+            if (isolated) {
+                // Must be placed alone in a dedicated singleton wave [e]
+                // Find smallest w >= minWave that doesn't exist yet, or allocate new wave
+                let targetWave = minWave;
+                while (targetWave < waves.length) {
+                    targetWave++;
+                }
+                waves[targetWave] = [e];
+                waveIndices[targetWave] = new Set<number>([curr]);
+                waveIsIsolated[targetWave] = true;
+                entityWaveIndex.set(curr, targetWave);
+            } else {
+                // Find smallest w >= minWave such that:
+                // 1. !waveIsIsolated[w]
+                // 2. waves[w].length < maxWaveSize
+                // 3. no entity member in waveIndices[w] conflicts with curr
+                let targetWave = minWave;
+                let found = false;
+                while (targetWave < waves.length) {
+                    if (!waveIsIsolated[targetWave] && waves[targetWave].length < maxWaveSize) {
+                        let hasConflict = false;
+                        for (const member of waveIndices[targetWave]) {
+                            if (conflicts[curr].has(member)) {
+                                hasConflict = true;
+                                break;
+                            }
+                        }
+                        if (!hasConflict) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    targetWave++;
+                }
+
+                if (!found) {
+                    waves[targetWave] = [e];
+                    waveIndices[targetWave] = new Set<number>([curr]);
+                    waveIsIsolated[targetWave] = false;
+                } else {
+                    waves[targetWave].push(e);
+                    waveIndices[targetWave].add(curr);
+                }
+                entityWaveIndex.set(curr, targetWave);
+            }
+
+            placed.add(curr);
+            for (const dep of dependentsOf[curr]) {
+                if (inDegree[dep] > 0) {
+                    inDegree[dep]--;
+                }
+            }
+        }
+    }
+
+    return waves.filter(w => Array.isArray(w) && w.length > 0);
+}
+
+/** @deprecated Use {@link PartitionEntitiesIntoConflictFreeWaves}. */
+export const partitionEntitiesIntoConflictFreeWaves = PartitionEntitiesIntoConflictFreeWaves;
 
 /** One parent column an IS-A child's base view selects from a parent's base table. */
 export interface InheritedParentColumn {
@@ -309,6 +540,9 @@ export function EvaluateAlternateBaseViewParityAndSafety(
 export class SQLCodeGenBase {
     protected _sqlUtilityObject: SQLUtilityBase = MJGlobal.Instance.ClassFactory.CreateInstance<SQLUtilityBase>(SQLUtilityBase)!;
     public get SQLUtilityObject(): SQLUtilityBase {
+        // Execute through this generator's provider: the failures it records while executing
+        // files are read back from `_dbProvider` by the SQL pass, so the two must be one instance.
+        this._sqlUtilityObject.DBProvider = this._dbProvider;
         return this._sqlUtilityObject;
     }
 
@@ -378,6 +612,28 @@ export class SQLCodeGenBase {
     protected existingRoutineDefinitions: Map<string, string> | null = null;
 
     /**
+     * Map of `schema.view` (lowercased) to its live `OBJECT_DEFINITION` text on SQL Server,
+     * preloaded in one bulk query to eliminate per-entity round-trips in `checkBaseViewChangedInDB`.
+     */
+    protected existingBaseViewDefinitions: Map<string, string> | null = null;
+
+    /**
+     * Map of `schema.view` (lowercased) to its live column name Set (lowercased) on PostgreSQL,
+     * preloaded in one bulk query to eliminate per-entity round-trips in `checkBaseViewColumnsChangedPG`.
+     */
+    protected existingBaseViewColumnsPG: Map<string, Set<string>> | null = null;
+
+    /**
+     * `schema.table.index` keys (lowercased) present in the database at the start of this
+     * SQL-generation pass. Used by {@link hasMissingGeneratedIndexes} to force-log auto-generated
+     * FK / soft-PK index DDL when metadata sync adds a new generated index on an otherwise
+     * unmodified table whose `IDX_AUTO_MJ_*` index does not yet exist in the database.
+     */
+    protected existingIndexes: Set<string> | null = null;
+
+    private _bufferedWaveLogEntries: Map<string, Array<{ Sql: string; Description: string; SchemaName: string }>> | null = null;
+
+    /**
      * `schema.routine` keys of CRUD routines whose live definition differed from the body generated
      * this run, so they were force-logged and re-executed. Reported once after generation.
      */
@@ -413,10 +669,62 @@ export class SQLCodeGenBase {
      */
     protected layeredEntitiesWithInlineRefresh: Set<string> = new Set();
 
+    /**
+     * Records each failed batch the provider collected while executing SQL files (see
+     * `CodeGenDatabaseProvider.SQLObjectFailures`), tied to the entity whose base view or CRUD
+     * routine the batch names, or to no entity when it names none of them. Returns how many it
+     * recorded; 0 means the provider gave no object-level detail.
+     */
+    protected RecordSQLObjectFailures(step: string, entities: EntityInfo[]): number {
+        const failures = this._dbProvider.SQLObjectFailures;
+        if (failures.length === 0) return 0;
+        const ownerByObject = new Map<string, string>();
+        for (const e of entities) {
+            const names = [
+                e.BaseView,
+                e.GeneratedViewName,
+                this._dbProvider.getCRUDRoutineName(e, CRUDType.Create),
+                this._dbProvider.getCRUDRoutineName(e, CRUDType.Update),
+                this._dbProvider.getCRUDRoutineName(e, CRUDType.Delete),
+            ];
+            for (const name of names) {
+                if (name) ownerByObject.set(`${e.SchemaName}.${name}`.toLowerCase(), e.Name);
+            }
+        }
+        for (const f of failures) {
+            const key = SQLObjectKeyFromDescription(f.Object);
+            this.sqlPassFailures.push({
+                Step: step,
+                EntityName: key ? ownerByObject.get(key) ?? null : null,
+                Message: `${f.Object}: ${f.Message.substring(0, 400)}`,
+            });
+        }
+        return failures.length;
+    }
+
+    /**
+     * Executes the entity SQL files (STEP 2(e)) and, when a batch fails, records the failures for
+     * the SQL pass: one per failed object when the provider collected them, tied to its entity, or
+     * one step-level entry when the provider gave no detail. Object failures left on the provider
+     * by earlier steps (a failed before-sql script) are cleared first, so they are not reported
+     * here or tied to an entity.
+     */
+    protected async ExecuteEntitySQLFiles(files: string[], entities: EntityInfo[]): Promise<boolean> {
+        const step = 'Executing entity SQL files';
+        const utility = this.SQLUtilityObject;
+        this._dbProvider.ClearSQLObjectFailures();
+        const success = await utility.executeSQLFiles(files, configInfo?.verboseOutput ?? false);
+        if (!success && this.RecordSQLObjectFailures(step, entities) === 0) {
+            this.RecordSQLPassStepFailure(step, 'One or more entity SQL files had failed batches');
+        }
+        return success;
+    }
+
     public async ManageSQLScriptsAndExecution(pool: CodeGenConnection, entities: EntityInfo[], directory: string, currentUser: UserInfo): Promise<boolean> {
         try {
             this.existingRoutines = null;
             this.existingRoutineDefinitions = null;
+            this.existingIndexes = null;
             this.driftedRoutines = new Set();
             this.layeredEntitiesWithLoggedInnerView = new Set();
             this.sqlPassFailures = [];
@@ -463,14 +771,16 @@ export class SQLCodeGenBase {
                 SucceedSpinner(`Custom SQL scripts completed (${(new Date().getTime() - startTime.getTime())/1000}s)`);
             }
 
-            await this.loadExistingRoutines(pool, entities);
-
             // ALWAYS use the first filter where we only include entities that have IncludeInAPI = 1
             // Entities are already sorted by name in PostProcessEntityMetadata (see providerBase.ts)
             const baselineEntities = entities.filter(e => e.IncludeInAPI);
 
             // OPTIMIZATION: Use a Set for O(1) lookups instead of O(n) array finds to improve performance
             const includedEntities = EntitiesNotInExcludedSchemas(baselineEntities, configInfo.excludeSchemas);
+
+            await this.loadExistingRoutines(pool, entities);
+            await this.loadExistingBaseViews(pool, includedEntities);
+            await this.loadExistingIndexes(pool, includedEntities);
 
             // Initialize temp batch files for each schema
             // These will be populated as SQL is generated and will be used for actual execution
@@ -547,21 +857,20 @@ export class SQLCodeGenBase {
                     .map(e => `${e.SchemaName}.${e.BaseView}`)
             );
 
-            // PostgreSQL must serialize per-entity processing. Each PG entity's
-            // phased execution (view → CRUD → permissions) issues
-            // CREATE OR REPLACE VIEW with a 42P16 fallback that does
-            // capture/DROP CASCADE/CREATE/restore via pg_depend. Running this
-            // in parallel against entities with cross-references (e.g.
-            // vwAIModels ←→ vwAIModelVendors, view + dependent function) hits
-            // catalog-level deadlocks ("ERROR: deadlock detected") and the
-            // deadlock victim's transaction rolls back leaving its dependents
-            // dropped but never recreated — net effect: 11+ views silently
-            // missing after one codegen run, then the next run crashes during
-            // AI Engine init because vwAIModels is gone. SQL Server doesn't
-            // hit this because its execution path is bulk-monolithic, not
-            // phased per-entity.
+            // PostgreSQL executes entities in conflict-free waves via PartitionEntitiesIntoConflictFreeWaves,
+            // bounded by MAX_PG_PHASED_WAVE_CONCURRENCY. Within each wave, entities run concurrently
+            // across pooled clients, while RunExclusiveDropCascade serializes any 42P16 DROP VIEW ... CASCADE
+            // fallback transactions to prevent catalog deadlocks on pg_depend.
+            // When useProviderPhasedExecution is false, perEntityBatchSize is 1.
+            // Note that cascadeGenResult below remains batchSize: 1.
             const configuredBatch = configInfo.fileEmit?.sqlEntityBatchSize ?? 8;
             const perEntityBatchSize = configInfo.dbPlatform === 'postgresql' ? 1 : configuredBatch;
+
+            let entityWaves: EntityInfo[][] | undefined;
+            if (useProviderPhasedExecution && configuredBatch > 1) {
+                const maxWaveSize = Math.min(configuredBatch, MAX_PG_PHASED_WAVE_CONCURRENCY);
+                entityWaves = PartitionEntitiesIntoConflictFreeWaves(entitiesWithoutCascadeRegeneration, maxWaveSize);
+            }
 
             // Generate SQL for entities that don't need cascade delete regeneration
             const genResult = await this.GenerateAndExecuteEntitySQLToSeparateFiles({
@@ -574,6 +883,7 @@ export class SQLCodeGenBase {
                 skipExecution: perEntitySkipExecution,
                 writeFiles: true,
                 batchSize: perEntityBatchSize,
+                waves: entityWaves,
                 enableSQLLoggingForNewOrModifiedEntities: true,
                 willRegenerate: globalWillRegenerate
             }); // enable sql logging for NEW entities....
@@ -645,14 +955,14 @@ export class SQLCodeGenBase {
                 // Execute temp batch files in dependency order (matches CodeGen run log)
                 const tempFiles = TempBatchFile.getTempFilePaths();
                 LogIf(configInfo?.verboseOutput ?? false, `Executing ${tempFiles.length} temp batch file(s) in dependency order`);
-                executionSuccess = await this.SQLUtilityObject.executeSQLFiles(tempFiles, configInfo?.verboseOutput ?? false);
+                executionSuccess = await this.ExecuteEntitySQLFiles(tempFiles, includedEntities);
 
                 // Clean up temp files after execution
                 TempBatchFile.cleanup();
             } else {
                 // Fall back to combined files (for backward compatibility or if temp files weren't created)
                 LogIf(configInfo?.verboseOutput ?? false, `Executing ${allEntityFiles.length} combined file(s)`);
-                executionSuccess = await this.SQLUtilityObject.executeSQLFiles(allEntityFiles, configInfo?.verboseOutput ?? false);
+                executionSuccess = await this.ExecuteEntitySQLFiles(allEntityFiles, includedEntities);
             }
 
             // Initialize from entityGenSuccess so any per-batch failures from
@@ -660,7 +970,6 @@ export class SQLCodeGenBase {
             let overallSuccess = entityGenSuccess && beforeScriptsSucceeded;
             if (!executionSuccess) {
                 FailSpinner('Failed to execute entity SQL files');
-                this.RecordSQLPassStepFailure('Executing entity SQL files', 'One or more entity SQL files had failed batches');
                 TempBatchFile.cleanup(); // Cleanup on error
                 overallSuccess = false;
                 // Continue to manage entity fields metadata even after SQL execution failure.
@@ -692,6 +1001,10 @@ export class SQLCodeGenBase {
             else {
                 SucceedSpinner('Custom base views refreshed');
             }
+
+            // Invalidate preloaded base view caches so late-phase regeneration reads fresh DB state
+            this.existingBaseViewDefinitions = null;
+            this.existingBaseViewColumnsPG = null;
 
             const manageMD = MJGlobal.Instance.ClassFactory.CreateInstance<ManageMetadataBase>(ManageMetadataBase)!;
             // STEP 3 - re-run the process to manage entity fields since the Step 1 and 2 above might have resulted in differences in base view columns compared to what we had at first
@@ -1018,13 +1331,30 @@ export class SQLCodeGenBase {
         }
     }
 
+    /**
+     * Executes each entity's permissions files. An entity with a failure already recorded this pass
+     * (its view or a CRUD routine failed to create) is skipped with one warning naming that first
+     * failure: its GRANTs would only fail with `Cannot find the object`, burying the real cause.
+     * On SQL Server the entity SQL files already ran each object's GRANT next to its CREATE, so
+     * those GRANTs failed once there; the skip removes the second copy this step would add.
+     * The recorded failure already fails the run, so a skip does not fail this step.
+     */
     public async ApplyPermissions(pool: CodeGenConnection, directory: string, entities: EntityInfo[], batchSize: number = 5): Promise<boolean> {
         try {
             let bSuccess = true;
+            const firstFailureByEntity = new Map<string, SQLPassFailure>();
+            for (const f of this.sqlPassFailures) {
+                if (f.EntityName && !firstFailureByEntity.has(f.EntityName)) firstFailureByEntity.set(f.EntityName, f);
+            }
 
             for (let i = 0; i < entities.length; i += batchSize) {
                 const batch = entities.slice(i, i + batchSize);
                 const promises = batch.map(async (e) => {
+                    const firstFailure = firstFailureByEntity.get(e.Name);
+                    if (firstFailure) {
+                        LogWarning(`Skipping permissions for entity ${e.Name}: its objects failed earlier in this run. First failure: ${DescribeSQLPassFailure(firstFailure)}`);
+                        return true;
+                    }
                     // generate the file names for the entity
                     const files = this.GetEntityPermissionFileNames(e);
                     let innerSuccess: boolean = true;
@@ -1101,10 +1431,14 @@ export class SQLCodeGenBase {
          * Phase name for the per-batch progress line, e.g. 'Generating SQL'. Defaults from
          * `onlyPermissions`. See {@link reportEntityBatchProgress} for why the line exists.
          */
-        progressLabel?: string
+        progressLabel?: string,
+        /**
+         * Optional pre-partitioned conflict-free waves. When supplied, waves are executed sequentially,
+         * with all entities within each wave running concurrently.
+         */
+        waves?: EntityInfo[][]
     }): Promise<{Success: boolean, Files: string[]}> {
-        if (!options.batchSize)
-            options.batchSize = 5; // default to 5 if not specified
+        const batchSize = options.batchSize ?? 5;
 
         const files: string[] = [];
         try {
@@ -1123,34 +1457,70 @@ export class SQLCodeGenBase {
 
             const phaseLabel = options.progressLabel ?? (options.onlyPermissions ? 'Applying permissions' : 'Generating SQL');
             const phaseStart = Date.now();
-            for (let i = 0; i < totalEntities; i += options.batchSize) {
-                const batch = options.entities.slice(i, i + options.batchSize);
-                this.reportEntityBatchProgress(phaseLabel, i, totalEntities, batch[0], phaseStart);
-                const promises = batch.map(async (e) => {
-                    const pkeyField = e.Fields.find(f => f.IsPrimaryKey)
-                    if (!pkeyField) {
-                        logError(`SKIPPING SQL GENERATION: Entity ${e.Name} has no primary key field in metadata. If using soft primary keys, ensure metadata was refreshed after applySoftPKFKConfig().`);
-                        return {entity: e, result: {Success: false, Files: []}};
-                    }
-                    const result = await this.GenerateAndExecuteSingleEntitySQLToSeparateFiles({
-                        pool: options.pool,
-                        entity: e,
-                        directory: options.directory,
-                        onlyPermissions: options.onlyPermissions,
-                        writeFiles: options.writeFiles,
-                        skipExecution: options.skipExecution,
-                        enableSQLLoggingForNewOrModifiedEntities: options.enableSQLLoggingForNewOrModifiedEntities,
-                        willRegenerate,
-                    });
-                    return {entity: e, result};
+            const waves = options.waves && options.waves.length > 0 ? options.waves : null;
+            let processedEntities = 0;
+            const batchIterator: Array<{ batch: EntityInfo[]; offset: number }> = waves
+                ? waves.map(w => {
+                    const offset = processedEntities;
+                    processedEntities += w.length;
+                    return { batch: w, offset };
+                })
+                : Array.from({ length: Math.ceil(totalEntities / batchSize) }, (_, idx) => {
+                    const offset = idx * batchSize;
+                    return { batch: options.entities.slice(offset, offset + batchSize), offset };
                 });
 
-                const results = await Promise.all(promises);
-                results.forEach(({entity, result}) => {
-                    if (!result.Success)
-                        failedEntities.push(entity);
-                    files.push(...result.Files); // add the files to the main files array
-                });
+            for (const { batch, offset } of batchIterator) {
+                if (batch.length === 0) continue;
+                this.reportEntityBatchProgress(phaseLabel, offset, totalEntities, batch[0], phaseStart);
+
+                const useBuffering = batch.length > 1;
+                if (useBuffering) {
+                    this._bufferedWaveLogEntries = new Map();
+                    for (const e of batch) {
+                        this._bufferedWaveLogEntries.set(e.ID, []);
+                    }
+                }
+
+                try {
+                    const promises = batch.map(async (e) => {
+                        const pkeyField = e.Fields.find(f => f.IsPrimaryKey);
+                        if (!pkeyField) {
+                            logError(`SKIPPING SQL GENERATION: Entity ${e.Name} has no primary key field in metadata. If using soft primary keys, ensure metadata was refreshed after applySoftPKFKConfig().`);
+                            return {entity: e, result: {Success: false, Files: []}};
+                        }
+                        const result = await this.GenerateAndExecuteSingleEntitySQLToSeparateFiles({
+                            pool: options.pool,
+                            entity: e,
+                            directory: options.directory,
+                            onlyPermissions: options.onlyPermissions,
+                            writeFiles: options.writeFiles,
+                            skipExecution: options.skipExecution,
+                            enableSQLLoggingForNewOrModifiedEntities: options.enableSQLLoggingForNewOrModifiedEntities,
+                            willRegenerate,
+                        });
+                        return {entity: e, result};
+                    });
+
+                    const results = await Promise.all(promises);
+                    results.forEach(({entity, result}) => {
+                        if (!result.Success)
+                            failedEntities.push(entity);
+                        files.push(...result.Files); // add the files to the main files array
+                    });
+                } finally {
+                    if (useBuffering && this._bufferedWaveLogEntries) {
+                        for (const e of batch) {
+                            const entries = this._bufferedWaveLogEntries.get(e.ID) ?? [];
+                            for (const entry of entries) {
+                                SQLLogging.appendToSQLLogFile(entry.Sql, entry.Description);
+                                TempBatchFile.appendToTempBatchFile(entry.Sql, entry.SchemaName);
+                            }
+                            this._bufferedWaveLogEntries.delete(e.ID);
+                        }
+                        this._bufferedWaveLogEntries = null;
+                    }
+                }
             }
 
             // Batch summary — makes the full failure scope visible in one pass instead of
@@ -1188,7 +1558,8 @@ export class SQLCodeGenBase {
         enableSQLLoggingForNewOrModifiedEntities?: boolean,
         /** Optional UNION of will-regenerate keys across ALL batches in the same
          *  codegen run. When provided, takes precedence over the per-batch set. */
-        willRegenerate?: Set<string>
+        willRegenerate?: Set<string>,
+        waves?: EntityInfo[][]
     }): Promise<{Success: boolean, Files: string[]}> {
       return this.GenerateAndExecuteEntitySQLToSeparateFiles(options);
     }
@@ -1286,7 +1657,7 @@ export class SQLCodeGenBase {
         willRegenerate?: Set<string>
     }): Promise<{Success: boolean, Files: string[]}> {
         try {
-            const {sql, permissionsSQL, files} = await this.GenerateSingleEntitySQLToSeparateFiles(options); // this creates the files and returns a single string with all the SQL we can then execute
+            const {sql, permissionsSQL, files, phasedSQL} = await this.GenerateSingleEntitySQLToSeparateFiles(options); // this creates the files and returns a single string with all the SQL we can then execute
             if (options.skipExecution) {
                 return {Success: true, Files: files};
             }
@@ -1301,7 +1672,8 @@ export class SQLCodeGenBase {
                 const phaseResult = await this.ExecuteEntityInPhases(
                     options.pool,
                     options.entity,
-                    options.willRegenerate
+                    options.willRegenerate,
+                    phasedSQL
                 );
                 if (!phaseResult.success) {
                     const where = phaseResult.phase ?? 'unknown';
@@ -1359,7 +1731,8 @@ export class SQLCodeGenBase {
     public async ExecuteEntityInPhases(
         pool: CodeGenConnection,
         entity: EntityInfo,
-        willRegenerate: Set<string> | undefined
+        willRegenerate: Set<string> | undefined,
+        precomputed?: PrecomputedEntityPhasedSQL
     ): Promise<PhasedExecutionResult> {
         // External-data-source entities have no physical MJ table/view/sproc — their data is
         // proxied live. Skip all DDL generation/execution (mirrors the early-return in
@@ -1370,85 +1743,116 @@ export class SQLCodeGenBase {
             return { success: true, phase: null };
         }
 
-        // Pieces needed for the phased executor. Empty string when the entity
-        // doesn't warrant that phase's DDL (e.g. virtual entities don't have
-        // views; entities with AllowCreateAPI=false don't get fn_create_*).
+        const onDependentViewUnrestored = (schema: string, viewName: string) => {
+            this.existingBaseViewColumnsPG?.delete(`${schema.toLowerCase()}.${viewName.toLowerCase()}`);
+        };
 
-        // Root-ID TVFs — entities with self-referencing ParentID FKs need a
-        // recursive helper function (fn_<table>_<field>_get_root_id) that the
-        // base view references. These MUST exist before phase 1 (view) runs;
-        // otherwise PG raises `function does not exist` and phase 2 (CRUD)
-        // gets gated off.
-        // A LAYERED entity still generates. `BaseViewGenerated = 0` means "do not write BaseView",
-        // and when GeneratedBaseViewName is set that is exactly the intent — the application owns
-        // BaseView while CodeGen keeps writing the inner view underneath it. Gating on
-        // BaseViewGenerated alone would skip the inner view and leave the custom layer selecting
-        // from an object that does not exist.
-        // One pass: overlay already applied → Pass 1 sees extra BaseView columns and logs
-        // EntityField INSERTs; Pass 2 DROPs/creates only GeneratedViewName, never the overlay.
-        const generatesView = (entity.BaseViewGenerated || entity.HasLayeredBaseView) && !entity.VirtualEntity;
+        let phaseResult: PhasedExecutionResult;
+        if (precomputed) {
+            phaseResult = await this._dbProvider.executeEntityPhased!({
+                entity,
+                tvfSQL: precomputed.TvfSQL,
+                viewSQL: precomputed.ViewSQL,
+                crudCreateSQL: precomputed.CrudCreateSQL,
+                crudUpdateSQL: precomputed.CrudUpdateSQL,
+                crudDeleteSQL: precomputed.CrudDeleteSQL,
+                ftsSQL: precomputed.FtsSQL,
+                viewPermSQL: precomputed.ViewPermSQL,
+                willRegenerate,
+                OnDependentViewUnrestored: onDependentViewUnrestored,
+            });
+        } else {
+            // Pieces needed for the phased executor. Empty string when the entity
+            // doesn't warrant that phase's DDL (e.g. virtual entities don't have
+            // views; entities with AllowCreateAPI=false don't get fn_create_*).
 
-        const tvfSQL = generatesView ? this.generateRecursiveFKTVFs(entity) : '';
+            // Root-ID TVFs — entities with self-referencing ParentID FKs need a
+            // recursive helper function (fn_<table>_<field>_get_root_id) that the
+            // base view references. These MUST exist before phase 1 (view) runs;
+            // otherwise PG raises `function does not exist` and phase 2 (CRUD)
+            // gets gated off.
+            // A LAYERED entity still generates. `BaseViewGenerated = 0` means "do not write BaseView",
+            // and when GeneratedBaseViewName is set that is exactly the intent — the application owns
+            // BaseView while CodeGen keeps writing the inner view underneath it. Gating on
+            // BaseViewGenerated alone would skip the inner view and leave the custom layer selecting
+            // from an object that does not exist.
+            // One pass: overlay already applied → Pass 1 sees extra BaseView columns and logs
+            // EntityField INSERTs; Pass 2 DROPs/creates only GeneratedViewName, never the overlay.
+            const generatesView = (entity.BaseViewGenerated || entity.HasLayeredBaseView) && !entity.VirtualEntity;
 
-        const viewPieces = generatesView
-            ? await this.GenerateBaseViewPieces(pool, entity)
-            : { viewSQL: '', viewPermSQL: '' };
+            const tvfSQL = generatesView ? this.generateRecursiveFKTVFs(entity) : '';
 
-        const crudCreateSQL =
-            entity.AllowCreateAPI && entity.spCreateGenerated && !entity.VirtualEntity
-                ? this.generateSPCreate(entity)
-                : '';
-        const crudUpdateSQL =
-            entity.AllowUpdateAPI && entity.spUpdateGenerated && !entity.VirtualEntity
-                ? this.generateSPUpdate(entity)
-                : '';
-        const crudDeleteSQL =
-            entity.AllowDeleteAPI && entity.spDeleteGenerated && !entity.VirtualEntity
-                ? await this.generateSPDelete(entity, pool)
-                : '';
+            const viewPieces = generatesView
+                ? await this.GenerateBaseViewPieces(pool, entity)
+                : { viewSQL: '', viewPermSQL: '' };
 
-        // Full-text search DDL. Without its own phase the generated
-        // *.fulltext.generated.sql is written to disk and then never executed on
-        // any provider that implements executeEntityPhased — nothing in the
-        // phase list carried it. The search objects were therefore absent while
-        // applyPermissions still GRANTed EXECUTE on the search function, and the
-        // resulting `function does not exist` failed the whole CodeGen run.
-        // Generated here (not in the provider) because building it needs the
-        // internal generators and a pool round trip for the PK index name.
-        let ftsSQL = '';
-        if (entity.FullTextSearchEnabled && !entity.VirtualEntity) {
-            try {
-                const ft = await this.GenerateEntityFullTextSearchSQL(pool, entity);
-                ftsSQL = ft.sql;
-            } catch (e) {
-                return {
-                    success: false,
-                    phase: 'fulltext-generate',
-                    error: e instanceof Error ? e : new Error(String(e)),
-                };
+            const crudCreateSQL =
+                entity.AllowCreateAPI && entity.spCreateGenerated && !entity.VirtualEntity
+                    ? this.generateSPCreate(entity)
+                    : '';
+            const crudUpdateSQL =
+                entity.AllowUpdateAPI && entity.spUpdateGenerated && !entity.VirtualEntity
+                    ? this.generateSPUpdate(entity)
+                    : '';
+            const crudDeleteSQL =
+                entity.AllowDeleteAPI && entity.spDeleteGenerated && !entity.VirtualEntity
+                    ? await this.generateSPDelete(entity, pool)
+                    : '';
+
+            // Full-text search DDL. Without its own phase the generated
+            // *.fulltext.generated.sql is written to disk and then never executed on
+            // any provider that implements executeEntityPhased — nothing in the
+            // phase list carried it. The search objects were therefore absent while
+            // applyPermissions still GRANTed EXECUTE on the search function, and the
+            // resulting `function does not exist` failed the whole CodeGen run.
+            // Generated here (not in the provider) because building it needs the
+            // internal generators and a pool round trip for the PK index name.
+            let ftsSQL = '';
+            if (entity.FullTextSearchEnabled && !entity.VirtualEntity) {
+                try {
+                    const ft = await this.GenerateEntityFullTextSearchSQL(pool, entity);
+                    ftsSQL = ft.sql;
+                } catch (e) {
+                    return {
+                        success: false,
+                        phase: 'fulltext-generate',
+                        error: e instanceof Error ? e : new Error(String(e)),
+                    };
+                }
             }
+
+            phaseResult = await this._dbProvider.executeEntityPhased!({
+                entity,
+                tvfSQL,
+                viewSQL: viewPieces.viewSQL,
+                crudCreateSQL,
+                crudUpdateSQL,
+                crudDeleteSQL,
+                ftsSQL,
+                viewPermSQL: viewPieces.viewPermSQL,
+                willRegenerate,
+                OnDependentViewUnrestored: onDependentViewUnrestored,
+            });
         }
 
-        return this._dbProvider.executeEntityPhased!({
-            entity,
-            tvfSQL,
-            viewSQL: viewPieces.viewSQL,
-            crudCreateSQL,
-            crudUpdateSQL,
-            crudDeleteSQL,
-            ftsSQL,
-            viewPermSQL: viewPieces.viewPermSQL,
-            willRegenerate,
-        });
+        if (phaseResult.success && (entity.BaseViewGenerated || entity.HasLayeredBaseView) && !entity.VirtualEntity && this.existingBaseViewColumnsPG) {
+            this.existingBaseViewColumnsPG.set(
+                `${entity.SchemaName.toLowerCase()}.${entity.GeneratedViewName.toLowerCase()}`,
+                new Set(entity.Fields.map(f => f.Name.toLowerCase()))
+            );
+        }
+
+        return phaseResult;
     }
 
     /** @deprecated Use {@link ExecuteEntityInPhases}. */
     public async executeEntityInPhases(
         pool: CodeGenConnection,
         entity: EntityInfo,
-        willRegenerate: Set<string> | undefined
+        willRegenerate: Set<string> | undefined,
+        precomputed?: PrecomputedEntityPhasedSQL
     ): Promise<PhasedExecutionResult> {
-      return this.ExecuteEntityInPhases(pool, entity, willRegenerate);
+      return this.ExecuteEntityInPhases(pool, entity, willRegenerate, precomputed);
     }
 
     /**
@@ -1512,9 +1916,15 @@ export class SQLCodeGenBase {
                 return await this.checkBaseViewColumnsChangedPG(pool, entity, viewName);
             }
 
-            const viewDefSQL = this._dbProvider.getViewDefinitionSQL(entity.SchemaName, viewName);
-            const result = await pool.query(viewDefSQL);
-            const dbDefinition = result.recordset?.[0]?.ViewDefinition;
+            let dbDefinition: string | undefined;
+            if (this.existingBaseViewDefinitions != null) {
+                const key = `${entity.SchemaName.toLowerCase()}.${viewName.toLowerCase()}`;
+                dbDefinition = this.existingBaseViewDefinitions.get(key);
+            } else {
+                const viewDefSQL = this._dbProvider.getViewDefinitionSQL(entity.SchemaName, viewName);
+                const result = await pool.query(viewDefSQL);
+                dbDefinition = (result.recordset?.[0] as { ViewDefinition?: string } | undefined)?.ViewDefinition;
+            }
             if (!dbDefinition) {
                 // View doesn't exist in the database. This happens when:
                 // 1. The entity is brand new (handled by newEntityList — early return above)
@@ -1522,6 +1932,27 @@ export class SQLCodeGenBase {
                 // In case 2, we must return true to force-log the view (and its TVFs)
                 // so they get recreated. Case 1 never reaches here due to the early return.
                 return true;
+            }
+
+            // When the live base view is a View-layer RLS wrapper (emitted by ReconcileRLSEnforcement),
+            // compare the generated base view against `${viewName}_Unfiltered` (the preserved unfiltered
+            // base view) instead of the wrapper. Otherwise every warm CodeGen run sees the wrapper's
+            // SELECT body as "changed", writes redundant CREATE VIEW SQL to CodeGen_Run_*.sql, and
+            // briefly overwrites the RLS wrapper before ReconcileRLSEnforcement re-wraps it.
+            if (dbDefinition.includes('@mj-rls-rule-hash:')) {
+                const unfilteredViewName = `${viewName}_Unfiltered`;
+                let unfilteredDefinition: string | undefined;
+                if (this.existingBaseViewDefinitions != null) {
+                    const unfilteredKey = `${entity.SchemaName.toLowerCase()}.${unfilteredViewName.toLowerCase()}`;
+                    unfilteredDefinition = this.existingBaseViewDefinitions.get(unfilteredKey);
+                } else {
+                    const unfilteredDefSQL = this._dbProvider.getViewDefinitionSQL(entity.SchemaName, unfilteredViewName);
+                    const unfilteredResult = await pool.query(unfilteredDefSQL);
+                    unfilteredDefinition = (unfilteredResult.recordset?.[0] as { ViewDefinition?: string } | undefined)?.ViewDefinition;
+                }
+                if (unfilteredDefinition) {
+                    dbDefinition = unfilteredDefinition;
+                }
             }
 
             // Extract the SELECT body from both: everything after "AS\n" up to the trailing GO/permissions
@@ -1564,9 +1995,15 @@ export class SQLCodeGenBase {
      * @returns true if the view's column set differs from the entity's fields (or the view is missing)
      */
     protected async checkBaseViewColumnsChangedPG(pool: CodeGenConnection, entity: EntityInfo, viewName: string): Promise<boolean> {
-        const sql = `SELECT column_name FROM information_schema.columns WHERE table_schema = '${entity.SchemaName}' AND table_name = '${viewName}'`;
-        const result = await pool.query(sql);
-        const dbCols = new Set((result.recordset ?? []).map((r: { column_name: string }) => r.column_name.toLowerCase()));
+        let dbCols: Set<string>;
+        if (this.existingBaseViewColumnsPG != null) {
+            const key = `${entity.SchemaName.toLowerCase()}.${viewName.toLowerCase()}`;
+            dbCols = this.existingBaseViewColumnsPG.get(key) ?? new Set<string>();
+        } else {
+            const sql = `SELECT column_name FROM information_schema.columns WHERE table_schema = '${entity.SchemaName}' AND table_name = '${viewName}'`;
+            const result = await pool.query(sql);
+            dbCols = new Set(((result.recordset ?? []) as Array<{ column_name?: string }>).map((r: { column_name?: string }) => String(r.column_name ?? '').toLowerCase()));
+        }
 
         // Empty set = the view does not exist → force-recreate (missing-view self-heal).
         if (dbCols.size === 0) {
@@ -1605,7 +2042,8 @@ export class SQLCodeGenBase {
         }
 
         // Normalize whitespace for fair comparison: collapse runs of whitespace to single space
-        return body.replace(/\s+/g, ' ').trim();
+        // and strip any trailing semicolon (e.g., `_Unfiltered` RLS views terminate with `;`).
+        return body.replace(/\s+/g, ' ').replace(/;\s*$/, '').trim();
     }
 
     /**
@@ -1669,8 +2107,16 @@ export class SQLCodeGenBase {
         }
 
         if (shouldLog) {
-            SQLLogging.appendToSQLLogFile(sql, description);
-            TempBatchFile.appendToTempBatchFile(sql, entity.SchemaName);
+            if (this._bufferedWaveLogEntries && this._bufferedWaveLogEntries.has(entity.ID)) {
+                this._bufferedWaveLogEntries.get(entity.ID)!.push({
+                    Sql: sql,
+                    Description: description,
+                    SchemaName: entity.SchemaName,
+                });
+            } else {
+                SQLLogging.appendToSQLLogFile(sql, description);
+                TempBatchFile.appendToTempBatchFile(sql, entity.SchemaName);
+            }
         }
 
         LogIf(configInfo.verboseOutput, `SQL Generated for ${entity.Name}: ${description}`);
@@ -1874,7 +2320,7 @@ export class SQLCodeGenBase {
         writeFiles: boolean, 
         skipExecution: boolean, 
         enableSQLLoggingForNewOrModifiedEntities?: boolean
-    }): Promise<{sql: string, permissionsSQL: string, files: string[]}> {
+    }): Promise<{sql: string, permissionsSQL: string, files: string[], phasedSQL?: PrecomputedEntityPhasedSQL}> {
         const files: string[] = [];
         try {
             // External-data-source entities are backed by a remote system (Snowflake/MongoDB/
@@ -1897,6 +2343,13 @@ export class SQLCodeGenBase {
 
             let sRet: string = ''
             let permissionsSQL: string = ''
+            let precomputedTVFSQL = '';
+            let precomputedViewSQL = '';
+            let precomputedViewPermSQL = '';
+            let precomputedCrudCreateSQL = '';
+            let precomputedCrudUpdateSQL = '';
+            let precomputedCrudDeleteSQL = '';
+            let precomputedFtsSQL = '';
             // Tracks whether the base view SQL differs from what's in the database.
             // When true, we force-log the view, its permissions, and all SPs (which compile the view in)
             // so the migration log script can fully update target databases.
@@ -1915,13 +2368,21 @@ export class SQLCodeGenBase {
                 const softPKSQL = (AutoIndexSoftPrimaryKeys() || forceIndexes)
                     ? this.GenerateIndexForSoftPrimaryKey(options.entity)
                     : '';
+                const combinedIndexSQL = [indexSQL, softPKSQL].filter(Boolean).join('\n\n');
+                const indexForceLog = this.hasMissingGeneratedIndexes(options.entity, combinedIndexSQL);
                 const s = this.GenerateSingleEntitySQLFileHeader(options.entity, 'Index for Foreign Keys')
                     + indexSQL
                     + (softPKSQL ? (indexSQL ? '\n\n' : '') + softPKSQL : '');
                 if (options.writeFiles) {
                     const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('index', options.entity.SchemaName, options.entity.BaseTable, false, true));
                     this.writeFileIfChanged(filePath, s);
-                    this.logSQLForNewOrModifiedEntity(options.entity, s, 'Index for Foreign Keys for ' + options.entity.BaseTable, options.enableSQLLoggingForNewOrModifiedEntities);
+                    this.logSQLForNewOrModifiedEntity(
+                        options.entity,
+                        s,
+                        'Index for Foreign Keys for ' + options.entity.BaseTable,
+                        options.enableSQLLoggingForNewOrModifiedEntities,
+                        indexForceLog
+                    );
                     files.push(filePath);
                 }
                 sRet += s + '\n' + this._dbProvider.BatchSeparator + '\n';
@@ -1953,18 +2414,27 @@ export class SQLCodeGenBase {
                             const tvfFilePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('function', options.entity.SchemaName, fn.functionName, false, true));
                             tvfEntries.push({sql: fn.sql, filePath: tvfFilePath, fieldName: fn.fieldName, description: fn.description});
                             // Add function SQL to output BEFORE the view
-                            sRet += fn.sql + '\n' + this._dbProvider.BatchSeparator + '\n';
+                            const piece = fn.sql + '\n' + this._dbProvider.BatchSeparator + '\n';
+                            sRet += piece;
+                            precomputedTVFSQL += piece;
                         }
                     }
                 }
 
                 // Generate the base view (which may reference the TVFs created above)
-                const s = this.GenerateSingleEntitySQLFileHeader(options.entity, options.entity.GeneratedViewName) + await this.GenerateBaseView(options.pool, options.entity)
+                const viewPieces = await this.GenerateBaseViewPieces(options.pool, options.entity);
+                precomputedViewSQL = viewPieces.viewSQL;
+                precomputedViewPermSQL = viewPieces.viewPermSQL;
+                const viewBaseSQL = viewPieces.viewSQL + viewPieces.viewPermSQL;
+                const s = this.GenerateSingleEntitySQLFileHeader(options.entity, options.entity.GeneratedViewName) + viewBaseSQL;
 
                 // Compare generated view SQL against what's currently in the database.
                 // If the SELECT body differs, force-log just this base view via the forceLog flag
                 // so logging stays centralized in logSQLForNewOrModifiedEntity.
                 baseViewChanged = await this.checkBaseViewChangedInDB(options.pool, options.entity, s);
+                // The alternate-view rebinds are appended after the comparison so they never count
+                // as a view change; see appendAlternateBaseViewRebindsForLog.
+                const sLogged = this.appendAlternateBaseViewRebindsForLog(options.entity, s);
 
                 // Now log TVFs with baseViewChanged as forceLog, ensuring they're included
                 // in TempBatchFile whenever the view that depends on them is also included
@@ -1978,15 +2448,15 @@ export class SQLCodeGenBase {
 
                 const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('view', options.entity.SchemaName, options.entity.GeneratedViewName, false, true));
                 if (options.writeFiles) {
-                    this.writeFileIfChanged(filePath, s);
-                    const viewLogged = this.logSQLForNewOrModifiedEntity(options.entity, s, `Base View SQL for ${options.entity.Name}`, options.enableSQLLoggingForNewOrModifiedEntities, baseViewChanged);
+                    this.writeFileIfChanged(filePath, sLogged);
+                    const viewLogged = this.logSQLForNewOrModifiedEntity(options.entity, sLogged, `Base View SQL for ${options.entity.Name}`, options.enableSQLLoggingForNewOrModifiedEntities, baseViewChanged);
                     if (viewLogged && options.entity.HasLayeredBaseView) {
                         this.layeredEntitiesWithLoggedInnerView.add(options.entity.Name);
                         this.logLayeredOuterViewRefresh(options.entity);
                     }
                     files.push(filePath);
                 }
-                sRet += s + '\n' + this._dbProvider.BatchSeparator + '\n';
+                sRet += sLogged + '\n' + this._dbProvider.BatchSeparator + '\n';
             }
             // always generate permissions for the base view
             const permHeader = this.GenerateSingleEntitySQLFileHeader(options.entity, 'Permissions for ' + options.entity.BaseView);
@@ -1997,9 +2467,10 @@ export class SQLCodeGenBase {
             // migration, so leaving it unguarded would fail on other environments even though the
             // executed copy (generateCustomBaseViewRefreshAndPermissions, below) is guarded.
             const altPermBody = this.generateAlternateBaseViewsPermissionsSQL(options.entity);
+            const disabledCrudBody = this.generateDisabledCRUDPermissions(options.entity);
             const permBody = (options.entity.HasLayeredBaseView && rawPermBody.trim().length > 0
                 ? '\n' + this.guardOnApplicationOwnedView(options.entity, rawPermBody.trim())
-                : rawPermBody) + altPermBody;
+                : rawPermBody) + altPermBody + (disabledCrudBody.length > 0 ? '\n' + disabledCrudBody : '');
             const s = permHeader + permBody;
             if (s.length > 0)
                 permissionsSQL += s + '\n' + this._dbProvider.BatchSeparator + '\n';
@@ -2029,7 +2500,8 @@ export class SQLCodeGenBase {
                 // forceRegeneration only forces regeneration of SPs where spCreateGenerated=true
                 if (!options.onlyPermissions && options.entity.spCreateGenerated) {
                     // generate the create SP
-                    const s = this.GenerateSingleEntitySQLFileHeader(options.entity, spName) + this.generateSPCreate(options.entity)
+                    precomputedCrudCreateSQL = this.generateSPCreate(options.entity);
+                    const s = this.GenerateSingleEntitySQLFileHeader(options.entity, spName) + precomputedCrudCreateSQL;
                     if (options.writeFiles) {
                         const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('sp', options.entity.SchemaName, spName, false, true))
                         this.writeFileIfChanged(filePath, s);
@@ -2064,7 +2536,8 @@ export class SQLCodeGenBase {
                 // forceRegeneration only forces regeneration of SPs where spUpdateGenerated=true
                 if (!options.onlyPermissions && options.entity.spUpdateGenerated) {
                     // generate the update SP
-                    const s = this.GenerateSingleEntitySQLFileHeader(options.entity, spName) + this.generateSPUpdate(options.entity)
+                    precomputedCrudUpdateSQL = this.generateSPUpdate(options.entity);
+                    const s = this.GenerateSingleEntitySQLFileHeader(options.entity, spName) + precomputedCrudUpdateSQL;
                     if (options.writeFiles) {
                         const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('sp', options.entity.SchemaName, spName, false, true))
                         this.writeFileIfChanged(filePath, s);
@@ -2105,7 +2578,8 @@ export class SQLCodeGenBase {
                     if (this.entitiesNeedingDeleteSPRegeneration.has(options.entity.ID)) {
                         logStatus(`  Regenerating ${spName} due to cascade dependency changes`);
                     }
-                    const s = this.GenerateSingleEntitySQLFileHeader(options.entity, spName) + await this.generateSPDelete(options.entity, options.pool)
+                    precomputedCrudDeleteSQL = await this.generateSPDelete(options.entity, options.pool);
+                    const s = this.GenerateSingleEntitySQLFileHeader(options.entity, spName) + precomputedCrudDeleteSQL;
                     if (options.writeFiles) {
                         const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('sp', options.entity.SchemaName, spName, false, true))
                         this.writeFileIfChanged(filePath, s);
@@ -2136,6 +2610,9 @@ export class SQLCodeGenBase {
                 // always generate the code so we can get the function name from the below function call
                 const ft = await this.GenerateEntityFullTextSearchSQL(options.pool, options.entity);
                 if (!options.onlyPermissions) {
+                    if (options.entity.FullTextSearchEnabled && !options.entity.VirtualEntity) {
+                        precomputedFtsSQL = ft.sql;
+                    }
                     // only write the actual sql out if we're not only generating permissions
                     const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('full_text_search_function', options.entity.SchemaName, options.entity.BaseTable, false, true));
                     if (options.writeFiles) {
@@ -2163,7 +2640,17 @@ export class SQLCodeGenBase {
                     sRet += sP + '\n' + this._dbProvider.BatchSeparator + '\n';
             }
 
-            return {sql: sRet, permissionsSQL: permissionsSQL, files: files};
+            const phasedSQL: PrecomputedEntityPhasedSQL | undefined = options.onlyPermissions ? undefined : {
+                TvfSQL: precomputedTVFSQL,
+                ViewSQL: precomputedViewSQL,
+                CrudCreateSQL: precomputedCrudCreateSQL,
+                CrudUpdateSQL: precomputedCrudUpdateSQL,
+                CrudDeleteSQL: options.entity.spDeleteGenerated ? precomputedCrudDeleteSQL : '',
+                FtsSQL: precomputedFtsSQL,
+                ViewPermSQL: precomputedViewPermSQL,
+            };
+
+            return {sql: sRet, permissionsSQL: permissionsSQL, files: files, phasedSQL};
         }
         catch (err) {
             logError(err as string)
@@ -2180,7 +2667,7 @@ export class SQLCodeGenBase {
         writeFiles: boolean, 
         skipExecution: boolean, 
         enableSQLLoggingForNewOrModifiedEntities?: boolean
-    }): Promise<{sql: string, permissionsSQL: string, files: string[]}> {
+    }): Promise<{sql: string, permissionsSQL: string, files: string[], phasedSQL?: PrecomputedEntityPhasedSQL}> {
       return this.GenerateSingleEntitySQLToSeparateFiles(options);
     }
 
@@ -2238,6 +2725,128 @@ export class SQLCodeGenBase {
             this.existingRoutines = null;
             this.existingRoutineDefinitions = null;
         }
+    }
+
+    /**
+     * Snapshot base view definitions (SQL Server) or column sets (PostgreSQL) in one bulk query
+     * so `checkBaseViewChangedInDB` / `checkBaseViewColumnsChangedPG` perform O(1) in-memory checks
+     * without 400+ per-entity database queries.
+     */
+    protected async loadExistingBaseViews(pool: CodeGenConnection, entities: EntityInfo[]): Promise<void> {
+        this.existingBaseViewDefinitions = null;
+        this.existingBaseViewColumnsPG = null;
+
+        const schemas = [...new Set(entities.map((e) => e.SchemaName).filter((s) => !!s))];
+        if (schemas.length === 0) {
+            return;
+        }
+
+        const inList = schemas.map((s) => `'${s.replace(/'/g, "''")}'`).join(', ');
+
+        try {
+            if (this._dbProvider.PlatformKey === 'postgresql' || configInfo.dbPlatform === 'postgresql') {
+                const sql = `SELECT table_schema, table_name, column_name FROM information_schema.columns WHERE table_schema IN (${inList})`;
+                const result = await pool.query(sql);
+                const colsMap = new Map<string, Set<string>>();
+                for (const row of (result.recordset ?? []) as Array<{ table_schema?: string; table_name?: string; column_name?: string }>) {
+                    const schema = String(row.table_schema ?? '').toLowerCase();
+                    const table = String(row.table_name ?? '').toLowerCase();
+                    const col = String(row.column_name ?? '').toLowerCase();
+                    if (schema && table && col) {
+                        const key = `${schema}.${table}`;
+                        let set = colsMap.get(key);
+                        if (!set) {
+                            set = new Set<string>();
+                            colsMap.set(key, set);
+                        }
+                        set.add(col);
+                    }
+                }
+                this.existingBaseViewColumnsPG = colsMap;
+            } else if (this._dbProvider.PlatformKey === 'sqlserver') {
+                const sql = `SELECT s.name AS schema_name, v.name AS view_name, OBJECT_DEFINITION(v.object_id) AS view_definition ` +
+                            `FROM sys.views v INNER JOIN sys.schemas s ON s.schema_id = v.schema_id WHERE s.name IN (${inList})`;
+                const result = await pool.query(sql);
+                const defsMap = new Map<string, string>();
+                for (const row of (result.recordset ?? []) as Array<{ schema_name?: string; view_name?: string; view_definition?: string | null }>) {
+                    const schema = String(row.schema_name ?? '').toLowerCase();
+                    const view = String(row.view_name ?? '').toLowerCase();
+                    const def = row.view_definition != null ? String(row.view_definition) : '';
+                    if (schema && view && def) {
+                        defsMap.set(`${schema}.${view}`, def);
+                    }
+                }
+                this.existingBaseViewDefinitions = defsMap;
+            }
+        } catch (e) {
+            LogWarning(`Could not preload existing base view definitions: ${e instanceof Error ? e.message : String(e)}`);
+            this.existingBaseViewDefinitions = null;
+            this.existingBaseViewColumnsPG = null;
+        }
+    }
+
+    /**
+     * Snapshot existing index names for all schemas in scope in one bulk query so
+     * {@link hasMissingGeneratedIndexes} can detect auto-generated FK / soft-PK indexes that do
+     * not yet exist in the database (for example, after `mj sync push` sets `EntityIDFieldName`
+     * on an existing table) and force-log them into the first CodeGen pass instead of deferring
+     * them to a later full-file fallback pass.
+     */
+    protected async loadExistingIndexes(pool: CodeGenConnection, entities: EntityInfo[]): Promise<void> {
+        this.existingIndexes = null;
+        const schemas = [...new Set(entities.map((e) => e.SchemaName).filter((s) => !!s))];
+        const sql = this._dbProvider.GetIndexNamesBySchemaSQL(schemas);
+        if (!sql || !sql.trim()) {
+            return;
+        }
+        try {
+            const result = await pool.query(sql);
+            const indexSet = new Set<string>();
+            for (const row of (result.recordset ?? []) as Array<{ schema_name?: string; table_name?: string; index_name?: string }>) {
+                const schemaName = String(row.schema_name ?? '').toLowerCase();
+                const tableName = String(row.table_name ?? '').toLowerCase();
+                const indexName = String(row.index_name ?? '').toLowerCase();
+                if (schemaName && tableName && indexName) {
+                    indexSet.add(`${schemaName}.${tableName}.${indexName}`);
+                }
+            }
+            this.existingIndexes = indexSet;
+        } catch (e) {
+            LogWarning(`Could not load existing index names (missing-index self-heal disabled this run): ${e instanceof Error ? e.message : String(e)}`);
+            this.existingIndexes = null;
+        }
+    }
+
+    /**
+     * Returns true when `generatedIndexSQL` declares at least one `CREATE ... INDEX` whose name
+     * is absent from {@link existingIndexes} for `entity`'s table.
+     */
+    protected hasMissingGeneratedIndexes(entity: EntityInfo, generatedIndexSQL: string): boolean {
+        if (!this.existingIndexes || !generatedIndexSQL || !generatedIndexSQL.trim()) {
+            return false;
+        }
+        const indexNames = this.extractGeneratedIndexNames(generatedIndexSQL);
+        if (indexNames.length === 0) {
+            return false;
+        }
+        const tablePrefix = `${entity.SchemaName}.${entity.BaseTable}.`.toLowerCase();
+        return indexNames.some((indexName) => !this.existingIndexes!.has(`${tablePrefix}${indexName.toLowerCase()}`));
+    }
+
+    /**
+     * Extracts index names from generated `CREATE [UNIQUE] [CLUSTERED|NONCLUSTERED] INDEX [IF NOT EXISTS] <name>` statements.
+     */
+    protected extractGeneratedIndexNames(generatedIndexSQL: string): string[] {
+        const names: string[] = [];
+        const pattern = /\bCREATE\s+(?:UNIQUE\s+)?(?:(?:CLUSTERED|NONCLUSTERED)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\[([^\]]+)\]|"([^"]+)"|([A-Za-z0-9_]+))/gi;
+        let match: RegExpExecArray | null;
+        while ((match = pattern.exec(generatedIndexSQL)) !== null) {
+            const name = match[1] ?? match[2] ?? match[3];
+            if (name) {
+                names.push(name);
+            }
+        }
+        return names;
     }
 
     protected isRoutineMissing(schema: string, routineName: string): boolean {
@@ -2371,11 +2980,13 @@ export class SQLCodeGenBase {
     public async generateEntitySQL(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
         let sOutput: string = ''
         if (entity.BaseViewGenerated && !entity.VirtualEntity)
-            // generated the base view (will include permissions)
+            // generated the base view (GenerateBaseViewPieces already appends view + disabled-CRUD permissions)
             sOutput += await this.GenerateBaseView(pool, entity) + '\n\n';
-        else
+        else {
             // still generate the permissions for the view even if a custom view
-            sOutput += this.generateViewPermissions(entity) + '\n\n';
+            const disabledCrud = this.generateDisabledCRUDPermissions(entity);
+            sOutput += this.generateViewPermissions(entity) + (disabledCrud.length > 0 ? '\n' + disabledCrud : '') + '\n\n';
+        }
 
         if (entity.AllowCreateAPI && !entity.VirtualEntity) {
             if (entity.spCreateGenerated)
@@ -2795,6 +3406,11 @@ export class SQLCodeGenBase {
         return joins.join('\n');
     }
 
+    /**
+     * Generates the base view SQL including permissions.
+     * Note: Subclasses should override {@link GenerateBaseViewPieces} instead of this method
+     * so phased execution can run view creation and permissions in separate phases.
+     */
     async GenerateBaseView(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
         const { viewSQL, viewPermSQL } = await this.GenerateBaseViewPieces(pool, entity);
         return viewSQL + viewPermSQL;
@@ -2846,6 +3462,7 @@ export class SQLCodeGenBase {
         // executor consumes it separately — both need it.
         const rawPermissions: string = this.generateViewPermissions(entity);
         const altPermissions: string = this.generateAlternateBaseViewsPermissionsSQL(entity);
+        const disabledCrudPermissions: string = this.generateDisabledCRUDPermissions(entity);
         // The leading newline must stay OUTSIDE the guard. `generateViewPermissions` returns
         // "\nGRANT ..." and the view DDL it is concatenated onto ends in `GO`; wrapping the string
         // verbatim pulls that newline inside the sp_executesql literal and emits `GOIF OBJECT_ID`,
@@ -2853,7 +3470,7 @@ export class SQLCodeGenBase {
         // string byte-for-byte so this cannot churn every other entity's generated SQL.
         const permissions: string = (entity.HasLayeredBaseView && rawPermissions.trim().length > 0
             ? '\n' + this.guardOnApplicationOwnedView(entity, rawPermissions.trim())
-            : rawPermissions) + altPermissions;
+            : rawPermissions) + altPermissions + (disabledCrudPermissions.length > 0 ? '\n' + disabledCrudPermissions : '');
 
         // Detect recursive foreign keys and generate TVF joins and root field selects
         const recursiveFKs = this.detectRecursiveForeignKeys(entity);
@@ -2885,6 +3502,29 @@ export class SQLCodeGenBase {
             viewSQL,
             viewPermSQL: permissions,
         };
+    }
+
+    /**
+     * Appends the alternate-base-view rebind statements to the base view SQL that is written to the
+     * view file and logged into the migration / bake capture (#6539).
+     *
+     * On platforms that refresh views (SQL Server) {@link GenerateBaseViewPieces} already folds these
+     * statements into `viewSQL`, so `viewSQL` is returned unchanged. On platforms that do not
+     * (PostgreSQL) the phased executor rebinds alternate views live, but nothing put the rebinds in
+     * the logged SQL, so every release file and migrate-only install kept each `vw*Active` view at
+     * its old column list. Layered entities get their rebinds from the layered refresh path instead.
+     * `viewSQL` itself is left alone so the phased executor does not run the rebinds twice.
+     */
+    protected appendAlternateBaseViewRebindsForLog(entity: EntityInfo, viewSQL: string): string {
+        if (this._dbProvider.NeedsViewRefresh || entity.HasLayeredBaseView) {
+            return viewSQL;
+        }
+        const rebinds = this.getAlternateBaseViewRefreshStatements(entity);
+        if (rebinds.length === 0) {
+            return viewSQL;
+        }
+        const separator = '\n' + this._dbProvider.BatchSeparator + '\n';
+        return viewSQL + separator + rebinds.join(separator);
     }
 
     /** @deprecated Use {@link GenerateBaseViewPieces}. */
@@ -3215,7 +3855,9 @@ export class SQLCodeGenBase {
         }
 
         const altPermSQL = this.generateAlternateBaseViewsPermissionsSQL(entity);
-        return sOutput + permissionsHeader + this.guardOnApplicationOwnedView(entity, permissionsBody) + altPermSQL + separator;
+        const disabledCrudSQL = this.generateDisabledCRUDPermissions(entity);
+        const disabledSuffix = disabledCrudSQL.length > 0 ? '\n' + disabledCrudSQL : '';
+        return sOutput + permissionsHeader + this.guardOnApplicationOwnedView(entity, permissionsBody) + altPermSQL + disabledSuffix + separator;
     }
 
     /**
@@ -3285,7 +3927,7 @@ export class SQLCodeGenBase {
                 recordIdExpr = parts.join(` ${concat} '||' ${concat} `);
             }
 
-            sOutput += `LEFT OUTER JOIN\n    ${qs(mjCoreSchema, 'vwRecordGeoCodes')} AS __mj_rgc\n  ON\n    __mj_rgc.${qi('EntityID')} = '${entity.ID}'\n    AND __mj_rgc.${qi('RecordID')} = ${recordIdExpr}\n    AND __mj_rgc.${qi('LocationType')} = 'Primary'`;
+            sOutput += `LEFT OUTER JOIN\n    ${qs(mjCoreSchema, 'RecordGeoCode')} AS __mj_rgc\n  ON\n    __mj_rgc.${qi('EntityID')} = '${entity.ID}'\n    AND __mj_rgc.${qi('RecordID')} = ${recordIdExpr}\n    AND __mj_rgc.${qi('LocationType')} = 'Primary'`;
         }
 
         sOutput += this.generateEmbeddedGeoJoins(entity, classNameFirstChar);
@@ -3585,7 +4227,13 @@ export class SQLCodeGenBase {
         if (generatedAliases.some(a => a.toLowerCase() === alias.toLowerCase())) return true;
 
         // Check against system fields
-        const systemFields = ['__mj_CreatedAt', '__mj_UpdatedAt', EntityInfo.DeletedAtFieldName];
+        const systemFields = [
+            EntityInfo.CreatedAtFieldName,
+            EntityInfo.UpdatedAtFieldName,
+            EntityInfo.DeletedAtFieldName,
+            EntityInfo.CreatedByUserIDFieldName,
+            EntityInfo.UpdatedByUserIDFieldName,
+        ];
         if (systemFields.some(sf => sf?.toLowerCase() === alias.toLowerCase())) return true;
 
         return false;
@@ -3594,6 +4242,30 @@ export class SQLCodeGenBase {
 
     protected generateSPPermissions(entity: EntityInfo, spName: string, type: SPType): string {
         return this._dbProvider.generateCRUDPermissions(entity, spName, type as 'Create' | 'Update' | 'Delete');
+    }
+
+    /**
+     * Emits base-table DML `REVOKE` SQL for any CRUD operation (`Create`, `Update`, `Delete`)
+     * disabled via `AllowCreateAPI` / `AllowUpdateAPI` / `AllowDeleteAPI` on a non-virtual entity.
+     */
+    protected generateDisabledCRUDPermissions(entity: EntityInfo): string {
+        if (entity.VirtualEntity) {
+            return '';
+        }
+        const parts: string[] = [];
+        if (!entity.AllowCreateAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Create);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        if (!entity.AllowUpdateAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Update);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        if (!entity.AllowDeleteAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Delete);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        return parts.join('\n');
     }
 
     protected generateFullTextSearchFunctionPermissions(entity: EntityInfo, functionName: string): string {
@@ -3633,8 +4305,8 @@ export class SQLCodeGenBase {
     }
 
 
-    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[]): string {
-        return this._dbProvider.generateUpdateFieldString(entityFields);
+    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
+        return this._dbProvider.generateUpdateFieldString(entityFields, entity);
     }
 
 

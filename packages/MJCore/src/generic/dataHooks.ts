@@ -10,7 +10,7 @@
  */
 
 import { GetGlobalObjectStore, GlobalObjectStore } from '@memberjunction/global';
-import type { RunViewResult } from './interfaces';
+import type { IMetadataProvider, RunViewResult } from './interfaces';
 import type { RunViewParams } from '../views/runView';
 import type { UserInfo } from './securityInfo';
 import type { BaseEntity } from './baseEntity';
@@ -22,7 +22,8 @@ import type { BaseEntity } from './baseEntity';
  */
 export type PreRunViewHook = (
   params: RunViewParams,
-  contextUser: UserInfo | undefined
+  contextUser: UserInfo | undefined,
+  provider?: IMetadataProvider
 ) => RunViewParams | Promise<RunViewParams>;
 
 /**
@@ -37,7 +38,8 @@ export type PreRunViewHook = (
 export type PostRunViewHook = (
   params: RunViewParams,
   results: RunViewResult,
-  contextUser: UserInfo | undefined
+  contextUser: UserInfo | undefined,
+  provider?: IMetadataProvider
 ) => RunViewResult | Promise<RunViewResult>;
 
 /**
@@ -77,6 +79,20 @@ export type PreDeleteHook = (
 export type HookName = 'PreRunView' | 'PostRunView' | 'PreSave' | 'PostSave' | 'PreDelete';
 
 const DATA_HOOKS_KEY = '__mj_dataHooks';
+const POST_RUNVIEW_PROTECTED_ENTITIES_KEY = '__mj_postRunViewProtectedEntities';
+const SINGLE_RECORD_READ_CHECKERS_KEY = '__mj_entitySingleRecordReadCheckers';
+
+/**
+ * Callback registered by server packages (e.g. `@memberjunction/core-entities-server`) to
+ * authorize single-record reads (GraphQL single-record resolvers, `findBy`, etc.) for entities
+ * whose row-level authorization is enforced in TypeScript rather than SQL RLS.
+ */
+export type SingleRecordReadAuthorizationChecker = (
+    provider: IMetadataProvider,
+    user: UserInfo,
+    entityName: string,
+    record: Record<string, unknown>
+) => Promise<boolean>;
 
 /**
  * Memoized result of {@link GetGlobalObjectStore}. `undefined` means "not resolved yet";
@@ -144,4 +160,189 @@ export function ClearAllDataHooks(): void {
     if (gos) {
         gos[DATA_HOOKS_KEY] = {};
     }
+}
+
+function getOrCreateProtectedEntitySet(): Set<string> | null {
+    const gos = globalStore();
+    if (!gos) {
+        return null;
+    }
+    let set = gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] as Set<string> | undefined;
+    if (!set) {
+        set = new Set<string>();
+        gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] = set;
+    }
+    return set;
+}
+
+/**
+ * Registers an entity whose read access control is enforced by server-side
+ * `PostRunView` hooks rather than SQL `RowLevelSecurityFilter` or field-level security.
+ *
+ * `ClientClauseScreen.AssertUnscopedRead` rejects direct SQL reads against any
+ * registered entity's base view (in ExtraFilter subqueries or ExecuteAdhocQuery)
+ * because raw SQL bypasses `PostRunView` hooks.
+ */
+export function RegisterPostRunViewProtectedEntity(entityName: string): void {
+    const trimmed = entityName.trim();
+    if (!trimmed) {
+        return;
+    }
+    const set = getOrCreateProtectedEntitySet();
+    if (!set) {
+        return;
+    }
+    const lower = trimmed.toLowerCase();
+    for (const existing of set) {
+        if (existing.toLowerCase() === lower) {
+            return;
+        }
+    }
+    set.add(trimmed);
+}
+
+/**
+ * Returns true if the given entity has been registered as enforcing row-level
+ * access via server-side `PostRunView` hooks (case-insensitive, trimmed).
+ */
+export function IsPostRunViewProtectedEntity(entityName: string): boolean {
+    const trimmed = entityName?.trim();
+    if (!trimmed) {
+        return false;
+    }
+    const gos = globalStore();
+    const set = gos?.[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] as Set<string> | undefined;
+    if (!set || set.size === 0) {
+        return false;
+    }
+    if (set.has(trimmed)) {
+        return true;
+    }
+    const lower = trimmed.toLowerCase();
+    for (const existing of set) {
+        if (existing.toLowerCase() === lower) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Returns a read-only view of all currently registered `PostRunView`-protected entity names.
+ */
+export function GetPostRunViewProtectedEntities(): ReadonlySet<string> {
+    const gos = globalStore();
+    const set = gos?.[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] as Set<string> | undefined;
+    return set ? new Set(set) : new Set();
+}
+
+/**
+ * Clears all registered `PostRunView`-protected entities from the global store.
+ * Kept separate from `ClearAllDataHooks()` so data-hook test resets do not wipe
+ * module-level protected entity declarations unless explicitly requested.
+ */
+export function ClearPostRunViewProtectedEntities(): void {
+    const gos = globalStore();
+    if (gos) {
+        gos[POST_RUNVIEW_PROTECTED_ENTITIES_KEY] = new Set<string>();
+    }
+}
+
+function getOrCreateSingleRecordReadCheckerMap(): Map<string, SingleRecordReadAuthorizationChecker> | null {
+    const gos = globalStore();
+    if (!gos) {
+        return null;
+    }
+    let map = gos[SINGLE_RECORD_READ_CHECKERS_KEY] as Map<string, SingleRecordReadAuthorizationChecker> | undefined;
+    if (!map) {
+        map = new Map<string, SingleRecordReadAuthorizationChecker>();
+        gos[SINGLE_RECORD_READ_CHECKERS_KEY] = map;
+    }
+    return map;
+}
+
+/**
+ * Registers a single-record read authorization checker for `entityName` (case-insensitive).
+ * Consumed by `ResolverBase` without coupling `@memberjunction/server` to server entity barrels.
+ */
+export function RegisterEntitySingleRecordReadChecker(
+    entityName: string,
+    checker: SingleRecordReadAuthorizationChecker
+): void {
+    const normalized = entityName.trim().toLowerCase();
+    if (!normalized) {
+        return;
+    }
+    const map = getOrCreateSingleRecordReadCheckerMap();
+    if (map) {
+        map.set(normalized, checker);
+    }
+}
+
+/**
+ * Returns the registered single-record read authorization checker for `entityName` (case-insensitive),
+ * or `null` when none is registered.
+ */
+export function GetEntitySingleRecordReadChecker(
+    entityName: string
+): SingleRecordReadAuthorizationChecker | null {
+    const normalized = entityName?.trim().toLowerCase();
+    if (!normalized) {
+        return null;
+    }
+    const gos = globalStore();
+    const map = gos?.[SINGLE_RECORD_READ_CHECKERS_KEY] as Map<string, SingleRecordReadAuthorizationChecker> | undefined;
+    return map?.get(normalized) ?? null;
+}
+
+/**
+ * Clears all registered single-record read authorization checkers. For testing only.
+ */
+export function ClearEntitySingleRecordReadCheckers(): void {
+    const gos = globalStore();
+    if (gos) {
+        gos[SINGLE_RECORD_READ_CHECKERS_KEY] = new Map<string, SingleRecordReadAuthorizationChecker>();
+    }
+}
+
+const RECORD_CHANGE_QUERY_ROW_FILTER_KEY = '___MJ_RECORD_CHANGE_QUERY_ROW_FILTER___';
+
+/** Outcome of evaluating saved-query rows read from `MJ: Record Changes` (Finding 428). */
+export interface RecordChangeQueryRowFilterResult {
+    readonly Allowed: boolean;
+    readonly Rows: Record<string, unknown>[];
+    readonly RefusalReason?: string;
+}
+
+/**
+ * Callback registered by `@memberjunction/core-entities-server` (`GraphRecordChangesReadSecurityHook`)
+ * so `GenericDatabaseProvider.ExecuteQuery` can filter and redact `MJ: Record Changes` rows from
+ * saved queries using the exact same `evaluateGraphRecordChangeRows` rules as `RunView` without
+ * introducing a circular package dependency (Finding 428).
+ */
+export type RecordChangeQueryRowFilter = (
+    rows: readonly Record<string, unknown>[],
+    sql: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+) => Promise<RecordChangeQueryRowFilterResult>;
+
+/** Registers (or clears with `null`) the `MJ: Record Changes` saved-query row filter (Finding 428). */
+export function RegisterRecordChangeQueryRowFilter(filter: RecordChangeQueryRowFilter | null): void {
+    const gos = globalStore();
+    if (!gos) {
+        return;
+    }
+    if (filter === null) {
+        delete gos[RECORD_CHANGE_QUERY_ROW_FILTER_KEY];
+    } else {
+        gos[RECORD_CHANGE_QUERY_ROW_FILTER_KEY] = filter;
+    }
+}
+
+/** Returns the currently registered `MJ: Record Changes` saved-query row filter, if any. */
+export function GetRecordChangeQueryRowFilter(): RecordChangeQueryRowFilter | null {
+    const gos = globalStore();
+    const candidate = gos?.[RECORD_CHANGE_QUERY_ROW_FILTER_KEY];
+    return typeof candidate === 'function' ? (candidate as RecordChangeQueryRowFilter) : null;
 }

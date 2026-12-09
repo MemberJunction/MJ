@@ -1,25 +1,28 @@
 import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
-import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext } from "./baseEntity";
-import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
+import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
+import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
 import { CompositeKey } from "./compositeKey";
 import { EntityTransactionScope } from "./entityTransactionScope";
-import { LogError, LogWarning } from "./logging";
+import { LogError } from "./logging";
 import { LocalCacheManager } from "./localCacheManager";
 import { AssertClientInputWritableForUser } from "./entityValueFieldSecurity";
 import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { CanonicalPrimaryKeyValue } from "./util";
-import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, ValidationResult, EscapeSQLString } from "@memberjunction/global";
+import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString } from "@memberjunction/global";
 import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
+import { GetDataHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from "./dataHooks";
+import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -139,6 +142,12 @@ export interface SaveContext {
 export type PostCommitTask = () => Promise<void>;
 
 /**
+ * Deduplication strategy used by {@link DatabaseProviderBase.ScheduleAfterCommit} when multiple
+ * tasks share the same `coalesceKey` within one commit batch (or detached microtask turn).
+ */
+export type PostCommitCoalesceMode = 'last-wins' | 'first-wins';
+
+/**
  * Identifies the transaction frames that were open at one moment, so work registered *later* with
  * {@link DatabaseProviderBase.RunAfterCommit} is tied to the transaction it came from rather than to
  * whatever transaction happens to be open when it registers.
@@ -173,6 +182,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     private static _nextProviderInstanceId = 1;
     private readonly _providerInstanceId = DatabaseProviderBase._nextProviderInstanceId++;
     private _transactionEpoch = 0;
+    private readonly _detachedCoalescedTasks = new Map<string, { Task: PostCommitTask; Description: string }>();
+    private _detachedCoalesceScheduled = false;
 
     /**
      * Whether the calling async scope is part of this provider's ambient transaction.
@@ -395,6 +406,58 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
+     * Enqueues post-commit work coalesced by `coalesceKey`.
+     *
+     * Outside an open transaction (on transactional providers) or on non-transactional providers,
+     * registrations sharing a `coalesceKey` within the same microtask turn collapse per `mode`
+     * (`'last-wins'` by default) before flushing once on a microtask. Inside a transaction,
+     * transactional providers bind each registration to the caller's ambient frame (or `token`)
+     * so rolled-back savepoints drop their entries cleanly while surviving entries coalesce at commit.
+     */
+    public ScheduleAfterCommit(
+        coalesceKey: string,
+        task: PostCommitTask,
+        description: string = 'post-commit task',
+        token?: PostCommitToken,
+        mode: PostCommitCoalesceMode = 'last-wins',
+    ): void {
+        if (!coalesceKey) {
+            this.RunAfterCommit(task, description, token);
+            return;
+        }
+        this.EnqueueDetachedCoalescedTask(coalesceKey, task, description, mode);
+    }
+
+    /** Runs a detached post-commit task safely; transactional subclasses detach transaction affinity here. */
+    protected ExecuteDetachedPostCommitTask(task: PostCommitTask, description: string): void {
+        void this.RunPostCommitTaskSafely(task, description);
+    }
+
+    /** Coalesces detached post-commit registrations onto a single microtask flush per turn. */
+    protected EnqueueDetachedCoalescedTask(
+        coalesceKey: string,
+        task: PostCommitTask,
+        description: string,
+        mode: PostCommitCoalesceMode,
+    ): void {
+        if (mode !== 'first-wins' || !this._detachedCoalescedTasks.has(coalesceKey)) {
+            this._detachedCoalescedTasks.set(coalesceKey, { Task: task, Description: description });
+        }
+        if (this._detachedCoalesceScheduled) {
+            return;
+        }
+        this._detachedCoalesceScheduled = true;
+        queueMicrotask(() => {
+            const entries = [...this._detachedCoalescedTasks.values()];
+            this._detachedCoalescedTasks.clear();
+            this._detachedCoalesceScheduled = false;
+            for (const entry of entries) {
+                this.ExecuteDetachedPostCommitTask(entry.Task, entry.Description);
+            }
+        });
+    }
+
+    /**
      * Await one post-commit task, logging (never rethrowing) its failure. Shared by the immediate
      * path of {@link RunAfterCommit} and by subclasses that drain a queue after commit.
      */
@@ -578,6 +641,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * @param recordPKValue The primary key value to find
      */
     protected abstract BuildChildDiscoverySQL(childEntities: EntityInfo[], recordPKValue: string): string;
+
+    /**
+     * Parameterized counterpart to {@link BuildChildDiscoverySQL}. Defaults to calling
+     * {@link BuildChildDiscoverySQL} with no parameters for backward compatibility with subclasses
+     * and test doubles; dialect providers override to emit a bound key parameter.
+     */
+    protected BuildChildDiscoveryParameterizedSQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string
+    ): { sql: string; parameters?: unknown[] } {
+        return { sql: this.BuildChildDiscoverySQL(childEntities, recordPKValue) };
+    }
 
     /**
      * Builds a batched UNION ALL query probing all `childEntities`' `BaseView`s for a set
@@ -933,10 +1008,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return null;
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return null;
 
-        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
+        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
         if (results && results.length > 0 && results[0].EntityName) {
             return { ChildEntityName: results[0].EntityName };
         }
@@ -961,10 +1036,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return [];
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return [];
 
-        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
+        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
         if (results && results.length > 0) {
             return results
                 .filter((r) => r.EntityName)
@@ -1132,11 +1207,43 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      */
     public async GetRecordChanges(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo): Promise<RecordChange[]> {
         try {
-            const safeEntityName = entityName.replace(/'/g, "''");
-            const safeRecordID = compositeKey.ToConcatenatedString().replace(/'/g, "''");
+            const safeEntityName = EscapeSQLString(entityName);
+            const safeRecordID = EscapeSQLString(compositeKey.ToConcatenatedString());
             const schema = this.MJCoreSchemaName;
             const sSQL = `SELECT * FROM ${this.QuoteSchemaAndView(schema, 'vwRecordChanges')} WHERE ${this.QuoteIdentifier('Entity')}='${safeEntityName}' AND ${this.QuoteIdentifier('RecordID')}='${safeRecordID}' ORDER BY ${this.QuoteIdentifier('ChangedAt')} DESC`;
-            return this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            const rows = await this.ExecuteSQL<RecordChange>(sSQL, undefined, undefined, contextUser);
+            if (!rows || rows.length === 0) {
+                return rows;
+            }
+            const hooks = GetDataHooks<PostRunViewHook>('PostRunView');
+            if (hooks.length === 0) {
+                return rows;
+            }
+            const effectiveUser = contextUser ?? this.CurrentUser;
+            const hookParams = {
+                EntityName: 'MJ: Record Changes',
+                ExtraFilter: `Entity='${safeEntityName}' AND RecordID='${safeRecordID}'`,
+                ResultType: 'simple' as const,
+            };
+            let hookResult: RunViewResult<RecordChange> = {
+                Success: true,
+                Results: rows,
+                RowCount: rows.length,
+                TotalRowCount: rows.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+            for (const hook of hooks) {
+                hookResult = (await hook(hookParams, hookResult, effectiveUser, this)) as RunViewResult<RecordChange>;
+                if (!hookResult.Success) {
+                    LogError(
+                        `DatabaseProviderBase.GetRecordChanges: PostRunView hook failed for '${entityName}' (${compositeKey.ToConcatenatedString()}): ${hookResult.ErrorMessage || 'unknown error'}`,
+                    );
+                    return [];
+                }
+            }
+            return hookResult.Results ?? [];
         } catch (e) {
             LogError(e);
             throw e;
@@ -1561,6 +1668,27 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
+     * The `TransactionGroup` counterpart of {@link CheckUpdateConcurrency}, called when an UPDATE is
+     * queued into a group. The values the check compares (each changed field's baseline and new
+     * value) are captured now, when the save's SQL is generated; the returned function performs the
+     * locked row read and comparison later, inside the group's transaction before any of the
+     * group's statements run.
+     *
+     * The returned function resolves `true` when the save may proceed, or `false` when it is
+     * rejected (after populating `entityResult` the same way {@link CheckUpdateConcurrency} does).
+     *
+     * Default: `null`, meaning no check (and no extra work at submit).
+     */
+    protected PrepareQueuedUpdateConcurrencyCheck(
+        _entity: BaseEntity,
+        _user: UserInfo,
+        _options: EntitySaveOptions,
+        _entityResult: BaseEntityResult,
+    ): (() => Promise<boolean>) | null {
+        return null;
+    }
+
+    /**
      * Awaited immediately after the save SQL succeeds (inside direct `Save()`'s
      * {@link EntityTransactionScope} before commit, or inside a `TransactionGroup` item's completion
      * callback after hydrating DB-generated PKs and before {@link OnAfterSaveExecute}) when
@@ -1669,8 +1797,13 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 user?.ID ?? '',
                 options.ISAActiveChildEntityName,
                 undefined,
-                entity.CloneContext ? 'Clone' : 'Internal',
-                entity.CloneContext ? SerializeCloneChangeContext(entity.CloneContext) : null,
+                entity.CloneContext ? 'Clone' : entity.SyncContext ? 'Sync' : 'Internal',
+                entity.CloneContext
+                    ? SerializeCloneChangeContext(entity.CloneContext)
+                    : entity.SyncContext
+                      ? SerializeSyncChangeContext(entity.SyncContext)
+                      : null,
+                entity.SyncContext?.IntegrationID ?? null,
             );
         }
         return null;
@@ -1702,6 +1835,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildSaveExecuteOptions(entity: BaseEntity, sqlDetails: SaveSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields,
             description: `Save ${entity.EntityInfo.Name}`,
         };
         // Always offer the record-change-free form to the SQL logger, not only when the
@@ -1734,6 +1868,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildDeleteExecuteOptions(entity: BaseEntity, sqlDetails: DeleteSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
+            // Deleting a non-audited parent with CascadeDeletes === true invokes spUpdate* on
+            // child entities (to null nullable FKs) which may themselves track __mj_UpdatedByUserID.
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields || entity.EntityInfo.CascadeDeletes,
             description: `Delete ${entity.EntityInfo.Name}`,
         };
         if (entity.EntityInfo.TrackRecordChanges && 'simpleSQL' in sqlDetails) {
@@ -2087,6 +2224,35 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             if (entity && !this.CanUserReadRecordName(entity, contextUser)) {
                 return '';
             }
+            if (entity && IsPostRunViewProtectedEntity(entity.Name)) {
+                if (!contextUser) {
+                    return '';
+                }
+                if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+                    const keyFields = this.RecordNameKeyFieldsOf(entity, compositeKey);
+                    if (!keyFields) {
+                        return '';
+                    }
+                    const pkFilter = compositeKey.KeyValuePairs.map((kv, idx) => {
+                        const col = this.QuoteIdentifier(keyFields[idx].Name);
+                        return `${col} = '${EscapeSQLString(String(kv.Value ?? ''))}'`;
+                    }).join(' AND ');
+                    const visRes = await this.RunView<Record<string, unknown>>(
+                        {
+                            EntityName: entity.Name,
+                            ExtraFilter: pkFilter,
+                            Fields: keyFields.map(f => f.Name),
+                            MaxRows: 1,
+                            SkipTotalRowCount: true,
+                            ResultType: 'simple',
+                        },
+                        contextUser,
+                    );
+                    if (!visRes.Success || !visRes.Results || visRes.Results.length === 0) {
+                        return '';
+                    }
+                }
+            }
             const query = this.BuildEntityRecordNameSQL(entityName, compositeKey, contextUser);
             if (query) {
                 const data = await this.ExecuteSQL<Record<string, unknown>>(query.SQL, query.Parameters, undefined, contextUser);
@@ -2140,6 +2306,32 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     /**************************************************************************/
 
     /**
+     * Return the constraint name when `error` is a unique or primary key violation raised by this
+     * platform's driver ('' when the name cannot be read), otherwise null. The base class knows no
+     * driver, so it returns null and every failure is logged in full.
+     */
+    protected UniqueKeyViolationConstraint(_error: unknown): string | null {
+        return null;
+    }
+
+    /**
+     * Log a failed save on the server. A duplicate key is logged as one line naming the entity and
+     * the constraint: the driver's error carries the whole save batch, and a caller that expects
+     * duplicates (insert, then load the existing row) would otherwise write that batch to the log on
+     * every attempt (#7316). The line leaves out the key values, which the error can echo and the
+     * user may not be allowed to read. Every other failure is logged in full.
+     */
+    private logSaveFailure(error: unknown, entity: BaseEntity): void {
+        const constraint = this.UniqueKeyViolationConstraint(error);
+        if (constraint === null) {
+            LogError(error);
+            return;
+        }
+        const verb = entity.IsSaved ? 'Update' : 'Create';
+        LogError(`${verb} of a '${entity.EntityInfo.Name}' record failed: duplicate key (constraint ${constraint || 'not named'}). The save SQL is left out of this line; the caller's result has the error.`);
+    }
+
+    /**
      * Saves an entity record — the full orchestration flow shared by all DB providers.
      *
      * 1. Permission & dirty-state checks
@@ -2151,6 +2343,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * 7. Post-save cleanup via OnSaveCompleted hook (ISA propagation, etc.)
      */
     public async Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
+        // Explicit user ALWAYS wins over ambient RLS identity (Carry-over Item 2): whether a
+        // save runs outside HTTP middleware, as System inside an end-user's request, or as an
+        // end-user inside a System job, bind `user` for the duration of the save so internal SQL
+        // and post-commit RunAfterCommit callbacks run under `user` and restore the outer scope.
+        const ambientUser = RLSSessionContext.Instance.GetAmbientUser();
+        if (user && (!ambientUser || !UUIDsEqual(ambientUser.ID, user.ID))) {
+            return RLSSessionContext.Instance.RunWithUser(user, () => this.saveWithBoundContext(entity, user, options));
+        }
+        return this.saveWithBoundContext(entity, user, options);
+    }
+
+    private async saveWithBoundContext(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
         const entityResult = new BaseEntityResult();
         let autoNumberTxScope: EntityTransactionScope | null = null;
         let autoNumberTxCommitted = false;
@@ -2375,15 +2579,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
                 if (entity.TransactionGroup && !bReplay) {
                     // ---- Transaction Group path ----
-                    if (
-                        !bNewRecord &&
-                        !bReplay &&
-                        (options?.ConcurrencyBaseline !== undefined || options?.ConcurrencyCheck === 'enforce')
-                    ) {
-                        LogWarning(
-                            `DatabaseProviderBase.Save: entity "${entity.EntityInfo.Name}" is queued in a TransactionGroup; per-save concurrency checking (ConcurrencyBaseline / ConcurrencyCheck: 'enforce') is bypassed for TransactionGroup items.`,
-                        );
-                    }
+                    // Captured before GenerateSaveSQL, matching the direct path, which checks
+                    // before it generates the update.
+                    const concurrencyCheck = bNewRecord
+                        ? null
+                        : this.PrepareQueuedUpdateConcurrencyCheck(entity, user, options, entityResult);
                     let sqlDetails = await this.GenerateSaveSQL(entity, bNewRecord, user, options);
                     const preSaveValues = capturePreSaveValues();
                     entity.RaiseReadyForTransaction();
@@ -2485,6 +2685,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 groupAssignedFields = [];
                             }
                         };
+                    }
+                    if (concurrencyCheck) {
+                        txItem.CheckBeforeSubmit = concurrencyCheck;
                     }
                     entity.TransactionGroup.AddTransaction(txItem);
                     return true;
@@ -2626,9 +2829,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             entityResult.EndedAt = new Date();
             // A constraint error can echo column values, including the stored value of a column
             // this user may not read (a unique index spanning it). The caller gets the message
-            // without them; the server log keeps the original.
+            // without them. logSaveFailure writes the original to the server log, except for a
+            // duplicate key, which it logs as one line without the key values.
             entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
-            LogError(e);
+            this.logSaveFailure(e, entity);
             throw e;
         } finally {
             if (transactionPreprocessingRegistered && !transactionReadyRaised) {
@@ -2648,6 +2852,14 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * 6. After-delete actions via OnAfterDeleteExecute hook
      */
     public async Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
+        const ambientUser = RLSSessionContext.Instance.GetAmbientUser();
+        if (user && (!ambientUser || !UUIDsEqual(ambientUser.ID, user.ID))) {
+            return RLSSessionContext.Instance.RunWithUser(user, () => this.deleteWithBoundContext(entity, options, user));
+        }
+        return this.deleteWithBoundContext(entity, options, user);
+    }
+
+    private async deleteWithBoundContext(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
         const entityResult = new BaseEntityResult();
         let transactionPreprocessingRegistered = false;
         let transactionReadyRaised = false;
@@ -3014,7 +3226,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             auditLog.Set('UserID', user.ID);
             auditLog.Set('AuditLogTypeID', auditLogType.ID);
             auditLog.Set('Status', status?.trim().toLowerCase() === 'success' ? 'Success' : 'Failed');
-            auditLog.Set('EntityID', entityId);
+            if (entityId && entityId.trim().length > 0) auditLog.Set('EntityID', entityId);
             if (recordId != null) auditLog.Set('RecordID', recordId);
             if (authorization) auditLog.Set('AuthorizationID', authorization.ID);
             if (details) auditLog.Set('Details', details);
@@ -3151,8 +3363,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         user: UserInfo,
         restoreContext?: RestoreContext | null,
         cloneContext?: CloneContext | null,
+        syncContext?: SyncContext | null,
     ): Promise<unknown[] | undefined> {
-        const sqlResult = this.BuildRecordChangeSQL(newData, oldData, entityName, recordID, entityInfo, type, user, restoreContext, cloneContext);
+        const sqlResult = this.BuildRecordChangeSQL(newData, oldData, entityName, recordID, entityInfo, type, user, restoreContext, cloneContext, syncContext);
         if (sqlResult) {
             return await this.ExecuteSQL(sqlResult.sql, sqlResult.parameters ?? undefined, undefined, user);
         }
@@ -3173,7 +3386,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
     /**
      * Builds the dialect-agnostic payload for a RecordChange row from the
-     * entity's old/new data and an optional restore or clone context. Concrete
+     * entity's old/new data and an optional restore, clone, or sync context. Concrete
      * providers consume the returned payload to render their dialect-specific
      * SQL (SQL Server EXEC, PostgreSQL INSERT, etc.).
      *
@@ -3199,6 +3412,11 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      *   `DiffObjects`. Defaults to single quote.
      * @param cloneContext When non-null, populates `source='Clone'` and the
      *   structured `changeContext` JSON payload.
+     * @param skipFullRecordJSON When true (because the dialect builds `FullRecordJSON` in SQL
+     *   from the returned row), skips `EscapeQuotesInProperties` and `JSON.stringify` for
+     *   `fullRecordJSON`, returning `''`.
+     * @param syncContext When non-null, populates `source='Sync'`, `integrationID`,
+     *   and the structured `changeContext` JSON payload.
      */
     protected BuildRecordChangePayload(
         newData: Record<string, unknown> | null,
@@ -3210,9 +3428,12 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         restoreContext?: RestoreContext | null,
         quoteToEscape: string = "'",
         cloneContext?: CloneContext | null,
+        skipFullRecordJSON: boolean = false,
+        syncContext?: SyncContext | null,
     ): RecordChangePayload | null {
-        if (restoreContext && cloneContext) {
-            throw new Error('BuildRecordChangePayload: both restoreContext and cloneContext were provided; an operation cannot be both a restore and a clone');
+        const activeContexts = [restoreContext, cloneContext, syncContext].filter(Boolean).length;
+        if (activeContexts > 1) {
+            throw new Error('BuildRecordChangePayload: restoreContext, cloneContext, and syncContext are mutually exclusive; at most one may be provided');
         }
 
         const isCreateOrDelete = oldData === null || newData === null;
@@ -3225,15 +3446,32 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const changesKeys = changes ? Object.keys(changes) : [];
         if (changesKeys.length === 0 && !isCreateOrDelete) return null;
 
-        const dataForFullJSON = newData ?? oldData;
-        const fullRecordJSON = JSON.stringify(this.EscapeQuotesInProperties(dataForFullJSON, quoteToEscape));
+        let fullRecordJSON = '';
+        if (!skipFullRecordJSON) {
+            const dataForFullJSON = newData ?? oldData;
+            fullRecordJSON = JSON.stringify(this.EscapeQuotesInProperties(dataForFullJSON, quoteToEscape));
+        }
         const changesJSON = changes !== null ? JSON.stringify(changes) : '';
-        const changesDescription = (oldData && newData)
+        const baseChangesDescription = (oldData && newData)
             ? this.CreateUserDescriptionOfChanges(changes!)
             : (!oldData ? 'Record Created' : 'Record Deleted');
+        const impCtx = user?.ImpersonationContext;
+        const changesDescription = impCtx
+            ? `${baseChangesDescription} [Impersonated by ActorUserID=${impCtx.ActorUserID ?? 'unknown'}, APIKeyID=${impCtx.APIKeyID}, Mode=${impCtx.Mode}]`
+            : baseChangesDescription;
 
-        const source: RecordChangeSource = restoreContext ? 'Restore' : cloneContext ? 'Clone' : 'Internal';
-        const changeContext = cloneContext ? SerializeCloneChangeContext(cloneContext) : null;
+        const source: RecordChangeSource = restoreContext
+            ? 'Restore'
+            : cloneContext
+              ? 'Clone'
+              : syncContext
+                ? 'Sync'
+                : 'Internal';
+        const changeContext = cloneContext
+            ? SerializeCloneChangeContext(cloneContext)
+            : syncContext
+              ? SerializeSyncChangeContext(syncContext)
+              : null;
 
         return {
             entityID: entityInfo.ID,
@@ -3247,6 +3485,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             restoredFromID: restoreContext?.SourceChangeID ?? null,
             restoreReason: restoreContext?.Reason ?? null,
             changeContext,
+            integrationID: syncContext?.IntegrationID ?? null,
         };
     }
 
@@ -3268,6 +3507,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      *   `BaseEntity.RestoreContext` immediately before generating SQL.
      * @param cloneContext When non-null, the resulting RecordChange row is
      *   written with `Source='Clone'` and `ChangeContext` JSON provenance.
+     * @param syncContext When non-null, the resulting RecordChange row is
+     *   written with `Source='Sync'`, `IntegrationID`, and `ChangeContext` JSON provenance.
      */
     protected abstract BuildRecordChangeSQL(
         newData: Record<string, unknown> | null,
@@ -3279,6 +3520,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         user: UserInfo,
         restoreContext?: RestoreContext | null,
         cloneContext?: CloneContext | null,
+        syncContext?: SyncContext | null,
     ): { sql: string; parameters?: unknown[] } | null;
 
     /**
@@ -3304,6 +3546,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         extraExecOptions?: Record<string, unknown>,
         source: RecordChangeSource = 'Internal',
         changeContext: string | null = null,
+        integrationID: string | null = null,
     ): Promise<void> {
         const sqlParts: string[] = [];
 
@@ -3335,6 +3578,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     safeUserId,
                     source,
                     changeContext,
+                    integrationID,
                 ));
             }
         }
@@ -3365,6 +3609,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         safeUserId: string,
         source?: RecordChangeSource,
         changeContext?: string | null,
+        integrationID?: string | null,
     ): string;
 
     /**************************************************************************/
@@ -3606,6 +3851,15 @@ export interface ExecuteSQLOptions {
   ignoreLogging?: boolean;
   /** Whether this is a data mutation operation (INSERT/UPDATE/DELETE or SP call that results in any data change) */
   isMutation?: boolean;
+  /**
+   * Explicit per-statement override for lightweight `mj.user_id` session stamping when native RLS
+   * enforcement is `'off'`:
+   * - `true`: target entity actively tracks `__mj_CreatedByUserID` / `__mj_UpdatedByUserID`; stamp `mj.user_id`.
+   * - `false`: target entity does NOT track user-audit columns (e.g. non-audited `Save`/`Delete`); skip stamping.
+   * - `undefined`: raw SQL / unspecified caller — stamp automatically when the SQL is a write statement
+   *   (or `isMutation === true` / inside a transaction) and at least one loaded entity tracks user-audit columns.
+   */
+  stampUserAudit?: boolean;
   /** Simple SQL fallback for loggers to emit logging of a simpler SQL statement that doesn't have extra functionality that isn't important for migrations or other logging purposes. */
   simpleSQLFallback?: string;
   /**

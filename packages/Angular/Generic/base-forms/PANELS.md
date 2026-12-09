@@ -6,7 +6,7 @@ panels to a form via the slot system. -->
 # BaseFormPanel: dynamic slot-based form extensions
 
 Related grids appear on the parent form through the chrome stack in
-[FORMS_ARCHITECTURE_GUIDE.md §7d](../../../guides/FORMS_ARCHITECTURE_GUIDE.md#7d-form-chrome--accordion-left-nav-and-more):
+[FORMS_ARCHITECTURE_GUIDE.md §7d](../../../../guides/FORMS_ARCHITECTURE_GUIDE.md#7d-form-chrome--accordion-left-nav-and-more):
 L1 `inclusion` (`Primary` / `More` / `None`), L2 ranker on Auto leftovers,
 L3 `MJ: Form Chrome Rules`, L4 user order. `None` is not a More item.
 In **left-nav** the rail is Primary contributions (lead band, e.g. Overview)
@@ -274,7 +274,7 @@ The slot system handles 90%+ of "I want to extend this form" cases without the m
 
 ## Form contributions
 
-A form is a list of **contributions**. A related-entity grid is the default contribution when nobody claimed that relationship. Installed OpenApps register panels; ClassFactory discovery is “what is installed.” Full write-up: [`/plans/form-contributions.md`](../../../../plans/form-contributions.md).
+A form is a list of **contributions**. A related-entity grid is the default contribution when nobody claimed that relationship. Installed OpenApps register panels; ClassFactory discovery is “what is installed.” Full write-up: [`/plans/complete/form-contributions.md`](../../../../plans/complete/form-contributions.md).
 
 **CodeGen keeps emitting baked related grids.** Override is runtime:
 

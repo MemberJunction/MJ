@@ -40,6 +40,7 @@
       showArtifactIndicator: showArtifactIndicator
     }"></ng-container>
   } @else if (conversation || HasPreConversationHeader) {
+    @if (!AccessDeniedMessage) {
     <!-- Default header — also renders BEFORE a conversation exists when the
          embedder has pre-conversation chrome to surface (currently just the
          mode picker — agent / share / export / members / artifacts all
@@ -53,38 +54,71 @@
           <button class="sidebar-toggle-btn"
             (click)="sidebarToggleClicked.emit()"
             title="Show conversations">
-            <i class="fas fa-table-columns"></i>
+            <i class="fa-solid fa-table-columns"></i>
           </button>
         }
         @if (conversation) {
           <ng-container *ngTemplateOutlet="titleBar"></ng-container>
-          @if (CurrentOwnerAgent) {
+          @if (HomeThreadAgent; as homeAgent) {
+            <span class="primary-thread-header-badge"
+                  data-testid="primary-thread-header-badge"
+                  [title]="'Your primary conversation with ' + homeAgent.AgentName + ' — routines, wakes, and inbound messages land here'">
+              <i class="fa-solid fa-star" aria-hidden="true"></i>
+              <span>Primary</span>
+            </span>
+          } @else if (CurrentOwnerAgent) {
             <span class="with-chip" [style.--agent-accent]="CurrentOwnerAccentVar">
               <span class="dot" aria-hidden="true"></span>
               <span>with <b>{{ CurrentOwnerAgentName }}</b></span>
             </span>
           }
         }
+        @if (IsSideThread) {
+          <span
+            class="side-thread-privacy-badge"
+            [class.side-thread-privacy-badge--shared]="IsSideThreadExplicitlyShared"
+            data-testid="side-thread-privacy-badge"
+            [title]="IsSideThreadExplicitlyShared ? 'Explicitly shared side thread' : 'Private side conversation — only visible to you unless explicitly shared'">
+            <i class="fa-solid" [class.fa-lock]="!IsSideThreadExplicitlyShared" [class.fa-code-branch]="IsSideThreadExplicitlyShared"></i>
+            <span>{{ IsSideThreadExplicitlyShared ? 'Shared side thread' : 'Private side thread' }}</span>
+          </span>
+        }
         @if (sharedByBadge) {
           <span class="shared-by-badge" [title]="sharedByBadge.fullTooltip">
-            <i class="fas fa-share-nodes"></i>
+            <i class="fa-solid fa-share-nodes"></i>
             <span>Shared by {{ sharedByBadge.display }}</span>
           </span>
         }
         @if (conversation?.ProjectID) {
           <button class="project-tag" (click)="openProjectSelector()" [attr.title]="EffectiveReadOnly ? 'Project' : 'Assign to project'">
-            <i class="fas fa-folder"></i>
+            <i class="fa-solid fa-folder"></i>
             <span>{{ conversation!.Project || 'Project' }}</span>
           </button>
         }
         @if (conversation?.TestRunID) {
           <button class="test-indicator" (click)="viewTestRun(conversation!.TestRunID!)" title="View Test Run">
-            <i class="fas fa-flask"></i>
+            <i class="fa-solid fa-flask"></i>
             <span>Test</span>
           </button>
         }
       </div>
       <div class="chat-actions chat-actions-buttons">
+        @if (ShowThreadSourceFilterButton) {
+          <button mjButton variant="flat" size="sm"
+            type="button"
+            class="thread-source-filter-toggle-btn"
+            data-testid="thread-source-filter-toggle-btn"
+            [class.active]="IsSourceFilterDrawerOpen || SourceFilterMode !== 'all'"
+            [class.has-active-filter]="SourceFilterMode !== 'all'"
+            [attr.aria-expanded]="ShowThreadSourceFilterBar"
+            aria-controls="thread-source-filter-bar"
+            (click)="ToggleSourceFilterDrawer()"
+            [title]="SourceFilterMode !== 'all' ? 'Filter turns (active) — click to change or clear' : 'Filter thread turns by source'">
+            <i class="fa-solid fa-filter" aria-hidden="true"></i>
+            <span class="btn-label">Filter</span>
+            <span class="filter-indicator-dot" [class.filter-indicator-dot--active]="SourceFilterMode !== 'all'" aria-hidden="true"></span>
+          </button>
+        }
         @if (ForkSummaries.length > 0) {
           <button mjButton #forksButton Variant="flat" Size="sm" class="forks-button" [class.active]="ShowForksPopover"
             aria-haspopup="dialog" [attr.aria-expanded]="ShowForksPopover" [attr.aria-controls]="ShowForksPopover ? ForksPopoverID : null"
@@ -96,13 +130,13 @@
         }
         @if (allowPinning && pinnedMessageCount > 0) {
           <button class="pin-chip" [class.active]="showPinsPanel" (click)="TogglePinsPanel()" title="View pinned messages">
-            <i class="fas fa-thumbtack"></i>
+            <i class="fa-solid fa-thumbtack"></i>
             <span class="pin-chip-count">{{ pinnedMessageCount }}</span>
           </button>
         }
         @if (showArtifactIndicator && artifactCountDisplay > 0) {
           <button class="artifact-indicator" (click)="viewArtifacts()" title="View artifacts">
-            <i class="fas fa-cube"></i>
+            <i class="fa-solid fa-cube"></i>
             <span class="artifact-badge">{{ artifactCountDisplay }}</span>
           </button>
         }
@@ -118,41 +152,8 @@
         }
         @if (memberCount > 1) {
           <button class="chat-members" (click)="toggleMembersModal()" title="View members">
-            <i class="fas fa-users"></i>
+            <i class="fa-solid fa-users"></i>
             <span class="members-badge">{{ memberCount }}</span>
-          </button>
-        }
-        @if (!overlayMode && showAgentModePicker && ModePickerTargetAgentId && !EffectiveReadOnly) {
-          <!-- Per-agent mode/quality picker (Draft / Standard / High).
-               Targets the agent the next non-mention message will route
-               to. Auto-hides when that agent has fewer than 2 configured
-               presets. Choice persists per-user, per-agent via
-               UserInfoEngine; emits the picked configuration ID up so
-               <mj-message-input> can forward it on the next route.
-               Hidden in overlayMode (the compact chat overlay): the
-               mode dropdown wastes the narrow top-right space there. -->
-          <mj-conversation-mode-picker
-            [AgentID]="ModePickerTargetAgentId"
-            [Disabled]="isProcessing"
-            (PresetChanged)="OnAgentModePresetChanged($event)">
-          </mj-conversation-mode-picker>
-        }
-        @if (showAgentPicker && conversation) {
-          <!-- Per-conversation default-agent pin. When set, non-mention
-               messages route to this agent instead of Sage. Persists to
-               MJConversationEntity.DefaultAgentID. Hidden when no
-               conversation is loaded or when the embedder disables it. -->
-          <mj-conversation-agent-picker
-            [Conversation]="conversation"
-            [CurrentUser]="currentUser"
-            [AllowedAgentIDs]="AllowedAgentIDs"
-            [Disabled]="EffectiveReadOnly">
-          </mj-conversation-agent-picker>
-        }
-        @if (showExportButton) {
-          <button mjButton variant="flat" size="sm" (click)="exportConversation()" [title]="exportButtonLabel + ' conversation'">
-            <i [class]="exportButtonIcon"></i>
-            <span class="btn-label">{{ exportButtonLabel }}</span>
           </button>
         }
         @if (showShareButton && canShareConversation) {
@@ -160,8 +161,26 @@
             [class.shared]="isShared"
             (click)="shareConversation()"
             [title]="isShared ? 'Manage sharing' : 'Share conversation'">
-            <i class="fas fa-share-nodes"></i>
+            <i class="fa-solid fa-share-nodes"></i>
             <span class="btn-label">Share</span>
+          </button>
+        }
+        @if (HasHeaderOverflowActions) {
+          <button mjButton variant="flat" size="sm"
+            #headerOverflowButton
+            cdkOverlayOrigin
+            #headerOverflowOrigin="cdkOverlayOrigin"
+            type="button"
+            class="chat-header-overflow-btn"
+            data-testid="chat-header-overflow-btn"
+            [class.active]="ShowHeaderOverflowMenu"
+            aria-haspopup="menu"
+            [attr.aria-expanded]="ShowHeaderOverflowMenu"
+            [attr.aria-controls]="ShowHeaderOverflowMenu ? HeaderOverflowMenuId : null"
+            aria-label="More conversation actions"
+            title="More conversation actions"
+            (click)="ToggleHeaderOverflowMenu()">
+            <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
           </button>
         }
         <!-- headerActions slot — ADDITIVE host buttons rendered after the stock
@@ -176,7 +195,53 @@
           }"></ng-container>
         }
       </div>
+      @if (ShowHeaderOverflowMenu && HeaderOverflowOrigin) {
+        <ng-template
+          cdkConnectedOverlay
+          [cdkConnectedOverlayOrigin]="HeaderOverflowOrigin"
+          [cdkConnectedOverlayOpen]="ShowHeaderOverflowMenu"
+          [cdkConnectedOverlayPositions]="HeaderOverflowPositions"
+          [cdkConnectedOverlayPush]="true"
+          [cdkConnectedOverlayHasBackdrop]="true"
+          cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+          (backdropClick)="CloseHeaderOverflowMenu()"
+          (detach)="CloseHeaderOverflowMenu()"
+          (overlayKeydown)="OnHeaderOverflowKeydown($event)">
+          <div
+            [id]="HeaderOverflowMenuId"
+            class="chat-header-overflow-menu"
+            data-testid="chat-header-overflow-menu"
+            role="menu"
+            aria-label="Conversation actions">
+            @if (CanMakeHomeConversationTarget; as makeHomeTarget) {
+              <button
+                type="button"
+                role="menuitem"
+                class="chat-header-overflow-item set-primary-conversation-btn"
+                data-testid="set-primary-conversation-btn"
+                (click)="OnMakeHomeConversationFromOverflow()"
+                [title]="'Set this as your primary conversation with ' + makeHomeTarget.AgentName + ' (redirects future activity only)'">
+                <i class="fa-solid fa-star" aria-hidden="true"></i>
+                <span>Set as primary</span>
+              </button>
+            }
+            @if (showExportButton) {
+              <button
+                type="button"
+                role="menuitem"
+                class="chat-header-overflow-item"
+                data-testid="chat-header-export-menu-item"
+                (click)="OnExportFromOverflow()"
+                [title]="exportButtonLabel + ' conversation'">
+                <i [class]="exportButtonIcon" aria-hidden="true"></i>
+                <span>{{ exportButtonLabel }}</span>
+              </button>
+            }
+          </div>
+        </ng-template>
+      }
     </div>
+    }
   }
 
   <!-- Header title. Main: the conversation name. A fork: the path, the conversation and each parent fork
@@ -269,6 +334,13 @@
             <mj-loading text="Loading conversation..." size="large"></mj-loading>
           </div>
         }
+      } @else if (AccessDeniedMessage) {
+        <div class="conversation-access-denied" data-testid="conversation-access-denied">
+          <mj-empty-state
+            Icon="fa-solid fa-lock"
+            Title="Access Denied"
+            [Message]="AccessDeniedMessage" />
+        </div>
       } @else if ((isNewConversation || !conversationId) && !suppressNewConversationEmptyState) {
         <!-- emptyState slot — when a consumer projects mjChatSlot="emptyState",
              they take over the entire empty-state region (including any send
@@ -280,7 +352,7 @@
              [emptyStateGreeting] string for backwards compatibility. -->
         @if (ReadOnly) {
           <div class="read-only-banner" role="status">
-            <i class="fas fa-eye"></i>
+            <i class="fa-solid fa-eye"></i>
             <span>{{ ReadOnlyMessage || 'You have view-only access to this conversation.' }}</span>
           </div>
         } @else if (slotTemplate('emptyState'); as t) {
@@ -313,6 +385,9 @@
             [maxAttachments]="maxAttachments"
             [maxAttachmentSizeBytes]="maxAttachmentSizeBytes"
             [acceptedFileTypes]="acceptedFileTypes"
+            [ShowAgentModePicker]="!overlayMode && showAgentModePicker && !EffectiveReadOnly"
+            [ModePickerTargetAgentId]="ModePickerTargetAgentId"
+            (AgentModePresetChanged)="OnAgentModePresetChanged($event)"
             (sidebarToggleClicked)="sidebarToggleClicked.emit()"
             (messageSent)="onEmptyStateMessageSent($event)">
           </mj-conversation-empty-state>
@@ -327,7 +402,7 @@
           <div class="chat-input-container">
             @if (ReadOnly) {
               <div class="read-only-banner" role="status">
-                <i class="fas fa-eye"></i>
+                <i class="fa-solid fa-eye"></i>
                 <span>{{ ReadOnlyMessage || 'You have view-only access to this conversation.' }}</span>
               </div>
             } @else {
@@ -367,6 +442,9 @@
                   [maxAttachments]="maxAttachments"
                   [maxAttachmentSizeBytes]="maxAttachmentSizeBytes"
                   [acceptedFileTypes]="acceptedFileTypes"
+                  [ShowAgentModePicker]="!overlayMode && showAgentModePicker && !EffectiveReadOnly"
+                  [ModePickerTargetAgentId]="ModePickerTargetAgentId"
+                  (AgentModePresetChanged)="OnAgentModePresetChanged($event)"
                   (emptyStateSubmit)="onEmptyStateMessageSent($event)">
                 </mj-message-input>
               </div>
@@ -388,19 +466,57 @@
               <mj-loading [text]="uploadingMessage" size="medium"></mj-loading>
             </div>
           }
+          @if (ShowThreadSourceFilterBar) {
+            <div id="thread-source-filter-bar" class="thread-source-filter-bar" role="tablist" aria-label="Filter thread turns by source" data-testid="thread-source-filter-bar">
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'all'"
+                [attr.aria-selected]="SourceFilterMode === 'all'"
+                (click)="SetSourceFilterMode('all')">
+                All
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'chats'"
+                [attr.aria-selected]="SourceFilterMode === 'chats'"
+                (click)="SetSourceFilterMode('chats')">
+                Only my chats
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="source-filter-pill"
+                [class.active]="SourceFilterMode === 'proactive'"
+                [attr.aria-selected]="SourceFilterMode === 'proactive'"
+                (click)="SetSourceFilterMode('proactive')">
+                Only proactive items
+              </button>
+            </div>
+          }
           <div class="chat-messages-container" #scrollContainer (scroll)="checkScroll()" (keydown.escape)="OnViewEscape($event)">
             <mj-conversation-message-list
+              [Provider]="Provider"
               [showEmptyFill]="showEmptyFill"
               [showDateNavigation]="showDateNavigation"
               [showAgentRunDetails]="showAgentRunDetails"
               [showReactions]="showReactions"
               [showMessageRating]="showMessageRating"
+              [ShowCitedSources]="ShowCitedSources"
+              [EnableInlineCitations]="EnableInlineCitations"
+              [CitationTransform]="CitationTransform"
+              [CitedSourcesTemplate]="slotTemplate('citedSources')"
+              [CitedSourcePillTemplate]="slotTemplate('citedSourcePill')"
               [allowPinning]="allowPinning && !EffectiveReadOnly"
               [allowMessageEdit]="allowMessageEdit && !EffectiveReadOnly"
               [allowMessageDelete]="allowMessageDelete && !EffectiveReadOnly"
               [ReadOnly]="EffectiveReadOnly"
               [AllowStopRun]="AllowStopRun"
               [InFlightCount]="InFlightCount"
+              [StoppableDetailIds]="StoppableDetailIds"
               [OpenLinksInNewTab]="OpenLinksInNewTab"
               [assistantDisplayName]="assistantDisplayName"
               [assistantAvatarUrl]="assistantAvatarUrl"
@@ -454,7 +570,7 @@
             @if (showScrollToBottomIcon && DisplayMessages.length > 0) {
               <span class="scroll-to-bottom-icon" style="left: 50%;"
                 (click)="scrollToBottomAnimate()">
-                <i class="fas fa-arrow-down"></i>
+                <i class="fa-solid fa-arrow-down"></i>
               </span>
             }
           </div>
@@ -468,13 +584,13 @@
               </div>
             } @else if (ReadOnly) {
               <div class="read-only-banner" role="status">
-                <i class="fas fa-eye"></i>
+                <i class="fa-solid fa-eye"></i>
                 <span>{{ ReadOnlyMessage || 'You have view-only access to this conversation.' }}</span>
               </div>
             } @else {
               @if (isReadOnlyView) {
                 <div class="read-only-banner" role="status">
-                  <i class="fas fa-eye"></i>
+                  <i class="fa-solid fa-eye"></i>
                   <span>You have view-only access to this conversation.</span>
                 </div>
               }
@@ -509,6 +625,12 @@
                     [defaultAgentId]="defaultAgentId"
                     [conversationDefaultAgentId]="inputRef.conversationId === conversationId ? (conversation?.DefaultAgentID ?? null) : null"
                     [agentConfigurationPresetId]="inputRef.conversationId === conversationId ? ActiveAgentConfigurationPresetId : null"
+                    [Conversation]="inputRef.conversationId === conversationId ? conversation : null"
+                    [ShowAgentPicker]="inputRef.conversationId === conversationId && showAgentPicker && !!conversation"
+                    [ShowAgentModePicker]="inputRef.conversationId === conversationId && !overlayMode && showAgentModePicker && !EffectiveReadOnly"
+                    [ModePickerTargetAgentId]="inputRef.conversationId === conversationId ? ModePickerTargetAgentId : null"
+                    (AgentModePresetChanged)="OnAgentModePresetChanged($event)"
+                    (ConversationAgentChanged)="OnConversationDefaultAgentChanged($event)"
                     [AgentReplyMode]="AgentReplyMode"
                     [AllowedAgentIDs]="AllowedAgentIDs"
                     [MentionPeople]="MentionPeople"
@@ -518,6 +640,7 @@
                     [AgentTurnHandler]="AgentTurnHandler"
                     [AutoNameConversation]="AutoNameConversation"
                     [EnableDecisionRouting]="EnableDecisionRouting"
+                    [EnableEdgePreDiscovery]="EnableEdgePreDiscovery"
                     [inProgressMessageIds]="inputRef.conversationId === conversationId ? inProgressMessageIds : emptyInProgressIds"
                     [disabled]="isProcessing || isReadOnlyView"
                     [ReadOnly]="EffectiveReadOnly"
@@ -794,6 +917,7 @@
   [isVisible]="showExportModal"
   [conversation]="conversation || undefined"
   [Scope]="ExportScope"
+  [ArtifactLink]="ExportArtifactLink"
   [currentUser]="currentUser"
   (cancelled)="onExportModalCancelled()"
   (exported)="onExportModalComplete()">
@@ -823,7 +947,7 @@
       <div class="modal-header">
         <h3>Assign Project</h3>
         <button class="modal-close-btn" (click)="showProjectSelector = false">
-          <i class="fas fa-times"></i>
+          <i class="fa-solid fa-times"></i>
         </button>
       </div>
       <div class="modal-body">
@@ -850,12 +974,12 @@
               [class.active]="showSystemArtifacts"
               (click)="toggleSystemArtifacts()"
               title="Toggle system artifacts visibility">
-              <i class="fas fa-cog"></i>
+              <i class="fa-solid fa-cog"></i>
               <span>{{ showSystemArtifacts ? 'Hide' : 'Show' }} System</span>
             </button>
           }
           <button class="modal-close-btn" (click)="showArtifactsModal = false">
-            <i class="fas fa-times"></i>
+            <i class="fa-solid fa-times"></i>
           </button>
         </div>
       </div>
@@ -873,7 +997,7 @@
             <!-- Main card header - click to open latest version -->
             <div class="artifact-card-header" (click)="openArtifactFromModal(artifact.artifactId)">
               <div class="artifact-modal-icon">
-                <i class="fas fa-file-code"></i>
+                <i class="fa-solid fa-file-code"></i>
               </div>
               <div class="artifact-modal-info">
                 <div class="artifact-modal-title">{{artifact.name}}</div>
@@ -887,12 +1011,12 @@
               </div>
               @if (artifact.versionCount > 1) {
                 <button class="expand-btn" (click)="toggleArtifactExpansion(artifact.artifactId, $event)">
-                  <i class="fas" [class.fa-chevron-down]="expandedArtifactId !== artifact.artifactId"
+                  <i class="fa-solid" [class.fa-chevron-down]="expandedArtifactId !== artifact.artifactId"
                   [class.fa-chevron-up]="expandedArtifactId === artifact.artifactId"></i>
                 </button>
               }
               <div class="artifact-modal-action">
-                <i class="fas fa-external-link-alt"></i>
+                <i class="fa-solid fa-external-link-alt"></i>
               </div>
             </div>
 
@@ -903,7 +1027,7 @@
                   <div class="artifact-version-item" (click)="openArtifactFromModal(artifact.artifactId, version.versionNumber); $event.stopPropagation()">
                     <span class="version-badge">v{{version.versionNumber}}</span>
                     <span class="version-open-text">Open this version</span>
-                    <i class="fas fa-arrow-right"></i>
+                    <i class="fa-solid fa-arrow-right"></i>
                   </div>
                 }
               </div>

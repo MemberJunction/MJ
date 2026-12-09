@@ -22,11 +22,42 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "AIAgentContextItem",
+      "column": "ItemEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "CK_AIAgentContextItem_OneTarget requires one target; clearing ItemEntityID without setting another FK would fail the constraint, so rows targeting the deleted entity are removed."
+    },
+    {
       "table": "AIAgentExample",
       "column": "PrimaryScopeEntityID",
       "nullable": true,
       "action": "delete",
       "reason": "Nulling the scope would widen a record-scoped example to every record of the agent."
+    },
+    {
+      "table": "AIAgentLearningCycleProposal",
+      "column": "AppliedEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared with AppliedRecordID (CK_AIAgentProposal_AppliedPair both-or-neither CHECK) so the proposal history survives without the entity.",
+      "alsoNull": [
+        "AppliedRecordID"
+      ]
+    },
+    {
+      "table": "AIAgentLearningCycleProposal",
+      "column": "PrimaryScopeEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nulling the scope would widen a record-scoped learning cycle proposal to every record of the agent."
+    },
+    {
+      "table": "AIAgentLearningCycleProposalSource",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "CK_ProposalSource_OneTarget requires one source target; clearing SourceEntityID without setting another FK would fail the constraint, so source links targeting the deleted entity are removed."
     },
     {
       "table": "AIAgentNote",
@@ -74,6 +105,16 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "Artifact",
+      "column": "DelegateEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared with DelegateRecordID (CK_Artifact_DelegateBinding both-or-neither CHECK) so the row survives without the entity.",
+      "alsoNull": [
+        "DelegateRecordID"
+      ]
+    },
+    {
       "table": "AuditLog",
       "column": "EntityID",
       "nullable": true,
@@ -93,6 +134,51 @@
       "nullable": true,
       "action": "null",
       "reason": "Nullable reference; cleared so the row survives without the entity."
+    },
+    {
+      "table": "CommunicationEndpointPrincipal",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "CommunicationLog",
+      "column": "EntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared with RecordID (CK_CommunicationLog_PrincipalPair both-or-neither CHECK) so the send history survives without the entity.",
+      "alsoNull": [
+        "RecordID"
+      ]
+    },
+    {
+      "table": "CommunicationPrincipal",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "CommunicationPrincipalPreference",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; a preference is a choice made by a record of the entity and has no meaning without it."
+    },
+    {
+      "table": "CommunicationSenderType",
+      "column": "EntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; the sender type survives unbound."
+    },
+    {
+      "table": "CommunicationSuppression",
+      "column": "EntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Principal-only rows are deleted: they record that a record of the entity opted out, and clearing the pair would violate CK_CommunicationSuppression_Target. Rows that also name an endpoint (a hard bounce or complaint against a principal) are kept with EntityID and RecordID cleared, so the address stays blocked, and their consent audit rows are kept too."
     },
     {
       "table": "CompanyIntegrationEntityMap",
@@ -136,6 +222,16 @@
       ]
     },
     {
+      "table": "ConversationDetail",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable provenance reference; cleared with SourceRecordID so conversation history survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
+    },
+    {
       "table": "DataContextItem",
       "column": "EntityID",
       "nullable": true,
@@ -155,6 +251,20 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "EntityAccessPolicy",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the target entity."
+    },
+    {
+      "table": "EntityAccessPolicy",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would leave an orphaned policy detached from its source entity, so policies sourced by the deleted entity are removed."
     },
     {
       "table": "EntityAction",
@@ -241,6 +351,13 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "EntityIndex",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
       "table": "EntityOrganicKey",
       "column": "EntityID",
       "nullable": false,
@@ -311,6 +428,17 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "FieldSuggestion",
+      "column": "EvidenceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable evidence reference; cleared with EvidenceRecordID and EvidencePassageRef (CK_FieldSuggestion_EvidencePair both-or-neither CHECK) so the suggestion row survives without the entity.",
+      "alsoNull": [
+        "EvidenceRecordID",
+        "EvidencePassageRef"
+      ]
+    },
+    {
       "table": "FileEntityRecordLink",
       "column": "EntityID",
       "nullable": false,
@@ -360,6 +488,13 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "GraphLink",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
       "table": "IdentityClaim",
       "column": "EntityID",
       "nullable": true,
@@ -402,6 +537,13 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "MetadataOverride",
+      "column": "EntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared and marked Status='Orphaned' so override history survives entity retirement for admin triage."
+    },
+    {
       "table": "MLModelScoringBinding",
       "column": "TargetEntityID",
       "nullable": true,
@@ -409,11 +551,59 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "MLScoringRun",
+      "column": "ScopeEntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
       "table": "MLTrainingPipeline",
       "column": "TargetEntityID",
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "NotetakerSession",
+      "column": "HostEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic host reference; cleared with HostRecordID (CK_NotetakerSession_HostPair) so the session survives without the entity.",
+      "alsoNull": [
+        "HostRecordID"
+      ]
+    },
+    {
+      "table": "NotetakerSessionParticipant",
+      "column": "ParticipantEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic participant reference; cleared with ParticipantRecordID (CK_NotetakerSessionParticipant_EntityPair) so the participant row survives without the entity.",
+      "alsoNull": [
+        "ParticipantRecordID"
+      ]
+    },
+    {
+      "table": "NotetakerType",
+      "column": "TargetEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference; cleared so the notetaker type survives without the target entity."
+    },
+    {
+      "table": "PrincipalGroupMember",
+      "column": "PrincipalHierarchyEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to the entity holding a hierarchy closure; cleared so the direct group membership survives without hierarchy expansion."
+    },
+    {
+      "table": "PrincipalGroupMember",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would preserve a ghost membership projected from a deleted entity, so memberships sourced by the deleted entity are removed first."
     },
     {
       "table": "ProcessRunDetail",
@@ -458,6 +648,27 @@
       "reason": "NOT NULL reference; the row cannot exist without the entity."
     },
     {
+      "table": "RecordAccessGrant",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; grants targeting the deleted entity cannot exist without it."
+    },
+    {
+      "table": "RecordAccessGrant",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable provenance reference; clearing SourceEntityID would preserve orphaned grants projected onto surviving Core/sibling entities, so grants sourced by the deleted entity are removed."
+    },
+    {
+      "table": "RecordArtifact",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
       "table": "RecordChange",
       "column": "EntityID",
       "nullable": false,
@@ -484,6 +695,13 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "RecordHierarchyClosure",
+      "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; closure rows for the deleted entity cannot exist without it."
     },
     {
       "table": "RecordLink",
@@ -623,8 +841,35 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "Transcript",
+      "column": "HostEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic host reference; cleared with HostRecordID (CK_Transcript_HostPair) so the transcript survives without the entity.",
+      "alsoNull": [
+        "HostRecordID"
+      ]
+    },
+    {
+      "table": "TranscriptSegment",
+      "column": "SpeakerEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic speaker reference; cleared with SpeakerRecordID (CK_TranscriptSegment_SpeakerPair) so the segment survives without the entity.",
+      "alsoNull": [
+        "SpeakerRecordID"
+      ]
+    },
+    {
       "table": "UserApplicationEntity",
       "column": "EntityID",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "UserConnectedAccountBinding",
+      "column": "TargetEntityID",
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
@@ -677,9 +922,99 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference; the row cannot exist without the entity."
+    },
+    {
+      "table": "WorkActivity",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic source reference; cleared with SourceRecordID so the work activity row survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
     }
   ],
   "dependents": [
+    {
+      "table": "AIAgentContextItem",
+      "column": "AgentExampleID",
+      "references": "AIAgentExample",
+      "nullable": true,
+      "action": "delete",
+      "reason": "CK_AIAgentContextItem_OneTarget requires one target; context items referencing a deleted AIAgentExample row are removed first."
+    },
+    {
+      "table": "AIAgentContextItem",
+      "column": "AgentNoteID",
+      "references": "AIAgentNote",
+      "nullable": true,
+      "action": "delete",
+      "reason": "CK_AIAgentContextItem_OneTarget requires one target; context items referencing a deleted AIAgentNote row are removed first."
+    },
+    {
+      "table": "AIAgentContextItem",
+      "column": "ScopedPromptPartID",
+      "references": "ScopedPromptPart",
+      "nullable": true,
+      "action": "delete",
+      "reason": "CK_AIAgentContextItem_OneTarget requires one target; context items referencing a deleted ScopedPromptPart row are removed first."
+    },
+    {
+      "table": "AIAgentLearningCycleProposal",
+      "column": "AppliedGraphEdgeID",
+      "references": "GraphEdge",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a GraphEdge row this proc deletes; cleared."
+    },
+    {
+      "table": "AIAgentLearningCycleProposal",
+      "column": "AppliedNoteID",
+      "references": "AIAgentNote",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to an AIAgentNote row this proc deletes; cleared."
+    },
+    {
+      "table": "AIAgentLearningCycleProposal",
+      "column": "SupersedesProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable self-reference to an AIAgentLearningCycleProposal row this proc deletes; cleared."
+    },
+    {
+      "table": "AIAgentLearningCycleProposalSource",
+      "column": "ProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first."
+    },
+    {
+      "table": "AIAgentProposalBlindReview",
+      "column": "ProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL 1:1 blind-sample holdout reference to an AIAgentLearningCycleProposal row this proc deletes; deleted first (Decision A50/A52)."
+    },
+    {
+      "table": "AIAgentLearningCycleProposalSource",
+      "column": "SourceGraphEdgeID",
+      "references": "GraphEdge",
+      "nullable": true,
+      "action": "delete",
+      "reason": "CK_ProposalSource_OneTarget requires one source target; proposal source rows referencing a deleted GraphEdge are removed first."
+    },
+    {
+      "table": "AIAgentLearningCycleProposalSource",
+      "column": "SourceNoteID",
+      "references": "AIAgentNote",
+      "nullable": true,
+      "action": "delete",
+      "reason": "CK_ProposalSource_OneTarget requires one source target; proposal source rows referencing a deleted AIAgentNote are removed first."
+    },
     {
       "table": "AIAgentNote",
       "column": "ConsolidatedIntoNoteID",
@@ -687,6 +1022,54 @@
       "nullable": true,
       "action": "null",
       "reason": "Nullable reference to a AIAgentNote row this proc deletes; cleared."
+    },
+    {
+      "table": "AIAgentNote",
+      "column": "OriginProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to an AIAgentLearningCycleProposal row this proc deletes; cleared."
+    },
+    {
+      "table": "AIAgentNoteSource",
+      "column": "NoteID",
+      "references": "AIAgentNote",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to an AIAgentNote row this proc deletes; deleted first."
+    },
+    {
+      "table": "AIAgentNoteSource",
+      "column": "SourceNoteID",
+      "references": "AIAgentNote",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to an AIAgentNote row this proc deletes; deleted first."
+    },
+    {
+      "table": "AISkill",
+      "column": "OriginProposalID",
+      "references": "AIAgentLearningCycleProposal",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to an AIAgentLearningCycleProposal row this proc deletes; cleared."
+    },
+    {
+      "table": "CommunicationConsentAuditLog",
+      "column": "CommunicationPrincipalPreferenceID",
+      "references": "CommunicationPrincipalPreference",
+      "nullable": true,
+      "action": "delete",
+      "reason": "An audit row references exactly one preference or suppression (CK_CommunicationConsentAuditLog_OneSubject), so it cannot be cleared; deleted with the preference."
+    },
+    {
+      "table": "CommunicationConsentAuditLog",
+      "column": "CommunicationSuppressionID",
+      "references": "CommunicationSuppression",
+      "nullable": true,
+      "action": "delete",
+      "reason": "An audit row references exactly one preference or suppression (CK_CommunicationConsentAuditLog_OneSubject), so it cannot be cleared; deleted with the suppression."
     },
     {
       "table": "CompanyIntegrationFieldMap",
@@ -703,6 +1086,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to a CompanyIntegrationEntityMap row this proc deletes; deleted first."
+    },
+    {
+      "table": "EntityCommunicationMessageType",
+      "column": "CommunicationPrincipalID",
+      "references": "CommunicationPrincipal",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a CommunicationPrincipal row this proc deletes; cleared."
     },
     {
       "table": "ErrorLog",
@@ -841,6 +1232,22 @@
       "reason": "NOT NULL reference to a EntityField row this proc deletes; deleted first."
     },
     {
+      "table": "EntityIndexField",
+      "column": "EntityFieldID",
+      "references": "EntityField",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable reference to an EntityField row this proc deletes; deleted rather than nulled because CK_EntityIndexField_ColumnOrExpression forbids both EntityFieldID and Expression being NULL."
+    },
+    {
+      "table": "EntityIndexField",
+      "column": "EntityIndexID",
+      "references": "EntityIndex",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to an EntityIndex row this proc deletes; deleted first (the FK is also ON DELETE CASCADE)."
+    },
+    {
       "table": "QueryField",
       "column": "SourceEntityFieldID",
       "references": "EntityField",
@@ -905,20 +1312,12 @@
       "reason": "Nullable reference to a List row this proc deletes; cleared."
     },
     {
-      "table": "FeatureValue",
-      "column": "MLModelID",
-      "references": "MLModel",
-      "nullable": true,
-      "action": "null",
-      "reason": "Nullable reference to a MLModel row this proc deletes; cleared."
-    },
-    {
       "table": "MLModelScoringBinding",
-      "column": "MLModelID",
-      "references": "MLModel",
+      "column": "MLTrainingPipelineID",
+      "references": "MLTrainingPipeline",
       "nullable": false,
       "action": "delete",
-      "reason": "NOT NULL reference to a MLModel row this proc deletes; deleted first."
+      "reason": "NOT NULL reference to a MLTrainingPipeline row this proc deletes; deleted first."
     },
     {
       "table": "MLTrainingRun",
@@ -959,6 +1358,118 @@
       "nullable": true,
       "action": "null",
       "reason": "Nullable reference to an MLTrainingSnapshot row this proc deletes; cleared."
+    },
+    {
+      "table": "MLModelPublishRecord",
+      "column": "SignOffID",
+      "references": "MLModelPublishRecord",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a MLModelPublishRecord row this proc deletes; cleared."
+    },
+    {
+      "table": "MLModelPublishRecord",
+      "column": "ReplacesModelID",
+      "references": "MLModel",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a MLModel row this proc deletes; cleared."
+    },
+    {
+      "table": "MLModelPublishRecord",
+      "column": "ModelID",
+      "references": "MLModel",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable reference to a MLModel row this proc deletes; deleted first, not cleared: a publish record is ledger evidence about its model, and nulling ModelID would turn a sign-off or publish into a row CK_MLModelPublishRecord_RunLevel refuses."
+    },
+    {
+      "table": "MLModelPublishRecord",
+      "column": "TrainingRunID",
+      "references": "MLTrainingRun",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a MLTrainingRun row this proc deletes; cleared on a record that has a ModelID, which keeps CK_MLModelPublishRecord_Subject satisfied. A run-level refusal (ModelID NULL) is deleted first instead, since clearing its run would break that CHECK."
+    },
+    {
+      "table": "MLModel",
+      "column": "TrainingRunID",
+      "references": "MLTrainingRun",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a MLTrainingRun row this proc deletes; cleared."
+    },
+    {
+      "table": "MLModel",
+      "column": "TrainingSnapshotID",
+      "references": "MLTrainingSnapshot",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to an MLTrainingSnapshot row this proc deletes; cleared."
+    },
+    {
+      "table": "FeatureValue",
+      "column": "MLModelID",
+      "references": "MLModel",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a MLModel row this proc deletes; cleared, after the model's own Source = 'Model' rows are deleted."
+    },
+    {
+      "table": "FeatureValue",
+      "column": "MLModelScoringBindingID",
+      "references": "MLModelScoringBinding",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable reference to a MLModelScoringBinding row this proc deletes; deleted, not cleared: a Model row, or a person's value on a binding with no Record Process, fails CK_FeatureValue_SourceLineage when nulled."
+    },
+    {
+      "table": "FeatureValue",
+      "column": "MLScoringRunID",
+      "references": "MLScoringRun",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable reference to a MLScoringRun row this proc deletes; deleted, not cleared: a Model row fails CK_FeatureValue_SourceLineage when nulled."
+    },
+    {
+      "table": "MLOutputBinding",
+      "column": "ModelID",
+      "references": "MLModel",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to a MLModel row this proc deletes; deleted first."
+    },
+    {
+      "table": "MLScoringRun",
+      "column": "ModelID",
+      "references": "MLModel",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nullable reference to a MLModel row this proc deletes; deleted first, not cleared: CK_MLScoringRun_Model forbids a null model on a run that is not refused."
+    },
+    {
+      "table": "MLScoringRun",
+      "column": "MLModelScoringBindingID",
+      "references": "MLModelScoringBinding",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a MLModelScoringBinding row this proc deletes; cleared."
+    },
+    {
+      "table": "MLMonitoringResult",
+      "column": "ModelID",
+      "references": "MLModel",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to a MLModel row this proc deletes; deleted first."
+    },
+    {
+      "table": "MLMonitoringResult",
+      "column": "ChallengerRunID",
+      "references": "MLTrainingRun",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a MLTrainingRun row this proc deletes; cleared."
     },
     {
       "table": "FeatureValue",
@@ -1036,9 +1547,9 @@
       "table": "FeatureValue",
       "column": "RecordProcessID",
       "references": "RecordProcess",
-      "nullable": false,
+      "nullable": true,
       "action": "delete",
-      "reason": "NOT NULL reference to a RecordProcess row this proc deletes; deleted first."
+      "reason": "Nullable since a Model row carries none; a Pipeline row without its Record Process fails CK_FeatureValue_SourceLineage, so the process's rows are deleted."
     },
     {
       "table": "MLModelScoringBinding",
@@ -1183,6 +1694,14 @@
       "nullable": false,
       "action": "delete",
       "reason": "NOT NULL reference to a UserView row this proc deletes; deleted first."
+    },
+    {
+      "table": "NotetakerSession",
+      "column": "CalendarEventLinkID",
+      "references": "CalendarEventLink",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a CalendarEventLink row this proc deletes; cleared before deleting CalendarEventLink."
     }
   ]
 }

@@ -2,7 +2,8 @@
      [attr.data-message-id]="message.ID"
      [style.--mj-handoff-target]="HandedOffFrom ? TargetAccentVar : null"
      [style.--mj-handoff-source]="HandedOffFrom ? HandedOffFromAccentVar : null"
-     (click)="onMessageBubbleClick($event)">
+     (click)="onMessageBubbleClick($event)"
+     (keydown)="OnMessageBubbleKeydown($event)">
   <div class="message-avatar">
     <div class="avatar-circle" [class.ai-avatar]="isAIMessage" [class.user-avatar]="isUserMessage"
          [class.avatar-has-image]="isAIMessage && effectiveAssistantAvatarUrl !== null">
@@ -46,6 +47,18 @@
         @if (HandedOffFrom.PresetName) {
           <span class="pill pill--target">{{ HandedOffFrom.PresetName }}</span>
         }
+      }
+      @if (SourceProvenanceBadge; as badge) {
+        <span
+          class="message-source-badge"
+          data-testid="message-source-badge"
+          [title]="badge.ContextDetail ? badge.Name + ' — ' + badge.ContextDetail : 'Source: ' + badge.Name">
+          <i [class]="badge.IconClass" aria-hidden="true"></i>
+          <span class="message-source-badge-name">{{ badge.Name }}</span>
+          @if (badge.ContextDetail) {
+            <span class="message-source-badge-detail">· {{ badge.ContextDetail }}</span>
+          }
+        </span>
       }
       <span class="message-time">{{ message.__mj_CreatedAt | date:'short' }}</span>
 
@@ -183,12 +196,22 @@
             <div class="skeleton skeleton--narrow"></div>
           </div>
         } @else {
-          <div class="message-text">
-            <mj-markdown [data]="displayMessage" [enableCollapsibleHeadings]="true" [OpenLinksInNewTab]="OpenLinksInNewTab" (ImageClicked)="OnMarkdownImageClicked($event)"></mj-markdown>
+          <div #messageTextEl class="message-text" [class.collapsed]="IsTextCollapsed">
+            <mj-markdown [data]="displayMessage" [IsStreaming]="IsStreaming || IsInProgressAIMessage" [enableCollapsibleHeadings]="!IsStreaming && !IsInProgressAIMessage" [OpenLinksInNewTab]="OpenLinksInNewTab" (ImageClicked)="OnMarkdownImageClicked($event)"></mj-markdown>
             @if (isMessageEdited) {
               <span class="edited-badge">(edited)</span>
             }
           </div>
+          @if (ShowCollapseToggle) {
+            <button
+              type="button"
+              class="message-collapse-toggle"
+              [attr.aria-expanded]="!IsTextCollapsed"
+              (click)="ToggleTextExpanded()">
+              <span>{{ IsTextCollapsed ? 'Show more' : 'Show less' }}</span>
+              <i class="fa-solid" [class.fa-chevron-down]="IsTextCollapsed" [class.fa-chevron-up]="!IsTextCollapsed" aria-hidden="true"></i>
+            </button>
+          }
         }
 
         @if (Handoff) {
@@ -488,11 +511,21 @@
 
         <!-- Agent Response Form (shown only for last message by owner) -->
         @if (!ReadOnly && isLastMessageInConversation && isConversationOwner && responseForm) {
-          <mj-dynamic-form
-            [FormDefinition]="responseForm"
-            [Disabled]="isProcessing"
-            (FormSubmitted)="onFormSubmitted($event)">
-          </mj-dynamic-form>
+          @if (IsApprovalForm) {
+            <mj-agent-approval-card
+              [FormDefinition]="responseForm"
+              [Provider]="Provider"
+              [CurrentUser]="currentUser"
+              [Disabled]="isProcessing"
+              (ApprovalResolved)="OnApprovalResolved($event)">
+            </mj-agent-approval-card>
+          } @else {
+            <mj-dynamic-form
+              [FormDefinition]="responseForm"
+              [Disabled]="isProcessing"
+              (FormSubmitted)="onFormSubmitted($event)">
+            </mj-dynamic-form>
+          }
         }
 
         <!-- Actionable Commands (shown only for last message by owner) -->
@@ -502,8 +535,23 @@
             [disabled]="isProcessing"
             [isLastMessage]="isLastMessageInConversation"
             [isConversationOwner]="isConversationOwner"
+            [CommandStates]="ActionableCommandStates"
             (commandExecuted)="onCommandExecuted($event)">
           </mj-actionable-commands>
+        }
+
+        <!-- Cited Sources Footer Bar (AI messages with citations; replaceable via mjChatSlot="citedSources") -->
+        @if (IsAIMessage && ShowCitedSources && CitedSources.length > 0) {
+          @if (CitedSourcesTemplate) {
+            <ng-container *ngTemplateOutlet="CitedSourcesTemplate; context: GetCitedSourcesTemplateContext()"></ng-container>
+          } @else {
+            <mj-cited-sources-bar
+              [Provider]="Provider"
+              [Citations]="CitedSources"
+              [PillTemplate]="CitedSourcePillTemplate"
+              (CitationClicked)="OnCitedSourceClicked($event)">
+            </mj-cited-sources-bar>
+          }
         }
       }
 

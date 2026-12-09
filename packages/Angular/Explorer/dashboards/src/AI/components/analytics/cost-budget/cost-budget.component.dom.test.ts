@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { RunViewParams, RunQueryParams } from '@memberjunction/core';
 import { createFakeProvider, useFakeGlobalProvider, query, queryAll, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { MJBadgeComponent, MJCardComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import { AnalyticsCostBudgetComponent } from './cost-budget.component';
 
 /**
@@ -56,7 +57,7 @@ async function render(
   queryRows: (p: RunQueryParams) => unknown[] = () => [],
   viewRows: (p: RunViewParams) => unknown[] = () => []
 ): Promise<ComponentFixture<AnalyticsCostBudgetComponent>> {
-  TestBed.configureTestingModule({ declarations: [AnalyticsCostBudgetComponent], imports: [StubLoadingComponent, StubEmptyStateComponent] });
+  TestBed.configureTestingModule({ declarations: [AnalyticsCostBudgetComponent], imports: [StubLoadingComponent, StubEmptyStateComponent, MJSurfaceComponent, MJCardComponent, MJBadgeComponent] });
   const fixture = TestBed.createComponent(AnalyticsCostBudgetComponent);
   fixture.componentRef.setInput('Provider', createFakeProvider({ RunQueryResults: queryRows, runViewResults: viewRows }));
   fixture.detectChanges(false);

@@ -1,6 +1,16 @@
-import { BaseEngine, BaseEnginePropertyConfig, IMetadataProvider, UserInfo } from "@memberjunction/core";
-import { RegisterForStartup } from "@memberjunction/core";
-import { UUIDsEqual } from "@memberjunction/global";
+import {
+    BaseEngine,
+    BaseEnginePropertyConfig,
+    BaseEntityEvent,
+    EntityPermissionType,
+    IMetadataProvider,
+    LogError,
+    RegisterForStartup,
+    RunView,
+    UserInfo,
+    WellKnownUserSource,
+} from "@memberjunction/core";
+import { IsBrowser, UUIDsEqual } from "@memberjunction/global";
 import {
     MJSearchProviderEntity,
     MJSearchScopeEntity,
@@ -8,8 +18,28 @@ import {
     MJSearchScopeExternalIndexEntity,
     MJSearchScopeEntityEntity,
     MJSearchScopeStorageAccountEntity,
+    MJSearchScopeGraphEntity,
     MJAIAgentSearchScopeEntity,
 } from "../generated/entity_subclasses";
+import type { MJAIAgentSearchScopeEntityType } from "../generated/entities/__mj";
+
+const AI_AGENT_SEARCH_SCOPES_ENTITY = 'MJ: AI Agent Search Scopes';
+const SEARCH_SCOPE_GRAPHS_ENTITY = 'MJ: Search Scope Graphs';
+
+/**
+ * Boolean key written into `MJ: Search Scopes.ScopeConfig` when a scope has ever had a governed
+ * `MJ: Search Scope Graphs` row (Finding 432). Once set to `true`, legacy `ScopeConfig.graphNames`
+ * fallback is permanently disabled for that scope — even if all governed rows are later deleted —
+ * and attempts to save `ScopeConfig.graphNames` on that scope are refused.
+ */
+export const SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY = 'hasGovernedGraphRows';
+
+type AgentSearchScopeSummary = Pick<MJAIAgentSearchScopeEntityType, 'AgentID' | 'Status' | 'Phase' | 'StartAt' | 'EndAt'>;
+type ActiveWindowRecord = {
+    Status?: string | null;
+    StartAt?: Date | string | null;
+    EndAt?: Date | string | null;
+};
 
 /**
  * SearchEngineBase provides cached access to SearchProvider + Search Scope metadata.
@@ -46,7 +76,7 @@ import {
  * // -> { Scope, Providers, ExternalIndexes, Entities, StorageAccounts }
  * ```
  */
-@RegisterForStartup()
+@RegisterForStartup({ deferred: IsBrowser() })
 export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     /**
      * Returns the global singleton instance.
@@ -61,7 +91,117 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     private _scopeExternalIndexes: MJSearchScopeExternalIndexEntity[] = [];
     private _scopeEntities: MJSearchScopeEntityEntity[] = [];
     private _scopeStorageAccounts: MJSearchScopeStorageAccountEntity[] = [];
+    private _scopeGraphs: MJSearchScopeGraphEntity[] = [];
+    private readonly _scopeGraphsLoadFailedByProvider = new WeakMap<IMetadataProvider, boolean>();
+    private _lastScopeGraphsLoadFailed = false;
     private _agentScopes: MJAIAgentSearchScopeEntity[] = [];
+    private agentScopeSummaryCache = new WeakMap<IMetadataProvider, AgentSearchScopeSummary[]>();
+    private agentScopeSummaryInFlight = new WeakMap<IMetadataProvider, Promise<AgentSearchScopeSummary[] | null>>();
+    private agentScopeProbeGeneration = 0;
+
+    protected override async Load(
+        configs: Partial<BaseEnginePropertyConfig>[],
+        provider: IMetadataProvider,
+        forceRefresh: boolean = false,
+        contextUser?: UserInfo
+    ): Promise<void> {
+        if (forceRefresh || !this.Loaded) {
+            this.invalidateAgentScopeSummaryCache();
+        }
+        return super.Load(configs, provider, forceRefresh, contextUser);
+    }
+
+    protected override async HandleIndividualBaseEntityEvent(event: BaseEntityEvent): Promise<boolean> {
+        const entityName = (event.baseEntity?.EntityInfo?.Name ?? event.entityName ?? '').trim().toLowerCase();
+        const changed = event.type === 'save' || event.type === 'delete' || event.type === 'remote-invalidate';
+        if (changed && entityName === AI_AGENT_SEARCH_SCOPES_ENTITY.toLowerCase()) {
+            this.invalidateAgentScopeSummaryCache();
+        }
+        if (changed && entityName === SEARCH_SCOPE_GRAPHS_ENTITY.toLowerCase()) {
+            await this.loadScopeGraphsCache(this.ProviderToUse, this.ContextUser);
+        }
+        return super.HandleIndividualBaseEntityEvent(event);
+    }
+
+    /**
+     * Returns `true` when `agentID` has at least one active search scope assignment matching `phase`
+     * (including `'Both'`). When unloaded (for example on deferred browser startup or selective engine
+     * bootstrap), runs a single lightweight `RunView` over `MJ: AI Agent Search Scopes` cached per
+     * provider so agents with no search scopes skip loading all 7 Search entities.
+     */
+    public async HasActiveAgentScopes(
+        agentID: string,
+        phase?: 'PreExecution' | 'AgentInvoked',
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<boolean> {
+        if (!agentID) return false;
+        const resolvedProvider = provider ?? this.ProviderToUse;
+        if (this.Loaded && resolvedProvider === this.ProviderToUse) {
+            return this.GetAgentScopes(agentID, phase).length > 0;
+        }
+
+        const cached = this.agentScopeSummaryCache.get(resolvedProvider);
+        if (cached !== undefined) {
+            const now = new Date();
+            return cached.some(row => this.matchesAgentScopeRow(row, agentID, phase, now));
+        }
+
+        let pending = this.agentScopeSummaryInFlight.get(resolvedProvider);
+        if (!pending) {
+            pending = this.probeAgentScopeSummaries(resolvedProvider, contextUser).finally(() => {
+                this.agentScopeSummaryInFlight.delete(resolvedProvider);
+            });
+            this.agentScopeSummaryInFlight.set(resolvedProvider, pending);
+        }
+
+        const rows = await pending;
+        if (rows === null) {
+            // Fail open on query error so the caller falls back to full Config().
+            return true;
+        }
+        const now = new Date();
+        return rows.some(row => this.matchesAgentScopeRow(row, agentID, phase, now));
+    }
+
+    private async probeAgentScopeSummaries(
+        resolvedProvider: IMetadataProvider,
+        contextUser?: UserInfo
+    ): Promise<AgentSearchScopeSummary[] | null> {
+        const agentScopesMeta = resolvedProvider.EntityByName(AI_AGENT_SEARCH_SCOPES_ENTITY);
+        if (!agentScopesMeta) {
+            return [];
+        }
+
+        await this.SetupGlobalEventListener();
+        const generation = this.agentScopeProbeGeneration;
+
+        const rv = RunView.FromMetadataProvider(resolvedProvider);
+        const res = await rv.RunView<AgentSearchScopeSummary>(
+            {
+                EntityName: AI_AGENT_SEARCH_SCOPES_ENTITY,
+                ExtraFilter: "[Status] = 'Active'",
+                Fields: ['AgentID', 'Status', 'Phase', 'StartAt', 'EndAt'],
+                ResultType: 'simple',
+            },
+            contextUser
+        );
+        if (!res.Success) {
+            return null;
+        }
+
+        const rows = res.Results ?? [];
+        const rlsExempt = !contextUser || agentScopesMeta.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read);
+        if (rlsExempt && generation === this.agentScopeProbeGeneration) {
+            this.agentScopeSummaryCache.set(resolvedProvider, rows);
+        }
+        return rows;
+    }
+
+    private invalidateAgentScopeSummaryCache(): void {
+        this.agentScopeProbeGeneration++;
+        this.agentScopeSummaryCache = new WeakMap<IMetadataProvider, AgentSearchScopeSummary[]>();
+    }
 
     /**
      * Configures the engine by loading all search provider and scope records from the database.
@@ -114,7 +254,81 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
                 CacheLocal: true,
             }
         ];
+        const resolvedProvider = provider ?? this.ProviderToUse;
+        const shouldReloadScopeGraphs = Boolean(forceRefresh) || !this.Loaded || this.IsScopeGraphsLoadFailed(resolvedProvider);
         await this.Load(configs, provider, forceRefresh, contextUser);
+        if (shouldReloadScopeGraphs) {
+            await this.loadScopeGraphsCache(resolvedProvider, contextUser);
+        }
+    }
+
+    /**
+     * Loads `MJ: Search Scope Graphs` into the shared engine cache (Finding 406).
+     *
+     * On `Database` providers, ALWAYS reads as the server system user (matching Finding 378 in
+     * `GraphEngine.Config`) so a restricted caller's read hook can never poison the shared cache
+     * with a partial list. Never falls back to a caller or to legacy `ScopeConfig.graphNames`:
+     * any system-user resolution or query failure marks {@link ScopeGraphsLoadFailed} = `true`
+     * and empties `_scopeGraphs` so `SearchEngine` fails closed (reaches no graph and surfaces a
+     * diagnostic notice on the result).
+     */
+    private setScopeGraphsLoadFailed(provider: IMetadataProvider | undefined, failed: boolean): void {
+        if (provider) {
+            this._scopeGraphsLoadFailedByProvider.set(provider, failed);
+        }
+        this._lastScopeGraphsLoadFailed = failed;
+    }
+
+    private async loadScopeGraphsCache(provider: IMetadataProvider | undefined, contextUser?: UserInfo): Promise<void> {
+        const resolvedProvider = provider ?? this.ProviderToUse;
+        if (!resolvedProvider?.EntityByName(SEARCH_SCOPE_GRAPHS_ENTITY)) {
+            this._scopeGraphs = [];
+            this.setScopeGraphsLoadFailed(resolvedProvider, false);
+            return;
+        }
+        let loadUser = contextUser;
+        if (resolvedProvider.ProviderType === 'Database') {
+            try {
+                const systemUser = await WellKnownUserSource.Instance.GetSystemUser(resolvedProvider);
+                if (!systemUser) {
+                    LogError('SearchEngineBase: system user could not be resolved for MJ: Search Scope Graphs cache load; failing closed.');
+                    this._scopeGraphs = [];
+                    this.setScopeGraphsLoadFailed(resolvedProvider, true);
+                    return;
+                }
+                loadUser = systemUser;
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`SearchEngineBase: failed resolving system user for MJ: Search Scope Graphs cache load; failing closed: ${msg}`);
+                this._scopeGraphs = [];
+                this.setScopeGraphsLoadFailed(resolvedProvider, true);
+                return;
+            }
+        }
+        try {
+            const rv = RunView.FromMetadataProvider(resolvedProvider);
+            const res = await rv.RunView<MJSearchScopeGraphEntity>(
+                {
+                    EntityName: SEARCH_SCOPE_GRAPHS_ENTITY,
+                    ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
+                },
+                loadUser,
+            );
+            if (!res.Success) {
+                LogError(`SearchEngineBase: failed loading MJ: Search Scope Graphs: ${res.ErrorMessage ?? 'unknown error'}; failing closed.`);
+                this._scopeGraphs = [];
+                this.setScopeGraphsLoadFailed(resolvedProvider, true);
+                return;
+            }
+            this._scopeGraphs = Array.isArray(res.Results) ? res.Results : [];
+            this.setScopeGraphsLoadFailed(resolvedProvider, false);
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`SearchEngineBase: exception loading MJ: Search Scope Graphs; failing closed: ${msg}`);
+            this._scopeGraphs = [];
+            this.setScopeGraphsLoadFailed(resolvedProvider, true);
+        }
     }
 
     // ================================================================
@@ -153,7 +367,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
      */
     public get ActiveScopes(): MJSearchScopeEntity[] {
         const now = new Date();
-        return this.Scopes.filter(s => this.isScopeActiveNow(s, now));
+        return this.Scopes.filter(s => this.isWindowActiveNow(s, now));
     }
 
     /** All scope-provider join rows. */
@@ -174,6 +388,33 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     /** All scope-storage-account rows. */
     public get ScopeStorageAccounts(): MJSearchScopeStorageAccountEntity[] {
         return this.GetConfigData<MJSearchScopeStorageAccountEntity>('_scopeStorageAccounts');
+    }
+
+    /** All scope-graph rows (`MJ: Search Scope Graphs`, D8 / U4). */
+    public get ScopeGraphs(): MJSearchScopeGraphEntity[] {
+        return this._scopeGraphs;
+    }
+
+    /**
+     * `true` when the most recent load of `MJ: Search Scope Graphs` failed for `provider` (Findings 406 & 436).
+     * Keyed per provider so a failure on one provider never poisons another provider in the same process.
+     */
+    public IsScopeGraphsLoadFailed(provider?: IMetadataProvider): boolean {
+        const resolved = provider ?? this.ProviderToUse;
+        if (resolved) {
+            return this._scopeGraphsLoadFailedByProvider.get(resolved) === true;
+        }
+        return this._lastScopeGraphsLoadFailed;
+    }
+
+    /**
+     * `true` when the most recent load of `MJ: Search Scope Graphs` failed on the active provider (Findings 406 & 436).
+     * When `true`, scoped graph retrieval fails closed (reaches no graph, NEVER falls back to
+     * legacy `ScopeConfig.graphNames`) and surfaces a diagnostic notice on both `SearchResult`
+     * and `ExplainScope`.
+     */
+    public get ScopeGraphsLoadFailed(): boolean {
+        return this.IsScopeGraphsLoadFailed(this.ProviderToUse);
     }
 
     /** All agent-scope assignment rows. */
@@ -256,7 +497,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     public GetActiveScopeByID(id: string): MJSearchScopeEntity | undefined {
         const scope = this.GetScopeByID(id);
         if (!scope) return undefined;
-        return this.isScopeActiveNow(scope, new Date()) ? scope : undefined;
+        return this.isWindowActiveNow(scope, new Date()) ? scope : undefined;
     }
 
     /** Find a scope by Name (any status). */
@@ -301,9 +542,17 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
         return this.ScopeStorageAccounts.filter(r => UUIDsEqual(r.SearchScopeID, scopeID));
     }
 
+    /** Graph rows (`MJ: Search Scope Graphs`) for a scope, sorted by `Priority` ascending then `ID`. */
+    public GetGraphsForScope(scopeID: string): MJSearchScopeGraphEntity[] {
+        if (!scopeID) return [];
+        return this.ScopeGraphs
+            .filter(r => UUIDsEqual(r.SearchScopeID, scopeID))
+            .sort((a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0));
+    }
+
     /**
      * Resolve a single scope plus every child collection in one call. Convenience
-     * for SearchEngine so it does one lookup per scope instead of five.
+     * for SearchEngine so it does one lookup per scope instead of six.
      */
     public GetScopeBundle(scopeID: string): ScopeBundle | undefined {
         const scope = this.GetScopeByID(scopeID);
@@ -314,6 +563,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
             ExternalIndexes: this.GetExternalIndexesForScope(scopeID),
             Entities: this.GetEntitiesForScope(scopeID),
             StorageAccounts: this.GetStorageAccountsForScope(scopeID),
+            Graphs: this.GetGraphsForScope(scopeID),
         };
     }
 
@@ -332,15 +582,7 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     ): MJAIAgentSearchScopeEntity[] {
         if (!agentID) return [];
         const now = new Date();
-        return this.AgentScopes.filter(row => {
-            if (!UUIDsEqual(row.AgentID, agentID)) return false;
-            if (row.Status !== 'Active') return false;
-            if (!this.isAgentScopeActiveNow(row, now)) return false;
-            if (phase) {
-                if (row.Phase !== phase && row.Phase !== 'Both') return false;
-            }
-            return true;
-        });
+        return this.AgentScopes.filter(row => this.matchesAgentScopeRow(row, agentID, phase, now));
     }
 
     /**
@@ -359,17 +601,28 @@ export class SearchEngineBase extends BaseEngine<SearchEngineBase> {
     // Time-window helpers
     // ================================================================
 
-    private isScopeActiveNow(scope: MJSearchScopeEntity, now: Date): boolean {
-        if (scope.Status !== 'Active') return false;
-        if (scope.StartAt && scope.StartAt > now) return false;
-        if (scope.EndAt && scope.EndAt < now) return false;
+    private matchesAgentScopeRow(
+        row: AgentSearchScopeSummary,
+        agentID: string,
+        phase: 'PreExecution' | 'AgentInvoked' | undefined,
+        now: Date
+    ): boolean {
+        if (!UUIDsEqual(row.AgentID, agentID)) return false;
+        if (!this.isWindowActiveNow(row, now)) return false;
+        if (phase && row.Phase !== phase && row.Phase !== 'Both') return false;
         return true;
     }
 
-    private isAgentScopeActiveNow(row: MJAIAgentSearchScopeEntity, now: Date): boolean {
+    private isWindowActiveNow(row: ActiveWindowRecord, now: Date): boolean {
         if (row.Status !== 'Active') return false;
-        if (row.StartAt && row.StartAt > now) return false;
-        if (row.EndAt && row.EndAt < now) return false;
+        if (row.StartAt) {
+            const startAt = row.StartAt instanceof Date ? row.StartAt : new Date(row.StartAt);
+            if (startAt > now) return false;
+        }
+        if (row.EndAt) {
+            const endAt = row.EndAt instanceof Date ? row.EndAt : new Date(row.EndAt);
+            if (endAt < now) return false;
+        }
         return true;
     }
 }
@@ -384,4 +637,5 @@ export interface ScopeBundle {
     ExternalIndexes: MJSearchScopeExternalIndexEntity[];
     Entities: MJSearchScopeEntityEntity[];
     StorageAccounts: MJSearchScopeStorageAccountEntity[];
+    Graphs?: MJSearchScopeGraphEntity[];
 }

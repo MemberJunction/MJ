@@ -2339,6 +2339,17 @@
           "lastModified": "2026-09-09T20:02:53.266Z",
           "checksum": "d24aed7008b7b27158d730cb2400b5d420277f60b015da5a4af53c3c0615380d"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T156 - Admin ERD Full Height and Collapsible Resizable Left Rail",
+          "Sequence": 156,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1A83E183-5784-43F3-B6F6-5F6752087D26"
+        }
       }
     ]
   },
@@ -2346,7 +2357,7 @@
     "ID": "71428DF0-78F4-4775-95E5-A52D2B4602D1"
   },
   "sync": {
-    "lastModified": "2026-09-09T20:02:51.450Z",
-    "checksum": "860e534f2b449f68fbee46a79e8eee415bf95fe76fb3ff79874d0a1daa7913d5"
+    "lastModified": "2026-11-12T19:35:46.971Z",
+    "checksum": "d0f2aa943f2e0fb39e602cfdaea058791ad83d67546b846ba524a51c73b9e6d0"
   }
 }

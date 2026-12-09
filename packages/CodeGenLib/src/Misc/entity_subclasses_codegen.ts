@@ -14,7 +14,13 @@ import { configInfo, DbPlatform, MjCoreSchema, ResolveEntityImportPackage, type 
 import { SQLLogging } from './sql_logging';
 import { CodeGenConnection, ResolveCodeGenDatabaseProvider } from '../Database/codeGenDatabaseProvider';
 import { CodeGenReporter } from './codegen-reporter';
-import { NormalizeGeneratedValidatorText, RewriteUUIDComparisons, UUIDS_EQUAL_FUNCTION_NAME } from './validator-text';
+import {
+  NormalizeGeneratedValidatorText,
+  RewriteBinaryLengthAccess,
+  RewriteUUIDComparisons,
+  TRY_BASE64_TO_BYTES_FUNCTION_NAME,
+  UUIDS_EQUAL_FUNCTION_NAME,
+} from './validator-text';
 import { v4 as uuidv4 } from 'uuid';
 import { WriteFileIfChanged } from './file-write';
 import { EmitStats } from './emit-stats';
@@ -245,6 +251,8 @@ export class EntitySubClassGeneratorBase {
       const schemas = [...grouped.keys()].sort((a, b) => ordinalCompare(a, b));
       const schemasDir = path.join(directory, 'entities');
       MakeDir(schemasDir);
+      const standaloneSchemasDir = path.join(directory, 'schemas');
+      MakeDir(standaloneSchemasDir);
 
       const toEmit = SchemasToEmit(schemas, emit.dirtySchemas, (schemaName) =>
         fs.existsSync(path.join(schemasDir, `${SanitizeSchemaFileName(schemaName)}.ts`)),
@@ -258,9 +266,14 @@ export class EntitySubClassGeneratorBase {
       const assembleStarted = Date.now();
       await MapLimit(toEmit, concurrency, async (schemaName) => {
         const schemaEntities = grouped.get(schemaName) ?? [];
-        const content = await this.AssembleEntitySubclassFile(pool, schemaEntities, skipDBUpdate, false);
-        const filePath = path.join(schemasDir, `${SanitizeSchemaFileName(schemaName)}.ts`);
+        const sanitizedSchemaName = SanitizeSchemaFileName(schemaName);
+        const content = await this.AssembleEntitySubclassFile(pool, schemaEntities, skipDBUpdate, false, sanitizedSchemaName);
+        const filePath = path.join(schemasDir, `${sanitizedSchemaName}.ts`);
         this.emitFile(filePath, content, emit.writeIfChanged);
+
+        const schemaContent = this.AssembleSchemaFile(schemaEntities);
+        const schemaFilePath = path.join(standaloneSchemasDir, `${sanitizedSchemaName}.ts`);
+        this.emitFile(schemaFilePath, schemaContent, emit.writeIfChanged);
       });
       EmitStats.AddAssembleMs(Date.now() - assembleStarted);
 
@@ -269,6 +282,7 @@ export class EntitySubClassGeneratorBase {
       if (pruned.length > 0) {
         logStatus(`   Removed ${pruned.length} orphaned entity schema file(s): ${pruned.join(', ')}`);
       }
+      PruneOrphanedSchemaFiles(standaloneSchemasDir, schemas);
 
       const barrel = BuildSchemaBarrel(
         schemas,
@@ -280,6 +294,12 @@ export class EntitySubClassGeneratorBase {
 `,
       );
       this.emitFile(path.join(directory, 'entity_subclasses.ts'), barrel, emit.writeIfChanged);
+
+      const schemaBarrelPath = path.join(directory, 'schemas.ts');
+      if (schemas.length > 0 || fs.existsSync(schemaBarrelPath)) {
+        const schemaBarrel = BuildSchemaBarrel(schemas, 'schemas', '');
+        this.emitFile(schemaBarrelPath, schemaBarrel, emit.writeIfChanged);
+      }
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -316,8 +336,8 @@ export class EntitySubClassGeneratorBase {
     entities: EntityInfo[],
     skipDBUpdate: boolean,
     includeLoadModule: boolean,
+    splitSchemaFileName?: string,
   ): Promise<string> {
-    const zodContent: string = entities.map((entity: EntityInfo) => this.GenerateSchemaAndType(entity)).join('');
     let sContent = '';
     for (const e of entities) {
       sContent += await this.GenerateEntitySubClass(pool, e, false, skipDBUpdate);
@@ -343,7 +363,23 @@ export class EntitySubClassGeneratorBase {
     const peerImportStatements = EntitySubClassGeneratorBase.FormatPeerImportStatements(peerImports).join('');
     const subclassImports = `${baseClassImports}${peerImportStatements}`;
     const usesUUIDsEqual = EntitySubClassGeneratorBase.CallsUUIDsEqual(sContent);
-    return `${this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual)} \n ${subclassImports}${zodContent} \n ${sContent}`;
+    const usesTryBase64ToBytes = EntitySubClassGeneratorBase.CallsTryBase64ToBytes(sContent);
+
+    if (splitSchemaFileName) {
+      // Split-schema emit puts Zod schemas and `*EntityType` aliases in `../schemas/<schema>.js`
+      // so entity subclass files don't pull `zod` into downstream module graphs unnecessarily.
+      const header = this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, false, usesTryBase64ToBytes).trimEnd();
+      const entityTypeNames = entitiesWithPK.map((e) => `${e.ClassName}EntityType`);
+      const typeImport =
+        entityTypeNames.length > 0
+          ? `\nimport type {\n  ${entityTypeNames.join(',\n  ')}\n} from '../schemas/${splitSchemaFileName}.js';`
+          : '';
+      const extraImports = subclassImports ? `\n${subclassImports.trimEnd()}` : '';
+      return `${header}\nexport * from '../schemas/${splitSchemaFileName}.js';${typeImport}${extraImports}${sContent}`;
+    }
+
+    const zodContent: string = entities.map((entity: EntityInfo) => this.GenerateSchemaAndType(entity)).join('');
+    return `${this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, true, usesTryBase64ToBytes)} \n ${subclassImports}${zodContent} \n ${sContent}`;
   }
 
   /** @deprecated Use {@link AssembleEntitySubclassFile}. */
@@ -352,8 +388,19 @@ export class EntitySubClassGeneratorBase {
     entities: EntityInfo[],
     skipDBUpdate: boolean,
     includeLoadModule: boolean,
+    splitSchemaFileName?: string,
   ): Promise<string> {
-    return this.AssembleEntitySubclassFile(pool, entities, skipDBUpdate, includeLoadModule);
+    return this.AssembleEntitySubclassFile(pool, entities, skipDBUpdate, includeLoadModule, splitSchemaFileName);
+  }
+
+  /**
+   * Builds the standalone Zod schema file content for an entity list (e.g. for a database schema).
+   * Contains only `import { z } from "zod";` and the Zod schema definitions and entity types,
+   * without BaseEntity or class registrations.
+   */
+  public AssembleSchemaFile(entities: EntityInfo[]): string {
+    const zodContent: string = entities.map((entity: EntityInfo) => this.GenerateSchemaAndType(entity)).join('');
+    return `import { z } from "zod";\n\n${zodContent}`;
   }
 
   /** Delegates so both generators share one set of defaults; override to change them. */
@@ -369,8 +416,15 @@ export class EntitySubClassGeneratorBase {
   /**
    * @param includeLoadModule - Emit the `loadModule` no-op export.
    * @param usesUUIDsEqual - Import `UUIDsEqual` as well; set when a generated validator in the file calls it.
+   * @param includeZodImport - Import `z` from `zod` (omitted when schemas are emitted to a separate file).
+   * @param usesTryBase64ToBytes - Import `TryBase64ToBytes` as well; set when a generated validator decodes binary field length.
    */
-  public GenerateEntitySubClassFileHeader(includeLoadModule: boolean = true, usesUUIDsEqual: boolean = false): string {
+  public GenerateEntitySubClassFileHeader(
+    includeLoadModule: boolean = true,
+    usesUUIDsEqual: boolean = false,
+    includeZodImport: boolean = true,
+    usesTryBase64ToBytes: boolean = false,
+  ): string {
     const loadModule = includeLoadModule
       ? `
 export const loadModule = () => {
@@ -378,16 +432,23 @@ export const loadModule = () => {
 }
 `
       : '';
+    const zodImport = includeZodImport ? '\nimport { z } from "zod";' : '';
+    const trailing = includeZodImport ? `\n${loadModule}\n    ` : loadModule ? `\n${loadModule}` : '';
+    const globalImports = ['RegisterClass'];
+    if (usesUUIDsEqual) globalImports.push(UUIDS_EQUAL_FUNCTION_NAME);
+    if (usesTryBase64ToBytes) globalImports.push(TRY_BASE64_TO_BYTES_FUNCTION_NAME);
     return `import { BaseEntity, EntitySaveOptions, EntityDeleteOptions, CompositeKey, ValidationResult, ValidationErrorInfo, ValidationErrorType, Metadata, ProviderType, DatabaseProviderBase, RunView } from "@memberjunction/core";
-import { RegisterClass${usesUUIDsEqual ? `, ${UUIDS_EQUAL_FUNCTION_NAME}` : ''} } from "@memberjunction/global";
-import { z } from "zod";
-${loadModule}
-    `;
+import { ${globalImports.join(', ')} } from "@memberjunction/global";${zodImport}${trailing}`;
   }
 
   /** @deprecated Use {@link GenerateEntitySubClassFileHeader}. */
-  public generateEntitySubClassFileHeader(includeLoadModule: boolean = true, usesUUIDsEqual: boolean = false): string {
-    return this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual);
+  public generateEntitySubClassFileHeader(
+    includeLoadModule: boolean = true,
+    usesUUIDsEqual: boolean = false,
+    includeZodImport: boolean = true,
+    usesTryBase64ToBytes: boolean = false,
+  ): string {
+    return this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, includeZodImport, usesTryBase64ToBytes);
   }
 
   /**
@@ -738,7 +799,15 @@ export class ${sClassName} extends ${sBaseClass}<${sClassName}Type> {${relatedRe
 ${fields}
 }
 `;
-      if (includeFileHeader) sRet = this.GenerateEntitySubClassFileHeader(true, EntitySubClassGeneratorBase.CallsUUIDsEqual(sRet)) + sRet;
+      if (includeFileHeader) {
+        sRet =
+          this.GenerateEntitySubClassFileHeader(
+            true,
+            EntitySubClassGeneratorBase.CallsUUIDsEqual(sRet),
+            true,
+            EntitySubClassGeneratorBase.CallsTryBase64ToBytes(sRet),
+          ) + sRet;
+      }
 
       return sRet;
   }
@@ -1060,6 +1129,11 @@ ${fields}
   /** Whether generated class source calls `UUIDsEqual`, so the file header must import it. */
   protected static CallsUUIDsEqual(source: string): boolean {
     return source.includes(`${UUIDS_EQUAL_FUNCTION_NAME}(`);
+  }
+
+  /** Whether generated class source calls `TryBase64ToBytes`, so the file header must import it. */
+  protected static CallsTryBase64ToBytes(source: string): boolean {
+    return source.includes(`${TRY_BASE64_TO_BYTES_FUNCTION_NAME}(`);
   }
 
   /** Quotes a value-list value for the TS union / `z.literal`, escaping it when the field's values are strings. */
@@ -1435,7 +1509,13 @@ ${fields}
         const dialect = pool.Dialect;
         const qi = (n: string) => dialect.QuoteIdentifier(n);
         const lit = (v: string) => dialect.QuoteStringLiteral(v);
-        const utcNow = dialect.CurrentTimestampUTC();
+        const provider = ResolveCodeGenDatabaseProvider(DbPlatform());
+        // GeneratedCode.GeneratedAt is TIMESTAMPTZ on PG: use SpecialDateTimestampUTC (`NOW()`) when the
+        // resolved provider matches the pool dialect, falling back safely for partial test mocks.
+        const utcNow =
+          provider.PlatformKey === dialect.PlatformKey && provider.SpecialDateTimestampUTC
+            ? provider.SpecialDateTimestampUTC
+            : (dialect.PlatformKey === 'postgresql' ? 'NOW()' : dialect.CurrentTimestampUTC());
         const generatedCodeTbl = dialect.QuoteSchema(MjCoreSchema(), 'GeneratedCode');
         const generatedCodeCatsView = dialect.QuoteSchema(MjCoreSchema(), 'vwGeneratedCodeCategories');
         const validatorCodeCategoryID = `(SELECT ${qi('ID')} FROM ${generatedCodeCatsView} WHERE ${qi('Name')}=${lit('CodeGen: Validators')})`;
@@ -1445,7 +1525,6 @@ ${fields}
         if (justGenerated.length > 0) {
           CodeGenReporter.Instance.counter('ai.validatorCalls', justGenerated.length);
         }
-        const provider = ResolveCodeGenDatabaseProvider(DbPlatform());
         for (const v of justGenerated) {
           // only update the DB for the fields that were actually generated/regenerated, otherwise not needed
           const f = entity.Fields.find((f) => f.Name.trim().toLowerCase() === v.fieldName?.trim().toLowerCase());
@@ -1606,12 +1685,18 @@ VALUES (${lit(newGeneratedCodeId)}, ${validatorCodeCategoryID}, ${lit(v.aiModelI
       return null;
     }
     else {
-      // Property names of the UUID fields, so validator comparisons between them use UUIDsEqual (#3984).
+      // Property names of UUID and binary fields, so generated validators use UUIDsEqual (#3984)
+      // and decoded base64 byte length via TryBase64ToBytes for varbinary/bytea columns.
       const uuidFieldNames = new Set((entity.Fields ?? []).filter((ef) => ef.IsUniqueIdentifier).map((ef) => SafeCodeName(ef)));
+      const binaryFieldNames = new Set((entity.Fields ?? []).filter((ef) => ef.IsBinaryFieldType).map((ef) => SafeCodeName(ef)));
       const validationFunctions = validators.map((f) => {
         // output the function text and the function description in a JSDoc block
 
-        const cleansedText = RewriteUUIDComparisons(NormalizeGeneratedValidatorText(f.functionText), uuidFieldNames);
+        const normalizedText = NormalizeGeneratedValidatorText(f.functionText, `${f.functionName} on entity '${entity.Name}'`);
+        const cleansedText = RewriteBinaryLengthAccess(
+          RewriteUUIDComparisons(normalizedText, uuidFieldNames),
+          binaryFieldNames,
+        );
         // next up, format the function text to have proper indentation with 4 spaces preceding the start of each line
         const formattedText = cleansedText.split('\n').map((l) => `    ${l}`).join('\n');
 

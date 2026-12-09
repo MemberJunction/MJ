@@ -1,4 +1,4 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, HostListener, ChangeDetectorRef, ViewChild, ElementRef } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, HostListener, ChangeDetectorRef, ViewChild, ElementRef, Optional } from '@angular/core';
 import { UserInfo } from '@memberjunction/core';
 import {
   MJConversationEntity,
@@ -7,13 +7,16 @@ import {
   UserInfoEngine,
   ResourcePermissionEngine,
   PROJECTS_RESOURCE_TYPE_ID,
-  IsInheritingFolderAccess
+  IsInheritingFolderAccess,
+  CONVERSATION_DELETE_REFUSED_REASON
 } from '@memberjunction/core-entities';
 import { MJDialogService } from '@memberjunction/ng-ui-components';
 import { DialogService } from '../../services/dialog.service';
 import { ConfirmInheritFolderAccess, ConfirmMoveIntoFolder } from '../../utils/folder-move';
 import { NotificationService } from '../../services/notification.service';
 import { ActiveTasksService } from '../../services/active-tasks.service';
+import { HomeConversationService, type HomeConversationAgentInfo } from '../../services/home-conversation.service';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { ProjectFormModalComponent } from '../project/project-form-modal.component';
 import { ConversationGroupBy, ConversationSortBy, ConversationSortDirection } from '../../models/conversation-state.model';
 import {
@@ -112,7 +115,11 @@ interface ListContextMenu {
                       aria-label="Share">
                 <i class="fas fa-user-plus"></i>
               </button>
-              <button class="selection-bar-btn danger" (click)="BarDelete()" title="Delete" aria-label="Delete">
+              <button class="selection-bar-btn danger"
+                      (click)="BarDelete()"
+                      [disabled]="!CanDeleteAny(SelectedIds)"
+                      [title]="CanDeleteAny(SelectedIds) ? 'Delete' : DeleteRefusedReason"
+                      aria-label="Delete">
                 <i class="fas fa-trash"></i>
               </button>
             </div>
@@ -402,11 +409,28 @@ interface ListContextMenu {
         <div class="conversation-info" [title]="conversation.Name + (conversation.Description ? '\n' + conversation.Description : '')">
           <div class="conversation-name">
             {{ conversation.Name }}
+            @if (GetHomeAgent(conversation); as homeAgent) {
+              <span class="primary-thread-badge"
+                    [title]="'Your primary conversation with ' + homeAgent.AgentName"
+                    data-testid="conversation-list-primary-badge">
+                <i class="fa-solid fa-star" aria-hidden="true"></i>
+                <span>Primary</span>
+              </span>
+            }
+            @if (conversation.ParentID) {
+              <span class="side-thread-badge"
+                    [class.side-thread-badge--shared]="IsSideThreadShared(conversation)"
+                    [title]="SideThreadTooltip(conversation)"
+                    data-testid="conversation-list-side-thread-badge">
+                <i class="fas" [class.fa-lock]="!IsSideThreadShared(conversation)" [class.fa-code-branch]="IsSideThreadShared(conversation)"></i>
+                <span>{{ IsSideThreadShared(conversation) ? 'Shared side thread' : 'Private' }}</span>
+              </span>
+            }
             @if (IsSharedWithMe(conversation)) {
               <i class="fas fa-share-nodes shared-indicator"
                  [title]="SharedWithMeTooltip(conversation)"></i>
             }
-            @if (conversation.ProjectID && IsConversationInheritingFolderAccess(conversation)) {
+            @if (!conversation.ParentID && conversation.ProjectID && IsConversationInheritingFolderAccess(conversation)) {
               <i class="fas fa-folder-open shared-indicator inherits-indicator"
                  title="Shown to people with access to its folder: inherits folder access"></i>
             }
@@ -489,6 +513,14 @@ interface ListContextMenu {
                   <i class="fas fa-thumbtack"></i>
                   <span>{{ ContextMenu.conversation?.IsPinned ? 'Unpin' : 'Pin' }}</span>
                 </button>
+                @if (GetMakeHomeTargetForConversation(ContextMenu.conversation); as makeHomeTarget) {
+                  <button class="menu-item"
+                          (click)="ContextMakeHomeConversation(makeHomeTarget.AgentID, makeHomeTarget.AgentName)"
+                          data-testid="context-menu-set-primary">
+                    <i class="fa-solid fa-star"></i>
+                    <span>Set as my primary conversation with {{ makeHomeTarget.AgentName }}</span>
+                  </button>
+                }
               }
               <button class="menu-item" (click)="OpenMoveSubmenu($event)"
                       [disabled]="!CanMoveAny(ContextMenu.targets)"
@@ -520,7 +552,9 @@ interface ListContextMenu {
                 </button>
               }
               <div class="menu-divider"></div>
-              <button class="menu-item danger" (click)="ContextDelete()">
+              <button class="menu-item danger" (click)="ContextDelete()"
+                      [disabled]="!CanDeleteAny(ContextMenu.targets)"
+                      [attr.title]="CanDeleteAny(ContextMenu.targets) ? null : DeleteRefusedReason">
                 <i class="fas fa-trash"></i>
                 <span>{{ ContextMenu.targets.length > 1 ? 'Delete ' + ContextMenu.targets.length : 'Delete' }}</span>
               </button>
@@ -538,15 +572,17 @@ interface ListContextMenu {
               <i class="fas fa-user-plus"></i>
               <span>Share</span>
             </button>
-            <button class="menu-item" (click)="ContextEditFolder($event)">
-              <i class="fas fa-pen"></i>
-              <span>{{ FolderEditLabel }}</span>
-            </button>
-            <div class="menu-divider"></div>
-            <button class="menu-item danger" (click)="ContextDeleteFolder($event)">
-              <i class="fas fa-trash"></i>
-              <span>Delete</span>
-            </button>
+            @if (CanManageFolder(ContextMenu.folder)) {
+              <button class="menu-item" (click)="ContextEditFolder($event)">
+                <i class="fas fa-pen"></i>
+                <span>{{ FolderEditLabel }}</span>
+              </button>
+              <div class="menu-divider"></div>
+              <button class="menu-item danger" (click)="ContextDeleteFolder($event)">
+                <i class="fas fa-trash"></i>
+                <span>Delete</span>
+              </button>
+            }
           }
           @default {
             <button class="menu-item" (click)="ContextNewConversation()">
@@ -719,7 +755,9 @@ interface ListContextMenu {
       margin-left: 2px;
     }
     .section-header {
+      margin: 0;
       padding: 4px 16px;
+      border: none;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -732,14 +770,20 @@ interface ListContextMenu {
     }
     .section-header:hover { background: color-mix(in srgb, var(--conv-list-ink) 8%, transparent); }
     .section-title {
+      margin: 0;
+      padding: 0;
       display: flex;
       align-items: center;
       gap: 6px;
+      color: var(--conv-list-ink);
+      font-size: 13px;
+      font-weight: 500;
     }
     .section-title i {
       font-size: 10px;
     }
     .section-title i:not(.section-icon) {
+      color: currentColor;
       transition: transform 0.2s;
     }
     .section-header.expanded .section-title i:not(.section-icon) { transform: rotate(90deg); }
@@ -814,6 +858,44 @@ interface ListContextMenu {
     .conversation-name { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
     .shared-indicator { font-size: 10px; color: color-mix(in srgb, var(--conv-list-ink) 55%, transparent); flex-shrink: 0; }
     .conversation-item.active .shared-indicator { color: color-mix(in srgb, var(--conv-list-active-ink) 85%, transparent); }
+    .primary-thread-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--mj-brand-primary);
+      background: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
+      border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 26%, transparent);
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+    .primary-thread-badge i { font-size: 9px; }
+    .conversation-item.active .primary-thread-badge {
+      color: var(--conv-list-active-ink);
+      background: color-mix(in srgb, var(--conv-list-active-ink) 18%, transparent);
+      border-color: color-mix(in srgb, var(--conv-list-active-ink) 32%, transparent);
+    }
+    .side-thread-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 500;
+      background: color-mix(in srgb, var(--conv-list-ink) 8%, transparent);
+      color: color-mix(in srgb, var(--conv-list-ink) 75%, transparent);
+      flex-shrink: 0;
+    }
+    .side-thread-badge--shared {
+      background: color-mix(in srgb, var(--conv-list-accent) 16%, transparent);
+      color: var(--conv-list-accent);
+    }
     .conversation-preview { font-size: 12px; color: color-mix(in srgb, var(--conv-list-ink) 50%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .conversation-item.active .conversation-preview { color: color-mix(in srgb, var(--conv-list-active-ink) 80%, transparent); }
     .conversation-meta { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
@@ -966,7 +1048,16 @@ interface ListContextMenu {
       color: var(--mj-status-error);
     }
 
-    .menu-item.danger:hover {
+    .menu-item:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .menu-item:disabled:hover {
+      background: transparent;
+    }
+
+    .menu-item.danger:hover:not(:disabled) {
       background: color-mix(in srgb, var(--mj-status-error) 15%, transparent);
       color: var(--mj-status-error);
     }
@@ -1273,7 +1364,7 @@ interface ListContextMenu {
       padding: 6px 16px;
       font-size: 11px;
       font-style: italic;
-      color: color-mix(in srgb, var(--conv-list-ink) 45%, transparent);
+      color: color-mix(in srgb, var(--conv-list-ink) 75%, transparent);
     }
     .ungrouped-section.drag-over {
       background: color-mix(in srgb, var(--conv-list-accent) 12%, transparent);
@@ -1453,8 +1544,10 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   private selectionAnchorId: string | null = null;
 
   /** Why Share is unavailable, shown on its disabled button. */
-  public readonly ShareRefusedReason = 'Only the owner, or someone with Owner access, can share a conversation';
+  public readonly ShareRefusedReason = 'Only the owner can share a conversation';
 
+  /** Why Delete is unavailable, shown on its disabled buttons. Same rule the server enforces. */
+  public readonly DeleteRefusedReason = CONVERSATION_DELETE_REFUSED_REASON;
   /** Why Folder Share is unavailable, shown on its disabled button. */
   public readonly FolderShareRefusedReason = 'Only the folder owner, or someone with Owner access, can share a folder';
 
@@ -1543,7 +1636,8 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     private notificationService: NotificationService,
     private activeTasksService: ActiveTasksService,
     private mjDialogService: MJDialogService,
-    private cdr: ChangeDetectorRef
+    private cdr: ChangeDetectorRef,
+    @Optional() private homeConversationService?: HomeConversationService
   ) {}
 
   get SearchQuery(): string {
@@ -1617,6 +1711,67 @@ export class ConversationListComponent implements OnInit, OnDestroy {
       this.ConversationIdsWithTasks = conversationIds;
       this.cdr.detectChanges(); // Force change detection to ensure spinner icons update reliably
     });
+
+    if (this.homeConversationService) {
+      if (this.CurrentUser) {
+        void this.homeConversationService.LoadUserHomeConversations(this.CurrentUser);
+      }
+      this.homeConversationService.HomeByAgentId$.pipe(
+        takeUntil(this.destroy$)
+      ).subscribe(() => {
+        this.cdr.detectChanges();
+      });
+    }
+  }
+
+  /** Returns the agent whose primary thread `conversation` serves as, or null. */
+  public GetHomeAgent(conversation: MJConversationEntity | null | undefined): HomeConversationAgentInfo | null {
+    if (!conversation || !this.homeConversationService) {
+      return null;
+    }
+    return this.homeConversationService.GetHomeAgentForConversation(conversation.ID);
+  }
+
+  /**
+   * Returns the target agent if the user can make `conversation` their primary conversation
+   * with that agent (owned, non-archived, and not already that agent's primary thread).
+   */
+  public GetMakeHomeTargetForConversation(
+    conversation: MJConversationEntity | null | undefined
+  ): HomeConversationAgentInfo | null {
+    if (!conversation || !this.homeConversationService || !this.CurrentUser || conversation.IsArchived) {
+      return null;
+    }
+    if (conversation.UserID && !UUIDsEqual(conversation.UserID, this.CurrentUser.ID)) {
+      return null;
+    }
+    const targetAgentId = conversation.DefaultAgentID ?? null;
+    if (!targetAgentId) {
+      return null;
+    }
+    if (this.homeConversationService.IsHomeConversationForAgent(conversation.ID, targetAgentId)) {
+      return null;
+    }
+    const agent = AIEngineBase.Instance.Agents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
+    return {
+      AgentID: agent?.ID ?? targetAgentId,
+      AgentName: agent?.Name?.trim() || 'Agent',
+    };
+  }
+
+  /** Sets the context-menu conversation as the user's primary thread for `agentId`. */
+  public async ContextMakeHomeConversation(agentId: string, agentName: string): Promise<void> {
+    const conv = this.ContextMenu?.conversation;
+    this.CloseContextMenu();
+    if (!conv || !this.homeConversationService) {
+      return;
+    }
+    const res = await this.homeConversationService.SetHomeConversation(agentId, conv.ID);
+    if (res.Success) {
+      this.cdr.detectChanges();
+    } else {
+      await this.dialogService.alert('Unable to Update Primary Conversation', res.Message || `Could not set this as your primary conversation with ${agentName}.`);
+    }
   }
 
   ngOnDestroy() {
@@ -2356,6 +2511,28 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     return this.engine.CanShareConversation(conversation, this.CurrentUser.ID);
   }
 
+  /**
+   * True when at least one of the conversations can be deleted by the current user: they own it,
+   * hold Owner access, or are in the Developer or Integration role. The server enforces the same rule.
+   */
+  public CanDeleteAny(ids: string[]): boolean {
+    return ids.some(id => this.canDelete(this.engine.GetConversation(id)));
+  }
+
+  private canDelete(conversation: MJConversationEntity | undefined): boolean {
+    if (!conversation || !this.CurrentUser) return false;
+    return this.engine.CanDeleteConversation(conversation, this.CurrentUser);
+  }
+
+  /**
+   * True when the current user may rename or delete the folder: they own it, or their folder writes are not
+   * row-filtered. A user whose writes are filtered to their own folders (the UI role) is refused on a Public
+   * folder or someone else's, so those actions are not offered.
+   */
+  public CanManageFolder(folder: MJProjectEntity | null | undefined): boolean {
+    return this.engine.CanManageProject(folder, this.CurrentUser);
+  }
+
   /** True when the current user owns the folder or holds Owner permission on it. */
   public CanShareFolder(folder: MJProjectEntity | null | undefined): boolean {
     if (!folder || !this.CurrentUser) return false;
@@ -2668,6 +2845,10 @@ export class ConversationListComponent implements OnInit, OnDestroy {
   }
 
   async DeleteConversation(conversation: MJConversationEntity): Promise<void> {
+    if (!this.canDelete(conversation)) {
+      await this.dialogService.alert('Cannot Delete', `${this.DeleteRefusedReason}.`);
+      return;
+    }
     try {
       const confirmed = await this.dialogService.confirm({
         title: 'Delete Conversation',
@@ -2713,6 +2894,25 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     const info = this.engine.GetSharedByInfo(conversation.ID);
     if (!info) return 'Shared with you';
     return `Shared by ${info.Email ?? info.Name ?? 'another user'}`;
+  }
+
+  /** True when a `ParentID` side conversation has been explicitly shared with the user. */
+  public IsSideThreadShared(conversation: MJConversationEntity): boolean {
+    if (!conversation.ParentID) return false;
+    return (
+      this.IsSharedWithMe(conversation) ||
+      Boolean(this.engine.IsConversationExplicitlyShared?.(conversation.ID))
+    );
+  }
+
+  /** Tooltip describing privacy/sharing status of a `ParentID` side thread. */
+  public SideThreadTooltip(conversation: MJConversationEntity): string {
+    if (this.IsSideThreadShared(conversation)) {
+      return this.IsSharedWithMe(conversation)
+        ? this.SharedWithMeTooltip(conversation)
+        : 'Explicitly shared side thread';
+    }
+    return 'Private side conversation — hidden from others unless explicitly shared';
   }
 
   ToggleSelectionMode(): void {
@@ -2936,6 +3136,11 @@ export class ConversationListComponent implements OnInit, OnDestroy {
 
     if (count === 0) return;
 
+    if (!this.CanDeleteAny(ids)) {
+      await this.dialogService.alert('Cannot Delete', `${this.DeleteRefusedReason}.`);
+      return;
+    }
+
     const confirmed = await this.dialogService.confirm({
       title: 'Delete Conversations',
       message: `Are you sure you want to delete ${count} conversation${count > 1 ? 's' : ''}? This action cannot be undone.`,
@@ -2966,14 +3171,14 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     count: number
   ): Promise<void> {
     if (result.Failed.length === 0) return;
+    const failedNames = result.Failed.map(f => `"${f.Name}" (${f.Error})`).join(', ');
     if (result.Successful.length === 0) {
       await this.dialogService.alert(
         'Delete Failed',
-        `None of the ${count} conversations could be deleted. They may have already been removed.`
+        `None of the ${count} conversations could be deleted: ${failedNames}`
       );
       return;
     }
-    const failedNames = result.Failed.map(f => `"${f.Name}"`).join(', ');
     await this.dialogService.alert(
       'Partial Success',
       `Deleted ${result.Successful.length} of ${count} conversations.\n\n` +

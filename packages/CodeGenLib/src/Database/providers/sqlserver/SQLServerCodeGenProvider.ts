@@ -1,5 +1,6 @@
 import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode } from '@memberjunction/core';
 import {
+    BuildBoundedConstraintName,
     CodeGenDatabaseProvider,
     CRUDType,
     BaseViewGenerationContext,
@@ -16,7 +17,7 @@ import { configInfo, dbDatabase, MjCoreSchema } from '../../../Config/config';
 import { MSSQLConnection, GetSqlConfig } from '../../../Config/db-connection';
 import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '../../../Misc/status_logging';
 import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '@memberjunction/sqlserver-dataprovider';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { UserCache, GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
 import { ClassifySQLServerDefaultValue } from './sqlServerDefaultValues';
 import { DescribeSQLBatchObject, NormalizeSQLServerRoutineDefinition, SplitSQLServerBatches } from './sqlServerScriptText';
@@ -40,6 +41,91 @@ const ssDialect = new SQLServerDialect();
 export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
     /** Widest key SQL Server accepts for a nonclustered index without failing later writes. */
     private static readonly MAX_NONCLUSTERED_INDEX_KEY_BYTES = 1700;
+    /** SQL Server sysname identifier maximum character length. */
+    private static readonly MAX_IDENTIFIER_LENGTH = 128; // SQL Server sysname identifier limit
+    /** Safe SQL Server expression extracting `mj.user_id` as UNIQUEIDENTIFIER (NULL when unset/invalid). */
+    private static readonly SESSION_USER_EXPRESSION =
+        `TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(CONVERT(NVARCHAR(36), SESSION_CONTEXT(N'mj.user_id')), N''))`;
+
+    /** @inheritdoc */
+    public override get SessionUserExpression(): string {
+        return SQLServerCodeGenProvider.SESSION_USER_EXPRESSION;
+    }
+
+    /** @inheritdoc */
+    public override get UserAuditColumnType(): string {
+        return 'UNIQUEIDENTIFIER';
+    }
+
+    /** @inheritdoc */
+    public override IsSessionUserDefaultEquivalent(actualDefault: string | null | undefined): boolean {
+        if (!actualDefault) return false;
+        const normalized = actualDefault.toLowerCase().replace(/\s+/g, '');
+        return (
+            normalized.includes("session_context(n'mj.user_id')") &&
+            (normalized.includes('try_convert') || normalized.includes('try_cast')) &&
+            normalized.includes('uniqueidentifier') &&
+            normalized.includes('nullif')
+        );
+    }
+
+    /** @inheritdoc */
+    public override AddUserAuditColumnSQL(schema: string, tableName: string, columnName: string, nullable: boolean): string {
+        const nullClause = nullable ? 'NULL' : 'NOT NULL';
+        const dfName = BuildBoundedConstraintName(
+            `DF_${schema}`,
+            tableName,
+            columnName,
+            SQLServerCodeGenProvider.MAX_IDENTIFIER_LENGTH
+        );
+        return `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] UNIQUEIDENTIFIER ${nullClause} CONSTRAINT [${dfName}] DEFAULT (${this.SessionUserExpression})`;
+    }
+
+    /** @inheritdoc */
+    public override AddUserAuditForeignKeySQL(schema: string, tableName: string, columnName: string, mjCoreSchema: string): string {
+        const fkName = BuildBoundedConstraintName(
+            'FK',
+            tableName,
+            columnName,
+            SQLServerCodeGenProvider.MAX_IDENTIFIER_LENGTH
+        );
+        return `ALTER TABLE [${schema}].[${tableName}] ADD CONSTRAINT [${fkName}] FOREIGN KEY ([${columnName}]) REFERENCES [${mjCoreSchema}].[User]([ID]) ON DELETE NO ACTION`;
+    }
+
+    /** @inheritdoc */
+    public override TableHasRowsSQL(schema: string, tableName: string): string {
+        return `SELECT TOP 1 1 AS HasRow FROM [${schema}].[${tableName}]`;
+    }
+
+    /** @inheritdoc */
+    public override ColumnHasNullValuesSQL(schema: string, tableName: string, columnName: string): string {
+        return `SELECT TOP 1 1 AS HasNull FROM [${schema}].[${tableName}] WHERE [${columnName}] IS NULL`;
+    }
+
+    /** @inheritdoc */
+    public override GetUserAuditForeignKeysSQL(
+        entities: ReadonlyArray<{ SchemaName: string; BaseTable: string }>,
+        mjCoreSchema: string
+    ): string {
+        const tableFilter = entities
+            .map(e => `(s.name = '${EscapeSQLString(e.SchemaName)}' AND t.name = '${EscapeSQLString(e.BaseTable)}')`)
+            .join(' OR ');
+        const escapedCore = EscapeSQLString(mjCoreSchema);
+        return `SELECT s.name AS [TABLE_SCHEMA], t.name AS [TABLE_NAME], pc.name AS [COLUMN_NAME]
+FROM sys.foreign_keys fk
+INNER JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+INNER JOIN sys.tables t ON t.object_id = fkc.parent_object_id
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+INNER JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+INNER JOIN sys.tables rt ON rt.object_id = fkc.referenced_object_id
+INNER JOIN sys.schemas rs ON rs.schema_id = rt.schema_id
+INNER JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+WHERE (${tableFilter})
+  AND pc.name IN ('${EntityInfo.CreatedByUserIDFieldName}', '${EntityInfo.UpdatedByUserIDFieldName}')
+  AND rs.name = '${escapedCore}'
+  AND rt.name = 'User'
+  AND rc.name = 'ID'`;
+    }
 
     /** @inheritdoc */
     get Dialect(): SQLDialect {
@@ -83,8 +169,10 @@ export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
         connectionInfo += '/' + cfg.database;
 
         await UserCache.Instance.Refresh(provider);
-        const userMatch = UserCache.Users.find((u) => u?.Type?.trim().toLowerCase() === 'owner');
-        const currentUser = userMatch ?? UserCache.Users[0];
+        const currentUser = GetServerPrincipal();
+        if (!currentUser) {
+            throw new Error('No active system user or Owner found in SQL Server; CodeGen needs one to run as.');
+        }
 
         SucceedSpinner('SQL Server connection initialized: ' + connectionInfo);
         return { provider, connection: conn, currentUser, connectionInfo };
@@ -319,7 +407,8 @@ ${this.trimStatementTerminator(selectSQL)}`;
                 additionalFieldList = '';
                 additionalValueList = '';
                 outputCode = '';
-                selectInsertedRecord = this.buildCRUDReturnSelect(entity, `[${firstKey.Name}] = (SELECT [${firstKey.Name}] FROM @InsertedRow)`);
+                selectInsertedRecord = `DECLARE @__mj_InsertedID UNIQUEIDENTIFIER = (SELECT TOP (1) [${firstKey.Name}] FROM @InsertedRow);\n    ` +
+                    this.buildCRUDReturnSelect(entity, `[${firstKey.Name}] = @__mj_InsertedID`);
             } else {
                 // UUID without DB default: generate via ISNULL(@PK, NEWID()).
                 // PK is added via additionalFieldList; no leading comma — the
@@ -444,8 +533,11 @@ GO${permissions}
         const efParamString = this.generateCRUDParamString(entity.Fields, true);
         const permissions = this.generateCRUDPermissions(entity, spName, 'Update');
         const hasUpdatedAtField = entity.Fields.find(f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.trim().toLowerCase()) !== undefined;
-        const updatedAtTrigger = hasUpdatedAtField ? this.generateTimestampTrigger(entity) : '';
-        const updateFields = this.generateUpdateFieldString(entity.Fields);
+        const hasActiveUpdatedByField =
+            this.IsUserAuditTrackingEnabledForEntity(entity) &&
+            entity.Fields.some(f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.trim().toLowerCase());
+        const updatedAtTrigger = (hasUpdatedAtField || hasActiveUpdatedByField) ? this.generateTimestampTrigger(entity) : '';
+        const updateFields = this.generateUpdateFieldString(entity.Fields, entity);
         const pkWhereClause = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
         const isDatestampsOnly = entity.SaveReturnMode === 'datestamps_only';
         const selectUpdatedRecord = isDatestampsOnly
@@ -581,9 +673,15 @@ GO${permissions}
      */
     generateTimestampTrigger(entity: EntityInfo): string {
         const updatedAtField = entity.Fields.find(f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim());
-        if (!updatedAtField) return '';
+        const updatedByField = this.IsUserAuditTrackingEnabledForEntity(entity)
+            ? entity.Fields.find(f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim())
+            : undefined;
+        if (!updatedAtField && !updatedByField) return '';
 
-        return `
+        const pkJoin = entity.PrimaryKeys.map(k => `_organicTable.[${k.Name}] = I.[${k.Name}]`).join(' AND ');
+
+        if (updatedAtField && !updatedByField) {
+            return `
 ------------------------------------------------------------
 ----- TRIGGER FOR ${EntityInfo.UpdatedAtFieldName} field for the ${entity.BaseTable} table
 ------------------------------------------------------------
@@ -596,15 +694,91 @@ AFTER UPDATE
 AS
 BEGIN
     SET NOCOUNT ON;
+    IF NOT UPDATE([${EntityInfo.UpdatedAtFieldName}])
+    BEGIN
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            ${EntityInfo.UpdatedAtFieldName} = GETUTCDATE()
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin};
+    END
+END;
+GO`;
+        }
+
+        const headerFields: string[] = [];
+        if (updatedAtField) {
+            headerFields.push(EntityInfo.UpdatedAtFieldName);
+        }
+        if (updatedByField) {
+            headerFields.push(EntityInfo.UpdatedByUserIDFieldName);
+        }
+        const userMismatchWhere = `(I.[${EntityInfo.UpdatedByUserIDFieldName}] IS NULL AND @__mj_SessionUserID IS NOT NULL)
+            OR (I.[${EntityInfo.UpdatedByUserIDFieldName}] IS NOT NULL AND @__mj_SessionUserID IS NULL)
+            OR I.[${EntityInfo.UpdatedByUserIDFieldName}] <> @__mj_SessionUserID`;
+
+        const triggerBody = updatedAtField
+            ? `    DECLARE @__mj_SessionUserID UNIQUEIDENTIFIER = ${this.SessionUserExpression};
+    IF NOT UPDATE([${EntityInfo.UpdatedAtFieldName}])
+    BEGIN
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            ${EntityInfo.UpdatedAtFieldName} = GETUTCDATE(),
+            [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin};
+    END
+    ELSE
+    BEGIN
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin}
+        WHERE
+            ${userMismatchWhere};
+    END`
+            : `    DECLARE @__mj_SessionUserID UNIQUEIDENTIFIER = ${this.SessionUserExpression};
     UPDATE
         [${entity.SchemaName}].[${entity.BaseTable}]
     SET
-        ${EntityInfo.UpdatedAtFieldName} = GETUTCDATE()
+        [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
     FROM
         [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
     INNER JOIN
         INSERTED AS I ON
-        ${entity.PrimaryKeys.map(k => `_organicTable.[${k.Name}] = I.[${k.Name}]`).join(' AND ')};
+        ${pkJoin}
+    WHERE
+        ${userMismatchWhere};`;
+
+        return `
+------------------------------------------------------------
+----- TRIGGER FOR ${headerFields.join(' / ')} field(s) for the ${entity.BaseTable} table
+------------------------------------------------------------
+IF OBJECT_ID('[${entity.SchemaName}].[trgUpdate${entity.BaseTableCodeName}]', 'TR') IS NOT NULL
+    DROP TRIGGER [${entity.SchemaName}].[trgUpdate${entity.BaseTableCodeName}];
+GO
+CREATE TRIGGER [${entity.SchemaName}].trgUpdate${entity.BaseTableCodeName}
+ON [${entity.SchemaName}].[${entity.BaseTable}]
+AFTER UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF TRIGGER_NESTLEVEL(@@PROCID) > 1
+        RETURN;
+${triggerBody}
 END;
 GO`;
     }
@@ -614,8 +788,9 @@ GO`;
     /**
      * Generates conditional `CREATE INDEX` statements for all foreign key columns on an entity.
      * Each index uses the naming convention `IDX_AUTO_MJ_FKEY_{Table}_{Column}`, truncated
-     * to 128 characters (SQL Server's identifier length limit). Wraps each statement in an
-     * `IF NOT EXISTS` check against `sys.indexes` to avoid duplicate index creation.
+     * to 128 characters (SQL Server's identifier length limit). Each statement is guarded by an
+     * `IF NOT EXISTS` that skips it when the generated name exists **or** when another unfiltered
+     * index already leads with the column (#6466), so a hand-written index is not duplicated.
      */
     protected tableToken(entity: EntityInfo): string {
         return entity.BaseTableCodeName;
@@ -626,18 +801,49 @@ GO`;
     }
 
     protected formatIndexStatement(entity: EntityInfo, f: EntityFieldInfo, indexName: string): string {
-        // NOTE: the trailing space after the index name below is intentional — it reproduces
-        // the historical output byte-for-byte. `writeFileIfChanged` compares generated file
-        // content, so altering even insignificant whitespace would rewrite every entity's
-        // .index.generated.sql on the next run for no functional gain.
+        // The guard changed once for #6466 (every entity's .index.generated.sql is rewritten on
+        // the first run after it). Keep it stable from here: `writeFileIfChanged` compares
+        // generated file content, so even a whitespace change rewrites every index file.
         return `-- Index for foreign key ${f.Name} in table ${entity.BaseTable}
+-- Skipped when the index exists or another unfiltered index already leads with the column.
 IF NOT EXISTS (
-    SELECT 1
-    FROM sys.indexes
-    WHERE name = '${indexName}' 
-    AND object_id = OBJECT_ID('[${entity.SchemaName}].[${entity.BaseTable}]')
+${this.existingIndexGuard(entity, [f], indexName)}
 )
 CREATE INDEX ${indexName} ON [${entity.SchemaName}].[${entity.BaseTable}] ([${f.Name}]);`;
+    }
+
+    /**
+     * The body of the `IF NOT EXISTS (...)` guard on a generated index (#6466): one row when the
+     * generated name already exists on the table, or when any other enabled, unfiltered index on
+     * the table has `fields` as its leading key columns, in order. Included columns do not count.
+     *
+     * Kept inside ONE `EXISTS (...)` (a `UNION ALL`) so the statement keeps the
+     * `IF NOT EXISTS (...) CREATE INDEX` shape the PostgreSQL migration converter recognizes.
+     */
+    protected existingIndexGuard(entity: EntityInfo, fields: EntityFieldInfo[], indexName: string): string {
+        const table = `OBJECT_ID('[${entity.SchemaName}].[${entity.BaseTable}]')`;
+        const leading = fields
+            .map((f, i) => `(ic.key_ordinal = ${i + 1} AND COL_NAME(ic.object_id, ic.column_id) = '${f.Name.replace(/'/g, "''")}')`)
+            .join(' OR ');
+        return `    SELECT 1
+    FROM sys.indexes
+    WHERE name = '${indexName}'
+    AND object_id = ${table}
+    UNION ALL
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id = ${table}
+    AND i.has_filter = 0
+    AND i.is_disabled = 0
+    AND i.is_hypothetical = 0
+    AND (
+        SELECT COUNT(*)
+        FROM sys.index_columns ic
+        WHERE ic.object_id = i.object_id
+        AND ic.index_id = i.index_id
+        AND ic.is_included_column = 0
+        AND (${leading})
+    ) = ${fields.length}`;
     }
 
     protected softPrimaryKeyIndexPrefix(): string {
@@ -677,11 +883,9 @@ CREATE INDEX ${indexName} ON [${entity.SchemaName}].[${entity.BaseTable}] ([${f.
         return `-- Index for the soft primary key (${fields.map(f => f.Name).join(', ')}) in table ${entity.BaseTable}.
 -- The key is metadata-only — no PRIMARY KEY constraint — so without this the per-record
 -- existence check on the create path scans the whole table.
+-- Skipped when the index exists or another unfiltered index already leads with these columns.
 IF NOT EXISTS (
-    SELECT 1
-    FROM sys.indexes
-    WHERE name = '${indexName}'
-    AND object_id = OBJECT_ID('[${entity.SchemaName}].[${entity.BaseTable}]')
+${this.existingIndexGuard(entity, fields, indexName)}
 )
 CREATE INDEX ${indexName} ON [${entity.SchemaName}].[${entity.BaseTable}] (${cols});`;
     }
@@ -869,12 +1073,17 @@ RETURN
     )
     SELECT TOP 1
         a.[${primaryKey}] AS [RootID],
-        (SELECT MAX([Depth]) FROM CTE_Ancestors) AS [Depth],
-        (SELECT TOP 1 [Path] FROM CTE_Ancestors ORDER BY [Depth] DESC) AS [Path],
-        CAST(CASE WHEN EXISTS (SELECT 1 FROM [${schemaName}].[${tableName}] WHERE [${fieldName}] = @RecordID) THEN 0 ELSE 1 END AS BIT) AS [IsLeaf],
-        (SELECT COUNT(1) FROM [${schemaName}].[${tableName}] WHERE [${fieldName}] = @RecordID) AS [ChildCount]
+        a.[Depth] AS [Depth],
+        a.[Path] AS [Path],
+        CAST(CASE WHEN ch.[ChildCount] > 0 THEN 0 ELSE 1 END AS BIT) AS [IsLeaf],
+        ch.[ChildCount] AS [ChildCount]
     FROM
         CTE_Ancestors a
+    OUTER APPLY (
+        SELECT COUNT(1) AS [ChildCount]
+        FROM [${schemaName}].[${tableName}]
+        WHERE [${fieldName}] = @RecordID
+    ) ch
     WHERE
         a.[${fieldName}] IS NULL OR @ParentID IS NULL
     ORDER BY
@@ -1463,7 +1672,7 @@ GO
         // Then, add all updateable fields with the same prefix
         const sortedFields = SortBySequenceAndCreatedAt(entity.Fields);
         for (const ef of sortedFields) {
-            if (!ef.IsPrimaryKey && !ef.IsVirtual && ef.AllowUpdateAPI && !ef.AutoIncrement && !ef.IsSpecialDateField) {
+            if (!ef.IsPrimaryKey && !ef.IsVirtual && ef.AllowUpdateAPI && !ef.AutoIncrement && !ef.IsSpecialDateField && !ef.IsSpecialUserAuditField) {
                 if (declarations !== '')
                     declarations += '\n    ';
                 declarations += `DECLARE @${varPrefix}_${ef.CodeName} ${ef.SQLFullType}`;
@@ -1526,6 +1735,20 @@ GO
 FROM sys.procedures p
 INNER JOIN sys.schemas s ON s.schema_id = p.schema_id
 WHERE s.name IN (${inList})`;
+    }
+
+    /** @inheritdoc */
+    public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
+        if (schemas.length === 0) return '';
+        const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
+        return `SELECT s.name AS schema_name, t.name AS table_name, i.name AS index_name
+FROM sys.indexes i
+INNER JOIN sys.tables t ON t.object_id = i.object_id
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+WHERE i.type > 0
+  AND i.is_hypothetical = 0
+  AND i.name IS NOT NULL
+  AND s.name IN (${inList})`;
     }
 
     /** @inheritdoc */
@@ -1602,7 +1825,7 @@ WHERE s.name IN (${inList})`;
     override GeneratePreInsertDefaultAssignments(entity: EntityInfo): string {
         const lines: string[] = [];
         for (const ef of entity.Fields) {
-            if (ef.IsPrimaryKey || ef.IsVirtual || !ef.AllowUpdateAPI || ef.AutoIncrement || ef.IsSpecialDateField) {
+            if (ef.IsPrimaryKey || ef.IsVirtual || !ef.AllowUpdateAPI || ef.AutoIncrement || ef.IsSpecialDateField || ef.IsSpecialUserAuditField) {
                 continue;
             }
             if (!ef.HasDefaultValue || !this.isPreInsertDefault(ef)) {
@@ -1821,7 +2044,12 @@ WHERE s.name IN (${inList})`;
 
     /** @inheritdoc */
     addDefaultConstraintSQL(schema: string, tableName: string, columnName: string, defaultExpression: string): string {
-        const constraintName = `DF_${schema}_${CodeNameFromString(tableName)}_${columnName}`;
+        const constraintName = BuildBoundedConstraintName(
+            `DF_${schema}`,
+            tableName,
+            columnName,
+            SQLServerCodeGenProvider.MAX_IDENTIFIER_LENGTH
+        );
         return `ALTER TABLE [${schema}].[${tableName}] ADD CONSTRAINT [${constraintName}] DEFAULT ${defaultExpression} FOR [${columnName}]`;
     }
 
@@ -2053,7 +2281,7 @@ IF OBJECT_ID('tempdb..#__mj__CodeGen__vwForeignKeys') IS NOT NULL DROP TABLE #__
 IF OBJECT_ID('tempdb..#__mj__CodeGen__vwTablePrimaryKeys') IS NOT NULL DROP TABLE #__mj__CodeGen__vwTablePrimaryKeys;
 IF OBJECT_ID('tempdb..#__mj__CodeGen__vwTableUniqueKeys') IS NOT NULL DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
 
-SELECT [column], [table], [schema_name], referenced_table, referenced_column, [referenced_schema]
+SELECT FK_NAME, [column], [table], [schema_name], referenced_table, referenced_column, [referenced_schema]
 INTO #__mj__CodeGen__vwForeignKeys
 FROM [${schema}].[vwForeignKeys];
 
@@ -2070,6 +2298,27 @@ INTO #__mj__CodeGen__vwTableUniqueKeys
 FROM [${schema}].[vwTableUniqueKeys]
 WHERE KeyColumnCount = 1
   AND IsFiltered = 0;
+
+-- A column of a multi-column foreign key is a usable single-column reference only when the column
+-- it references is unique on its own. Joined alone, any other component matches many referenced
+-- rows and the base view's label join multiplies rows, so it gets no related entity.
+DELETE fk
+FROM #__mj__CodeGen__vwForeignKeys fk
+WHERE EXISTS (
+          SELECT 1 FROM #__mj__CodeGen__vwForeignKeys sibling
+          WHERE sibling.FK_NAME = fk.FK_NAME AND sibling.[schema_name] = fk.[schema_name]
+            AND sibling.[table] = fk.[table] AND sibling.[column] <> fk.[column]
+      )
+  AND NOT EXISTS (
+          SELECT 1 FROM #__mj__CodeGen__vwTablePrimaryKeys pk
+          WHERE pk.SchemaName = fk.referenced_schema AND pk.TableName = fk.referenced_table
+            AND pk.ColumnName = fk.referenced_column AND pk.KeyColumnCount = 1
+      )
+  AND NOT EXISTS (
+          SELECT 1 FROM #__mj__CodeGen__vwTableUniqueKeys uk
+          WHERE uk.SchemaName = fk.referenced_schema AND uk.TableName = fk.referenced_table
+            AND uk.ColumnName = fk.referenced_column
+      );
 `;
     }
 
@@ -2120,6 +2369,8 @@ NumberedRows AS (
       IIF(sf.IsVirtual = 1, 0, IIF(sf.FieldName = '${EntityInfo.CreatedAtFieldName}' OR
                                    sf.FieldName = '${EntityInfo.UpdatedAtFieldName}' OR
                                    sf.FieldName = '${EntityInfo.DeletedAtFieldName}' OR
+                                   sf.FieldName = '${EntityInfo.CreatedByUserIDFieldName}' OR
+                                   sf.FieldName = '${EntityInfo.UpdatedByUserIDFieldName}' OR
                                    pk.ColumnName IS NOT NULL, 0, 1)) AllowUpdateAPI,
       sf.IsVirtual,
       sf.IsComputed,
@@ -2200,7 +2451,8 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
      * Executes a SQL file against SQL Server over the shared in-process mssql pool, one `GO`
      * batch at a time. Every batch runs even after one fails, so a single run reports the
      * complete set of broken objects; each failure is logged as an error naming the object the
-     * batch acts on (`CREATE PROCEDURE [s].[spX]`, `GRANT ON [s].[vwX]`). Returns `false` when
+     * batch acts on (`CREATE PROCEDURE [s].[spX]`, `GRANT ON [s].[vwX]`) and recorded in
+     * {@link SQLObjectFailures}. Returns `false` when
      * any batch failed or the file could not be read, `true` otherwise. A failed batch used to be
      * logged as a warning with the file still reported as successful, which hid procedures that
      * had been dropped and never recreated (#4000).
@@ -2230,6 +2482,7 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
             }
 
             if (failures.length > 0) {
+                this.sqlObjectFailures.push(...failures.map(f => ({ File: filePath, Object: f.Object, Message: f.Message })));
                 const list = failures.map(f => `  - ${f.Object}: ${f.Message.substring(0, 400)}`).join('\n');
                 logError(`[CodeGen] ${failures.length} SQL batch(es) failed in ${path.basename(filePath)}:\n${list}`);
                 return false;

@@ -85,7 +85,13 @@ const provider = {
     async Refresh() { return true; },
 };
 
-const FAKE_CONNECTION = { query: async (): Promise<CodeGenQueryResult> => ({ recordset: [] } as CodeGenQueryResult) } as unknown as CodeGenConnection;
+const FAKE_CONNECTION = {
+    query: async (sql?: string): Promise<CodeGenQueryResult> => ({
+        recordset: sql?.includes('current_user_name')
+            ? [{ current_user_name: 'mj_codegen', is_exempt: 1, can_view_def: 1, active_policy_count: 0 }]
+            : [],
+    } as CodeGenQueryResult),
+} as unknown as CodeGenConnection;
 const USER = { ID: 'u-1', Email: 'owner@test.local' } as unknown as UserInfo;
 const DATA_SOURCE: DataSourceResult = {
     provider: provider as unknown as IMetadataProvider, connection: FAKE_CONNECTION, currentUser: USER, connectionInfo: 'test',
@@ -228,6 +234,22 @@ describe('CRUD self-heal clears the SQL-pass failure only for what it repaired',
 
         expect(await run.RunPipeline()).toBe(false);
         expect(run.Failures.map((f) => f.context)).toEqual(['SQL_PASS']);
+    });
+
+    it('quotes the first recorded failure in the SQL_PASS summary (#3975)', async () => {
+        arrange({
+            sqlPassFailures: [
+                { Step: 'Executing entity SQL files', EntityName: 'Gadgets', Message: "CREATE VIEW [app].[vwGadgets]: Invalid column name 'Size'." },
+                { Step: 'Applying permissions', EntityName: null, Message: 'One or more permissions files failed' },
+            ],
+            missingBefore: [],
+            missingAfter: [],
+        });
+        const run = new TestRunCodeGen();
+
+        expect(await run.RunPipeline()).toBe(false);
+        expect(run.Failures.map((f) => f.context)).toEqual(['SQL_PASS']);
+        expect(run.Failures[0].message).toContain("First failure: [Executing entity SQL files] Gadgets: CREATE VIEW [app].[vwGadgets]: Invalid column name 'Size'.");
     });
 
     it('keeps the failure when the SQL pass failed without recording why', async () => {

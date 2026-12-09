@@ -1,0 +1,1394 @@
+{
+  "SchemaVersion": "canon-gold-set-baseline/v1",
+  "ScorerVersion": "1.3.0",
+  "CorpusName": "Canon-Wave0-GoldSet-15",
+  "CorpusVersion": "1.0.0",
+  "Provenance": {
+    "DraftedByModel": "claude-opus-4-6 (synthetic fixture authoring)",
+    "SponsorSpotCheckStatus": "Pending",
+    "CorpusKind": "synthetic-fixture-unit-test",
+    "Notes": "Synthetic 3-chunk fixtures measuring the rule-based synthesizer on synthetic fixtures (unit test only, not an end-to-end extraction baseline)."
+  },
+  "ExtractorName": "Wave0-DeterministicConceptSynthesizer",
+  "DocumentCount": 15,
+  "CollisionCount": 0,
+  "Options": {
+    "MatchTypeOnConcepts": true,
+    "IncludeSelfLoopsAfterCollapse": false,
+    "RequireExactEdgeDirection": true,
+    "ExcludeSameAsFromScoredEdges": true,
+    "ExcludeProvenanceEdgeTypes": [
+      "sourcedfrom",
+      "mentions"
+    ]
+  },
+  "MicroConceptMetrics": {
+    "TruePositives": 31,
+    "FalsePositives": 13,
+    "FalseNegatives": 29,
+    "GoldCount": 60,
+    "PredictedCount": 44,
+    "Precision": 0.7045,
+    "Recall": 0.5167,
+    "F1": 0.5962
+  },
+  "MacroConceptMetrics": {
+    "DocumentCount": 15,
+    "Precision": 0.7111,
+    "Recall": 0.5167,
+    "F1": 0.5968
+  },
+  "MicroEdgeMetrics": {
+    "TruePositives": 46,
+    "FalsePositives": 18,
+    "FalseNegatives": 22,
+    "GoldCount": 68,
+    "PredictedCount": 64,
+    "Precision": 0.7188,
+    "Recall": 0.6765,
+    "F1": 0.697
+  },
+  "MacroEdgeMetrics": {
+    "DocumentCount": 15,
+    "Precision": 0.7233,
+    "Recall": 0.6789,
+    "F1": 0.694
+  },
+  "DomainBreakdown": [
+    {
+      "Domain": "Cross-Domain Operations",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 6,
+        "FalsePositives": 3,
+        "FalseNegatives": 6,
+        "GoldCount": 12,
+        "PredictedCount": 9,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 8,
+        "FalsePositives": 5,
+        "FalseNegatives": 4,
+        "GoldCount": 12,
+        "PredictedCount": 13,
+        "Precision": 0.6154,
+        "Recall": 0.6667,
+        "F1": 0.64
+      }
+    },
+    {
+      "Domain": "Finance & Metrics",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 6,
+        "FalsePositives": 3,
+        "FalseNegatives": 6,
+        "GoldCount": 12,
+        "PredictedCount": 9,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 10,
+        "FalsePositives": 4,
+        "FalseNegatives": 5,
+        "GoldCount": 15,
+        "PredictedCount": 14,
+        "Precision": 0.7143,
+        "Recall": 0.6667,
+        "F1": 0.6897
+      }
+    },
+    {
+      "Domain": "Governance & Policy",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 5,
+        "FalsePositives": 3,
+        "FalseNegatives": 7,
+        "GoldCount": 12,
+        "PredictedCount": 8,
+        "Precision": 0.625,
+        "Recall": 0.4167,
+        "F1": 0.5
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 11,
+        "FalsePositives": 1,
+        "FalseNegatives": 5,
+        "GoldCount": 16,
+        "PredictedCount": 12,
+        "Precision": 0.9167,
+        "Recall": 0.6875,
+        "F1": 0.7857
+      }
+    },
+    {
+      "Domain": "People & Roles",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 7,
+        "FalsePositives": 2,
+        "FalseNegatives": 5,
+        "GoldCount": 12,
+        "PredictedCount": 9,
+        "Precision": 0.7778,
+        "Recall": 0.5833,
+        "F1": 0.6667
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 8,
+        "FalsePositives": 4,
+        "FalseNegatives": 5,
+        "GoldCount": 13,
+        "PredictedCount": 12,
+        "Precision": 0.6667,
+        "Recall": 0.6154,
+        "F1": 0.64
+      }
+    },
+    {
+      "Domain": "Products & Architecture",
+      "DocumentCount": 3,
+      "MicroConceptMetrics": {
+        "TruePositives": 7,
+        "FalsePositives": 2,
+        "FalseNegatives": 5,
+        "GoldCount": 12,
+        "PredictedCount": 9,
+        "Precision": 0.7778,
+        "Recall": 0.5833,
+        "F1": 0.6667
+      },
+      "MicroEdgeMetrics": {
+        "TruePositives": 9,
+        "FalsePositives": 4,
+        "FalseNegatives": 3,
+        "GoldCount": 12,
+        "PredictedCount": 13,
+        "Precision": 0.6923,
+        "Recall": 0.75,
+        "F1": 0.72
+      }
+    }
+  ],
+  "EquivalenceCollisions": [],
+  "PerDocumentSummary": [
+    {
+      "DocumentID": "doc-01-association-bylaws",
+      "Domain": "Governance & Policy",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 4,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 1,
+        "Recall": 0.8,
+        "F1": 0.8889
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Board Quorum Requirement",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Membership Grace Period",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Executive Director",
+          "ConceptType": "Role",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Membership Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Board Quorum Requirement",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Membership Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Membership Grace Period",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Memberships",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Membership Grace Period",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Membership Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Executive Director",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-02-expense-reimbursement-sop",
+      "Domain": "Governance & Policy",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 0,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 2,
+        "Precision": 1,
+        "Recall": 0.5,
+        "F1": 0.6667
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.6,
+        "F1": 0.6667
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Expense Reimbursement Threshold",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Expense Approval Workflow",
+          "ConceptType": "Process",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Finance Controls",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Expense Reimbursement Threshold",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "doc-02-chunk-3",
+          "EdgeTypeName": "Contradicts",
+          "TargetName": "doc-02-chunk-1",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Finance Controls",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Expense Approval Workflow",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Action: Route Expense Approval",
+          "EdgeTypeName": "Implements",
+          "TargetName": "Expense Approval Workflow",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-03-data-retention-compliance",
+      "Domain": "Governance & Policy",
+      "ConceptMetrics": {
+        "TruePositives": 0,
+        "FalsePositives": 3,
+        "FalseNegatives": 4,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0,
+        "Recall": 0,
+        "F1": 0
+      },
+      "EdgeMetrics": {
+        "TruePositives": 4,
+        "FalsePositives": 0,
+        "FalseNegatives": 2,
+        "GoldCount": 6,
+        "PredictedCount": 4,
+        "Precision": 1,
+        "Recall": 0.6667,
+        "F1": 0.8
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Compliance Officer",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Record Retention Window",
+          "ConceptType": "Metric",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Legal Hold Override",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Information Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Compliance Officer",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Information Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Record Retention Window",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "vwRetainedFinancialRecords",
+          "EdgeTypeName": "Defines",
+          "TargetName": "Record Retention Window",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Information Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Legal Hold Override",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-04-arr-and-revenue-recognition",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "EdgeMetrics": {
+        "TruePositives": 4,
+        "FalsePositives": 1,
+        "FalseNegatives": 1,
+        "GoldCount": 5,
+        "PredictedCount": 5,
+        "Precision": 0.8,
+        "Recall": 0.8,
+        "F1": 0.8
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Annual Recurring Revenue",
+          "ConceptType": "Metric",
+          "Synonyms": [
+            "ARR"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Net Revenue Retention",
+          "ConceptType": "Metric",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Revenue Recognition Process",
+          "ConceptType": "Metric",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Revenue Accounting",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Annual Recurring Revenue",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Query: Annual Recurring Revenue Summary",
+          "EdgeTypeName": "Measures",
+          "TargetName": "Annual Recurring Revenue",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Revenue Accounting",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Net Revenue Retention",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Query: Net Revenue Retention Cohort",
+          "EdgeTypeName": "Measures",
+          "TargetName": "Net Revenue Retention",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Revenue Accounting",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Revenue Recognition Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-05-accounts-receivable-aging",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 2,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 5,
+        "Precision": 0.6,
+        "Recall": 0.6,
+        "F1": 0.6
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Credit Hold Threshold",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Days Sales Outstanding",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Open Accounts Receivable",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Open AR"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Billing Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Credit Hold Threshold",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Billing Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Days Sales Outstanding",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Query: Trailing 90d DSO Metric",
+          "EdgeTypeName": "Measures",
+          "TargetName": "Days Sales Outstanding",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Billing Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Open Accounts Receivable",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Invoices",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Open Accounts Receivable",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-06-procurement-vendor-budget",
+      "Domain": "Finance & Metrics",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.6,
+        "F1": 0.6667
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Purchase Order Threshold",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Three-Way Match Process",
+          "ConceptType": "Process",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Chief Financial Officer",
+          "ConceptType": "Role",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Procurement",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Purchase Order Threshold",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Procurement",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Three-Way Match Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Action: Execute Three-Way Match",
+          "EdgeTypeName": "Implements",
+          "TargetName": "Three-Way Match Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Procurement",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Chief Financial Officer",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-07-canon-stewardship-charter",
+      "Domain": "People & Roles",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.6,
+        "F1": 0.6667
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Human Approval Mandate",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Review Queue Triage Process",
+          "ConceptType": "Process",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Canon Steward",
+          "ConceptType": "Role",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Canon Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Human Approval Mandate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Canon Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Review Queue Triage Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Action: Settle Canon Proposal",
+          "EdgeTypeName": "Implements",
+          "TargetName": "Review Queue Triage Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Canon Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Canon Steward",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-08-engineering-oncall-roles",
+      "Domain": "People & Roles",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.75,
+        "F1": 0.75
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Blameless Postmortem Process",
+          "ConceptType": "Process",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Incident Commander",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Sev-1 Response Time",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Incident Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Blameless Postmortem Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Incident Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Incident Commander",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Incident Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Sev-1 Response Time",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Query: Sev-1 Response SLA Compliance",
+          "EdgeTypeName": "Measures",
+          "TargetName": "Sev-1 Response Time",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-09-hr-onboarding-access",
+      "Domain": "People & Roles",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 2,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0.5,
+        "Recall": 0.5,
+        "F1": 0.5
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Least Privilege Access Policy",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "New Hire Provisioning Process",
+          "ConceptType": "Process",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Security Steward",
+          "ConceptType": "Role",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Identity Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Least Privilege Access Policy",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "vwActiveGraphRoleGrants",
+          "EdgeTypeName": "Defines",
+          "TargetName": "Least Privilege Access Policy",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Identity Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "New Hire Provisioning Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Identity Governance",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Security Steward",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-10-semantic-graph-substrate",
+      "Domain": "Products & Architecture",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.75,
+        "F1": 0.75
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Provenance Visibility Policy",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Concept Equivalence",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Semantic Graph Substrate",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Semantic Graph Architecture",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Provenance Visibility Policy",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Semantic Graph Architecture",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Concept Equivalence",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Semantic Graph Architecture",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Semantic Graph Substrate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Graph Concepts",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Semantic Graph Substrate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-11-content-pipeline-stages",
+      "Domain": "Products & Architecture",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.75,
+        "F1": 0.75
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Evidence Retraction Process",
+          "ConceptType": "Process",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Deterministic Concept Clustering",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Vector Embedding Routing",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Content Pipeline",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Evidence Retraction Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Action: Retract Graph Evidence",
+          "EdgeTypeName": "Implements",
+          "TargetName": "Evidence Retraction Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Content Pipeline",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Deterministic Concept Clustering",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Content Pipeline",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Vector Embedding Routing",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-12-workflow-promotion-canon",
+      "Domain": "Products & Architecture",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 2,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 5,
+        "Precision": 0.6,
+        "Recall": 0.75,
+        "F1": 0.6667
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "DAG Similarity Score",
+          "ConceptType": "Metric",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Flow Agent",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Shadow Bypass Detection",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Executable Canon",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "DAG Similarity Score",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Query: Workflow Promotion Candidates",
+          "EdgeTypeName": "Measures",
+          "TargetName": "DAG Similarity Score",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Executable Canon",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Flow Agent",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: AI Agents",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Flow Agent",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Executable Canon",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Shadow Bypass Detection",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-13-member-renewal-lifecycle",
+      "Domain": "Cross-Domain Operations",
+      "ConceptMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 0,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 1,
+        "Recall": 0.75,
+        "F1": 0.8571
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 2,
+        "FalseNegatives": 1,
+        "GoldCount": 4,
+        "PredictedCount": 5,
+        "Precision": 0.6,
+        "Recall": 0.75,
+        "F1": 0.6667
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "Renewal Conversion Rate",
+          "ConceptType": "Metric",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Member Renewal Process",
+          "ConceptType": "Process",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Active Member Cohort",
+          "ConceptType": "Term",
+          "Synonyms": [
+            "Dues Grace Window"
+          ],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Renewal Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Renewal Conversion Rate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Query: Annual Renewal Conversion Rate",
+          "EdgeTypeName": "Measures",
+          "TargetName": "Renewal Conversion Rate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Renewal Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Member Renewal Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Renewal Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Active Member Cohort",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "vwActiveSubscribers",
+          "EdgeTypeName": "Defines",
+          "TargetName": "Active Member Cohort",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-14-customer-escalation-sla",
+      "Domain": "Cross-Domain Operations",
+      "ConceptMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.6667,
+        "Recall": 0.5,
+        "F1": 0.5714
+      },
+      "EdgeMetrics": {
+        "TruePositives": 2,
+        "FalsePositives": 2,
+        "FalseNegatives": 1,
+        "GoldCount": 3,
+        "PredictedCount": 4,
+        "Precision": 0.5,
+        "Recall": 0.6667,
+        "F1": 0.5714
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "SLA Breach Rate",
+          "ConceptType": "Metric",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Tier-2 Escalation Process",
+          "ConceptType": "Process",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Support Operations Lead",
+          "ConceptType": "Domain",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Support Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "SLA Breach Rate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Query: Monthly SLA Breach Rate",
+          "EdgeTypeName": "Measures",
+          "TargetName": "SLA Breach Rate",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Support Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Tier-2 Escalation Process",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Support Operations",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Support Operations Lead",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    },
+    {
+      "DocumentID": "doc-15-vendor-security-assessment",
+      "Domain": "Cross-Domain Operations",
+      "ConceptMetrics": {
+        "TruePositives": 1,
+        "FalsePositives": 2,
+        "FalseNegatives": 3,
+        "GoldCount": 4,
+        "PredictedCount": 3,
+        "Precision": 0.3333,
+        "Recall": 0.25,
+        "F1": 0.2857
+      },
+      "EdgeMetrics": {
+        "TruePositives": 3,
+        "FalsePositives": 1,
+        "FalseNegatives": 2,
+        "GoldCount": 5,
+        "PredictedCount": 4,
+        "Precision": 0.75,
+        "Recall": 0.6,
+        "F1": 0.6667
+      },
+      "CollisionCount": 0,
+      "EquivalenceCollisions": [],
+      "PredictedConcepts": [
+        {
+          "Name": "SOC 2 Attestation Requirement",
+          "ConceptType": "Policy",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Risk Committee",
+          "ConceptType": "Domain",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "Name": "Untrusted Source Trust Ceiling",
+          "ConceptType": "Term",
+          "Synonyms": [],
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ],
+      "PredictedEdges": [
+        {
+          "SourceName": "Third-Party Risk",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "SOC 2 Attestation Requirement",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Third-Party Risk",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Risk Committee",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "Third-Party Risk",
+          "EdgeTypeName": "BroaderThan",
+          "TargetName": "Untrusted Source Trust Ceiling",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        },
+        {
+          "SourceName": "MJ: Content Sources",
+          "EdgeTypeName": "Describes",
+          "TargetName": "Untrusted Source Trust Ceiling",
+          "Status": "Proposed",
+          "Origin": "Inferred"
+        }
+      ]
+    }
+  ]
+}

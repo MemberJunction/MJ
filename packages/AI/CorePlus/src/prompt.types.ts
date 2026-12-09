@@ -134,6 +134,19 @@ export interface ValidationAttempt {
 }
 
 /**
+ * Media attachment stripped by `AIPromptRunner` because the selected LLM driver
+ * did not declare support for its MIME type.
+ */
+export interface StrippedMediaAttachment {
+  /** Attachment file name (or `'(unnamed file)'` when unset). */
+  FileName: string;
+  /** MIME type of the stripped media block (e.g. `'image/png'`, `'video/mp4'`). */
+  MimeType: string;
+  /** Name of the active model whose driver rejected the media attachment. */
+  ModelName: string;
+}
+
+/**
  * Result of an AI prompt execution with generic type for the result
  */
 export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
@@ -233,6 +246,12 @@ export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
    * @since 3.1.0
    */
   media?: PromptRunMediaReference[];
+
+  /**
+   * Non-empty list of media attachments that `AIPromptRunner` stripped into text placeholders
+   * because the selected LLM driver did not support their MIME type (omitted when none were stripped).
+   */
+  StrippedMediaAttachments?: ReadonlyArray<StrippedMediaAttachment>;
 }
 
 /**
@@ -769,7 +788,7 @@ export class AIPromptParams extends AIModelRunParams {
    * 2. AIPromptModel.CredentialID (prompt-model specific)
    * 3. AIModelVendor.CredentialID (model-vendor specific)
    * 4. AIVendor.CredentialID (vendor default)
-   * 5. Legacy: apiKeys[] parameter
+   * 5. Legacy: apiKeys[] parameter, then `APIKeyResolver`
    * 6. Legacy: AI_VENDOR_API_KEY__<DRIVER> environment variables
    *
    * **Important**: When any credential ID is set (priorities 1-4), the system uses
@@ -833,12 +852,29 @@ export class AIPromptParams extends AIModelRunParams {
    * tool-based exploration.
    */
   nativeFileInputs?: NativeFileInput[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * When `true`, `AIPromptRunner` replaces inline `data:` / raw base64 media payloads in
+   * `image_url`, `audio_url`, `video_url`, and `file_url` content blocks with a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) before persisting `AIPromptRun.Messages`,
+   * while still delivering real bytes to the LLM and preserving URL / provider file references
+   * (`http://`, `https://`, `gs://`, `s3://`, `files/...`). Defaults to `false`.
+   */
+  OmitMediaPayloadsInRunLog?: boolean;
+
+  /**
+   * When `true`, `AIPromptRunner` redacts the persisted `AIPromptRun.Messages`, `Result`,
+   * `ValidationAttempts`, and `ErrorMessage` payloads so secret calibration outputs (such as
+   * D41 blind-sampled Canon AI reviewer verdicts, Finding 772) are never written in plain text
+   * to `MJ: AI Prompt Runs` while still preserving token/cost/latency metrics. Defaults to `false`.
+   */
+  OmitResultAndMessagesInRunLog?: boolean;
 }
 
 /**
  * The {@link AIPromptParams} fields that decide who a prompt runs as and which credentials it may
- * spend: the user, the metadata provider, the AI configuration, the runtime keys, the per-request
- * credential and the credential scope.
+ * spend: the user, the metadata provider, the AI configuration, the runtime keys and key resolver,
+ * the per-request credential and the credential scope.
  *
  * A prompt the runner starts on a caller's behalf — AI JSON repair, the parallel result selector —
  * must run under the caller's scope. Each one copying these fields by hand is how JSON repair came to
@@ -847,7 +883,14 @@ export class AIPromptParams extends AIModelRunParams {
  */
 export type AIPromptExecutionScope = Pick<
   AIPromptParams,
-  'contextUser' | 'provider' | 'configurationId' | 'apiKeys' | 'credentialId' | 'CredentialScope'
+  | 'contextUser'
+  | 'provider'
+  | 'configurationId'
+  | 'apiKeys'
+  | 'APIKeyResolver'
+  | 'credentialId'
+  | 'CredentialScope'
+  | 'OmitResultAndMessagesInRunLog'
 >;
 
 /**
@@ -863,8 +906,10 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     provider: params.provider,
     configurationId: params.configurationId,
     apiKeys: params.apiKeys,
+    APIKeyResolver: params.APIKeyResolver,
     credentialId: params.credentialId,
     CredentialScope: params.CredentialScope,
+    OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
   } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;
 }
 

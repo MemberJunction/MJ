@@ -42,6 +42,35 @@ import {
 
 const SQLSTATE_INVALID_TABLE_DEFINITION = '42P16';
 
+let dropCascadeMutexChain: Promise<void> = Promise.resolve();
+
+/**
+ * Async mutex that serializes 42P16 DROP CASCADE recovery paths so two
+ * concurrent fallback transactions can never deadlock against each other on pg_depend.
+ */
+export async function RunExclusiveDropCascade<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = dropCascadeMutexChain;
+    let release!: () => void;
+    dropCascadeMutexChain = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    try {
+        await prev;
+    } catch {
+        // Prev error already surfaced to its caller; do not block this execution.
+    }
+
+    try {
+        return await fn();
+    } finally {
+        release();
+    }
+}
+
+/** @deprecated Use {@link RunExclusiveDropCascade}. */
+export const runExclusiveDropCascade = RunExclusiveDropCascade;
+
 /**
  * An error thrown from the restore phase. Tagged so callers can distinguish
  * a port regression (restore failed because the new view has incompatible
@@ -91,7 +120,38 @@ export interface ExecuteWithFallbackOptions {
      * can resolve to the stub.
      */
     BaseTableQualified?: string;
+    /**
+     * Optional callback invoked when a dependent view dropped by DROP CASCADE
+     * fails to restore during the fallback recovery. Callers can use this to
+     * invalidate cached schema information (e.g. existing base view columns)
+     * so subsequent passes detect the missing view.
+     */
+    OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
 }
+
+/**
+ * Unwraps the inner `CREATE OR REPLACE VIEW ...` statement from a migration-wrapped
+ * `DO $vw_regen$ ... END $vw_regen$;` block.
+ *
+ * Migration files and audit logs retain the `DO $vw_regen$` wrapper for standalone replay,
+ * but executing the wrapper in live codegen causes PL/pgSQL to swallow `42P16` errors
+ * internally, bypassing {@link ExecuteWithFallback}'s recovery logic.
+ */
+export function UnwrapMigrationViewRegenSQL(sql: string): string {
+    if (sql.includes('DO $vw_regen$')) {
+        const startMarker = 'vsql CONSTANT TEXT := $vsql$';
+        const endMarker = '$vsql$;';
+        const startIdx = sql.indexOf(startMarker);
+        const endIdx = sql.lastIndexOf(endMarker);
+        if (startIdx !== -1 && endIdx > startIdx + startMarker.length) {
+            return sql.slice(startIdx + startMarker.length, endIdx);
+        }
+    }
+    return sql;
+}
+
+/** @deprecated Use {@link UnwrapMigrationViewRegenSQL}. */
+export const unwrapMigrationViewRegenSQL = UnwrapMigrationViewRegenSQL;
 
 /**
  * Attempt CREATE OR REPLACE VIEW; on 42P16, perform the full capture + drop +
@@ -101,29 +161,52 @@ export interface ExecuteWithFallbackOptions {
  * from other code is not allowed — this function manages transaction state.
  */
 export async function ExecuteWithFallback(opts: ExecuteWithFallbackOptions): Promise<void> {
-    const { Client: client, schema, ViewName: viewName, CreateOrReplaceSQL: createOrReplaceSQL, BaseTableQualified: baseTableQualified } = opts;
+    const { Client: client, schema, ViewName: viewName, BaseTableQualified: baseTableQualified } = opts;
+    const createOrReplaceSQL = UnwrapMigrationViewRegenSQL(opts.CreateOrReplaceSQL);
     const willRegenerate = opts.WillRegenerate ?? new Set<string>();
 
-    // First attempt: happy-path CREATE OR REPLACE. If this succeeds there's
-    // nothing to capture or restore.
+    // First attempt: happy-path CREATE OR REPLACE wrapped in a single atomic transaction
+    // together with ensureViewRLSSecurityOptions so CREATE OR REPLACE VIEW (which resets
+    // PostgreSQL reloptions) can NEVER commit a protected view without
+    // (security_invoker = true, security_barrier = true) if the second step fails (B4.1).
+    let happyTxOpen = false;
     try {
+        await client.query('BEGIN');
+        happyTxOpen = true;
         await client.query(createOrReplaceSQL);
+        await ensureViewRLSSecurityOptions(client, schema, viewName);
+        await client.query('COMMIT');
+        happyTxOpen = false;
         return;
     } catch (e) {
+        if (happyTxOpen) {
+            await safelyRollback(client);
+            happyTxOpen = false;
+        }
         // Self-reference recovery (42P01 — undefined_table for the view we're
         // creating). Some entity views reference themselves via a LEFT JOIN
         // (e.g. vwRecordChanges joins to itself for parent lookup). When the
         // view doesn't exist (e.g. an earlier CASCADE drop wiped it),
         // CREATE OR REPLACE fails because the body's FROM clause can't
         // resolve the self-reference. Materialize a stub from the base table
-        // first, then retry the real CREATE OR REPLACE.
+        // first, then retry the real CREATE OR REPLACE atomically.
         if (is42P01ForSelf(e, schema, viewName) && baseTableQualified) {
             const qualified = quoteQualified(schema, viewName);
-            await client.query(`CREATE OR REPLACE VIEW ${qualified} AS SELECT * FROM ${baseTableQualified} WHERE FALSE`);
+            let selfRefTxOpen = false;
             try {
+                await client.query('BEGIN');
+                selfRefTxOpen = true;
+                await client.query(`CREATE OR REPLACE VIEW ${qualified} AS SELECT * FROM ${baseTableQualified} WHERE FALSE`);
                 await client.query(createOrReplaceSQL);
+                await ensureViewRLSSecurityOptions(client, schema, viewName);
+                await client.query('COMMIT');
+                selfRefTxOpen = false;
                 return;
             } catch (e2) {
+                if (selfRefTxOpen) {
+                    await safelyRollback(client);
+                    selfRefTxOpen = false;
+                }
                 // If the retry STILL fails, drop into the 42P16 path below
                 // (which captures + drop-cascade + recreate). This handles
                 // the case where the stub's column list doesn't match the
@@ -135,71 +218,77 @@ export async function ExecuteWithFallback(opts: ExecuteWithFallbackOptions): Pro
         }
     }
 
-    // 42P16 path. Everything from here runs inside a transaction so a failed
-    // restore rolls back to the pre-drop state.
-    await client.query('BEGIN');
-    try {
-        const oid = await ResolveViewOid(client, schema, viewName);
-        // If the view doesn't exist, 42P16 would never have been raised — so
-        // this should be impossible, but fail loudly if it happens.
-        if (oid === null) {
-            throw new Error(
-                `Cannot fall back — view ${schema}.${viewName} resolved to no oid after 42P16.`
+    // 42P16 path. Everything from here runs inside an exclusive mutex and
+    // transaction so concurrent fallbacks never deadlock against each other on pg_depend,
+    // and a failed restore rolls back to the pre-drop state.
+    return RunExclusiveDropCascade(async () => {
+        await client.query('BEGIN');
+        try {
+            const oid = await ResolveViewOid(client, schema, viewName);
+            // If the view doesn't exist, 42P16 would never have been raised — so
+            // this should be impossible, but fail loudly if it happens.
+            if (oid === null) {
+                throw new Error(
+                    `Cannot fall back — view ${schema}.${viewName} resolved to no oid after 42P16.`
+                );
+            }
+
+            const dependents = await CaptureDependentViews(client, oid);
+
+            // Capture functions transitively. A DROP VIEW ... CASCADE on the
+            // target removes BOTH directly-dependent functions (those whose
+            // RETURNS SETOF references the target's rowtype) AND functions that
+            // depend on the cascaded dependent views. Without the transitive
+            // sweep, codegen pass 1 leaves spCreateX/spUpdateX functions
+            // permanently missing for any entity X whose view is reached only
+            // through the cascade chain — surfacing as "Post-CodeGen CRUD
+            // validation FAILED: missing create routine spCreateX" and forcing
+            // a second codegen pass to converge.
+            const directFunctions = await CaptureDependentFunctions(client, oid);
+            const transitiveFnLists = await Promise.all(
+                dependents.map(async (dep) => {
+                    const depOid = await ResolveViewOid(client, dep.schema, dep.name);
+                    return depOid !== null ? CaptureDependentFunctions(client, depOid) : [];
+                })
             );
+            // De-duplicate by schema+name — direct + transitive lists can overlap
+            // when the same function depends on both target and a dependent view.
+            const seen = new Set<string>();
+            const dependentFunctions = [...directFunctions, ...transitiveFnLists.flat()].filter(fn => {
+                const key = `${fn.schema}.${fn.name}`;
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
+
+
+            const grants = await CaptureGrants(client, schema, viewName);
+            const metadata = await CaptureMetadata(client, oid);
+
+            const qualified = quoteQualified(schema, viewName);
+            await client.query(`DROP VIEW IF EXISTS ${qualified} CASCADE`);
+            await client.query(createOrReplaceSQL);
+            await restoreViewReloptions(client, schema, viewName, metadata.Reloptions);
+            await ensureViewRLSSecurityOptions(client, schema, viewName);
+
+            await restoreDependents(
+                client,
+                schema,
+                viewName,
+                dependents,
+                dependentFunctions,
+                grants,
+                metadata,
+                willRegenerate,
+                opts.OnDependentViewUnrestored
+            );
+
+            await client.query('COMMIT');
+        } catch (err) {
+            await safelyRollback(client);
+            throw err;
         }
-
-        const dependents = await CaptureDependentViews(client, oid);
-
-        // Capture functions transitively. A DROP VIEW ... CASCADE on the
-        // target removes BOTH directly-dependent functions (those whose
-        // RETURNS SETOF references the target's rowtype) AND functions that
-        // depend on the cascaded dependent views. Without the transitive
-        // sweep, codegen pass 1 leaves spCreateX/spUpdateX functions
-        // permanently missing for any entity X whose view is reached only
-        // through the cascade chain — surfacing as "Post-CodeGen CRUD
-        // validation FAILED: missing create routine spCreateX" and forcing
-        // a second codegen pass to converge.
-        const directFunctions = await CaptureDependentFunctions(client, oid);
-        const transitiveFnLists = await Promise.all(
-            dependents.map(async (dep) => {
-                const depOid = await ResolveViewOid(client, dep.schema, dep.name);
-                return depOid !== null ? CaptureDependentFunctions(client, depOid) : [];
-            })
-        );
-        // De-duplicate by schema+name — direct + transitive lists can overlap
-        // when the same function depends on both target and a dependent view.
-        const seen = new Set<string>();
-        const dependentFunctions = [...directFunctions, ...transitiveFnLists.flat()].filter(fn => {
-            const key = `${fn.schema}.${fn.name}`;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-        });
-
-
-        const grants = await CaptureGrants(client, schema, viewName);
-        const metadata = await CaptureMetadata(client, oid);
-
-        const qualified = quoteQualified(schema, viewName);
-        await client.query(`DROP VIEW IF EXISTS ${qualified} CASCADE`);
-        await client.query(createOrReplaceSQL);
-
-        await restoreDependents(
-            client,
-            schema,
-            viewName,
-            dependents,
-            dependentFunctions,
-            grants,
-            metadata,
-            willRegenerate
-        );
-
-        await client.query('COMMIT');
-    } catch (err) {
-        await safelyRollback(client);
-        throw err;
-    }
+    });
 }
 
 /** @deprecated Use {@link ExecuteWithFallback}. */
@@ -217,7 +306,8 @@ async function restoreDependents(
     dependentFunctions: DependentFunction[],
     grants: ViewGrant[],
     metadata: ViewMetadata,
-    willRegenerate: Set<string>
+    willRegenerate: Set<string>,
+    onDependentViewUnrestored?: (schema: string, viewName: string) => void
 ): Promise<void> {
     // 1. Dependent views/matviews in shallowest-first order. The capture query
     //    already returns them sorted, so we just walk the array.
@@ -254,11 +344,16 @@ async function restoreDependents(
         const sql = `CREATE ${kind} ${quoteQualified(dep.schema, dep.name)} AS ${dep.definition}`;
         try {
             await client.query(sql);
+            if (dep.relkind === 'v') {
+                await restoreViewReloptions(client, dep.schema, dep.name, dep.Reloptions);
+                await ensureViewRLSSecurityOptions(client, dep.schema, dep.name);
+            }
         } catch (e) {
             // Best-effort: log, continue. Target view stays committed.
             const msg = e instanceof Error ? e.message : String(e);
             // eslint-disable-next-line no-console
             console.warn(`[viewFallback] best-effort restore skipped dependent ${dep.schema}.${dep.name}: ${msg}`);
+            onDependentViewUnrestored?.(dep.schema, dep.name);
         }
     }
 
@@ -339,6 +434,88 @@ function is42P01ForSelf(err: unknown, schema: string, viewName: string): boolean
 
 function quoteQualified(schema: string, name: string): string {
     return `"${schema.replace(/"/g, '""')}"."${name.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Restores previously captured `pg_class.reloptions` (such as `security_invoker=true` and
+ * `security_barrier=true`) onto a recreated view. Only allows safe `key=value` option entries.
+ */
+async function restoreViewReloptions(
+    client: PGQueryable,
+    schema: string,
+    viewName: string,
+    reloptions: string[] | null | undefined
+): Promise<void> {
+    if (!reloptions || reloptions.length === 0) {
+        return;
+    }
+    const safeOpts = reloptions.filter(opt => /^[a-z_][a-z0-9_]*=[a-z0-9_.-]+$/i.test(opt.trim()));
+    if (safeOpts.length === 0) {
+        return;
+    }
+    await client.query(`ALTER VIEW ${quoteQualified(schema, viewName)} SET (${safeOpts.join(', ')})`);
+}
+
+/**
+ * Checks whether `(schema, viewName)` transitively references any base table with active native-Read
+ * PostgreSQL RLS (`relrowsecurity = TRUE` and a non-PassThrough `pol_rls_*` SELECT policy) and, if
+ * so, sets `security_invoker = true, security_barrier = true` on the view so `CREATE OR REPLACE VIEW`
+ * never leaves a protected view running with its owner's privileges.
+ */
+async function ensureViewRLSSecurityOptions(
+    client: PGQueryable,
+    schema: string,
+    viewName: string
+): Promise<void> {
+    if (viewName.toLowerCase().endsWith('_unfiltered')) {
+        return;
+    }
+    const res = await client.query(
+        `SELECT EXISTS (
+            WITH RECURSIVE ref_objs(obj_oid) AS (
+                SELECT DISTINCT d.refobjid
+                FROM pg_catalog.pg_class vc
+                JOIN pg_catalog.pg_namespace vn ON vn.oid = vc.relnamespace
+                JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid
+                JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+                WHERE vn.nspname = $1
+                  AND vc.relname = $2
+                  AND vc.relkind = 'v'
+                  AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+                  AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                  AND d.deptype = 'n'
+                  AND d.refobjid <> vc.oid
+                UNION
+                SELECT DISTINCT d.refobjid
+                FROM ref_objs ro
+                JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = ro.obj_oid
+                JOIN pg_catalog.pg_depend d ON d.objid = rw.oid
+                WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass
+                  AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                  AND d.deptype = 'n'
+                  AND d.refobjid <> ro.obj_oid
+            )
+            SELECT 1
+            FROM ref_objs ro
+            JOIN pg_catalog.pg_class tc ON tc.oid = ro.obj_oid
+            WHERE tc.relkind IN ('r', 'p')
+              AND tc.relrowsecurity = TRUE
+              AND EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_policy p
+                  WHERE p.polrelid = tc.oid
+                    AND p.polname LIKE 'pol_rls_%'
+                    AND p.polcmd = 'r'
+                    AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%PassThrough%'
+              )
+        ) AS needs_rls_invoker`,
+        [schema, viewName]
+    );
+    const needsInvoker = Boolean((res?.rows?.[0] as { needs_rls_invoker?: boolean } | undefined)?.needs_rls_invoker === true);
+    if (needsInvoker) {
+        await client.query(
+            `ALTER VIEW ${quoteQualified(schema, viewName)} SET (security_invoker = true, security_barrier = true)`
+        );
+    }
 }
 
 async function safelyRollback(client: PGQueryable): Promise<void> {

@@ -39,6 +39,7 @@
             "Status": "Active",
             "DriverClass": "GeminiImageGenerator",
             "APIName": "gemini-nano-banana-2.1",
+            "MaxInputTokens": 12000,
             "SupportedResponseFormats": "Any",
             "SupportsEffortLevel": false,
             "SupportsStreaming": false,
@@ -48,8 +49,8 @@
             "ID": "53238719-D12F-4BB5-AA90-F2562A313C98"
           },
           "sync": {
-            "lastModified": "2026-10-13T18:59:59.308Z",
-            "checksum": "6b9b06116716a859f91d86929db925091af8fe18eb63d5482a18b84033b0fb78"
+            "lastModified": "2026-11-18T00:23:28.172Z",
+            "checksum": "f7304944d10b2c9726a896e558ab21ab3828a6a972c70a3cc834d7935acc3f7c"
           }
         }
       ],
@@ -84,6 +85,79 @@
     "sync": {
       "lastModified": "2026-10-13T18:59:59.274Z",
       "checksum": "2bd9581017fb8d424f714b3df478a07f8bb0e02b4b7bd98d372b6e530cc44e1f"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Nano Banana 3",
+      "Description": "Google's flagship Gemini image generation and editing model (gemini-nano-banana-3), succeeding Nano Banana 2.1. Generates and edits images at 1K, 2K, 4K and 8K. Pricing on the Gemini API is token-based: $1.50 per million input tokens (text, image or video), $7.50 per million text and thinking output tokens, and $30 per million image output tokens, priced per image at $0.0336 (1K), $0.0504 (2K), $0.113 (4K) and $0.34 (8K); batch 50% off; paid tier only.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Image Generator",
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Nano Banana 2.1",
+      "PowerRank": 22,
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 4,
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "916E737C-92C8-47CB-8655-7110A3EA78BC"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiImageGenerator",
+            "APIName": "gemini-nano-banana-3",
+            "MaxInputTokens": 12000,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "9E09D846-3F1E-4D61-879E-D73808423D07"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-08T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Image Generation",
+            "InputPricePerUnit": 0,
+            "OutputPricePerUnit": 0.0336,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Image",
+            "ProcessingType": "Realtime",
+            "Comments": "gemini-nano-banana-3 on the Gemini API (paid tier only), as published 2026-12-08: 1K $0.0336, 2K $0.0504, 4K $0.113, 8K $0.34; token rates $1.50/1M input, $7.50/1M text/thinking, $30/1M image output; batch 50% off; paid tier only. This row records the 1K rate. Source: https://ai.google.dev/gemini-api/docs/pricing"
+          },
+          "primaryKey": {
+            "ID": "9A6F6596-9ACA-48DF-A596-3FD1906067DF"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E20D2BE2-2BB9-430C-B523-C21564DC37C1"
     }
   }
 ]

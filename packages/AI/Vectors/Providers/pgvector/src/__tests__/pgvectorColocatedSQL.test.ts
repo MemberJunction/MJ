@@ -112,6 +112,19 @@ describe('pgvectorColocatedSQL (pure builders)', () => {
             expect(frag.clause).toBe('metadata->>$4 IN ($2, $3)');
             expect(frag.params).toEqual(['A', 'B', 'Entity']);
         });
+        it('handles EntityDocumentID in + ExtraConditions GraphID eq', () => {
+            const frag = BuildFilterFragment(
+                {
+                    _pgvectorConditions: [
+                        { Field: 'EntityDocumentID', Operator: 'in', Value: ['doc-1'] },
+                        { Field: 'GraphID', Operator: 'eq', Value: 'graph-1' },
+                    ],
+                },
+                2
+            );
+            expect(frag.clause).toBe('metadata->>$3 IN ($2) AND metadata->>$4 = $5');
+            expect(frag.params).toEqual(['doc-1', 'EntityDocumentID', 'GraphID', 'graph-1']);
+        });
         it('handles generic $eq and $in', () => {
             expect(BuildFilterFragment({ Entity: { $eq: 'X' } }, 2).clause).toBe('metadata->>$2 = $3');
             const inFrag = BuildFilterFragment({ Entity: { $in: ['A', 'B'] } }, 2);

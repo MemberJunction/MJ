@@ -1016,6 +1016,75 @@ describe('GraphQLDataProvider Save/Delete wire behavior', () => {
             expect(savedValues['Tier']).toBe('Gold');
         });
 
+        it('includes __mj_CreatedByUserID and __mj_UpdatedByUserID in datestamps_only selection when entity defines them', async () => {
+            const baseEntityInfo = BuildCustomerEntityInfo();
+            const auditedEntityInfo = new EntityInfo({
+                ...baseEntityInfo,
+                Fields: [
+                    ...baseEntityInfo.Fields,
+                    {
+                        ID: 'f-created-by',
+                        EntityID: baseEntityInfo.ID,
+                        Name: '__mj_CreatedByUserID',
+                        Type: 'uniqueidentifier',
+                        AllowsNull: true,
+                        IsPrimaryKey: false,
+                        IsVirtual: false,
+                        AllowUpdateAPI: false,
+                    },
+                    {
+                        ID: 'f-updated-by',
+                        EntityID: baseEntityInfo.ID,
+                        Name: '__mj_UpdatedByUserID',
+                        Type: 'uniqueidentifier',
+                        AllowsNull: true,
+                        IsPrimaryKey: false,
+                        IsVirtual: false,
+                        AllowUpdateAPI: false,
+                    },
+                ],
+            });
+            provider.RegisterTestEntity(auditedEntityInfo);
+            const entity = new TestCustomerEntity(auditedEntityInfo, provider);
+            entity.LoadFromData({
+                ID: 'CUST-0001',
+                Name: 'Old Name',
+                'First Name': null,
+                Tier: 'Gold',
+                IsActive: true,
+                Age: 42,
+                SignedUpAt: new Date(SIGNED_UP_AT_MS),
+                Photo: null,
+                __mj_CreatedAt: CREATED_AT,
+                __mj_UpdatedAt: UPDATED_AT,
+                __mj_CreatedByUserID: '11111111-1111-4111-8111-111111111111',
+                __mj_UpdatedByUserID: '11111111-1111-4111-8111-111111111111',
+            });
+            entity.Set('Name', 'Audited Datestamps Update');
+
+            const newUpdatedAt = new Date('2026-03-06T00:00:00Z');
+            const editorId = '22222222-2222-4222-8222-222222222222';
+            GraphQLWire.EnqueueResponse(
+                saveResponse('UpdateCRMCustomer', {
+                    ID: 'CUST-0001',
+                    _mj__CreatedAt: CREATED_AT.toISOString(),
+                    _mj__UpdatedAt: newUpdatedAt.toISOString(),
+                    _mj__CreatedByUserID: '11111111-1111-4111-8111-111111111111',
+                    _mj__UpdatedByUserID: editorId,
+                })
+            );
+
+            const options = new EntitySaveOptions();
+            options.SaveReturnMode = 'datestamps_only';
+            const savedValues = (await provider.Save(entity, user, options)) as Record<string, unknown>;
+
+            const doc = GraphQLWire.LastRequest.document;
+            expect(doc).toContain('_mj__CreatedByUserID');
+            expect(doc).toContain('_mj__UpdatedByUserID');
+            expect(doc).not.toContain('\n                    Name\n');
+            expect(savedValues['__mj_UpdatedByUserID']).toBe(editorId);
+        });
+
         it('sends all loaded writable fields in input and OldValues___ and requests all readable fields when options.IgnoreDirtyState is true', async () => {
             const entity = loadedCustomer();
             entity.Set('Name', 'New Name');
@@ -1189,6 +1258,45 @@ describe('GraphQLDataProvider Save/Delete wire behavior', () => {
                 mutationInputTypes: [{ varName: 'input', inputType: 'CreateCRMCustomerInput!' }],
             });
             expect(item.Vars).toEqual({ input: expect.objectContaining({ Name: 'Queued Co' }) });
+        });
+
+        it('carries an update\'s OldValues on the queued TransactionItem so the group can send them', async () => {
+            class InspectableTransactionGroup extends GraphQLTransactionGroup {
+                public get Pending(): TransactionItem[] {
+                    return this.PendingTransactions;
+                }
+            }
+            const group = new InspectableTransactionGroup(provider);
+            const entity = loadedCustomer();
+            entity.TransactionGroup = group;
+            entity.Set('Name', 'New Name');
+
+            expect(await provider.Save(entity, user, new EntitySaveOptions())).toBe(true);
+
+            expect(GraphQLWire.Requests).toHaveLength(0);
+            expect(group.Pending[0].OperationType).toBe('Update');
+            expect(group.Pending[0].ExtraData.oldValues).toEqual([
+                { Key: 'ID', Value: 'CUST-0001' },
+                { Key: 'Name', Value: 'Old Name' },
+            ]);
+        });
+
+        it('carries no OldValues on a queued update when SkipOldValuesCheck is true', async () => {
+            class InspectableTransactionGroup extends GraphQLTransactionGroup {
+                public get Pending(): TransactionItem[] {
+                    return this.PendingTransactions;
+                }
+            }
+            const group = new InspectableTransactionGroup(provider);
+            const entity = loadedCustomer();
+            entity.TransactionGroup = group;
+            entity.Set('Name', 'New Name');
+            const options = new EntitySaveOptions();
+            options.SkipOldValuesCheck = true;
+
+            await provider.Save(entity, user, options);
+
+            expect(group.Pending[0].ExtraData.oldValues).toBeUndefined();
         });
     });
 
@@ -1390,6 +1498,32 @@ describe("GraphQLDataProvider rehydrates a refusal's validationErrors extension"
         expect(entity.LatestResult.Success).toBe(false);
         expect(entity.LatestResult.Message).toBe('Timeout expired while saving.');
         expect(entity.LatestResult.Errors).toEqual([]);
+    });
+
+    it('Save: reports a concurrency refusal as LatestResult.ConcurrencyConflict, as a server-side save does', async () => {
+        const entity = loaded();
+        entity.Set('Name', 'New Name');
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError(
+            'Concurrent modification conflict on Customers for field(s): Name. Reload the record and retry your changes.',
+            'CONCURRENT_MODIFICATION_CONFLICT',
+            { entityName: 'Customers', conflictingFields: ['Name'] },
+        ));
+
+        const result = await provider.Save(entity, user, new EntitySaveOptions());
+
+        expect(result).toBeNull();
+        expect(entity.LatestResult.Success).toBe(false);
+        expect(entity.LatestResult.ConcurrencyConflict).toEqual({ ConflictingFields: ['Name'] });
+    });
+
+    it('Save: any other refusal carries no ConcurrencyConflict', async () => {
+        const entity = loaded();
+        entity.Set('Name', 'New Name');
+        GraphQLWire.EnqueueError(new FakeGraphQLResponseError('Timeout expired while saving.', 'SAVE_ENTITY_ERROR', { conflictingFields: ['Name'] }));
+
+        await provider.Save(entity, user, new EntitySaveOptions());
+
+        expect(entity.LatestResult.ConcurrencyConflict).toBeUndefined();
     });
 
     it('Save: tolerates a malformed extension — garbage yields no errors, never a throw', async () => {

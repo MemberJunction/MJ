@@ -4,9 +4,93 @@ export {
     ExecuteSQLBatchOptions,
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
+    FormatRLSLoginExemptionError,
 } from './GenericDatabaseProvider.js';
-export type { SqlParameterSummary, SqlObservation, ISqlObserver } from './GenericDatabaseProvider.js';
+export type {
+    SqlParameterSummary,
+    SqlObservation,
+    ISqlObserver,
+    RLSEnforcementHealthReport,
+    RLSLiveEnforcementState,
+    RLSLiveIntrospectionOptions,
+    RLSIntrospectionQueryRunner,
+} from './GenericDatabaseProvider.js';
 export { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
+export { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
+export { RunWithServerRequestCache, GetServerRequestCache } from './requestCacheScope.js';
+export {
+    PrepareSameBatchRLSStampForProvider,
+    ExecuteWithTransactionLocalRLSStampForProvider,
+    ShouldApplyLightweightUserAuditStamp,
+    type IRLSStampableProvider,
+    type SameBatchRLSStampResult,
+    type TransactionLocalRLSExecutionParams,
+} from './rlsStampingTemplate.js';
+export {
+    DEFAULT_RLS_BYPASS_ROLE,
+    DEFAULT_SCHEMA_BOUND_HELPER_VIEWS,
+    DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS,
+    RLS_HELPER_VIEW_SOURCE_ENTITIES,
+    IsRLSHelperViewSourceEntity,
+    SENSITIVE_RLS_ENTITY_NAMES,
+    RLS_RULE_HASH_MARKER_PREFIX,
+    RLS_EXPR_MD5_MARKER_PREFIX,
+    RLS_RULE_HASH_FORMAT_VERSION,
+    SanitizeSQLBlockComment,
+    SanitizeSQLLineComment,
+    ExtractRLSRuleHashFromSQL,
+    ExtractRLSExprMd5FromSQL,
+    ComputeRLSEntityRuleHash,
+    IndentSQLBlock,
+    FormatRLSOperationRoleSummary,
+    AuditBaseEngineConfigsForSensitiveEntities,
+    BuildRLSFilteredRoleBranches,
+    BuildRLSAllowedExpression,
+    BuildRLSViewWrapperOuterColumnMap,
+    BuildProtectedRLSBaseTableSet,
+    FindDependentViewsForEntity,
+    MapFieldTypeToRLSColumnValueKind,
+    BuildRLSFilterEntitySchema,
+    BuildRLSFilterCatalogFromMetadata,
+    GetEffectiveRLSFilterTextForPlatform,
+    ClassifyRLSFilterForDriver,
+    RewriteRLSFilterWithOuterColumnMap,
+    RewriteRLSClauseForTargetRelation,
+    ClassifyRLSFilterRecord,
+    EvaluateRLSEntityRollout,
+    ValidateRLSRolloutAtStartup,
+    CompileRLSEntityEnforcementRules,
+    GenerateEntityRLSEnforcementPlan,
+    type RLSOperationType,
+    type RLSDependentViewRef,
+    type RLSDialectPrimitives,
+    type RLSFilteredRoleBranchTransformInput,
+    type BuildRLSAllowedExpressionOptions,
+    type RLSGroupedFilteredRoleBranch,
+    type RLSEnforcementDriverCapabilities,
+    type RLSRoleRef,
+    type RLSRoleFilterClause,
+    type RLSOperationEnforcementRule,
+    type RLSEntityEnforcementRules,
+    type RLSEnforcementDDLOptions,
+    type IRowLevelSecurityEnforcementDriver,
+    type RLSEntityDDLPlan,
+    type RLSEntityRolloutDecision,
+} from './rlsEnforcementDriver.js';
+export { RecordChangeSnapshotColumnKindOf } from './recordChangeSnapshot.js';
+export type { RecordChangeSnapshotColumnKind, RecordChangeSnapshotPlatform } from './recordChangeSnapshot.js';
+export { AutoParameterizeLiteralUUIDs, type UUIDAutoParameterizationResult } from './uuidFilterParameterizer.js';
+export {
+    StripOuterSQLParens,
+    SplitTopLevelSQLByKeyword,
+    CountSQLSelectKeywords,
+    ExtractSQLWrapperExists,
+    ExtractTSQLParameterAndAliasRefs,
+    ExtractFromJoinTableAliases,
+    type ParsedSQLWrapperExists,
+    type ExtractedTSQLBarrierRefs,
+    type ExtractedFromJoinAlias,
+} from './sqlClauseStructure.js';
 // Side-effect import: registers DatabaseWellKnownUserSource with the class factory so any
 // process holding a database provider can resolve MJ's built-in accounts.
 export { DatabaseWellKnownUserSource } from './DatabaseWellKnownUserSource.js';
@@ -27,6 +111,13 @@ export {
 } from './crudSprocFieldRules.js';
 export { ResolveDbPlatformFromEnv, resolveDbPlatformFromEnv } from './dbPlatformEnv.js';
 export { UserCache } from './UserCache.js';
+export {
+    GetServerPrincipal,
+    ResolveServerPrincipalFrom,
+    LowestActiveById,
+    NormalizePrincipalValue,
+} from './serverPrincipal.js';
+export type { ServerPrincipalCandidate, ServerPrincipalReason, ServerPrincipalResolution } from './serverPrincipal.js';
 export { ClientClauseScreen, IsClientClauseScreeningProvider } from './clientClauseScreen.js';
 export type { ClientClauseText, ClientViewClauseSet, EntityBaseViewAllowList, ClientClauseScreeningProvider, StatementReads, StatementRelation } from './clientClauseScreen.js';
 export {

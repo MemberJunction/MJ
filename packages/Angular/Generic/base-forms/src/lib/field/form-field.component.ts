@@ -1,7 +1,9 @@
 import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy, ChangeDetectorRef, inject, OnChanges, SimpleChanges, OnDestroy, ElementRef, Renderer2, HostBinding} from '@angular/core';
 import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { BaseEntity, EntityInfo, EntityFieldInfo, EntityFieldTSType, CompositeKey, KeyValuePair, RunView, LogError, CoerceImageSrc, IsInlineImageDataUri, CoerceRawImageBase64ToDataUri, MaxStoredImageChars, MaxInlineImageBytes, FormatByteSize, ParseCssHexColor, PrettyPrintJson, IsDateOnlySQLType, FormatDateOnly } from '@memberjunction/core';
+import { HtmlEditorComponent, HtmlEditorConfig, HtmlEditorContentChangeEvent, HtmlEditorPasteImageEvent } from '@memberjunction/ng-html-editor';
+import { ViewToggleOption } from '@memberjunction/ng-ui-components';
+import { BaseEntity, EntityInfo, EntityFieldInfo, EntityFieldTSType, CompositeKey, KeyValuePair, RunView, LogError, CoerceImageSrc, IsInlineImageDataUri, CoerceRawImageBase64ToDataUri, MaxStoredImageChars, MaxInlineImageBytes, FormatByteSize, ParseCssHexColor, PrettyPrintJson, IsDateOnlySQLType, FormatDateOnly, DocumentNumberingEngine } from '@memberjunction/core';
 import { BaseEngineRegistry } from '@memberjunction/core';
 import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual } from '@memberjunction/global';
 import { FormContext } from '../types/form-types';
@@ -61,6 +63,19 @@ type FKLookupOutcome = { Groups: FKLookupGroup[]; Recent: FKLookupRow[] } | { Fa
  * - `plain`: standard text rendering (default)
  */
 export type FieldRichTextMode = 'markdown' | 'html' | 'code' | 'plain';
+
+/** How an HTML field is edited: a WYSIWYG surface, or the raw markup in a code editor. */
+export type HtmlEditorMode = 'visual' | 'source';
+
+/**
+ * Markup a WYSIWYG editor should not silently normalize by default: whole documents
+ * (`<!DOCTYPE>`, `<html>`, `<head>`, `<body>`), fragments carrying embedded `<style>`
+ * blocks, and template expressions (`{{`, `{%`, `{#`) whose operators (e.g. `<`) would
+ * be HTML-escaped on first edit. Opening these in Source mode by default keeps author
+ * markup intact.
+ */
+const SOURCE_DEFAULT_HTML_PATTERN =
+  /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|<style[\s>]|\{\{|\{%|\{#/i;
 
 /**
  * One extra (non-name, non-PK) column rendered in an FK suggestion row.
@@ -255,6 +270,23 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /** Whether the original-value popover is currently open */
   public ShowOriginalValuePopover = false;
 
+  /** Whether the fixed original-value popover is flipped above its trigger button */
+  public OriginalValuePopoverAbove = false;
+
+  /** Inline `position: fixed` viewport coordinates for the original-value popover */
+  public OriginalValuePopoverStyle: Record<string, string> = {};
+
+  private static readonly HISTORY_POPOVER_GAP_PX = 6; // Visual spacing between rewind trigger and fixed popover
+  private static readonly HISTORY_POPOVER_ESTIMATED_HEIGHT_PX = 120; // Height threshold to flip popover above trigger near viewport bottom
+  private static readonly HISTORY_POPOVER_MAX_WIDTH_PX = 300; // Matches .mj-forms-field__history-popover max-width for horizontal clamping
+  private static readonly HISTORY_POPOVER_VIEWPORT_MARGIN_PX = 8; // Minimum clearance from viewport edges for fixed popover
+  private static readonly HISTORY_POPOVER_CLOSE_DELAY_MS = 120; // Grace period so pointer can move from trigger into fixed popover without closing
+
+  private _historyPopoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  private _historyPopoverDismissCleanup: (() => void) | null = null;
+  private _historyPopoverPinned = false;
+  private _portaledHistoryPopoverEl: HTMLElement | null = null;
+
   /** Previous server value when this clean field was auto-merged live during edit mode */
   public AutoMergedPreviousValue: unknown = undefined;
 
@@ -334,7 +366,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
               (fieldInfoNameLower ? evt.conflicts.get(fieldInfoNameLower) : undefined);
             if (conflict) {
               this.ActiveConflict = conflict;
-              this.ShowOriginalValuePopover = false;
+              this.closeOriginalValuePopover();
             }
           }
 
@@ -357,6 +389,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
             null;
           if (this.ActiveConflict !== current) {
             this.ActiveConflict = current;
+            if (current) {
+              this.closeOriginalValuePopover();
+            }
             this.cdr.markForCheck();
           }
         }),
@@ -809,13 +844,247 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     return str.trim() === '' ? 'Empty' : str;
   }
 
+  private get canShowOriginalValuePopover(): boolean {
+    return this.EditMode && this.IsDirty && this.ActiveConflict === null;
+  }
+
   /**
-   * Toggle the floating Original Value popover on a modified field.
+   * Open the floating Original Value popover when hovering the rewind trigger button.
    */
-  public ToggleOriginalValuePopover(event?: Event): void {
+  public OnOriginalValueMouseEnter(triggerEl?: HTMLElement): void {
+    if (!this.canShowOriginalValuePopover) {
+      return;
+    }
+    this.cancelHistoryPopoverCloseTimer();
+    this.openOriginalValuePopover(triggerEl ?? this.findHistoryTriggerElement());
+  }
+
+  /**
+   * Schedule closing the Original Value popover when the pointer leaves the trigger button.
+   */
+  public OnOriginalValueMouseLeave(): void {
+    if (this._historyPopoverPinned) {
+      return;
+    }
+    this.scheduleHistoryPopoverClose();
+  }
+
+  /**
+   * Keep the floating Original Value popover open while the pointer is over it.
+   */
+  public OnOriginalValuePopoverMouseEnter(): void {
+    this.cancelHistoryPopoverCloseTimer();
+  }
+
+  /**
+   * Schedule closing the Original Value popover when the pointer leaves the popover.
+   */
+  public OnOriginalValuePopoverMouseLeave(): void {
+    if (this._historyPopoverPinned) {
+      return;
+    }
+    this.scheduleHistoryPopoverClose();
+  }
+
+  /**
+   * Toggle (pin or dismiss) the floating Original Value popover on a modified saved-record field.
+   */
+  public ToggleOriginalValuePopover(event?: Event, triggerEl?: HTMLElement): void {
     event?.stopPropagation();
-    this.ShowOriginalValuePopover = !this.ShowOriginalValuePopover;
+    if (!this.canShowOriginalValuePopover) {
+      this.closeOriginalValuePopover();
+      return;
+    }
+    if (this.ShowOriginalValuePopover && this._historyPopoverPinned) {
+      this.closeOriginalValuePopover();
+      return;
+    }
+    this._historyPopoverPinned = true;
+    this.cancelHistoryPopoverCloseTimer();
+    const anchor =
+      triggerEl ??
+      (event?.currentTarget instanceof HTMLElement ? event.currentTarget : this.findHistoryTriggerElement());
+    this.openOriginalValuePopover(anchor);
+  }
+
+  private openOriginalValuePopover(triggerEl: HTMLElement | null): void {
+    this.updateOriginalValuePopoverPosition(triggerEl);
+    this.ShowOriginalValuePopover = true;
+    this.startHistoryPopoverDismissListeners();
     this.cdr.markForCheck();
+    this.portalHistoryPopoverToBody();
+  }
+
+  private closeOriginalValuePopover(): void {
+    this.cancelHistoryPopoverCloseTimer();
+    this.stopHistoryPopoverDismissListeners();
+    this._historyPopoverPinned = false;
+    if (
+      this._portaledHistoryPopoverEl &&
+      typeof document !== 'undefined' &&
+      this._portaledHistoryPopoverEl.parentElement === document.body
+    ) {
+      this.renderer.removeChild(document.body, this._portaledHistoryPopoverEl);
+    }
+    this._portaledHistoryPopoverEl = null;
+    if (this.ShowOriginalValuePopover) {
+      this.ShowOriginalValuePopover = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Relocate the fixed-position original-value popover to `document.body` while open so
+   * transformed overlay ancestors (`<mj-form-window>`, `<mj-slide-panel Mode="dialog">`)
+   * do not trap its containing block or clip it at the window boundary.
+   */
+  private portalHistoryPopoverToBody(): void {
+    if (typeof document === 'undefined' || !document.body) {
+      return;
+    }
+    if (this._portaledHistoryPopoverEl?.isConnected) {
+      return;
+    }
+    const tryPortal = (retriesLeft: number): void => {
+      if (this._destroyed || !this.ShowOriginalValuePopover) {
+        return;
+      }
+      const host = this.hostRef?.nativeElement;
+      if (!host) {
+        return;
+      }
+      const popover = host.querySelector('.mj-forms-field__history-popover') as HTMLElement | null;
+      if (popover) {
+        if (popover.parentElement !== document.body) {
+          this.renderer.appendChild(document.body, popover);
+        }
+        this._portaledHistoryPopoverEl = popover;
+      } else if (retriesLeft > 0) {
+        setTimeout(() => tryPortal(retriesLeft - 1), 0);
+      }
+    };
+    Promise.resolve().then(() => tryPortal(5));
+  }
+
+  private findHistoryTriggerElement(): HTMLElement | null {
+    return (this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-trigger') as HTMLElement | null) ?? null;
+  }
+
+  private updateOriginalValuePopoverPosition(triggerEl: HTMLElement | null): void {
+    const viewportWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024;
+    const viewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768;
+    const gap = MjFormFieldComponent.HISTORY_POPOVER_GAP_PX;
+    const margin = MjFormFieldComponent.HISTORY_POPOVER_VIEWPORT_MARGIN_PX;
+    const effectiveMaxWidth = Math.min(
+      MjFormFieldComponent.HISTORY_POPOVER_MAX_WIDTH_PX,
+      Math.max(160, viewportWidth - margin * 2)
+    );
+    const rect = triggerEl?.getBoundingClientRect() ?? { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+
+    const spaceBelow = viewportHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const openAbove =
+      spaceBelow < MjFormFieldComponent.HISTORY_POPOVER_ESTIMATED_HEIGHT_PX && spaceAbove > spaceBelow;
+    this.OriginalValuePopoverAbove = openAbove;
+
+    const maxLeft = Math.max(margin, viewportWidth - effectiveMaxWidth - margin);
+    const clampedLeft = Math.min(Math.max(rect.left, margin), maxLeft);
+
+    if (openAbove) {
+      this.OriginalValuePopoverStyle = {
+        position: 'fixed',
+        top: 'auto',
+        bottom: `${Math.max(margin, viewportHeight - rect.top + gap)}px`,
+        left: `${clampedLeft}px`,
+        'z-index': '10000'
+      };
+    } else {
+      this.OriginalValuePopoverStyle = {
+        position: 'fixed',
+        top: `${Math.max(margin, rect.bottom + gap)}px`,
+        bottom: 'auto',
+        left: `${clampedLeft}px`,
+        'z-index': '10000'
+      };
+    }
+  }
+
+  private scheduleHistoryPopoverClose(): void {
+    this.cancelHistoryPopoverCloseTimer();
+    this._historyPopoverCloseTimer = setTimeout(() => {
+      this._historyPopoverCloseTimer = null;
+      this.closeOriginalValuePopover();
+    }, MjFormFieldComponent.HISTORY_POPOVER_CLOSE_DELAY_MS);
+  }
+
+  private cancelHistoryPopoverCloseTimer(): void {
+    if (this._historyPopoverCloseTimer) {
+      clearTimeout(this._historyPopoverCloseTimer);
+      this._historyPopoverCloseTimer = null;
+    }
+  }
+
+  private startHistoryPopoverDismissListeners(): void {
+    this.stopHistoryPopoverDismissListeners();
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+
+    const onScroll = (e: Event): void => {
+      const target = e.target as Node | null;
+      const popoverEl =
+        this._portaledHistoryPopoverEl ??
+        (this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-popover') as HTMLElement | null);
+      if (popoverEl && target && popoverEl.contains(target)) {
+        return;
+      }
+      this.closeOriginalValuePopover();
+    };
+    const onResize = (): void => {
+      this.closeOriginalValuePopover();
+    };
+    // Listen on window in capture phase so Escape is consumed before document-level
+    // dialog/window/slide-in Escape handlers close the parent overlay.
+    const onKeydown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && this.ShowOriginalValuePopover) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeOriginalValuePopover();
+      }
+    };
+    const onMouseDown = (e: Event): void => {
+      const target = e.target as Node | null;
+      if (!target) {
+        return;
+      }
+      if (this._portaledHistoryPopoverEl?.contains(target)) {
+        return;
+      }
+      const wrapEl = this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-wrap') as HTMLElement | null;
+      if (wrapEl?.contains(target)) {
+        return;
+      }
+      this.closeOriginalValuePopover();
+    };
+
+    document.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('keydown', onKeydown, true);
+    document.addEventListener('mousedown', onMouseDown, true);
+
+    this._historyPopoverDismissCleanup = () => {
+      document.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKeydown, true);
+      document.removeEventListener('mousedown', onMouseDown, true);
+    };
+  }
+
+  private stopHistoryPopoverDismissListeners(): void {
+    if (this._historyPopoverDismissCleanup) {
+      this._historyPopoverDismissCleanup();
+      this._historyPopoverDismissCleanup = null;
+    }
   }
 
   /**
@@ -838,7 +1107,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this._fkInputText = null;
     this._resolvedFKName = undefined;
     this._resolvedFKValue = undefined;
-    this.ShowOriginalValuePopover = false;
+    this.closeOriginalValuePopover();
     this.runFieldValidation();
     this.ValueChange.emit({
       FieldName: this.FieldName,
@@ -930,9 +1199,20 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     );
   }
 
-  /** Whether this field is required (not nullable) */
+  /**
+   * Whether this field is required (not nullable). A field an AutoNumber policy fills (#4001, the
+   * document numbering added in #6203) is not required on a new record: the number is assigned
+   * during Save(), and `BaseEntity.Validate()` already accepts it blank until then.
+   */
   get IsRequired(): boolean {
-    return this.FieldInfo?.AllowsNull === false;
+    if (this.FieldInfo?.AllowsNull !== false) return false;
+    return !this.IsAutoNumberedOnCreate;
+  }
+
+  /** True on a new (unsaved) record when an AutoNumber policy assigns this field during Save(). */
+  get IsAutoNumberedOnCreate(): boolean {
+    if (!this.Record || this.Record.IsSaved || !this.FieldName) return false;
+    return DocumentNumberingEngine.Instance.WillAutoPopulateOnCreate(this.Record.EntityInfo, this.FieldName);
   }
 
   /**
@@ -3357,6 +3637,118 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this.Value = value;
   }
 
+  /** Backing snapshot for {@link HtmlEditorMode}; null until first computed for the session. */
+  private _htmlEditorMode: HtmlEditorMode | null = null;
+
+  /** Stable engine config for `<mj-html-editor>`: uses the `'email'` load profile so stored
+   *  Outlook/template markup (`<!--[if mso]>`, `<o:p>`, `<style>`, `target="_blank"`) survives. */
+  readonly HtmlEditorConfig: HtmlEditorConfig = { SanitizeProfile: 'email' };
+
+  /** The Visual / Source options for `<mj-view-toggle>`. */
+  readonly HtmlEditorModeOptions: ViewToggleOption[] = [
+    { key: 'visual', icon: 'fa-solid fa-eye', label: 'Visual', title: 'Edit visually' },
+    { key: 'source', icon: 'fa-solid fa-code', label: 'Source', title: 'Edit the HTML source' },
+  ];
+
+  /**
+   * Visual or Source for an HTML field, snapshotted when edit mode is entered like
+   * {@link EditRichTextMode}. Opens in Visual by default only for fields explicitly declared
+   * `ExtendedType = 'HTML'` whose value is a body fragment without embedded `<style>` blocks
+   * or template delimiters (`{{`, `{%`, `{#`). Whole documents, `<style>`-bearing or
+   * template-bearing fragments, and auto-detected long-text fields open in Source by default
+   * so opening or editing never silently rewrites markup. Users can still toggle either way.
+   */
+  get HtmlEditorMode(): HtmlEditorMode {
+    if (this._htmlEditorMode === null) {
+      const isExplicitHtml = this.FieldInfo?.ExtendedType === 'HTML';
+      this._htmlEditorMode =
+        !isExplicitHtml || SOURCE_DEFAULT_HTML_PATTERN.test(this.FormatValue())
+          ? 'source'
+          : 'visual';
+    }
+    return this._htmlEditorMode;
+  }
+
+  SetHtmlEditorMode(mode: string): void {
+    if (mode !== 'visual' && mode !== 'source') return;
+    if (this._htmlEditorMode === mode) return;
+    this.imageUploadError = null;
+    this._htmlEditorMode = mode;
+    this.cdr.markForCheck();
+  }
+
+  /** Handle content changes from the WYSIWYG editor. Programmatic writes are not edits. */
+  OnHtmlEditorChange(event: HtmlEditorContentChangeEvent): void {
+    if (!event.IsUserChange) return;
+    this.imageUploadError = null;
+    this.Value = event.Html;
+  }
+
+  /**
+   * Handle an image pasted into `<mj-html-editor>`: validate MIME type, cap against the field's
+   * remaining character budget via `MaxStoredImageChars`, compress to fit when needed, and
+   * insert into the editor engine — reusing the same guardrails as the Image field branch.
+   */
+  async OnHtmlEditorPasteImage(
+    event: HtmlEditorPasteImageEvent,
+    editor: HtmlEditorComponent,
+  ): Promise<void> {
+    const file = event.File;
+    this.imageUploadError = null;
+    if (!file) return;
+
+    const allowed = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/svg+xml']);
+    if (file.type && !allowed.has(file.type)) {
+      this.imageUploadError = 'That file is not a supported image type (PNG, JPEG, GIF, WebP, or SVG).';
+      this.markTouched();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const absoluteReadCap = 8 * 1024 * 1024;
+    if (file.size > absoluteReadCap) {
+      this.imageUploadError = `File is too large to read (max ${FormatByteSize(absoluteReadCap)}).`;
+      this.markTouched();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    try {
+      const fieldCap = MaxStoredImageChars(this.FieldInfo?.MaxLength ?? 0);
+      const remainingBudget = fieldCap - this.FormatValue().length;
+      if (remainingBudget <= 0) {
+        this.imageUploadError = `Image is too large for this field (max ${this.ImageMaxSizeLabel}). Try a smaller file or paste an image URL.`;
+        this.markTouched();
+        this.cdr.markForCheck();
+        return;
+      }
+      const dataUri = await this.readFileAsDataUri(file);
+      if (!IsInlineImageDataUri(dataUri)) {
+        this.imageUploadError = 'That file is not a supported image type (PNG, JPEG, GIF, WebP, or SVG).';
+        this.markTouched();
+        this.cdr.markForCheck();
+        return;
+      }
+      if (dataUri.length <= remainingBudget) {
+        editor.Engine?.InsertImage(dataUri, file.name);
+        this.cdr.markForCheck();
+        return;
+      }
+      const compressed = await this.compressImageDataUriToFit(dataUri, remainingBudget);
+      if (compressed) {
+        editor.Engine?.InsertImage(compressed, file.name);
+        this.cdr.markForCheck();
+        return;
+      }
+      this.imageUploadError = `Image is too large for this field (max ${this.ImageMaxSizeLabel}). Try a smaller file or paste an image URL.`;
+      this.markTouched();
+    } catch {
+      this.imageUploadError = 'Could not read that image.';
+      this.markTouched();
+    }
+    this.cdr.markForCheck();
+  }
+
   /** Format a value for display */
   /**
    * Whether this field holds a DATE with no time, as opposed to a timestamp.
@@ -3384,7 +3776,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
        * Greenwich: a stored 2026-11-20 rendered as `11/19/2026, 7:00:00 PM` in America/New_York,
        * and 2026-01-01 rendered as `12/31/2025` — the wrong YEAR.
        *
-       * The edit path does not have this bug: `DateInputValue` uses `toISOString()`, which is UTC.
+       * The edit path does not have this bug: for a date-only field `DateInputValue` uses
+       * `toISOString()`, which is UTC.
        * So the two modes DISAGREED — a rep opened a record and saw 19 November, clicked Edit and
        * saw the 20th, on the same field, with no invalid data anywhere. Read mode was simply wrong.
        *
@@ -3468,18 +3861,21 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._detectCacheValue = null;
         this._detectCacheResult = 'plain';
         this._editRichTextMode = null;
+        this._htmlEditorMode = null;
+        this.closeOriginalValuePopover();
       }
       // Reset validation state when exiting edit mode
       if (changes['EditMode'] && !this.EditMode) {
         this._touched = false;
         this._fieldErrors = [];
-        this.ShowOriginalValuePopover = false;
+        this.closeOriginalValuePopover();
         this.AutoMergedPreviousValue = undefined;
         this.ActiveConflict = null;
       }
       // Re-snapshot the edit-mode rendering decision whenever edit mode toggles
       if (changes['EditMode']) {
         this._editRichTextMode = null;
+        this._htmlEditorMode = null;
       }
       this.cdr.markForCheck();
     }
@@ -3496,6 +3892,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
       this._remoteHighlightTimer = null;
     }
     this.clearHoverPreviewTimers();
+    this.closeOriginalValuePopover();
     this.sectionHost?.UnregisterField(this);
     // Retire the sequence too, not just the debounce: a lookup still in flight would otherwise
     // land on a destroyed component, reopen the panel and re-arm document listeners with no
@@ -3812,10 +4209,40 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Handle value change from a date input.
+   *
+   * The picker hands back a bare `YYYY-MM-DD`, and what that day MEANS depends on the column.
+   *
+   * A `date` column is a calendar day stored as UTC midnight, so `new Date('YYYY-MM-DD')` (which
+   * the spec parses as UTC) is exactly right for it.
+   *
+   * A `datetime` / `datetimeoffset` is an instant, and read mode shows it in the reader's local
+   * zone. Parsing the picked day as UTC midnight there stores an instant that is still the
+   * PREVIOUS local day for everyone west of Greenwich: a rep picks 26 November, saves, and reads
+   * `Nov 25, 7:00 PM`. So a timestamp takes the picked day in LOCAL time, and keeps the time of
+   * day it already had, because a control that cannot show the time has no business erasing it.
    */
   OnDateChange(event: Event): void {
     const input = event.target as HTMLInputElement;
-    this.Value = input.value ? new Date(input.value) : null;
+    if (!input.value) {
+      this.Value = null;
+      return;
+    }
+    this.Value = this.isDateOnlyField ? new Date(input.value) : this.localTimestampForPickedDay(input.value);
+  }
+
+  /**
+   * The instant a timestamp field should hold after the user picks `day` (`YYYY-MM-DD`): that day
+   * in the browser's zone, at the field's current local time of day, or local midnight when the
+   * field is empty or unreadable.
+   */
+  private localTimestampForPickedDay(day: string): Date {
+    const [year, month, dayOfMonth] = day.split('-').map(Number);
+    const current = this.Value;
+    const prior = current instanceof Date && !isNaN(current.getTime()) ? current : null;
+    const picked = prior ? new Date(prior.getTime()) : new Date(2000, 0, 1, 0, 0, 0, 0);
+    // setFullYear, not the Date constructor: the constructor maps years 0-99 onto 1900-1999.
+    picked.setFullYear(year, month - 1, dayOfMonth);
+    return picked;
   }
 
   /**
@@ -3828,13 +4255,19 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Get date value formatted for HTML date input.
+   *
+   * The day shown must be the day read mode shows, or Edit appears to change the value by itself:
+   * a `date` column's day is its UTC day, and a timestamp's day is the reader's local day (see
+   * `FormatValue` and `OnDateChange`).
    */
   get DateInputValue(): string {
     const val = this.Value;
     if (!val) return '';
     const date = val instanceof Date ? val : new Date(String(val));
     if (isNaN(date.getTime())) return '';
-    return date.toISOString().split('T')[0];
+    if (this.isDateOnlyField) return date.toISOString().split('T')[0];
+    const pad = (n: number, width = 2): string => String(n).padStart(width, '0');
+    return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }
 
   /**

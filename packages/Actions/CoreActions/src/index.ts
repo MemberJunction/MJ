@@ -5,6 +5,8 @@ export * from './custom/communication/send-single-message.action';
 export * from './custom/communication/send-to-audience.action';
 export * from './custom/communication/slack-webhook.action';
 export * from './custom/communication/teams-webhook.action';
+export * from './custom/communication/connected-chat.service';
+export * from './custom/communication/connected-chat-read.action';
 
 // CRUD Actions
 export * from './custom/crud/create-record.action';
@@ -40,6 +42,7 @@ export * from './custom/utilities/census-data-lookup.action';
 export * from './custom/utilities/external-change-detection.action';
 export * from './custom/utilities/qr-code.action';
 export * from './custom/utilities/address-services.action';
+export * from './custom/utilities/refresh-and-snapshot-artifact.action';
 
 // Geo Actions
 export * from './custom/geo/scheduled-geocoding.action';
@@ -70,11 +73,22 @@ export * from './custom/data/run-adhoc-query.action';
 export * from './custom/data/get-entity-details.action';
 export * from './custom/data/get-entity-list.action';
 export * from './custom/data/get-graph-context.action';
+export * from './custom/data/find-graph-path.action';
+export * from './custom/data/propose-canon-domains.action';
+export * from './custom/data/review-canon-proposals.action';
+export * from './custom/data/canon-scorecard.service';
+export * from './custom/data/canon-workflow-health.service';
+export * from './custom/data/run-canon-scorecard.action';
+export * from './custom/data/run-canon-workflow-health.action';
+export * from './custom/data/propose-canon-retrospectives.action';
+export * from './custom/data/run-canon-dreaming-cycle.action';
+export * from './custom/data/run-canon-harness-refiner.action';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';
 
 // Code Execution Actions
+export * from './custom/ai/base-find-actions.action';
 export * from './custom/code-execution/execute-code.action';
 
 // File Operation Actions
@@ -105,9 +119,6 @@ export * from './custom/esignature/void-signature-request.action';
 // Security Actions
 export * from './custom/security/password-strength.action';
 
-// Code Execution Actions
-export * from './custom/code-execution/execute-code.action';
-
 // Workflow Control Actions
 export * from './custom/workflow/conditional.action';
 export * from './custom/workflow/loop.action';
@@ -117,6 +128,7 @@ export * from './custom/workflow/delay.action';
 export * from './custom/workflow/workflow-run-scope';
 
 // AI Actions
+export * from './custom/ai/betty.action';
 export * from './custom/ai/execute-ai-prompt.action';
 export * from './custom/ai/run-decision.action';
 export * from './custom/ai/execute-agent.action';
@@ -146,7 +158,14 @@ export * from './custom/ai/send-inter-agent-request.action';
 export * from './custom/ai/trigger-agent-wake.action';
 export * from './custom/ai/prepare-outbound-call-brief.action';
 export * from './custom/ai/user-scoped-communication.action';
+export * from './custom/ai/user-delegated-oauth-resolver';
 export * from './custom/ai/communication-oauth-service';
+export * from './custom/ai/chief-of-staff-core-reads.action';
+export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';
+export * from './custom/ai/field-suggestion.action';
+export * from './custom/ai/agent-channel.action';
+export * from './custom/ai/manage-my-agent-instance.action';
+export * from './custom/ai/reply-to-inbound-message.action';
 
 // User Management Actions
 export * from './custom/user-management/check-user-permission.action';
@@ -181,6 +200,19 @@ export * from './custom/github';
 
 export * from './custom/search/search.action';
 export * from './custom/search/scoped-search.action';
+export * from './custom/search/search-query.util';
+
+// Governed Artifact Actions
+export * from './custom/artifacts';
+
+// Canon Wave 8 Importers, Bundles & Metric Triggers
+export * from './custom/data/export-canon-bundle.action';
+export * from './custom/data/import-canon-taxonomy.action';
+export * from './custom/data/canon-metric-trigger.service';
+export * from './custom/data/evaluate-canon-metric-triggers.action';
+
+// Meeting Transcript Sources & Actions
+export * from './custom/meetings';
 
 
 
