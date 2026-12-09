@@ -2352,6 +2352,20 @@ export abstract class CodeGenDatabaseProvider {
     }
 
     /**
+     * Returns SQL querying all existing non-heap relational index names in the given schemas.
+     * Result rows MUST expose `schema_name`, `table_name`, and `index_name`.
+     *
+     * Used by `SQLCodeGenBase` to detect missing generated FK / soft-PK indexes on unmodified
+     * entities so Run 1 force-logs and creates them inside `TempBatchFile` rather than deferring
+     * creation to a Run 2 fallback over combined files (which would break `warm-twice` idempotency).
+     *
+     * Default: returns empty string (opts out of missing-index detection).
+     */
+    public GetIndexNamesBySchemaSQL(_schemas: string[]): string {
+        return '';
+    }
+
+    /**
      * Cross-checks the entity-level Allow*API/sp*Generated/sp* configuration
      * against the routines actually present in the database after CodeGen
      * finishes. Returns one entry per missing routine.

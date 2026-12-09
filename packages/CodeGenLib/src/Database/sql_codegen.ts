@@ -623,6 +623,14 @@ export class SQLCodeGenBase {
      */
     protected existingBaseViewColumnsPG: Map<string, Set<string>> | null = null;
 
+    /**
+     * `schema.table.index` keys (lowercased) present in the database at the start of this
+     * SQL-generation pass. Used by {@link hasMissingGeneratedIndexes} to force-log auto-generated
+     * FK / soft-PK index DDL when metadata sync adds a new generated index on an otherwise
+     * unmodified table whose `IDX_AUTO_MJ_*` index does not yet exist in the database.
+     */
+    protected existingIndexes: Set<string> | null = null;
+
     private _bufferedWaveLogEntries: Map<string, Array<{ Sql: string; Description: string; SchemaName: string }>> | null = null;
 
     /**
@@ -716,6 +724,7 @@ export class SQLCodeGenBase {
         try {
             this.existingRoutines = null;
             this.existingRoutineDefinitions = null;
+            this.existingIndexes = null;
             this.driftedRoutines = new Set();
             this.layeredEntitiesWithLoggedInnerView = new Set();
             this.sqlPassFailures = [];
@@ -771,6 +780,7 @@ export class SQLCodeGenBase {
 
             await this.loadExistingRoutines(pool, entities);
             await this.loadExistingBaseViews(pool, includedEntities);
+            await this.loadExistingIndexes(pool, includedEntities);
 
             // Initialize temp batch files for each schema
             // These will be populated as SQL is generated and will be used for actual execution
@@ -2358,13 +2368,21 @@ export class SQLCodeGenBase {
                 const softPKSQL = (AutoIndexSoftPrimaryKeys() || forceIndexes)
                     ? this.GenerateIndexForSoftPrimaryKey(options.entity)
                     : '';
+                const combinedIndexSQL = [indexSQL, softPKSQL].filter(Boolean).join('\n\n');
+                const indexForceLog = this.hasMissingGeneratedIndexes(options.entity, combinedIndexSQL);
                 const s = this.GenerateSingleEntitySQLFileHeader(options.entity, 'Index for Foreign Keys')
                     + indexSQL
                     + (softPKSQL ? (indexSQL ? '\n\n' : '') + softPKSQL : '');
                 if (options.writeFiles) {
                     const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('index', options.entity.SchemaName, options.entity.BaseTable, false, true));
                     this.writeFileIfChanged(filePath, s);
-                    this.logSQLForNewOrModifiedEntity(options.entity, s, 'Index for Foreign Keys for ' + options.entity.BaseTable, options.enableSQLLoggingForNewOrModifiedEntities);
+                    this.logSQLForNewOrModifiedEntity(
+                        options.entity,
+                        s,
+                        'Index for Foreign Keys for ' + options.entity.BaseTable,
+                        options.enableSQLLoggingForNewOrModifiedEntities,
+                        indexForceLog
+                    );
                     files.push(filePath);
                 }
                 sRet += s + '\n' + this._dbProvider.BatchSeparator + '\n';
@@ -2765,6 +2783,70 @@ export class SQLCodeGenBase {
             this.existingBaseViewDefinitions = null;
             this.existingBaseViewColumnsPG = null;
         }
+    }
+
+    /**
+     * Snapshot existing index names for all schemas in scope in one bulk query so
+     * {@link hasMissingGeneratedIndexes} can detect auto-generated FK / soft-PK indexes that do
+     * not yet exist in the database (for example, after `mj sync push` sets `EntityIDFieldName`
+     * on an existing table) and force-log them into the first CodeGen pass instead of deferring
+     * them to a later full-file fallback pass.
+     */
+    protected async loadExistingIndexes(pool: CodeGenConnection, entities: EntityInfo[]): Promise<void> {
+        this.existingIndexes = null;
+        const schemas = [...new Set(entities.map((e) => e.SchemaName).filter((s) => !!s))];
+        const sql = this._dbProvider.GetIndexNamesBySchemaSQL(schemas);
+        if (!sql || !sql.trim()) {
+            return;
+        }
+        try {
+            const result = await pool.query(sql);
+            const indexSet = new Set<string>();
+            for (const row of (result.recordset ?? []) as Array<{ schema_name?: string; table_name?: string; index_name?: string }>) {
+                const schemaName = String(row.schema_name ?? '').toLowerCase();
+                const tableName = String(row.table_name ?? '').toLowerCase();
+                const indexName = String(row.index_name ?? '').toLowerCase();
+                if (schemaName && tableName && indexName) {
+                    indexSet.add(`${schemaName}.${tableName}.${indexName}`);
+                }
+            }
+            this.existingIndexes = indexSet;
+        } catch (e) {
+            LogWarning(`Could not load existing index names (missing-index self-heal disabled this run): ${e instanceof Error ? e.message : String(e)}`);
+            this.existingIndexes = null;
+        }
+    }
+
+    /**
+     * Returns true when `generatedIndexSQL` declares at least one `CREATE ... INDEX` whose name
+     * is absent from {@link existingIndexes} for `entity`'s table.
+     */
+    protected hasMissingGeneratedIndexes(entity: EntityInfo, generatedIndexSQL: string): boolean {
+        if (!this.existingIndexes || !generatedIndexSQL || !generatedIndexSQL.trim()) {
+            return false;
+        }
+        const indexNames = this.extractGeneratedIndexNames(generatedIndexSQL);
+        if (indexNames.length === 0) {
+            return false;
+        }
+        const tablePrefix = `${entity.SchemaName}.${entity.BaseTable}.`.toLowerCase();
+        return indexNames.some((indexName) => !this.existingIndexes!.has(`${tablePrefix}${indexName.toLowerCase()}`));
+    }
+
+    /**
+     * Extracts index names from generated `CREATE [UNIQUE] [CLUSTERED|NONCLUSTERED] INDEX [IF NOT EXISTS] <name>` statements.
+     */
+    protected extractGeneratedIndexNames(generatedIndexSQL: string): string[] {
+        const names: string[] = [];
+        const pattern = /\bCREATE\s+(?:UNIQUE\s+)?(?:(?:CLUSTERED|NONCLUSTERED)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\[([^\]]+)\]|"([^"]+)"|([A-Za-z0-9_]+))/gi;
+        let match: RegExpExecArray | null;
+        while ((match = pattern.exec(generatedIndexSQL)) !== null) {
+            const name = match[1] ?? match[2] ?? match[3];
+            if (name) {
+                names.push(name);
+            }
+        }
+        return names;
     }
 
     protected isRoutineMissing(schema: string, routineName: string): boolean {
