@@ -10,10 +10,13 @@ export const PG_NUMERIC_OID = 1700;
 export const PG_DATE_OID = 1082;
 
 /**
- * Snapshot of node-postgres' built-in DATE text parser, captured once at module load
- * (when `pg.types` is present; unit tests that mock `pg` may omit it) so hosts that
- * register {@link ParseDateOnly} globally via `pg.types.setTypeParser` do not cause
- * infinite recursion when falling back for `infinity`, BC dates, or unparseable text.
+ * The DATE text parser that was registered when this module loaded: node-postgres'
+ * built-in one, unless the host registered its own before importing this package.
+ * {@link ParseDateOnly} falls back to this snapshot, not to a lookup at call time, so a
+ * host that registers ParseDateOnly globally via `pg.types.setTypeParser` does not make
+ * it call itself for `infinity`, BC dates, or unparseable text. Undefined only when
+ * `pg.types` is absent, which happens in unit tests that mock `pg`; ParseDateOnly then
+ * returns null for those inputs.
  */
 const defaultDateParser: ((v: string) => Date | number | null) | undefined =
     typeof pg?.types?.getTypeParser === 'function'
@@ -44,12 +47,13 @@ export function parseNumeric(value: string): number {
  * A SQL `date` column is a calendar day with no time and no zone. node-postgres'
  * default parser builds it at LOCAL midnight on the API server, so the instant it
  * hands the framework depends on where the server runs: a stored 2026-11-20
- * becomes 2026-11-19T22:00Z on a server in Berlin, and every display path that
+ * becomes 2026-11-19T23:00Z on a server in Berlin, and every display path that
  * reads the UTC parts of the value (the form field, the grid, the cards) then
  * shows the 19th. The SQL Server driver (tedious) returns UTC midnight, and the
  * framework's date-only rendering is built on that shape; this parser gives the
  * PostgreSQL provider the same contract. `infinity`, `-infinity`, BC dates and
- * anything else that is not a plain `YYYY-MM-DD` fall through to the pg default.
+ * anything else that is not a plain `YYYY-MM-DD` fall through to the DATE parser
+ * that was registered when this module loaded (normally the pg default).
  *
  * The write side needs no counterpart, but it does depend on one thing staying
  * true: the provider serializes a Date as its ISO string and CodeGen casts a DATE
@@ -74,14 +78,7 @@ export function ParseDateOnly(value: string): Date | number | null {
         date.setUTCHours(0, 0, 0, 0);
         return date;
     }
-    if (defaultDateParser && defaultDateParser !== ParseDateOnly) {
-        return defaultDateParser(value);
-    }
-    const fallback = pg.types.getTypeParser(PG_DATE_OID as never, 'text' as never) as (v: string) => Date | number | null;
-    if (fallback === ParseDateOnly) {
-        return null;
-    }
-    return fallback(value);
+    return defaultDateParser ? defaultDateParser(value) : null;
 }
 
 /**
