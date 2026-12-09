@@ -89,4 +89,20 @@ describe('EntityPermissionsGridComponent when read-only', () => {
     expect(permission.CanRead).toBe(false);
     expect(event.preventDefault).toHaveBeenCalled();
   });
+
+  it('ignores a click on a role name (flip the whole row) and on a column header (flip the column)', () => {
+    const permission = { CanRead: false, CanCreate: false, CanUpdate: false, CanDelete: false };
+    const c = Object.create(EntityPermissionsGridComponent.prototype) as SaveHost & {
+      ReadOnly: boolean;
+      FlipRow(p: typeof permission): void;
+      FlipAllPermissions(type: 'Read'): void;
+    };
+    c.ReadOnly = true;
+    c.Permissions = [permission as unknown as FakePermission];
+
+    c.FlipRow(permission);
+    c.FlipAllPermissions('Read');
+
+    expect(permission).toEqual({ CanRead: false, CanCreate: false, CanUpdate: false, CanDelete: false });
+  });
 });

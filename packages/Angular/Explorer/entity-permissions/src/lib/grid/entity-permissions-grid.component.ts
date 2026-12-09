@@ -384,6 +384,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
   }
 
   public FlipAllPermissions(type: 'Read' | 'Create' | 'Update' | 'Delete') {
+    if (this.ReadOnly) return;
     // first, figure out what we have the majority of, if we have more ON, then we will flip to OFF, otherwise we will flip to ON
     let onCount = 0;
     let offCount = 0;
@@ -454,6 +455,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
   }
 
   public FlipRow(permission: MJEntityPermissionEntity) {
+    if (this.ReadOnly) return;
     // if 2 or more are on, flip all to off, otherwise flip all to on
     const onCount = (permission.CanRead ? 1 : 0) + (permission.CanCreate ? 1 : 0) + (permission.CanUpdate ? 1 : 0) + (permission.CanDelete ? 1 : 0);
     const newValue = onCount < 2;
