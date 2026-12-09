@@ -31,7 +31,7 @@ import { LogStatusEx } from '@memberjunction/core';
 import { GetToolCallingDecision } from '@memberjunction/ai-prompts';
 import { CoerceActionArguments } from '../native-tools/action-tool-builder';
 import { COMPLETE_TASK_TOOL, PAYLOAD_CHANGE_TOOL, type NativeToolBinding } from '../native-tools/control-tools';
-import { FRAMEWORK_TOOL_NAMES } from '../native-tools/framework-tools';
+import { FRAMEWORK_TOOL_NAMES, MEMORY_WRITE_TOOL, SCRATCHPAD_TOOL } from '../native-tools/framework-tools';
 import { DecodeJSONArgument } from '../native-tools/json-argument';
 import { EMIT_UI_COMMANDS_TOOL, ParseCommandArrayArgument } from '../native-tools/loop-control-tools';
 import { TurnToolCallingMode } from '../native-tools/turn-mode';
@@ -217,6 +217,42 @@ function groupResolvedCalls(resolved: ResolvedNativeCall[]): GroupedNativeCalls 
     };
 }
 
+/**
+ * Zero-turn inline write tools whose side effects (scratchpad updates, durable memories, queued UI
+ * commands) do not return data the model must read before pausing or finishing, so they may execute
+ * inline on the same turn as `ask_user` or `complete_task` without an extra LLM round-trip.
+ * Read-oriented framework tools (`artifact_tool`, `conversation_tool`, `ask_decisions`) are
+ * intentionally excluded because the model must observe their results on a follow-up turn.
+ */
+const INLINE_TERMINAL_WRITE_TOOLS: ReadonlySet<string> = new Set([
+    SCRATCHPAD_TOOL,
+    MEMORY_WRITE_TOOL,
+    EMIT_UI_COMMANDS_TOOL,
+]);
+
+/**
+ * When every call in `resolved` other than `terminalCall` is a zero-turn inline write tool,
+ * returns those inline calls in order; otherwise returns `allowed: false` so strict routing rejects
+ * mixing work/read calls with a terminal control call.
+ */
+function splitTerminalInlineWrites(
+    resolved: ResolvedNativeCall[],
+    terminalCall: ResolvedNativeCall
+): { allowed: true; inlineWrites: ResolvedNativeCall[] } | { allowed: false } {
+    const inlineWrites: ResolvedNativeCall[] = [];
+    for (const entry of resolved) {
+        if (entry === terminalCall) {
+            continue;
+        }
+        if (entry.binding.kind === 'agentTool' && INLINE_TERMINAL_WRITE_TOOLS.has(entry.binding.toolName)) {
+            inlineWrites.push(entry);
+        } else {
+            return { allowed: false };
+        }
+    }
+    return { allowed: true, inlineWrites };
+}
+
 function routeStrict(
     resolved: ResolvedNativeCall[],
     completeTaskDeclared: boolean,
@@ -225,14 +261,32 @@ function routeStrict(
 ): BaseAgentNextStep {
     const calls = groupResolvedCalls(resolved);
     if (calls.askUser.length > 0) {
-        return resolved.length > 1
-            ? host.CreateRetryStep('ask_user must be the only call on its turn: either ask the user, or do the work — not both at once.')
-            : askUserStep(calls.askUser[0], host);
+        if (calls.askUser.length > 1) {
+            return host.CreateRetryStep('ask_user must be the only call on its turn: either ask the user, or do the work — not both at once.');
+        }
+        const split = splitTerminalInlineWrites(resolved, calls.askUser[0]);
+        if (!split.allowed) {
+            return host.CreateRetryStep('ask_user must be the only call on its turn: either ask the user, or do the work — not both at once.');
+        }
+        const chat = askUserStep(calls.askUser[0], host);
+        if (chat.step !== 'Chat' || split.inlineWrites.length === 0) {
+            return chat;
+        }
+        return { ...chat, ...agentToolCallRequests(split.inlineWrites) };
     }
     if (calls.complete.length > 0) {
-        return resolved.length > 1
-            ? host.CreateRetryStep('complete_task must be the only call on its turn. Finish any other tool calls first, then call complete_task on its own.')
-            : completeTaskStep(calls.complete[0], host);
+        if (calls.complete.length > 1) {
+            return host.CreateRetryStep('complete_task must be the only call on its turn. Finish any other tool calls first, then call complete_task on its own.');
+        }
+        const split = splitTerminalInlineWrites(resolved, calls.complete[0]);
+        if (!split.allowed) {
+            return host.CreateRetryStep('complete_task must be the only call on its turn. Finish any other tool calls first, then call complete_task on its own.');
+        }
+        const success = completeTaskStep(calls.complete[0], host);
+        if (success.step !== 'Success' || split.inlineWrites.length === 0) {
+            return success;
+        }
+        return { ...success, ...agentToolCallRequests(split.inlineWrites) };
     }
     if (calls.loopControls.length > 1) {
         return host.CreateRetryStep(
