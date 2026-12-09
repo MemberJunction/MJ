@@ -1331,6 +1331,146 @@ export function EvaluateRLSEntityRollout(
     };
 }
 
+interface CatalogCompileCache {
+    readonly EntitySchemaByLowerName: Map<string, RLSFilterEntitySchema>;
+    readonly ClassificationByKey: Map<string, IRowLevelSecurityPlatformClassification>;
+    readonly RewriteByKey: Map<string, ReturnType<typeof RewriteFilterForNativeEnforcement>>;
+    readonly PgCycleGraphByEntities: WeakMap<
+        readonly EntityInfo[],
+        WeakMap<
+            ReadonlyMap<string, RowLevelSecurityFilterInfo>,
+            {
+                readonly Lookup: ReadonlyMap<string, string>;
+                readonly ReadGraph: ReadonlyMap<string, ReadonlySet<string>>;
+            }
+        >
+    >;
+}
+
+const CATALOG_COMPILE_CACHE = new WeakMap<RLSFilterCatalog, CatalogCompileCache>();
+
+function getCatalogCompileCache(catalog: RLSFilterCatalog): CatalogCompileCache {
+    let cache = CATALOG_COMPILE_CACHE.get(catalog);
+    if (!cache) {
+        const entitySchemaByLowerName = new Map<string, RLSFilterEntitySchema>();
+        for (const ce of catalog.Entities) {
+            entitySchemaByLowerName.set(ce.EntityName.toLowerCase(), ce);
+        }
+        cache = {
+            EntitySchemaByLowerName: entitySchemaByLowerName,
+            ClassificationByKey: new Map(),
+            RewriteByKey: new Map(),
+            PgCycleGraphByEntities: new WeakMap(),
+        };
+        CATALOG_COMPILE_CACHE.set(catalog, cache);
+    }
+    return cache;
+}
+
+function getOrBuildEntitySchema(
+    entity: EntityInfo,
+    catalog: RLSFilterCatalog,
+    cache: CatalogCompileCache
+): RLSFilterEntitySchema {
+    return cache.EntitySchemaByLowerName.get(entity.Name.toLowerCase()) ?? BuildRLSFilterEntitySchema(entity);
+}
+
+function classifyFilterCached(
+    rawSQL: string,
+    platform: RLSFilterPlatform,
+    entitySchema: RLSFilterEntitySchema,
+    catalog: RLSFilterCatalog,
+    cache: CatalogCompileCache
+): IRowLevelSecurityPlatformClassification {
+    const key = `${platform}\u0000${entitySchema.EntityName.toLowerCase()}\u0000${rawSQL}`;
+    let cached = cache.ClassificationByKey.get(key);
+    if (!cached) {
+        cached = ClassifyRowLevelSecurityFilterForPlatform(rawSQL, platform, entitySchema, catalog);
+        cache.ClassificationByKey.set(key, cached);
+    }
+    return cached;
+}
+
+function rewriteFilterCached(
+    rawSQL: string,
+    platform: RLSFilterPlatform,
+    entitySchema: RLSFilterEntitySchema,
+    catalog: RLSFilterCatalog,
+    preserveViews: boolean,
+    cache: CatalogCompileCache
+): ReturnType<typeof RewriteFilterForNativeEnforcement> {
+    const key = `${platform}\u0000${preserveViews ? '1' : '0'}\u0000${entitySchema.EntityName.toLowerCase()}\u0000${rawSQL}`;
+    let cached = cache.RewriteByKey.get(key);
+    if (!cached) {
+        cached = RewriteFilterForNativeEnforcement(rawSQL, platform, entitySchema, catalog, {
+            PreserveViews: preserveViews,
+        });
+        cache.RewriteByKey.set(key, cached);
+    }
+    return cached;
+}
+
+/**
+ * Computes `EffectiveLayer` for an entity without running SQL rewrites or PostgreSQL cross-entity
+ * cycle detection (neither affects `EffectiveLayer`), deduplicating identical filters across roles
+ * and operations via the catalog-scoped cache.
+ */
+function computeEntityEffectiveRLSLayer(
+    entity: EntityInfo,
+    permissions: readonly EntityPermissionInfo[],
+    filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
+    entitySchema: RLSFilterEntitySchema,
+    catalog: RLSFilterCatalog,
+    platform: RLSFilterPlatform,
+    cache: CatalogCompileCache
+): RLSFilterEnforcementLayer {
+    const entityPerms = permissions.filter(p => UUIDsEqual(p.EntityID, entity.ID));
+    let effectiveLayer: RLSFilterEnforcementLayer = 'Native';
+
+    for (const operation of ALL_RLS_OPERATIONS) {
+        let opLayer: RLSFilterEnforcementLayer = 'Native';
+        let opHasValidFilter = false;
+        const seenFilterIds = new Set<string>();
+
+        for (const perm of entityPerms) {
+            if (!isOperationFlagSet(perm, operation) || isDenyPermission(perm)) {
+                continue;
+            }
+            const filterId = getOperationFilterID(perm, operation);
+            if (!filterId) {
+                continue;
+            }
+            const normFilterId = NormalizeUUID(filterId);
+            if (seenFilterIds.has(normFilterId)) {
+                continue;
+            }
+            seenFilterIds.add(normFilterId);
+
+            const filter = findFilterById(filtersById, filterId);
+            if (!filter) {
+                opLayer = 'Application';
+                continue;
+            }
+            opHasValidFilter = true;
+            const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, platform);
+            const classification = classifyFilterCached(rawSQL, platform, entitySchema, catalog, cache);
+            opLayer = MostRestrictiveRLSLayer(opLayer, classification.Layer);
+            if (opLayer === 'Application') {
+                break;
+            }
+        }
+
+        if (opHasValidFilter) {
+            effectiveLayer = MostRestrictiveRLSLayer(effectiveLayer, opLayer);
+            if (effectiveLayer === 'Application') {
+                return 'Application';
+            }
+        }
+    }
+
+    return effectiveLayer;
+}
+
 /**
  * Startup validation helper (S5): checks all configured RLS rollout entities at server startup and
  * logs a warning whenever an enabled entity (especially `EntityOverrides['...'] = 'on'`) has an
@@ -1348,16 +1488,44 @@ export function ValidateRLSRolloutAtStartup(
         return [];
     }
 
-    const catalog = BuildRLSFilterCatalogFromMetadata(entities);
-    const filtersById = new Map<string, RowLevelSecurityFilterInfo>();
-    for (const f of filters) {
-        filtersById.set(NormalizeUUID(f.ID), f);
-    }
+    let catalog: RLSFilterCatalog | null = null;
+    let cache: CatalogCompileCache | null = null;
+    let filtersById: Map<string, RowLevelSecurityFilterInfo> | null = null;
 
     const warnings: string[] = [];
     for (const entity of entities) {
-        const rules = CompileRLSEntityEnforcementRules(entity, entity.Permissions ?? [], filtersById, catalog, platform, entities);
-        const decision = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES, rules.EffectiveLayer);
+        // Pre-check rollout eligibility (and bootstrap-entity guard) before classifying filters:
+        // disabled entities cannot produce an Application-layer warning, so skipping them avoids
+        // parsing hundreds of non-enforced entities on every startup and metadata refresh.
+        const preDecision = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES);
+        if (!preDecision.Enabled) {
+            if (preDecision.Warning) {
+                warnings.push(preDecision.Warning);
+                warnFn(preDecision.Warning);
+            }
+            continue;
+        }
+
+        if (!catalog) {
+            catalog = BuildRLSFilterCatalogFromMetadata(entities);
+            cache = getCatalogCompileCache(catalog);
+            filtersById = new Map<string, RowLevelSecurityFilterInfo>();
+            for (const f of filters) {
+                filtersById.set(NormalizeUUID(f.ID), f);
+            }
+        }
+
+        const entitySchema = getOrBuildEntitySchema(entity, catalog, cache!);
+        const effectiveLayer = computeEntityEffectiveRLSLayer(
+            entity,
+            entity.Permissions ?? [],
+            filtersById!,
+            entitySchema,
+            catalog,
+            platform,
+            cache!
+        );
+        const decision = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES, effectiveLayer);
         if (decision.Warning) {
             warnings.push(decision.Warning);
             warnFn(decision.Warning);
@@ -1380,16 +1548,15 @@ export function CompileRLSEntityEnforcementRules(
     allEntities?: readonly EntityInfo[],
     extraDependentViews?: readonly RLSDependentViewRef[]
 ): RLSEntityEnforcementRules {
-    const entitySchema =
-        catalog.Entities.find(ce => ce.EntityName.toLowerCase() === entity.Name.toLowerCase()) ??
-        BuildRLSFilterEntitySchema(entity);
+    const cache = getCatalogCompileCache(catalog);
+    const entitySchema = getOrBuildEntitySchema(entity, catalog, cache);
 
     const entityPerms = permissions.filter(p => UUIDsEqual(p.EntityID, entity.ID));
     const operations: Record<RLSOperationType, RLSOperationEnforcementRule> = {
-        Read: compileOperationRule('Read', entityPerms, filtersById, entitySchema, catalog, platform),
-        Create: compileOperationRule('Create', entityPerms, filtersById, entitySchema, catalog, platform),
-        Update: compileOperationRule('Update', entityPerms, filtersById, entitySchema, catalog, platform),
-        Delete: compileOperationRule('Delete', entityPerms, filtersById, entitySchema, catalog, platform),
+        Read: compileOperationRule('Read', entityPerms, filtersById, entitySchema, catalog, platform, cache),
+        Create: compileOperationRule('Create', entityPerms, filtersById, entitySchema, catalog, platform, cache),
+        Update: compileOperationRule('Update', entityPerms, filtersById, entitySchema, catalog, platform, cache),
+        Delete: compileOperationRule('Delete', entityPerms, filtersById, entitySchema, catalog, platform, cache),
     };
 
     // Detect N-hop mutual policy cycles (e.g. Conversation <-> ConversationDetail <-> ConversationDetailRating)
@@ -1397,7 +1564,7 @@ export function CompileRLSEntityEnforcementRules(
     // `infinite recursion detected in policy for relation ...`, while non-cyclic cross-table
     // references remain inline policies (preserving fail-closed cross-table intersection).
     if (platform === 'postgresql' && allEntities && allEntities.length > 0) {
-        applyCrossEntityCycleHelpers(entity, operations, filtersById, catalog, allEntities);
+        applyCrossEntityCycleHelpers(entity, operations, filtersById, catalog, allEntities, cache);
     }
 
     const opList = ALL_RLS_OPERATIONS.map(op => operations[op]);
@@ -1739,12 +1906,72 @@ function isDenyPermission(perm: EntityPermissionInfo): boolean {
  * Non-cyclic cross-table references (e.g. `A -> B` where `B` cannot reach `A`) are intentionally
  * left with `RequiresSelfReferenceHelper = false` so PostgreSQL keeps them as inline policies.
  */
+function getOrBuildPgReadCycleGraph(
+    filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
+    catalog: RLSFilterCatalog,
+    allEntities: readonly EntityInfo[],
+    cache: CatalogCompileCache
+): {
+    readonly Lookup: ReadonlyMap<string, string>;
+    readonly ReadGraph: ReadonlyMap<string, ReadonlySet<string>>;
+} {
+    let byFilters = cache.PgCycleGraphByEntities.get(allEntities);
+    if (!byFilters) {
+        byFilters = new WeakMap();
+        cache.PgCycleGraphByEntities.set(allEntities, byFilters);
+    }
+    const existing = byFilters.get(filtersById);
+    if (existing) {
+        return existing;
+    }
+
+    const defaultSchema = catalog.DefaultSchema ?? '__mj';
+    const lookup = buildObjectToTableKeyMap(allEntities, defaultSchema);
+    const readGraph = new Map<string, Set<string>>();
+
+    for (const other of allEntities) {
+        const otherKey = canonicalTableKey(other.SchemaName, other.BaseTable, defaultSchema);
+        if (!otherKey) {
+            continue;
+        }
+        const readFilterIds = new Set<string>();
+        for (const perm of other.Permissions ?? []) {
+            if (!isDenyPermission(perm) && perm.CanRead && perm.ReadRLSFilterID) {
+                readFilterIds.add(NormalizeUUID(perm.ReadRLSFilterID));
+            }
+        }
+        if (readFilterIds.size === 0) {
+            continue;
+        }
+        const otherSchema = getOrBuildEntitySchema(other, catalog, cache);
+        let edges = readGraph.get(otherKey);
+        if (!edges) {
+            edges = new Set<string>();
+            readGraph.set(otherKey, edges);
+        }
+        for (const filterId of readFilterIds) {
+            const filter = findFilterById(filtersById, filterId);
+            if (!filter) {
+                continue;
+            }
+            const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, 'postgresql');
+            const classification = classifyFilterCached(rawSQL, 'postgresql', otherSchema, catalog, cache);
+            collectReferencedTableKeys(classification, lookup, defaultSchema, edges);
+        }
+    }
+
+    const built = { Lookup: lookup, ReadGraph: readGraph };
+    byFilters.set(filtersById, built);
+    return built;
+}
+
 function applyCrossEntityCycleHelpers(
     entity: EntityInfo,
     operations: Record<RLSOperationType, RLSOperationEnforcementRule>,
     filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
     catalog: RLSFilterCatalog,
-    allEntities: readonly EntityInfo[]
+    allEntities: readonly EntityInfo[],
+    cache: CatalogCompileCache
 ): void {
     const defaultSchema = catalog.DefaultSchema ?? '__mj';
     const targetTableKey = canonicalTableKey(entity.SchemaName, entity.BaseTable, defaultSchema);
@@ -1752,9 +1979,27 @@ function applyCrossEntityCycleHelpers(
         return;
     }
 
-    // Only build the cross-entity graph if at least one operation on `entity` references another table
-    // and isn't already marked for a self-reference helper.
-    const lookup = buildObjectToTableKeyMap(allEntities, defaultSchema);
+    // Only build/consult the cross-entity graph if at least one operation on `entity` references
+    // another table and isn't already marked for a self-reference helper.
+    const hasCandidateRule = ALL_RLS_OPERATIONS.some((op) => {
+        const rule = operations[op];
+        return !rule.RequiresSelfReferenceHelper && rule.FilteredRoles.length > 0;
+    });
+    if (!hasCandidateRule) {
+        return;
+    }
+
+    // Build lookup + outgoing Read-policy edges once per (catalog, allEntities, filtersById) batch
+    // instead of re-classifying every entity's filters O(N^2) times across all 600+ entities.
+    // `canReachTargetTable` stops immediately upon encountering `targetTableKey` without ever
+    // traversing outgoing edges from `targetTableKey`, so sharing `readGraph` is exact.
+    const { Lookup: lookup, ReadGraph: readGraph } = getOrBuildPgReadCycleGraph(
+        filtersById,
+        catalog,
+        allEntities,
+        cache
+    );
+
     const opDirectTargets = new Map<RLSOperationType, Set<string>>();
     let anyCandidateOp = false;
     for (const op of ALL_RLS_OPERATIONS) {
@@ -1773,49 +2018,6 @@ function applyCrossEntityCycleHelpers(
     }
     if (!anyCandidateOp) {
         return;
-    }
-
-    // Build outgoing `Read`-policy edges for every entity in `allEntities` that has at least one Read RLS filter.
-    const readGraph = new Map<string, Set<string>>();
-    const ownReadTargets = new Set<string>();
-    for (const clause of operations.Read.FilteredRoles) {
-        collectReferencedTableKeys(clause.Classification, lookup, defaultSchema, ownReadTargets);
-    }
-    if (ownReadTargets.size > 0) {
-        readGraph.set(targetTableKey, ownReadTargets);
-    }
-
-    for (const other of allEntities) {
-        const otherKey = canonicalTableKey(other.SchemaName, other.BaseTable, defaultSchema);
-        if (!otherKey || otherKey === targetTableKey) {
-            continue;
-        }
-        const readFilterIds = new Set<string>();
-        for (const perm of other.Permissions ?? []) {
-            if (!isDenyPermission(perm) && perm.CanRead && perm.ReadRLSFilterID) {
-                readFilterIds.add(NormalizeUUID(perm.ReadRLSFilterID));
-            }
-        }
-        if (readFilterIds.size === 0) {
-            continue;
-        }
-        const otherSchema =
-            catalog.Entities.find(ce => ce.EntityName.toLowerCase() === other.Name.toLowerCase()) ??
-            BuildRLSFilterEntitySchema(other);
-        let edges = readGraph.get(otherKey);
-        if (!edges) {
-            edges = new Set<string>();
-            readGraph.set(otherKey, edges);
-        }
-        for (const filterId of readFilterIds) {
-            const filter = findFilterById(filtersById, filterId);
-            if (!filter) {
-                continue;
-            }
-            const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, 'postgresql');
-            const classification = ClassifyRowLevelSecurityFilterForPlatform(rawSQL, 'postgresql', otherSchema, catalog);
-            collectReferencedTableKeys(classification, lookup, defaultSchema, edges);
-        }
     }
 
     // For each candidate operation on `entity`, BFS from its direct targets over `readGraph`.
@@ -1946,7 +2148,8 @@ function compileOperationRule(
     filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
     entitySchema: RLSFilterEntitySchema,
     catalog: RLSFilterCatalog,
-    platform: RLSFilterPlatform
+    platform: RLSFilterPlatform,
+    cache: CatalogCompileCache
 ): RLSOperationEnforcementRule {
     const deniedRoleMap = new Map<string, string>();
     const exemptRoleMap = new Map<string, string>();
@@ -1987,18 +2190,14 @@ function compileOperationRule(
         }
 
         const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, platform);
-        const classification = ClassifyRowLevelSecurityFilterForPlatform(rawSQL, platform, entitySchema, catalog);
+        const classification = classifyFilterCached(rawSQL, platform, entitySchema, catalog, cache);
         effectiveLayer = MostRestrictiveRLSLayer(effectiveLayer, classification.Layer);
         if (classification.RequiresSelfReferenceHelper) {
             requiresSelfRefHelper = true;
         }
 
-        const nativeRewritten = RewriteFilterForNativeEnforcement(rawSQL, platform, entitySchema, catalog, {
-            PreserveViews: false,
-        });
-        const viewRewritten = RewriteFilterForNativeEnforcement(rawSQL, platform, entitySchema, catalog, {
-            PreserveViews: true,
-        });
+        const nativeRewritten = rewriteFilterCached(rawSQL, platform, entitySchema, catalog, false, cache);
+        const viewRewritten = rewriteFilterCached(rawSQL, platform, entitySchema, catalog, true, cache);
 
         filteredRoles.push({
             RoleID: roleId,

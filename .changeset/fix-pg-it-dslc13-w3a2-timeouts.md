@@ -1,5 +1,6 @@
 ---
+"@memberjunction/generic-database-provider": patch
 "@memberjunction/integration-test-suite": patch
 ---
 
-Fix two PostgreSQL deterministic integration-test timeout flakes: batch temporary `EntityPermission` fixture inserts/deletes via `GrantTemporaryEntityPermissions` (used by `CreateRestrictedRoleAndUser` and `canon-wave3-access-control` `W3A3`/`W3A5`) to eliminate ~180 overlapping full `MJ_Metadata` reloads per `IT211` run, and boot the ephemeral `DSLC13` MJAPI child process with `MJ_SERVER_ROLE=api` and a 120s healthcheck ceiling.
+Eliminate the ~100s PostgreSQL startup and metadata-refresh stall in `rlsEnforcementDriver` (caused by `ValidateRLSRolloutAtStartup` compiling all 633 entities and `applyCrossEntityCycleHelpers` rebuilding the full cross-entity PostgreSQL Read graph O(N²) times per batch), batch temporary `EntityPermission` fixture inserts/deletes in `GrantTemporaryEntityPermissions` (`CreateRestrictedRoleAndUser` and `canon-wave3-access-control` `W3A3`/`W3A5`), and boot the ephemeral `DSLC13` MJAPI in API-only mode without a secondary CodeGen pool and with a 120s healthcheck ceiling.

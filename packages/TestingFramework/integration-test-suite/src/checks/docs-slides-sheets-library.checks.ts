@@ -3673,6 +3673,10 @@ async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContex
     const port = await allocateFreeTcpPort();
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
     delete childEnv.MJ_ARTIFACT_GUEST_SHARING_ENABLED;
+    // DSLC13 only probes ExecuteRemoteOperation and /magic-link/redeem — skip opening a secondary
+    // CodeGen/RSU pool and loading @memberjunction/codegen-lib during ephemeral boot.
+    delete childEnv.CODEGEN_DB_USERNAME;
+    delete childEnv.CODEGEN_DB_PASSWORD;
     // Under default-on native DB RLS (rlsEnforcement.mode = 'sensitive'), MJAPI enforces a
     // non-exempt DB service login while the integration test harness itself connects with an
     // admin/DDL login. Prefer MJ_API_DB_* / MJ_API_PG_* overrides when configured.
