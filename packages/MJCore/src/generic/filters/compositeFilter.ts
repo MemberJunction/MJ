@@ -47,6 +47,11 @@ export interface FilterEvalOptions {
      */
     now?: Date;
     /**
+     * Optional IANA time zone (e.g. `'America/Chicago'`) used to pick the calendar day for
+     * {@link RelativeDateValue} rules, matching `Context.Today`. Defaults to `'UTC'`.
+     */
+    timeZone?: string;
+    /**
      * Pre-loaded list memberships keyed by `listId` (matched case-insensitively via UUIDsEqual)
      * mapping to sets of serialized primary-key strings (bare `<pk>` or prefixed `<pkField>|<pk>`).
      */
@@ -110,6 +115,7 @@ const HTML_STYLES = {
 
 interface ResolvedEvalOptions {
     now: Date;
+    timeZone?: string;
     listMemberships?: Record<string, ReadonlySet<string>>;
     primaryKeyField: string;
 }
@@ -183,6 +189,7 @@ export class CompositeFilter {
     public Evaluate(context: FilterEvalContext, options?: FilterEvalOptions): boolean {
         const resolved: ResolvedEvalOptions = {
             now: options?.now ?? new Date(),
+            timeZone: options?.timeZone,
             listMemberships: options?.listMemberships,
             primaryKeyField: options?.primaryKeyField ?? 'ID',
         };
@@ -353,15 +360,15 @@ export class CompositeFilter {
         return null;
     }
 
-    private static resolveRuleValue(value: unknown, now: Date): unknown {
+    private static resolveRuleValue(value: unknown, now: Date, timeZone?: string): unknown {
         if (value == null || value instanceof Date) {
             return value;
         }
         if (IsRelativeDateValue(value)) {
-            return ResolveRelativeDateValue(value, now);
+            return ResolveRelativeDateValue(value, now, timeZone);
         }
         if (Array.isArray(value)) {
-            return value.map((item) => CompositeFilter.resolveRuleValue(item, now));
+            return value.map((item) => CompositeFilter.resolveRuleValue(item, now, timeZone));
         }
         return value;
     }
@@ -372,7 +379,7 @@ export class CompositeFilter {
         options: ResolvedEvalOptions,
     ): boolean {
         if (!rule?.field) return true;
-        const expected = CompositeFilter.resolveRuleValue(rule.value, options.now);
+        const expected = CompositeFilter.resolveRuleValue(rule.value, options.now, options.timeZone);
         const actual = CompositeFilter.readValue(context, rule.field);
         return CompositeFilter.compare(actual, rule.operator, expected);
     }

@@ -79,10 +79,16 @@ export interface CompositeFilterSQLCompileOptions {
      */
     coerceNullBooleanToFalse?: boolean;
     /**
-     * Single reference UTC instant for resolving {@link RelativeDateValue} rules across the entire
+     * Single reference clock instant for resolving {@link RelativeDateValue} rules across the entire
      * compiled filter tree. Defaults to `new Date()` captured once per `Compile()` call.
      */
     now?: Date;
+    /**
+     * Optional IANA time zone (e.g. `'America/Chicago'`) used to pick the calendar day for
+     * {@link RelativeDateValue} rules, matching `Context.Today` / `RunViewParams.TimeZone`.
+     * Defaults to `'UTC'`.
+     */
+    timeZone?: string;
     /**
      * Full entity metadata list required to resolve {@link RelatedFilterDescriptor} hops and
      * {@link ListFilterDescriptor} metadata entities (`MJ: Lists`, `MJ: List Details`).
@@ -225,6 +231,7 @@ export class CompositeFilterSQLCompiler {
             parameters: {},
             literalMode: false,
             now,
+            timeZone: options?.timeZone,
             entities: options?.entities ?? [],
             maxRelatedDepth: requestedDepth,
             nextRelatedAliasIndex: 0,
@@ -1132,7 +1139,7 @@ export class CompositeFilterSQLCompiler {
                     `RelativeDateValue is only supported on Date fields; field '${fieldInfo.Name}' has TSType '${fieldInfo.TSType}'.`,
                 );
             }
-            return ResolveRelativeDateValue(rawValue, state.now);
+            return ResolveRelativeDateValue(rawValue, state.now, state.timeZone);
         }
 
         switch (tsTypeLower) {
@@ -1260,6 +1267,7 @@ interface CompileState {
     parameters: RunViewParameters;
     literalMode: boolean;
     now: Date;
+    timeZone?: string;
     entities: readonly EntityInfo[];
     maxRelatedDepth: number;
     nextRelatedAliasIndex: number;

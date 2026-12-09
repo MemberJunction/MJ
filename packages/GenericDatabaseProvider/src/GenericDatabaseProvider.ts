@@ -5167,6 +5167,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         compileNow: Date,
         queryParameters?: RowFilterBoundParameter[],
         allowSourcePrefix: boolean = false,
+        timeZone?: string,
     ): Promise<string> {
         if (!filter) {
             return '';
@@ -5177,6 +5178,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             user,
             parameterPrefix: '_cf_',
             now: compileNow,
+            timeZone,
             entities: this.Entities,
             outerRelation,
             allowSourcePrefix,
@@ -5215,6 +5217,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             platform: this.PlatformKey,
             user,
             parameterPrefix: '_cf_',
+            timeZone: params.TimeZone,
             entities: this.Entities,
             resolveEntityHopSecurity: this.buildEntityHopSecurityCallback(user),
         });
@@ -5368,6 +5371,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 `agg:${aggregatesKey}`,
                 `roles:${roleKey}`,
                 `rls:${rlsClause}`,
+                ...(params.TimeZone ? [`tz:${params.TimeZone}`] : []),
             ].join('|');
         } catch {
             return null;
@@ -5652,6 +5656,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     compileNow,
                     queryParameters,
                     false,
+                    params.TimeZone,
                 )
                 : '';
 
@@ -5666,6 +5671,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     compileNow,
                     queryParameters,
                     true,
+                    params.TimeZone,
                 );
                 if (compiledViewWhere.length > 0) {
                     whereSQL = `(${compiledViewWhere})`;
@@ -5673,7 +5679,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 }
             } else if (viewEntity?.WhereClause && viewEntity.WhereClause.length > 0) {
                 const runtimeFragments = new Map<string, string>();
-                const renderedWhere = await this.RenderViewWhereClause(viewEntity, user, [], queryParameters, compileNow, runtimeFragments);
+                const renderedWhere = await this.RenderViewWhereClause(
+                    viewEntity,
+                    user,
+                    [],
+                    queryParameters,
+                    compileNow,
+                    runtimeFragments,
+                    undefined,
+                    undefined,
+                    params.TimeZone,
+                );
                 // SECURITY: a stored view WhereClause originates from a client save, so the rendered
                 // clause passes the full client-clause screen (ScreenStoredViewWhereClause) and the
                 // keyword denylist ExtraFilter gets. The one exemption is CustomWhereClause views:
@@ -6930,6 +6946,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         runtimeFragments?: Map<string, string>,
         outerAlias?: string,
         aliasCounter?: { next: number },
+        timeZone?: string,
     ): Promise<string> {
         try {
             const innerAliasCounter = aliasCounter ?? { next: 0 };
@@ -6955,6 +6972,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     compileNow,
                     queryParameters,
                     true,
+                    timeZone,
                 );
             }
             let sWhere: string = viewEntity.WhereClause ?? '';
@@ -6987,6 +7005,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                     runtimeFragments,
                                     innerRawAlias,
                                     innerAliasCounter,
+                                    timeZone,
                                 );
                                 // The template is substituted into a `<column> IN ({%UserView "x"%})` predicate, which
                                 // takes a one-column subquery — an entity with a composite key has no single column to return.
@@ -7724,6 +7743,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     new Date(),
                     queryParameters,
                     false,
+                    params.TimeZone,
                 );
             } else {
                 structuredFilter = this.CompileStructuredRunViewFilter(params, entityInfo, user, queryParameters);

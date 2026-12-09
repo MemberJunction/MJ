@@ -8,6 +8,7 @@ import {
   CompositeFilter,
   FilterDescriptor,
   FilterOperator,
+  GetLocalTimeZone,
   IsRelativeDateValue,
   MAX_RELATIVE_DATE_DAYS,
   ResolveRelativeDateValue,
@@ -1014,7 +1015,11 @@ export class FilterRuleComponent implements OnInit, OnChanges {
       return;
     }
     if (!this.IsRelativeDateMode) return;
-    const resolved = ResolveRelativeDateValue(this.Filter.value as RelativeDateValue, new Date());
+    const resolved = ResolveRelativeDateValue(
+      this.Filter.value as RelativeDateValue,
+      new Date(),
+      GetLocalTimeZone(),
+    );
     this.emitChange({ ...this.Filter, value: resolved.toISOString() });
   }
 

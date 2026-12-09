@@ -10,6 +10,8 @@
  * {@link CompositeFilter}; SQL compilation lives on `CompositeFilterSQLCompiler`.
  */
 
+import { ResolveContextToken } from '../contextTokens';
+
 export type FilterOperator =
     | 'eq'
     | 'neq'
@@ -91,8 +93,9 @@ export type RelativeDateDirection = 'last' | 'next';
 export type RelativeDateUnit = 'days';
 
 /**
- * Typed rolling-date value for `Date` fields. Resolved in TypeScript from a single UTC
- * calendar-day anchor per query or evaluation (never via SQL dialect date functions).
+ * Typed rolling-date value for `Date` fields. Resolved in TypeScript from a single clock
+ * instant (`now`) and IANA time zone (matching `Context.Today`; defaults to `'UTC'`) per
+ * query or evaluation (never via SQL dialect date functions).
  */
 export interface RelativeDateValue {
     relative: RelativeDateDirection;
@@ -196,10 +199,15 @@ export function IsRelativeDateValue(value: unknown): value is RelativeDateValue 
 }
 
 /**
- * Resolves a {@link RelativeDateValue} to a UTC calendar-day start (`00:00:00.000Z`) anchor
- * relative to `now` (defaults to `new Date()`). Validates bounds fail-closed.
+ * Resolves a {@link RelativeDateValue} to a calendar-day start (`00:00:00.000Z`) anchor
+ * relative to `now` (defaults to `new Date()`) in `timeZone` (defaults to `'UTC'`, matching
+ * `Context.Today` via {@link ResolveContextToken}). Validates bounds and time zone fail-closed.
  */
-export function ResolveRelativeDateValue(value: RelativeDateValue, now: Date = new Date()): Date {
+export function ResolveRelativeDateValue(
+    value: RelativeDateValue,
+    now: Date = new Date(),
+    timeZone?: string,
+): Date {
     if (!IsRelativeDateValue(value)) {
         throw new Error(
             `Invalid RelativeDateValue: expected { relative: 'last'|'next', amount: 1..${MAX_RELATIVE_DATE_DAYS}, unit: 'days' }.`,
@@ -209,7 +217,12 @@ export function ResolveRelativeDateValue(value: RelativeDateValue, now: Date = n
         throw new Error('Invalid reference clock Date supplied to ResolveRelativeDateValue.');
     }
     const offset = value.relative === 'last' ? -value.amount : value.amount;
-    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset));
+    const calendarDate = ResolveContextToken(
+        'Context.Today',
+        { Amount: offset, Unit: 'day' },
+        { Now: now, TimeZone: timeZone },
+    );
+    return new Date(`${calendarDate}T00:00:00.000Z`);
 }
 
 /**

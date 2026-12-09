@@ -163,6 +163,53 @@ describe('CompositeFilter.Evaluate', () => {
         expect(() => ResolveRelativeDateValue(invalidRel, now)).toThrow(/3650/);
     });
 
+    it('resolves RelativeDateValue in the requested IANA time zone (matching Context.Today), handles DST transitions, defaults to UTC when omitted, and throws on invalid zones', () => {
+        const relLast7 = { relative: 'last' as const, amount: 7, unit: 'days' as const };
+        const relNext3 = { relative: 'next' as const, amount: 3, unit: 'days' as const };
+
+        // 02:00 UTC on 2026-06-15:
+        // - UTC: 2026-06-15 -> last 7d = 2026-06-08
+        // - America/Chicago (UTC-5): still 2026-06-14 21:00 -> last 7d = 2026-06-07
+        // - Pacific/Auckland (UTC+12): 2026-06-15 14:00 -> last 7d = 2026-06-08
+        const twoAmUtc = new Date('2026-06-15T02:00:00.000Z');
+        expect(ResolveRelativeDateValue(relLast7, twoAmUtc).toISOString()).toBe('2026-06-08T00:00:00.000Z');
+        expect(ResolveRelativeDateValue(relLast7, twoAmUtc, undefined).toISOString()).toBe('2026-06-08T00:00:00.000Z');
+        expect(ResolveRelativeDateValue(relLast7, twoAmUtc, 'America/Chicago').toISOString()).toBe('2026-06-07T00:00:00.000Z');
+        expect(ResolveRelativeDateValue(relLast7, twoAmUtc, 'Pacific/Auckland').toISOString()).toBe('2026-06-08T00:00:00.000Z');
+
+        // 14:00 UTC on 2026-06-15:
+        // - Pacific/Auckland (UTC+12): already 2026-06-16 02:00 -> last 7d = 2026-06-09, next 3d = 2026-06-19
+        const twoPmUtc = new Date('2026-06-15T14:00:00.000Z');
+        expect(ResolveRelativeDateValue(relLast7, twoPmUtc, 'Pacific/Auckland').toISOString()).toBe('2026-06-09T00:00:00.000Z');
+        expect(ResolveRelativeDateValue(relNext3, twoPmUtc, 'Pacific/Auckland').toISOString()).toBe('2026-06-19T00:00:00.000Z');
+
+        // DST transition days in America/Chicago:
+        // - Spring-forward 2026-03-08 (clocks jump 02:00->03:00 CST->CDT): 09:00 UTC is 2026-03-08 04:00 CDT
+        const dstSpring = new Date('2026-03-08T09:00:00.000Z');
+        expect(ResolveRelativeDateValue({ relative: 'last', amount: 1, unit: 'days' }, dstSpring, 'America/Chicago').toISOString()).toBe('2026-03-07T00:00:00.000Z');
+        expect(ResolveRelativeDateValue({ relative: 'next', amount: 1, unit: 'days' }, dstSpring, 'America/Chicago').toISOString()).toBe('2026-03-09T00:00:00.000Z');
+
+        // - Fall-back 2026-11-01 (clocks repeat 01:00->02:00 CDT->CST): 04:30 UTC is still 2026-10-31 23:30 CDT
+        const dstFallBeforeMidnight = new Date('2026-11-01T04:30:00.000Z');
+        expect(ResolveRelativeDateValue({ relative: 'last', amount: 1, unit: 'days' }, dstFallBeforeMidnight, 'America/Chicago').toISOString()).toBe('2026-10-30T00:00:00.000Z');
+        // 07:30 UTC is 2026-11-01 01:30 CST (second pass)
+        const dstFallAfterMidnight = new Date('2026-11-01T07:30:00.000Z');
+        expect(ResolveRelativeDateValue({ relative: 'last', amount: 1, unit: 'days' }, dstFallAfterMidnight, 'America/Chicago').toISOString()).toBe('2026-10-31T00:00:00.000Z');
+
+        // Evaluate honors options.timeZone
+        const f: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ field: 'ChangedAt', operator: 'gte', value: relLast7 }],
+        };
+        const rowOnJune7 = { '': { ChangedAt: '2026-06-07T12:00:00.000Z' } };
+        expect(CompositeFilter.FromDescriptor(f).Evaluate(rowOnJune7, { now: twoAmUtc })).toBe(false);
+        expect(CompositeFilter.FromDescriptor(f).Evaluate(rowOnJune7, { now: twoAmUtc, timeZone: 'America/Chicago' })).toBe(true);
+
+        // Invalid time zone throws identically to Context.Today
+        expect(() => ResolveRelativeDateValue(relLast7, twoAmUtc, 'Mars/Olympus')).toThrow(/Invalid time zone "Mars\/Olympus"/);
+        expect(() => ResolveRelativeDateValue(relLast7, twoAmUtc, '')).toThrow(/Invalid time zone ""/);
+    });
+
     it('evaluates RelatedFilterDescriptor against pre-loaded related rows and fails closed when missing', () => {
         const ref = { kind: 'reverse' as const, relatedEntity: 'MJ: User Roles', joinField: 'UserID' };
         const key = 'reverse:MJ: User Roles:UserID';

@@ -51,6 +51,7 @@ class TestStructuredFilterProvider extends GenericDatabaseProvider {
         compileNow: Date,
         queryParameters: RowFilterBoundParameter[],
         allowSourcePrefix = false,
+        timeZone?: string,
     ) {
         return this.compileStructuredFilterForTarget(
             filter,
@@ -60,6 +61,7 @@ class TestStructuredFilterProvider extends GenericDatabaseProvider {
             compileNow,
             queryParameters,
             allowSourcePrefix,
+            timeZone,
         );
     }
 }
@@ -694,5 +696,93 @@ describe('GenericDatabaseProvider — structured filter runtime security & list 
             name: 'ListFilterError',
             Code: 'LIST_NOT_FOUND',
         });
+    });
+
+    it('threads TimeZone through compileStructuredFilterForTarget and nested {%UserView%} compilation (matching Context.Today)', async () => {
+        const provider = new TestStructuredFilterProvider('sqlserver');
+        const usersEntity = makeEntity('10000000-0000-0000-0000-000000000001', 'MJ: Users', true);
+        const createdAt = new EntityFieldInfo({
+            ID: 'u-created',
+            Name: '__mj_CreatedAt',
+            Sequence: 2,
+            Type: 'datetimeoffset',
+            AllowsNull: false,
+        });
+        Object.defineProperty(createdAt, 'TSType', { value: 'Date', configurable: true });
+        Object.defineProperty(usersEntity, '_fields', { value: [usersEntity.Fields[0], createdAt], writable: true, configurable: true });
+
+        const twoAmUtc = new Date('2026-06-15T02:00:00.000Z');
+        const relFilter: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ field: '__mj_CreatedAt', operator: 'gte', value: { relative: 'last', amount: 7, unit: 'days' } }],
+        };
+
+        // No TimeZone -> UTC (2026-06-08)
+        const utcParams: RowFilterBoundParameter[] = [];
+        await provider.exposeCompileStructuredFilterForTarget(
+            relFilter,
+            usersEntity,
+            readerUser,
+            { schemaName: '__mj', viewName: 'vwMJUsers' },
+            twoAmUtc,
+            utcParams,
+            false,
+            undefined,
+        );
+        expect(utcParams[0]?.Value).toEqual(new Date('2026-06-08T00:00:00.000Z'));
+
+        // America/Chicago at 02:00 UTC is still 2026-06-14 -> last 7 days = 2026-06-07
+        const chiParams: RowFilterBoundParameter[] = [];
+        await provider.exposeCompileStructuredFilterForTarget(
+            relFilter,
+            usersEntity,
+            readerUser,
+            { schemaName: '__mj', viewName: 'vwMJUsers' },
+            twoAmUtc,
+            chiParams,
+            false,
+            'America/Chicago',
+        );
+        expect(chiParams[0]?.Value).toEqual(new Date('2026-06-07T00:00:00.000Z'));
+
+        // Nested {%UserView%} also threads TimeZone into the inner runtime view
+        const innerView = {
+            ID: 'aaaaaaaa-bbbb-cccc-dddd-111111111111',
+            Name: 'Inner TZ View',
+            EntityID: usersEntity.ID,
+            ViewEntityInfo: usersEntity,
+            CustomWhereClause: false,
+            SmartFilterEnabled: false,
+            WhereClause: '1 = 0',
+            FilterState: JSON.stringify(relFilter),
+        } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+        const outerView = {
+            ID: 'bbbbbbbb-cccc-dddd-eeee-222222222222',
+            Name: 'Outer TZ View',
+            EntityID: usersEntity.ID,
+            ViewEntityInfo: usersEntity,
+            CustomWhereClause: false,
+            SmartFilterEnabled: false,
+            WhereClause: `ID IN ({%UserView "${innerView.ID}"%})`,
+            FilterState: null,
+        } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+        vi.spyOn(ViewInfo, 'GetViewEntity').mockImplementation(async (id: string) =>
+            id === innerView.ID ? (innerView as never) : null,
+        );
+
+        const nestedParams: RowFilterBoundParameter[] = [];
+        const nestedFrags = new Map<string, string>();
+        await provider.RenderViewWhereClause(
+            outerView,
+            readerUser,
+            [],
+            nestedParams,
+            twoAmUtc,
+            nestedFrags,
+            undefined,
+            undefined,
+            'America/Chicago',
+        );
+        expect(nestedParams[0]?.Value).toEqual(new Date('2026-06-07T00:00:00.000Z'));
     });
 });
