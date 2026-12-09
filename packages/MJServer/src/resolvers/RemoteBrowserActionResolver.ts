@@ -19,7 +19,6 @@
 import { Resolver, Mutation, Query, Arg, Ctx, Float, Int, ObjectType, Field, PubSub, PubSubEngine } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
 import { UserInfo, IMetadataProvider, LogError } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentSessionEntity, MJAIAgentEntity } from '@memberjunction/core-entities';
 import { RemoteBrowserEngine } from '@memberjunction/remote-browser-server';
 import { beginBrowserGoalStep, finalizeBrowserGoalStep, extractCoAgentRunID } from '../agentSessions/remoteBrowserGoalEngine.js';
@@ -34,6 +33,7 @@ import {
   RemoteBrowserCapabilityNotSupportedError,
 } from '@memberjunction/remote-browser-base';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { AuthorizeLoadedSession } from '../realtimeSessions/sessionAccess.js';
 import { GetReadWriteProvider } from '../util.js';
 import { PUSH_STATUS_UPDATES_TOPIC } from '../generic/PushStatusResolver.js';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -930,7 +930,8 @@ export class RemoteBrowserActionResolver extends ResolverBase {
 
   /**
    * Loads the agent session and enforces inbound ownership: the session's `UserID` must equal the
-   * caller's. Throws when the session is missing or owned by another user.
+   * caller's, and an anonymous or scoped caller must match the session's scope identity
+   * ({@link AuthorizeLoadedSession}). Throws when the session is missing or not the caller's.
    *
    * @param agentSessionID The `AIAgentSession` id.
    * @returns The loaded, owned session entity.
@@ -940,7 +941,9 @@ export class RemoteBrowserActionResolver extends ResolverBase {
     if (!(await session.Load(agentSessionID))) {
       throw new Error(`Remote-browser session ${agentSessionID} not found.`);
     }
-    if (!UUIDsEqual(session.UserID, contextUser.ID)) {
+    const access = await AuthorizeLoadedSession(session, contextUser, provider);
+    if (!access.Allowed) {
+      LogError(`RemoteBrowserActionResolver: session access refused (${access.Reason}) — user ${contextUser.ID} on session ${agentSessionID}`);
       throw new Error(`Not authorized: remote-browser session ${agentSessionID} is not owned by you.`);
     }
     return session;

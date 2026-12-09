@@ -40,5 +40,6 @@ export function CloneUserForSessionContext(user: UserInfo): UserInfo {
   clone.ReturningVisitorContext = user.ReturningVisitorContext;
   clone.WidgetGuestContext = user.WidgetGuestContext;
   clone.IsMagicLinkAnonymous = user.IsMagicLinkAnonymous;
+  clone.AnonymousVisitorID = user.AnonymousVisitorID;
   return clone;
 }
