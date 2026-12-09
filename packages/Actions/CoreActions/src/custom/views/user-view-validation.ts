@@ -521,8 +521,8 @@ export function ValidateDisplayState(
     }
 
     const normalized: MJUserViewEntity_IDisplayState = {
-        defaultMode: normalizeDefaultMode(state['defaultMode']),
         ...(state as Partial<MJUserViewEntity_IDisplayState>),
+        defaultMode: normalizeDefaultMode(state['defaultMode']),
     };
     return { displayState: normalized };
 }

@@ -852,6 +852,10 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             expect(action.fields.DriverClass).toBe(action.fields.Name);
             const expectedLevel = action.fields.Name === 'List User Views' ? 'read' : 'write-recoverable';
             expect(action.fields.Config?.sideEffectLevel).toBe(expectedLevel);
+            const paramNames = (action.relatedEntities?.['MJ: Action Params'] ?? []).map((p) => p.fields.Name);
+            expect(new Set(paramNames).size).toBe(paramNames.length);
+            const codeNames = (action.relatedEntities?.['MJ: Action Result Codes'] ?? []).map((c) => c.fields.ResultCode);
+            expect(new Set(codeNames).size).toBe(codeNames.length);
             for (const relList of Object.values(action.relatedEntities ?? {})) {
                 for (const child of relList ?? []) {
                     expect(child.primaryKey?.ID).toMatch(uuidRegex);
@@ -865,7 +869,13 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             actionsJson[0].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'EntityName')?.fields.Type
         ).toBe('Both');
         expect(
+            actionsJson[0].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'ViewTypeName')?.fields.Type
+        ).toBe('Both');
+        expect(
             actionsJson[1].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'ViewID')?.fields.Type
+        ).toBe('Both');
+        expect(
+            actionsJson[1].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'ViewTypeName')?.fields.Type
         ).toBe('Both');
 
         const agentJson = JSON.parse(fs.readFileSync(agentPath, 'utf8')) as Array<{
@@ -907,6 +917,27 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         expect(stratPrompt).toContain('MJ: User View');
         expect(stratPrompt).toContain('MJ: Query');
         expect(stratPrompt).toContain('List User Views');
+    });
+
+    it('normalizes mixed-case DisplayStateJson.defaultMode before saving', async () => {
+        const viewStub = makeMockViewEntity({ ID: 'BB11CC22-DD33-4EE4-8FF5-001122334455' });
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => viewStub);
+        setupDefaultRunView();
+
+        const res = await new CreateUserViewAction().Run(
+            makeRunParams(
+                'Create User View',
+                hrUser,
+                [
+                    { Name: 'EntityName', Type: 'Input', Value: 'Employees' },
+                    { Name: 'Name', Type: 'Input', Value: 'Cards View' },
+                    { Name: 'DisplayStateJson', Type: 'Input', Value: { defaultMode: 'Cards' } },
+                ],
+                provider
+            )
+        );
+        expect(res.Success).toBe(true);
+        expect(viewStub.DisplayStateObject?.defaultMode).toBe('cards');
     });
 
     it('returns LIST_FAILED when List User Views RunView query fails', async () => {

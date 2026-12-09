@@ -202,10 +202,10 @@
           "fields": {
             "ActionID": "@parent:ID",
             "Name": "ViewTypeName",
-            "Type": "Input",
+            "Type": "Both",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional MJ: View Types name (e.g. 'Grid', 'Cards', 'Timeline', 'Map', 'Calendar', 'Cluster', 'TagCloud'). Defaults to 'Grid'.",
+            "Description": "Optional MJ: View Types name (e.g. 'Grid', 'Cards', 'Timeline', 'Map', 'Calendar', 'Cluster', 'TagCloud'). Defaults to 'Grid'; returns the resolved View Type name on output.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -282,20 +282,6 @@
           },
           "primaryKey": {
             "ID": "EF749355-022F-47DB-BFB6-D2DF29F06EEC"
-          }
-        },
-        {
-          "fields": {
-            "ActionID": "@parent:ID",
-            "Name": "ViewTypeName",
-            "Type": "Output",
-            "ValueType": "Scalar",
-            "IsArray": false,
-            "Description": "Resolved View Type name (e.g. 'Grid', 'Cards', 'Timeline').",
-            "IsRequired": false
-          },
-          "primaryKey": {
-            "ID": "96C2B484-3457-421A-A4E7-62A99C332C6A"
           }
         },
         {
@@ -662,10 +648,10 @@
           "fields": {
             "ActionID": "@parent:ID",
             "Name": "ViewTypeName",
-            "Type": "Input",
+            "Type": "Both",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional updated MJ: View Types name (e.g. 'Grid', 'Cards', 'Timeline').",
+            "Description": "Optional updated MJ: View Types name (e.g. 'Grid', 'Cards', 'Timeline'); returns the resolved View Type name on output.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -740,20 +726,6 @@
           },
           "primaryKey": {
             "ID": "00C76364-7204-4F9A-9748-91D9EAA59CBC"
-          }
-        },
-        {
-          "fields": {
-            "ActionID": "@parent:ID",
-            "Name": "ViewTypeName",
-            "Type": "Output",
-            "ValueType": "Scalar",
-            "IsArray": false,
-            "Description": "Resolved View Type name.",
-            "IsRequired": false
-          },
-          "primaryKey": {
-            "ID": "0B325F7C-B182-46A8-B3EC-18688E631718"
           }
         },
         {
