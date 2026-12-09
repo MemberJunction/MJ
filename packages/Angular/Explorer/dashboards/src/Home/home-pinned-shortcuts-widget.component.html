@@ -53,6 +53,20 @@
                 <i class="fa-solid fa-plus ps-menu-icon" aria-hidden="true"></i>
                 <span class="ps-menu-label">Add Pin</span>
               </button>
+              @if (TotalPinCount > 0) {
+                <button
+                  type="button"
+                  class="ps-menu-item"
+                  [class.ps-menu-item--active]="EditPinsMode"
+                  role="menuitem"
+                  (click)="OnMenuToggleEditPins()">
+                  <i class="fa-solid ps-menu-icon"
+                     [class.fa-check]="EditPinsMode"
+                     [class.fa-pen]="!EditPinsMode"
+                     aria-hidden="true"></i>
+                  <span class="ps-menu-label">{{ EditPinsMode ? 'Done Editing Pins' : 'Edit Pins' }}</span>
+                </button>
+              }
               <button
                 type="button"
                 class="ps-menu-item"
@@ -123,6 +137,19 @@
           }
         </div>
       </div>
+
+      @if (EditPinsMode) {
+        <button
+          type="button"
+          mjButton
+          Variant="primary"
+          Size="sm"
+          class="ps-edit-done-btn"
+          (click)="ToggleEditPinsMode(false)">
+          <i class="fa-solid fa-check" aria-hidden="true"></i>
+          Done
+        </button>
+      }
     </div>
 
     @if (IsBodyExpanded) {
@@ -130,51 +157,68 @@
         @if (Shortcuts.length > 0) {
           <div class="ps-grid">
             @for (item of Shortcuts; track item.Id) {
-              <mj-card
-                class="ps-card"
-                Level="elevated"
-                Elevation="sm"
-                Padding="none"
-                Gap="none"
-                [Interactive]="true"
-                [AriaLabel]="'Open ' + item.DisplayName"
-                (AfterActivate)="OnShortcutClick(item)">
-                @if (item.Thumbnail) {
-                  <div class="ps-thumbnail">
-                    <img [src]="item.Thumbnail" [alt]="item.DisplayName" />
-                    <div class="ps-overlay" aria-hidden="true">
-                      <span class="ps-overlay-pill">Open</span>
+              <div class="ps-card-wrap" [class.ps-card-wrap--editing]="EditPinsMode">
+                <mj-card
+                  class="ps-card"
+                  Level="elevated"
+                  Elevation="sm"
+                  Padding="none"
+                  Gap="none"
+                  [Interactive]="!EditPinsMode"
+                  [AriaLabel]="'Open ' + item.DisplayName"
+                  (AfterActivate)="EditPinsMode ? null : OnShortcutClick(item)">
+                  @if (item.Thumbnail) {
+                    <div class="ps-thumbnail">
+                      <img [src]="item.Thumbnail" [alt]="item.DisplayName" />
+                      @if (!EditPinsMode) {
+                        <div class="ps-overlay" aria-hidden="true">
+                          <span class="ps-overlay-pill">Open</span>
+                        </div>
+                      }
+                    </div>
+                  } @else if (item.ResourceType === 'Actions') {
+                    <div class="ps-thumbnail ps-thumbnail--action"
+                         [style.background]="'linear-gradient(135deg, ' + item.AccentColor + ' 0%, color-mix(in srgb, ' + item.AccentColor + ' 80%, transparent) 100%)'">
+                      <i [class]="item.Icon" aria-hidden="true"></i>
+                      @if (!EditPinsMode) {
+                        <div class="ps-overlay" aria-hidden="true">
+                          <span class="ps-overlay-pill">Run</span>
+                        </div>
+                      }
+                    </div>
+                  } @else {
+                    <div class="ps-thumbnail ps-thumbnail--icon">
+                      <i [class]="item.Icon" aria-hidden="true"></i>
+                      @if (!EditPinsMode) {
+                        <div class="ps-overlay" aria-hidden="true">
+                          <span class="ps-overlay-pill">Open</span>
+                        </div>
+                      }
+                    </div>
+                  }
+                  <div class="ps-info">
+                    <div class="ps-card-name">{{ item.DisplayName }}</div>
+                    <div class="ps-card-meta">
+                      @if (item.ResourceType === 'Dashboards') {
+                        <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+                      }
+                      <span class="ps-card-kind">{{ item.KindLabel }}</span>
+                      @if (item.GroupName) {
+                        <span class="ps-card-group">· {{ item.GroupName }}</span>
+                      }
                     </div>
                   </div>
-                } @else if (item.ResourceType === 'Actions') {
-                  <div class="ps-thumbnail ps-thumbnail--action"
-                       [style.background]="'linear-gradient(135deg, ' + item.AccentColor + ' 0%, color-mix(in srgb, ' + item.AccentColor + ' 80%, transparent) 100%)'">
-                    <i [class]="item.Icon" aria-hidden="true"></i>
-                    <div class="ps-overlay" aria-hidden="true">
-                      <span class="ps-overlay-pill">Run</span>
-                    </div>
-                  </div>
-                } @else {
-                  <div class="ps-thumbnail ps-thumbnail--icon">
-                    <i [class]="item.Icon" aria-hidden="true"></i>
-                    <div class="ps-overlay" aria-hidden="true">
-                      <span class="ps-overlay-pill">Open</span>
-                    </div>
-                  </div>
-                }
-                <div class="ps-info">
-                  <div class="ps-card-name">{{ item.DisplayName }}</div>
-                  <div class="ps-card-meta">
-                    @if (item.ResourceType === 'Dashboards') {
-                      <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-                    }
-                    <span class="ps-card-kind">{{ item.KindLabel }}</span>
-                    @if (item.GroupName) {
-                      <span class="ps-card-group">· {{ item.GroupName }}</span>
-                    }
-                  </div>
-                </div>
-              </mj-card>
+                </mj-card>
+
+                <button
+                  type="button"
+                  class="ps-unpin-btn"
+                  [attr.aria-label]="'Unpin ' + item.DisplayName"
+                  title="Unpin"
+                  (click)="OnUnpinShortcut(item, $event)">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
             }
           </div>
         } @else {
