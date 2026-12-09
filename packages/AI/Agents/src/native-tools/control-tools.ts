@@ -15,6 +15,11 @@ import type { ParamValueSchema } from './action-param-schema';
 import { DEFAULT_NATIVE_CONTROL_CONFIG, type CompleteTaskPayloadForm, type NativeControlConfig } from './native-control-config';
 import { BuildAgentTool, type AgentToolDefinition } from './agent-tools';
 import { FRAMEWORK_TOOL_NAMES } from './framework-tools';
+import {
+    LOOP_CONTROL_TOOL_NAMES,
+    type LoopControlToolEntry,
+    type LoopControlToolKind,
+} from './loop-control-tools';
 
 export const PAYLOAD_CHANGE_TOOL = 'payload_change_request';
 export const ASK_USER_TOOL = 'ask_user';
@@ -22,7 +27,7 @@ export const COMPLETE_TASK_TOOL = 'complete_task';
 export const SUB_AGENT_TOOL_PREFIX = 'delegate_to_';
 /** The fixed control tools. Sub-agent tools are recognised by {@link SUB_AGENT_TOOL_PREFIX}. */
 export const NATIVE_CONTROL_TOOL_NAMES: readonly string[] = [PAYLOAD_CHANGE_TOOL, ASK_USER_TOOL, COMPLETE_TASK_TOOL];
-/** Providers cap tool names at 64 characters. */
+// ProtocolLimit: OpenAI / Anthropic / Gemini chat-completions function tool name maximum length is 64 characters
 const MAX_TOOL_NAME_LENGTH = 64;
 
 /** Every tool the agent can declare, and what a call to it means. Discriminated on `kind`. */
@@ -33,7 +38,9 @@ export type NativeToolBinding =
     | { kind: 'askUser'; toolName: string; tool: ChatTool }
     | { kind: 'complete'; toolName: string; tool: ChatTool }
     /** One of the agent's own tools (see `BaseAgent.GetAgentTools`). Dispatchable in every native mode, like an Action. */
-    | { kind: 'agentTool'; toolName: string; tool: ChatTool; definition: AgentToolDefinition };
+    | { kind: 'agentTool'; toolName: string; tool: ChatTool; definition: AgentToolDefinition }
+    /** A Loop step-transition control tool (`run_foreach`, `activate_skill`, `submit_task_graph`, etc.). */
+    | { kind: 'loopControl'; controlKind: LoopControlToolKind; toolName: string; tool: ChatTool };
 
 export interface NativeToolSet {
     tools: ChatTool[];
@@ -93,12 +100,22 @@ export function BuildAskUserTool(): ChatTool {
                     type: 'object',
                     description:
                         'Optional. A structured form for the answer — the same shape as `responseForm` in the Response Forms ' +
-                        'section of your instructions: { title?, description?, submitLabel?, questions: [{ id, label, type, … }] }. ' +
-                        'Use it when the user should pick from options or fill in fields; omit it for a free-text question.',
+                        'section of your instructions: { variant?, title?, description?, submitLabel?, approval?, questions }. ' +
+                        'Use variant: "approval" for human confirmation cards; omit responseForm for a free-text question.',
                     properties: {
+                        variant: { type: 'string', enum: ['default', 'approval'] },
                         title: { type: 'string' },
                         description: { type: 'string' },
                         submitLabel: { type: 'string' },
+                        approval: {
+                            type: 'object',
+                            properties: {
+                                actionLabel: { type: 'string' },
+                                targetSummary: { type: 'string' },
+                                approveLabel: { type: 'string' },
+                                rejectLabel: { type: 'string' }
+                            }
+                        },
                         questions: { type: 'array', items: { type: 'object' } }
                     }
                 }
@@ -178,8 +195,25 @@ export interface CompleteTaskToolOptions {
     IncludePayloadChange?: boolean;
     /** The form of that parameter. Default `'string'`. */
     PayloadForm?: CompleteTaskPayloadForm;
-    /** When true, exposes `artifactDirective` on `complete_task` (for native-only agents with artifact support). */
+    /** When true, exposes `artifactDirective` on `complete_task` (for agents with artifact support). */
     IncludeArtifactDirective?: boolean;
+    /** When true, exposes `actionableCommands` and `automaticCommands` on `complete_task`. */
+    IncludeCommands?: boolean;
+}
+
+function completeTaskCommandsParameters(): Record<string, ParamValueSchema> {
+    return {
+        actionableCommands: {
+            type: 'array',
+            description: 'Optional. Navigation/CTA buttons attached to your final response (ActionableCommand[]: open:resource, open:url, client:capture-data-snapshot, etc.).',
+            items: { type: 'object' }
+        },
+        automaticCommands: {
+            type: 'array',
+            description: 'Optional. Immediate UI triggers executed on completion (AutomaticCommand[]: refresh:data, notification).',
+            items: { type: 'object' }
+        }
+    };
 }
 
 /**
@@ -195,10 +229,12 @@ export interface CompleteTaskToolOptions {
 export function BuildCompleteTaskTool(options: CompleteTaskToolOptions = {}): ChatTool {
     const includePayload = options.IncludePayloadChange !== false;
     const includeArtifactDirective = options.IncludeArtifactDirective === true;
+    const includeCommands = options.IncludeCommands === true;
     const properties: Record<string, ParamValueSchema> = {
         message: { type: 'string', description: 'Your final answer or a brief summary of what you did.' },
         ...(includePayload ? { payloadChangeRequest: completeTaskPayloadParameter(options.PayloadForm ?? 'string') } : {}),
-        ...(includeArtifactDirective ? { artifactDirective: completeTaskArtifactDirectiveParameter() } : {})
+        ...(includeArtifactDirective ? { artifactDirective: completeTaskArtifactDirectiveParameter() } : {}),
+        ...(includeCommands ? completeTaskCommandsParameters() : {})
     };
     const writes = includePayload
         ? 'put any final writes to the shared payload in payloadChangeRequest and your answer for the user or calling agent in message. The change is applied '
@@ -269,6 +305,12 @@ export type SubAgentOptionsResolver = (agent: MJAIAgentEntityExtended) => SubAge
 export interface NativeToolSetBuildOptions {
     /** When true, includes `artifactDirective` on `complete_task`. */
     IncludeArtifactDirective?: boolean;
+    /** When true, includes `actionableCommands` and `automaticCommands` on `complete_task`. */
+    IncludeCommands?: boolean;
+    /** Additional inline control agent-tools (e.g. `emit_ui_commands`) stripped in hybrid mode. */
+    InlineControlTools?: readonly AgentToolDefinition[];
+    /** Loop step-transition control tools (`activate_skill`, `run_foreach`, `submit_task_graph`, etc.). */
+    LoopControlTools?: readonly LoopControlToolEntry[];
 }
 
 function buildControlBindings(control: NativeControlConfig, options?: NativeToolSetBuildOptions): NativeToolBinding[] {
@@ -286,6 +328,7 @@ function buildControlBindings(control: NativeControlConfig, options?: NativeTool
             IncludePayloadChange: control.PayloadChangeTool,
             PayloadForm: control.CompleteTaskPayload,
             IncludeArtifactDirective: options?.IncludeArtifactDirective,
+            IncludeCommands: options?.IncludeCommands,
         });
         bindings.push({ kind: 'complete', toolName: complete.name, tool: complete });
     }
@@ -345,8 +388,24 @@ export function BuildNativeToolSet(
     for (const framework of frameworkTools) {
         const clash = actionSet.byToolName.get(framework.Name);
         if (clash) {
-            throw new Error(`Action '${clash.action.Name}' sanitizes to '${framework.Name}', the native-only framework tool of that name. `
-                + 'Rename the Action, or turn NativeControl.NativeOnly off for this agent.');
+            throw new Error(`Action '${clash.action.Name}' sanitizes to '${framework.Name}', the framework control tool of that name. `
+                + 'Rename the Action.');
+        }
+    }
+    const inlineControlTools = buildOptions?.InlineControlTools ?? [];
+    for (const inlineTool of inlineControlTools) {
+        const clash = actionSet.byToolName.get(inlineTool.Name);
+        if (clash) {
+            throw new Error(`Action '${clash.action.Name}' sanitizes to '${inlineTool.Name}', the framework control tool of that name. `
+                + 'Rename the Action.');
+        }
+    }
+    const loopControlTools = buildOptions?.LoopControlTools ?? [];
+    for (const entry of loopControlTools) {
+        const clash = actionSet.byToolName.get(entry.Tool.name);
+        if (clash) {
+            throw new Error(`Action '${clash.action.Name}' sanitizes to '${entry.Tool.name}', the Loop control tool of that name. `
+                + 'Rename the Action.');
         }
     }
     const set: NativeToolSet = { tools: [...actionSet.tools], byToolName: new Map<string, NativeToolBinding>(actionSet.byToolName), controlToolNames: [] };
@@ -356,14 +415,17 @@ export function BuildNativeToolSet(
         const tool = BuildSubAgentTool(agent, resolveSubAgentOptions?.(agent));
         addBinding(set, { kind: 'subAgent', toolName: tool.name, agent, tool }, true);
     }
-    const reserved = [...NATIVE_CONTROL_TOOL_NAMES, ...FRAMEWORK_TOOL_NAMES];
+    const reserved = [...NATIVE_CONTROL_TOOL_NAMES, ...FRAMEWORK_TOOL_NAMES, ...LOOP_CONTROL_TOOL_NAMES];
     for (const definition of agentTools) {
         const tool = BuildAgentTool(definition, reserved, SUB_AGENT_TOOL_PREFIX);
         addBinding(set, { kind: 'agentTool', toolName: tool.name, tool, definition }, false);
     }
-    for (const definition of frameworkTools) {
+    for (const definition of [...frameworkTools, ...inlineControlTools]) {
         const tool: ChatTool = { name: definition.Name, description: definition.Description, inputSchema: definition.InputSchema };
         addBinding(set, { kind: 'agentTool', toolName: tool.name, tool, definition }, true);
+    }
+    for (const entry of loopControlTools) {
+        addBinding(set, { kind: 'loopControl', controlKind: entry.ControlKind, toolName: entry.Tool.name, tool: entry.Tool }, true);
     }
     for (const binding of buildControlBindings(control, buildOptions)) {
         addBinding(set, binding, true);

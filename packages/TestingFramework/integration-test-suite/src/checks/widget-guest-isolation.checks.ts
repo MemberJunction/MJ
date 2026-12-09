@@ -131,21 +131,6 @@ async function createGuestRows(ctx: IntegrationCheckContext, guest: UserInfo, sc
     const sys = ctx.User;
     const p = ctx.Provider;
 
-    const conversation = await p.GetEntityObject<MJConversationEntity>('MJ: Conversations', sys);
-    conversation.NewRecord();
-    conversation.Name = `WG fixture ${FIXTURE_TAG}`;
-    conversation.UserID = sys.ID;
-    conversation.ExternalID = scope;
-    await saveTracked(conversation, 'MJ: Conversations', 'conversation');
-
-    const detail = await p.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', sys);
-    detail.NewRecord();
-    detail.ConversationID = conversation.ID;
-    detail.Role = 'User';
-    detail.UserID = sys.ID;
-    detail.Message = `WG fixture message ${FIXTURE_TAG}`;
-    await saveTracked(detail, 'MJ: Conversation Details', 'conversation detail');
-
     const artifact = await p.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', sys);
     artifact.NewRecord();
     artifact.Name = `WG fixture artifact ${FIXTURE_TAG}`;
@@ -161,12 +146,28 @@ async function createGuestRows(ctx: IntegrationCheckContext, guest: UserInfo, sc
     version.Content = 'WG fixture content';
     await saveTracked(version, 'MJ: Artifact Versions', 'artifact version');
 
+    const conversation = await p.GetEntityObject<MJConversationEntity>('MJ: Conversations', sys);
+    conversation.NewRecord();
+    conversation.Name = `WG fixture ${FIXTURE_TAG}`;
+    conversation.UserID = sys.ID;
+    conversation.ExternalID = scope;
+    await saveTracked(conversation, 'MJ: Conversations', 'conversation');
+
+    const detail = await p.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', sys);
+    detail.NewRecord();
+    detail.ConversationID = conversation.ID;
+    detail.Role = 'User';
+    detail.UserID = sys.ID;
+    detail.Message = `WG fixture message ${FIXTURE_TAG}`;
+    await saveTracked(detail, 'MJ: Conversation Details', 'conversation detail');
+
+    // Cascade-deleted by spDeleteConversationDetail when detail is removed during teardown.
     const link = await p.GetEntityObject<MJConversationDetailArtifactEntity>(DETAIL_ARTIFACTS, sys);
     link.NewRecord();
     link.ConversationDetailID = detail.ID;
     link.ArtifactVersionID = version.ID;
     link.Direction = 'Output';
-    await saveTracked(link, DETAIL_ARTIFACTS, 'conversation detail artifact');
+    Assert(await link.Save(), `creating the conversation detail artifact fixture failed: ${link.LatestResult?.CompleteMessage ?? '(no message)'}`);
 
     const run = await p.GetEntityObject<MJAIAgentRunEntity>(AGENT_RUNS, sys);
     run.NewRecord();
@@ -185,12 +186,13 @@ async function createGuestRows(ctx: IntegrationCheckContext, guest: UserInfo, sc
     request.Request = `WG fixture request ${FIXTURE_TAG}`;
     await saveTracked(request, AGENT_REQUESTS, 'agent request');
 
+    // Cascade-deleted by spDeleteConversation when conversation is removed during teardown.
     const skill = await p.GetEntityObject<MJConversationSkillEntity>(CONVERSATION_SKILLS, sys);
     skill.NewRecord();
     skill.ConversationID = conversation.ID;
     skill.SkillID = refs.SkillID;
     skill.Status = 'Active';
-    await saveTracked(skill, CONVERSATION_SKILLS, 'conversation skill');
+    Assert(await skill.Save(), `creating the conversation skill fixture failed: ${skill.LatestResult?.CompleteMessage ?? '(no message)'}`);
 
     return {
         Principal: guest,

@@ -15,6 +15,7 @@ import {
 } from '@memberjunction/content-pipeline-base';
 import { GetEntityFieldMap, GetEntityName } from './EntityFieldMap.js';
 import { ItemEntityResolver } from './ItemEntityResolver.js';
+import { LookupNames } from './LookupNames.js';
 
 /**
  * Columns republished into the `Pipeline` extension space. Gates and stages read them; nothing competes for
@@ -30,14 +31,33 @@ const PIPELINE_COLUMN_EXTENSIONS: readonly (readonly [string, string])[] = [
     ['ExtractorKeyOverride', 'extractorKeyOverride'],
     ['VectorRecordID', 'vectorRecordID'], // the receipt Delete and a re-embed need
     ['DiscoverState', 'discoverState'], // where an unfinished walk of a source stopped
+    ['SegmentTitle', 'segmentTitle'],
+    ['Transcript', 'transcript'],
+    ['Description', 'description'],
+    ['SegmenterKey', 'segmenterKey'],
+    ['ParentChunkID', 'parentChunkID'],
+];
+
+const PIPELINE_NUMERIC_COLUMN_EXTENSIONS: readonly (readonly [string, string])[] = [
+    ['Sequence', 'sequence'],
+    ['StartMs', 'startMs'],
+    ['EndMs', 'endMs'],
+    ['StartOffset', 'startOffset'],
+    ['EndOffset', 'endOffset'],
+    ['PageNumber', 'pageNumber'],
 ];
 
 /** Builds working records from persisted rows. */
 export class WorkingRecordHydrator {
+    /** One for the hydrator's life, so a run's lookup misses refresh the metadata cache at most once. */
+    private readonly lookupNames: LookupNames;
+
     constructor(
         private readonly provider: IMetadataProvider,
         private readonly contextUser: UserInfo,
-    ) {}
+    ) {
+        this.lookupNames = new LookupNames(provider, contextUser);
+    }
 
     public async Hydrate(entity: WorkingRecordEntity, recordID: string): Promise<WorkingRecord> {
         const entityObject = await this.provider.GetEntityObject<BaseEntity>(GetEntityName(entity), this.contextUser);
@@ -45,7 +65,7 @@ export class WorkingRecordHydrator {
             throw new Error(`${GetEntityName(entity)} record '${recordID}' could not be loaded for hydration`);
         }
         if (entity !== 'Content Item') {
-            return this.FromEntity(entity, entityObject);
+            return this.ResolveLookupNames(this.FromEntity(entity, entityObject), entity, entityObject);
         }
         return this.hydrateItem(entityObject, recordID);
     }
@@ -59,7 +79,8 @@ export class WorkingRecordHydrator {
     private async hydrateItem(core: BaseEntity, recordID: string): Promise<WorkingRecord> {
         const resolved = await new ItemEntityResolver(this.provider, this.contextUser).Resolve(this.readString(core, 'ContentSourceID'));
         const extension = resolved.IsExtension ? await this.extensionOf(core, resolved.EntityName, recordID) : null;
-        const record = this.FromEntity('Content Item', extension ?? core);
+        const row = extension ?? core;
+        const record = await this.ResolveLookupNames(this.FromEntity('Content Item', row), 'Content Item', row);
         record.SetExtension('Pipeline', 'itemEntity', resolved.EntityName);
         return record;
     }
@@ -97,9 +118,11 @@ export class WorkingRecordHydrator {
         if (lastSyncedAt !== null) {
             record.SetExtension('Pipeline', 'lastSyncedAt', lastSyncedAt);
         }
-        const sequence = this.hasField(entityObject, 'Sequence') ? this.readColumn(entityObject, 'Sequence') : null;
-        if (typeof sequence === 'number') {
-            record.SetExtension('Pipeline', 'sequence', sequence);
+        for (const [column, key] of PIPELINE_NUMERIC_COLUMN_EXTENSIONS) {
+            const num = this.hasField(entityObject, column) ? this.readColumn(entityObject, column) : null;
+            if (typeof num === 'number') {
+                record.SetExtension('Pipeline', key, num);
+            }
         }
         this.restoreFields(record, entity, entityObject);
         return record;
@@ -122,6 +145,31 @@ export class WorkingRecordHydrator {
             const value = mapping.Kind === 'Date' ? new Date(raw as string) : (raw as string);
             record.Restore(field, value, stored?.Score ?? 0, stored?.SetBy ?? 'Hydrate');
         }
+    }
+
+    /**
+     * Fill each `Lookup` field the row's view could not give a name for, from the row's foreign key
+     * ({@link LookupNames}). An IS-A extension's base view carries the inherited `ContentFileTypeID` and
+     * `ContentTypeID` but not the parent view's joined `ContentFileType` / `ContentType` names, so without this
+     * an extension's items reach every stage with no file type or content type (Segment's `Cleaners` map, Extract's
+     * stored file type). A field the view already named is left as it is. Returns the record.
+     */
+    public async ResolveLookupNames(record: WorkingRecord, entity: WorkingRecordEntity, entityObject: BaseEntity): Promise<WorkingRecord> {
+        const map = GetEntityFieldMap(entity);
+        let confidence: FieldConfidenceMap | null = null;
+        for (const field of WellKnownFields) {
+            const mapping = map[field];
+            if (mapping?.Kind !== 'Lookup' || !mapping.LookupEntity || record.Get(field) != null) {
+                continue;
+            }
+            const id = this.readString(entityObject, mapping.Column);
+            const name = id ? await this.lookupNames.Name(mapping.LookupEntity, id) : null;
+            if (name) {
+                confidence ??= this.readConfidence(entityObject);
+                record.Restore(field, name, confidence[field]?.Score ?? 0, confidence[field]?.SetBy ?? 'Hydrate');
+            }
+        }
+        return record;
     }
 
     /** The `FieldConfidence` column, keeping only well-formed entries; malformed JSON reads as empty. */

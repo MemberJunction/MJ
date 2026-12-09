@@ -2439,7 +2439,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         if (!this.supportsScheduling) {
             console.warn(
                 `[GeminiRealtimeClient] Dropping scheduling hint "${schedStr}" for tool "${toolName}": ` +
-                `function scheduling is only supported on gemini-3.8-live.`
+                `function response scheduling is not supported by this session's model at its thinking level.`
             );
             return undefined;
         }

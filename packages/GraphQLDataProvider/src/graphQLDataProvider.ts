@@ -19,7 +19,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter } from "@memberjunction/core";
+         CompositeFilter, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
@@ -191,7 +191,8 @@ interface QueuedEntityRecordNameRequest {
     reject: (reason: Error) => void;
 }
 
-interface UniqueRecordNameBatchItem {
+/** One (entity, key) lookup in a coalesced batch; settling it settles every caller that asked for it. */
+interface UniqueRecordNameBatchItem extends CoalescedCaller<string> {
     entityName: string;
     compositeKey: CompositeKey;
     contextUser?: UserInfo;
@@ -1420,7 +1421,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private async executeBatchWithKernelCoalescing<TResult>(
         kernel: SharedTabKernelClient,
         items: ReadonlyArray<{ Eligible: boolean; CacheKey: string; EntityNames: string[] }>,
-        executeSubset: (indices: number[]) => Promise<TResult[]>
+        executeSubset: (indices: number[]) => Promise<TResult[]>,
+        isCacheable: (result: TResult) => boolean
     ): Promise<TResult[]> {
         const results = new Array<TResult>(items.length);
         const slots = new Array<KernelRunViewSlotAcquisition<TResult> | null>(items.length).fill(null);
@@ -1497,11 +1499,15 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     const execMeta = executeEpochs.get(origIndex);
                     const itemMeta = items[origIndex];
                     if (execMeta && itemMeta.Eligible) {
+                        // A failed view still goes to the tabs waiting on it, but is never written
+                        // to L1: the server fails every view of a batch it could not run, so the
+                        // failure may belong to another view, and caching it would answer the
+                        // caller's own re-run and later tabs with it (#6278).
                         kernel.CompleteRunViewSlot(
                             execMeta.RequestId,
                             itemMeta.CacheKey,
                             itemMeta.EntityNames,
-                            true,
+                            itemResult !== undefined && itemResult !== null && isCacheable(itemResult),
                             execMeta.Epoch,
                             { Success: true, Data: itemResult }
                         );
@@ -1958,7 +1964,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             throw new Error('RunViews returned empty response');
                         }
                         return subsetResults;
-                    }
+                    },
+                    (result) => result.Success !== false
                 );
             }
 
@@ -2200,7 +2207,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             throw new Error(subsetErrorMessage);
                         }
                         return res.results;
-                    }
+                    },
+                    (result) => result.status !== 'error'
                 );
                 for (let i = 0; i < coalesced.length; i++) {
                     if (coalesced[i]) {
@@ -3112,7 +3120,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return false;
                 }
                 if (effectiveReturnMode === 'datestamps_only') {
-                    return f.IsPrimaryKey || f.EntityFieldInfo.IsSpecialDateField;
+                    return (
+                        f.IsPrimaryKey ||
+                        f.EntityFieldInfo.IsSpecialDateField ||
+                        f.EntityFieldInfo.IsSpecialUserAuditField
+                    );
                 }
                 if (filterToDirtyOnly) {
                     // Every loaded non-binary field comes back, not only the dirty ones: the server
@@ -3121,6 +3133,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return (
                         f.IsPrimaryKey ||
                         f.EntityFieldInfo.IsSpecialDateField ||
+                        f.EntityFieldInfo.IsSpecialUserAuditField ||
                         this.isFieldDirtyOnChain(entity, f) ||
                         Boolean(serverDerivedFields?.has(f.Name)) ||
                         (!f.NotLoaded && !f.EntityFieldInfo.IsBinaryFieldType)
@@ -3710,11 +3723,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     // ── Dataset Status Coalescing ──────────────────────────────────────
     // Multiple engines call GetDatasetStatusByName during startup. Instead of
     // firing 3 separate GraphQL requests, we coalesce them into one batched call.
-    private static _datasetStatusQueue: Array<{
+    private static _datasetStatusQueue: Array<CoalescedCaller<DatasetStatusResultType> & {
         datasetName: string;
         itemFilters?: DatasetItemFilterType[];
-        resolve: (result: DatasetStatusResultType) => void;
-        reject: (err: unknown) => void;
     }> = [];
     private static _datasetStatusTimer: ReturnType<typeof setTimeout> | null = null;
     private static _datasetStatusCoalesceMs = 10;
@@ -3749,76 +3760,55 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private async flushDatasetStatusQueue(): Promise<void> {
         GraphQLDataProvider._datasetStatusTimer = null;
         const queue = GraphQLDataProvider._datasetStatusQueue.splice(0);
-        if (queue.length === 0) return;
+        // A batch that fails as a whole falls back to one call per dataset, so one caller's
+        // failure never reaches another.
+        await SettleCoalescedBatch(
+            queue,
+            entries => this.fetchDatasetStatusBatch(entries.map(e => e.datasetName)),
+            entry => this.executeDatasetStatusByName(entry.datasetName, entry.itemFilters),
+            'GraphQLDataProvider.flushDatasetStatusQueue'
+        );
+    }
 
-        // Single request — no batching needed
-        if (queue.length === 1) {
-            try {
-                const result = await this.executeDatasetStatusByName(queue[0].datasetName, queue[0].itemFilters);
-                queue[0].resolve(result);
-            } catch (err) {
-                queue[0].reject(err);
-            }
-            return;
-        }
-
-        // Batch: use GetMultipleDatasetStatusByName
-        const names = queue.map(q => q.datasetName);
+    /**
+     * Fetches the status of every named dataset in one GetMultipleDatasetStatusByName query and
+     * returns them in the order asked. Throws when the query fails as a whole.
+     */
+    private async fetchDatasetStatusBatch(names: string[]): Promise<DatasetStatusResultType[]> {
         LogStatusEx({
             message: `⚡ [Coalesce] Batching ${names.length} dataset status checks into 1 request: [${names.join(', ')}]`,
             verboseOnly: true
         });
 
-        try {
-            const batchQuery = gql`query GetMultipleDatasetStatusByName($DatasetNames: [String!]!) {
-                GetMultipleDatasetStatusByName(DatasetNames: $DatasetNames) {
-                    DatasetID
-                    DatasetName
-                    Success
-                    Status
-                    LatestUpdateDate
-                    EntityUpdateDates
-                }
-            }`;
-            const data = await this.ExecuteGQL(batchQuery, { DatasetNames: names });
-            const results: DatasetStatusResultType[] = (data?.GetMultipleDatasetStatusByName || []).map((r: Record<string, unknown>) => ({
-                DatasetID: r.DatasetID as string,
-                DatasetName: r.DatasetName as string,
-                Success: r.Success as boolean,
-                Status: r.Status as string,
-                LatestUpdateDate: r.LatestUpdateDate ? new Date(r.LatestUpdateDate as string) : null,
-                EntityUpdateDates: r.EntityUpdateDates ? JSON.parse(r.EntityUpdateDates as string) : null,
-            }));
-
-            // Match results back to callers by dataset name
-            for (const entry of queue) {
-                const result = results.find(r => r.DatasetName === entry.datasetName);
-                if (result) {
-                    entry.resolve(result);
-                } else {
-                    entry.resolve({
-                        DatasetID: "",
-                        DatasetName: entry.datasetName,
-                        Success: false,
-                        Status: 'Not found in batch response',
-                        LatestUpdateDate: null,
-                        EntityUpdateDates: null
-                    });
-                }
+        const batchQuery = gql`query GetMultipleDatasetStatusByName($DatasetNames: [String!]!) {
+            GetMultipleDatasetStatusByName(DatasetNames: $DatasetNames) {
+                DatasetID
+                DatasetName
+                Success
+                Status
+                LatestUpdateDate
+                EntityUpdateDates
             }
-        } catch (err) {
-            // Fall back to individual calls if batch fails
-            LogError(`Dataset status batch failed, falling back to individual calls: ${err}`);
-            const fallbackPromises = queue.map(async (entry) => {
-                try {
-                    const result = await this.executeDatasetStatusByName(entry.datasetName, entry.itemFilters);
-                    entry.resolve(result);
-                } catch (fallbackErr) {
-                    entry.reject(fallbackErr);
-                }
-            });
-            await Promise.all(fallbackPromises);
-        }
+        }`;
+        const data = await this.ExecuteGQL(batchQuery, { DatasetNames: names });
+        const results: DatasetStatusResultType[] = (data?.GetMultipleDatasetStatusByName || []).map((r: Record<string, unknown>) => ({
+            DatasetID: r.DatasetID as string,
+            DatasetName: r.DatasetName as string,
+            Success: r.Success as boolean,
+            Status: r.Status as string,
+            LatestUpdateDate: r.LatestUpdateDate ? new Date(r.LatestUpdateDate as string) : null,
+            EntityUpdateDates: r.EntityUpdateDates ? JSON.parse(r.EntityUpdateDates as string) : null,
+        }));
+
+        // Match results back to callers by dataset name
+        return names.map(name => results.find(r => r.DatasetName === name) ?? {
+            DatasetID: "",
+            DatasetName: name,
+            Success: false,
+            Status: 'Not found in batch response',
+            LatestUpdateDate: null,
+            EntityUpdateDates: null
+        });
     }
 
     private async executeDatasetStatusByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetStatusResultType> {
@@ -3998,90 +3988,89 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     private async flushRecordNameCoalesceQueue(): Promise<void> {
         const queue = this._recordNameCoalesceQueue.splice(0);
-        if (queue.length === 0) {
-            return;
-        }
+        // The callers do not know about each other, so a batch that fails as a whole (the server
+        // throws for the entire GetEntityRecordNames query when one entity is denied) is re-run per
+        // lookup: one bad lookup never fails another (#6278).
+        await SettleCoalescedBatch(
+            this.groupRecordNameRequests(queue),
+            items => this.fetchRecordNameBatch(items),
+            item => this._recordNames.GetOrFetch(
+                item.entityName,
+                item.compositeKey,
+                item.forceRefresh,
+                () => this.InternalGetEntityRecordName(item.entityName, item.compositeKey)
+            ),
+            'GraphQLDataProvider.flushRecordNameCoalesceQueue'
+        );
+    }
 
+    /**
+     * Folds queued record-name requests into one lookup per (entity, key), each settling every
+     * caller that asked for it. A forced refresh by any caller forces the shared lookup.
+     */
+    private groupRecordNameRequests(queue: QueuedEntityRecordNameRequest[]): UniqueRecordNameBatchItem[] {
         const uniqueMap = new Map<string, UniqueRecordNameBatchItem>();
         for (const item of queue) {
             const key = this.recordLookupKey(item.entityName, item.compositeKey);
-            let existing = uniqueMap.get(key);
-            if (!existing) {
-                existing = {
-                    entityName: item.entityName,
-                    compositeKey: item.compositeKey,
-                    contextUser: item.contextUser,
-                    forceRefresh: item.forceRefresh,
-                    callers: [item],
-                };
-                uniqueMap.set(key, existing);
-            } else {
+            const existing = uniqueMap.get(key);
+            if (existing) {
                 existing.callers.push(item);
-                if (item.forceRefresh) {
-                    existing.forceRefresh = true;
-                }
+                existing.forceRefresh = existing.forceRefresh || item.forceRefresh;
+                continue;
             }
+            const callers: QueuedEntityRecordNameRequest[] = [item];
+            uniqueMap.set(key, {
+                entityName: item.entityName,
+                compositeKey: item.compositeKey,
+                contextUser: item.contextUser,
+                forceRefresh: item.forceRefresh,
+                callers,
+                resolve: (name: string) => callers.forEach(caller => caller.resolve(name)),
+                reject: (err: unknown) => {
+                    const error = err instanceof Error ? err : new Error(String(err));
+                    callers.forEach(caller => caller.reject(error));
+                },
+            });
+        }
+        return Array.from(uniqueMap.values());
+    }
+
+    /**
+     * Fetches every lookup's record name in one GetEntityRecordNames query and returns them in
+     * lookup order; a lookup the server could not answer gets `undefined`. Throws when the query
+     * fails as a whole.
+     */
+    private async fetchRecordNameBatch(uniqueItems: readonly UniqueRecordNameBatchItem[]): Promise<string[]> {
+        const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({
+            EntityName: u.entityName,
+            CompositeKey: u.compositeKey,
+        }));
+        const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
+        const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
+        // The name cache fills a short server answer with holes. A lookup the server did not
+        // answer is a failed batch, so each lookup is asked alone, never resolved as undefined.
+        const answered = results?.filter(r => r !== undefined && r !== null).length ?? 0;
+        if (answered !== uniqueItems.length) {
+            throw new Error(`GetEntityRecordNames answered ${answered} of ${uniqueItems.length} lookups`);
         }
 
-        const uniqueItems = Array.from(uniqueMap.values());
-        if (uniqueItems.length === 1) {
-            const single = uniqueItems[0];
-            try {
-                const name = await this._recordNames.GetOrFetch(
-                    single.entityName,
-                    single.compositeKey,
-                    single.forceRefresh,
-                    () => this.InternalGetEntityRecordName(single.entityName, single.compositeKey)
+        return uniqueItems.map((unique, i) => {
+            let result: EntityRecordNameResult | undefined = results && results[i];
+            if (
+                !result ||
+                result.EntityName.toLowerCase() !== unique.entityName.toLowerCase() ||
+                (unique.compositeKey && !unique.compositeKey.Equals(result.CompositeKey))
+            ) {
+                result = results?.find(
+                    (r) =>
+                        !!r &&
+                        r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
+                        ((!unique.compositeKey && !r.CompositeKey) ||
+                            (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))
                 );
-                for (const caller of single.callers) {
-                    caller.resolve(name);
-                }
-            } catch (err) {
-                const error = err instanceof Error ? err : new Error(String(err));
-                for (const caller of single.callers) {
-                    caller.reject(error);
-                }
             }
-            return;
-        }
-
-        try {
-            const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({
-                EntityName: u.entityName,
-                CompositeKey: u.compositeKey,
-            }));
-            const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
-            const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
-
-            for (let i = 0; i < uniqueItems.length; i++) {
-                const unique = uniqueItems[i];
-                let result: EntityRecordNameResult | undefined = results && results[i];
-                if (
-                    !result ||
-                    result.EntityName.toLowerCase() !== unique.entityName.toLowerCase() ||
-                    (unique.compositeKey && !unique.compositeKey.Equals(result.CompositeKey))
-                ) {
-                    result = results?.find(
-                        (r) =>
-                            r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
-                            ((!unique.compositeKey && !r.CompositeKey) ||
-                                (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))
-                    );
-                }
-
-                const recordName = result?.Success ? result.RecordName : undefined;
-                for (const caller of unique.callers) {
-                    caller.resolve(recordName as string);
-                }
-            }
-        } catch (err) {
-            const error = err instanceof Error ? err : new Error(String(err));
-            for (const unique of uniqueItems) {
-                for (const caller of unique.callers) {
-                    caller.reject(error);
-                }
-            }
-        }
+            return (result?.Success ? result.RecordName : undefined) as string;
+        });
     }
 
     public override async GetEntityRecordNames(info: EntityRecordNameInput[], contextUser?: UserInfo, forceRefresh: boolean = false): Promise<EntityRecordNameResult[]> {

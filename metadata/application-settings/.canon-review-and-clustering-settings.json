@@ -1,0 +1,57 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.reviewQueue.clusterEpsilon",
+      "Value": "0.16",
+      "Comments": "DBSCAN cosine distance epsilon in (0, 2] used by CanonReviewRequestClusterer to group related open steward review requests. Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit: out-of-range values are logged and fall back to 0.16."
+    },
+    "primaryKey": {
+      "ID": "7F9EFE10-89F6-41C7-817C-75F356689550"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.reviewQueue.clusterMinPoints",
+      "Value": "2",
+      "Comments": "Minimum number of review requests (integer >= 2) required to form a steward batch-review cluster in CanonReviewRequestClusterer. Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit: groups smaller than clusterMinPoints remain unclustered singles; values < 2 log an error and fall back to 2."
+    },
+    "primaryKey": {
+      "ID": "5B142C37-1566-4D17-8BAB-09E0DA58AA39"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.reviewQueue.maxBatchSettleSize",
+      "Value": "50",
+      "Comments": "Maximum review requests (integer >= 1) settled in one BatchSettleReviewRequests invocation. Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit: requests beyond maxBatchSettleSize are rejected with BatchSizeLimitReached=true and an explicit per-item error message."
+    },
+    "primaryKey": {
+      "ID": "4B0EFB50-6567-493B-A1A5-E482C59F61A8"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.nearDuplicate.maxDirectDbscanConcepts",
+      "Value": "1000",
+      "Comments": "Maximum eligible concepts (integer >= 2) passed directly to all-pairs DBSCAN in CanonNearDuplicateConceptFinder before switching to shared-token pre-blocking. Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit: when eligible concept count exceeds maxDirectDbscanConcepts, candidate pre-blocking runs, PreBlockedToSharedTokens=true is returned, and 'maxDirectDbscanConcepts' is recorded in CapsHit."
+    },
+    "primaryKey": {
+      "ID": "0FE5CF8D-5AF7-4075-9006-CA8127E916C6"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.nearDuplicate.maxSharedTokenFrequencyRatio",
+      "Value": "0.05",
+      "Comments": "Maximum fraction in (0, 1] of eligible concepts a token may appear in (with a fixed 50-concept minimum floor: max(minPoints, 50, floor(concepts * ratio))) before CanonNearDuplicateConceptFinder skips it during large-graph token pre-blocking. Who may change: host-wide only (no per-user override); restricted to Administrators at the application layer (User.Type = 'Owner' or an Administrator/System role) via MJ Row-Level Security on the Developer and Integration entity permissions (including Integration API keys); full boundary enforcement against self-modifying permission/RLS metadata depends on Owner-only writes to MJ: Row Level Security Filters and MJ: Entity Permissions (#7331), and direct database stored-procedure calls remain outside application-layer RLS. Developer, Integration, and UI roles retain read access. At limit: tokens appearing in more than max(minPoints, 50, floor(concepts * ratio)) concepts are skipped from candidate blocking, listed in SkippedHighFrequencyTokens (with count), and 'maxSharedTokenFrequencyRatio' is recorded in CapsHit."
+    },
+    "primaryKey": {
+      "ID": "3DCC076E-5818-455A-AB3E-7534324EFE0D"
+    }
+  }
+]

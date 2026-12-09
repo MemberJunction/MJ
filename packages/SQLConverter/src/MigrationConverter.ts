@@ -29,8 +29,9 @@
  */
 import { SplitMigration, type MigrationSplitResult, type MigrationRegionKind } from './MigrationSplitter.js';
 import { SplitByStatement, type StatementBatch, type StatementKind } from './MigrationStatementSplitter.js';
-import { CastBooleanInsertValues, ConvertBooleanLiteralComparisons, StripComments } from './rules/ExpressionHelpers.js';
+import { CastBooleanInsertValues, ConvertBooleanLiteralComparisons, MakeDropDefaultConstraintIdempotent, StripComments } from './rules/ExpressionHelpers.js';
 import { SeedCoreMetadataBooleanColumns } from './rules/CoreMetadataBooleanColumns.js';
+import { BuildPgExtensionStatements } from './rules/DialectHeaderBuilder.js';
 import { SP_REFRESHVIEW_CALL, DescribeRefreshView } from './rules/StatementClassifier.js';
 import { GetPGCatalogViewDefinition } from './rules/CatalogViewRule.js';
 import { ConvertFile } from './rules/BatchConverter.js';
@@ -277,11 +278,14 @@ function classifyBannerMode(
   // Transpile when there is real schema DDL, data DML that isn't an mj-sync seed, or
   // hand-procedural content (whose surrounding DDL must still be emitted — the dialect
   // routes the routine bodies themselves to `unhandled`).
-  // A hand-written view counts as schema DDL: before, a file holding only a wrapper view and its
-  // grants had nothing "translatable" and became a regen-only marker (issue #5551).
-  const handView = handWrittenViews && /\bCREATE\s+(?:OR\s+ALTER\s+)?VIEW\b/i.test(StripComments(split.handAuthored));
+  // A hand-written view or standalone DCL grant/revoke migration counts as translatable:
+  // without a CodeGen banner or generated routines, nothing regenerates hand-authored views
+  // (issue #5551) or explicit REVOKE/GRANT hardening scripts.
+  const handStripped = StripComments(split.handAuthored);
+  const handView = handWrittenViews && /\bCREATE\s+(?:OR\s+ALTER\s+)?VIEW\b/i.test(handStripped);
+  const handDcl = handWrittenViews && /^\s*(?:GRANT|REVOKE|DENY)\b/im.test(handStripped);
   const translatable =
-    handProcedural.length > 0 || has('schema-ddl') || handView || (has('data-dml') && !has('metadata-sync'));
+    handProcedural.length > 0 || has('schema-ddl') || handView || handDcl || (has('data-dml') && !has('metadata-sync'));
 
   // Recover entity-REGISTRATION INSERTs from the dropped CodeGen block. On SQL Server,
   // CodeGen's schema-introspection sprocs (spUpdateExistingEntitiesFromSchema, …) recreate
@@ -626,7 +630,7 @@ function convertSyncLogInline(
     // `--bake-codegen` executes this body against the working database (#3838).
     .replaceAll('${mjSchema}', () => coreSchema);
   const parts: string[] = [];
-  if (options.includeHeader ?? true) parts.push(pgHeader(kept.fileName));
+  if (options.includeHeader ?? true) parts.push(pgHeader(kept.fileName, body));
   const gaps = gapComments([], unhandled);
   if (gaps) parts.push(gaps);
   parts.push(`-- mj-sync log converted inline (one DO block per save).\n${body}`);
@@ -711,15 +715,17 @@ function assemblePgSQL(
   includeHeader: boolean,
   coreSchema: string,
 ): string {
+  const body = transpiled.sql
+    .map((s) => (s.trim().endsWith(';') ? s : `${s};`))
+    .join('\n\n');
+
   const parts: string[] = [];
-  if (includeHeader) parts.push(pgHeader(kept.fileName));
+  // Built from the body so it emits only the extensions the body calls into.
+  if (includeHeader) parts.push(pgHeader(kept.fileName, body));
 
   const gaps = gapComments(kept.handProcedural, transpiled.unhandled);
   if (gaps) parts.push(gaps);
 
-  const body = transpiled.sql
-    .map((s) => (s.trim().endsWith(';') ? s : `${s};`))
-    .join('\n\n');
   parts.push(body);
 
   // Committed .pg.sql files use the literal schema (Flyway placeholder substitution
@@ -742,7 +748,7 @@ function assemblePgSQL(
   // `schema.Table` reference whose schema is word characters; until the replacements above run,
   // the table is still `${flyway:defaultSchema}."Entity"`, which is not a word-character token, so
   // an earlier call matches nothing and silently returns the body unchanged.
-  return castCoreMetadataBooleans(rendered).concat('\n');
+  return castCoreMetadataBooleans(MakeDropDefaultConstraintIdempotent(rendered)).concat('\n');
 }
 
 /**
@@ -780,8 +786,13 @@ function castCoreMetadataBooleans(body: string): string {
   );
 }
 
-/** The standard committed-`.pg.sql` provenance header. */
-function pgHeader(fileName: string): string {
+/**
+ * The standard committed-`.pg.sql` provenance header.
+ *
+ * @param fileName - The source migration's file name.
+ * @param body - The converted body the header precedes; it decides which extensions are emitted.
+ */
+function pgHeader(fileName: string, body: string): string {
   return [
     '-- ============================================================================',
     `-- MemberJunction PostgreSQL Migration — ${fileName}`,
@@ -789,7 +800,7 @@ function pgHeader(fileName: string): string {
     '-- hand-written DDL; CodeGen objects regenerated natively; metadata re-seeded).',
     '-- ============================================================================',
     '',
-    'CREATE EXTENSION IF NOT EXISTS "pgcrypto";',
+    BuildPgExtensionStatements(body),
     'CREATE SCHEMA IF NOT EXISTS __mj;',
     'SET search_path TO __mj, public;',
     'SET standard_conforming_strings = on;',

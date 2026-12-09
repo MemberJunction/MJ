@@ -13,14 +13,14 @@
  * @module @memberjunction/ai-mcp-server
  */
 
-import { EntityFieldInfo, EntityInfo, Metadata, RunView, RunQuery, UserInfo } from "@memberjunction/core";
+import { EntityFieldInfo, EntityInfo, Metadata, RLSSessionContext, RunView, RunQuery, UserInfo } from "@memberjunction/core";
 import { CountByUUID, UUIDsEqual } from "@memberjunction/global";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { UserCache } from "@memberjunction/generic-database-provider";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { randomUUID } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 import { Readable } from 'stream';
 import express, { Request, Response, NextFunction } from 'express';
 import sql from "mssql";
@@ -76,6 +76,9 @@ import { CreateOAuthProxyRouter } from './auth/OAuthProxyRouter.js';
 import type { OAuthProxyConfig } from './auth/OAuthProxyTypes.js';
 import { ResolveUpstreamOAuthEndpoints } from './auth/UpstreamEndpoints.js';
 import { ApplyTrustProxy } from './ProxySettings.js';
+import { StreamableSessionStore } from './StreamableSessionStore.js';
+import { CreateStreamableHttpHandler } from './StreamableHttpHandler.js';
+import { AdmitToSession, UserCacheFreshness } from './SessionAccess.js';
 
 
 /*******************************************************************************
@@ -182,6 +185,15 @@ let mcpServerPort!: number;
 /** Map of SSE transports keyed by session ID for message endpoint routing */
 const transports: Map<string, SSEServerTransport> = new Map();
 
+/** The context each open SSE session's tools were registered with. Entries go when the transport does. */
+const sseSessionContexts: WeakMap<SSEServerTransport, MCPSessionContext> = new WeakMap();
+
+/**
+ * Keeps cached users and roles current enough to authenticate against - created once the database
+ * is connected. Null before that, and in the `--list-tools` path, which authenticates nothing.
+ */
+let userCacheFreshness: UserCacheFreshness | null = null;
+
 /*******************************************************************************
  * DATABASE CONFIGURATION
  ******************************************************************************/
@@ -219,11 +231,13 @@ function buildPoolConfig(): sql.config {
 
 /**
  * Extracts an API key from an incoming HTTP request.
- * Checks multiple sources in order of preference:
+ * Keys are accepted from headers ONLY — never from URL query parameters, which leak
+ * into access logs, proxies, and browser history. Checked in order of preference:
  * 1. x-api-key header
  * 2. x-mj-api-key header
  * 3. Authorization: Bearer <token> header
- * 4. URL query parameter (apiKey or api_key)
+ *
+ * API keys are never read from the URL query string (see `ExtractCredentials` in auth/AuthGate.ts).
  *
  * @param request - The incoming HTTP request
  * @returns The extracted API key string, or null if not found
@@ -241,16 +255,22 @@ function extractAPIKeyFromRequest(request: Request | http.IncomingMessage): stri
         }
     }
 
-    // Check URL query parameters as fallback
-    if (!apiKey && request.url) {
-        const url = new URL(request.url, `http://${request.headers.host}`);
-        const queryKey = url.searchParams.get('apiKey') || url.searchParams.get('api_key');
-        if (queryKey) {
-            apiKey = queryKey;
-        }
-    }
-
     return apiKey || null;
+}
+
+/**
+ * Compares two secrets without leaking, through timing, how many leading bytes matched.
+ * `timingSafeEqual` needs equal-length inputs, so a length mismatch is answered after a
+ * same-cost self-comparison: only the length (not secret for a fixed-format key) is observable.
+ */
+function constantTimeEquals(provided: string, expected: string): boolean {
+    const providedBytes = Buffer.from(provided, 'utf8');
+    const expectedBytes = Buffer.from(expected, 'utf8');
+    if (providedBytes.length !== expectedBytes.length) {
+        timingSafeEqual(providedBytes, providedBytes);
+        return false;
+    }
+    return timingSafeEqual(providedBytes, expectedBytes);
 }
 
 /**
@@ -326,7 +346,9 @@ async function validateApiKey(
         const sharedApiKey = _config.apiKey;
         const configuredSystemApiKey = mcpSystemKey || sharedApiKey;
 
-        if (configuredSystemApiKey && apiKey === configuredSystemApiKey) {
+        // Constant-time comparison: this is the superadmin credential, and a byte-by-byte `===`
+        // leaks how much of a guess matched through response timing.
+        if (configuredSystemApiKey && constantTimeEquals(apiKey, configuredSystemApiKey)) {
             return {
                 valid: true,
                 user: systemUser,
@@ -391,7 +413,7 @@ let authGateConfig: AuthGateConfig;
  * @throws Error if authentication fails
  */
 async function authenticateRequest(request: Request | http.IncomingMessage): Promise<MCPSessionContext> {
-    const result = await oauthAuthenticateRequest(request, authGateConfig);
+    const result = await authenticateRequestWithResult(request);
 
     if (!result.authenticated) {
         const error = result.error;
@@ -405,12 +427,16 @@ async function authenticateRequest(request: Request | http.IncomingMessage): Pro
  * Authenticates a request and returns the full AuthResult for error handling.
  * Use this when you need to send proper WWW-Authenticate headers on failure.
  *
+ * Runs for every request, including each one on an open session, so it first makes sure the
+ * users and roles it is about to answer from are recent (see {@link UserCacheFreshness}).
+ *
  * @param request - The incoming HTTP request
  * @returns The AuthResult with success/failure details
  */
 async function authenticateRequestWithResult(
     request: Request | http.IncomingMessage
 ): Promise<AuthResult> {
+    await userCacheFreshness?.EnsureFresh();
     return oauthAuthenticateRequest(request, authGateConfig);
 }
 
@@ -920,29 +946,31 @@ export function CreateSessionToolRegistrar(
                 inputSchema: config.parametersForUser ? config.parametersForUser(sessionContext.user) : config.parameters
             },
             async (params: Record<string, unknown>) => {
-                // Check authorization if scopeInfo is provided
-                if (config.scopeInfo) {
-                    const scopeInfo = typeof config.scopeInfo === 'function'
-                        ? config.scopeInfo(params)
-                        : config.scopeInfo;
+                return RLSSessionContext.Instance.RunWithUser(sessionContext.user ?? null, async () => {
+                    // Check authorization if scopeInfo is provided
+                    if (config.scopeInfo) {
+                        const scopeInfo = typeof config.scopeInfo === 'function'
+                            ? config.scopeInfo(params)
+                            : config.scopeInfo;
 
-                    const authResult = await authorizeToolCall(sessionContext, scopeInfo);
-                    if (!authResult.allowed) {
-                        return {
-                            content: [{ type: "text" as const, text: JSON.stringify({
-                                error: 'Authorization denied',
-                                reason: authResult.error,
-                                scope: scopeInfo.scopePath,
-                                resource: scopeInfo.resource
-                            }) }]
-                        };
+                        const authResult = await authorizeToolCall(sessionContext, scopeInfo);
+                        if (!authResult.allowed) {
+                            return {
+                                content: [{ type: "text" as const, text: JSON.stringify({
+                                    error: 'Authorization denied',
+                                    reason: authResult.error,
+                                    scope: scopeInfo.scopePath,
+                                    resource: scopeInfo.resource
+                                }) }]
+                            };
+                        }
                     }
-                }
 
-                const result = await config.execute(params, sessionContext);
-                return {
-                    content: [{ type: "text" as const, text: result }]
-                };
+                    const result = await config.execute(params, sessionContext);
+                    return {
+                        content: [{ type: "text" as const, text: result }]
+                    };
+                });
             }
         );
     };
@@ -1059,6 +1087,15 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         await setupSQLServerClient(sqlConfig);
         console.log("Database connection setup completed.");
 
+        // Users are deactivated and roles reassigned in MJAPI, a separate process this one hears
+        // nothing from, so the user cache is compared with the database before authenticating
+        // whenever it is older than this.
+        const userCacheMaxAgeSeconds = _config.mcpServerSettings?.userCacheMaxAgeSeconds;
+        userCacheFreshness = new UserCacheFreshness({
+            MaxAgeMs: userCacheMaxAgeSeconds === undefined ? UserCacheFreshness.DEFAULT_MAX_AGE_MS : userCacheMaxAgeSeconds * 1000,
+            Refresh: () => UserCache.Instance.RefreshIfChangedInDatabase(true),
+        });
+
         // Use system user for server initialization tasks (loading credentials, discovering agents)
         // Note: Individual tool executions use the authenticated session user, not this system user
         const systemUser = UserCache.Instance.GetSystemUser();
@@ -1085,6 +1122,17 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
 
         // Validate OAuth configuration if OAuth is enabled
         const authMode = GetAuthMode();
+
+        // SECURITY: auth mode 'none' runs every request as the system user. Refuse it
+        // outright in production (mirrors MJServer's localDevAuth fail-loud rule); outside
+        // production the server additionally binds to loopback only (see app.listen below).
+        if (authMode === 'none' && process.env.NODE_ENV === 'production') {
+            throw new Error(
+                "MCP Server auth mode 'none' is strictly forbidden when NODE_ENV=production. " +
+                "Configure apiKey or oauth authentication."
+            );
+        }
+
         let effectiveAuthMode = authMode;
         let configuredProviderNames: string[] = [];
 
@@ -1355,7 +1403,9 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                 // Store transport for message routing
                 const sessionId = transport.sessionId;
                 transports.set(sessionId, transport);
-                console.log(`[SSE] New session for ${sessionContext.user.Email}: ${sessionId}`);
+                sseSessionContexts.set(transport, sessionContext);
+                // Log only a truncated session ID prefix — the full ID is a credential-like token
+                console.log(`[SSE] New session for ${sessionContext.user.Email}: ${sessionId.substring(0, 8)}…`);
 
                 // Set up keepalive ping to prevent connection timeout (every 15 seconds)
                 const keepaliveInterval = setInterval(() => {
@@ -1400,9 +1450,8 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         });
 
         // Message endpoint for receiving MCP messages from clients
-        // Note: Authentication happens when establishing the SSE connection (/mcp/sse).
-        // This endpoint routes messages to existing authenticated sessions.
-        // The sessionId acts as a session token - clients must first authenticate via SSE.
+        // The sessionId routes a message to its session but is not a credential: every message is
+        // authenticated like the request that opened the session, and must come from the same user.
         app.post('/mcp/messages', async (req: Request, res: Response) => {
             const sessionId = req.query.sessionId as string;
 
@@ -1415,9 +1464,23 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                 return;
             }
 
-            const transport = transports.get(sessionId);
+            // Authenticate before looking the session up, so a caller without credentials learns
+            // nothing about which sessions exist.
+            const authResult = await authenticateRequestWithResult(req);
+            if (!authResult.authenticated) {
+                SendAuthErrorResponse(res, authResult);
+                return;
+            }
+
+            // A session opened for another user is reported exactly like one that does not exist.
+            const knownTransport = transports.get(sessionId);
+            const sessionContext = knownTransport ? sseSessionContexts.get(knownTransport) : undefined;
+            const transport = knownTransport && sessionContext && AdmitToSession(sessionContext, ToSessionContext(authResult))
+                ? knownTransport
+                : undefined;
             if (!transport) {
-                // Session expired or invalid - client needs to re-authenticate
+                // Session gone - the client needs to open a new one via /mcp/sse. The response is
+                // this transport's long-standing one, kept so existing clients react as before.
                 // When OAuth is enabled, include WWW-Authenticate header to guide client
                 if (IsOAuthEnabled()) {
                     Send401Response(res, 'Session expired or invalid. Please re-authenticate via /mcp/sse endpoint.', {
@@ -1456,7 +1519,10 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             });
 
             try {
-                await transport.handlePostMessage(mockReq as unknown as Request, res);
+                // With the OAuth proxy enabled, its router (mounted at the app root) has already
+                // parsed the JSON body and emptied the stream buffered above. Hand the transport
+                // what was parsed; without it the transport reads an empty body and answers 400.
+                await transport.handlePostMessage(mockReq as unknown as Request, res, req.body);
             } catch (error) {
                 console.error('[Messages] Error handling message:', error);
                 if (!res.headersSent) {
@@ -1476,92 +1542,24 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
         // STREAMABLE HTTP TRANSPORT (newer MCP protocol - single endpoint)
         // =====================================================================
 
-        // Store for Streamable HTTP transports (session ID -> transport)
-        const streamableTransports = new Map<string, StreamableHTTPServerTransport>();
-
-        // Streamable HTTP endpoint - handles both GET (SSE stream) and POST (messages)
-        // This is the newer, recommended MCP transport
-        app.all('/mcp', async (req: Request, res: Response) => {
-            // Get or validate session ID from header
-            const sessionId = req.headers['mcp-session-id'] as string | undefined;
-
-            // For existing sessions, route to the existing transport
-            if (sessionId && streamableTransports.has(sessionId)) {
-                const transport = streamableTransports.get(sessionId)!;
-                try {
-                    // Pass parsed body to handleRequest - required for SDK to properly parse the message
-                    await transport.handleRequest(req, res, req.body);
-                } catch (error) {
-                    console.error(`[StreamableHTTP] Error on session ${sessionId}:`, error);
-                    if (!res.headersSent) {
-                        res.status(500).json({ error: 'Internal server error' });
-                    }
-                }
-                return;
-            }
-
-            // For new sessions (no session ID or unknown session ID with initialization request)
-            // We need to authenticate and create a new transport
-            const authResult = await authenticateRequestWithResult(req);
-            if (!authResult.authenticated) {
-                SendAuthErrorResponse(res, authResult);
-                return;
-            }
-
-            const sessionContext = ToSessionContext(authResult);
-
-            try {
-                // Create a new MCP server for this session
-                const mcpServer = new McpServer({
-                    name: "MemberJunction",
-                    version: "1.0.0"
-                });
-
-                // Register all tools with user-scoped context
-                await registerAllTools(mcpServer, sessionContext, systemUser);
-
-                // Create Streamable HTTP transport with session ID generation
-                const transport = new StreamableHTTPServerTransport({
-                    sessionIdGenerator: () => randomUUID()
-                });
-
-                // Connect the server to the transport
-                await mcpServer.connect(transport);
-
-                // Store for future requests (after first request establishes session)
-                transport.onclose = () => {
-                    const sid = transport.sessionId;
-                    if (sid) {
-                        streamableTransports.delete(sid);
-                    }
-                };
-
-                // Handle the current request
-                // Pass the parsed body to help the SDK recognize the initialize request
-                await transport.handleRequest(req, res, req.body);
-
-                // Store the transport after successful request handling
-                const newSessionId = transport.sessionId;
-                if (newSessionId) {
-                    streamableTransports.set(newSessionId, transport);
-                    console.log(`[StreamableHTTP] New session for ${sessionContext.user.Email}: ${newSessionId}`);
-                } else {
-                    console.warn(`[StreamableHTTP] WARNING: No session ID assigned after handleRequest`);
-                }
-
-            } catch (error) {
-                console.error('[StreamableHTTP] Connection error:', error);
-                if (!res.headersSent) {
-                    res.status(500).json({
-                        error: 'internal_error',
-                        message: error instanceof Error ? error.message : 'Connection failed'
-                    });
-                }
-            }
+        // Store for Streamable HTTP sessions (session ID -> transport + its McpServer). Active
+        // sessions stay open regardless of count; sessions closed by HTTP DELETE leave via onclose,
+        // and abandoned sessions are closed once idle past `mcpServerSettings.sessionIdleTtlMs`.
+        const streamableSessions = new StreamableSessionStore<StreamableHTTPServerTransport>({
+            IdleTtlMs: _config?.mcpServerSettings?.sessionIdleTtlMs,
+            SweepIntervalMs: _config?.mcpServerSettings?.sessionSweepIntervalMs,
         });
 
+        // Streamable HTTP endpoint - handles GET (SSE stream), POST (messages) and DELETE (end of session)
+        // This is the newer, recommended MCP transport
+        app.all('/mcp', CreateStreamableHttpHandler({
+            Sessions: streamableSessions,
+            Authenticate: authenticateRequestWithResult,
+            RegisterTools: (mcpServer, sessionContext) => registerAllTools(mcpServer, sessionContext, systemUser),
+        }));
+
         // Start the Express server
-        app.listen(mcpServerPort, () => {
+        const onListening = () => {
             console.log(`MemberJunction MCP Server running on port ${mcpServerPort}`);
             console.log(`SSE endpoint: http://localhost:${mcpServerPort}/mcp/sse`);
             console.log(`Messages endpoint: http://localhost:${mcpServerPort}/mcp/messages`);
@@ -1571,7 +1569,14 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             if (IsOAuthEnabled()) {
                 console.log(`Protected Resource Metadata: http://localhost:${mcpServerPort}/.well-known/oauth-protected-resource`);
             }
-        });
+        };
+        if (authMode === 'none') {
+            // SECURITY: with no authentication every caller runs as the system user, so the
+            // port must never be exposed beyond loopback (mirrors MJCodeGenAPI's bind rule).
+            app.listen(mcpServerPort, '127.0.0.1', onListening);
+        } else {
+            app.listen(mcpServerPort, onListening);
+        }
 
     } catch (error) {
         console.error("Failed to initialize MCP server:", error);

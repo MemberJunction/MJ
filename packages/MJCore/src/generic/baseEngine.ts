@@ -19,6 +19,7 @@ import { ProviderBase } from "./providerBase";
 import { DatabaseProviderBase } from "./databaseProviderBase";
 import { TransformSimpleObjectToEntityObject, CanonicalPrimaryKeyValue } from "./util";
 import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 import { CompositeFilter } from "./filters/compositeFilter";
 import type { CompositeFilterDescriptor, FilterDescriptor } from "./filters/filter.types";
 
@@ -1090,8 +1091,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // Register with the engine registry
                 BaseEngineRegistry.Instance.RegisterEngine(this);
 
-                await this.LoadConfigs(configs, this._contextUser, forceRefresh);
-                await this.AdditionalLoading(this._contextUser); // Call the additional loading method
+                // Run shared-cache loads inside this engine's resolved identity (the System user on
+                // servers) so any internal SQL/helper call that omits contextUser NEVER inherits an
+                // end-user's ambient AsyncLocalStorage identity and poisons the process-global cache.
+                await RLSSessionContext.Instance.RunWithUser(this._contextUser ?? null, async () => {
+                    await this.LoadConfigs(configs, this._contextUser, forceRefresh);
+                    await this.AdditionalLoading(this._contextUser); // Call the additional loading method
+                });
                 await this.SetupGlobalEventListener();
 
                 // Only mark as loaded if all configs loaded successfully.
@@ -1236,9 +1242,20 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             }
         }
 
-        const newInstance = new subclassConstructor();
-        newInstance.SetProvider(provider); // SetProvider -> CheckAddToProviderInstances handles registration
-        return newInstance;
+        // Reuse the existing BaseSingleton instance rather than calling `new subclassConstructor()`.
+        // Calling `new` on an already-created BaseSingleton returns the same object from `super()`,
+        // and then class field initializers on BaseEngine and its subclass re-run on that existing
+        // instance — silently wiping `_propertySubjects`, `_dataChange$`, `_dataMap`, and `_loaded`
+        // (orphaning `ObserveProperty` streams such as `UserInfoEngine.UserNotifications$`).
+        const singletonCtor = subclassConstructor as unknown as {
+            Instance?: BaseEngine<T>;
+            getInstance?: () => BaseEngine<T>;
+        };
+        const engineInstance =
+            singletonCtor.Instance
+            ?? (typeof singletonCtor.getInstance === 'function' ? singletonCtor.getInstance() : new subclassConstructor());
+        engineInstance.SetProvider(provider); // SetProvider -> CheckAddToProviderInstances handles registration
+        return engineInstance;
     }
 
     /**
@@ -2763,10 +2780,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * @param bypassCache - When true, bypasses server-side cache to get fresh data from the database
      */
     protected async LoadSingleConfig(config: BaseEnginePropertyConfig, contextUser: UserInfo, bypassCache: boolean = false, suppressEmit: boolean = false): Promise<void> {
-        if (config.Type === 'dataset')
-            return await this.LoadSingleDatasetConfig(config, contextUser, bypassCache);
-        else
-            return await this.LoadSingleEntityConfig(config, contextUser, bypassCache, suppressEmit);
+        const effectiveUser = this._systemUserApplied ? (this._contextUser ?? contextUser) : (contextUser ?? this._contextUser);
+        return RLSSessionContext.Instance.RunWithUser(effectiveUser ?? null, async () => {
+            if (config.Type === 'dataset')
+                return await this.LoadSingleDatasetConfig(config, effectiveUser, bypassCache);
+            else
+                return await this.LoadSingleEntityConfig(config, effectiveUser, bypassCache, suppressEmit);
+        });
     }
 
     /**
@@ -4642,13 +4662,14 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * derived state until something else happened to rebuild it.
      *
      * @param propertyName - The name of the property to refresh
+     * @param bypassCache - When `true`, forces a server/database read instead of consulting `LocalCacheManager`
      */
-    public async RefreshItem(propertyName: string): Promise<void> {
+    public async RefreshItem(propertyName: string, bypassCache?: boolean): Promise<void> {
         const config = this._metadataConfigs.find(c => c.PropertyName === propertyName) || this._dynamicConfigs.get(propertyName);
         if (config) {
             // A config with an Expiration exists to pick up changes made outside this process, which
             // the local cache never hears about — so its timed refresh must read the database.
-            await this.LoadSingleConfig(config, this._contextUser, /*bypassCache*/ !!config.Expiration, /*suppressEmit*/ true);
+            await this.LoadSingleConfig(config, this._contextUser, /*bypassCache*/ bypassCache ?? !!config.Expiration, /*suppressEmit*/ true);
             await this.RebuildDerivedState(this._contextUser);
             this.emitPropertyChange(config.PropertyName);
         }

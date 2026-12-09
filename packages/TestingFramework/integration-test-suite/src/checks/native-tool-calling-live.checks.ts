@@ -164,6 +164,8 @@ function callableNativeTargets(prompt: MJAIPromptEntityExtended): NativeTarget[]
     return callable;
 }
 
+const LOCAL_ONLY_DRIVERS: ReadonlySet<string> = new Set(['LMStudioLLM', 'OllamaLLM']);
+
 /** Rows where the model supports native tools but this vendor row turns them off. */
 function capabilityGateCandidates(): NativeTarget[] {
     const preferred = resolveTarget(DEFAULT_CAPABILITY_GATE_TARGET);
@@ -176,7 +178,11 @@ function capabilityGateCandidates(): NativeTarget[] {
         .filter((r): r is { ModelVendor: MJAIModelVendorEntity; Model: MJAIModelEntityExtended } =>
             !!r.Model && r.Model.IsActive && r.Model.AIModelType?.trim().toLowerCase() === 'llm')
         .filter((r) => supportsNative(r.Model.ID) && !supportsNative(r.Model.ID, r.ModelVendor.ID))
-        .map((r) => ({ ...r, Driver: r.ModelVendor.DriverClass as string }));
+        .map((r) => ({ ...r, Driver: r.ModelVendor.DriverClass as string }))
+        // Try hosted cloud vendors before local daemons (LMStudio/Ollama) whose models may not be loaded locally,
+        // and prefer higher-priority vendor rows first (matching MJ's inference selection order).
+        .sort((a, b) => Number(LOCAL_ONLY_DRIVERS.has(a.Driver)) - Number(LOCAL_ONLY_DRIVERS.has(b.Driver))
+            || (b.ModelVendor.Priority ?? 0) - (a.ModelVendor.Priority ?? 0));
     return preferred ? [preferred, ...others.filter((o) => !UUIDsEqual(o.ModelVendor.ID, preferred.ModelVendor.ID))] : others;
 }
 
@@ -467,13 +473,13 @@ function logArguments(params: string | null): Record<string, unknown> {
     return Object.fromEntries(list.filter((p) => p.Type !== 'Output').map((p) => [p.Name, p.Value]));
 }
 
-/** Why a failed run says nothing about tool calling (retired model, no balance), or null. */
+/** Why a failed run says nothing about tool calling (retired/unloaded model, no balance), or null. */
 function unavailableReason(outcome: RunOutcome): string | null {
     if (outcome.Status === 'Completed') return null;
     const message = outcome.ErrorMessage ?? '';
     // Phrased about the MODEL on purpose: a bare "not found" also matches framework errors (a missing
     // template, a missing record), and counting those as unavailability would turn a real failure green.
-    if (/\b404\b|model\b[^.\n]{0,80}\b(not found|does not exist|no longer available|not deployed)/i.test(message)) return 'model unavailable at the vendor';
+    if (/\b404\b|cannot find (?:a )?model\b|model\b[^.\n]{0,80}\b(not found|does not exist|no longer available|not deployed)|failed to connect to lm studio/i.test(message)) return 'model unavailable at the vendor';
     if (/insufficient balance|insufficient_quota|quota exceeded|recharge/i.test(message)) return 'account has no balance or quota';
     return null;
 }
@@ -533,14 +539,23 @@ function varianceReason(outcome: RunOutcome, expected: Expectation): string | nu
     return null;
 }
 
-/** Runs one agent on one target and judges it; logs gaps and unavailability instead of counting them. */
-async function runAndJudge(ctx: IntegrationCheckContext, target: NativeTarget, agentID: string, request: string, expected: Expectation): Promise<string[]> {
+interface TargetOutcome {
+    Counted: boolean;
+    Problems: string[];
+    UnavailableReason?: string;
+}
+
+/** Evaluates one agent on one target, returning problems plus whether the target was actually callable. */
+async function evaluateTarget(ctx: IntegrationCheckContext, target: NativeTarget, agentID: string, request: string, expected: Expectation): Promise<TargetOutcome> {
     const apiName = (target.ModelVendor.APIName ?? '').toLowerCase();
     const gap = expected.Mode === 'native' ? (KNOWN_NATIVE_GAPS[apiName] ?? expected.ExtraNativeGaps?.[apiName]) : undefined;
     for (let attempt = 1; attempt <= COMPLIANCE_ATTEMPTS; attempt++) {
         const outcome = await runAgent(ctx, agentID, request, target);
         const reason = unavailableReason(outcome);
-        if (reason) { console.log(`      ○ ${label(target)}: ${reason} (${outcome.ErrorMessage}); not counted`); return []; }
+        if (reason) {
+            console.log(`      ○ ${label(target)}: ${reason} (${outcome.ErrorMessage}); not counted`);
+            return { Counted: false, Problems: [], UnavailableReason: reason };
+        }
         const variance = gap ? null : varianceReason(outcome, expected);
         if (variance && attempt < COMPLIANCE_ATTEMPTS) {
             console.warn(`      ↻ ${label(target)} ${expected.Mode}: attempt ${attempt}/${COMPLIANCE_ATTEMPTS} ${variance}; retrying`);
@@ -548,9 +563,14 @@ async function runAndJudge(ctx: IntegrationCheckContext, target: NativeTarget, a
         }
         const problems = judge(target, outcome, expected);
         console.log(`      ● ${label(target)} ${expected.Mode}: ${outcome.Status}; modes [${outcome.ModeReport.join(', ')}]; ${problems.length === 0 ? 'arguments match the schemas' : problems.join('; ')}${gap ? `; known gap: ${gap}` : ''}`);
-        return gap ? [] : problems;
+        return { Counted: true, Problems: gap ? [] : problems };
     }
-    return [];
+    return { Counted: true, Problems: [] };
+}
+
+/** Runs one agent on one target and judges it; logs gaps and unavailability instead of counting them. */
+async function runAndJudge(ctx: IntegrationCheckContext, target: NativeTarget, agentID: string, request: string, expected: Expectation): Promise<string[]> {
+    return (await evaluateTarget(ctx, target, agentID, request, expected)).Problems;
 }
 
 function reportPrompt(ctx: IntegrationCheckContext): MJAIPromptEntityExtended {
@@ -634,9 +654,26 @@ export const NativeToolCallingLiveChecks: NamedCheck[] = [
             const fx = fixture(ctx);
             await setNativePreference(ctx, fx.ReportPromptID, true);
             const runner = new CredentialProbeRunner();
-            const target = capabilityGateCandidates().find((t) => runner.HasCredentialFor(reportPrompt(ctx), t));
+            const candidates = capabilityGateCandidates().filter((t) => runner.HasCredentialFor(reportPrompt(ctx), t));
+            Assert(
+                candidates.length > 0,
+                'NTC4: no capability-gate candidate has a credential in this environment (MJ credential binding, vendor default credential, or AI_VENDOR_API_KEY__<DRIVER>)'
+            );
             const expected: Expectation = { Mode: 'envelope', ActionID: fx.ReportActionID, Schemas: ReportParamSchemas() };
-            await runTargets('NTC4', target ? [target] : [], (t) => runAndJudge(ctx, t, fx.ReportAgentID, REPORT_REQUEST, expected));
+            const unavailable: string[] = [];
+            for (const target of candidates) {
+                const outcome = await evaluateTarget(ctx, target, fx.ReportAgentID, REPORT_REQUEST, expected);
+                if (!outcome.Counted) {
+                    unavailable.push(`${label(target)}: ${outcome.UnavailableReason ?? 'unavailable'}`);
+                    continue;
+                }
+                Assert(outcome.Problems.length === 0, `NTC4 (${label(target)}): ${outcome.Problems.join('\n    ')}`);
+                return;
+            }
+            Assert(
+                false,
+                `NTC4: every callable capability-gate candidate (${candidates.length}) was unavailable — nothing exercised:\n    ${unavailable.join('\n    ')}`
+            );
         }
     }
 ];

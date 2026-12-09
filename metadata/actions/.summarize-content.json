@@ -7,7 +7,10 @@
       "Type": "Custom",
       "Status": "Active",
       "IconClass": "fa-solid fa-file-lines",
-      "CategoryID": "@lookup:MJ: Action Categories.Name=Utilities"
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Utilities",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [

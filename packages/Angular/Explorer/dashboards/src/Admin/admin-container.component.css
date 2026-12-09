@@ -1,5 +1,20 @@
 :host { display: block; height: 100%; }
 
+/* Propagate full-height flex-column sizing from <mj-surface class="admin-content-surface">
+   down to the dynamically mounted Admin sub-page in #contentHost. <mj-left-nav-content>'s
+   direct-child ::ng-deep rule sizes the surface wrapper itself, so without this rule
+   sub-pages that omit a :host height rule (such as EntityAdminDashboardComponent) shrink
+   to their intrinsic min-height instead of filling the viewport. */
+:host ::ng-deep .admin-content-surface > *:not(mj-page-header-interior):not(mj-page-body-interior) {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: 100%;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
 /* Layout, rail styling, and content-area chrome all live in the shared
    <mj-page-body> / <mj-left-nav> / <mj-left-nav-content> components. The
    only thing this file owns is the responsive collapse of the parent flex

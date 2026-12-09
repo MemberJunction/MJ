@@ -26,6 +26,10 @@ import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
  */
 @RegisterClass(BaseEntity, 'MJ: Projects')
 export class MJProjectEntityServer extends MJProjectEntityExtended {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         const violation = checkFolderOwnerOnlyChange(this);

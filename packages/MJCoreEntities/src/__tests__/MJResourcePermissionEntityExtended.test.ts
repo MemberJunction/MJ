@@ -11,6 +11,9 @@ const { UUID_OWNER, UUID_CALLER, UUID_GRANTEE, UUID_RESOURCE_TYPE, UUID_RESOURCE
     const resourceRecord = {
         InnerLoad: async (): Promise<boolean> => true,
         Get: (fieldName: string): string => (fieldName === 'OwnerUserID' ? owner : 'Shared resource'),
+        GetFieldByName: (fieldName: string): { Value: string } => ({
+            Value: fieldName === 'OwnerUserID' ? owner : 'Shared resource',
+        }),
     };
     return {
         UUID_OWNER: owner,
@@ -143,6 +146,7 @@ vi.mock('../engines/conversations', () => ({
 
 vi.mock('../custom/Permissions/shareNotification', () => ({
     CreateShareNotification: mocks.createShareNotification,
+    MarkEntityShareNotificationDispatched: vi.fn(),
 }));
 
 import { EntityInfo, UserInfo } from '@memberjunction/core';

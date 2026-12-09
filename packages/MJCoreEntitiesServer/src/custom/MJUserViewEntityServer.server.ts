@@ -1,11 +1,23 @@
-import { RegisterClass, CleanAndParseJSON } from "@memberjunction/global";
+import { RegisterClass, CleanAndParseJSON, UUIDsEqual } from "@memberjunction/global";
 import { BaseEntity, EntityInfo, EntitySaveOptions, ExtractAlternateBaseViewFromDisplayState, LogError, IMetadataProvider, Metadata, ValidationErrorInfo, ValidationErrorType, ValidationResult } from "@memberjunction/core";
 import { ComputeUserViewFingerprintAsync, MJUserViewEntityExtended } from '@memberjunction/core-entities'
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
 import { AIEngine } from "@memberjunction/aiengine";
 import { AIPromptRunner } from "@memberjunction/ai-prompts";
-import { ApplyApprovalRulesAsync, ApprovalRefusalResult } from "./approvalStamp";
+import { ApplyApprovalRulesAsync, ApprovalRefusalResult, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
 import { IsClientClauseScreeningProvider } from "@memberjunction/generic-database-provider";
+
+type StoredUserViewApproval = StoredApprovalRow & {
+    EntityID?: string | null;
+    WhereClause?: string | null;
+    CustomWhereClause?: boolean | null;
+    SmartFilterWhereClause?: string | null;
+    Properties?: string | null;
+    DisplayState?: string | null;
+    FilterState?: string | null;
+    SmartFilterEnabled?: boolean | null;
+    SmartFilterPrompt?: string | null;
+};
 
 /**
  * Expected response format from the Smart Filter AI prompt
@@ -34,6 +46,10 @@ interface SmartFilterTemplateData extends Record<string, unknown> {
 
 @RegisterClass(BaseEntity, 'MJ: User Views')
 export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     /**
      * This property is hard-coded to true in this class because we DO support smart filters in this class. If you want to disable smart filters for a specific view you can override this property in your subclass and set it to false.
      */
@@ -49,7 +65,35 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         let approving: boolean;
         try {
-            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync(this, 'ApprovalStatus', this.ApprovalStatus);
+            approving = !options?.ReplayOnly && await ApplyApprovalRulesAsync<StoredUserViewApproval>(
+                this,
+                'ApprovalStatus',
+                this.ApprovalStatus,
+                undefined,
+                {
+                    StoredFields: [
+                        'EntityID',
+                        'WhereClause',
+                        'CustomWhereClause',
+                        'SmartFilterWhereClause',
+                        'Properties',
+                        'DisplayState',
+                        'FilterState',
+                        'SmartFilterEnabled',
+                        'SmartFilterPrompt',
+                    ],
+                    HasDefinitionChange: (stored) => this.hasDefinitionChangeAgainstStored(stored, options),
+                    ComputeStoredFingerprint: (stored) =>
+                        ComputeUserViewFingerprintAsync({
+                            EntityID: stored.EntityID ?? '',
+                            WhereClause: stored.WhereClause ?? null,
+                            CustomWhereClause: Boolean(stored.CustomWhereClause),
+                            SmartFilterWhereClause: stored.SmartFilterWhereClause ?? null,
+                            Properties: stored.Properties ?? null,
+                            AlternateBaseView: ExtractAlternateBaseViewFromDisplayState(stored.DisplayState) ?? null,
+                        }),
+                },
+            );
         } catch (e) {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
@@ -61,6 +105,47 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
             await this.stampFingerprintsAsync(options, approving);
         }
         return true;
+    }
+
+    /**
+     * D55: records the fingerprint of this view when it is Approved with none on record (see
+     * `RecordMissingApprovedFingerprintAsync`). Skips recording when saving would regenerate the
+     * WhereClause via Smart Filter or filter-state compilation, preventing mutation of the
+     * definition after the fingerprint is computed. Writes the row directly, without the approval
+     * rules in {@link Save}.
+     */
+    public async RecordMissingApprovedFingerprintAsync(): Promise<boolean> {
+        if (typeof this.WillRegenerateWhereClauseOnSave === 'function' && this.WillRegenerateWhereClauseOnSave()) {
+            return false;
+        }
+        return RecordMissingApprovedFingerprintAsync(this, 'ApprovalStatus', () => ComputeUserViewFingerprintAsync(this), (writeOptions) => super.Save(writeOptions));
+    }
+
+    private hasDefinitionChangeAgainstStored(stored: StoredUserViewApproval, options?: EntitySaveOptions): boolean {
+        const currentAlt = this.AlternateBaseView?.trim().toLowerCase() ?? null;
+        const storedAlt = ExtractAlternateBaseViewFromDisplayState(stored.DisplayState)?.trim().toLowerCase() ?? null;
+        const directChange =
+            !UUIDsEqual(this.EntityID, stored.EntityID) ||
+            (this.WhereClause ?? '') !== (stored.WhereClause ?? '') ||
+            Boolean(this.CustomWhereClause) !== Boolean(stored.CustomWhereClause) ||
+            (this.SmartFilterWhereClause ?? '') !== (stored.SmartFilterWhereClause ?? '') ||
+            (this.Properties ?? '') !== (stored.Properties ?? '') ||
+            currentAlt !== storedAlt;
+        if (directChange) {
+            return true;
+        }
+        if (this.CustomWhereClause) {
+            return false;
+        }
+        const willRegenerate =
+            typeof this.WillRegenerateWhereClauseOnSave === 'function' &&
+            this.WillRegenerateWhereClauseOnSave(options?.IgnoreDirtyState);
+        return (
+            willRegenerate ||
+            (this.FilterState ?? '') !== (stored.FilterState ?? '') ||
+            Boolean(this.SmartFilterEnabled) !== Boolean(stored.SmartFilterEnabled) ||
+            (this.SmartFilterPrompt ?? '') !== (stored.SmartFilterPrompt ?? '')
+        );
     }
 
     /**
