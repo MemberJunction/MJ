@@ -5,9 +5,10 @@
  *                                        as the test-runner image needs), points every workspace
  *                                        @memberjunction package at its workspace copy, runs
  *                                        `mj app install <repo> --version <v> --packages-only` for
- *                                        each app, builds the workspace packages that the installed
- *                                        app packages use, then fails if a workspace @memberjunction
- *                                        package now also has a registry copy.
+ *                                        each app, pins each app package to the version that the
+ *                                        installer chose, builds the workspace packages that the
+ *                                        installed app packages use, then fails if a workspace
+ *                                        @memberjunction package now also has a registry copy.
  *   node open-apps.cjs database          db-setup (database up). Runs `--database-only` for each app,
  *                                        in dependency order. An app that fails does not stop the
  *                                        step: it is recorded as failed, each app of the list that
@@ -44,6 +45,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { DependencyNames, InstallTolerant, InstalledVersion, LastErrorLine } = require('./lib/open-apps-status.cjs');
 const { ClientPackages, ClientImportProblems, MarkNoClient } = require('./lib/client-imports.cjs');
+const { AppPackagePins } = require('./lib/app-package-pins.cjs');
 
 const LIST_PATH = process.env.OPEN_APPS_FILE || path.resolve(__dirname, '..', 'open-apps.json');
 const SECRET_PATH = '/run/secrets/github_token';
@@ -58,6 +60,8 @@ const STRICT = process.env.OPEN_APPS_STRICT === 'true';
 const LISTED_OFF = 'set off in open-apps.json';
 const CLIENT_OFF_FILE = path.resolve(__dirname, '..', 'client-off.json');
 const GAP_RULES = path.resolve(__dirname, '..', '..', '..', '.github', 'scripts', 'lib', 'open-app-gaps.mjs');
+/** The package.json files that `mj app install` adds app packages to: server and client. */
+const APP_PACKAGE_FILES = ['packages/MJAPI/package.json', 'packages/MJExplorer/package.json'];
 
 /** Reads and checks the pinned list: an array of { repo, version }. */
 function readAppList() {
@@ -202,6 +206,30 @@ function linkWorkspacePackages() {
     fs.writeFileSync(ROOT_MANIFEST, JSON.stringify(manifest, null, 2) + '\n');
     console.log(`Linked the ${names.length} workspace @memberjunction packages for the app install (pnpm.overrides).`);
     allowModulesPurge();
+}
+
+/** The `dependencies` of each file in APP_PACKAGE_FILES; an empty object for a file that is not there. */
+function appPackageFileDependencies() {
+    return APP_PACKAGE_FILES.map((file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).dependencies ?? {} : {}));
+}
+
+/**
+ * Pins each app package that the installs added to the version that the installer chose, with a
+ * root `pnpm.overrides` entry, and installs again. The installer writes a range such as `^5.67.0`,
+ * and pnpm takes the newest version in it, which can be newer than the database step's version.
+ * The pin also applies where another app package asks for the package.
+ */
+function pinAppPackages(dependenciesBefore, env) {
+    const after = appPackageFileDependencies();
+    const pins = AppPackagePins(dependenciesBefore.map((Before, index) => ({ Before, After: after[index] })));
+    const names = Object.keys(pins).sort();
+    if (names.length === 0) return;
+    const manifest = JSON.parse(fs.readFileSync(ROOT_MANIFEST, 'utf8'));
+    const pnpmSettings = manifest.pnpm || {};
+    manifest.pnpm = { ...pnpmSettings, overrides: { ...(pnpmSettings.overrides || {}), ...pins } };
+    fs.writeFileSync(ROOT_MANIFEST, JSON.stringify(manifest, null, 2) + '\n');
+    console.log(`Pinned ${names.length} app packages (pnpm.overrides): ${names.map((name) => `${name}@${pins[name]}`).join(', ')}`);
+    run('pnpm', ['install'], env);
 }
 
 /**
@@ -388,7 +416,9 @@ async function main() {
         run('pnpm', ['exec', 'turbo', 'build', '--concurrency=2', '--filter=@memberjunction/cli'], env);
         linkWorkspacePackages();
         const typesBefore = rootTypePackages();
+        const dependenciesBefore = appPackageFileDependencies();
         installAll([...apps].reverse(), '--packages-only', env);
+        pinAppPackages(dependenciesBefore, env);
         removeNewRootTypePackages(typesBefore);
         const listed = apps.flatMap((app) => app.disableClientPackages ?? []);
         const listedOff = ClientPackages(fs.readFileSync(MJ_CONFIG, 'utf8')).filter((entry) => listed.includes(entry.Package));
