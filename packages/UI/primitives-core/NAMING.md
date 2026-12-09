@@ -18,7 +18,7 @@ The naming vocabulary is defined in `plans/ui-foundation/NAMING.md`. This file i
 In MJ Explorer (`packages/Angular/Explorer/explorer-app/src/lib/styles.scss`), the shell declares:
 
 ```scss
-@layer reset, tokens, primitives, components, utilities;
+@layer reset, foundation, tokens, primitives, components, utilities;
 ```
 
 so Explorer resets never collide with `@layer primitives` when Angular and React surfaces coexist.

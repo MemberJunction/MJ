@@ -1395,6 +1395,7 @@ export const CORE_PUBLIC_TOKENS: readonly PublicTokenDescriptor[] = [
   { Name: '--mj-text-3xl', Tier: 'scale', Component: null, FallsBackTo: null, Description: '3XL font size (30px)' },
   { Name: '--mj-text-base', Tier: 'scale', Component: null, FallsBackTo: null, Description: 'Base body font size (16px)' },
   { Name: '--mj-text-disabled', Tier: 'role', Component: null, FallsBackTo: null, Description: 'Disabled text color' },
+  { Name: '--mj-text-inverse', Tier: 'role', Component: null, FallsBackTo: null, Description: 'Inverse text color on contrasting solid fills' },
   { Name: '--mj-text-lg', Tier: 'scale', Component: null, FallsBackTo: null, Description: 'Large font size (18px)' },
   { Name: '--mj-text-link', Tier: 'role', Component: null, FallsBackTo: null, Description: 'Link text color' },
   { Name: '--mj-text-link-hover', Tier: 'role', Component: null, FallsBackTo: null, Description: 'Hovered link text color' },
