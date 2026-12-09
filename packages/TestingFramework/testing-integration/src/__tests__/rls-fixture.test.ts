@@ -115,6 +115,26 @@ describe('discoverRlsFixture', () => {
         expect(fx.EntityName).toBe('MJ: AI Agents');
     });
 
+    it('prefers SEEDED_RLS_ENTITY (MJ: AI Agent Runs) ahead of alphabetically earlier cache-eligible entities', () => {
+        const users = [user('u1', 'a@x'), user('u2', 'b@x')];
+        const earlierEmpty = {
+            Name: 'MJ: Agent Channel Participants',
+            AllowCaching: true,
+            GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `UserID = '${u.ID}'`,
+        } as unknown as EntityInfo;
+        const seeded = {
+            Name: 'MJ: AI Agent Runs',
+            AllowCaching: true,
+            GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `UserID = '${u.ID}'`,
+        } as unknown as EntityInfo;
+        const provider = { Entities: [earlierEmpty, seeded] } as unknown as IMetadataProvider;
+
+        const fx = DiscoverRlsFixture(provider, users);
+
+        expect(fx.Usable).toBe(true);
+        expect(fx.EntityName).toBe('MJ: AI Agent Runs');
+    });
+
     it('prefers cache-eligible entities over PostRunView-protected entities', () => {
         const users = [user('u1', 'a@x'), user('u2', 'b@x')];
         const protectedName = 'MJ: Test PostRunView Protected Entity';

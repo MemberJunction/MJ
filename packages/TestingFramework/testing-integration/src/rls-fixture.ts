@@ -95,13 +95,19 @@ export function DiscoverRlsFixture(provider: IMetadataProvider, users: UserInfo[
     // and not PostRunView-protected) so RunViewCache isolation checks (RLS4 / RLS7) exercise an entity
     // that actually writes cache slots rather than a sensitive or PostRunView-protected entity whose
     // shared RunView caching is deliberately disabled.
+    // Within cache-eligible entities, prefer SEEDED_RLS_ENTITY ('MJ: AI Agent Runs') first: it is the
+    // purpose-built seeded RLS entity and has rows (so maxUpdatedAt is non-empty for RLS7's client
+    // RunViewCache write), rather than letting an alphabetically earlier empty UI-role table hijack
+    // discovery whenever 2+ UI-role users exist in UserCache.
     // Fall back to non-cacheable entities when no cacheable entity yields divergent clauses.
     const isCacheEligible = (e: typeof provider.Entities[number]): boolean =>
         e.AllowCaching !== false &&
         e.TrustServerCacheCompletely !== false &&
         !IsPostRunViewProtectedEntity(e.Name);
+    const cacheEligible = provider.Entities.filter(isCacheEligible);
     const entityPasses: ReadonlyArray<readonly typeof provider.Entities[number][]> = [
-        provider.Entities.filter(isCacheEligible),
+        cacheEligible.filter(e => e.Name === SEEDED_RLS_ENTITY),
+        cacheEligible.filter(e => e.Name !== SEEDED_RLS_ENTITY),
         provider.Entities.filter(e => !isCacheEligible(e)),
     ];
 
