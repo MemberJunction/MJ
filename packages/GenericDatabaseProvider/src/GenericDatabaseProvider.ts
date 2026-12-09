@@ -5360,6 +5360,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 `agg:${aggregatesKey}`,
                 `roles:${roleKey}`,
                 `rls:${rlsClause}`,
+                // Relative date filters resolve against the request time zone, so concurrent requests in different zones must not share a coalesced result.
                 ...(params.TimeZone ? [`tz:${params.TimeZone}`] : []),
             ].join('|');
         } catch {
