@@ -21,9 +21,9 @@ import type {
   ViewSaveOperation,
 } from '@memberjunction/ng-entity-viewer';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { NavigationService } from '@memberjunction/ng-shared';
+import { FlushPendingUserJsonSetting, NavigationService } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
-import { MJAccordionModule, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJAccordionModule, MJButtonDirective, MJEmptyStateComponent, MJSplitPaneComponent } from '@memberjunction/ng-ui-components';
 import {
   MJBadgeComponent,
   MJCardComponent,
@@ -77,6 +77,7 @@ class NavigationPanelStub {
 /** Inert <mj-view-workspace>: the record view of the selected entity. */
 @Component({ standalone: true, selector: 'mj-view-workspace', template: '' })
 class ViewWorkspaceStub {
+  @Input() Provider: IMetadataProvider | null = null;
   @Input() Entity: EntityInfo | null = null;
   @Input() AutoSaveView = false;
   @Input() SelectedView: MJUserViewEntityExtended | null = null;
@@ -84,6 +85,13 @@ class ViewWorkspaceStub {
   @Input() FilterText = '';
   @Input() SelectedRecordId: string | null = null;
   @Input() ViewerConfig: Partial<EntityViewerConfig> | null = null;
+  @Input() EnableDetailDrawer = false;
+  @Input() DetailPanelOpen = false;
+  @Input() SelectedRecord: Record<string, unknown> | null = null;
+  @Output() DetailPanelOpenChange = new EventEmitter<boolean>();
+  @Output() AlternateBaseViewChange = new EventEmitter<string | null>();
+  @Output() OpenForeignKeyRecordRequested = new EventEmitter<{ entityName: string; recordId: string }>();
+  @Output() NavigateToRelatedRequested = new EventEmitter<{ entityName: string; filter: string }>();
   @Output() SelectedViewChange = new EventEmitter<MJUserViewEntityExtended | null>();
   @Output() ViewSelected = new EventEmitter<MJUserViewEntityExtended | null>();
   @Output() OpenViewInTabRequested = new EventEmitter<string>();
@@ -191,6 +199,8 @@ function fakeExplorerState(overrides: Partial<DataExplorerState>, holdLoad: bool
     RecentRecords: of([]),
     FavoriteRecords: of([]),
     setContext: vi.fn((_filter: DataExplorerFilter | null) => load),
+    toggleNavigationPanel: vi.fn(() => state$.next({ ...state$.value, navigationPanelCollapsed: !state$.value.navigationPanelCollapsed })),
+    selectView: vi.fn(),
     toggleQuickAccessPanel: () => state$.next({ ...state$.value, quickAccessPanelOpen: !state$.value.quickAccessPanelOpen }),
     FinishLoad: () => finishLoad(),
   };
@@ -253,6 +263,7 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
         MJAccordionModule,
         MJEmptyStateComponent,
         MJButtonDirective,
+        MJSplitPaneComponent,
         MJSurfaceComponent,
         MJCardComponent,
         MJBadgeComponent,
@@ -399,5 +410,35 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
       'warning',
       4000,
     );
+  });
+
+  it('renders <mj-split-pane> for an active entity and persists nav width & collapse via UserInfoEngine without localStorage', async () => {
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
+    const savedPrefs = JSON.stringify({
+      version: 1,
+      navWidth: 320,
+      navCollapsed: false,
+      detailWidth: 440,
+      density: 'compact',
+    });
+    const { fixture, settings } = await renderExplorer({
+      entities: [ACCOUNTS],
+      state: { selectedEntityName: 'Accounts' },
+      settings: { saved: { 'mj.dataExplorer.layout.v1': savedPrefs } },
+    });
+    fixture.detectChanges();
+
+    expect(Query(fixture, 'mj-split-pane')).not.toBeNull();
+    expect(Query(fixture, 'mj-view-workspace')).not.toBeNull();
+    expect(fixture.componentInstance.State.navigationPanelWidth).toBe(320);
+
+    fixture.componentInstance.OnNavWidthSaved(360);
+    await FlushPendingUserJsonSetting('mj.dataExplorer.layout.v1');
+
+    expect(settings.SetSetting).toHaveBeenCalledWith(
+      'mj.dataExplorer.layout.v1',
+      expect.stringContaining('"navWidth":360')
+    );
+    expect(setItemSpy).not.toHaveBeenCalled();
   });
 });

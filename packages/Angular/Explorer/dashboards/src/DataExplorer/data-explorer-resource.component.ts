@@ -19,10 +19,10 @@ import { DataExplorerFilter } from './models/explorer-state.interface';
         <div class="data-explorer-resource-container">
             <mj-data-explorer-dashboard
                 [ParentTabId]="getTabId()"
-                [entityFilter]="entityFilter"
-                [contextName]="contextName"
-                [contextIcon]="contextIcon"
-                [initialQueryParams]="initialQueryParams"
+                [EntityFilter]="EntityFilter"
+                [ContextName]="ContextName"
+                [ContextIcon]="ContextIcon"
+                [InitialQueryParams]="InitialQueryParams"
                 (OpenEntityRecord)="onOpenEntityRecord($event)"
                 (DisplayNameChanged)="onDisplayNameChanged($event)">
             </mj-data-explorer-dashboard>

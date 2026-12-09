@@ -2,7 +2,7 @@ import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
-import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective, MJSplitPaneComponent } from '@memberjunction/ng-ui-components';
 import {
   MJBadgeComponent,
   MJCardComponent,
@@ -49,6 +49,7 @@ import { ExplorerStateService } from './DataExplorer/services/explorer-state.ser
     MJEmptyStateComponent,
     MJAccordionModule,
     MJButtonDirective,
+    MJSplitPaneComponent,
     MJSurfaceComponent,
     MJCardComponent,
     MJStatTileComponent,

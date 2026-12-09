@@ -1519,3 +1519,20 @@
   object-position: center;
   display: block;
 }
+
+.mj-grid-concurrency-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background-color: var(--mj-status-warning-bg);
+  border: 1px solid var(--mj-status-warning-border);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+}
+
+.mj-grid-concurrency-banner .concurrency-message {
+  flex: 1;
+}

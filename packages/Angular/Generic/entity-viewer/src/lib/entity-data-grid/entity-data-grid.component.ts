@@ -70,8 +70,29 @@ import {
   ICellRendererParams,
   IDatasource,
   IGetRowsParams,
-  GridOptions
+  GridOptions,
+  CellValueChangedEvent,
+  CellContextMenuEvent,
+  CellKeyDownEvent,
+  FullWidthCellKeyDownEvent,
+  IRowNode
 } from 'ag-grid-community';
+import {
+  BuildEntityFieldEditEligibilityCache,
+  BulkFieldEditResult,
+  CanInlineEditField,
+  DescribeFieldReadonlyReason,
+  EntityFieldEditEligibilityCache,
+  GridMutationProvider,
+  IsEligibilityCacheValidFor,
+  ReloadLatestEntityRow,
+  SaveInlineCellEdit,
+} from './utils/grid-edit-session.util';
+import {
+  GridContextMenuActionEvent,
+  GridContextMenuMode,
+} from './grid-context-menu/grid-context-menu.component';
+import { MjGridFkCellEditorComponent } from './grid-fk-cell-editor/grid-fk-cell-editor.component';
 // Use the existing HighlightUtil from entity-viewer package
 import { HighlightUtil } from '../utils/highlight.util';
 import {
@@ -681,6 +702,34 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     return this._allowDelete;
   }
 
+  private _allowCellFocus: boolean = false;
+  /** Enables AG Grid cell focus ring and arrow/tab/Enter/j/k keyboard navigation when true. */
+  @Input()
+  set AllowCellFocus(value: boolean) {
+    this._allowCellFocus = value;
+  }
+  get AllowCellFocus(): boolean {
+    return this._allowCellFocus;
+  }
+
+  private _enableInlineEdit: boolean = false;
+  /** Enables FLS/PK/Encrypt/AllowUpdateAPI-gated inline editing and FK lookup cell editors. */
+  @Input()
+  set EnableInlineEdit(value: boolean) {
+    if (this._enableInlineEdit !== value) {
+      this._enableInlineEdit = value;
+      if (this._entityInfo) {
+        this.buildAgColumnDefs();
+      }
+    }
+  }
+  get EnableInlineEdit(): boolean {
+    return this._enableInlineEdit;
+  }
+
+  /** Controls whether the floating bulk action bar renders when grid rows are selected. */
+  @Input() ShowBulkActionBar: boolean = false;
+
   // ========================================
   // Display Inputs
   // ========================================
@@ -702,7 +751,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   private _rowHeight: number = 40;
   @Input()
   set RowHeight(value: number) {
-    this._rowHeight = value;
+    if (this._rowHeight !== value) {
+      this._rowHeight = value;
+      this.gridApi?.resetRowHeights();
+    }
   }
   get RowHeight(): number {
     return this._rowHeight;
@@ -3250,6 +3302,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         c => !c.field || !deniedReadFields.has(c.field.trim().toLowerCase())
       );
     }
+
+    this.applyInlineEditToColumnDefs(this.AgColumnDefs);
 
     // Add row number column if enabled
     if (this._showRowNumbers && this.AgColumnDefs.length > 0) {
@@ -6217,6 +6271,469 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         .sort((a, b) => a.order - b.order);
     }
     return this._visibleColumnStatesCache;
+  }
+
+  // ========================================
+  // Inline Edit, Keyboard Nav, Context Menu & Bulk Edit State
+  // ========================================
+
+  private fieldEditCache: EntityFieldEditEligibilityCache | null = null;
+  private isApplyingConflictReload = false;
+
+  public ContextMenuVisible = false;
+  public ContextMenuMode: GridContextMenuMode = 'cell';
+  public ContextMenuX = 0;
+  public ContextMenuY = 0;
+  public ContextMenuFieldName = '';
+  public ContextMenuHeaderLabel = '';
+  public ContextMenuCellValue: unknown = null;
+  public ContextMenuDisplayValue = '';
+  public ContextMenuCanEditCell = false;
+  public ContextMenuEditDisabledReason = '';
+  public ContextMenuCurrentPin: 'left' | 'right' | null = null;
+  public ContextMenuRowIndex: number | null = null;
+  public ContextMenuRowData: Record<string, unknown> | null = null;
+
+  public ShowBulkEditDialog = false;
+  public PendingConcurrencyConflict: {
+    rowNode: IRowNode | null | undefined;
+    rowSnapshot: Record<string, unknown>;
+    conflictingFields: string[];
+    message: string;
+  } | null = null;
+
+  public get IsInlineEditActive(): boolean {
+    return this._enableInlineEdit || this._editMode !== 'none';
+  }
+
+  public get SelectedRowCount(): number {
+    return this._selectedKeys.length;
+  }
+
+  public get SelectedRowDataForBulk(): Record<string, unknown>[] {
+    return this.GetSelectedRows();
+  }
+
+  public get CanBulkEditRecords(): boolean {
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!this._entityInfo || !user || !this._entityInfo.AllowUpdateAPI) {
+      return false;
+    }
+    return Boolean(this._entityInfo.GetUserPermisions(user).CanUpdate);
+  }
+
+  public get CanBulkDeleteRecords(): boolean {
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!this._entityInfo || !user || !this._entityInfo.AllowDeleteAPI) {
+      return false;
+    }
+    return Boolean(this._entityInfo.GetUserPermisions(user).CanDelete);
+  }
+
+  public get MutationProvider(): GridMutationProvider | null {
+    return (this.ProviderToUse as GridMutationProvider) ?? null;
+  }
+
+  public get CurrentGridUser() {
+    return this.ProviderToUse?.CurrentUser ?? null;
+  }
+
+  private ensureFieldEditEligibilityCache(): EntityFieldEditEligibilityCache | null {
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!this._entityInfo || !user) {
+      return null;
+    }
+    if (!IsEligibilityCacheValidFor(this.fieldEditCache, this._entityInfo, user)) {
+      this.fieldEditCache = BuildEntityFieldEditEligibilityCache(this._entityInfo, user);
+    }
+    return this.fieldEditCache;
+  }
+
+  /**
+   * Evaluates in O(1) whether `fieldName` is editable for the cached `(entityInfo, user)` session.
+   */
+  public IsGridFieldEditable(fieldName: string): boolean {
+    if (!this.IsInlineEditActive || !fieldName) {
+      return false;
+    }
+    const cache = this.ensureFieldEditEligibilityCache();
+    if (!cache) {
+      return false;
+    }
+    return CanInlineEditField(cache, fieldName).editable;
+  }
+
+  private applyInlineEditToColumnDefs(colDefs: ColDef[]): void {
+    if (!this._entityInfo) {
+      return;
+    }
+    const fieldByLower = new Map<string, EntityFieldInfo>();
+    for (const field of this._entityInfo.Fields) {
+      fieldByLower.set(field.Name.trim().toLowerCase(), field);
+    }
+
+    for (const colDef of colDefs) {
+      if (!colDef.field || colDef.field === ROW_NUMBER_FIELD || colDef.colId === FILLER_COLUMN_ID) {
+        continue;
+      }
+      const fieldName = colDef.field;
+      const fieldInfo = fieldByLower.get(fieldName.trim().toLowerCase());
+      colDef.editable = () => this.IsGridFieldEditable(fieldName);
+
+      if (fieldInfo && fieldInfo.RelatedEntity && !fieldInfo.IsVirtual) {
+        colDef.cellEditor = MjGridFkCellEditorComponent;
+        colDef.cellEditorPopup = true;
+        colDef.cellEditorParams = {
+          relatedEntityName: fieldInfo.RelatedEntity,
+          provider: this.ProviderToUse,
+        };
+      }
+    }
+  }
+
+  public OnAgCellKeyDown(event: CellKeyDownEvent | FullWidthCellKeyDownEvent): void {
+    const keyboardEvent = event.event as KeyboardEvent | undefined;
+    if (!keyboardEvent || !('column' in event)) {
+      return;
+    }
+
+    const target = keyboardEvent.target as HTMLElement | null;
+    if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+      if (keyboardEvent.key === 'Escape') {
+        event.api.stopEditing(true);
+      }
+      return;
+    }
+
+    const colId = event.column.getColId();
+    const rowIndex = event.rowIndex;
+
+    if (keyboardEvent.key === 'Escape') {
+      event.api.stopEditing(true);
+      return;
+    }
+
+    if ((keyboardEvent.metaKey || keyboardEvent.ctrlKey) && keyboardEvent.key.toLowerCase() === 'c') {
+      const valueText = event.value == null ? '' : String(event.value);
+      if (valueText && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(valueText);
+      }
+      return;
+    }
+
+    if (keyboardEvent.key === 'Enter' || keyboardEvent.key === 'F2') {
+      if (target?.closest('.cell-fk-link')) {
+        return;
+      }
+      const fieldName = event.colDef.field ?? colId;
+      if (rowIndex != null && this.IsGridFieldEditable(fieldName)) {
+        keyboardEvent.preventDefault();
+        event.api.startEditingCell({ rowIndex, colKey: colId });
+      }
+      return;
+    }
+
+    if (
+      !keyboardEvent.metaKey &&
+      !keyboardEvent.ctrlKey &&
+      !keyboardEvent.altKey &&
+      (keyboardEvent.key === 'j' || keyboardEvent.key === 'k') &&
+      rowIndex != null
+    ) {
+      const totalRows = event.api.getDisplayedRowCount();
+      if (totalRows <= 0) {
+        return;
+      }
+      const nextRow = keyboardEvent.key === 'j'
+        ? Math.min(totalRows - 1, rowIndex + 1)
+        : Math.max(0, rowIndex - 1);
+      keyboardEvent.preventDefault();
+      event.api.setFocusedCell(nextRow, colId);
+      event.api.ensureIndexVisible(nextRow);
+    }
+  }
+
+  public async OnAgCellValueChanged(event: CellValueChangedEvent): Promise<void> {
+    if (this.isApplyingConflictReload || !this._entityInfo) {
+      return;
+    }
+
+    const user = this.ProviderToUse?.CurrentUser;
+    const fieldName = event.colDef.field;
+    if (!user || !fieldName || !event.data) {
+      return;
+    }
+
+    const rowData = event.data as Record<string, unknown>;
+    const result = await SaveInlineCellEdit({
+      entityInfo: this._entityInfo,
+      user,
+      provider: this.MutationProvider,
+      eligibilityCache: this.ensureFieldEditEligibilityCache(),
+      rowSnapshot: rowData,
+      fieldName,
+      newValue: event.newValue,
+      originalValue: event.oldValue,
+    });
+
+    if (result.code === 'NO_CHANGE') {
+      return;
+    }
+
+    if (result.success) {
+      if (result.updatedRowData) {
+        Object.assign(rowData, result.updatedRowData);
+      }
+      if (event.node) {
+        event.api.refreshCells({ rowNodes: [event.node], force: true });
+      }
+      MJNotificationService.Instance.CreateSimpleNotification(`Saved ${fieldName}`, 'success', 2500);
+      return;
+    }
+
+    // Roll back failed cell change locally
+    rowData[fieldName] = result.rollbackValue;
+    if (event.node) {
+      event.api.refreshCells({ rowNodes: [event.node], force: true });
+    }
+
+    if (result.code === 'CONCURRENCY_CONFLICT') {
+      this.PendingConcurrencyConflict = {
+        rowNode: event.node,
+        rowSnapshot: rowData,
+        conflictingFields: result.conflictingFields ?? [fieldName],
+        message: result.errorMessage ?? 'This record was modified by another user.',
+      };
+      this.cdr.markForCheck();
+      return;
+    }
+
+    MJNotificationService.Instance.CreateSimpleNotification(
+      result.errorMessage || `Could not save "${fieldName}".`,
+      'error',
+      5000
+    );
+  }
+
+  public async OnReloadConflictingRow(): Promise<void> {
+    const conflict = this.PendingConcurrencyConflict;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!conflict || !this._entityInfo || !user) {
+      return;
+    }
+
+    this.isApplyingConflictReload = true;
+    try {
+      const reloaded = await ReloadLatestEntityRow(
+        this._entityInfo,
+        this.MutationProvider,
+        conflict.rowSnapshot,
+        user
+      );
+      if (reloaded.success && reloaded.rowData) {
+        Object.assign(conflict.rowSnapshot, reloaded.rowData);
+        if (conflict.rowNode && this.gridApi) {
+          this.gridApi.refreshCells({ rowNodes: [conflict.rowNode], force: true });
+        }
+        this.PendingConcurrencyConflict = null;
+        MJNotificationService.Instance.CreateSimpleNotification('Reloaded latest record values.', 'info', 2500);
+      } else {
+        MJNotificationService.Instance.CreateSimpleNotification(
+          reloaded.errorMessage || 'Failed to reload latest record.',
+          'error',
+          4000
+        );
+      }
+    } finally {
+      this.isApplyingConflictReload = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnDismissConcurrencyConflict(): void {
+    this.PendingConcurrencyConflict = null;
+    this.cdr.markForCheck();
+  }
+
+  public OnAgCellContextMenu(event: CellContextMenuEvent): void {
+    const mouseEvent = event.event as MouseEvent | undefined;
+    if (mouseEvent) {
+      mouseEvent.preventDefault();
+    }
+
+    const fieldName = event.colDef.field ?? '';
+    if (!fieldName || fieldName === ROW_NUMBER_FIELD || event.colDef.colId === FILLER_COLUMN_ID) {
+      return;
+    }
+
+    const cache = this.ensureFieldEditEligibilityCache();
+    let canEdit = false;
+    let disabledReason = 'Inline editing disabled';
+    if (this.IsInlineEditActive && cache) {
+      const eligibility = CanInlineEditField(cache, fieldName);
+      canEdit = eligibility.editable;
+      disabledReason = eligibility.reason ? DescribeFieldReadonlyReason(fieldName, eligibility.reason) : '';
+    }
+
+    this.ContextMenuMode = 'cell';
+    this.ContextMenuX = mouseEvent?.clientX ?? 0;
+    this.ContextMenuY = mouseEvent?.clientY ?? 0;
+    this.ContextMenuFieldName = fieldName;
+    this.ContextMenuHeaderLabel = event.colDef.headerName ?? fieldName;
+    this.ContextMenuCellValue = event.value;
+    this.ContextMenuDisplayValue = event.value == null ? '' : String(event.value);
+    this.ContextMenuCanEditCell = canEdit;
+    this.ContextMenuEditDisabledReason = disabledReason;
+    this.ContextMenuCurrentPin = null;
+    this.ContextMenuRowIndex = event.rowIndex ?? null;
+    this.ContextMenuRowData = (event.data as Record<string, unknown>) ?? null;
+    this.ContextMenuVisible = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnGridContainerContextMenu(event: MouseEvent): void {
+    const target = event.target as HTMLElement | null;
+    const headerCell = target?.closest('.ag-header-cell') as HTMLElement | null;
+    if (!headerCell) {
+      return;
+    }
+
+    const colId = headerCell.getAttribute('col-id');
+    if (!colId || colId === ROW_NUMBER_FIELD || colId === FILLER_COLUMN_ID) {
+      return;
+    }
+
+    event.preventDefault();
+    const colState = this.gridApi?.getColumnState()?.find(c => c.colId === colId);
+    const currentPin: 'left' | 'right' | null =
+      colState?.pinned === 'left' || colState?.pinned === 'right' ? colState.pinned : null;
+
+    this.ContextMenuMode = 'header';
+    this.ContextMenuX = event.clientX;
+    this.ContextMenuY = event.clientY;
+    this.ContextMenuFieldName = colId;
+    this.ContextMenuHeaderLabel = colId;
+    this.ContextMenuCellValue = null;
+    this.ContextMenuDisplayValue = '';
+    this.ContextMenuCanEditCell = false;
+    this.ContextMenuEditDisabledReason = '';
+    this.ContextMenuCurrentPin = currentPin;
+    this.ContextMenuRowIndex = null;
+    this.ContextMenuRowData = null;
+    this.ContextMenuVisible = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnContextMenuClosed(): void {
+    this.ContextMenuVisible = false;
+    this.cdr.markForCheck();
+  }
+
+  public OnContextMenuAction(e: GridContextMenuActionEvent): void {
+    switch (e.action) {
+      case 'edit-cell':
+        if (this.ContextMenuRowIndex != null && e.fieldName) {
+          this.gridApi?.startEditingCell({ rowIndex: this.ContextMenuRowIndex, colKey: e.fieldName });
+        }
+        break;
+      case 'copy-value': {
+        const textVal = e.displayValue || (e.cellValue == null ? '' : String(e.cellValue));
+        if (textVal && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(textVal);
+        }
+        break;
+      }
+      case 'quick-filter':
+        this.FilterText = e.cellValue == null ? '' : String(e.cellValue);
+        this.cdr.markForCheck();
+        break;
+      case 'exclude-value':
+        if (this.gridApi && e.fieldName) {
+          const val = e.cellValue == null ? '' : String(e.cellValue);
+          void this.gridApi.setColumnFilterModel(e.fieldName, {
+            filterType: 'text',
+            type: 'notEqual',
+            filter: val,
+          }).then(() => this.gridApi?.onFilterChanged());
+        }
+        break;
+      case 'open-record':
+        if (this.ContextMenuRowData && this._entityInfo) {
+          const ck = CompositeKey.FromEntityRecord(this._entityInfo, this.ContextMenuRowData);
+          this.NavigationRequested.emit({
+            entityInfo: this._entityInfo,
+            record: this.ContextMenuRowData,
+            compositeKey: ck.ToConcatenatedString(),
+          });
+        }
+        break;
+      case 'sort-asc':
+      case 'sort-desc':
+      case 'clear-sort':
+        if (this.gridApi && e.fieldName) {
+          const sortDir = e.action === 'sort-asc' ? 'asc' : e.action === 'sort-desc' ? 'desc' : null;
+          this.gridApi.applyColumnState({
+            state: [{ colId: e.fieldName, sort: sortDir }],
+            defaultState: { sort: null },
+          });
+          this._isGridStateDirty = true;
+          this.emitGridStateChanged('sort');
+        }
+        break;
+      case 'pin-left':
+      case 'pin-right':
+      case 'unpin':
+        if (this.gridApi && e.fieldName) {
+          const pinned = e.action === 'pin-left' ? 'left' : e.action === 'pin-right' ? 'right' : null;
+          this.gridApi.applyColumnState({ state: [{ colId: e.fieldName, pinned }] });
+          this._isGridStateDirty = true;
+          this.emitGridStateChanged('columns');
+        }
+        break;
+      case 'autosize-column':
+        if (this.gridApi && e.fieldName) {
+          this.gridApi.autoSizeColumns([e.fieldName]);
+        }
+        break;
+      case 'autosize-all':
+        this.gridApi?.autoSizeAllColumns();
+        break;
+      case 'hide-column':
+        if (this.gridApi && e.fieldName) {
+          this.gridApi.setColumnsVisible([e.fieldName], false);
+          this._isGridStateDirty = true;
+          this.emitGridStateChanged('columns');
+        }
+        break;
+    }
+  }
+
+  public OnOpenBulkEditDialog(): void {
+    this.ShowBulkEditDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnBulkEditCancelled(): void {
+    this.ShowBulkEditDialog = false;
+    this.cdr.markForCheck();
+  }
+
+  public async OnBulkEditCompleted(result: BulkFieldEditResult): Promise<void> {
+    this.ShowBulkEditDialog = false;
+    this.cdr.markForCheck();
+    MJNotificationService.Instance.CreateSimpleNotification(
+      `Updated ${result.updatedCount} ${result.updatedCount === 1 ? 'record' : 'records'}.`,
+      'success',
+      3500
+    );
+    await this.Refresh();
+  }
+
+  public OnClearBulkSelection(): void {
+    this.gridApi?.deselectAll();
+    this._selectedKeys = [];
+    this.SelectionChange.emit([]);
+    this.cdr.markForCheck();
   }
 }
 

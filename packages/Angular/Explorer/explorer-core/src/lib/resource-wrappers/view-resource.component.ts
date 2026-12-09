@@ -1,10 +1,19 @@
 import { Component, ViewChild, ElementRef, ChangeDetectorRef, OnInit, inject } from '@angular/core';
 import { BaseResourceComponent, NavigationService, SafeDetectChanges } from '@memberjunction/ng-shared';
-import { ResourceData, MJUserViewEntityExtended, ViewInfo } from '@memberjunction/core-entities';
+import { ResourceData, MJUserViewEntityExtended, ViewInfo, UserViewEngine } from '@memberjunction/core-entities';
 import { RegisterClass, MJGlobal, MJEventType , UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, EntityInfo, BaseEntity, BaseEntityEvent, LogError } from '@memberjunction/core';
 import { FormResolverService } from '@memberjunction/ng-base-forms';
-import { RecordOpenedEvent, ViewGridState, EntityViewerComponent, ViewRelatedRecordNavigation, ExportColumnTypeForSQLType } from '@memberjunction/ng-entity-viewer';
+import {
+    RecordOpenedEvent,
+    ViewGridState,
+    EntityViewerComponent,
+    ViewWorkspaceComponent,
+    ViewRelatedRecordNavigation,
+    NavigateToRelatedEvent,
+    OpenForeignKeyRecordEvent,
+    ExportColumnTypeForSQLType
+} from '@memberjunction/ng-entity-viewer';
 import { ExportService } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { GraphQLDataProvider, GraphQLListsClient } from '@memberjunction/graphql-dataprovider';
@@ -67,51 +76,17 @@ import { debounceTime, filter, takeUntil } from 'rxjs/operators';
             margin: 0 0 4px 0;
             font-size: 1.25rem;
             font-weight: 600;
-            color: var(--text-primary, #1a1a1a);
+            color: var(--mj-text-primary);
         }
         .view-description {
             margin: 0;
             font-size: 0.875rem;
-            color: var(--text-secondary, #666);
+            color: var(--mj-text-secondary);
         }
-        .action-button {
-            display: flex;
+        .view-resource-extra-actions {
+            display: inline-flex;
             align-items: center;
-            gap: 6px;
-            padding: 8px 16px;
-            border: 1px solid var(--mj-border-default);
-            border-radius: 6px;
-            background: var(--mj-bg-surface-card);
-            color: var(--mj-text-primary);
-            font-size: 0.875rem;
-            font-weight: 500;
-            cursor: pointer;
-            transition: all 0.15s ease;
-            white-space: nowrap;
-        }
-        .action-button:hover:not(:disabled) {
-            background: var(--mj-bg-surface-sunken);
-            border-color: var(--mj-border-default);
-        }
-        .action-button:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-        .action-button i {
-            font-size: 0.875rem;
-        }
-        .create-button {
-            background: var(--mj-brand-primary);
-            color: var(--mj-brand-on-primary);
-            border-color: var(--mj-brand-primary);
-        }
-        .create-button:hover:not(:disabled) {
-            background: var(--mj-brand-primary-hover);
-            border-color: var(--mj-brand-primary-hover);
-        }
-        .export-button:hover:not(:disabled) {
-            color: var(--mj-brand-primary);
-            border-color: var(--mj-brand-primary);
+            gap: 8px;
         }
         .view-loading-state,
         .view-error-state {
@@ -123,7 +98,7 @@ import { debounceTime, filter, takeUntil } from 'rxjs/operators';
             gap: 16px;
         }
         .view-error-state {
-            color: var(--danger-color, #dc3545);
+            color: var(--mj-status-error);
         }
         .view-error-state i {
             font-size: 2rem;
@@ -132,7 +107,7 @@ import { debounceTime, filter, takeUntil } from 'rxjs/operators';
             margin: 0;
             font-size: 1rem;
         }
-        mj-entity-viewer {
+        mj-view-workspace {
             flex: 1;
             min-height: 0;
         }
@@ -149,7 +124,15 @@ export class UserViewResource extends BaseResourceComponent {
     set containerElement(value: ElementRef<HTMLDivElement>) {
       this.ContainerElement = value;
     }
-    @ViewChild('entityViewer') EntityViewerRef?: EntityViewerComponent;
+    @ViewChild('viewWorkspace') ViewWorkspaceRef?: ViewWorkspaceComponent;
+    private manualEntityViewerRef?: EntityViewerComponent;
+
+    get EntityViewerRef(): EntityViewerComponent | undefined {
+      return this.manualEntityViewerRef ?? this.ViewWorkspaceRef?.InnerEntityViewerRef;
+    }
+    set EntityViewerRef(value: EntityViewerComponent | undefined) {
+      this.manualEntityViewerRef = value;
+    }
 
     /** @deprecated Use {@link EntityViewerRef}. */
     get entityViewerRef(): EntityViewerComponent | undefined {
@@ -467,6 +450,42 @@ export class UserViewResource extends BaseResourceComponent {
     /** @deprecated Use {@link OnOpenRelatedRecord}. */
     public onOpenRelatedRecord(nav: ViewRelatedRecordNavigation): void {
       return this.OnOpenRelatedRecord(nav);
+    }
+
+    /** Handles record open requests from `<mj-view-workspace>`. */
+    public OnWorkspaceOpenRecordRequested(event: { entity: EntityInfo; record: Record<string, unknown> }): void {
+      const ck = CompositeKey.FromEntityRecord(event.entity, event.record);
+      this.navigationService.OpenEntityRecord(event.entity.Name, ck);
+    }
+
+    /** Handles foreign key record navigation requests emitted from the detail drawer. */
+    public OnWorkspaceOpenForeignKeyRecord(event: OpenForeignKeyRecordEvent): void {
+      const targetEntity = this.metadata?.EntityByName(event.entityName);
+      this.navigationService.OpenEntityRecord(
+        event.entityName,
+        CompositeKey.FromURLSegment(targetEntity, event.recordId)
+      );
+    }
+
+    /** Handles related entity list navigation requests emitted from the detail drawer. */
+    public OnWorkspaceNavigateToRelated(event: NavigateToRelatedEvent): void {
+      if (event.entityName) {
+        this.navigationService.OpenDynamicView(event.entityName, event.filter);
+      }
+    }
+
+    /** Handles requests to open another view in its own Explorer tab. */
+    public OnOpenViewInTabRequested(viewId: string): void {
+      if (viewId) {
+        const view = UserViewEngine.Instance.GetViewById(viewId);
+        this.navigationService.OpenView(viewId, view?.Name ?? 'View');
+      }
+    }
+
+    /** Synchronizes the header title/description when the user switches views inside `<mj-view-workspace>`. */
+    public OnWorkspaceViewSelected(view: MJUserViewEntityExtended | null): void {
+      this.ViewEntity = view;
+      this.cdr.detectChanges();
     }
 
     /**

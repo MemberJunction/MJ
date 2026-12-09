@@ -4,7 +4,7 @@ Angular dashboard components and pluggable Home/Dashboard launcher widget for Me
 
 ## Components & Primitives Adoption
 
-- **Data Explorer Home/Dashboard (`DataExplorerDashboardComponent`)**: Extends `BaseDashboard` (`BaseResourceComponent`), renders entity record-count and quick-access badges using `<mj-badge>`, frames the search hero banner with `<mj-surface>`, displays application/entity launcher items inside `<mj-card>`, and structures quick-access rows with `<mj-row>`.
+- **Data Explorer Home/Dashboard (`DataExplorerDashboardComponent`)**: Extends `BaseDashboard` (`BaseResourceComponent`), renders entity record-count and quick-access badges using `<mj-badge>`, frames the search hero banner with `<mj-surface>`, displays application/entity launcher items inside `<mj-card>`, structures quick-access rows with `<mj-row>`, wraps navigation and content areas in an accessible `<mj-split-pane>` whose width and collapse preferences persist via `UserInfoEngine.Instance` (`mj.dataExplorer.layout.v1`), delegates record view CRUD, toolbar chrome, and record inspector drawer management to `<mj-view-workspace>`, and discovers entity view modes dynamically through `ViewTypeEngine.Instance`.
 
 ## Pluggable Widget (`DataExplorerEntitiesWidgetComponent`)
 

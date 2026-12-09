@@ -22,6 +22,51 @@
 
     <span class="workspace-toolbar-spacer"></span>
 
+    <ng-content select="[workspaceActions]"></ng-content>
+
+    @if (ShowSaveAsListButton && CurrentViewEntity) {
+      <button
+        mjButton
+        type="button"
+        variant="outline"
+        size="sm"
+        data-workspace-action="save-as-list"
+        (click)="SaveAsListRequested.emit()">
+        <i class="fa-solid fa-list-check" aria-hidden="true"></i>
+        <span>Save as List</span>
+      </button>
+    }
+
+    @if (ShowNewInStandardFormButton && Entity) {
+      <button
+        mjButton
+        type="button"
+        variant="outline"
+        size="sm"
+        data-workspace-action="new-standard-form"
+        (click)="OnNewInStandardFormClicked()">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+        <span>New Record</span>
+      </button>
+    }
+
+    @if (ShowDensitySelector) {
+      <div class="workspace-density-group" role="group" aria-label="Grid density">
+        @for (opt of DensityOptions; track opt.mode) {
+          <button
+            mjButton
+            type="button"
+            size="sm"
+            [variant]="Density === opt.mode ? 'primary' : 'outline'"
+            [attr.aria-pressed]="Density === opt.mode"
+            [attr.data-density]="opt.mode"
+            (click)="OnDensityChanged(opt.mode)">
+            {{ opt.label }}
+          </button>
+        }
+      </div>
+    }
+
     <!-- View-type switcher lifted into the top toolbar (same row as the selector). The inner
          entity-viewer's own header switcher is suppressed via innerViewerConfig so it appears
          exactly once. Switching routes to the viewer via SelectViewTypeById. -->
@@ -33,29 +78,60 @@
     </mj-view-type-switcher>
   </div>
 
-  <!-- Data renderer -->
+  <!-- Data renderer + integrated record detail drawer inside split-pane -->
   <div class="workspace-body">
     @if (Entity) {
-      <mj-entity-viewer
-        [Provider]="Provider"
-        [Entity]="Entity"
-        [ViewEntity]="currentViewEntity"
-        [AlternateBaseView]="EffectiveAlternateBaseView"
-        [FilterText]="filterText"
-        [SelectedRecordID]="selectedRecordId"
-        [GridState]="currentGridState"
-        [AutoSaveView]="AutoSaveView"
-        [Config]="innerViewerConfig"
-        (FilterTextChange)="onFilterTextChanged($event)"
-        (RecordSelected)="onRecordSelected($event)"
-        (RecordOpened)="onRecordOpened($event)"
-        (DataLoaded)="onDataLoaded($event)"
-        (FilteredCountChanged)="onFilteredCountChanged($event)"
-        (OpenRelatedRecordRequested)="onOpenRelatedRecordRequested($event)"
-        (CreateRecordRequested)="onCreateRecordRequested()"
-        (ConfigureRequested)="onConfigureViewRequested()"
-        (ActiveViewTypeResolved)="OnActiveViewTypeResolved()">
-      </mj-entity-viewer>
+      <mj-split-pane
+        Direction="horizontal"
+        PrimaryPane="second"
+        [PrimarySize]="DetailWidth"
+        [DefaultSize]="420"
+        [MinSize]="280"
+        [MaxSize]="720"
+        [Collapsed]="!IsDrawerVisible"
+        [Collapsible]="true"
+        AriaLabel="Resize record detail drawer"
+        (PrimarySizeChange)="DetailWidth = $event; DetailWidthChange.emit($event)"
+        (ResizeEnd)="OnDetailWidthSaved($event)"
+        (CollapsedChange)="OnDetailCollapsedChanged($event)">
+        <div paneFirst class="workspace-viewer-pane">
+          <mj-entity-viewer
+            [Provider]="Provider"
+            [Entity]="Entity"
+            [ViewEntity]="currentViewEntity"
+            [AlternateBaseView]="EffectiveAlternateBaseView"
+            [FilterText]="filterText"
+            [SelectedRecordID]="selectedRecordId"
+            [GridState]="currentGridState"
+            [AutoSaveView]="AutoSaveView"
+            [Config]="innerViewerConfig"
+            (FilterTextChange)="onFilterTextChanged($event)"
+            (RecordSelected)="onRecordSelected($event)"
+            (RecordOpened)="onRecordOpened($event)"
+            (DataLoaded)="onDataLoaded($event)"
+            (FilteredCountChanged)="onFilteredCountChanged($event)"
+            (OpenRelatedRecordRequested)="onOpenRelatedRecordRequested($event)"
+            (CreateRecordRequested)="onCreateRecordRequested()"
+            (ConfigureRequested)="onConfigureViewRequested()"
+            (ActiveViewTypeResolved)="OnActiveViewTypeResolved()">
+          </mj-entity-viewer>
+        </div>
+        <div paneSecond class="workspace-drawer-pane">
+          <ng-container #recordDrawerHost></ng-container>
+          @if (!HasCustomDrawerDriver && IsDrawerVisible) {
+            <mj-entity-record-detail-panel
+              [Provider]="Provider"
+              [entity]="Entity"
+              [record]="SelectedRecord"
+              (close)="OnCloseDetailDrawer()"
+              (openRecord)="OnDrawerOpenRecord($event)"
+              (navigateToRelated)="OnDrawerNavigateToRelated($event)"
+              (openRelatedRecord)="OnDrawerOpenRelatedRecord($event)"
+              (openForeignKeyRecord)="OnDrawerOpenForeignKeyRecord($event)">
+            </mj-entity-record-detail-panel>
+          }
+        </div>
+      </mj-split-pane>
     }
   </div>
 
