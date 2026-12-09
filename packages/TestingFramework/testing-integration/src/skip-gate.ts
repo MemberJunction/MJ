@@ -80,12 +80,22 @@ export interface MissingCheck {
     CheckId: string;
 }
 
+export interface SkipGateOptions {
+    /**
+     * When true, even allowlisted skips fail the gate (0 skips permitted).
+     * Armed on strict release gates via `--strict-skip-gate` or `MJ_STRICT_SKIP_GATE=1`.
+     */
+    Strict?: boolean;
+}
+
 export interface SkipGateReport {
     Allowed: SkipGateEntry[];
     Unexpected: SkipGateEntry[];
     SkippedBundles: SkippedBundle[];
     Missing: MissingCheck[];
-    /** False when any skip is unexpected, any bundle skipped entirely without allowance, or any check is missing. */
+    /** True when evaluated in strict mode (allowlisted skips also fail the gate). */
+    StrictMode: boolean;
+    /** False when any skip is unexpected, any bundle skipped entirely without allowance, any check is missing, or strict mode sees any skip. */
     Passed: boolean;
 }
 
@@ -123,12 +133,18 @@ export function IsSkippedOracle(result: OracleResult): boolean {
  *
  * @param results the suite's per-test results; only integration results ({@link INTEGRATION_TARGET_TYPE}) are judged
  * @param expected registered check Ids per test ID; tests absent from the map are not compared
+ * @param options optional strictness controls ({@link SkipGateOptions.Strict} fails even on allowlisted skips)
  */
-export function EvaluateSkipGate(results: readonly TestRunResult[], expected: ExpectedChecksByTest = new Map()): SkipGateReport {
+export function EvaluateSkipGate(
+    results: readonly TestRunResult[],
+    expected: ExpectedChecksByTest = new Map(),
+    options: SkipGateOptions = {}
+): SkipGateReport {
     const allowed: SkipGateEntry[] = [];
     const unexpected: SkipGateEntry[] = [];
     const skippedBundles: SkippedBundle[] = [];
     const missing: MissingCheck[] = [];
+    const strictMode = options.Strict === true;
 
     for (const result of results.filter(r => r.targetType === INTEGRATION_TARGET_TYPE)) {
         collectSkips(result, allowed, unexpected);
@@ -136,17 +152,34 @@ export function EvaluateSkipGate(results: readonly TestRunResult[], expected: Ex
         missing.push(...findMissingChecks(result, expected.get(result.testId)));
     }
 
-    const passed = unexpected.length === 0 && missing.length === 0 && skippedBundles.every(b => b.Allowed);
-    return { Allowed: allowed, Unexpected: unexpected, SkippedBundles: skippedBundles, Missing: missing, Passed: passed };
+    const noBlockedBundles = strictMode
+        ? skippedBundles.length === 0
+        : skippedBundles.every(b => b.Allowed);
+    const noDisallowedSkips = strictMode
+        ? allowed.length === 0 && unexpected.length === 0
+        : unexpected.length === 0;
+    const passed = noDisallowedSkips && missing.length === 0 && noBlockedBundles;
+    return {
+        Allowed: allowed,
+        Unexpected: unexpected,
+        SkippedBundles: skippedBundles,
+        Missing: missing,
+        StrictMode: strictMode,
+        Passed: passed,
+    };
 }
 
 /** Human-readable summary of a gate report for the CLI output. Empty when nothing skipped or went missing. */
 export function FormatSkipGateReport(report: SkipGateReport): string {
     const lines: string[] = [];
     if (report.Allowed.length > 0) {
-        lines.push(`Allowed skips (${report.Allowed.length}) — on the allowlist, not counted as coverage:`);
+        const heading = report.StrictMode
+            ? `Allowed skips (${report.Allowed.length}) — STRICT MODE ACTIVE (MJ_STRICT_SKIP_GATE=1), allowlisted skips FAIL the run:`
+            : `Allowed skips (${report.Allowed.length}) — on the allowlist, not counted as coverage:`;
+        lines.push(heading);
         for (const e of report.Allowed) {
-            lines.push(`  − ${e.CheckId} [${e.Gate ?? 'gate'}] ${e.AllowReason ?? ''}`.trimEnd());
+            const bullet = report.StrictMode ? '✗' : '−';
+            lines.push(`  ${bullet} ${e.CheckId} [${e.Gate ?? 'gate'}] ${e.AllowReason ?? ''}`.trimEnd());
             lines.push(`      ${e.TestName}: ${e.Message}`);
         }
     }
@@ -156,7 +189,9 @@ export function FormatSkipGateReport(report: SkipGateReport): string {
             lines.push(`  ✗ ${e.CheckId} (${e.TestName}): ${e.Message}`);
         }
     }
-    const blocked = report.SkippedBundles.filter(b => !b.Allowed);
+    const blocked = report.StrictMode
+        ? report.SkippedBundles
+        : report.SkippedBundles.filter(b => !b.Allowed);
     if (blocked.length > 0) {
         lines.push(`Bundles that ran nothing (${blocked.length}) — every check skipped, the run FAILS:`);
         for (const b of blocked) {

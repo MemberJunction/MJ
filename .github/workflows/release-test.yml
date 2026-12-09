@@ -28,6 +28,11 @@ on:
         description: 'Branch to test'
         default: 'next'
         type: string
+      run_unit:
+        description: 'Run the single-runner unit-tests job (set false when called by release-gate.yml which already runs sharded test.yml).'
+        required: false
+        type: boolean
+        default: true
       run_e2e:
         description: 'Also run the Playwright e2e tier (requires E2E_* secrets)'
         default: false
@@ -38,6 +43,31 @@ on:
         description: 'Ref to test (defaults to the calling workflow''s sha)'
         required: false
         type: string
+      force_no_cache:
+        description: 'Pass --force to turbo test and test:types so cached pass results are never replayed on release/nightly gates.'
+        required: false
+        type: boolean
+        default: true
+      strict_no_tests:
+        description: 'Pass --passWithNoTests=false to vitest so packages with 0 tests fail loudly.'
+        required: false
+        type: boolean
+        default: false
+      run_unit:
+        description: 'Run the single-runner unit-tests job (set false when called by release-gate.yml which already runs sharded test.yml).'
+        required: false
+        type: boolean
+        default: true
+      run_e2e:
+        description: 'Also run the Playwright e2e tier via workflow_call.'
+        required: false
+        type: boolean
+        default: false
+      fail_closed_e2e:
+        description: 'Fail closed (exit 1) when E2E_PW_PROFILE_B64 is missing instead of warning green.'
+        required: false
+        type: boolean
+        default: false
   # Nightly e2e lane (the unit suite already has its own nightly in test.yml,
   # so the schedule here triggers ONLY the e2e job — see its `if`).
   schedule:
@@ -50,9 +80,9 @@ permissions:
 jobs:
   unit-tests:
     name: Unit Tests (Vitest)
-    # Skip on schedule: the nightly cron is for e2e; test.yml's nightly already
-    # runs the full unit backstop.
-    if: github.event_name != 'schedule'
+    # Skip on schedule (nightly cron is for e2e) or when caller disables single-runner unit-tests
+    # (release-gate.yml already runs the 8-shard unit suite via test.yml with --force).
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_call' || inputs.run_unit != false)
     # 90: unlike test.yml, which shards the suite, this job runs all of it in one
     # runner, and it may start with a cold turbo cache (about 10 extra minutes of
     # build). At 60 a release gate was cancelled at the limit with every test still
@@ -140,7 +170,7 @@ jobs:
         run: pnpm run build
 
       - name: Spec type-check gate
-        run: npx turbo run test:types
+        run: npx turbo run test:types ${{ inputs.force_no_cache != false && '--force' || '' }}
 
       # --concurrency=2, not 4: this single runner runs the WHOLE suite, so the heavy packages
       # (ai-agents, ng-conversations, ng-dashboards, ng-explorer-core) end up running together.
@@ -149,14 +179,24 @@ jobs:
       # and edge.2 publishes; test.yml's note on exit 137 OOMs at concurrency 4 is the same cause).
       # Sharding like test.yml would be the real fix; this keeps one runner inside its memory.
       - name: Run unit tests
-        run: npm test -- --concurrency=2
+        env:
+          FORCE_NO_CACHE: ${{ inputs.force_no_cache != false && 'true' || 'false' }}
+          STRICT_NO_TESTS: ${{ inputs.strict_no_tests == true && 'true' || 'false' }}
+        run: |
+          TURBO_ARGS=(--concurrency=2)
+          if [ "$FORCE_NO_CACHE" = "true" ]; then
+            TURBO_ARGS+=(--force)
+          fi
+          if [ "$STRICT_NO_TESTS" = "true" ]; then
+            npx turbo run test "${TURBO_ARGS[@]}" -- --passWithNoTests=false
+          else
+            npx turbo run test "${TURBO_ARGS[@]}"
+          fi
 
   e2e:
     name: Playwright e2e (Explorer)
-    # Runs on the nightly cron and on explicit dispatch request — never as part
-    # of the callable unit gate (publish shouldn't block on a tier that needs
-    # optional secrets).
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_e2e)
+    # Runs on the nightly cron, explicit dispatch request, or workflow_call with run_e2e: true.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_e2e) || (github.event_name == 'workflow_call' && inputs.run_e2e)
     timeout-minutes: 90
     runs-on: ubuntu-latest
     env:
@@ -166,9 +206,14 @@ jobs:
         id: prereq
         env:
           PROFILE_B64: ${{ secrets.E2E_PW_PROFILE_B64 }}
+          FAIL_CLOSED: ${{ inputs.fail_closed_e2e == true && 'true' || 'false' }}
         run: |
           if [ -z "$PROFILE_B64" ]; then
             echo "READY=false" >> "$GITHUB_OUTPUT"
+            if [ "$FAIL_CLOSED" = "true" ]; then
+              echo "::error::FAIL-CLOSED: e2e release gate requires secret E2E_PW_PROFILE_B64 (primed signed-in browser profile)." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
             echo "::warning::e2e tier NOT run — secret E2E_PW_PROFILE_B64 is not configured. The Playwright specs need a primed signed-in browser profile (see e2e/playwright.config.ts header). This job reports success but did NOT validate the UI." | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "READY=true" >> "$GITHUB_OUTPUT"

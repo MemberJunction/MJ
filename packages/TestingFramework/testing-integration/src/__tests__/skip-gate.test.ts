@@ -92,6 +92,20 @@ describe('EvaluateSkipGate', () => {
         const other = result([skipped('x.A', false)], { targetType: 'Agent' });
         expect(EvaluateSkipGate([other]).Passed).toBe(true);
     });
+
+    it('fails even on allowlisted skips and allowed skipped bundles when Strict mode is enabled', () => {
+        const allowlistedSkip = EvaluateSkipGate([result([ran('b.A'), skipped('b.B', true)])], new Map(), { Strict: true });
+        expect(allowlistedSkip.Passed).toBe(false);
+        expect(allowlistedSkip.StrictMode).toBe(true);
+        expect(FormatSkipGateReport(allowlistedSkip)).toContain('STRICT MODE ACTIVE');
+
+        const allAllowedBundle = EvaluateSkipGate([result([skipped('b.A', true), skipped('b.B', true)])], new Map(), { Strict: true });
+        expect(allAllowedBundle.Passed).toBe(false);
+
+        const cleanRun = EvaluateSkipGate([result([ran('b.A'), ran('b.B')])], new Map(), { Strict: true });
+        expect(cleanRun.Passed).toBe(true);
+        expect(cleanRun.StrictMode).toBe(true);
+    });
 });
 
 describe('ExpectedCheckIds', () => {

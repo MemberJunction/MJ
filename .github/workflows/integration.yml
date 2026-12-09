@@ -116,13 +116,23 @@ on:
   schedule:
     - cron: '0 6 * * *'
     - cron: '30 6 * * 0'
-  # The release gate: publish.yml calls this workflow on the commit it is about to publish, and
-  # build-and-publish waits for it. `release: true` runs only the deterministic lanes; the nightly
-  # rigs, the drift gate and the live-model lanes keep their own schedules.
+  # The release gate: publish.yml (release: true) and release-gate.yml (release_full: true)
+  # call this workflow on the exact commit being validated. `release_full: true` enables ALL
+  # integration lanes (SQL Server & PostgreSQL with RUN_MUTATION_TESTS=1 / IT220, Live Model
+  # fail-closed, cross-server-invalidation, schema-mutating-rig, codegen-drift --force,
+  # codegen-drift-ai fail-closed, and ps-sidecar-pytest).
   workflow_call:
     inputs:
       release:
-        description: 'Called by publish.yml as the release gate: run only the deterministic integration lanes.'
+        description: 'Called by publish.yml as the release gate: run deterministic integration lanes (with RUN_MUTATION_TESTS=1).'
+        type: boolean
+        default: false
+      release_full:
+        description: 'Called by release-gate.yml (100% pre-release & nightly parity gate): runs ALL lanes including Live Model (fail-closed), cross-server-invalidation, schema-mutating-rig, codegen-drift (--force), and codegen-drift-ai.'
+        type: boolean
+        default: false
+      strict_skip_gate:
+        description: 'Arm MJ_STRICT_SKIP_GATE=1 so ANY skipped integration check (including allowlisted skips) fails the suite.'
         type: boolean
         default: false
 
@@ -239,10 +249,11 @@ jobs:
             echo "cachestack=false" >> "$GITHUB_OUTPUT"
             echo "migrations=false" >> "$GITHUB_OUTPUT"
             echo "vectors=false" >> "$GITHUB_OUTPUT"
-            # A release (publish.yml calling this workflow with release: true) and a dispatch (the
-            # build engineer's own run) gate. The nightly blocks on a regression and warns on a parity
-            # gap, as a PR does. A merge into next skips the lane: the PR that merged already ran it.
-            if [ "${{ inputs.release }}" = "true" ]; then
+            # A release (publish.yml with release: true or release-gate.yml with release_full: true)
+            # and a dispatch (the build engineer's own run) gate. The nightly blocks on a regression
+            # and warns on a parity gap, as a PR does. A merge into next skips the lane: the PR that
+            # merged already ran it.
+            if [ "${{ inputs.release }}" = "true" ] || [ "${{ inputs.release_full }}" = "true" ]; then
               echo "pg=gate" >> "$GITHUB_OUTPUT"
             else case "${{ github.event_name }}" in
               workflow_dispatch) echo "pg=gate" >> "$GITHUB_OUTPUT" ;;
@@ -930,7 +941,8 @@ jobs:
         env:
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
           GRAPHQL_PORT: '4000'
-          RUN_MUTATION_TESTS: ${{ github.event_name == 'schedule' && '1' || '' }}
+          RUN_MUTATION_TESTS: ${{ (github.event_name == 'schedule' || inputs.release_full || inputs.release) && '1' || '' }}
+          MJ_STRICT_SKIP_GATE: ${{ inputs.strict_skip_gate && '1' || '' }}
           # IT145 (the SQL pipeline scenario matrix over GraphQL) saves real queries through MJAPI
           # for every case, so its cost scales with the case count: on CI runners SPC1 took
           # 249-684 s and SPC2 97-428 s at full scope (worst 1,112 s against the bundle's 900 s
@@ -1441,6 +1453,8 @@ jobs:
         env:
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
           GRAPHQL_PORT: '4000'
+          RUN_MUTATION_TESTS: ${{ (github.event_name == 'schedule' || inputs.release_full || inputs.release) && '1' || '' }}
+          MJ_STRICT_SKIP_GATE: ${{ inputs.strict_skip_gate && '1' || '' }}
           SQLPIPE_MATRIX_SCOPE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
           RUN_AGENT_TESTS: '0'
           MJ_API_DB_USERNAME: mj_api_svc
@@ -1565,9 +1579,9 @@ jobs:
   # steps are skipped and it finishes green with a prominent ::warning — loudly flagged, not a
   # silent pass.
   integration-live-model:
-    name: Integration (Live Model, weekly)
+    name: Integration (Live Model)
     needs: [preflight]
-    if: ${{ !inputs.release && ((github.event_name == 'schedule' && github.event.schedule == '30 6 * * 0') || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_live_model == 'true')) }}
+    if: ${{ inputs.release_full || (!inputs.release && ((github.event_name == 'schedule' && github.event.schedule == '30 6 * * 0') || (github.event_name == 'workflow_dispatch' && github.event.inputs.run_live_model == 'true'))) }}
     timeout-minutes: 90
     runs-on: ubuntu-latest
     env:
@@ -1591,9 +1605,14 @@ jobs:
         id: prereq
         env:
           LIVE_KEYS: ${{ secrets.INTEGRATION_LIVE_MODEL_KEYS }}
+          RELEASE_FULL: ${{ inputs.release_full }}
         run: |
           if [ -z "$LIVE_KEYS" ]; then
             echo "READY=false" >> "$GITHUB_OUTPUT"
+            if [ "$RELEASE_FULL" = "true" ]; then
+              echo "::error::FAIL-CLOSED: Live-model gate requires secret INTEGRATION_LIVE_MODEL_KEYS (dotenv blob of AI_VENDOR_API_KEY__* lines) when release_full=true." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
             echo "::warning::Live-model lane NOT run — secret INTEGRATION_LIVE_MODEL_KEYS is not configured (dotenv blob of AI_VENDOR_API_KEY__* lines). The live tier has NOT been validated." | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "READY=true" >> "$GITHUB_OUTPUT"
@@ -1761,6 +1780,7 @@ jobs:
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
           GRAPHQL_PORT: '4000'
           RUN_AGENT_TESTS: '1'
+          MJ_STRICT_SKIP_GATE: ${{ inputs.strict_skip_gate && '1' || '' }}
         run: |
           set -o pipefail
           IT202_NAME="IT202 - Canon Wave 1b Live-Model SG5 Extraction Parity"
@@ -1843,10 +1863,10 @@ jobs:
   # change the shared-cache stack or the server bootstrap (`changes.outputs.cachestack`), not only
   # nightly: a server that loads no metadata through the Redis-backed cache passes every other lane.
   cross-server-invalidation:
-    name: Cross-server invalidation rig (nightly + cache-stack PRs)
+    name: Cross-server invalidation rig (nightly + cache-stack PRs + release)
     needs: [preflight, changes]
     # workflow_dispatch also runs it so the rig can be re-run on demand without waiting for the cron.
-    if: ${{ !inputs.release && ((github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.changes.outputs.cachestack == 'true')) }}
+    if: ${{ inputs.release_full || (!inputs.release && ((github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.changes.outputs.cachestack == 'true'))) }}
     timeout-minutes: 45
     runs-on: ubuntu-latest
     env:
@@ -2064,10 +2084,10 @@ jobs:
     name: CodeGen drift gate
     needs: [changes, preflight]
     if: >-
-      ${{ !inputs.release && (
+      ${{ inputs.release_full || (!inputs.release && (
       (github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') ||
       github.event_name == 'workflow_dispatch' ||
-      needs.changes.outputs.codegen == 'true') }}
+      needs.changes.outputs.codegen == 'true')) }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
     env:
@@ -2159,18 +2179,18 @@ jobs:
             turbo-v1-${{ runner.os }}-
 
       - name: Build CLI + CodeGen graph
-        run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib
+        run: npx turbo build ${{ inputs.release_full && '--force' || '' }} --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib
 
       # Restore the `base` DB snapshot (migrations + metadata/ ONLY — never metadata-optional/ or
       # ScheduledJobRun rows) instead of running cold migrate + sync push (~7.7 min). On PRs that
-      # touch migrations/ or metadata/, bypass restore so the drift gate still verifies a true
-      # from-scratch fresh install (catching literal Sequence collisions and deleted metadata rows).
+      # touch migrations/ or metadata/, and on release_full, bypass restore so the drift gate still
+      # verifies a true from-scratch fresh install (catching literal Sequence collisions and deleted metadata rows).
       - name: Restore SQL Server base DB snapshot and migrate
         id: db
         uses: ./.github/actions/restore-sqlserver-db-snapshot
         with:
           variant: base
-          skip-restore: ${{ github.event_name == 'schedule' || needs.changes.outputs.migrations == 'true' }}
+          skip-restore: ${{ github.event_name == 'schedule' || inputs.release_full || needs.changes.outputs.migrations == 'true' }}
 
       - name: Sync push (when base snapshot missed or prefix-matched)
         if: steps.db.outputs.needs-sync == 'true'
@@ -2320,9 +2340,9 @@ jobs:
   # layered-view column added; a custom view narrowed; a no-change run), and drops it. Each scenario
   # runs CodeGen and requires it to exit 0. Nightly + on demand only: it runs CodeGen ~9 times.
   schema-mutating-rig:
-    name: Schema-mutating rig (nightly)
+    name: Schema-mutating rig (nightly + release)
     needs: [preflight]
-    if: ${{ !inputs.release && ((github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') || github.event_name == 'workflow_dispatch') }}
+    if: ${{ inputs.release_full || (!inputs.release && ((github.event_name == 'schedule' && github.event.schedule == '0 6 * * *') || github.event_name == 'workflow_dispatch')) }}
     timeout-minutes: 90
     runs-on: ubuntu-latest
     env:
@@ -2392,9 +2412,9 @@ jobs:
   # ── WEEKLY AI CodeGen drift gate ───────────────────────────────────────────────────────
   # Runs the CodeGen idempotency and drift suite with live AI models enabled.
   codegen-drift-ai:
-    name: CodeGen drift gate (weekly AI-assisted)
+    name: CodeGen drift gate (AI-assisted)
     needs: [preflight]
-    if: ${{ !inputs.release && ((github.event_name == 'schedule' && github.event.schedule == '30 6 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.run_live_model)) }}
+    if: ${{ inputs.release_full || (!inputs.release && ((github.event_name == 'schedule' && github.event.schedule == '30 6 * * 0') || (github.event_name == 'workflow_dispatch' && inputs.run_live_model))) }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
     env:
@@ -2536,7 +2556,7 @@ jobs:
 
       - name: Diff committed generated artifacts
         id: drift
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.release_full }}
         run: |
           git checkout -- pnpm-lock.yaml 2>/dev/null || true
           rm -f codegen.output.log
@@ -2609,7 +2629,7 @@ jobs:
   backstop-alarm:
     name: Backstop alarm
     needs: [changes, preflight, integration-sqlserver, integration-postgres, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
-    if: always() && !inputs.release && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
+    if: always() && !inputs.release && !inputs.release_full && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

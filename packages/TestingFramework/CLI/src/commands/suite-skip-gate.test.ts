@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeAll } from 'vitest';
 import { IntegrationCheckRegistry, INTEGRATION_TARGET_TYPE } from '@memberjunction/testing-integration';
 import type { OracleResult, TestRunResult, TestSuiteRunResult } from '@memberjunction/testing-engine';
-import { EvaluateSuiteSkipGate } from './suite-skip-gate.js';
+import { EvaluateSuiteSkipGate, IsStrictSkipGateEnabled } from './suite-skip-gate.js';
 
 const TEST_ID = '8A1C6E3B-0D7A-4B7F-9E21-3C5D7F9A1B2C';
 
@@ -46,5 +46,24 @@ describe('EvaluateSuiteSkipGate', () => {
         ])]), tests);
         expect(report.Passed).toBe(false);
         expect(report.Unexpected.map(e => e.CheckId)).toEqual(['cligate.B']);
+    });
+
+    it('fails on an allowlisted skip when Strict mode is enabled', () => {
+        const allowlistedRun = suite([testResult([
+            { oracleType: 'cligate.A', passed: true, score: 1, message: 'A' },
+            { oracleType: 'cligate.B', passed: true, score: 0, message: 'SKIPPED: needs RO creds', details: { DurationMs: 0, Skipped: true, SkipAllowed: true, SkipGate: 'credentials' } }
+        ])]);
+        expect(EvaluateSuiteSkipGate(allowlistedRun, tests).Passed).toBe(true);
+        const strictReport = EvaluateSuiteSkipGate(allowlistedRun, tests, { Strict: true });
+        expect(strictReport.Passed).toBe(false);
+        expect(strictReport.StrictMode).toBe(true);
+    });
+
+    it('detects strict skip-gate mode from CLI flag or MJ_STRICT_SKIP_GATE env', () => {
+        expect(IsStrictSkipGateEnabled(false, {})).toBe(false);
+        expect(IsStrictSkipGateEnabled(true, {})).toBe(true);
+        expect(IsStrictSkipGateEnabled(undefined, { MJ_STRICT_SKIP_GATE: '1' })).toBe(true);
+        expect(IsStrictSkipGateEnabled(undefined, { MJ_STRICT_SKIP_GATE: 'true' })).toBe(true);
+        expect(IsStrictSkipGateEnabled(undefined, { MJ_STRICT_SKIP_GATE: '0' })).toBe(false);
     });
 });

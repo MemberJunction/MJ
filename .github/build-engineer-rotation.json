@@ -1,0 +1,22 @@
+{
+  "_comment": "Monthly Build Engineer on Duty rotation for MemberJunction nightly auto-remediation PR assignment & backstop-alarm triage. @cadam11 and @rkihm-BC: please update defaultMonthlyRotation and monthOverrides with the exact monthly team roster.",
+  "fallbackAssignees": [
+    "cadam11",
+    "rkihm-BC"
+  ],
+  "defaultMonthlyRotation": {
+    "1": { "primary": "cadam11", "backup": "rkihm-BC" },
+    "2": { "primary": "rkihm-BC", "backup": "cadam11" },
+    "3": { "primary": "cadam11", "backup": "rkihm-BC" },
+    "4": { "primary": "rkihm-BC", "backup": "cadam11" },
+    "5": { "primary": "cadam11", "backup": "rkihm-BC" },
+    "6": { "primary": "rkihm-BC", "backup": "cadam11" },
+    "7": { "primary": "cadam11", "backup": "rkihm-BC" },
+    "8": { "primary": "rkihm-BC", "backup": "cadam11" },
+    "9": { "primary": "cadam11", "backup": "rkihm-BC" },
+    "10": { "primary": "rkihm-BC", "backup": "cadam11" },
+    "11": { "primary": "cadam11", "backup": "rkihm-BC" },
+    "12": { "primary": "rkihm-BC", "backup": "cadam11" }
+  },
+  "monthOverrides": {}
+}

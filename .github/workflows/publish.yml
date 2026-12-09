@@ -111,11 +111,28 @@ on:
         description: 'SEED PATH ONLY — prerelease version for the seed. Must contain a hyphen so it can never win the latest tag.'
         required: false
         default: '0.0.1-seed.1'
+      # Emergency hotfix waiver inputs (Option A — NEVER silent).
+      # Requires manual approval in the `npm-waiver-override` GitHub Environment and emits
+      # an immutable audit record (`certifications/waivers/<version>.md`). Waivers never carry forward.
+      waiver_issue:
+        description: 'EMERGENCY WAIVER ONLY — GitHub issue ref (e.g. #7500) authorizing a scoped gate waiver. Leave EMPTY for normal releases.'
+        required: false
+        default: ''
+      waived_gates:
+        description: 'EMERGENCY WAIVER ONLY — comma-separated gates to waive (e.g. live-model,regression-ux). Core safety gates require dual_approval=true.'
+        required: false
+        default: ''
+      dual_approval:
+        description: 'EMERGENCY WAIVER ONLY — confirms Release + Security dual approval in npm-waiver-override when waiving core safety gates.'
+        required: false
+        default: false
+        type: boolean
 
 
 permissions:
   contents: write
   id-token: write
+  checks: read
 
 concurrency:
   group: "publish"
@@ -355,6 +372,127 @@ jobs:
             echo 'Published over OIDC with provenance naming publish.yml. The new-package gate will now pass for this package.'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # ── Emergency Hotfix Waiver Approval Gate (never silent) ───────────────────────────────
+  # Entered ONLY when `waiver_issue` or `waived_gates` is non-empty on workflow_dispatch.
+  # Routed through GitHub Protected Environment `npm-waiver-override` (configure required
+  # reviewers in Repo Settings -> Environments -> npm-waiver-override: e.g. Release + Security
+  # owners). Normal releases skip this job cleanly.
+  verify-release-waiver:
+    name: Approve emergency gate waiver (npm-waiver-override)
+    if: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.waiver_issue != '' || github.event.inputs.waived_gates != '') }}
+    needs: [dispatch-guard]
+    environment: npm-waiver-override
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Record approved emergency waiver intent
+        run: |
+          echo "::warning::Emergency waiver APPROVED in npm-waiver-override by @${{ github.actor }} — issue=${{ github.event.inputs.waiver_issue }}, gates=${{ github.event.inputs.waived_gates }}, dual_approval=${{ github.event.inputs.dual_approval }}"
+
+  # ── Hard Pre-Publish Attestation Gate (ALL 3 publish paths: Edge, LTS, Candidate) ──────
+  # Enforces the Immutable Release Commit Invariant: every commit published to npm MUST have
+  # a green `Release Gate Verdict & Attestation` check on its EXACT target commit SHA (or an
+  # explicitly approved `npm-waiver-override` emergency waiver with immutable audit record).
+  #
+  # REPO SETTINGS REQUIRED BEFORE ACTIVATING OPTION A:
+  #   1. Environments: create `npm-edge`, `npm-lts`, and `npm-waiver-override` (required reviewers).
+  #   2. Rulesets: split `main` and `lts/**` into `protect-branch` + `protect-*-checks` (zero App
+  #      bypass; require `Release Gate Verdict & Attestation` + `Check migrations`).
+  #   3. Once Environments exist, uncomment `environment: npm-edge` / `environment: npm-lts` on
+  #      `build-and-publish`, `publish-lts`, and `cut-candidate` below and scope npm OIDC trust.
+  verify-release-attestation:
+    name: Verify Release Gate SHA Attestation (all publish paths)
+    needs: [dispatch-guard, verify-release-waiver]
+    if: >-
+      ${{ !cancelled() &&
+      (needs.dispatch-guard.result == 'success' || needs.dispatch-guard.result == 'skipped') &&
+      (needs.verify-release-waiver.result == 'success' || needs.verify-release-waiver.result == 'skipped') &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && github.event.inputs.seed_package == '')) }}
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      LINE_BRANCH: ${{ github.event.inputs.line_branch || '' }}
+      CUT_LINE: ${{ github.event.inputs.cut_line || '' }}
+      WAIVER_ISSUE: ${{ github.event.inputs.waiver_issue || '' }}
+      WAIVED_GATES: ${{ github.event.inputs.waived_gates || '' }}
+      DUAL_APPROVAL: ${{ github.event.inputs.dual_approval == true && 'true' || 'false' }}
+      WAIVER_JOB_RESULT: ${{ needs.verify-release-waiver.result }}
+    steps:
+      - name: Checkout scripts
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Resolve exact target commit SHA and verify Release Gate attestation
+        run: |
+          set -euo pipefail
+          # Fail closed if waiver inputs were supplied without npm-waiver-override approval
+          if [ -n "$WAIVER_ISSUE" ] || [ -n "$WAIVED_GATES" ]; then
+            if [ "$WAIVER_JOB_RESULT" != "success" ]; then
+              echo "::error::Waiver inputs were supplied but npm-waiver-override approval did not succeed (result=${WAIVER_JOB_RESULT})."
+              exit 1
+            fi
+          fi
+
+          # Determine exact target commit SHA across all 3 publish paths
+          TARGET_SHA="${{ github.sha }}"
+          TARGET_LABEL="edge"
+          if [ -n "$LINE_BRANCH" ]; then
+            TARGET_SHA="$(git rev-parse "refs/remotes/origin/${LINE_BRANCH}")"
+            TARGET_LABEL="${LINE_BRANCH//\//-}"
+          elif [ -n "$CUT_LINE" ]; then
+            LATEST_EDGE_TAG="$(git tag -l "v${CUT_LINE}.0-edge.*" --sort=-v:refname | head -n 1)"
+            if [ -z "$LATEST_EDGE_TAG" ]; then
+              echo "::error::No v${CUT_LINE}.0-edge.* tag found to verify for candidate cut ${CUT_LINE}."
+              exit 1
+            fi
+            TARGET_SHA="$(git rev-list -n 1 "$LATEST_EDGE_TAG")"
+            TARGET_LABEL="candidate-${CUT_LINE}"
+          fi
+
+          echo "Verifying Release Gate attestation for ${TARGET_LABEL} at exact commit SHA ${TARGET_SHA}..."
+
+          ARGS=(
+            --sha "$TARGET_SHA"
+            --repo "${{ github.repository }}"
+            --required-check "Release Gate Verdict & Attestation"
+            --version "${TARGET_LABEL}-${TARGET_SHA:0:8}"
+          )
+          if [ -n "$WAIVER_ISSUE" ]; then
+            ARGS+=(--waiver-issue "$WAIVER_ISSUE")
+          fi
+          if [ -n "$WAIVED_GATES" ]; then
+            ARGS+=(--waived-gates "$WAIVED_GATES" --waiver-approver "${{ github.actor }}" --write-waiver-record "certifications/waivers/${TARGET_LABEL}-${TARGET_SHA:0:8}.md")
+          fi
+          if [ "$DUAL_APPROVAL" = "true" ]; then
+            ARGS+=(--dual-approval)
+          fi
+
+          node .github/scripts/verify-release-attestation.mjs "${ARGS[@]}"
+
+      - name: Upload emergency waiver audit record (when active)
+        if: always() && (github.event.inputs.waiver_issue != '' || github.event.inputs.waived_gates != '')
+        uses: actions/upload-artifact@v7
+        with:
+          name: emergency-waiver-audit-${{ github.run_id }}
+          path: certifications/waivers/
+          retention-days: 90
+          if-no-files-found: ignore
+
   # Edge path. Unconditional on `push` — that trigger is the Edge release and its
   # behavior is untouched. On a dispatch it additionally requires the invocation-2
   # confirmation, which is repeated verbatim on all three Edge jobs; GitHub
@@ -384,16 +522,17 @@ jobs:
       - name: Create SQL database
         run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
-      - name: Set up node
-        uses: actions/setup-node@v7
+      # Use THIS branch's workspace MJCLI rather than `npm install -g @memberjunction/cli`
+      # (which tested migrations with the previously published CLI instead of the release commit's CLI).
+      - uses: ./.github/actions/mj-setup
         with:
-          node-version: 24
+          create-explorer-env: 'false'
 
-      - name: Install MJ CLI globally
-        run: npm install --global @memberjunction/cli
+      - name: Build workspace @memberjunction/cli
+        run: npx turbo run build --filter=@memberjunction/cli...
 
-      - name: Run mj migrate locally
-        run: mj migrate
+      - name: Run mj migrate using workspace CLI
+        run: node packages/MJCLI/bin/run.js migrate
         env:
           DB_HOST: localhost
           DB_DATABASE: test
@@ -405,13 +544,15 @@ jobs:
 
   # Release PRs land on main without ever running test.yml (which is gated to `next`),
   # so before this gate existed NOTHING between "green on next" and `npm publish` ran a
-  # single test. Validate the exact commit being published with the full unit suite.
+  # single test. Validate the exact commit being published with the full unit suite (--force).
   release-validation:
-    name: Validate release commit (full unit suite)
+    name: Validate release commit (full unit suite, --force)
     # Edge path only — it tests THIS ref (main). A line release's content is
     # validated by the line branch's own CI on the backport PRs.
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.line_branch == '' && github.event.inputs.seed_package == '' && github.event.inputs.confirm_branch == 'main' && github.ref_name == 'main') }}
     uses: ./.github/workflows/release-test.yml
+    with:
+      force_no_cache: true
     # A reusable workflow receives NO secrets unless the caller passes them — `secrets:` is not
     # inherited by default. Without this, release-test.yml's unit-tests job saw an empty
     # TURBO_TOKEN on the publish path and silently ran with the remote cache disabled, while
@@ -419,16 +560,15 @@ jobs:
     # The release gate is the slowest run in the repo and the one that most wants a warm cache.
     secrets: inherit
 
-  # The deterministic integration tier on the exact commit being published. PRs run it per change,
-  # but a release commit on main is a merge nothing has integration-tested as a whole, and the
-  # PostgreSQL lane is deliberately not a per-PR gate: feature PRs ship T-SQL migrations only, and
-  # the build engineer converts them for the release. So the release is where both lanes must pass.
+  # Full integration tier on the exact commit being published (SQL+PG w/ RUN_MUTATION_TESTS=1,
+  # IT220, Live Model fail-closed, cross-server invalidation, schema-mutating rig, codegen-drift).
   release-integration:
-    name: Validate release commit (integration tier)
+    name: Validate release commit (100% integration tier)
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.line_branch == '' && github.event.inputs.seed_package == '' && github.event.inputs.confirm_branch == 'main' && github.ref_name == 'main') }}
     uses: ./.github/workflows/integration.yml
     with:
       release: true
+      release_full: true
     # The called jobs need these; a reusable workflow's jobs can never exceed the caller's
     # permissions, and GitHub checks them even for jobs that end up skipped.
     permissions:
@@ -443,10 +583,12 @@ jobs:
     # and deliberately so: this is the job that reaches npm, and it must never
     # depend on a skip cascade for that.
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.line_branch == '' && github.event.inputs.seed_package == '' && github.event.inputs.confirm_branch == 'main' && github.ref_name == 'main') }}
-    # Hard preconditions: without `needs`, publish raced its own quality gates —
-    # packages published to npm even when the fresh-DB migration apply failed, and
-    # no test of any kind ran against the release commit. Publish requires all three green.
-    needs: [test-migrations, release-validation, release-integration]
+    # Hard preconditions: publish requires migrations, unit validation, 100% integration, AND
+    # exact-SHA Release Gate attestation green before reaching npm.
+    needs: [test-migrations, release-validation, release-integration, verify-release-attestation]
+    # TODO(Option A Repo Settings): Uncomment once Protected Environment `npm-edge` is created
+    # in Repo Settings -> Environments (moves OIDC id-token: write exclusively inside protected env):
+    # environment: npm-edge
     # 30 minutes was not enough and the failure mode is DESTRUCTIVE, not a clean retry.
     # v6.1.0-edge.1 ran 30m16s and GitHub killed it mid-`changeset publish`, leaving the
     # fixed-version group split across two versions on npm (~100 packages at the new version,
@@ -540,8 +682,24 @@ jobs:
             echo "EXPECTED_NEXT_VERSION=$NEXT_PATCH_VERSION" >> "$GITHUB_OUTPUT"
           fi
 
+      # Detect whether this commit was ALREADY versioned by `.github/workflows/version.yml`
+      # (Option A — Immutable Release Commit Invariant: 0 pending changeset files).
+      # When already versioned, skip post-validation `changeset version` & lockfile mutations
+      # so the exact attested SHA is published untouched.
+      - name: Detect immutable pre-versioned release commit (Option A)
+        id: immutable
+        run: |
+          PENDING=$(find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md' | wc -l | tr -d '[:space:]')
+          if [ "$PENDING" = "0" ]; then
+            echo "ALREADY_VERSIONED=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Immutable Option A commit detected (0 pending changesets) — skipping post-validation version/lockfile mutation."
+          else
+            echo "ALREADY_VERSIONED=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Legacy flow detected (${PENDING} pending changeset(s)) — running changeset version."
+          fi
+
       - name: Update version and check against expected
-        if: ${{ env.BRANCH == 'main' }}
+        if: ${{ env.BRANCH == 'main' && steps.immutable.outputs.ALREADY_VERSIONED != 'true' }}
         run: |
           pnpm run version
 
@@ -632,7 +790,7 @@ jobs:
       # specifiers resolve to `link:` entries locally. That is what makes a refresh
       # possible here at all, before anything is published.
       - name: Refresh pnpm-lock.yaml for the version bump
-        if: ${{ env.BRANCH == 'main' }}
+        if: ${{ env.BRANCH == 'main' && steps.immutable.outputs.ALREADY_VERSIONED != 'true' }}
         run: |
           set -euo pipefail
           pnpm install --no-frozen-lockfile
@@ -1037,6 +1195,11 @@ jobs:
     # line release fails red instead of silently skipping. Nothing can publish
     # from here without that step passing.
     if: ${{ github.event.inputs.line_branch != '' && github.event.inputs.seed_package == '' }}
+    # Hard gate: LTS line publish MUST pass exact-SHA Release Gate attestation first.
+    needs: [dispatch-guard, verify-release-attestation]
+    # TODO(Option A Repo Settings): Uncomment once Protected Environment `npm-lts` is created
+    # in Repo Settings -> Environments:
+    # environment: npm-lts
     # 120, not publish-lts.yml's 45, for the reason spelled out on the edge job:
     # a timeout mid-`changeset publish` is DESTRUCTIVE, not a clean retry — it
     # splits the fixed-version group across two versions on npm. A line publish
@@ -1754,6 +1917,12 @@ jobs:
   cut-candidate:
     name: Cut LTS candidate ${{ github.event.inputs.cut_line }}
     if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.cut_line != '' && github.event.inputs.seed_package == '' }}
+    # Hard gate: LTS candidate cut MUST pass exact-SHA Release Gate attestation on the source
+    # Edge tag commit before cutting the candidate branch & publishing to npm.
+    needs: [dispatch-guard, verify-release-attestation]
+    # TODO(Option A Repo Settings): Uncomment once Protected Environment `npm-lts` is created
+    # in Repo Settings -> Environments:
+    # environment: npm-lts
     timeout-minutes: 120
     permissions:
       contents: write

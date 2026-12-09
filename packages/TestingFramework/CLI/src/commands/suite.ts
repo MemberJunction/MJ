@@ -17,7 +17,7 @@ import { ParseVariableFlags } from '../utils/variable-parser';
 import { LoadOraclesModule } from '../utils/oracle-module-loader';
 import { LoadCheckModules } from '../utils/check-module-loader';
 import { installInstrumentedCacheFirst, FormatSkipGateReport } from '@memberjunction/testing-integration';
-import { EvaluateSuiteSkipGate } from './suite-skip-gate';
+import { EvaluateSuiteSkipGate, IsStrictSkipGateEnabled } from './suite-skip-gate';
 import { FlushAndExit } from '../utils/flush-and-exit';
 import { SelectSuiteTestsByName, FilterSuiteTestsByNames } from '../utils/select-suite-tests';
 
@@ -200,8 +200,10 @@ export class SuiteCommand {
 
             // Skip gate: a skipped integration check verified nothing, so a skip that is not on the
             // allowlist fails the run, as does a bundle that skipped every check and a registered
-            // check that produced no result. Allowed skips are listed so they stay visible.
-            const skipGate = EvaluateSuiteSkipGate(result, engine.Tests ?? []);
+            // check that produced no result. Allowed skips are listed so they stay visible; in strict
+            // mode (--strict-skip-gate or MJ_STRICT_SKIP_GATE=1), allowlisted skips also fail the run.
+            const strictSkipGate = IsStrictSkipGateEnabled(flags.strictSkipGate);
+            const skipGate = EvaluateSuiteSkipGate(result, engine.Tests ?? [], { Strict: strictSkipGate });
             const skipGateOutput = FormatSkipGateReport(skipGate);
             if (skipGateOutput) {
                 console.log(skipGateOutput);

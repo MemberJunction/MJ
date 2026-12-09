@@ -1,0 +1,148 @@
+name: Version Packages (Immutable Release PR)
+
+# Option A — Immutable Release Commit Preparation (matches bizapps-common / bizapps-tasks pattern).
+#
+# Prepares a Version Packages PR BEFORE validation runs so that `release-gate.yml` tests the
+# EXACT version-bumped, lockfile-updated, manifest-regenerated commit SHA that `publish.yml`
+# will publish to npm with ZERO post-validation mutations.
+#
+# Never merges PRs and never pushes directly to `main` or `lts/**`. Merging is handled by
+# `cut-release.yml` using `gh pr merge --merge --match-head-commit "$HEAD_SHA"` only after
+# `Release Gate Verdict & Attestation` passes on that exact SHA.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_branch:
+        description: 'Target release branch (e.g. main for Edge, or lts/6.3 for an LTS line patch)'
+        required: true
+        default: 'main'
+        type: string
+      source_branch:
+        description: 'Source branch containing changesets to release (default: next for main, or same as target_branch for lts/**)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: version-packages-${{ inputs.target_branch }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare-version-pr:
+    name: Prepare Version Packages PR (${{ inputs.target_branch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TARGET_BRANCH: ${{ inputs.target_branch }}
+      SOURCE_BRANCH: ${{ inputs.source_branch || (inputs.target_branch == 'main' && 'next' || inputs.target_branch) }}
+    steps:
+      - name: Validate target branch name
+        run: |
+          set -euo pipefail
+          if [ "$TARGET_BRANCH" != "main" ] && ! [[ "$TARGET_BRANCH" =~ ^lts/[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::target_branch='$TARGET_BRANCH' must be 'main' or 'lts/<major>[.<minor>]'."
+            exit 1
+          fi
+
+      - name: Checkout source branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_BRANCH }}
+          fetch-depth: 0
+          fetch-tags: true
+          token: ${{ secrets.MJ_GH_BOT_GITHUB_TOKEN || github.token }}
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Check pending changesets
+        id: check
+        run: |
+          set -euo pipefail
+          COUNT=$(find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md' | wc -l | tr -d '[:space:]')
+          echo "pending=$COUNT" >> "$GITHUB_OUTPUT"
+          if [ "$COUNT" = "0" ]; then
+            echo "::error::No pending changeset files found on ${SOURCE_BRANCH}. Nothing to version."
+            exit 1
+          fi
+          echo "Found ${COUNT} pending changeset file(s)."
+
+      - name: Run changeset version, refresh lockfile, and regenerate manifests
+        id: version
+        run: |
+          set -euo pipefail
+          PRE_MODE="none"
+          if [ -f .changeset/pre.json ]; then
+            PRE_MODE="$(jq -r .mode .changeset/pre.json)"
+          fi
+          echo "Changesets prerelease mode: ${PRE_MODE}"
+
+          pnpm run version
+          NEXT_VERSION="$(jq -r .version packages/MJServer/package.json)"
+          echo "version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "pre_mode=${PRE_MODE}" >> "$GITHUB_OUTPUT"
+
+          if [ "$TARGET_BRANCH" = "main" ] && [ "$PRE_MODE" = "pre" ] && [[ "$NEXT_VERSION" != *-edge.* ]]; then
+            echo "::error::Edge pre-mode active but changeset version produced non-edge version '${NEXT_VERSION}'."
+            exit 1
+          fi
+
+          # Refresh lockfile so the immutable release commit carries an exact frozen-installable lockfile
+          pnpm install --no-frozen-lockfile
+
+          # Build & regenerate class-registration manifests and version files BEFORE validation runs
+          pnpm run build
+
+      - name: Commit to changeset-release branch and open/update Version Packages PR
+        env:
+          GH_TOKEN: ${{ secrets.MJ_GH_BOT_GITHUB_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          RELEASE_BRANCH="changeset-release/${TARGET_BRANCH}"
+          NEXT_VERSION="${{ steps.version.outputs.version }}"
+
+          git config user.name "MJ Release Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -B "$RELEASE_BRANCH"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::error::Version step produced no file changes."
+            exit 1
+          fi
+
+          git commit -m "chore(release): version packages (${NEXT_VERSION})"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          git push --force-with-lease origin "$RELEASE_BRANCH"
+
+          PR_TITLE="Version Packages (${TARGET_BRANCH}) — v${NEXT_VERSION}"
+          PR_BODY=$(cat <<EOF
+          ## Immutable Release Candidate — \`v${NEXT_VERSION}\`
+
+          This PR was prepared by \`.github/workflows/version.yml\` (Option A — Immutable Release Commit Invariant).
+          All package versions, \`pnpm-lock.yaml\`, and generated manifests are committed on this branch **before** \`release-gate.yml\` runs, so \`publish.yml\` publishes this exact verified SHA with zero post-validation mutations.
+
+          - **Target Branch:** \`${TARGET_BRANCH}\`
+          - **Source Branch:** \`${SOURCE_BRANCH}\`
+          - **Release Version:** \`${NEXT_VERSION}\`
+          - **Immutable Release SHA:** \`${HEAD_SHA}\`
+
+          ### Next Steps
+          1. Wait for **Release Gate Verdict & Attestation** (100% Unit + SQL/PG w/ \`RUN_MUTATION_TESTS=1\` + IT220 + All Rigs + Live Model) to pass on \`${HEAD_SHA}\`.
+          2. Run **Cut the Release** (\`.github/workflows/cut-release.yml\`) with \`expected_head_sha=${HEAD_SHA}\` (uses \`gh pr merge --merge --match-head-commit\`).
+          EOF
+          )
+
+          EXISTING_PR="$(gh pr list --base "$TARGET_BRANCH" --head "$RELEASE_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+            echo "Updated existing Version Packages PR #${EXISTING_PR} (SHA ${HEAD_SHA})."
+          else
+            gh pr create --base "$TARGET_BRANCH" --head "$RELEASE_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
+          fi

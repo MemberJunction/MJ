@@ -2,12 +2,23 @@ name: Unit Tests
 
 on:
   workflow_dispatch:
-  # Line branches run this gate too (process doc 5.2 rule 4): lts/* is what a publish
-  # ships from and what customers pin to, so a break discovered after merge is worse
-  # here than on next. The trigger lives on next so every candidate cut inherits it;
-  # lts/5 got it from a line-only commit (6937c7c050) and lts/6.1 was cut without it.
+  workflow_call:
+    inputs:
+      force_no_cache:
+        description: 'Force fresh execution of every unit test & test:types task (--force, no Turbo test cache replay).'
+        required: false
+        type: boolean
+        default: false
+      strict_no_tests:
+        description: 'Pass --passWithNoTests=false to Vitest so zero-test packages fail loudly.'
+        required: false
+        type: boolean
+        default: false
+  # Line branches and main run this gate too (process doc 5.2 rule 4): lts/* and main are what
+  # releases ship from and what customers pin to, so release PRs targeting main must also run
+  # the full sharded unit suite.
   pull_request:
-    branches: [next, 'lts/**']
+    branches: [next, main, 'lts/**']
     # No `paths:` filter, on purpose: `Run unit tests` is a required check in next-protect, and a
     # workflow skipped by a paths filter never reports its checks, so the PR would wait forever.
     # The path list lives in the `changes` job below instead; when nothing in it changed, the
@@ -669,7 +680,7 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref }}
         run: |
           FILTER=""
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" != "main" ]; then
             git fetch --no-tags origin "$PR_BASE_REF"
             CHANGED="$(git diff --name-only "origin/$PR_BASE_REF...HEAD")"
             if echo "$CHANGED" | grep -qE '^(package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml)$'; then
@@ -679,7 +690,7 @@ jobs:
               echo "PR scope — affected packages + dependents: $FILTER"
             fi
           else
-            echo "Event '${{ github.event_name }}' — running the FULL suite (backstop)."
+            echo "Event '${{ github.event_name }}' (base='${{ github.base_ref }}') — running the FULL suite."
           fi
           echo "turbo_filter=$FILTER" >> "$GITHUB_OUTPUT"
           if [ -z "$FILTER" ]; then
@@ -704,13 +715,18 @@ jobs:
         id: build
         env:
           TURBO_FILTER: ${{ steps.scope.outputs.turbo_filter }}
+          FORCE_NO_CACHE: ${{ inputs.force_no_cache == true && 'true' || 'false' }}
         run: |
+          FORCE_FLAG=""
+          if [ "$FORCE_NO_CACHE" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
           if [ -n "$TURBO_FILTER" ]; then
             npx turbo run build --log-order=stream "$TURBO_FILTER"
-            npx turbo run test:types "$TURBO_FILTER"
+            npx turbo run test:types $FORCE_FLAG "$TURBO_FILTER"
           else
             pnpm run build
-            npx turbo run test:types
+            npx turbo run test:types $FORCE_FLAG
           fi
 
       # Re-run leakage AFTER the build regenerated the manifests, and BEFORE the freshness
@@ -984,7 +1000,7 @@ jobs:
       # to `next`. Skipped on full-suite PR runs (is_full_suite == 'true') so PRs touching root
       # config, lockfiles, vitest presets, or test.yml always execute every test fresh.
       - name: Restore next test cache seed
-        if: github.event_name != 'pull_request' || needs.build.outputs.is_full_suite != 'true'
+        if: inputs.force_no_cache != true && (github.event_name != 'pull_request' || needs.build.outputs.is_full_suite != 'true')
         uses: actions/cache/restore@v6
         with:
           path: .turbo/test-seed
@@ -1036,6 +1052,8 @@ jobs:
         env:
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
           SHARD_SPLIT_PACKAGES: ${{ matrix.shard.splitPackages || '' }}
+          FORCE_NO_CACHE: ${{ inputs.force_no_cache == true && 'true' || 'false' }}
+          STRICT_NO_TESTS: ${{ inputs.strict_no_tests == true && 'true' || 'false' }}
         run: |
           # Via env, never interpolated into the script: package names must not reach the shell.
           FILTER_ARGS=()
@@ -1052,36 +1070,31 @@ jobs:
             echo "::error::Shard received no packages — the planner produced an empty shard, which it must never do."
             exit 1
           fi
-          echo "Shard ${{ matrix.shard.index }}/${{ matrix.shard.total }}: ${#FILTER_ARGS[@]} whole package(s), ${#SPLIT_SPECS[@]} split sub-shard(s)"
-          # --concurrency=2: paired with `maxWorkers: 2` in vitest.dom.shared.ts and vitest.shared.ts
-          # (under CI), each 4-vCPU shard runs at most 2 × 2 = 4 active Vitest workers — full CPU
-          # saturation with zero oversubscription and bounded DOM memory (~6 GB vs ~12 GB at
-          # concurrency=4). At --concurrency=4 with uncapped node workers, 4 concurrent packages
-          # spawned up to 16 workers on 4 vCPUs, inflating single-test wall time 2.5-3× and causing
-          # Vitest `Timeout calling "onTaskUpdate"` RPC errors and 60s test timeouts (run 45542108907).
-          # Tee into a log so the digest step below can read the vitest counters on failure.
-          # A step with no `shell:` runs as `bash -e {0}`, without pipefail, so the pipeline would
-          # exit with tee's status and a failed test task would leave the shard green.
+          echo "Shard ${{ matrix.shard.index }}/${{ matrix.shard.total }}: ${#FILTER_ARGS[@]} whole package(s), ${#SPLIT_SPECS[@]} split sub-shard(s) (force=${FORCE_NO_CACHE}, strict_no_tests=${STRICT_NO_TESTS})"
           set -o pipefail
           : > /tmp/shard-test.log
-          # --continue, and no early exit between the whole-package run and the split runs: a red
-          # shard must still run EVERY task it was given, so one failure cannot hide others (or
-          # leave a split half like ng-conversations --shard=1/2 never run). The step still fails
-          # at the end if any run failed.
+          FORCE_ARGS=()
+          if [ "$FORCE_NO_CACHE" = "true" ]; then
+            FORCE_ARGS+=(--force)
+          fi
           STATUS=0
           if [ ${#FILTER_ARGS[@]} -gt 0 ]; then
-            npx turbo run test --continue --concurrency=2 "${FILTER_ARGS[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+            if [ "$STRICT_NO_TESTS" = "true" ]; then
+              npx turbo run test --continue --concurrency=2 "${FORCE_ARGS[@]}" "${FILTER_ARGS[@]}" -- --passWithNoTests=false 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+            else
+              npx turbo run test --continue --concurrency=2 "${FORCE_ARGS[@]}" "${FILTER_ARGS[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+            fi
           fi
-          # A split package builds its dependency graph first WITHOUT pass-through args, then runs
-          # only its own test task. turbo hashes `-- --shard=j/k` into EVERY task of the run, so
-          # `turbo run test --filter=pkg -- --shard=…` missed the cache on all ~80 dependency
-          # builds and recompiled them (run 45512966433: 81/81 misses, 8m40s for a 219s suite).
           for spec in "${SPLIT_SPECS[@]}"; do
             pkg="${spec%:*}"
             shard_arg="${spec##*:}"
             echo "Running split package ${pkg} (--shard=${shard_arg})..."
             if npx turbo run build --filter="$pkg" 2>&1 | tee -a /tmp/shard-test.log; then
-              npx turbo run test --continue --only --filter="$pkg" -- --shard="$shard_arg" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+              if [ "$STRICT_NO_TESTS" = "true" ]; then
+                npx turbo run test --continue --only "${FORCE_ARGS[@]}" --filter="$pkg" -- --shard="$shard_arg" --passWithNoTests=false 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+              else
+                npx turbo run test --continue --only "${FORCE_ARGS[@]}" --filter="$pkg" -- --shard="$shard_arg" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+              fi
             else
               STATUS=1
             fi
