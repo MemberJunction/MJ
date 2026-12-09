@@ -1,8 +1,11 @@
 import '@memberjunction/ai-agents';
-import { ProviderRubricEngine } from '@memberjunction/rubrics';
+import { ProviderRubricEngine, RubricContentRegistry } from '@memberjunction/rubrics';
 import type { OracleConfig, OracleInput, OracleResult } from '../types';
 import type { IOracle } from './IOracle';
 import { RenderJudgeEvidence, type JudgeOutputEvidence } from '../utils/judge-evidence';
+
+/** Default subject character budget matching `@memberjunction/rubrics` `RUBRIC_SUBJECT_BUDGET`. */
+const DEFAULT_RUBRIC_SUBJECT_BUDGET = 24_000;
 
 export interface RubricOracleEngine {
     EvaluateRecord(input: {
@@ -20,6 +23,8 @@ export interface RubricOracleEngine {
         score: number | null;
         outcome: string | null;
         displayScore?: number | null;
+        costUSD?: number | null;
+        metadata?: Record<string, unknown>;
         criteria: { key: string; normalizedScore: number | null; rationale?: string }[];
     }>;
 }
@@ -36,7 +41,14 @@ export class RubricOracle implements IOracle {
     public constructor(private readonly engine?: RubricOracleEngine) {}
 
     public async evaluate(input: OracleInput, config: OracleConfig): Promise<OracleResult> {
-        const settings = config as { rubricId?: string; rubricVersionId?: string; passThreshold?: number; versionLabel?: string; evaluator?: unknown };
+        const settings = config as {
+            rubricId?: string;
+            rubricVersionId?: string;
+            passThreshold?: number;
+            versionLabel?: string;
+            evaluator?: { SubjectBudget?: number; [key: string]: unknown };
+            contentShaper?: string;
+        };
         const provider = input.provider;
         const engine = this.engine ?? (provider ? ProviderRubricEngine(provider, input.contextUser) : undefined);
         if (!engine) {
@@ -45,6 +57,28 @@ export class RubricOracle implements IOracle {
         if (!input.testRunId) {
             return { oracleType: this.type, passed: false, score: 0, message: 'subject not found or not readable' };
         }
+
+        let content: { text?: string; data?: Record<string, unknown> };
+        if (settings.contentShaper) {
+            if (!RubricContentRegistry.Instance.Has(settings.contentShaper)) {
+                return {
+                    oracleType: this.type,
+                    passed: false,
+                    score: 0,
+                    message: `Rubric content shaper not registered: ${settings.contentShaper}`,
+                };
+            }
+            content = RubricContentRegistry.Instance.Shape(
+                settings.contentShaper,
+                input as unknown as Record<string, unknown>,
+            );
+        } else {
+            const subjectBudget = typeof settings.evaluator?.SubjectBudget === 'number' && settings.evaluator.SubjectBudget > 0
+                ? settings.evaluator.SubjectBudget
+                : DEFAULT_RUBRIC_SUBJECT_BUDGET;
+            content = RubricOracleContent(input, subjectBudget);
+        }
+
         const result = await engine.EvaluateRecord({
             rubricId: settings.rubricId,
             versionId: settings.rubricVersionId,
@@ -54,11 +88,17 @@ export class RubricOracle implements IOracle {
             contextRecordId: input.test?.ID,
             passThreshold: settings.passThreshold ?? null,
             evaluatorConfig: settings.evaluator,
-            content: RubricOracleContent(input),
+            content,
         });
         const passed = result.outcome === 'Passed' || result.outcome === 'Scored';
         const label = settings.versionLabel ?? settings.rubricVersionId ?? 'published';
         const shown = result.displayScore ?? result.score ?? 0;
+        const resultRecord = result as { costUSD?: number | null; metadata?: Record<string, unknown> };
+        const judgeCostUSD = typeof resultRecord.costUSD === 'number'
+            ? resultRecord.costUSD
+            : typeof resultRecord.metadata?.CostUSD === 'number'
+                ? resultRecord.metadata.CostUSD
+                : undefined;
         return {
             oracleType: this.type,
             passed,
@@ -68,6 +108,7 @@ export class RubricOracle implements IOracle {
                 RubricEvaluationID: result.evaluationId,
                 RubricVersionLabel: label,
                 Outcome: result.outcome,
+                ...(judgeCostUSD !== undefined ? { CostUSD: judgeCostUSD } : {}),
                 Criteria: result.criteria.map(item => ({
                     Key: item.key,
                     Name: item.key,
@@ -79,8 +120,17 @@ export class RubricOracle implements IOracle {
     }
 }
 
-/** The output the driver already has. The test-run row is not saved until later. */
-export function RubricOracleContent(input: { test?: { InputDefinition?: unknown }; expectedOutput?: unknown; actualOutput?: unknown; judgeEvidence?: JudgeOutputEvidence }): { text?: string; data: Record<string, unknown> } {
+/**
+ * The output the driver already has. The test-run row is not saved until later.
+ *
+ * Orders `expectedOutput` before `actualOutput` and caps evidence `text` to the budget left after
+ * `expectedOutput` + `input`, so a large payload never pushes the reference answer past the prompt
+ * subject budget (G-B).
+ */
+export function RubricOracleContent(
+    input: { test?: { InputDefinition?: unknown }; expectedOutput?: unknown; actualOutput?: unknown; judgeEvidence?: JudgeOutputEvidence },
+    subjectBudget: number = DEFAULT_RUBRIC_SUBJECT_BUDGET,
+): { text?: string; data: Record<string, unknown> } {
     // Labeled evidence (message + payload + artifacts) is the fuller picture when the driver has it.
     let text: string | undefined = input.judgeEvidence ? RenderJudgeEvidence(input.judgeEvidence) : undefined;
     if (!text && typeof input.actualOutput === 'string') text = input.actualOutput;
@@ -90,11 +140,26 @@ export function RubricOracleContent(input: { test?: { InputDefinition?: unknown 
         else if (typeof obj.response === 'string') text = obj.response;
         else if (typeof obj.text === 'string') text = obj.text;
     }
+
+    const budget = Number.isFinite(subjectBudget) && subjectBudget > 0 ? Math.floor(subjectBudget) : DEFAULT_RUBRIC_SUBJECT_BUDGET;
+    const priorityData = {
+        input: input.test?.InputDefinition,
+        expectedOutput: input.expectedOutput,
+    };
+    const reservedForExpected = JSON.stringify(priorityData).length + 600;
+    const maxEvidenceChars = Math.max(0, budget - reservedForExpected);
+    if (text && text.length > maxEvidenceChars) {
+        const truncationNote = '\n[evidence truncated to preserve expectedOutput]';
+        text = maxEvidenceChars > truncationNote.length
+            ? text.slice(0, maxEvidenceChars - truncationNote.length) + truncationNote
+            : text.slice(0, maxEvidenceChars);
+    }
+
     return {
         text,
         data: {
-            input: input.test?.InputDefinition,
             expectedOutput: input.expectedOutput,
+            input: input.test?.InputDefinition,
             actualOutput: input.actualOutput,
         },
     };

@@ -376,9 +376,10 @@ export class AgentEvalDriver extends BaseTestDriver {
 
             // Note: Bidirectional linking already happened via onAgentRunCreated callback
 
-            // Get final agent run and output
+            // Get final agent run and output (persist capped final payload for re-judging/debugging, G-I)
             const finalAgentRun = agentRuns[agentRuns.length - 1];
-            const actualOutput = this.extractAgentOutput(finalAgentRun);
+            const finalOutputPayload = turnResults[turnResults.length - 1]?.outputPayload;
+            const actualOutput = this.extractAgentOutput(finalAgentRun, finalOutputPayload);
 
             // Run oracles
             this.logToTestRun(context, 'info', 'Running oracles for evaluation');
@@ -400,8 +401,14 @@ export class AgentEvalDriver extends BaseTestDriver {
             const passedChecks = oracleResults.filter(r => r.passed).length;
             const totalChecks = oracleResults.length;
 
-            // Calculate total cost and duration across all turns
-            const totalCost = turnResults.reduce((sum, tr) => sum + (tr.cost || 0), 0);
+            // Calculate total cost across turns, optional external payload cost, and oracle/judge costs (G-I)
+            const turnCost = turnResults.reduce((sum, tr) => sum + (tr.cost || 0), 0);
+            const externalCost = this.extractExternalCost(finalOutputPayload);
+            const oracleCost = oracleResults.reduce((sum, or) => {
+                const c = (or.details as Record<string, unknown> | undefined)?.CostUSD;
+                return sum + (typeof c === 'number' && Number.isFinite(c) && c > 0 ? c : 0);
+            }, 0);
+            const totalCost = turnCost + externalCost + oracleCost;
             const durationMs = turnResults.reduce((sum, tr) => sum + (tr.durationMs || 0), 0);
 
             // Build result
@@ -819,16 +826,49 @@ export class AgentEvalDriver extends BaseTestDriver {
 
 
     /**
-     * Extract agent output from agent run.
+     * Extract agent output from agent run, including a capped copy of the final payload
+     * so stored Test Runs can be debugged and re-judged (G-I).
      * @private
      */
-    private extractAgentOutput(agentRun: MJAIAgentRunEntity): Record<string, unknown> {
-        return {
+    private extractAgentOutput(
+        agentRun: MJAIAgentRunEntity,
+        outputPayload?: Record<string, unknown>
+    ): Record<string, unknown> {
+        const output: Record<string, unknown> = {
             status: agentRun.Status,
             success: agentRun.Success,
             errorMessage: agentRun.ErrorMessage,
             conversationId: agentRun.ConversationID
         };
+        if (outputPayload && Object.keys(outputPayload).length > 0) {
+            output.payload = this.capPersistedPayload(outputPayload);
+        }
+        return output;
+    }
+
+    /** Caps a persisted payload at 32 KB serialized so TestRun.ActualOutputData stays bounded. */
+    private capPersistedPayload(payload: Record<string, unknown>): Record<string, unknown> {
+        const MAX_CHARS = 32_000;
+        try {
+            const serialized = JSON.stringify(payload);
+            if (serialized.length <= MAX_CHARS) {
+                return payload;
+            }
+            return {
+                _truncated: true,
+                _originalLength: serialized.length,
+                _preview: serialized.slice(0, MAX_CHARS - 200),
+            };
+        } catch {
+            return { _truncated: true, _error: 'Payload could not be serialized' };
+        }
+    }
+
+    /** Reads an optional external cost reported by a remote agent (e.g. Skip) on its final payload. */
+    private extractExternalCost(payload?: Record<string, unknown>): number {
+        if (!payload) return 0;
+        const candidate = payload.externalCostUSD ?? payload.costUSD ?? payload.totalCost;
+        return typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0 ? candidate : 0;
     }
 
     /**
@@ -1123,6 +1163,13 @@ export class AgentEvalDriver extends BaseTestDriver {
             const oracle = context.oracleRegistry.get(oracleConfig.type);
             if (!oracle) {
                 this.logError(`Oracle not found: ${oracleConfig.type}`);
+                // Never pass silently when a configured oracle is missing (G-J).
+                oracleResults.push({
+                    oracleType: oracleConfig.type,
+                    passed: false,
+                    score: 0,
+                    message: `Oracle not registered: ${oracleConfig.type}`,
+                });
                 continue;
             }
 
@@ -1188,6 +1235,13 @@ export class AgentEvalDriver extends BaseTestDriver {
             const oracle = context.oracleRegistry.get(oracleConfig.type);
             if (!oracle) {
                 this.logError(`Oracle not found: ${oracleConfig.type}`);
+                // Never pass silently when a configured oracle is missing (G-J).
+                oracleResults.push({
+                    oracleType: oracleConfig.type,
+                    passed: false,
+                    score: 0,
+                    message: `Oracle not registered: ${oracleConfig.type}`,
+                });
                 continue;
             }
 
