@@ -2,6 +2,29 @@ import { describe, it, expect } from 'vitest';
 import { ENCRYPTED_SENTINEL } from '@memberjunction/global';
 import { EntityInfo, FieldPermissionAccess } from '../generic/entityInfo';
 import { UserInfo, UserRoleInfo } from '../generic/securityInfo';
+import { ProviderBase } from '../generic/providerBase';
+import {
+    DatasetItemFilterType,
+    DatasetResultType,
+    DatasetStatusResultType,
+    EntityMergeOptions,
+    EntityRecordNameInput,
+    EntityRecordNameResult,
+    ILocalStorageProvider,
+    IMetadataProvider,
+    PotentialDuplicateRequest,
+    PotentialDuplicateResponse,
+    ProviderType,
+    RecordDependency,
+    RecordMergeRequest,
+    RecordMergeResult,
+    RunQueryResult,
+    RunViewResult,
+} from '../generic/interfaces';
+import { CompositeKey } from '../generic/compositeKey';
+import { QueryExecutionSpec } from '../generic/queryExecutionSpec';
+import { TransactionGroupBase } from '../generic/transactionGroup';
+import { RunViewParams } from '../views/runView';
 import {
     RecordChangeFieldSecurityProjector,
     RecordChangesEntityName,
@@ -390,5 +413,220 @@ describe('RecordChangeFieldSecurityProjector read-time encrypted field masking',
         ]);
 
         expect('ChangesJSON' in projected).toBe(false);
+    });
+});
+
+class NarrowFieldsRunViewProvider extends ProviderBase {
+    public CapturedSingleFields: string[] | undefined;
+    public CapturedBatchFields: (string[] | undefined)[] = [];
+    public TrustCache = true;
+    private readonly _entities: EntityInfo[];
+    private readonly _rows: Record<string, unknown>[];
+    private readonly _localStorage: ILocalStorageProvider = {
+        async GetItem() { return null; },
+        async SetItem() { /* noop */ },
+        async Remove() { /* noop */ },
+        async ClearCategory() { /* noop */ },
+        async GetCategoryKeys() { return []; },
+    };
+
+    constructor(entities: EntityInfo[], rows: Record<string, unknown>[]) {
+        super();
+        this._entities = entities;
+        this._rows = rows;
+    }
+
+    public override get Entities(): EntityInfo[] { return this._entities; }
+    public override EntityByName(name: string): EntityInfo | undefined {
+        return this._entities.find(e => e.Name.trim().toLowerCase() === name?.trim().toLowerCase());
+    }
+    public override EntityByID(id: string): EntityInfo | undefined {
+        return this._entities.find(e => e.ID?.trim().toLowerCase() === id?.trim().toLowerCase());
+    }
+    protected override get TrustLocalCacheCompletely(): boolean { return this.TrustCache; }
+
+    private selectColumns(fields: string[] | undefined): Record<string, unknown>[] {
+        if (!fields || fields.length === 0) {
+            return this._rows.map(r => ({ ...r }));
+        }
+        const wanted = new Set(fields.map(f => f.trim().toLowerCase()));
+        wanted.add('id');
+        return this._rows.map(row => {
+            const out: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(row)) {
+                if (wanted.has(k.trim().toLowerCase())) {
+                    out[k] = v;
+                }
+            }
+            return out;
+        });
+    }
+
+    protected async InternalRunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+        this.CapturedSingleFields = params.Fields ? [...params.Fields] : undefined;
+        const rows = this.selectColumns(params.Fields) as T[];
+        return {
+            Success: true,
+            Results: rows,
+            TotalRowCount: rows.length,
+            ExecutionTime: 1,
+            RowCount: rows.length,
+            UserViewRunID: '',
+            ErrorMessage: '',
+        };
+    }
+
+    protected async InternalRunViews<T>(params: RunViewParams[]): Promise<RunViewResult<T>[]> {
+        this.CapturedBatchFields = params.map(p => (p.Fields ? [...p.Fields] : undefined));
+        return params.map(p => {
+            const rows = this.selectColumns(p.Fields) as T[];
+            return {
+                Success: true,
+                Results: rows,
+                TotalRowCount: rows.length,
+                ExecutionTime: 1,
+                RowCount: rows.length,
+                UserViewRunID: '',
+                ErrorMessage: '',
+            };
+        });
+    }
+
+    override get PlatformKey() { return 'sqlserver' as const; }
+    protected get AllowRefresh(): boolean { return false; }
+    public get ProviderType(): ProviderType { return 'Database'; }
+    public get DatabaseConnection(): object { return {}; }
+    protected async InternalGetEntityRecordName(): Promise<string> { return ''; }
+    protected async InternalGetEntityRecordNames(_i: EntityRecordNameInput[]): Promise<EntityRecordNameResult[]> { return []; }
+    public async GetRecordFavoriteStatus(): Promise<boolean> { return false; }
+    public async SetRecordFavoriteStatus(): Promise<void> { /* noop */ }
+    protected async InternalRunQuery(): Promise<RunQueryResult> { return { Success: true, Results: [], Fields: [] }; }
+    protected async InternalRunQueries(): Promise<RunQueryResult[]> { return []; }
+    protected async InternalExecuteQueryFromSpec(_s: QueryExecutionSpec, _u?: UserInfo): Promise<RunQueryResult> { throw new Error('n/a'); }
+    protected async GetCurrentUser(): Promise<UserInfo> { return makeUser(); }
+    public async GetRecordDependencies(): Promise<RecordDependency[]> { return []; }
+    public async GetRecordDuplicates(_r: PotentialDuplicateRequest): Promise<PotentialDuplicateResponse> {
+        return { EntityName: '', PrimaryKey: new CompositeKey(), DuplicateRunDetailMatchRecords: [] };
+    }
+    public async MergeRecords(_r: RecordMergeRequest, _u?: UserInfo, _o?: EntityMergeOptions): Promise<RecordMergeResult> {
+        return { Success: false, OverallStatus: 'Error', RecordMergeLogID: '', RecordStatus: [], Request: _r, KeyValueOfSurvivingRecord: new CompositeKey() };
+    }
+    public async GetDatasetByName(): Promise<DatasetResultType> {
+        return { Success: false, Status: 'Error', Results: [], LatestUpdateDate: new Date(), EntityUpdateDates: [] };
+    }
+    public async GetDatasetStatusByName(): Promise<DatasetStatusResultType> {
+        return { Success: false, Status: 'Error', Results: [], LatestUpdateDate: new Date(), EntityUpdateDates: [] };
+    }
+    public get InstanceConnectionString(): string { return 'rc-narrow-fields-test'; }
+    public async CreateTransactionGroup(): Promise<TransactionGroupBase> { return {} as TransactionGroupBase; }
+    get LocalStorageProvider(): ILocalStorageProvider { return this._localStorage; }
+    protected get Metadata(): IMetadataProvider { return {} as IMetadataProvider; }
+}
+
+describe('ProviderBase RunView on MJ: Record Changes with narrow Fields omitting EntityID', () => {
+    const projectChangesJSON = JSON.stringify({
+        Title: { field: 'Title', oldValue: 'Alpha', newValue: 'Beta' },
+    });
+    const secretChangesJSON = JSON.stringify({
+        AccessToken: { field: 'AccessToken', oldValue: 'old-plain', newValue: 'new-plain' },
+        Name: { field: 'Name', oldValue: 'A', newValue: 'B' },
+    });
+
+    const sampleRows = [
+        {
+            ID: 'rc-proj',
+            EntityID: PROJECTS_ENTITY_ID,
+            UserID: 'u-1',
+            Type: 'Update',
+            ChangesJSON: projectChangesJSON,
+        },
+        {
+            ID: 'rc-secret',
+            EntityID: INTEGRATIONS_ENTITY_ID,
+            UserID: 'u-1',
+            Type: 'Update',
+            ChangesJSON: secretChangesJSON,
+        },
+    ];
+
+    it('preserves non-encrypted ChangesJSON, masks encrypted ChangesJSON, and strips injected EntityID on BypassCache narrow Fields', async () => {
+        const provider = new NarrowFieldsRunViewProvider(
+            [integrationsEntity(false), projectsEntity(), recordChangesEntity()],
+            sampleRows,
+        );
+        const result = await provider.RunView<Record<string, unknown>>(
+            {
+                EntityName: RecordChangesEntityName,
+                Fields: ['UserID', 'Type', 'ChangesJSON'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            makeUser(),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(provider.CapturedBatchFields[0]).toContain('EntityID');
+        expect(result.Results).toHaveLength(2);
+
+        const projRow = result.Results[0];
+        expect(projRow.ChangesJSON).toBe(projectChangesJSON);
+        expect('EntityID' in projRow).toBe(false);
+
+        const secretRow = result.Results[1];
+        expect(JSON.parse(secretRow.ChangesJSON as string)).toEqual({
+            AccessToken: { field: 'AccessToken', oldValue: ENCRYPTED_SENTINEL, newValue: ENCRYPTED_SENTINEL },
+            Name: { field: 'Name', oldValue: 'A', newValue: 'B' },
+        });
+        expect('EntityID' in secretRow).toBe(false);
+    });
+
+    it('preserves non-encrypted ChangesJSON and masks encrypted ChangesJSON on single-view CacheLocal: false narrow Fields', async () => {
+        const provider = new NarrowFieldsRunViewProvider(
+            [integrationsEntity(false), projectsEntity(), recordChangesEntity()],
+            sampleRows,
+        );
+        const result = await provider.RunView<Record<string, unknown>>(
+            {
+                EntityName: RecordChangesEntityName,
+                Fields: ['UserID', 'Type', 'ChangesJSON'],
+                ResultType: 'simple',
+                CacheLocal: false,
+            },
+            makeUser(),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(provider.CapturedSingleFields).toContain('EntityID');
+
+        const projRow = result.Results[0];
+        expect(projRow.ChangesJSON).toBe(projectChangesJSON);
+        expect('EntityID' in projRow).toBe(false);
+
+        const secretRow = result.Results[1];
+        expect(JSON.parse(secretRow.ChangesJSON as string)).toEqual({
+            AccessToken: { field: 'AccessToken', oldValue: ENCRYPTED_SENTINEL, newValue: ENCRYPTED_SENTINEL },
+            Name: { field: 'Name', oldValue: 'A', newValue: 'B' },
+        });
+        expect('EntityID' in secretRow).toBe(false);
+    });
+
+    it('does not inject EntityID when narrow Fields omits all payload columns', async () => {
+        const provider = new NarrowFieldsRunViewProvider(
+            [integrationsEntity(false), projectsEntity(), recordChangesEntity()],
+            sampleRows,
+        );
+        const result = await provider.RunView<Record<string, unknown>>(
+            {
+                EntityName: RecordChangesEntityName,
+                Fields: ['UserID', 'Type'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            makeUser(),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(provider.CapturedBatchFields[0]).not.toContain('EntityID');
+        expect('EntityID' in result.Results[0]).toBe(false);
     });
 });
