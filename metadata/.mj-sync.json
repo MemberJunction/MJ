@@ -105,6 +105,7 @@
     "graph-permissions",
     "row-level-security-filters",
     "entity-permissions",
+    "entity-access-policies",
     "widget-instances",
     "remote-operation-categories",
     "remote-operations",

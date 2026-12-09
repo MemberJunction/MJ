@@ -377,15 +377,22 @@ function qTbl(platform: DatabasePlatform, schemaName: string, tableName: string,
  * record keys to match `CanonicalizeRecordKeyAndUUID` (trimming canonical whitespace, stripping
  * `'ID|<uuid>'`, lowercasing, and SHA-256 hashing `> 350`-byte keys).
  */
-function buildCanonicalRecordKeySql(platform: DatabasePlatform, rawExpr: string): string {
+function buildCanonicalRecordKeySql(
+    platform: DatabasePlatform,
+    rawExpr: string,
+    skipUuidPrefixCheck = false
+): string {
     if (platform === 'postgresql') {
         const textExpr = `(${rawExpr})::text`;
         const trimmed = `btrim(${textExpr}, E' \\t\\r\\n\\f\\v\\u00a0')`;
         const norm = `lower(${trimmed})`;
+        const uuidWhen = skipUuidPrefixCheck
+            ? ''
+            : `WHEN ${trimmed} ~* '^ID\\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ` +
+              `THEN lower(substring(${trimmed}, 4, 36)) `;
         return (
             `(CASE ` +
-            `WHEN ${trimmed} ~* '^ID\\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ` +
-            `THEN lower(substring(${trimmed}, 4, 36)) ` +
+            uuidWhen +
             `WHEN octet_length(convert_to(${norm}, 'UTF8')) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} ` +
             `THEN ${norm} ` +
             `ELSE 'sha256:' || encode(sha256(convert_to(${norm}, 'UTF8')), 'hex') ` +
@@ -396,10 +403,13 @@ function buildCanonicalRecordKeySql(platform: DatabasePlatform, rawExpr: string)
     const textExpr = `CONVERT(NVARCHAR(MAX), ${rawExpr})`;
     const trimmed = `TRIM(N' ' + NCHAR(9) + NCHAR(10) + NCHAR(11) + NCHAR(12) + NCHAR(13) + NCHAR(160) FROM ${textExpr})`;
     const norm = `LOWER(${trimmed})`;
+    const uuidWhen = skipUuidPrefixCheck
+        ? ''
+        : `WHEN LEN(${trimmed}) = 39 AND UPPER(LEFT(${trimmed}, 3)) = N'ID|' AND TRY_CONVERT(UNIQUEIDENTIFIER, SUBSTRING(${trimmed}, 4, 36)) IS NOT NULL ` +
+          `THEN LOWER(CONVERT(NVARCHAR(36), TRY_CONVERT(UNIQUEIDENTIFIER, SUBSTRING(${trimmed}, 4, 36)))) `;
     return (
         `(CASE ` +
-        `WHEN LEN(${trimmed}) = 39 AND UPPER(LEFT(${trimmed}, 3)) = N'ID|' AND TRY_CONVERT(UNIQUEIDENTIFIER, SUBSTRING(${trimmed}, 4, 36)) IS NOT NULL ` +
-        `THEN LOWER(CONVERT(NVARCHAR(36), TRY_CONVERT(UNIQUEIDENTIFIER, SUBSTRING(${trimmed}, 4, 36)))) ` +
+        uuidWhen +
         `WHEN DATALENGTH(${norm}) <= ${RECORD_ACCESS_KEY_MAX_LENGTH} ` +
         `THEN CONVERT(NVARCHAR(${RECORD_ACCESS_KEY_MAX_LENGTH}), ${norm}) ` +
         `WHEN LEN(${norm}) > ${RECORD_ACCESS_KEY_MAX_LENGTH} AND PATINDEX(N'%[' + NCHAR(128) + N'-' + NCHAR(65535) + N']%', ${norm} COLLATE Latin1_General_100_BIN2) = 0 ` +
@@ -926,6 +936,31 @@ function capabilityColumn(op: RecordGrantAccessOperation): 'CanRead' | 'CanUpdat
     }
 }
 
+function buildGrantPrincipalOrBroadcastCondition(
+    platform: DatabasePlatform,
+    coreSchema: string,
+    ragAlias: string,
+    uepAlias: string
+): string {
+    const rag = (c: string): string => qCol(platform, ragAlias, c);
+    const uep = (c: string): string => qCol(platform, uepAlias, c);
+    return (
+        `(\n` +
+        `    ${indentLines(buildBroadcastCondition(platform, coreSchema, ragAlias), 4).trimStart()}\n` +
+        `    OR EXISTS (\n` +
+        `        SELECT 1\n` +
+        `        FROM ${qTbl(platform, coreSchema, 'UserEffectivePrincipal', uepAlias)}\n` +
+        `        WHERE ${uep('UserID')} = '{{UserID}}'\n` +
+        `          AND ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
+        `          AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
+        `          AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
+        `          AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
+        `          AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `    )\n` +
+        `)`
+    );
+}
+
 function buildBroadcastCondition(
     platform: DatabasePlatform,
     coreSchema: string,
@@ -956,6 +991,56 @@ function indentLines(text: string, spaces: number): string {
         .split('\n')
         .map((line) => (line.length > 0 ? `${pad}${line}` : line))
         .join('\n');
+}
+
+/**
+ * Collapses redundant multi-line indentation and consecutive whitespace outside SQL string literals
+ * to single spaces so compiled RLS predicates stay compact and well under SQL Server query-plan
+ * memory limits (preventing Msg 8623 on nested views like `vwArtifactVersions`).
+ */
+function compactGeneratedSql(sql: string): string {
+    const out: string[] = [];
+    let i = 0;
+    let pendingSpace = false;
+    while (i < sql.length) {
+        const ch = sql[i];
+        if (ch === "'") {
+            if (pendingSpace && out.length > 0) {
+                out.push(' ');
+            }
+            pendingSpace = false;
+            const start = i;
+            i++;
+            while (i < sql.length) {
+                if (sql[i] === "'" && sql[i + 1] === "'") {
+                    i += 2;
+                } else if (sql[i] === "'") {
+                    i++;
+                    break;
+                } else {
+                    i++;
+                }
+            }
+            out.push(sql.slice(start, i));
+            continue;
+        }
+        if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+            pendingSpace = true;
+            i++;
+            continue;
+        }
+        if (pendingSpace && out.length > 0) {
+            const prev = out[out.length - 1];
+            const prevLast = prev[prev.length - 1];
+            if (prevLast !== '(' && ch !== ')' && ch !== ',') {
+                out.push(' ');
+            }
+        }
+        pendingSpace = false;
+        out.push(ch);
+        i++;
+    }
+    return out.join('');
 }
 
 /** Formats `-- @mj-rls-template-hash: <hash>` for SQL DDL scripts and verification logs. */
@@ -1324,59 +1409,95 @@ function buildPolymorphicPredicateForPlatform(
 
     // Junction links (`IsJunctionLinkAnchor`) have no direct grants on themselves — only their linked target (and optional RequiredReadableTargetSpec) determines visibility.
     if (!spec.IsJunctionLinkAnchor && !spec.SkipDirectGrants) {
-        // Direct anchor RecordAccessGrant principal seek (`IN (SELECT ...)` prevents inner `rag.ID` shadowing outer `ID`)
-        branches.push(
-            `${pkExpr} IN (\n` +
-                `    SELECT ${rag('RecordUUID')}\n` +
-                `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
-                `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
-                `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
-                `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-                `    WHERE ${rag('EntityID')} = ${anchorEntityIdLit}\n` +
-                `      AND ${rag('RecordUUID')} IS NOT NULL\n` +
-                `      AND ${uep('UserID')} = '{{UserID}}'\n` +
-                `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
-                `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
-                `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
-                `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
-                `)`
-        );
-
-        if (spec.UseContainmentOnAnchor) {
+        if (outerAlias) {
+            // Correlated nested target (`a_f`, `c_f`, `ra_a`): outer PK is already bound, so merge
+            // principal + broadcast into a single EntityID+RecordUUID index seek per tier.
+            branches.push(
+                `EXISTS (\n` +
+                    `    SELECT 1\n` +
+                    `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
+                    `    WHERE ${rag('EntityID')} = ${anchorEntityIdLit}\n` +
+                    `      AND ${rag('RecordUUID')} = ${pkExpr}\n` +
+                    `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
+                    `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+                    `      AND ${indentLines(buildGrantPrincipalOrBroadcastCondition(platform, coreSchema, 'rag', 'uep'), 6).trimStart()}\n` +
+                    `)`
+            );
+            if (spec.UseContainmentOnAnchor) {
+                branches.push(
+                    `EXISTS (\n` +
+                        `    SELECT 1\n` +
+                        `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
+                        `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
+                        `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
+                        `       AND ${rag('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
+                        `    WHERE ${rhcP('EntityID')} = ${anchorEntityIdLit}\n` +
+                        `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+                        `      AND ${rhcP('DescendantUUID')} = ${pkExpr}\n` +
+                        `      AND ${rhcP('Depth')} > 0\n` +
+                        `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
+                        `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+                        `      AND ${indentLines(buildGrantPrincipalOrBroadcastCondition(platform, coreSchema, 'rag', 'uep'), 6).trimStart()}\n` +
+                        `)`
+                );
+            }
+        } else {
+            // Direct anchor RecordAccessGrant principal seek (`IN (SELECT ...)` prevents inner `rag.ID` shadowing outer `ID`)
             branches.push(
                 `${pkExpr} IN (\n` +
-                    `    SELECT ${rhcP('DescendantUUID')}\n` +
-                    `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
-                    `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
-                    `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
-                    `       AND ${rag('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
-                    `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
+                    `    SELECT ${rag('RecordUUID')}\n` +
+                    `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
+                    `    INNER JOIN ${qTbl(platform, coreSchema, 'UserEffectivePrincipal', 'uep')}\n` +
                     `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
                     `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-                    `    WHERE ${rhcP('EntityID')} = ${anchorEntityIdLit}\n` +
-                    `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
-                    `      AND ${rhcP('Depth')} > 0\n` +
-                    `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
+                    `    WHERE ${rag('EntityID')} = ${anchorEntityIdLit}\n` +
+                    `      AND ${rag('RecordUUID')} IS NOT NULL\n` +
                     `      AND ${uep('UserID')} = '{{UserID}}'\n` +
+                    `      AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(platform)})\n` +
+                    `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                     `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
                     `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
                     `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
                     `)`
             );
-        }
 
-        // Sibling broadcast EXISTS (Everyone / Public) — kept separate from vwUserEffectivePrincipals for B-tree seek efficiency
-        branches.push(
-            `${pkExpr} IN (\n` +
-                `    SELECT ${ragB('RecordUUID')}\n` +
-                `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
-                `    WHERE ${ragB('EntityID')} = ${anchorEntityIdLit}\n` +
-                `      AND ${ragB('RecordUUID')} IS NOT NULL\n` +
-                `      AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
-                `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
-                `      AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 6).trimStart()}\n` +
-                `)`
-        );
+            if (spec.UseContainmentOnAnchor) {
+                branches.push(
+                    `${pkExpr} IN (\n` +
+                        `    SELECT ${rhcP('DescendantUUID')}\n` +
+                        `    FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
+                        `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
+                        `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
+                        `       AND ${rag('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
+                        `    INNER JOIN ${qTbl(platform, coreSchema, 'UserEffectivePrincipal', 'uep')}\n` +
+                        `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
+                        `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
+                        `    WHERE ${rhcP('EntityID')} = ${anchorEntityIdLit}\n` +
+                        `      AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+                        `      AND ${rhcP('Depth')} > 0\n` +
+                        `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
+                        `      AND ${uep('UserID')} = '{{UserID}}'\n` +
+                        `      AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(platform)})\n` +
+                        `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
+                        `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
+                        `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+                        `)`
+                );
+            }
+
+            // Sibling broadcast EXISTS (Everyone / Public) — kept separate from UserEffectivePrincipal for B-tree seek efficiency
+            branches.push(
+                `${pkExpr} IN (\n` +
+                    `    SELECT ${ragB('RecordUUID')}\n` +
+                    `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
+                    `    WHERE ${ragB('EntityID')} = ${anchorEntityIdLit}\n` +
+                    `      AND ${ragB('RecordUUID')} IS NOT NULL\n` +
+                    `      AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
+                    `      AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
+                    `      AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 6).trimStart()}\n` +
+                    `)`
+            );
+        }
     }
 
     const linkBranch = buildPolymorphicLinkPropagationBranch(spec, platform, coreSchema, pkExpr, outerAlias, op, capCol);
@@ -1527,38 +1648,20 @@ function buildExtraAccessBranch(
         const coreSchema = branch.CoreSchema?.trim() || defaultCoreSchema;
         const tgt = (c: string): string => qCol(platform, branch.TargetAlias, c);
         const rag = (c: string): string => qCol(platform, 'rag', c);
-        const uep = (c: string): string => qCol(platform, 'uep', c);
-        const ragB = (c: string): string => qCol(platform, 'rag_b', c);
         const entityIdLit = `'${(platform === 'postgresql' && branch.PostgresTargetEntityID ? branch.PostgresTargetEntityID : branch.TargetEntityID).toUpperCase()}'`;
         return (
             `${outerMatchExpr} IN (\n` +
             `    SELECT ${tgt(branch.TargetFKColumn.trim())}\n` +
             `    FROM ${qTbl(platform, branch.TargetSchema, branch.TargetTable, branch.TargetAlias)}\n` +
             `    WHERE ${tgt(branch.TargetFKColumn.trim())} IS NOT NULL\n` +
-            `      AND (\n` +
-            `          ${tgt(branch.TargetPKColumn.trim())} IN (\n` +
-            `              SELECT ${rag('RecordUUID')}\n` +
-            `              FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
-            `              INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
-            `                  ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
-            `                 AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-            `              WHERE ${rag('EntityID')} = ${entityIdLit}\n` +
-            `                AND ${rag('RecordUUID')} IS NOT NULL\n` +
-            `                AND ${uep('UserID')} = '{{UserID}}'\n` +
-            `                AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
-            `                AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
-            `                AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
-            `                AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
-            `          )\n` +
-            `          OR ${tgt(branch.TargetPKColumn.trim())} IN (\n` +
-            `              SELECT ${ragB('RecordUUID')}\n` +
-            `              FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
-            `              WHERE ${ragB('EntityID')} = ${entityIdLit}\n` +
-            `                AND ${ragB('RecordUUID')} IS NOT NULL\n` +
-            `                AND ${ragB('CanRead')} = ${boolTrue(platform)}\n` +
-            `                AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
-            `                AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 16).trimStart()}\n` +
-            `          )\n` +
+            `      AND EXISTS (\n` +
+            `          SELECT 1\n` +
+            `          FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
+            `          WHERE ${rag('EntityID')} = ${entityIdLit}\n` +
+            `            AND ${rag('RecordUUID')} = ${tgt(branch.TargetPKColumn.trim())}\n` +
+            `            AND ${rag('CanRead')} = ${boolTrue(platform)}\n` +
+            `            AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+            `            AND ${indentLines(buildGrantPrincipalOrBroadcastCondition(platform, coreSchema, 'rag', 'uep'), 12).trimStart()}\n` +
             `      )\n` +
             `)`
         );
@@ -1692,33 +1795,16 @@ function buildFolderInheritBranch(
 
     const folderEntityLit = `'${fi.FolderEntityID.toUpperCase()}'`;
     const ragF = (c: string): string => qCol(platform, 'rag_f', c);
-    const uepF = (c: string): string => qCol(platform, 'uep_f', c);
-    const ragFb = (c: string): string => qCol(platform, 'rag_fb', c);
     const folderGrantMatch =
-        `(\n` +
-        `    ${folderIdCol} IN (\n` +
-        `        SELECT ${ragF('RecordUUID')}\n` +
-        `        FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_f')}\n` +
-        `        INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep_f')}\n` +
-        `            ON ${uepF('PrincipalType')} = ${ragF('PrincipalType')}\n` +
-        `           AND ${uepF('PrincipalID')} = ${ragF('PrincipalID')}\n` +
-        `        WHERE ${ragF('EntityID')} = ${folderEntityLit}\n` +
-        `          AND ${ragF('RecordUUID')} IS NOT NULL\n` +
-        `          AND ${uepF('UserID')} = '{{UserID}}'\n` +
-        `          AND ${ragF('CanRead')} = ${boolTrue(platform)}\n` +
-        `          AND ${uepF('MaxVisibilityTier')} <= ${ragF('MaxVisibilityTier')}\n` +
-        `          AND (${ragF('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uepF('ViaHierarchy')} = ${boolFalse(platform)})\n` +
-        `          AND (${ragF('ExpiresAt')} IS NULL OR ${ragF('ExpiresAt')} > ${nowFn(platform)})\n` +
-        `    )\n` +
-        `    OR ${folderIdCol} IN (\n` +
-        `        SELECT ${ragFb('RecordUUID')}\n` +
-        `        FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_fb')}\n` +
-        `        WHERE ${ragFb('EntityID')} = ${folderEntityLit}\n` +
-        `          AND ${ragFb('RecordUUID')} IS NOT NULL\n` +
-        `          AND ${ragFb('CanRead')} = ${boolTrue(platform)}\n` +
-        `          AND (${ragFb('ExpiresAt')} IS NULL OR ${ragFb('ExpiresAt')} > ${nowFn(platform)})\n` +
-        `          AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_fb'), 10).trimStart()}\n` +
-        `    )\n` +
+        `EXISTS (\n` +
+        `    SELECT 1\n` +
+        `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_f')}\n` +
+        `    WHERE ${folderIdCol} IS NOT NULL\n` +
+        `      AND ${ragF('EntityID')} = ${folderEntityLit}\n` +
+        `      AND ${ragF('RecordUUID')} = ${folderIdCol}\n` +
+        `      AND ${ragF('CanRead')} = ${boolTrue(platform)}\n` +
+        `      AND (${ragF('ExpiresAt')} IS NULL OR ${ragF('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `      AND ${indentLines(buildGrantPrincipalOrBroadcastCondition(platform, coreSchema, 'rag_f', 'uep_f'), 6).trimStart()}\n` +
         `)`;
     conds.push(folderGrantMatch);
     return `(\n${conds.map((c) => indentLines(c, 4)).join('\n    AND ')}\n)`;
@@ -1741,66 +1827,33 @@ function buildCollectionMembershipBranch(
     const rhcCa = (c: string): string => qCol(platform, 'rhc_ca', c);
     const ragCo = (c: string): string => qCol(platform, 'rag_co', c);
     const ragC = (c: string): string => qCol(platform, 'rag_c', c);
-    const uepC = (c: string): string => qCol(platform, 'uep_c', c);
-    const ragCb = (c: string): string => qCol(platform, 'rag_cb', c);
     const rhcC = (c: string): string => qCol(platform, 'rhc_c', c);
 
     const colIdRef = ca(cm.JunctionCollectionIDColumn.trim());
     const collectionGrantPredicate =
         `(\n` +
-        `    ${colIdRef} IN (\n` +
-        `        SELECT ${ragC('RecordUUID')}\n` +
+        `    EXISTS (\n` +
+        `        SELECT 1\n` +
         `        FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_c')}\n` +
-        `        INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep_c')}\n` +
-        `            ON ${uepC('PrincipalType')} = ${ragC('PrincipalType')}\n` +
-        `           AND ${uepC('PrincipalID')} = ${ragC('PrincipalID')}\n` +
         `        WHERE ${ragC('EntityID')} = ${collectionEntityLit}\n` +
-        `          AND ${ragC('RecordUUID')} IS NOT NULL\n` +
-        `          AND ${uepC('UserID')} = '{{UserID}}'\n` +
+        `          AND ${ragC('RecordUUID')} = ${colIdRef}\n` +
         `          AND ${ragC(capCol)} = ${boolTrue(platform)}\n` +
-        `          AND ${uepC('MaxVisibilityTier')} <= ${ragC('MaxVisibilityTier')}\n` +
-        `          AND (${ragC('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uepC('ViaHierarchy')} = ${boolFalse(platform)})\n` +
         `          AND (${ragC('ExpiresAt')} IS NULL OR ${ragC('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `          AND ${indentLines(buildGrantPrincipalOrBroadcastCondition(platform, coreSchema, 'rag_c', 'uep_c'), 10).trimStart()}\n` +
         `    )\n` +
-        `    OR ${colIdRef} IN (\n` +
-        `        SELECT ${ragCb('RecordUUID')}\n` +
-        `        FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_cb')}\n` +
-        `        WHERE ${ragCb('EntityID')} = ${collectionEntityLit}\n` +
-        `          AND ${ragCb('RecordUUID')} IS NOT NULL\n` +
-        `          AND ${ragCb(capCol)} = ${boolTrue(platform)}\n` +
-        `          AND (${ragCb('ExpiresAt')} IS NULL OR ${ragCb('ExpiresAt')} > ${nowFn(platform)})\n` +
-        `          AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_cb'), 10).trimStart()}\n` +
-        `    )\n` +
-        `    OR ${colIdRef} IN (\n` +
-        `        SELECT ${rhcC('DescendantUUID')}\n` +
+        `    OR EXISTS (\n` +
+        `        SELECT 1\n` +
         `        FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_c')}\n` +
         `        INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_c')}\n` +
         `            ON ${ragC('EntityID')} = ${rhcC('EntityID')}\n` +
         `           AND ${ragC('RecordUUID')} = ${rhcC('AncestorUUID')}\n` +
-        `        INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep_c')}\n` +
-        `            ON ${uepC('PrincipalType')} = ${ragC('PrincipalType')}\n` +
-        `           AND ${uepC('PrincipalID')} = ${ragC('PrincipalID')}\n` +
         `        WHERE ${rhcC('EntityID')} = ${collectionEntityLit}\n` +
         `          AND ${rhcC('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
+        `          AND ${rhcC('DescendantUUID')} = ${colIdRef}\n` +
         `          AND ${rhcC('Depth')} > 0\n` +
         `          AND ${ragC(capCol)} = ${boolTrue(platform)}\n` +
-        `          AND ${uepC('UserID')} = '{{UserID}}'\n` +
-        `          AND ${uepC('MaxVisibilityTier')} <= ${ragC('MaxVisibilityTier')}\n` +
-        `          AND (${ragC('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uepC('ViaHierarchy')} = ${boolFalse(platform)})\n` +
         `          AND (${ragC('ExpiresAt')} IS NULL OR ${ragC('ExpiresAt')} > ${nowFn(platform)})\n` +
-        `    )\n` +
-        `    OR ${colIdRef} IN (\n` +
-        `        SELECT ${rhcC('DescendantUUID')}\n` +
-        `        FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_c')}\n` +
-        `        INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_cb')}\n` +
-        `            ON ${ragCb('EntityID')} = ${rhcC('EntityID')}\n` +
-        `           AND ${ragCb('RecordUUID')} = ${rhcC('AncestorUUID')}\n` +
-        `        WHERE ${rhcC('EntityID')} = ${collectionEntityLit}\n` +
-        `          AND ${rhcC('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
-        `          AND ${rhcC('Depth')} > 0\n` +
-        `          AND ${ragCb(capCol)} = ${boolTrue(platform)}\n` +
-        `          AND (${ragCb('ExpiresAt')} IS NULL OR ${ragCb('ExpiresAt')} > ${nowFn(platform)})\n` +
-        `          AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_cb'), 10).trimStart()}\n` +
+        `          AND ${indentLines(buildGrantPrincipalOrBroadcastCondition(platform, coreSchema, 'rag_c', 'uep_c'), 10).trimStart()}\n` +
         `    )\n` +
         `)`;
 
@@ -1957,8 +2010,6 @@ function buildPolymorphicLinkPropagationBranch(
     // a parent subquery) so columns named RecordUUID / RecordKey / EntityID can never shadow inner columns.
     const lnk = (c: string): string => qCol(platform, linkAlias, c, isSelfAnchored && !outerAlias);
     const rag = (c: string): string => qCol(platform, 'rag', c);
-    const uep = (c: string): string => qCol(platform, 'uep', c);
-    const ragB = (c: string): string => qCol(platform, 'rag_b', c);
     const rhcP = (c: string): string => qCol(platform, 'rhc_p', c);
     const ep = (c: string): string => qCol(platform, 'ep', c);
     const ur = (c: string): string => qCol(platform, 'ur', c);
@@ -1971,7 +2022,7 @@ function buildPolymorphicLinkPropagationBranch(
     // For self-anchored tables (`IsSelfAnchoredLink`), use `te.ID` inside `targetsUnion` so columns
     // named `EntityID` on an anchor table cannot collide with inner `rag.EntityID` / `ep.EntityID`.
     const resolvedTargetEntityExpr = isSelfAnchored ? te('ID') : targetEntityCol;
-    const normalizedTargetKeyExpr = buildCanonicalRecordKeySql(platform, targetRecordIdCol);
+    const normalizedTargetKeyExpr = buildCanonicalRecordKeySql(platform, targetRecordIdCol, true);
 
     const uuidOrKeyMatch = (grantAlias: string): string => {
         const ga = (c: string): string => qCol(platform, grantAlias, c);
@@ -1983,6 +2034,16 @@ function buildPolymorphicLinkPropagationBranch(
         );
     };
 
+    const selfAnchorGuardParts: string[] = [];
+    if (isSelfAnchored && spec.SelfAnchorConditionColumn?.trim()) {
+        selfAnchorGuardParts.push(`${qCol(platform, outerAlias, spec.SelfAnchorConditionColumn.trim())} IS NOT NULL`);
+    }
+    if (isSelfAnchored) {
+        selfAnchorGuardParts.push(`${targetEntityCol} IS NOT NULL`);
+    }
+    const innerStartupGuardPrefix =
+        selfAnchorGuardParts.length > 0 ? `${selfAnchorGuardParts.join(' AND ')} AND ` : '';
+
     const recordGrantBranch =
         `(\n` +
         `    ${te('RecordAccessModel')} = ${strLit(platform, 'RecordGrant')}\n` +
@@ -1990,17 +2051,12 @@ function buildPolymorphicLinkPropagationBranch(
         `        EXISTS (\n` +
         `            SELECT 1\n` +
         `            FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
-        `            INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
-        `                ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
-        `               AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-        `            WHERE ${rag('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+        `            WHERE ${innerStartupGuardPrefix}${rag('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `              AND ${indentLines(uuidOrKeyMatch('rag'), 14).trimStart()}\n` +
         `              AND ${rag('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
         `              AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
-        `              AND ${uep('UserID')} = '{{UserID}}'\n` +
-        `              AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
-        `              AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
         `              AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `              AND ${indentLines(buildGrantPrincipalOrBroadcastCondition(platform, coreSchema, 'rag', 'uep'), 14).trimStart()}\n` +
         `        )\n` +
         `        OR (\n` +
         `            ${te('HasContainmentClosure')} = ${boolTrue(platform)}\n` +
@@ -2011,49 +2067,15 @@ function buildPolymorphicLinkPropagationBranch(
         `                INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
         `                    ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
         `                   AND ${rag('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
-        `                INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
-        `                    ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
-        `                   AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
-        `                WHERE ${rhcP('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+        `                WHERE ${innerStartupGuardPrefix}${rhcP('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `                  AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
         `                  AND ${rhcP('DescendantUUID')} = ${targetUuidCol}\n` +
         `                  AND ${rhcP('Depth')} > 0\n` +
         `                  AND ${rag('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
         `                  AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
-        `                  AND ${uep('UserID')} = '{{UserID}}'\n` +
-        `                  AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
-        `                  AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
         `                  AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
+        `                  AND ${indentLines(buildGrantPrincipalOrBroadcastCondition(platform, coreSchema, 'rag', 'uep'), 18).trimStart()}\n` +
         `            )\n` +
-        `        )\n` +
-        `        OR (\n` +
-        `            ${te('HasContainmentClosure')} = ${boolTrue(platform)}\n` +
-        `            AND ${targetUuidCol} IS NOT NULL\n` +
-        `            AND EXISTS (\n` +
-        `                SELECT 1\n` +
-        `                FROM ${qTbl(platform, coreSchema, 'RecordHierarchyClosure', 'rhc_p')}\n` +
-        `                INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
-        `                    ON ${ragB('EntityID')} = ${rhcP('EntityID')}\n` +
-        `                   AND ${ragB('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
-        `                WHERE ${rhcP('EntityID')} = ${resolvedTargetEntityExpr}\n` +
-        `                  AND ${rhcP('InheritanceScope')} = ${strLit(platform, 'Containment')}\n` +
-        `                  AND ${rhcP('DescendantUUID')} = ${targetUuidCol}\n` +
-        `                  AND ${rhcP('Depth')} > 0\n` +
-        `                  AND ${ragB('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
-        `                  AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
-        `                  AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
-        `                  AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 18).trimStart()}\n` +
-        `            )\n` +
-        `        )\n` +
-        `        OR EXISTS (\n` +
-        `            SELECT 1\n` +
-        `            FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag_b')}\n` +
-        `            WHERE ${ragB('EntityID')} = ${resolvedTargetEntityExpr}\n` +
-        `              AND ${indentLines(uuidOrKeyMatch('rag_b'), 14).trimStart()}\n` +
-        `              AND ${ragB('PropagatesToLinked')} = ${boolTrue(platform)}\n` +
-        `              AND ${ragB(capCol)} = ${boolTrue(platform)}\n` +
-        `              AND (${ragB('ExpiresAt')} IS NULL OR ${ragB('ExpiresAt')} > ${nowFn(platform)})\n` +
-        `              AND ${indentLines(buildBroadcastCondition(platform, coreSchema, 'rag_b'), 14).trimStart()}\n` +
         `        )\n` +
         `    )\n` +
         `)`;
@@ -2106,7 +2128,7 @@ function buildPolymorphicLinkPropagationBranch(
         `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'ep')}\n` +
         `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'ur')}\n` +
         `            ON ${ur('RoleID')} = ${ep('RoleID')}\n` +
-        `        WHERE ${ep('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+        `        WHERE ${innerStartupGuardPrefix}${ep('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `          AND ${ur('UserID')} = '{{UserID}}'\n` +
         `          AND ${ep('CanRead')} = ${boolTrue(platform)}\n` +
         `          AND (${ep('Type')} IS NULL OR ${ep('Type')} <> ${strLit(platform, 'Deny')})\n` +
@@ -2116,7 +2138,7 @@ function buildPolymorphicLinkPropagationBranch(
         `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'epd')}\n` +
         `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'urd')}\n` +
         `            ON ${urd('RoleID')} = ${epd('RoleID')}\n` +
-        `        WHERE ${epd('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+        `        WHERE ${innerStartupGuardPrefix}${epd('EntityID')} = ${resolvedTargetEntityExpr}\n` +
         `          AND ${urd('UserID')} = '{{UserID}}'\n` +
         `          AND ${epd('CanRead')} = ${boolTrue(platform)}\n` +
         `          AND ${epd('Type')} = ${strLit(platform, 'Deny')}\n` +
@@ -2220,7 +2242,7 @@ function buildPolymorphicLinkPropagationBranch(
                 `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'epd_l')}\n` +
                 `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'urd_l')}\n` +
                 `            ON ${urdL('RoleID')} = ${epdL('RoleID')}\n` +
-                `        WHERE ${epdL('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+                `        WHERE ${innerStartupGuardPrefix}${epdL('EntityID')} = ${resolvedTargetEntityExpr}\n` +
                 `          AND ${urdL('UserID')} = '{{UserID}}'\n` +
                 `          AND ${epdL('CanRead')} = ${boolTrue(platform)}\n` +
                 `          AND ${epdL('Type')} = ${strLit(platform, 'Deny')}\n` +
@@ -2230,7 +2252,7 @@ function buildPolymorphicLinkPropagationBranch(
                 `        FROM ${qTbl(platform, coreSchema, 'EntityPermission', 'ep_l')}\n` +
                 `        INNER JOIN ${qTbl(platform, coreSchema, 'UserRole', 'ur_l')}\n` +
                 `            ON ${urL('RoleID')} = ${epL('RoleID')}\n` +
-                `        WHERE ${epL('EntityID')} = ${resolvedTargetEntityExpr}\n` +
+                `        WHERE ${innerStartupGuardPrefix}${epL('EntityID')} = ${resolvedTargetEntityExpr}\n` +
                 `          AND ${urL('UserID')} = '{{UserID}}'\n` +
                 `          AND ${epL('CanRead')} = ${boolTrue(platform)}\n` +
                 `          AND (${epL('Type')} IS NULL OR ${epL('Type')} <> ${strLit(platform, 'Deny')})\n` +
@@ -2265,7 +2287,7 @@ function buildPolymorphicLinkPropagationBranch(
             `    AND EXISTS (\n` +
             `        SELECT 1\n` +
             `        FROM ${qTbl(platform, coreSchema, 'Entity', 'te')}\n` +
-            `        WHERE ${te('ID')} = ${targetEntityCol}\n` +
+            `        WHERE ${innerStartupGuardPrefix}${te('ID')} = ${targetEntityCol}\n` +
             `          AND ${indentLines(targetsUnion, 10).trimStart()}\n` +
             `    )\n` +
             `)`;
@@ -2513,8 +2535,8 @@ export function GeneratePolymorphicAttachmentFilter(
 ): GeneratedPolymorphicAttachmentFilter {
     validatePolymorphicAttachmentSpec(spec);
     const canonicalSpec = normalizePolymorphicAttachmentSpec(spec);
-    const sqlServerText = buildPolymorphicPredicateForPlatform(spec, 'sqlserver');
-    const postgresText = buildPolymorphicPredicateForPlatform(spec, 'postgresql');
+    const sqlServerText = compactGeneratedSql(buildPolymorphicPredicateForPlatform(spec, 'sqlserver'));
+    const postgresText = compactGeneratedSql(buildPolymorphicPredicateForPlatform(spec, 'postgresql'));
     const templateHash = ComputePolymorphicAttachmentFilterHash(spec, sqlServerText, postgresText);
     const templateHashMarker = FormatRLSTemplateHashComment(templateHash);
     const platformVariantsJSON = JSON.stringify({
@@ -3433,12 +3455,13 @@ export function CompileRecordGrantAccessPredicate(
             `${targetOuterExpr} IN (\n` +
                 `    SELECT ${rag(grantMatchCol)}\n` +
                 `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
-                `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
+                `    INNER JOIN ${qTbl(platform, coreSchema, 'UserEffectivePrincipal', 'uep')}\n` +
                 `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
                 `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                 `    WHERE ${rag('EntityID')} = ${entityIdLit}\n` +
                 `      AND ${rag(grantMatchCol)} IS NOT NULL\n` +
                 `      AND ${uep('UserID')} = '{{UserID}}'\n` +
+                `      AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(platform)})\n` +
                 `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                 `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
                 `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
@@ -3468,7 +3491,7 @@ export function CompileRecordGrantAccessPredicate(
                     `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
                     `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
                     `       AND ${rag('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
-                    `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
+                    `    INNER JOIN ${qTbl(platform, coreSchema, 'UserEffectivePrincipal', 'uep')}\n` +
                     `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
                     `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                     `    WHERE ${rhcP('EntityID')} = ${entityIdLit}\n` +
@@ -3476,6 +3499,7 @@ export function CompileRecordGrantAccessPredicate(
                     `      AND ${rhcP('Depth')} > 0\n` +
                     `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                     `      AND ${uep('UserID')} = '{{UserID}}'\n` +
+                    `      AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(platform)})\n` +
                     `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
                     `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
                     `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
@@ -3530,12 +3554,13 @@ export function CompileRecordGrantAccessPredicate(
                     `${parentFkExpr} IN (\n` +
                         `    SELECT ${rag('RecordUUID')}\n` +
                         `    FROM ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
-                        `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
+                        `    INNER JOIN ${qTbl(platform, coreSchema, 'UserEffectivePrincipal', 'uep')}\n` +
                         `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
                         `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                         `    WHERE ${rag('EntityID')} = ${parentEntityLit}\n` +
                         `      AND ${rag('RecordUUID')} IS NOT NULL\n` +
                         `      AND ${uep('UserID')} = '{{UserID}}'\n` +
+                        `      AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(platform)})\n` +
                         `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                         `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
                         `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
@@ -3567,7 +3592,7 @@ export function CompileRecordGrantAccessPredicate(
                             `    INNER JOIN ${qTbl(platform, coreSchema, 'RecordAccessGrant', 'rag')}\n` +
                             `        ON ${rag('EntityID')} = ${rhcP('EntityID')}\n` +
                             `       AND ${rag('RecordUUID')} = ${rhcP('AncestorUUID')}\n` +
-                            `    INNER JOIN ${qTbl(platform, coreSchema, 'vwUserEffectivePrincipals', 'uep')}\n` +
+                            `    INNER JOIN ${qTbl(platform, coreSchema, 'UserEffectivePrincipal', 'uep')}\n` +
                             `        ON ${uep('PrincipalType')} = ${rag('PrincipalType')}\n` +
                             `       AND ${uep('PrincipalID')} = ${rag('PrincipalID')}\n` +
                             `    WHERE ${rhcP('EntityID')} = ${parentEntityLit}\n` +
@@ -3575,6 +3600,7 @@ export function CompileRecordGrantAccessPredicate(
                             `      AND ${rhcP('Depth')} > 0\n` +
                             `      AND ${rag(capCol)} = ${boolTrue(platform)}\n` +
                             `      AND ${uep('UserID')} = '{{UserID}}'\n` +
+                            `      AND (${uep('ExpiresAt')} IS NULL OR ${uep('ExpiresAt')} > ${nowFn(platform)})\n` +
                             `      AND ${uep('MaxVisibilityTier')} <= ${rag('MaxVisibilityTier')}\n` +
                             `      AND (${rag('InheritUpHierarchy')} = ${boolTrue(platform)} OR ${uep('ViaHierarchy')} = ${boolFalse(platform)})\n` +
                             `      AND (${rag('ExpiresAt')} IS NULL OR ${rag('ExpiresAt')} > ${nowFn(platform)})\n` +
@@ -3601,7 +3627,7 @@ export function CompileRecordGrantAccessPredicate(
             }
         }
 
-        return `(\n${branches.map((b) => indentLines(b, 4)).join('\n    OR ')}\n)`;
+        return compactGeneratedSql(`(\n${branches.map((b) => indentLines(b, 4)).join('\n    OR ')}\n)`);
     };
 
     return {

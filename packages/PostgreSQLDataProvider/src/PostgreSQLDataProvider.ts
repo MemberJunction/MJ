@@ -53,6 +53,7 @@ import {
     FormatSqlParameterTypesForError,
     ExecuteSQLBatchOptions,
     NamedQueryParameter,
+    RowFilterBoundParameter,
     RecordChangeSnapshotColumnKindOf,
     DoomedTransactionError,
     ExtractRLSRuleHashFromSQL,
@@ -1718,7 +1719,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             item: RunViewWithCacheCheckParams;
             entityInfo: EntityInfo;
             whereSQL: string;
-            queryParameters?: NamedQueryParameter[];
+            queryParameters?: RowFilterBoundParameter[];
         }>,
         contextUser?: UserInfo,
     ): Promise<Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>> {
