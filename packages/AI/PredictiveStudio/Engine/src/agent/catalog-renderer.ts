@@ -52,6 +52,19 @@ export class CatalogRenderer {
     return out;
   }
 
+  /**
+   * The planning sub-agents that read the catalog (DD-2). Both get the fields of the entities within two hops of the
+   * target once the plan names one; before that, the entity list. The Goal Analyst gets fields too (Task 14b): without
+   * them a repair of its target could not pick the real outcome column (A7b pure-noise-n1c-7 drafted feature `A` as
+   * the label and C4 an `Escalated` column that does not exist).
+   */
+  public static readonly READERS: readonly string[] = ['Data Scout', 'Goal Analyst'];
+
+  /** The catalog a planning sub-agent's call carries, or null for a sub-agent that does not read one. */
+  public static ForSubAgent(subAgentName: string, entities: readonly EntityInfo[], target: string | null): string | null {
+    return CatalogRenderer.READERS.includes(subAgentName) ? CatalogRenderer.Compact(entities, target, 2) : null;
+  }
+
   /** The estimated tokens of `text` ({@link CHARS_PER_TOKEN} characters per token, rounded up). */
   public static EstimateTokens(text: string): number {
     return Math.ceil(text.length / CatalogRenderer.CHARS_PER_TOKEN);
