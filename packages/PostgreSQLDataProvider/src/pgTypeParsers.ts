@@ -47,7 +47,7 @@ export function parseNumeric(value: string): number {
  * under any session TimeZone. Casting through TIMESTAMPTZ first would apply the
  * session zone and write the 19th on a server west of Greenwich.
  */
-export function parseDateOnly(value: string): Date | number | null {
+export function ParseDateOnly(value: string): Date | number | null {
     const parts = value.split('-');
     if (parts.length === 3 && parts.every(p => p.length > 0 && /^\d+$/.test(p)) && parts[0].length >= 4) {
         const date = new Date(0);
@@ -69,7 +69,7 @@ export function parseDateOnly(value: string): Date | number | null {
  * `cost.toFixed(4)` throws and token totals string-concatenate instead of sum.
  * DATE values are parsed to UTC midnight for the same reason: the SQL Server
  * driver delivers that shape and the framework's calendar-day rendering reads
- * the UTC parts (see parseDateOnly). Timestamps are instants and keep the pg
+ * the UTC parts (see ParseDateOnly). Timestamps are instants and keep the pg
  * defaults. All other OIDs, and all binary-format values, use the pg defaults.
  */
 export const MJPostgresTypes: pg.CustomTypesConfig = {
@@ -82,7 +82,7 @@ export const MJPostgresTypes: pg.CustomTypesConfig = {
                 return parseNumeric;
             }
             if (oid === PG_DATE_OID) {
-                return parseDateOnly;
+                return ParseDateOnly;
             }
         }
         return pg.types.getTypeParser(oid as never, format as never);
