@@ -52,8 +52,19 @@ export class RESTEndpointHandler {
 
     constructor(options: RESTEndpointHandlerOptions = {}) {
         this.router = express.Router();
-        this.options = options;
+        // Normalize every list to lowercase once, so the exact-name comparisons in
+        // isEntityAllowed match whatever casing the caller configured.
+        this.options = {
+            includeEntities: RESTEndpointHandler.lowercaseList(options.includeEntities),
+            excludeEntities: RESTEndpointHandler.lowercaseList(options.excludeEntities),
+            includeSchemas: RESTEndpointHandler.lowercaseList(options.includeSchemas),
+            excludeSchemas: RESTEndpointHandler.lowercaseList(options.excludeSchemas),
+        };
         this.setupRoutes();
+    }
+
+    private static lowercaseList(list: string[] | undefined): string[] | undefined {
+        return list?.map(item => item.toLowerCase());
     }
 
     /**

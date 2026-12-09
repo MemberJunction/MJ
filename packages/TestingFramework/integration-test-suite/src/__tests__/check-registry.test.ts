@@ -304,7 +304,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'templates': 8,
         'transaction-groups': 5,
         'transaction-groups-batched': 5,
-        'user-elevation': 4,
+        'user-elevation': 5,
         'user-routines': 16,
         'view-execution': 12,
         'view-security': 4,
