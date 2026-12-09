@@ -1,7 +1,107 @@
-import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { CodeNameFromString, EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IMetadataProvider, ResolveTrackUserAuditColumns, UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
-import { trimTrailingStatementTerminators } from '../Misc/sql_text';
+import { configInfo } from '../Config/config';
+import { TrimTrailingStatementTerminators } from '../Misc/sql_text';
+import type { SQLObjectFailure } from './sqlPassFailures';
+
+/**
+ * Core entities permanently excluded from CodeGen-managed `__mj_CreatedByUserID` /
+ * `__mj_UpdatedByUserID` injection (`MJ: Record Changes` already records actor attribution
+ * via `RecordChange.UserID`).
+ */
+export const EXCLUDED_USER_AUDIT_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Record Changes',
+]);
+
+/**
+ * Returns `true` when `entityName` is permanently excluded from CodeGen-managed user-audit columns.
+ */
+export function IsExcludedFromUserAuditColumns(entityName: string | null | undefined): boolean {
+    const normalized = (entityName ?? '').trim().toLowerCase();
+    if (!normalized) {
+        return false;
+    }
+    for (const excluded of EXCLUDED_USER_AUDIT_ENTITIES) {
+        if (excluded.toLowerCase() === normalized) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Builds a deterministic, identifier-length-bounded constraint name (e.g. `FK_<Table>_<Col>` or
+ * `DF_<Schema>_<Table>_<Col>`). When the raw name exceeds `maxLength` (128 on SQL Server, 63 on
+ * PostgreSQL), truncates the table segment and appends an 8-hex FNV-1a hash of the full raw name
+ * while keeping the column suffix intact so `__mj_CreatedByUserID` and `__mj_UpdatedByUserID`
+ * never collide on long table names.
+ */
+export function BuildBoundedConstraintName(
+    prefix: string,
+    tableSegment: string,
+    columnName: string,
+    maxLength: number
+): string {
+    const cleanTable = CodeNameFromString(tableSegment);
+    const raw = `${prefix}_${cleanTable}_${columnName}`;
+    if (raw.length <= maxLength) {
+        return raw;
+    }
+    // FNV-1a 32-bit hash for collision-free deterministic truncation on long table names.
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < raw.length; i++) {
+        hash ^= raw.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    const hexHash = (hash >>> 0).toString(16).padStart(8, '0');
+    const suffix = `_${hexHash}_${columnName}`;
+    const available = Math.max(1, maxLength - prefix.length - 1 - suffix.length);
+    return `${prefix}_${cleanTable.slice(0, available)}${suffix}`.slice(0, maxLength);
+}
+
+/**
+ * Topologically orders an entity's alternate base views by `ParentID` so parent
+ * alternate views are always refreshed/rebound before derived child alternate views.
+ * Preserves the input order (`Sequence, Name`) among siblings and roots, and safely
+ * terminates if a cycle is encountered.
+ */
+export function OrderAlternateBaseViewsTopologically(
+    views: readonly EntityAlternateBaseViewInfo[]
+): EntityAlternateBaseViewInfo[] {
+    if (views.length <= 1) {
+        return [...views];
+    }
+    const byId = new Map<string, EntityAlternateBaseViewInfo>();
+    for (const v of views) {
+        byId.set(v.ID.toLowerCase(), v);
+    }
+    const visited = new Set<string>();
+    const visiting = new Set<string>();
+    const result: EntityAlternateBaseViewInfo[] = [];
+
+    const visit = (v: EntityAlternateBaseViewInfo): void => {
+        const key = v.ID.toLowerCase();
+        if (visited.has(key) || visiting.has(key)) {
+            return;
+        }
+        visiting.add(key);
+        if (v.ParentID) {
+            const parent = byId.get(v.ParentID.toLowerCase());
+            if (parent) {
+                visit(parent);
+            }
+        }
+        visiting.delete(key);
+        visited.add(key);
+        result.push(v);
+    };
+
+    for (const v of views) {
+        visit(v);
+    }
+    return result;
+}
 
 // ─── CONNECTION ABSTRACTION ──────────────────────────────────────────────────
 
@@ -37,17 +137,17 @@ export interface CodeGenTransaction {
      * @param sql The SQL statement to execute.
      * @returns The query result.
      */
-    query(sql: string): Promise<CodeGenQueryResult>;
+    query(sql: string): Promise<CodeGenQueryResult>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
     /**
      * Commits the transaction. After commit, this transaction handle must not be reused.
      */
-    commit(): Promise<void>;
+    commit(): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
     /**
      * Rolls back the transaction. After rollback, this transaction handle must not be reused.
      */
-    rollback(): Promise<void>;
+    rollback(): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
@@ -112,7 +212,7 @@ export interface CodeGenConnection {
      * @param sql The SQL statement to execute.
      * @returns The query result with a `recordset` array.
      */
-    query(sql: string): Promise<CodeGenQueryResult>;
+    query(sql: string): Promise<CodeGenQueryResult>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
     /**
      * Executes a SQL query with named parameters.
@@ -127,7 +227,7 @@ export interface CodeGenConnection {
      * @param params Named parameters as key-value pairs.
      * @returns The query result with a `recordset` array.
      */
-    queryWithParams(sql: string, params: Record<string, unknown>): Promise<CodeGenQueryResult>;
+    queryWithParams(sql: string, params: Record<string, unknown>): Promise<CodeGenQueryResult>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
     /**
      * Executes a stored procedure (SQL Server) or function call (PostgreSQL).
@@ -135,13 +235,13 @@ export interface CodeGenConnection {
      * @param params Named parameters for the routine.
      * @returns The query result with a `recordset` array.
      */
-    executeStoredProcedure(name: string, params: Record<string, unknown>): Promise<CodeGenQueryResult>;
+    executeStoredProcedure(name: string, params: Record<string, unknown>): Promise<CodeGenQueryResult>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
     /**
      * Begins a new database transaction.
      * @returns A CodeGenTransaction handle for executing queries within the transaction.
      */
-    beginTransaction(): Promise<CodeGenTransaction>;
+    beginTransaction(): Promise<CodeGenTransaction>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 /**
@@ -208,6 +308,78 @@ export interface FullTextSearchResult {
 /**
  * Options for generating a base view.
  */
+/**
+ * BASE-VIEW COLUMN EXCLUSION — the run-scoped switch and the name matcher.
+ *
+ * Both providers emit `SELECT <alias>.*` for a base view, so there is no column list to filter:
+ * excluding a column means ENUMERATING columns, for the affected entity only. Everything that
+ * decides which columns those are lives here, shared by both dialects, so the two cannot disagree
+ * about what an exclusion means.
+ *
+ * WHY THE SWITCH IS RUN-SCOPED STATE RATHER THAN A PARAMETER. Whether an exclusion may be applied
+ * at all depends on a DATABASE fact — whether this install's `spDeleteUnneededEntityFields` accepts
+ * a protected-field list, without which the excluded column's `EntityField` row is deleted on the
+ * next run. Base-view generation is synchronous and has no connection, so the fact is probed once
+ * per run (during metadata management, which precedes SQL generation) and recorded here.
+ *
+ * Default DISABLED, so a caller that never probes — a unit test, a `--skipdb` run — emits exactly
+ * what it emitted before, and no code path can turn an exclusion on by accident.
+ */
+let _baseViewExclusionsPermitted = false;
+
+/**
+ * Records whether base-view column exclusions may be applied in this run.
+ * Called by metadata management after probing the prune routine. See {@link ExcludedBaseViewFieldNames}.
+ */
+export function SetBaseViewExclusionsPermitted(permitted: boolean): void {
+    _baseViewExclusionsPermitted = permitted;
+}
+
+/** Whether base-view column exclusions may be applied in this run. */
+export function BaseViewExclusionsPermitted(): boolean {
+    return _baseViewExclusionsPermitted;
+}
+
+/** Test-only: restore the default (disabled) between cases. */
+export function ResetBaseViewExclusionsPermitted(): void {
+    _baseViewExclusionsPermitted = false;
+}
+
+/**
+ * Normalises the configured exclusion entries into the set of field names excluded for one entity.
+ *
+ * An entry is either a bare `FieldName` (every entity) or `EntityName.FieldName` (that entity only).
+ * Entity names contain spaces and colons in MJ (`MJ: Entities`), field names do not contain dots, so
+ * splitting on the LAST dot is unambiguous.
+ *
+ * Returns an empty set when exclusions are not permitted in this run, so every caller gets the
+ * unchanged `alias.*` behaviour without having to remember to check.
+ */
+export function ExcludedBaseViewFieldNames(entityName: string, configuredEntries: readonly string[]): ReadonlySet<string> {
+    const out = new Set<string>();
+    if (!_baseViewExclusionsPermitted) {
+        return out;
+    }
+    const entity = entityName.trim().toLowerCase();
+    for (const raw of configuredEntries) {
+        const entry = raw.trim();
+        if (entry.length === 0) {
+            continue;
+        }
+        const lastDot = entry.lastIndexOf('.');
+        if (lastDot <= 0 || lastDot === entry.length - 1) {
+            out.add(entry.toLowerCase());
+            continue;
+        }
+        const qualifiedEntity = entry.slice(0, lastDot).trim().toLowerCase();
+        const field = entry.slice(lastDot + 1).trim().toLowerCase();
+        if (qualifiedEntity === entity && field.length > 0) {
+            out.add(field);
+        }
+    }
+    return out;
+}
+
 export interface BaseViewGenerationContext {
     /** Entity to generate the view for */
     entity: EntityInfo;
@@ -321,6 +493,15 @@ export abstract class CodeGenDatabaseProvider {
     abstract get Dialect(): SQLDialect;
 
     /**
+     * Current UTC timestamp SQL expression used when stamping special date columns
+     * (`__mj_CreatedAt`, `__mj_UpdatedAt`) in generated CRUD routines and metadata DML.
+     * Defaults to `this.Dialect.CurrentTimestampUTC()`.
+     */
+    public get SpecialDateTimestampUTC(): string {
+        return this.Dialect.CurrentTimestampUTC();
+    }
+
+    /**
      * The database platform key (e.g., 'sqlserver', 'postgresql').
      */
     abstract get PlatformKey(): DatabasePlatform;
@@ -385,7 +566,7 @@ export abstract class CodeGenDatabaseProvider {
      * `IsVirtual = 1` would let the join target the base table instead,
      * removing the need for this capability flag entirely.
      */
-    canSelfJoinViewForVirtualNameField(): boolean {
+    canSelfJoinViewForVirtualNameField(): boolean {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         return false;
     }
 
@@ -396,7 +577,7 @@ export abstract class CodeGenDatabaseProvider {
      * For SQL Server: `IF OBJECT_ID(...) IS NOT NULL DROP ...`
      * For PostgreSQL: `DROP ... IF EXISTS ...` or `CREATE OR REPLACE ...`
      */
-    abstract generateDropGuard(objectType: 'VIEW' | 'PROCEDURE' | 'FUNCTION' | 'TRIGGER', schema: string, name: string): string;
+    abstract generateDropGuard(objectType: 'VIEW' | 'PROCEDURE' | 'FUNCTION' | 'TRIGGER', schema: string, name: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── BASE VIEWS ──────────────────────────────────────────────────────
 
@@ -405,7 +586,7 @@ export abstract class CodeGenDatabaseProvider {
      * The orchestrator provides pre-computed context (related fields, joins, parent joins, etc.)
      * so the provider only needs to assemble the platform-specific SQL.
      */
-    abstract generateBaseView(context: BaseViewGenerationContext): string;
+    abstract generateBaseView(context: BaseViewGenerationContext): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
 
@@ -423,7 +604,7 @@ export abstract class CodeGenDatabaseProvider {
      * @param tableName Physical table name (convention: `materialized_<Name>`).
      * @param columns   Resolved column specs (name, engine-native SQL type, nullability, PK flag).
      */
-    generateMaterializedTableSQL(schema: string, tableName: string, columns: MaterializedColumnSpec[]): string {
+    generateMaterializedTableSQL(schema: string, tableName: string, columns: MaterializedColumnSpec[]): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         throw new Error(`generateMaterializedTableSQL is not implemented for platform '${this.PlatformKey}'`);
     }
 
@@ -440,7 +621,7 @@ export abstract class CodeGenDatabaseProvider {
      * @param viewName  Wrapper view name (convention: `materialized_vw<Name>`).
      * @param tableName Physical table the view selects from.
      */
-    generateMaterializedWrapperViewSQL(schema: string, viewName: string, tableName: string): string {
+    generateMaterializedWrapperViewSQL(schema: string, viewName: string, tableName: string): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         throw new Error(`generateMaterializedWrapperViewSQL is not implemented for platform '${this.PlatformKey}'`);
     }
 
@@ -463,7 +644,7 @@ export abstract class CodeGenDatabaseProvider {
      * @param viewName  Unqualified view name.
      * @param selectSQL The view body (a SELECT statement). A trailing `;` is tolerated.
      */
-    generateCreateOrReplaceViewSQL(schema: string, viewName: string, selectSQL: string): string {
+    generateCreateOrReplaceViewSQL(schema: string, viewName: string, selectSQL: string): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         throw new Error(`generateCreateOrReplaceViewSQL is not implemented for platform '${this.PlatformKey}'`);
     }
 
@@ -473,7 +654,7 @@ export abstract class CodeGenDatabaseProvider {
      * Linear time — the body comes from configuration (see Misc/sql_text).
      */
     protected trimStatementTerminator(sql: string): string {
-        return trimTrailingStatementTerminators(sql);
+        return TrimTrailingStatementTerminators(sql);
     }
 
     /**
@@ -482,7 +663,7 @@ export abstract class CodeGenDatabaseProvider {
      * (the deterministic combined-key-set hashing in §5 is Phase 3 and replaces this for incremental).
      * Default throws — each engine overrides (SQL Server: `int IDENTITY(1,1)`).
      */
-    getMaterializedSurrogateColumnType(): string {
+    getMaterializedSurrogateColumnType(): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         throw new Error(`getMaterializedSurrogateColumnType is not implemented for platform '${this.PlatformKey}'`);
     }
 
@@ -493,7 +674,7 @@ export abstract class CodeGenDatabaseProvider {
      * the minted entity's PK metadata doesn't diverge from the rebuilt table. Default throws — each engine
      * overrides (SQL Server: `varchar(64)`; PostgreSQL: `text`).
      */
-    getMaterializedHashSurrogateColumnType(): string {
+    getMaterializedHashSurrogateColumnType(): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         throw new Error(`getMaterializedHashSurrogateColumnType is not implemented for platform '${this.PlatformKey}'`);
     }
 
@@ -504,19 +685,19 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: `CREATE PROCEDURE [schema].[spCreate...]`
      * PostgreSQL: `CREATE OR REPLACE FUNCTION schema.fn_create_...()`
      */
-    abstract generateCRUDCreate(entity: EntityInfo): string;
+    abstract generateCRUDCreate(entity: EntityInfo): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates the UPDATE stored procedure or function for an entity.
      * Includes the updated-at trigger generation.
      */
-    abstract generateCRUDUpdate(entity: EntityInfo): string;
+    abstract generateCRUDUpdate(entity: EntityInfo): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates the DELETE stored procedure or function for an entity.
      * Handles both hard and soft delete types, and includes cascade delete logic.
      */
-    abstract generateCRUDDelete(entity: EntityInfo, cascadeSQL: string): string;
+    abstract generateCRUDDelete(entity: EntityInfo, cascadeSQL: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── TRIGGERS ────────────────────────────────────────────────────────
 
@@ -525,7 +706,55 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: single AFTER UPDATE trigger.
      * PostgreSQL: companion function + BEFORE UPDATE trigger.
      */
-    abstract generateTimestampTrigger(entity: EntityInfo): string;
+    abstract generateTimestampTrigger(entity: EntityInfo): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * The base-table part of a base view's SELECT list: `<alias>.*`, or an explicit column list when
+     * this entity has at least one excluded column.
+     *
+     * `<alias>.*` UNLESS SOMETHING IS ACTUALLY EXCLUDED, deliberately. Enumerating columns
+     * unconditionally would rewrite every base view in every tenant on the next CodeGen run for no
+     * behavioural gain, churn a large generated diff, and hand the golden-master suite a rebaseline
+     * that hides any real change inside it. Emitting the star whenever the exclusion set is empty
+     * keeps the output byte-identical for every entity nobody has named — which, with the default
+     * empty config, is all of them.
+     *
+     * The enumerated list is BASE-TABLE columns only, in `Sequence` order. Virtual fields are the
+     * view's own joined columns and are appended by the caller from
+     * {@link BaseViewGenerationContext}; including them here would project them twice.
+     */
+    protected baseTableSelectList(entity: EntityInfo, alias: string, excludedFieldNames: ReadonlySet<string>): string {
+        if (excludedFieldNames.size === 0) {
+            return `${alias}.*`;
+        }
+        const columns = entity.Fields
+            .filter((f) => !f.IsVirtual && !excludedFieldNames.has(f.Name.trim().toLowerCase()))
+            .sort((a, b) => a.Sequence - b.Sequence);
+        // An exclusion that would leave nothing to select is a misconfiguration, not an instruction:
+        // a zero-column view will not create. Fall back to the star and let the run continue.
+        if (columns.length === 0) {
+            return `${alias}.*`;
+        }
+        return columns.map((f) => `${alias}.${this.Dialect.QuoteIdentifier(f.Name)}`).join(',\n    ');
+    }
+
+    /**
+     * The STANDING COST of the full-text objects this dialect emits for {@link entity}, as a single
+     * human-readable line, or `null` when the dialect adds no ongoing cost.
+     *
+     * WHY A METHOD AND NOT A COMMENT. Turning on full-text search for an entity is a metadata flag,
+     * and the flag says nothing about what it buys. What it actually buys differs per dialect and is
+     * charged on every write to the table forever, not at generation time — so the operator who
+     * flipped the flag is not the person who sees the cost. CodeGen is the last point at which the
+     * two are in the same place, which makes it the right place to say it out loud.
+     *
+     * Returning a string rather than logging directly keeps the decision dialect-local and the
+     * emission orchestrator-local, so the call site cannot accidentally describe the wrong dialect's
+     * objects.
+     */
+    FullTextSearchCostDisclosure(_entity: EntityInfo, _searchFields: EntityFieldInfo[]): string | null {
+        return null;
+    }
 
     // ─── INDEXES ─────────────────────────────────────────────────────────
 
@@ -544,10 +773,53 @@ export abstract class CodeGenDatabaseProvider {
      * primary-key/virtual-field exclusions that PostgreSQL had. See
      * {@link isIndexableForeignKey}.
      */
+    GenerateForeignKeyIndexes(entity: EntityInfo): string[] {
+        const verified = this.verifiedJoinColumnNames(entity);
+        const indexes: string[] = [];
+        const skipped: string[] = [];
+        for (const f of entity.Fields.filter((f) => this.isIndexableForeignKey(f, verified))) {
+            const reason = this.ForeignKeyIndexSkipReason(f);
+            if (reason) {
+                skipped.push(`--   ${f.Name} (${f.Type}): ${reason}`);
+            } else {
+                indexes.push(this.formatIndexStatement(entity, f, this.foreignKeyIndexName(entity, f)));
+            }
+        }
+        if (skipped.length > 0) {
+            indexes.push(this.skippedForeignKeyIndexDisclosure(entity, skipped));
+        }
+        const declined = this.unindexableOrganicKeyDisclosure(entity);
+        return declined ? [...indexes, declined] : indexes;
+    }
+
+    /**
+     * Why this dialect will not put an automatic foreign-key index on `f`, or `null` to index it.
+     *
+     * The base answer is always `null`: PostgreSQL keeps its btree index on an unbounded `text` FK,
+     * as it always has. SQL Server overrides this because it rejects some columns as index keys
+     * outright, and a `CREATE INDEX` that fails on every run is worse than a comment saying why the
+     * index is absent (#5985).
+     */
+    protected ForeignKeyIndexSkipReason(_f: EntityFieldInfo): string | null {
+        return null;
+    }
+
+    /**
+     * The generated-SQL note for foreign-key columns {@link ForeignKeyIndexSkipReason} declined,
+     * in the style of {@link GenerateSoftPrimaryKeyIndex}'s skip notice.
+     */
+    protected skippedForeignKeyIndexDisclosure(entity: EntityInfo, lines: string[]): string {
+        return [
+            `-- FK INDEX SKIPPED for ${entity.SchemaName}.${entity.BaseTable}`,
+            ...lines,
+            `-- Joins and related-record lookups on these columns run without an index. Give the`,
+            `-- column(s) a narrower explicit length in the source schema definition so they can be indexed.`,
+        ].join('\n');
+    }
+
+    /** @deprecated Use {@link GenerateForeignKeyIndexes}. */
     generateForeignKeyIndexes(entity: EntityInfo): string[] {
-        return entity.Fields
-            .filter((f) => this.isIndexableForeignKey(f))
-            .map((f) => this.formatIndexStatement(entity, f, this.foreignKeyIndexName(entity, f)));
+        return this.GenerateForeignKeyIndexes(entity);
     }
 
     /**
@@ -570,8 +842,131 @@ export abstract class CodeGenDatabaseProvider {
      * (no FK field in the reference database is also a primary key or virtual), so this is a
      * guard against a future case rather than a change in today's generated output.
      */
-    protected isIndexableForeignKey(f: EntityFieldInfo): boolean {
-        return !!f.RelatedEntityID && !f.IsPrimaryKey && !f.IsVirtual;
+    protected isIndexableForeignKey(f: EntityFieldInfo, verifiedJoinColumns?: ReadonlySet<string>): boolean {
+        // User-audit FKs (__mj_CreatedByUserID / __mj_UpdatedByUserID) are intentionally excluded
+        // from automatic FK index generation so audited tables do not pay extra index-write
+        // overhead on every UPDATE unless an operator explicitly creates an index.
+        if (f.IsSpecialUserAuditField) {
+            return false;
+        }
+        const isJoinColumn = !!f.RelatedEntityID || this.isUnindexedVerifiedJoinColumn(f, verifiedJoinColumns);
+        return isJoinColumn && !f.IsPrimaryKey && !f.IsVirtual;
+    }
+
+    /**
+     * Whether `f` is a verified join column (see {@link verifiedJoinColumnNames}) that still needs an
+     * index of its own.
+     *
+     * A column that is already `IsUnique` has one: the unique constraint's index serves the join. A
+     * declared FK can only reference a column with a unique constraint or index, on both dialects, so
+     * every `EntityKeyField` set from a declared non-PK FK lands here; indexing it again would add a
+     * second index on the same column, charged on every write and never chosen over the first. Only a
+     * soft FK or organic-key target with no unique index of its own gains anything from one.
+     */
+    protected isUnindexedVerifiedJoinColumn(f: EntityFieldInfo, verifiedJoinColumns?: ReadonlySet<string>): boolean {
+        if (!verifiedJoinColumns?.has(f.Name.trim().toLowerCase())) {
+            return false;
+        }
+        return !f.IsUnique;
+    }
+
+    /**
+     * The columns on THIS entity that MJ itself joins or filters on, over and above its declared
+     * foreign keys, lower-cased for comparison.
+     *
+     * WHY FK METADATA ALONE IS NOT ENOUGH. `RelatedEntityID` is the only thing
+     * {@link isIndexableForeignKey} used to look at, so indexing and FK metadata were the same
+     * decision. On an imported schema they are not: the real joins are on external ids, the inferred
+     * FKs pointing at them get deleted as wrong (that is what the delete is for), and the entity is
+     * then left with a join MJ performs on every parent record and no index for it. Removing bad FK
+     * metadata and getting the indexes you need were mutually exclusive, and the more correct the
+     * metadata became the worse the query plans got.
+     *
+     * THREE SOURCES, all of which are MJ's own verified join declarations rather than inferences:
+     *
+     *  - `EntityRelationship.EntityKeyField` on the relationships this entity parents. That column is
+     *    exactly what `BuildRelationshipViewParams` puts on the left of the predicate for every
+     *    related-records view, once per parent record. It is only ever set for a NON-PK join, so
+     *    every value here is a column that no primary-key index covers. (One that a unique index
+     *    already covers is filtered out in {@link isUnindexedVerifiedJoinColumn}.)
+     *
+     *  - The match fields of this entity's ACTIVE, `ExactMatch`-normalized organic keys. An organic
+     *    key is a human-verified join over columns that carry no constraint at all.
+     *
+     *  - Polymorphic foreign-key column pairs declared via `EntityField.EntityIDFieldName` (such as
+     *    `RecordID` paired with `EntityIDFieldName: 'EntityID'`). Both the record pointer and its
+     *    companion entity type field are indexed so polymorphic join and lookup queries resolve via
+     *    index seeks rather than table scans.
+     *
+     * ONLY `ExactMatch`, DELIBERATELY. Every other normalization strategy wraps the column in a
+     * function — `LOWER(LTRIM(RTRIM(col)))` for the default `LowerCaseTrim` — and a plain B-tree
+     * index on `col` cannot serve `LOWER(TRIM(col)) = ?` on either dialect. Emitting one would ship
+     * an index that is never used, costs a write on every insert, and reads in a catalog listing
+     * exactly like an index that works. See {@link unindexableOrganicKeyDisclosure} for what is said
+     * instead.
+     */
+    protected verifiedJoinColumnNames(entity: EntityInfo): ReadonlySet<string> {
+        const out = new Set<string>();
+        for (const r of entity.RelatedEntities ?? []) {
+            const keyField = r.EntityKeyField?.trim();
+            if (keyField) {
+                out.add(keyField.toLowerCase());
+            }
+        }
+        for (const ok of entity.OrganicKeys ?? []) {
+            if (ok.Status !== 'Active' || ok.NormalizationStrategy !== 'ExactMatch') {
+                continue;
+            }
+            for (const name of ok.MatchFieldNamesArray) {
+                const trimmed = name.trim();
+                if (trimmed) {
+                    out.add(trimmed.toLowerCase());
+                }
+            }
+        }
+        for (const f of entity.Fields ?? []) {
+            const entityIdFieldName = f.EntityIDFieldName?.trim();
+            if (entityIdFieldName) {
+                const fieldName = f.Name?.trim();
+                if (fieldName) {
+                    out.add(fieldName.toLowerCase());
+                }
+                out.add(entityIdFieldName.toLowerCase());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The generated-SQL note for organic keys this dialect will not index, or `null` when there are
+     * none.
+     *
+     * A normalizing organic key is the one case where the honest answer is "no index, and here is
+     * why". Saying it in the emitted SQL follows {@link GenerateSoftPrimaryKeyIndex}: the failure
+     * mode both methods exist to end is an index that is silently absent, and swapping one silence
+     * for another leaves the next person with the same puzzle. The fix is an expression index, which
+     * has to match the normalization expression exactly and is therefore a deliberate act, not
+     * something to guess at from metadata.
+     */
+    protected unindexableOrganicKeyDisclosure(entity: EntityInfo): string | null {
+        const normalizing = (entity.OrganicKeys ?? []).filter(
+            (ok) => ok.Status === 'Active' && ok.NormalizationStrategy !== 'ExactMatch' && ok.MatchFieldNamesArray.length > 0
+        );
+        if (normalizing.length === 0) {
+            return null;
+        }
+        const lines = normalizing.map(
+            (ok) => `--   ${ok.Name}: ${ok.MatchFieldNamesArray.join(', ')} (normalization: ${ok.NormalizationStrategy})`
+        );
+        return [
+            `-- ORGANIC KEY INDEXES NOT EMITTED for ${entity.SchemaName}.${entity.BaseTable}`,
+            ...lines,
+            `-- MJ matches these keys through the key's normalization expression, so the predicate is`,
+            `-- LOWER(LTRIM(RTRIM(col))) = ? (or the key's custom expression) rather than col = ?. A plain`,
+            `-- index on the column cannot serve that, so emitting one would cost a write per insert and`,
+            `-- never be used. Add a matching EXPRESSION index by hand, or set the key's`,
+            `-- NormalizationStrategy to ExactMatch and CodeGen will index the columns directly.`,
+        ].join('\n');
     }
 
     /**
@@ -605,7 +1000,7 @@ export abstract class CodeGenDatabaseProvider {
      * columns under a different name will not be recognised, and this will add a second one —
      * drop the hand-made one rather than disabling this.
      */
-    generateSoftPrimaryKeyIndex(entity: EntityInfo): string[] {
+    GenerateSoftPrimaryKeyIndex(entity: EntityInfo): string[] {
         const keyFields = this.softPrimaryKeyFields(entity);
         if (keyFields.length === 0) {
             return [];
@@ -628,6 +1023,11 @@ export abstract class CodeGenDatabaseProvider {
         }
 
         return [this.formatCompositeIndexStatement(entity, keyFields, this.softPrimaryKeyIndexName(entity))];
+    }
+
+    /** @deprecated Use {@link GenerateSoftPrimaryKeyIndex}. */
+    generateSoftPrimaryKeyIndex(entity: EntityInfo): string[] {
+        return this.GenerateSoftPrimaryKeyIndex(entity);
     }
 
     /**
@@ -730,7 +1130,27 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: FULLTEXT CATALOG + INDEX + inline TVF
      * PostgreSQL: tsvector column + GIN index + trigger + search function
      */
-    abstract generateFullTextSearch(entity: EntityInfo, searchFields: EntityFieldInfo[], primaryKeyIndexName: string): FullTextSearchResult;
+    abstract generateFullTextSearch(entity: EntityInfo, searchFields: EntityFieldInfo[], primaryKeyIndexName: string): FullTextSearchResult;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * Whether {@link generateFullTextSearch} embeds the table's PHYSICAL primary-key index name
+     * in the DDL it emits — and therefore whether CodeGen must look that name up before calling it.
+     *
+     * SQL Server: `true` — `CREATE FULLTEXT INDEX … KEY INDEX <name>` names a unique index on the
+     *   table, so the DDL literally cannot be composed without it.
+     * PostgreSQL: `false` (the default) — full-text search there is a GIN index over a `tsvector`
+     *   column, and the search function joins the base view on MJ's DECLARED primary keys. No
+     *   physical index name appears anywhere in the generated SQL.
+     *
+     * The default is `false` so that a provider which does not consume the value does not inherit a
+     * precondition it cannot satisfy. The lookup (`GetEntityPrimaryKeyIndexName`) THROWS when the
+     * table has no `PRIMARY KEY` constraint, which is legitimate on PostgreSQL — MJ's primary key
+     * may be a soft key declared only in metadata. Requiring the name unconditionally made full-text
+     * search unreachable on every such table, on a platform that never wanted the name.
+     */
+    get FullTextIndexNeedsPrimaryKeyIndexName(): boolean {
+        return false;
+    }
 
     // ─── RECURSIVE FUNCTIONS (HIERARCHY & ROOT ID) ──────────────────────
 
@@ -740,56 +1160,56 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: inline TVF with recursive CTE + OUTER APPLY in view.
      * PostgreSQL: table-valued function with recursive CTE + LEFT JOIN LATERAL in view.
      */
-    abstract generateHierarchyMetaFunction(entity: EntityInfo, field: EntityFieldInfo): string;
+    abstract generateHierarchyMetaFunction(entity: EntityInfo, field: EntityFieldInfo): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates a TVF for querying all descendants of an arbitrary root node with optional max depth limit.
      * `fn<Table><FieldName>_GetDescendants(@RootID, @MaxDepth)`
      */
-    abstract generateDescendantsFunction(entity: EntityInfo, field: EntityFieldInfo): string;
+    abstract generateDescendantsFunction(entity: EntityInfo, field: EntityFieldInfo): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates a TVF for querying all ancestors of an arbitrary node walking upward to the top-level root.
      * `fn<Table><FieldName>_GetAncestors(@RecordID)`
      */
-    abstract generateAncestorsFunction(entity: EntityInfo, field: EntityFieldInfo): string;
+    abstract generateAncestorsFunction(entity: EntityInfo, field: EntityFieldInfo): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates the SELECT expressions for hierarchy fields in a base view.
      * Projects: Root<Field>, <Field>Depth, <Field>Path, <Field>IsLeaf, <Field>ChildCount.
      */
-    abstract generateHierarchyFieldSelect(entity: EntityInfo, field: EntityFieldInfo, alias: string): string;
+    abstract generateHierarchyFieldSelect(entity: EntityInfo, field: EntityFieldInfo, alias: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates the JOIN clause for the hierarchy metadata function in a base view.
      */
-    abstract generateHierarchyFieldJoin(entity: EntityInfo, field: EntityFieldInfo, alias: string): string;
+    abstract generateHierarchyFieldJoin(entity: EntityInfo, field: EntityFieldInfo, alias: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Produces the canonical database function name for the hierarchy metadata helper function.
      */
-    getHierarchyMetaFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
+    getHierarchyMetaFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         return `fn${entity.BaseTable}${field.Name}_GetHierarchyMeta`;
     }
 
     /**
      * Produces the canonical database function name for the descendants traversal helper function.
      */
-    getDescendantsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
+    getDescendantsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         return `fn${entity.BaseTable}${field.Name}_GetDescendants`;
     }
 
     /**
      * Produces the canonical database function name for the ancestors traversal helper function.
      */
-    getAncestorsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
+    getAncestorsFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         return `fn${entity.BaseTable}${field.Name}_GetAncestors`;
     }
 
     /**
      * Produces the canonical database function name for the root ID helper function.
      */
-    getRootIDFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {
+    getRootIDFunctionName(entity: EntityInfo, field: EntityFieldInfo): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         return `fn${entity.BaseTable}${field.Name}_GetRootID`;
     }
 
@@ -798,38 +1218,77 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: inline TVF with recursive CTE + OUTER APPLY in view.
      * PostgreSQL: scalar function with recursive CTE + LEFT JOIN LATERAL in view.
      */
-    abstract generateRootIDFunction(entity: EntityInfo, field: EntityFieldInfo): string;
+    abstract generateRootIDFunction(entity: EntityInfo, field: EntityFieldInfo): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates the SELECT expression for a root ID field in a base view.
      * SQL Server: `rootFn.RootID AS [FieldRoot...]`
      * PostgreSQL: `root_fn.root_id AS "FieldRoot..."`
      */
-    abstract generateRootFieldSelect(entity: EntityInfo, field: EntityFieldInfo, alias: string): string;
+    abstract generateRootFieldSelect(entity: EntityInfo, field: EntityFieldInfo, alias: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates the JOIN clause for a root ID function in a base view.
      * SQL Server: `OUTER APPLY [schema].[fnTable_GetRootID](t.ID) AS rootFn`
      * PostgreSQL: `LEFT JOIN LATERAL schema.fn_table_get_root_id(t."ID") AS root_fn ON true`
      */
-    abstract generateRootFieldJoin(entity: EntityInfo, field: EntityFieldInfo, alias: string): string;
+    abstract generateRootFieldJoin(entity: EntityInfo, field: EntityFieldInfo, alias: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── PERMISSIONS ─────────────────────────────────────────────────────
 
     /**
      * Generates GRANT SELECT permission for a base view.
      */
-    abstract generateViewPermissions(entity: EntityInfo): string;
+    abstract generateViewPermissions(entity: EntityInfo): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * Generates GRANT SELECT (and on SQL Server, managed-scope REVOKEs and column-level
+     * FLS DENY SELECTs) for a specific target view belonging to `entity` (e.g. a registered
+     * alternate base view). Defaults to `generateViewPermissions(entity)`.
+     */
+    GenerateViewPermissionsForTarget(
+        entity: EntityInfo,
+        _targetSchemaName: string,
+        _targetViewName: string,
+    ): string {
+        return this.generateViewPermissions(entity);
+    }
+
+    /**
+     * Generates REVOKE SELECT statements for a disabled alternate base view belonging to `entity`
+     * so disabling a previously active alternate base view revokes its database read grants.
+     */
+    GenerateDisabledViewRevokePermissionsForTarget(
+        _entity: EntityInfo,
+        _targetSchemaName: string,
+        _targetViewName: string,
+    ): string {
+        return '';
+    }
+
+    /**
+     * Generates base-table DML `REVOKE` statements when a CRUD API flag
+     * (`AllowCreateAPI`, `AllowUpdateAPI`, `AllowDeleteAPI`) is disabled for a
+     * non-virtual entity. Overridden by platforms (e.g., PostgreSQL) where
+     * schema-wide `ALTER DEFAULT PRIVILEGES` may grant table writes even when
+     * no CRUD routine is generated.
+     */
+    GenerateDisabledCRUDRevokePermissions(
+        _entity: EntityInfo,
+        _type: CRUDType,
+    ): string {
+        return '';
+    }
 
     /**
      * Generates GRANT EXECUTE permission for a CRUD routine.
      */
-    abstract generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string;
+    abstract generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates GRANT EXECUTE permission for a full-text search function.
      */
-    abstract generateFullTextSearchPermissions(entity: EntityInfo, functionName: string): string;
+    abstract generateFullTextSearchPermissions(entity: EntityInfo, functionName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── CASCADE DELETES ─────────────────────────────────────────────────
 
@@ -837,7 +1296,7 @@ export abstract class CodeGenDatabaseProvider {
      * Generates the cascade delete/update SQL for a single related entity.
      * Called by the orchestrator for each FK relationship when CascadeDeletes is true.
      */
-    abstract generateSingleCascadeOperation(context: CascadeDeleteContext): string;
+    abstract generateSingleCascadeOperation(context: CascadeDeleteContext): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Resolves which of the parent's primary-key columns a cascading FK references, so the
@@ -879,7 +1338,7 @@ export abstract class CodeGenDatabaseProvider {
     /**
      * Generates ALTER TABLE statements to add __mj_CreatedAt and __mj_UpdatedAt columns.
      */
-    abstract generateTimestampColumns(schema: string, tableName: string): string;
+    abstract generateTimestampColumns(schema: string, tableName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── PARAMETER / FIELD HELPERS ───────────────────────────────────────
 
@@ -997,6 +1456,27 @@ export abstract class CodeGenDatabaseProvider {
     }
 
     /**
+     * Returns true when the field's database default must be resolved into its
+     * parameter BEFORE the INSERT rather than inlined into the value list's
+     * null-coalescing wrap. The base implementation inlines every default; a
+     * dialect whose null-coalescing call rejects some default expressions
+     * (SQL Server: `NEXT VALUE FOR` inside `ISNULL`/`CASE`) overrides this and
+     * emits the assignments through {@link GeneratePreInsertDefaultAssignments}.
+     */
+    protected isPreInsertDefault(_ef: EntityFieldInfo): boolean {
+        return false;
+    }
+
+    /**
+     * Returns the statements that assign expression defaults (see
+     * {@link isPreInsertDefault}) to their parameters before the INSERT of a
+     * create routine. Empty when the dialect inlines every default.
+     */
+    GeneratePreInsertDefaultAssignments(_entity: EntityInfo): string {
+        return '';
+    }
+
+    /**
      * Generates the parameter list string for a CRUD routine with tolerant
      * SP signatures (Pillar 1 of the cross-app migration architecture).
      *
@@ -1015,7 +1495,7 @@ export abstract class CodeGenDatabaseProvider {
      * (e.g. PostgreSQL's "all params after the first DEFAULT must also have
      * DEFAULTs" rule, which the PostgreSQL provider handles via override).
      */
-    generateCRUDParamString(entityFields: EntityFieldInfo[], isUpdate: boolean): string {
+    generateCRUDParamString(entityFields: EntityFieldInfo[], isUpdate: boolean): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         const dialect = this.Dialect;
         const nullDefault = dialect.ParameterDefault(dialect.NullLiteral);
         const parts: string[] = [];
@@ -1069,7 +1549,7 @@ export abstract class CodeGenDatabaseProvider {
      *   - `formatInsertDefaultValue(ef)` render hook (for type-strict
      *     dialects that need to massage default values).
      */
-    generateInsertFieldString(entity: EntityInfo, entityFields: EntityFieldInfo[], prefix: string, excludePrimaryKey: boolean = false): string {
+    GenerateInsertFieldString(entity: EntityInfo, entityFields: EntityFieldInfo[], prefix: string, excludePrimaryKey: boolean = false): string {
         const dialect = this.Dialect;
         const usingParameterPrefix = !!prefix && prefix.length > 0;
         const parts: string[] = [];
@@ -1085,10 +1565,15 @@ export abstract class CodeGenDatabaseProvider {
             // (TenantID, ID IDENTITY) only the identity column is database-generated —
             // the other key columns are still caller-supplied and must stay in the list.
             const isCallerSuppliedPK = ef.IsPrimaryKey && !ef.AutoIncrement && !excludePrimaryKey;
+            const isEnabledUserAuditField =
+                ef.IsSpecialUserAuditField && !ef.IsVirtual && this.IsUserAuditTrackingEnabledForEntity(entity);
+            if (ef.IsSpecialUserAuditField && !isEnabledUserAuditField) {
+                continue;
+            }
             if (
                 (excludePrimaryKey && ef.IsPrimaryKey) ||
                 ef.IsVirtual ||
-                (!ef.AllowUpdateAPI && !isCallerSuppliedPK) ||
+                (!ef.AllowUpdateAPI && !isCallerSuppliedPK && !isEnabledUserAuditField) ||
                 ef.AutoIncrement
             ) {
                 continue;
@@ -1100,10 +1585,15 @@ export abstract class CodeGenDatabaseProvider {
                 continue;
             }
 
+            if (isEnabledUserAuditField) {
+                parts.push(this.SessionUserExpression);
+                continue;
+            }
+
             // Parameter-value list (tolerant-SP semantics)
             if (ef.IsSpecialDateField) {
                 if (ef.IsCreatedAtField || ef.IsUpdatedAtField) {
-                    parts.push(dialect.CurrentTimestampUTC());
+                    parts.push(this.SpecialDateTimestampUTC);
                 } else {
                     parts.push(dialect.NullLiteral);
                 }
@@ -1112,7 +1602,17 @@ export abstract class CodeGenDatabaseProvider {
 
             const paramRef = dialect.ParameterRef(ef.CodeName);
 
-            if (ef.HasDefaultValue && !ef.AllowsNull && ef.IsUniqueIdentifier) {
+            if (ef.HasDefaultValue && this.isPreInsertDefault(ef)) {
+                // The default is an expression that cannot sit inside ISNULL/CASE (e.g. NEXT VALUE
+                // FOR). GeneratePreInsertDefaultAssignments already resolved it into the parameter
+                // before the INSERT, so the value list only reads the parameter back.
+                if (ef.AllowsNull && !ef.IsPrimaryKey && this.needsClearCompanion(ef)) {
+                    const clearRef = dialect.ParameterRef(ef.CodeName + '_Clear');
+                    parts.push(`CASE WHEN ${clearRef} = ${dialect.BooleanLiteral(true)} THEN ${dialect.NullLiteral} ELSE ${paramRef} END`);
+                } else {
+                    parts.push(paramRef);
+                }
+            } else if (ef.HasDefaultValue && !ef.AllowsNull && ef.IsUniqueIdentifier) {
                 // GUID-PK insert: detect empty-sentinel and fall back to DB default
                 const formattedDefault = this.formatInsertDefaultValue(ef);
                 parts.push(`CASE WHEN ${paramRef} = ${dialect.EmptyUUIDLiteral()} THEN ${formattedDefault} ELSE ${dialect.IsNull(paramRef, formattedDefault)} END`);
@@ -1138,6 +1638,11 @@ export abstract class CodeGenDatabaseProvider {
         return parts.join(',\n                ');
     }
 
+    /** @deprecated Use {@link GenerateInsertFieldString}. */
+    generateInsertFieldString(entity: EntityInfo, entityFields: EntityFieldInfo[], prefix: string, excludePrimaryKey: boolean = false): string {
+        return this.GenerateInsertFieldString(entity, entityFields, prefix, excludePrimaryKey);
+    }
+
     /**
      * Generates the SET clause body for an UPDATE statement with tolerant
      * merge semantics. Each non-PK column wraps the parameter with the
@@ -1154,7 +1659,7 @@ export abstract class CodeGenDatabaseProvider {
      * `IsNull`, `NullLiteral`). Subclasses can override to customize line
      * formatting if a future dialect needs something different.
      */
-    generateUpdateFieldString(entityFields: EntityFieldInfo[]): string {
+    GenerateUpdateFieldString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
         const dialect = this.Dialect;
         const parts: string[] = [];
         for (const ef of entityFields) {
@@ -1163,7 +1668,8 @@ export abstract class CodeGenDatabaseProvider {
                 ef.IsVirtual ||
                 !ef.AllowUpdateAPI ||
                 ef.AutoIncrement ||
-                ef.IsSpecialDateField
+                ef.IsSpecialDateField ||
+                ef.IsSpecialUserAuditField
             ) {
                 continue;
             }
@@ -1176,7 +1682,124 @@ export abstract class CodeGenDatabaseProvider {
                 parts.push(`${colRef} = ${dialect.IsNull(paramRef, colRef)}`);
             }
         }
+        if (parts.length > 0) {
+            const updatedAtField = entityFields.find(
+                f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim()
+            );
+            if (updatedAtField) {
+                parts.push(`${dialect.QuoteIdentifier(updatedAtField.Name)} = ${this.SpecialDateTimestampUTC}`);
+            }
+            const updatedByField = entityFields.find(
+                f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()
+            );
+            const shouldStampUpdatedBy = Boolean(updatedByField && entity && this.IsUserAuditTrackingEnabledForEntity(entity));
+            if (shouldStampUpdatedBy && updatedByField) {
+                parts.push(`${dialect.QuoteIdentifier(updatedByField.Name)} = ${this.SessionUserExpression}`);
+            }
+        }
         return parts.join(',\n        ');
+    }
+
+    /** @deprecated Use {@link GenerateUpdateFieldString}. */
+    generateUpdateFieldString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
+        return this.GenerateUpdateFieldString(entityFields, entity);
+    }
+
+    /**
+     * Resolves whether CodeGen should emit/maintain `__mj_CreatedByUserID` and
+     * `__mj_UpdatedByUserID` assignments for `entity`, respecting `EXCLUDED_USER_AUDIT_ENTITIES`,
+     * per-entity `Entity.Configuration.TrackUserAuditColumns`, and global `configInfo.trackUserAuditColumns`.
+     */
+    public IsUserAuditTrackingEnabledForEntity(entity: EntityInfo): boolean {
+        if (!entity || IsExcludedFromUserAuditColumns(entity.Name)) {
+            return false;
+        }
+        const rawConfig = entity.ConfigurationObject ?? entity.Configuration;
+        const globalDefault = configInfo?.trackUserAuditColumns ?? false;
+        return ResolveTrackUserAuditColumns(rawConfig, globalDefault);
+    }
+
+    // ─── USER-AUDIT COLUMNS (__mj_CreatedByUserID / __mj_UpdatedByUserID) ────
+
+    /**
+     * Dialect SQL expression that safely extracts the caller's UUID from the canonical
+     * `mj.user_id` session variable, evaluating to SQL `NULL` when unset or invalid.
+     */
+    public get SessionUserExpression(): string {
+        throw new Error(`${this.constructor.name} does not implement SessionUserExpression.`);
+    }
+
+    /**
+     * Native UUID column data type for user-audit columns (`UNIQUEIDENTIFIER` / `UUID`).
+     */
+    public get UserAuditColumnType(): string {
+        throw new Error(`${this.constructor.name} does not implement UserAuditColumnType.`);
+    }
+
+    /**
+     * Returns `true` when an existing `INFORMATION_SCHEMA.COLUMNS.COLUMN_DEFAULT` value is
+     * semantically equivalent to this dialect's {@link SessionUserExpression} default (accounting
+     * for platform-specific catalog expression normalization so CodeGen stays 100% idempotent).
+     */
+    public IsSessionUserDefaultEquivalent(_actualDefault: string | null | undefined): boolean {
+        return false;
+    }
+
+    /**
+     * Generates `ALTER TABLE ... ADD` SQL for a CodeGen-managed user-audit column with its
+     * `<SessionUserExpression>` default applied on BOTH nullable (`NULL`) and non-nullable
+     * (`NOT NULL`) configurations.
+     */
+    public AddUserAuditColumnSQL(_schema: string, _tableName: string, _columnName: string, _nullable: boolean): string {
+        throw new Error(`${this.constructor.name} does not implement AddUserAuditColumnSQL.`);
+    }
+
+    /**
+     * Generates `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY (...) REFERENCES User(ID) ON DELETE NO ACTION`
+     * SQL for a CodeGen-managed user-audit column.
+     */
+    public AddUserAuditForeignKeySQL(_schema: string, _tableName: string, _columnName: string, _mjCoreSchema: string): string {
+        throw new Error(`${this.constructor.name} does not implement AddUserAuditForeignKeySQL.`);
+    }
+
+    /**
+     * Returns a catalog query returning `{ TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME }` for all
+     * existing foreign keys on `entities` whose column is a user-audit column referencing
+     * `${mjCoreSchema}.User(ID)`.
+     */
+    public GetUserAuditForeignKeysSQL(
+        _entities: ReadonlyArray<{ SchemaName: string; BaseTable: string }>,
+        _mjCoreSchema: string
+    ): string {
+        throw new Error(`${this.constructor.name} does not implement GetUserAuditForeignKeysSQL.`);
+    }
+
+    /**
+     * Returns a lightweight 1-row probe query returning a single row when `[schema].[tableName]`
+     * already contains at least one row (empty result set when the table is empty). Used before
+     * adding a `NOT NULL` user-audit column so populated tables fail fast with a clear two-step
+     * adoption message instead of executing failing DDL.
+     */
+    public TableHasRowsSQL(_schema: string, _tableName: string): string {
+        throw new Error(`${this.constructor.name} does not implement TableHasRowsSQL.`);
+    }
+
+    /**
+     * Returns a lightweight 1-row probe query returning a single row when `[schema].[tableName]`
+     * has at least one row where `[columnName] IS NULL`. Used before tightening a nullable
+     * user-audit column to `NOT NULL` so CodeGen fails cleanly before dropping its default constraint.
+     */
+    public ColumnHasNullValuesSQL(_schema: string, _tableName: string, _columnName: string): string {
+        throw new Error(`${this.constructor.name} does not implement ColumnHasNullValuesSQL.`);
+    }
+
+    /**
+     * Alters ONLY the nullability of an existing column when its data type already matches.
+     * On PostgreSQL, omitting `TYPE <dataType>` is required so `SET NOT NULL` / `DROP NOT NULL`
+     * succeeds when views (such as the entity's base view) already depend on the column.
+     */
+    public AlterColumnNullabilitySQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean): string {
+        return this.alterColumnTypeAndNullabilitySQL(schema, tableName, columnName, dataType, nullable);
     }
 
     // ─── ROUTINE NAMING ──────────────────────────────────────────────────
@@ -1186,19 +1809,19 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: `spCreateEntityName`
      * PostgreSQL: `fn_create_entity_name`
      */
-    abstract getCRUDRoutineName(entity: EntityInfo, type: CRUDType): string;
+    abstract getCRUDRoutineName(entity: EntityInfo, type: CRUDType): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── SQL HEADERS ─────────────────────────────────────────────────────
 
     /**
      * Generates a comment header for a generated SQL file.
      */
-    abstract generateSQLFileHeader(entity: EntityInfo, itemName: string): string;
+    abstract generateSQLFileHeader(entity: EntityInfo, itemName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates a comment header for the combined all-entities SQL file.
      */
-    abstract generateAllEntitiesSQLFileHeader(): string;
+    abstract generateAllEntitiesSQLFileHeader(): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── UTILITY ─────────────────────────────────────────────────────────
 
@@ -1206,13 +1829,13 @@ export abstract class CodeGenDatabaseProvider {
      * Formats a default value for use in generated SQL.
      * Handles SQL functions (GETUTCDATE, gen_random_uuid, etc.) and literal values.
      */
-    abstract formatDefaultValue(defaultValue: string, needsQuotes: boolean): string;
+    abstract formatDefaultValue(defaultValue: string, needsQuotes: boolean): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Builds primary key variable declarations, select fields, fetch-into, and SP param strings
      * for use in cursor-based cascade operations.
      */
-    abstract buildPrimaryKeyComponents(entity: EntityInfo, prefix?: string): {
+    abstract buildPrimaryKeyComponents(entity: EntityInfo, prefix?: string): {  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
         varDeclarations: string;
         selectFields: string;
         fetchInto: string;
@@ -1228,7 +1851,7 @@ export abstract class CodeGenDatabaseProvider {
      *
      * The result set must include a column named `ViewDefinition`.
      */
-    abstract getViewDefinitionSQL(schema: string, viewName: string): string;
+    abstract getViewDefinitionSQL(schema: string, viewName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns a SQL query string to retrieve the primary key index name for a table.
@@ -1237,7 +1860,7 @@ export abstract class CodeGenDatabaseProvider {
      *
      * The result set must include a column named `IndexName`.
      */
-    abstract getPrimaryKeyIndexNameSQL(schema: string, tableName: string): string;
+    abstract getPrimaryKeyIndexNameSQL(schema: string, tableName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns a SQL query string to check if a given column is part of a composite unique constraint.
@@ -1249,7 +1872,24 @@ export abstract class CodeGenDatabaseProvider {
      * Note: Implementations should return the SQL query string. The orchestrator is responsible
      * for executing the query with proper parameterization for the target database platform.
      */
-    abstract getCompositeUniqueConstraintCheckSQL(schema: string, tableName: string, columnName: string): string;
+    abstract getCompositeUniqueConstraintCheckSQL(schema: string, tableName: string, columnName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * Returns a query listing every non-primary-key unique index (or unique constraint) that
+     * contains a column, one row per index, with two columns:
+     * - `KeyColumnCount`: the number of key columns in the index, not counting INCLUDE columns
+     * - `IsIncludedColumn`: true when the column is only an INCLUDE column of that index
+     *
+     * A column that is unique on its own has a row with `KeyColumnCount = 1` and
+     * `IsIncludedColumn = false`. `EntityField.IsUnique` cannot tell that apart: schema sync sets it
+     * on every column of a composite unique constraint.
+     *
+     * The default returns null, meaning the platform cannot answer; callers then keep relying on
+     * `EntityField.IsUnique`.
+     */
+    public GetUniqueIndexMembershipSQL(schema: string, tableName: string, columnName: string): string | null {
+        return null;
+    }
 
     /**
      * Returns a SQL query string to check if a foreign key index already exists.
@@ -1259,7 +1899,7 @@ export abstract class CodeGenDatabaseProvider {
      *
      * The result set should return rows if the index exists (length > 0 means exists).
      */
-    abstract getForeignKeyIndexExistsSQL(schema: string, tableName: string, indexName: string): string;
+    abstract getForeignKeyIndexExistsSQL(schema: string, tableName: string, indexName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns the batch separator for the database platform.
@@ -1290,7 +1930,7 @@ export abstract class CodeGenDatabaseProvider {
      *                   for functions returning record"), and a routine that only performs work has
      *                   no column list to give. SQL Server's `EXEC` is unaffected and ignores this.
      */
-    abstract callRoutineSQL(schema: string, routineName: string, params: string[], paramNames?: string[], discardResult?: boolean): string;
+    abstract callRoutineSQL(schema: string, routineName: string, params: string[], paramNames?: string[], discardResult?: boolean): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── METADATA MANAGEMENT: CONDITIONAL INSERT ─────────────────────
 
@@ -1309,7 +1949,7 @@ export abstract class CodeGenDatabaseProvider {
      * @param checkQuery The SELECT query to check for existence. Identifiers must be pre-quoted.
      * @param insertSQL The INSERT statement to execute if the check returns no rows. Identifiers must be pre-quoted.
      */
-    abstract conditionalInsertSQL(checkQuery: string, insertSQL: string): string;
+    abstract conditionalInsertSQL(checkQuery: string, insertSQL: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Wraps an INSERT statement with a conditional existence check at the statement level.
@@ -1319,7 +1959,7 @@ export abstract class CodeGenDatabaseProvider {
      * @param conflictCheckSQL The SQL Server existence check query. Ignored on PostgreSQL.
      * @returns An object with `prefix` and `suffix` strings to wrap around the INSERT.
      */
-    abstract wrapInsertWithConflictGuard(conflictCheckSQL: string): { prefix: string; suffix: string };
+    abstract wrapInsertWithConflictGuard(conflictCheckSQL: string): { prefix: string; suffix: string };  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── METADATA MANAGEMENT: DDL OPERATIONS ─────────────────────────
 
@@ -1328,28 +1968,28 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: `ALTER TABLE [schema].[table] ADD colName TYPE [NOT] NULL [DEFAULT expr]`
      * PostgreSQL: `ALTER TABLE schema."table" ADD COLUMN "colName" TYPE [NOT] NULL [DEFAULT expr]`
      */
-    abstract addColumnSQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean, defaultExpression?: string): string;
+    abstract addColumnSQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean, defaultExpression?: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates ALTER TABLE ... ALTER COLUMN to change type and nullability.
      * SQL Server: `ALTER TABLE ... ALTER COLUMN col TYPE NULL|NOT NULL`
      * PostgreSQL: `ALTER TABLE ... ALTER COLUMN "col" TYPE type, ALTER COLUMN "col" SET|DROP NOT NULL`
      */
-    abstract alterColumnTypeAndNullabilitySQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean): string;
+    abstract alterColumnTypeAndNullabilitySQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates SQL to add a default constraint/value to a column.
      * SQL Server: `ALTER TABLE ... ADD CONSTRAINT DF_name DEFAULT expr FOR [col]`
      * PostgreSQL: `ALTER TABLE ... ALTER COLUMN "col" SET DEFAULT expr`
      */
-    abstract addDefaultConstraintSQL(schema: string, tableName: string, columnName: string, defaultExpression: string): string;
+    abstract addDefaultConstraintSQL(schema: string, tableName: string, columnName: string, defaultExpression: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates SQL to drop an existing default constraint from a column.
      * SQL Server: Dynamic lookup of constraint name from sys catalog + DROP.
      * PostgreSQL: Dynamic lookup from pg_catalog + ALTER COLUMN DROP DEFAULT.
      */
-    abstract dropDefaultConstraintSQL(schema: string, tableName: string, columnName: string): string;
+    abstract dropDefaultConstraintSQL(schema: string, tableName: string, columnName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates a DROP statement for a database object (view/procedure/function).
@@ -1359,7 +1999,7 @@ export abstract class CodeGenDatabaseProvider {
      * Note: This differs from `generateDropGuard()` which is used for CREATE OR REPLACE
      * patterns. This method is used for cleanup operations.
      */
-    abstract dropObjectSQL(objectType: 'VIEW' | 'PROCEDURE' | 'FUNCTION', schema: string, name: string): string;
+    abstract dropObjectSQL(objectType: 'VIEW' | 'PROCEDURE' | 'FUNCTION', schema: string, name: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── METADATA MANAGEMENT: VIEW INTROSPECTION ─────────────────────
 
@@ -1368,13 +2008,13 @@ export abstract class CodeGenDatabaseProvider {
      * The query uses `@ViewName` and `@SchemaName` as named parameters.
      * Returns 1 row if the view exists.
      */
-    abstract getViewExistsSQL(): string;
+    abstract getViewExistsSQL(): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns SQL to get column metadata for a view or table.
      * Result columns: FieldName, Type, Length, Precision, Scale, AllowsNull.
      */
-    abstract getViewColumnsSQL(schema: string, viewName: string): string;
+    abstract getViewColumnsSQL(schema: string, viewName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── METADATA MANAGEMENT: TYPE SYSTEM ────────────────────────────
 
@@ -1394,7 +2034,7 @@ export abstract class CodeGenDatabaseProvider {
      * @param expected The expected type name (from DDL or configuration).
      * @returns True if the types are equivalent.
      */
-    abstract compareDataTypes(reported: string, expected: string): boolean;
+    abstract compareDataTypes(reported: string, expected: string): boolean;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── METADATA MANAGEMENT: PLATFORM CONFIGURATION ─────────────────
 
@@ -1405,7 +2045,7 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: `[]` (no system schemas need excluding)
      * PostgreSQL: `['information_schema', 'pg_catalog', 'pg_toast', ...]`
      */
-    abstract getSystemSchemasToExclude(): string[];
+    abstract getSystemSchemasToExclude(): string[];  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Whether this platform needs explicit view refresh after schema changes.
@@ -1419,7 +2059,7 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: `EXEC sp_refreshview 'schema.viewName';`
      * PostgreSQL: returns empty string (no-op).
      */
-    abstract generateViewRefreshSQL(schema: string, viewName: string): string;
+    abstract generateViewRefreshSQL(schema: string, viewName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * SQL that rebinds a layered entity's application-owned outer view after the
@@ -1432,7 +2072,30 @@ export abstract class CodeGenDatabaseProvider {
      * it alone. Must be a complete statement. The caller guards it on the outer
      * view existing (bootstrap pass).
      */
-    generateLayeredOuterRebindSQL(_entity: EntityInfo): string {
+    generateLayeredOuterRebindSQL(_entity: EntityInfo): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
+        return '';
+    }
+
+    /**
+     * SQL that rebinds an alternate base view after its entity's base view (or parent
+     * alternate view) has been regenerated. SQL Server: empty here — the alternate view
+     * is refreshed via {@link generateViewRefreshSQL}. PostgreSQL: invokes
+     * `__mj.spRebindLayeredOuterView` against the immediate inner view.
+     */
+    GenerateAlternateBaseViewRebindSQL(
+        _entity: EntityInfo,
+        _altViewSchema: string,
+        _altViewName: string,
+        _innerViewName: string,
+    ): string {
+        return '';
+    }
+
+    /**
+     * Returns SQL to query catalog dependencies of a view (`ReferencedSchema`, `ReferencedObject`, `ReferencedType`).
+     * Used by alternate base view parity/safety checks.
+     */
+    getViewDependenciesSQL(_schema: string, _viewName: string): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this
         return '';
     }
 
@@ -1450,14 +2113,14 @@ export abstract class CodeGenDatabaseProvider {
      * @param viewName View whose existence gates `innerSQL`
      * @param innerSQL Statements to run when the view exists. Must be a complete statement batch.
      */
-    abstract generateIfViewExistsSQL(schema: string, viewName: string, innerSQL: string): string;
+    abstract generateIfViewExistsSQL(schema: string, viewName: string, innerSQL: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates a simple test query to validate a view is functional.
      * SQL Server: `SELECT TOP 1 * FROM [schema].[viewName]`
      * PostgreSQL: `SELECT * FROM "schema"."viewName" LIMIT 1`
      */
-    abstract generateViewTestQuerySQL(schema: string, viewName: string): string;
+    abstract generateViewTestQuerySQL(schema: string, viewName: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Whether this platform needs a post-sync fix for virtual field nullability.
@@ -1473,7 +2136,7 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: returns the SQL unchanged (case-insensitive identifiers).
      * PostgreSQL: double-quotes PascalCase identifiers to preserve case.
      */
-    abstract quoteSQLForExecution(sql: string): string;
+    abstract quoteSQLForExecution(sql: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── METADATA MANAGEMENT: DEFAULT VALUE PARSING ──────────────────
 
@@ -1484,7 +2147,7 @@ export abstract class CodeGenDatabaseProvider {
      *
      * @returns The cleaned default value, or `null` if the column has no meaningful default.
      */
-    abstract parseColumnDefaultValue(sqlDefaultValue: string): string | null;
+    abstract parseColumnDefaultValue(sqlDefaultValue: string): string | null;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     // ─── METADATA MANAGEMENT: COMPLEX SQL GENERATION ─────────────────
 
@@ -1498,21 +2161,21 @@ export abstract class CodeGenDatabaseProvider {
      *   avoid re-scanning the entire schema for entities that haven't changed. `undefined`
      *   or empty preserves the prior unscoped behavior.
      */
-    abstract getPendingEntityFieldsSQL(mjCoreSchema: string, entityIDs?: string[], excludeSchemas?: string[]): string;
+    abstract getPendingEntityFieldsSQL(mjCoreSchema: string, entityIDs?: string[], excludeSchemas?: string[]): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns an additional WHERE clause fragment for the check-constraints query.
      * SQL Server: ` WHERE SchemaName NOT IN (...)` when excludeSchemas is provided.
      * PostgreSQL: empty string (the PG view already handles schema filtering).
      */
-    abstract getCheckConstraintsSchemaFilter(excludeSchemas: string[]): string;
+    abstract getCheckConstraintsSchemaFilter(excludeSchemas: string[]): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns an additional WHERE clause fragment for the missing-base-tables query.
      * SQL Server: ` WHERE VirtualEntity=0`
      * PostgreSQL: empty string (PG query doesn't need this filter).
      */
-    abstract getEntitiesWithMissingBaseTablesFilter(): string;
+    abstract getEntitiesWithMissingBaseTablesFilter(): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Generates SQL to fix virtual field nullability after metadata sync.
@@ -1521,7 +2184,7 @@ export abstract class CodeGenDatabaseProvider {
      *
      * @param mjCoreSchema The MJ core schema name.
      */
-    abstract getFixVirtualFieldNullabilitySQL(mjCoreSchema: string): string;
+    abstract getFixVirtualFieldNullabilitySQL(mjCoreSchema: string): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 
     /**
      * Returns DDL that creates/replaces the platform's metadata-management
@@ -1538,11 +2201,28 @@ export abstract class CodeGenDatabaseProvider {
      * SQL Server: returns `null` (objects ship in the baseline migrations).
      * PostgreSQL: returns the full support-object DDL.
      */
-    getMetadataSupportObjectsSQL(_mjCoreSchema: string): string | null {
+    getMetadataSupportObjectsSQL(_mjCoreSchema: string): string | null {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         return null;
     }
 
     // ─── METADATA MANAGEMENT: SQL FILE EXECUTION ─────────────────────
+
+    /** Object-level failures recorded by {@link executeSQLFileViaShell} since the last {@link ClearSQLObjectFailures}. */
+    protected sqlObjectFailures: SQLObjectFailure[] = [];
+
+    /**
+     * The failed batches {@link executeSQLFileViaShell} recorded since the last
+     * {@link ClearSQLObjectFailures}, each named by the object it acts on. Empty for a provider
+     * that does not record them.
+     */
+    public get SQLObjectFailures(): ReadonlyArray<SQLObjectFailure> {
+        return this.sqlObjectFailures;
+    }
+
+    /** Forgets the recorded object-level failures, so a caller can scope them to one step. */
+    public ClearSQLObjectFailures(): void {
+        this.sqlObjectFailures = [];
+    }
 
     /**
      * Executes a SQL file using the platform's native CLI tool (sqlcmd/psql).
@@ -1550,9 +2230,26 @@ export abstract class CodeGenDatabaseProvider {
      * from the environment or config objects.
      *
      * @param filePath Path to the SQL file to execute.
+     * A provider that runs the file batch by batch should also add each failed batch to
+     * {@link SQLObjectFailures}.
+     *
      * @returns True if execution succeeded, false otherwise.
      */
-    abstract executeSQLFileViaShell(filePath: string): Promise<boolean>;
+    abstract executeSQLFileViaShell(filePath: string): Promise<boolean>;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * Reduces a CRUD routine definition — a generated script or the live catalog text — to a
+     * canonical form, so CodeGen can tell when the live routine no longer matches what it would
+     * generate now (a column default or type changed before CodeGen ran, or a cascade target
+     * dropped a column). Two definitions that normalize to the same string are treated as equal.
+     *
+     * Returns `null` when the platform does not support the comparison or the text holds no
+     * routine; callers then fall back to their other regeneration triggers. The base returns
+     * `null`; SQL Server implements it against `OBJECT_DEFINITION`.
+     */
+    NormalizeRoutineDefinitionForComparison(_definition: string): string | null {
+        return null;
+    }
 
     /**
      * Optional — dialect-specific fast path for regenerating a single entity's
@@ -1575,7 +2272,7 @@ export abstract class CodeGenDatabaseProvider {
      *               other per-entity regeneration failure (collected into the
      *               batch summary, halts the install in strict mode).
      */
-    regenerateBaseView?(
+    regenerateBaseView?(  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
         entity: EntityInfo,
         viewSQL: string,
         willRegenerate?: Set<string>
@@ -1603,11 +2300,14 @@ export abstract class CodeGenDatabaseProvider {
      *             rejects the view with `function does not exist`.
      *   Phase 1 = view DDL (viewSQL) — may invoke provider-specific recovery.
      *   Phase 2 = CRUD function DDL — ONLY runs if phase 1 succeeded.
-     *   Phase 3 = view permissions (viewPermSQL) — runs only if phase 2 succeeded.
+     *   Phase 3 = full-text search DDL (ftsSQL) — runs after the view phase
+     *             because the search function's result type is the base view.
+     *   Phase 4 = view permissions (viewPermSQL) — runs only if the earlier
+     *             phases succeeded.
      * The `success`/`phase` pair in the result identifies exactly where things
      * fell over so the caller doesn't have to bisect.
      */
-    executeEntityPhased?(opts: {
+    executeEntityPhased?(opts: {  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
         entity: EntityInfo;
         /** Root-ID TVF DDL emitted ahead of the view. Empty when the entity
          *  has no recursive ParentID FKs. */
@@ -1616,8 +2316,14 @@ export abstract class CodeGenDatabaseProvider {
         crudCreateSQL: string;
         crudUpdateSQL: string;
         crudDeleteSQL: string;
+        /** Full-text search DDL (tsvector column/trigger/index plus the search
+         *  function). Empty when the entity has no full-text search. Must run
+         *  AFTER the view phase — the search function `RETURNS SETOF <baseview>`,
+         *  so it cannot be created against a missing or stale view. */
+        ftsSQL: string;
         viewPermSQL: string;
         willRegenerate?: Set<string>;
+        OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
     }): Promise<PhasedExecutionResult>;
 
     // ─── POST-RUN VALIDATION ─────────────────────────────────────────────
@@ -1641,7 +2347,7 @@ export abstract class CodeGenDatabaseProvider {
      *
      * @param schemas List of schemas to scan. Empty array returns no rows.
      */
-    getRoutineNamesBySchemaSQL(_schemas: string[]): string {
+    getRoutineNamesBySchemaSQL(_schemas: string[]): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         return '';
     }
 
@@ -1675,7 +2381,7 @@ export abstract class CodeGenDatabaseProvider {
      * platform-specific shortcuts (e.g. checking only `sys.procedures` on
      * SQL Server) but the default is fine for all current dialects.
      */
-    async validateExpectedCRUDFunctions(
+    async ValidateExpectedCRUDFunctions(
         pool: CodeGenConnection,
         entities: EntityInfo[],
     ): Promise<CRUDValidationMissing[]> {
@@ -1732,6 +2438,14 @@ export abstract class CodeGenDatabaseProvider {
         );
     }
 
+    /** @deprecated Use {@link ValidateExpectedCRUDFunctions}. */
+    async validateExpectedCRUDFunctions(
+        pool: CodeGenConnection,
+        entities: EntityInfo[],
+    ): Promise<CRUDValidationMissing[]> {
+        return this.ValidateExpectedCRUDFunctions(pool, entities);
+    }
+
     /**
      * Cross-check every entity's declared fields against the columns its base view
      * actually produces.
@@ -1754,7 +2468,7 @@ export abstract class CodeGenDatabaseProvider {
      *
      * Read-only — this reports, it does not repair.
      */
-    async validateEntityFieldsResolve(
+    async ValidateEntityFieldsResolve(
         pool: CodeGenConnection,
         entities: EntityInfo[],
     ): Promise<FieldResolutionGap[]> {
@@ -1801,6 +2515,14 @@ export abstract class CodeGenDatabaseProvider {
             }
         }
         return gaps;
+    }
+
+    /** @deprecated Use {@link ValidateEntityFieldsResolve}. */
+    async validateEntityFieldsResolve(
+        pool: CodeGenConnection,
+        entities: EntityInfo[],
+    ): Promise<FieldResolutionGap[]> {
+        return this.ValidateEntityFieldsResolve(pool, entities);
     }
 
     /**
@@ -1863,8 +2585,10 @@ export interface FieldResolutionGap {
 export interface PhasedExecutionResult {
     /** True only when every requested phase succeeded. */
     success: boolean;
-    /** Which phase failed. Null when `success` is true. */
-    phase: 'tvf' | 'view' | 'functions' | 'permissions' | null;
+    /** Which phase failed. Null when `success` is true. `fulltext-generate`
+     *  is the caller-side failure to GENERATE the full-text DDL, as distinct
+     *  from `fulltext`, the provider's failure to EXECUTE it. */
+    phase: 'tvf' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'permissions' | null;
     /** Underlying error when `success` is false. */
     error?: Error;
 }
@@ -1887,7 +2611,7 @@ export interface PhasedExecutionResult {
  * @returns The resolved provider subclass instance.
  * @throws Error if no provider is registered for the given platform.
  */
-export function resolveCodeGenDatabaseProvider(platform: DatabasePlatform): CodeGenDatabaseProvider {
+export function ResolveCodeGenDatabaseProvider(platform: DatabasePlatform): CodeGenDatabaseProvider {
     const provider = MJGlobal.Instance.ClassFactory.CreateInstance<CodeGenDatabaseProvider>(
         CodeGenDatabaseProvider,
         platform,
@@ -1899,4 +2623,9 @@ export function resolveCodeGenDatabaseProvider(platform: DatabasePlatform): Code
         );
     }
     return provider;
+}
+
+/** @deprecated Use {@link ResolveCodeGenDatabaseProvider}. */
+export function resolveCodeGenDatabaseProvider(platform: DatabasePlatform): CodeGenDatabaseProvider {
+    return ResolveCodeGenDatabaseProvider(platform);
 }

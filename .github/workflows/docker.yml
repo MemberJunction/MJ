@@ -28,6 +28,10 @@ on:
 
   workflow_dispatch:
 
+# Least-privilege token: nothing in this workflow writes to the repository.
+permissions:
+  contents: read
+
 jobs:
   channel:
     name: Decide whether this version gets an image
@@ -65,7 +69,7 @@ jobs:
       #     (its payload carries the tag) or have publish.yml expose the pushed release
       #     commit/tag as a workflow output, and checkout that.
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
@@ -107,19 +111,19 @@ jobs:
       # Same head-SHA pin as the channel job: the image content (MJAPI source,
       # migrations, Dockerfile) must come from the released commit, not next's tip.
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           username: ${{ vars.CRAIG_BC_DOCKER_USERNAME }}
           password: ${{ secrets.CRAIG_BC_DOCKER_TOKEN }}
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # ---- Boot verification: never push an image that has never been started. ----
       # The container's real boot sequence (mj migrate → mj codegen → pm2-runtime,
@@ -129,7 +133,7 @@ jobs:
       # any registry push. (arm64 is still built via QEMU and not booted — running a
       # full migrate+codegen under emulation is prohibitively slow; accepted gap.)
       - name: Build amd64 image for boot verification
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           load: true
           push: false
@@ -159,12 +163,30 @@ jobs:
           done
           if [ "$SQL_READY" != "1" ]; then echo "::error::SQL Server never became ready"; exit 1; fi
           docker run --rm --network boot-net mcr.microsoft.com/mssql-tools \
-            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [mj];"
+            /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b -Q "
+              CREATE DATABASE [mj];
+              CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+              CREATE LOGIN [mj_api_svc] WITH PASSWORD = N'MjApiSvc!Str0ngP@ss1', CHECK_POLICY = OFF;
+              USE [mj];
+              EXEC(N'CREATE SCHEMA [__mj]');
+              CREATE ROLE [mj_rls_bypass];
+              CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+              ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+              ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+              CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_UI') IS NULL CREATE ROLE [cdp_UI];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_Developer') IS NULL CREATE ROLE [cdp_Developer];
+              IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NULL CREATE ROLE [cdp_Integration];
+              ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
+              ALTER ROLE [cdp_Integration] ADD MEMBER [mj_api_svc];
+              GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
+            "
 
           docker run -d --network boot-net --name mjapi -p 4000:4000 \
             -e DB_HOST=sql -e DB_PORT=1433 -e DB_DATABASE=mj \
-            -e DB_USERNAME=sa -e DB_PASSWORD='VeryStr0ngP@ssw0rd' \
-            -e CODEGEN_DB_USERNAME=sa -e CODEGEN_DB_PASSWORD='VeryStr0ngP@ssw0rd' \
+            -e DB_USERNAME=mj_api_svc -e DB_PASSWORD='MjApiSvc!Str0ngP@ss1' \
+            -e CODEGEN_DB_USERNAME=mj_rls_codegen -e CODEGEN_DB_PASSWORD='MjCodegen!Str0ngP@ss1' \
             -e DB_TRUST_SERVER_CERTIFICATE=true \
             memberjunction/api:ci-boot-check
 
@@ -193,7 +215,7 @@ jobs:
           echo "MJAPI booted and answered /healthcheck — proceeding to push."
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           push: true
           tags: |
@@ -208,7 +230,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Log in to the AskSkip Azure Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: askskip.azurecr.io
           username: ${{ secrets.ASKSKIP_AZ_SP_CLIENT_ID }}

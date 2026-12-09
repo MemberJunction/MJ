@@ -1,7 +1,7 @@
 import { RegisterClass } from '@memberjunction/global';
 import { ClientRealtimeSessionConfig, JSONObject } from '@memberjunction/ai';
 import { RealtimeAudioMeter } from '../audio/audioMeter';
-import { BaseRealtimeClient } from '../generic/baseRealtimeClient';
+import { BaseRealtimeClient, RealtimeClientReconnectContext, ToProviderSessionConfig } from '../generic/baseRealtimeClient';
 import {
     OpenAIProtocolRealtimeClient,
     OpenAIProtocolClientEvent,
@@ -25,10 +25,18 @@ export interface IRealtimeDataChannel {
     close(): void;
 }
 
+/** The subset of `RTCRtpSender` this client uses: moving a sender to another microphone track. */
+export interface IRealtimeRtpSender {
+    replaceTrack(track: MediaStreamTrack | null): Promise<void>; // case-violation-ok-legacy-back-compat: the platform's RTCRtpSender name, so a real sender satisfies this interface
+}
+
 /** The subset of `RTCPeerConnection` this client uses. */
 export interface IRealtimePeerConnection {
     ontrack: ((event: RTCTrackEvent) => void) | null;
-    addTrack(track: MediaStreamTrack, stream: MediaStream): void;
+    /** The aggregate ICE/DTLS state; `'disconnected'` and `'failed'` are how a lost network path shows up. */
+    readonly connectionState: RTCPeerConnectionState;
+    onconnectionstatechange: ((event: Event) => void) | null;
+    addTrack(track: MediaStreamTrack, stream: MediaStream): IRealtimeRtpSender;
     createDataChannel(label: string): IRealtimeDataChannel;
     createOffer(): Promise<RTCSessionDescriptionInit>;
     setLocalDescription(description: RTCSessionDescriptionInit): Promise<void>;
@@ -63,19 +71,20 @@ export interface IRealtimeAudioSink {
  */
 @RegisterClass(BaseRealtimeClient, 'openai')
 export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
+    /**
+     * How long the peer connection may stay `'disconnected'` before the call is treated as lost. The state can heal on
+     * its own (a short Wi-Fi blip), so it is not acted on at once; a network path that is really gone either stays
+     * `'disconnected'` past this or turns `'failed'`, which is acted on at once.
+     */
+    public static readonly PEER_DISCONNECTED_GRACE_MS = 5_000;
+
     // ── Transport ──────────────────────────────────────────────────────────────
     private peerConnection: IRealtimePeerConnection | null = null;
+    /** The senders carrying the mic tracks, kept so {@link ReplaceMicrophone} can move them to a new track. */
+    private micSenders: IRealtimeRtpSender[] = [];
     /** Protected so test subclasses can inspect/inject; production code treats it as private. */
     protected dataChannel: IRealtimeDataChannel | null = null;
     private remoteAudioEl: IRealtimeAudioSink | null = null;
-    /**
-     * The AGENT's remote-audio stream, captured from the peer connection's `ontrack` event
-     * (see {@link attachRemoteAudio}). Exposed via {@link GetRemoteMediaStream} so a host can
-     * mix the agent's voice into a browser-side recording. `null` until the remote track lands.
-     */
-    private remoteStream: MediaStream | null = null;
-    /** Host handlers notified when the agent's remote-audio stream lands (or immediately, if already present). */
-    private remoteStreamHandlers: Array<(stream: MediaStream) => void> = [];
     /**
      * The server-built session config applied verbatim via `session.update` when the data
      * channel opens. Protected so test subclasses can seed it without a full Connect.
@@ -87,6 +96,12 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
      * generation finishes ahead of playback.
      */
     private audioPlaying = false;
+    /** Running while the current peer connection is `'disconnected'`; see {@link PEER_DISCONNECTED_GRACE_MS}. */
+    private disconnectedGraceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    protected override get DefaultCallDurationSeconds(): number | undefined {
+        return 3600;
+    }
 
     // ── BaseRealtimeClient: connection lifecycle ───────────────────────────────
 
@@ -97,12 +112,15 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
      * data channel opens; the client reports `'listening'` at that point.
      */
     public async Connect(config: ClientRealtimeSessionConfig, micStream: MediaStream): Promise<void> {
+        this.AssertTransportSupported(config);
+        this.ApplySessionConfigTiming(config);
         this.sessionConfig = config.SessionConfig;
         this.micStream = micStream;
         this.setState('connecting');
 
         const pc = this.createPeerConnection();
         this.peerConnection = pc;
+        pc.onconnectionstatechange = () => this.handlePeerConnectionState(pc);
         this.attachMicrophone(pc, micStream);
         this.attachRemoteAudio(pc);
         this.adoptDataChannel(pc.createDataChannel('oai-events'));
@@ -116,19 +134,40 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
     }
 
     /**
+     * Moves the mic senders and the input meter to the stream's current tracks (obligation #10).
+     * `replaceTrack` needs no renegotiation, so the call carries on.
+     */
+    public async ReplaceMicrophone(micStream: MediaStream): Promise<void> {
+        if (this.micSenders.length === 0) {
+            return;
+        }
+        const tracks = micStream.getAudioTracks();
+        if (tracks.length === 0) {
+            throw new Error('The microphone stream has no audio track.');
+        }
+        await Promise.all(this.micSenders.map((sender, index) => sender.replaceTrack(tracks[index] ?? null)));
+        this.micStream = micStream;
+        this.attachInputAudioMeter(RealtimeAudioMeter.ForMicStream(micStream));
+    }
+
+    /**
      * Tears down the channel, peer connection, mic tracks, and audio sink, resets the
      * response state machine, and emits a final `'closed'` (unless already `'error'`).
      */
     public async Disconnect(): Promise<void> {
+        this.DisposeReconnectTimers();
+        this.clearDisconnectedGrace();
         this.closeAudioMeters();
         this.micStream?.getTracks().forEach((t) => t.stop());
         this.micStream = null;
+        this.micSenders = [];
 
         if (this.dataChannel) {
             try { this.dataChannel.close(); } catch { /* already closing */ }
             this.dataChannel = null;
         }
         if (this.peerConnection) {
+            this.peerConnection.onconnectionstatechange = null;
             try { this.peerConnection.close(); } catch { /* already closing */ }
             this.peerConnection = null;
         }
@@ -137,9 +176,8 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
             this.remoteAudioEl.remove();
             this.remoteAudioEl = null;
         }
-        this.remoteStream = null;
-        // Session-scoped host handlers must not survive into a later Connect on a reused instance.
-        this.remoteStreamHandlers = [];
+        // Drops the stream and the session-scoped host handlers (must not survive a reused instance).
+        this.clearRemoteMediaStream();
 
         this.sessionConfig = null;
         this.resetResponseState();
@@ -149,11 +187,159 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
         }
     }
 
+    /**
+     * Performs an in-place WebRTC peer-connection and data-channel swap on duration expiry
+     * while preserving the existing `micStream` and hidden `<audio>` sink.
+     */
+    protected override async Reconnect(context: RealtimeClientReconnectContext): Promise<void> {
+        if (!this.micStream) {
+            throw new Error('OpenAIRealtimeClient: cannot reconnect without an active microphone stream');
+        }
+        if (context.Abandoned) {
+            throw new Error('OpenAIRealtimeClient: reconnect attempt abandoned');
+        }
+        if (context.Credential.SessionConfig !== undefined) {
+            this.sessionConfig = context.Credential.SessionConfig;
+        }
+
+        const prevPc = this.peerConnection;
+        const prevDc = this.dataChannel;
+
+        const nextPc = this.createPeerConnection();
+        const nextSenders = this.micStream.getAudioTracks().map((track) => nextPc.addTrack(track, this.micStream!));
+        if (!this.remoteAudioEl) {
+            this.remoteAudioEl = this.createAudioSink();
+        }
+        let pendingRemoteStream: MediaStream | null = null;
+        nextPc.ontrack = (e: RTCTrackEvent) => {
+            if (context.Abandoned || !e.streams[0]) {
+                return;
+            }
+            if (this.peerConnection === nextPc && this.remoteAudioEl) {
+                this.remoteAudioEl.srcObject = e.streams[0];
+                this.publishRemoteMediaStream(e.streams[0]);
+                this.attachOutputAudioMeter(RealtimeAudioMeter.ForStream(e.streams[0]));
+            } else {
+                pendingRemoteStream = e.streams[0];
+            }
+        };
+
+        const nextDc = nextPc.createDataChannel('oai-events');
+        let openDc: (() => void) | null = null;
+        let failDc: ((error: Error) => void) | null = null;
+        const dcOpened = new Promise<void>((resolve, reject) => {
+            openDc = resolve;
+            failDc = reject;
+        });
+        dcOpened.catch(() => undefined);
+
+        const onAbort = () => {
+            failDc?.(new Error('OpenAIRealtimeClient: reconnect attempt aborted'));
+            try { nextDc.close(); } catch { /* ignore */ }
+            try { nextPc.close(); } catch { /* ignore */ }
+        };
+        if (context.Signal.aborted) {
+            onAbort();
+            throw new Error('OpenAIRealtimeClient: reconnect attempt aborted');
+        }
+        context.Signal.addEventListener('abort', onAbort, { once: true });
+
+        nextDc.onopen = () => {
+            openDc?.();
+        };
+        nextDc.onmessage = (e: MessageEvent) => {
+            if (this.dataChannel === nextDc) {
+                this.handleProtocolMessage(String(e.data));
+            }
+        };
+        // Each handler fails this attempt while it is in flight, and once the swap adopts the new transport it is the
+        // live call's transport, so a later loss goes through the same handling as the first connection's.
+        nextDc.onerror = (e: Event) => {
+            failDc?.(new Error(`Data channel error: ${String(e)}`));
+            this.handleChannelError(nextDc, e);
+        };
+        nextDc.onclose = () => {
+            failDc?.(new Error('OpenAI data channel closed during reconnect'));
+            this.handleChannelClose(nextDc);
+        };
+        nextPc.onconnectionstatechange = () => {
+            if (nextPc.connectionState === 'failed') {
+                failDc?.(new Error('OpenAI peer connection failed during reconnect'));
+            }
+            this.handlePeerConnectionState(nextPc);
+        };
+
+        try {
+            await this.performSdpHandshake(nextPc, context.Credential.EphemeralToken);
+            if (nextDc.readyState !== 'open') {
+                await dcOpened;
+            }
+            if (context.Abandoned) {
+                throw new Error('OpenAIRealtimeClient: reconnect attempt abandoned after open');
+            }
+        } catch (err) {
+            nextDc.onopen = null;
+            nextDc.onmessage = null;
+            nextDc.onerror = null;
+            nextDc.onclose = null;
+            nextPc.ontrack = null;
+            nextPc.onconnectionstatechange = null;
+            try { nextDc.close(); } catch { /* ignore */ }
+            try { nextPc.close(); } catch { /* ignore */ }
+            throw err;
+        } finally {
+            context.Signal.removeEventListener('abort', onAbort);
+        }
+
+        if (prevDc) {
+            prevDc.onopen = null;
+            prevDc.onmessage = null;
+            prevDc.onerror = null;
+            prevDc.onclose = null;
+        }
+        if (prevPc) {
+            prevPc.ontrack = null;
+            prevPc.onconnectionstatechange = null;
+        }
+        // A grace timer still running belongs to the old peer connection.
+        this.clearDisconnectedGrace();
+
+        this.peerConnection = nextPc;
+        this.dataChannel = nextDc;
+        this.micSenders = nextSenders;
+        if (pendingRemoteStream && this.remoteAudioEl) {
+            this.remoteAudioEl.srcObject = pendingRemoteStream;
+            this.publishRemoteMediaStream(pendingRemoteStream);
+            this.attachOutputAudioMeter(RealtimeAudioMeter.ForStream(pendingRemoteStream));
+            pendingRemoteStream = null;
+        }
+        const answerWasInFlight = this.resetResponseStateForNewConnection();
+        this.audioPlaying = false;
+
+        try { prevDc?.close(); } catch { /* already closing */ }
+        try { prevPc?.close(); } catch { /* already closing */ }
+
+        this.applySessionConfig(nextDc);
+        this.seedConversationAfterMove(context, answerWasInFlight, true);
+        this.setState('listening');
+    }
+
     // ── Brain seam implementations (WebRTC transport) ──────────────────────────
 
     /** @inheritdoc — events flow over the `'oai-events'` data channel once it is open. */
     protected canSendEvents(): boolean {
         return this.dataChannel !== null && this.dataChannel.readyState === 'open';
+    }
+
+    /**
+     * @inheritdoc
+     *
+     * Also a peer connection that has not lost its network path: the data channel can read `'open'` long after the
+     * path is gone (SCTP keeps waiting), so input sent into it then is lost.
+     */
+    protected override isTransportUsable(): boolean {
+        const state = this.peerConnection?.connectionState;
+        return super.isTransportUsable() && state !== 'disconnected' && state !== 'failed' && state !== 'closed';
     }
 
     /** @inheritdoc */
@@ -241,11 +427,9 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
 
     // ── Connection internals ───────────────────────────────────────────────────
 
-    /** Streams the mic tracks to the provider. */
+    /** Streams the mic tracks to the provider, keeping their senders. */
     private attachMicrophone(pc: IRealtimePeerConnection, micStream: MediaStream): void {
-        for (const track of micStream.getAudioTracks()) {
-            pc.addTrack(track, micStream);
-        }
+        this.micSenders = micStream.getAudioTracks().map((track) => pc.addTrack(track, micStream));
     }
 
     /** Routes the provider's audio track into the hidden `<audio>` sink. */
@@ -254,54 +438,15 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
         pc.ontrack = (e: RTCTrackEvent) => {
             if (this.remoteAudioEl && e.streams[0]) {
                 this.remoteAudioEl.srcObject = e.streams[0];
-                // Capture the agent's remote stream so a host can mix it into a recording
-                // (see GetRemoteMediaStream). Playback still flows through the <audio> element.
-                this.remoteStream = e.streams[0];
-                // Notify hosts (e.g. a browser recorder) that the agent's stream is now available
-                // so they can mix it in — the track typically lands AFTER recording already began.
-                this.notifyRemoteStream(e.streams[0]);
+                // Publish the agent's remote stream so a host can mix it into a recording
+                // (see GetRemoteMediaStream) — the track typically lands AFTER recording already
+                // began. Playback still flows through the <audio> element.
+                this.publishRemoteMediaStream(e.streams[0]);
                 // Agent-side audio meter taps the remote stream (obligation #9). The
                 // analyser sinks nowhere — playback still flows through the <audio> element.
                 this.attachOutputAudioMeter(RealtimeAudioMeter.ForStream(e.streams[0]));
             }
         };
-    }
-
-    /**
-     * Returns the AGENT's remote-audio stream once the WebRTC `ontrack` event has delivered it,
-     * or `null` before the track lands. Lets a host mix the agent's voice into a browser-side
-     * recording alongside the mic.
-     */
-    public GetRemoteMediaStream(): MediaStream | null {
-        return this.remoteStream;
-    }
-
-    /**
-     * Registers a handler invoked when the agent's remote-audio stream becomes available — either
-     * later via the WebRTC `ontrack`, or IMMEDIATELY if the track has already landed. Lets a host
-     * attach the agent voice to a recording that started (mic-only) before the track arrived.
-     */
-    public OnRemoteMediaStream(handler: (stream: MediaStream) => void): void {
-        this.remoteStreamHandlers.push(handler);
-        if (this.remoteStream) {
-            this.invokeRemoteStreamHandler(handler, this.remoteStream);
-        }
-    }
-
-    /** Fans a freshly-landed remote stream out to all registered host handlers. */
-    private notifyRemoteStream(stream: MediaStream): void {
-        for (const handler of this.remoteStreamHandlers) {
-            this.invokeRemoteStreamHandler(handler, stream);
-        }
-    }
-
-    /** Invokes one remote-stream handler, isolating host errors so they never disturb the call. */
-    private invokeRemoteStreamHandler(handler: (stream: MediaStream) => void, stream: MediaStream): void {
-        try {
-            handler(stream);
-        } catch (error) {
-            console.warn('[OpenAIRealtimeClient] remote-stream handler threw:', error);
-        }
     }
 
     /**
@@ -314,20 +459,103 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
         this.dataChannel = channel;
         channel.onopen = () => {
             this.applySessionConfig(channel);
+            this.ArmConnectionDurationTimer();
             this.setState('listening');
         };
         channel.onmessage = (e: MessageEvent) => {
             this.handleProtocolMessage(String(e.data));
         };
-        channel.onerror = (e: Event) => {
-            this.emitError({ Message: `Data channel error: ${String(e)}`, Fatal: true });
-            this.setState('error');
-        };
-        channel.onclose = () => {
-            if (this.currentState !== 'error') {
-                this.setState('closed');
-            }
-        };
+        channel.onerror = (e: Event) => this.handleChannelError(channel, e);
+        channel.onclose = () => this.handleChannelClose(channel);
+    }
+
+    /**
+     * A data-channel error. Ignored for a channel that is no longer current (the user's End or a swap already let go
+     * of it). During a live call it starts the `connection-lost` reconnect, or goes to the reconnect already running;
+     * otherwise it is fatal.
+     */
+    private handleChannelError(channel: IRealtimeDataChannel, e: Event): void {
+        if (this.dataChannel !== channel) {
+            return;
+        }
+        if (this.recoverLostTransport(`data channel error: ${String(e)}`)) {
+            return;
+        }
+        this.emitError({ Message: `Data channel error: ${String(e)}`, Fatal: true });
+        this.setState('error');
+    }
+
+    /**
+     * A data-channel close the consumer did not ask for (Disconnect and the swap drop the channel before closing it,
+     * so the identity check filters both). During a live call it starts the `connection-lost` reconnect, or goes to the
+     * reconnect already running; a channel that closes before the call went live ends the session as `'closed'`.
+     */
+    private handleChannelClose(channel: IRealtimeDataChannel): void {
+        if (this.dataChannel !== channel || this.currentState === 'error') {
+            return;
+        }
+        if (this.recoverLostTransport('data channel closed')) {
+            return;
+        }
+        this.setState('closed');
+    }
+
+    /**
+     * Watches the current peer connection's state. A lost network path often never closes the data channel (SCTP
+     * keeps waiting), so the peer connection's ICE consent checks are the liveness signal: `'failed'` is a loss at
+     * once, `'disconnected'` is one once it outlasts {@link PEER_DISCONNECTED_GRACE_MS}, and `'connected'` (healed)
+     * or a local `'closed'` stops the grace timer.
+     */
+    private handlePeerConnectionState(pc: IRealtimePeerConnection): void {
+        if (this.peerConnection !== pc) {
+            return;
+        }
+        switch (pc.connectionState) {
+            case 'failed':
+                this.clearDisconnectedGrace();
+                this.handlePeerConnectionLost('peer connection failed');
+                break;
+            case 'disconnected':
+                this.disconnectedGraceTimer ??= setTimeout(() => {
+                    this.disconnectedGraceTimer = null;
+                    if (this.peerConnection === pc && pc.connectionState === 'disconnected') {
+                        this.handlePeerConnectionLost(
+                            `peer connection disconnected for ${OpenAIRealtimeClient.PEER_DISCONNECTED_GRACE_MS} ms`
+                        );
+                    }
+                }, OpenAIRealtimeClient.PEER_DISCONNECTED_GRACE_MS);
+                break;
+            case 'connected':
+            case 'closed':
+                this.clearDisconnectedGrace();
+                break;
+            default:
+                // 'new' / 'connecting': still setting up (or re-checking candidates), so a running grace timer stays.
+                break;
+        }
+    }
+
+    /**
+     * The peer connection lost its network path. During a live call this starts the `connection-lost` reconnect;
+     * before that (or when the driver cannot reconnect) the session is unusable, so it ends as a fatal error instead
+     * of sitting silent on a dead transport.
+     */
+    private handlePeerConnectionLost(detail: string): void {
+        if (this.recoverLostTransport(detail)) {
+            return;
+        }
+        if (this.currentState === 'error' || this.currentState === 'closed') {
+            return;
+        }
+        this.emitError({ Message: `OpenAI WebRTC ${detail}`, Fatal: true });
+        this.setState('error');
+    }
+
+    private clearDisconnectedGrace(): void {
+        if (this.disconnectedGraceTimer !== null) {
+            clearTimeout(this.disconnectedGraceTimer);
+            this.disconnectedGraceTimer = null;
+        }
     }
 
     /** Performs the offer/answer SDP exchange (POST seam: {@link postSdpOffer}). */
@@ -336,6 +564,19 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
         await pc.setLocalDescription(offer);
         const answerSdp = await this.postSdpOffer(offer.sdp ?? '', ephemeralToken);
         await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
+    }
+
+    /**
+     * @inheritdoc
+     *
+     * This transport keeps the pact in {@link sessionConfig} rather than in the protocol
+     * client's `sessionObject` — WebRTC applies it over the data channel, so the base field is
+     * never populated here. Without this override a spoken update would find no identity to
+     * carry and would send the caller's direction alone, which is the defect the base method
+     * documents (#397).
+     */
+    protected override currentSessionInstructions(): string | null {
+        return OpenAIProtocolRealtimeClient.readInstructions(this.sessionConfig);
     }
 
     /**
@@ -349,7 +590,7 @@ export class OpenAIRealtimeClient extends OpenAIProtocolRealtimeClient {
             return;
         }
         if (channel.readyState === 'open') {
-            channel.send(JSON.stringify({ type: 'session.update', session: this.sessionConfig }));
+            channel.send(JSON.stringify({ type: 'session.update', session: ToProviderSessionConfig(this.sessionConfig) }));
         }
     }
 }

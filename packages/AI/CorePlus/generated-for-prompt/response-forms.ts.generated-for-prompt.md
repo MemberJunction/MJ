@@ -1,8 +1,20 @@
 ```ts
+type AgentResponseFormVariant = 'default' | 'approval';
+
+interface AgentApprovalFormMetadata {
+    actionLabel?: string;  // Short label describing the gated action (e.g., "Send Email" or "Enable Weekly Review").
+    targetSummary?: string;  // Concise summary of the target, recipient, or key parameters being approved.
+    approveLabel?: string;  // Custom positive button label (default: "Approve").
+    rejectLabel?: string;  // Custom decline button label (default: "Reject").
+    agentRequestId?: string;  // Server-stamped MJ: AI Agent Requests ID (set automatically by server — omit when authoring).
+}
+
 interface AgentResponseForm {
+    variant?: AgentResponseFormVariant;  // Optional visual variant ('default' for standard inputs or 'approval' for an approval card)
     title?: string;  // Optional title shown at top of form
     description?: string;  // Optional description/instructions for the form
     submitLabel?: string;  // Optional custom label for submit button (default: "Submit")
+    approval?: AgentApprovalFormMetadata;  // Optional approval card metadata when variant is 'approval'
     questions: FormQuestion[];  // Array of questions to ask the user
 }
 

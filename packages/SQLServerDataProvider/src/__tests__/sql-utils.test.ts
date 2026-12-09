@@ -16,6 +16,22 @@ vi.mock('@memberjunction/core', () => {
     getAllFilters() {
       return [];
     }
+    /** The SQL Server dialect members the parameter processor reads. */
+    get Dialect() {
+      return { BooleanParameterValue: (value: boolean) => (value ? 1 : 0) };
+    }
+    /** The process-wide default platform, used when a render names no dialect. */
+    get Platform() {
+      return 'sqlserver';
+    }
+    /** The filters of a dialect (the processor asks per dialect key). */
+    GetFiltersForDialect() {
+      return [];
+    }
+    /** The dialect a render uses; the processor reads its binding rules for booleans. */
+    DialectFor() {
+      return { Binding: { BooleanParameterValue: (value: boolean) => (value ? 1 : 0) } };
+    }
   }
 
   class QueryParameterInfo {
@@ -52,11 +68,22 @@ vi.mock('@memberjunction/core', () => {
     Date: 'Date',
   } as const;
 
+  /** Stands in for core's strict boolean reader: true/false and 1/0, as values or text; null otherwise. */
+  const ParseQueryBooleanValue = (value: unknown): boolean | null => {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : null;
+    if (typeof value !== 'string') return null;
+    const text = value.trim().toLowerCase();
+    return text === 'true' || text === '1' ? true : text === 'false' || text === '0' ? false : null;
+  };
+
   return {
     RunQuerySQLFilterManager,
     QueryParameterInfo,
     QueryInfo,
     EntityFieldTSType,
+    ParseQueryBooleanValue,
+    QUERY_CONTEXT_NAME: 'Context',
     LogError: vi.fn(),
     LogStatus: vi.fn(),
     Metadata: { Provider: { Queries: [] } },

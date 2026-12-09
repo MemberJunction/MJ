@@ -193,17 +193,20 @@ class TestableOrganicKeys extends ManageMetadataBase {
   }
 }
 
+/** The tables the tests reference, as Entity rows. */
+const ENTITY_TABLES = ['Employee', 'EmployeeAttribute', 'MissingAttribute', 'Ghost'];
+
 /**
- * Answers the lookups the method makes: entities resolve (except tables named in `missingTables`),
- * the key already exists, the mapping is new.
+ * Answers the reads the method makes: every table in `ENTITY_TABLES` resolves except those named in
+ * `missingTables`, no key or mapping exists yet.
  */
 function createConnection(dialect: SQLDialect, missingTables: string[] = []): CodeGenConnection {
-  const answer = async (sql: string, params?: Record<string, unknown>): Promise<CodeGenQueryResult> => {
-    if (sql.includes('vwEntities')) {
-      return missingTables.includes(String(params?.TableName)) ? { recordset: [] } : { recordset: [{ ID: 'entity-id', Name: 'Employees' }] };
+  const answer = async (sql: string): Promise<CodeGenQueryResult> => {
+    if (/FROM \S*Entity\S*\s*$/.test(sql.trim()) && !sql.includes('EntityOrganicKey')) {
+      return {
+        recordset: ENTITY_TABLES.filter((t) => !missingTables.includes(t)).map((t) => ({ ID: `${t}-id`, Name: `${t}s`, SchemaName: 'hr', BaseTable: t })),
+      };
     }
-    if (sql.includes('EntityOrganicKeyRelatedEntity')) return { recordset: [] };
-    if (sql.includes('EntityOrganicKey')) return { recordset: [{ ID: 'organic-key-id' }] };
     return { recordset: [] };
   };
   return {
@@ -249,7 +252,7 @@ describe('processOrganicKeyConfig — transitive bridge view DDL', () => {
 
   beforeEach(() => {
     logged = [];
-    vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue(organicKeyConfig);
+    vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue(organicKeyConfig);
     vi.spyOn(SQLLogging, 'LogSQLAndExecute').mockImplementation(async (...args: LoggedCall) => {
       logged.push(args);
       return [];
@@ -310,7 +313,7 @@ describe('processOrganicKeyConfig — transitive bridge view DDL', () => {
         },
       ],
     };
-    vi.mocked(ManageMetadataBase.getSoftPKFKConfig).mockReturnValue(twoKeys);
+    vi.mocked(ManageMetadataBase.GetSoftPKFKConfig).mockReturnValue(twoKeys);
     const provider = new PostgreSQLCodeGenProvider();
 
     const result = await new TestableOrganicKeys(provider).Run(createConnection(provider.Dialect));
@@ -328,7 +331,7 @@ describe('processOrganicKeyConfig — transitive bridge view DDL', () => {
         organicKeyConfig.hr[0],
       ],
     };
-    vi.mocked(ManageMetadataBase.getSoftPKFKConfig).mockReturnValue(config);
+    vi.mocked(ManageMetadataBase.GetSoftPKFKConfig).mockReturnValue(config);
     const provider = new PostgreSQLCodeGenProvider();
 
     const result = await new TestableOrganicKeys(provider).Run(createConnection(provider.Dialect, ['Ghost']));
@@ -349,7 +352,7 @@ describe('processOrganicKeyConfig — transitive bridge view DDL', () => {
         { ...goodRelated, TableName: 'MissingAttribute', TransitiveView: undefined },
       ],
     };
-    vi.mocked(ManageMetadataBase.getSoftPKFKConfig).mockReturnValue({ hr: [{ TableName: 'Employee', OrganicKeys: [halfKey, goodKey] }] });
+    vi.mocked(ManageMetadataBase.GetSoftPKFKConfig).mockReturnValue({ hr: [{ TableName: 'Employee', OrganicKeys: [halfKey, goodKey] }] });
     const provider = new PostgreSQLCodeGenProvider();
 
     const result = await new TestableOrganicKeys(provider).Run(createConnection(provider.Dialect, ['MissingAttribute']));

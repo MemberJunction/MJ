@@ -18,20 +18,20 @@
  */
 import type { CuratedFormSchema } from '@memberjunction/interactive-component-types/forms';
 import type { FormCanvasModel, FormCanvasSection, FormCanvasElement } from './form-canvas-model';
-import { buildEmptySection, generateCanvasId } from './form-canvas-model';
+import { BuildEmptySection, GenerateCanvasId } from './form-canvas-model';
 
 export interface ParseResult {
     /** The reconstructed canvas, or null if too lossy to use. */
-    canvas: FormCanvasModel | null;
+    Canvas: FormCanvasModel | null;
     /** True iff we used the AST fallback path. (Reserved — currently regex only.) */
-    usedAst: false;
+    UsedAst: false;
     /** True iff the parser detected JSX patterns it couldn't represent. */
-    hasUnknownConstructs: boolean;
+    HasUnknownConstructs: boolean;
     /** Optional debug breadcrumbs. */
-    notes: string[];
+    Notes: string[];
 }
 
-export function parseCanvasFromCode(
+export function ParseCanvasFromCode(
     code: string,
     schema: CuratedFormSchema,
 ): ParseResult {
@@ -39,8 +39,8 @@ export function parseCanvasFromCode(
     const fieldNamesInSchema = new Set(schema.fields.map(f => f.name));
 
     // 1) Find all <h3>...</h3> headings → section titles
-    const headings = Array.from(code.matchAll(/<h3[^>]*>([^<]+)<\/h3>/g))
-        .map(m => ({ index: m.index ?? 0, title: stripJsx(m[1]) }));
+    const headings = findSimpleElements(code, 'h3', '<')
+        .map(m => ({ index: m.Index, title: stripJsx(m.Text) }));
 
     // 2) Find all field references via value("FieldName") OR record.FieldName
     const fieldRefRegex = /(?:value\("([A-Za-z_][A-Za-z0-9_]*)"\)|record\.([A-Za-z_][A-Za-z0-9_]*))/g;
@@ -49,7 +49,7 @@ export function parseCanvasFromCode(
 
     if (fieldMatches.length === 0) {
         notes.push('No field references detected; canvas not reconstructible from code.');
-        return { canvas: null, usedAst: false, hasUnknownConstructs: true, notes };
+        return { Canvas: null, UsedAst: false, HasUnknownConstructs: true, Notes: notes };
     }
 
     // 3) Bucket fields into sections by position. A field whose position is
@@ -57,8 +57,8 @@ export function parseCanvasFromCode(
     //    If there are no headings, everything goes into a default "Details"
     //    section.
     const sections: FormCanvasSection[] = headings.length === 0
-        ? [buildEmptySection('Details')]
-        : headings.map(h => ({ ...buildEmptySection(h.title), title: h.title }));
+        ? [BuildEmptySection('Details')]
+        : headings.map(h => ({ ...BuildEmptySection(h.title), title: h.title }));
 
     const seen = new Set<string>();
     let unknown = false;
@@ -79,7 +79,7 @@ export function parseCanvasFromCode(
             : findSectionIndex(ref.index, headings);
         const section = sections[sectionIndex];
         const element: FormCanvasElement = {
-            id: generateCanvasId('field'),
+            id: GenerateCanvasId('field'),
             type: 'field',
             fieldName: ref.name,
             span: 1,
@@ -98,23 +98,71 @@ export function parseCanvasFromCode(
     // Drop empty sections (no fields landed in them).
     const nonEmpty = sections.filter(s => s.elements.length > 0);
     if (nonEmpty.length === 0) {
-        return { canvas: null, usedAst: false, hasUnknownConstructs: true, notes };
+        return { Canvas: null, UsedAst: false, HasUnknownConstructs: true, Notes: notes };
     }
 
     // 5) Try to find the form title from <h2>...</h2>.
-    const titleMatch = code.match(/<h2[^>]*>([^<{}]+)<\/h2>/);
-    const title = titleMatch ? stripJsx(titleMatch[1]) : undefined;
+    const titleMatch = findSimpleElements(code, 'h2', '<{}', 1)[0];
+    const title = titleMatch ? stripJsx(titleMatch.Text) : undefined;
 
     return {
-        canvas: {
+        Canvas: {
             entityName: schema.entityName,
             title,
             sections: nonEmpty,
         },
-        usedAst: false,
-        hasUnknownConstructs: unknown,
-        notes,
+        UsedAst: false,
+        HasUnknownConstructs: unknown,
+        Notes: notes,
     };
+}
+
+/** @deprecated Use {@link ParseCanvasFromCode}. */
+export function parseCanvasFromCode(
+    code: string,
+    schema: CuratedFormSchema,
+): ParseResult {
+    return ParseCanvasFromCode(code, schema);
+}
+
+/** One `<tag …>text</tag>` element found by {@link findSimpleElements}. */
+interface SimpleElement {
+    /** Offset of the opening `<`. */
+    Index: number;
+    /** The text between the tags. */
+    Text: string;
+}
+
+/**
+ * Elements written `<tag …>text</tag>` whose text is one or more characters, none of them in
+ * `stopChars`, in order, up to `limit` of them. The same matches as
+ * `/<h3[^>]*>([^<]+)<\/h3>/g` (tag `h3`, stop chars `<`), found by index: that regex rescans to
+ * the next `>` from every `<h3`, which is quadratic on text full of unclosed openings
+ * (CodeQL js/polynomial-redos). Openings that share one `>` share their outcome, so the next `>`
+ * and the text end after it are each found once.
+ */
+function findSimpleElements(code: string, tag: string, stopChars: string, limit = Number.POSITIVE_INFINITY): SimpleElement[] {
+    const opener = `<${tag}`;
+    const closer = `</${tag}>`;
+    const found: SimpleElement[] = [];
+    let open = code.indexOf(opener);
+    while (open !== -1 && found.length < limit) {
+        const tagEnd = code.indexOf('>', open + opener.length);
+        if (tagEnd === -1) {
+            break;
+        }
+        let textEnd = tagEnd + 1;
+        while (textEnd < code.length && !stopChars.includes(code[textEnd])) {
+            textEnd++;
+        }
+        if (textEnd > tagEnd + 1 && code.startsWith(closer, textEnd)) {
+            found.push({ Index: open, Text: code.slice(tagEnd + 1, textEnd) });
+            open = code.indexOf(opener, textEnd + closer.length);
+        } else {
+            open = code.indexOf(opener, tagEnd + 1);
+        }
+    }
+    return found;
 }
 
 function findSectionIndex(charIndex: number, headings: Array<{ index: number; title: string }>): number {
@@ -124,13 +172,16 @@ function findSectionIndex(charIndex: number, headings: Array<{ index: number; ti
     return 0;
 }
 
+const JSX_ENTITIES: Record<string, string> = {
+    '&lt;': '<',
+    '&gt;': '>',
+    '&amp;': '&',
+    '&#123;': '{',
+    '&#125;': '}',
+};
+
 /** Strip simple JSX/HTML escapes so titles render cleanly. */
 function stripJsx(s: string): string {
-    return s
-        .replace(/&lt;/g, '<')
-        .replace(/&gt;/g, '>')
-        .replace(/&amp;/g, '&')
-        .replace(/&#123;/g, '{')
-        .replace(/&#125;/g, '}')
-        .trim();
+    // One pass, so a decoded '&' never starts a second entity
+    return s.replace(/&(?:lt|gt|amp|#123|#125);/g, (entity) => JSX_ENTITIES[entity]).trim();
 }

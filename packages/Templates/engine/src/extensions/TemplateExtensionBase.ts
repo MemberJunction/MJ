@@ -1,4 +1,5 @@
 import { UserInfo } from "@memberjunction/core";
+import { CurrentTemplateRenderUser, IsInsideTemplateRender } from "../TemplateRenderUser";
 // TODO: Add type defs based on nunjucks classes used for extensions
 type Parser = any;
 type Nodes = any;
@@ -16,13 +17,33 @@ export abstract class TemplateExtensionBase {
     /**
      * One or more tags that represent case-sensitive tag names that will invoke this extension.
      */
-    public tags: string[] = [];
+    public Tags: string[] = [];
 
-    public get ContextUser(): UserInfo {
-        return this._contextUser;
+    /** @deprecated Use {@link Tags}. */
+    public get tags(): string[] {
+        return this.Tags;
+    }
+    /** @deprecated Use {@link Tags}. */
+    public set tags(value: string[]) {
+        this.Tags = value;
+    }
+
+    /**
+     * The user this extension acts for: the user of the render in progress. An extension instance is
+     * shared by every render in the process, so it must read this at run time and never cache it.
+     * Inside a render that has no user it is undefined; it never falls back to the user the instance
+     * was constructed with, which is whichever caller first configured the engine. Outside a render
+     * it returns the constructed user.
+     */
+    public get ContextUser(): UserInfo | undefined {
+        return IsInsideTemplateRender() ? CurrentTemplateRenderUser() : this._contextUser;
     }
     private _contextUser: UserInfo;
 
+    /**
+     * @param contextUser fallback for {@link ContextUser} outside a render. The engine builds its
+     *   extensions once, with whichever user configured it first, so a render never relies on this.
+     */
     constructor(contextUser: UserInfo) {
         this._contextUser = contextUser;
     }
@@ -33,7 +54,7 @@ export abstract class TemplateExtensionBase {
      * @param nodes 
      * @param lexer 
      */
-    public abstract parse(parser: Parser, nodes: Nodes, lexer: Lexer): any
+    public abstract parse(parser: Parser, nodes: Nodes, lexer: Lexer): any  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
     /**
      * Required, must implement this method to run the extension.
      * 
@@ -52,5 +73,5 @@ export abstract class TemplateExtensionBase {
      * 
      * @see README.md in this directory for detailed documentation on parameter mapping
      */
-    public abstract run(context: Context, ...args: any[]);
+    public abstract run(context: Context, ...args: any[]);  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
 }

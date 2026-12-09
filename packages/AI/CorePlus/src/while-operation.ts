@@ -10,6 +10,8 @@
  * @since 2.112.0
  */
 
+import type { LoopBodyActionStep } from './foreach-operation';
+
 /**
  * Universal While loop configuration used by all agent types.
  * Flow agents convert AIAgentStep configuration to this format.
@@ -17,7 +19,7 @@
  * @since 2.112.0
  */
 export interface WhileOperation {
-    /** Boolean expression evaluated before each iteration */
+    /** Boolean expression evaluated before each iteration (reads `payload.*` and `scratchpad.*`) */
     condition: string;
     /** Variable name for attempt context (default: "attempt") */
     itemVariable?: string;
@@ -39,8 +41,15 @@ export interface WhileOperation {
     action?: {
         name: string;
         params: Record<string, unknown>;
-        outputMapping?: string;  // JSON mapping for Flow agents (maps action outputs to payload)
+        outputMapping?: string;  // JSON mapping (maps action outputs to payload.* or scratchpad.*)
     };
+
+    /**
+     * Execute an ordered sequence of actions per iteration with zero LLM turns between steps.
+     * Mutually exclusive with `action`, `subAgent`, and `prompt`.
+     * @since 6.2.0
+     */
+    steps?: LoopBodyActionStep[];
 
     /** Execute sub-agent per iteration */
     subAgent?: {

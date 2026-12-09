@@ -101,6 +101,21 @@ export interface TestRunOptions {
   configOverride?: Record<string, unknown>;
 
   /**
+   * Experiment override for the rubric that judges this run.
+   * A version here is explicit and is not replaced by the suite pin.
+   */
+  rubricId?: string;
+
+  /** Explicit rubric version id. When omitted, the suite run pins the latest published version. */
+  rubricVersionId?: string;
+
+  /** Latest published version observed at suite-run start, used to pin the suite. */
+  publishedRubricVersionId?: string;
+
+  /** The target agent's default Evaluation rubric, used when nothing earlier names one. */
+  agentEvaluationRubricId?: string;
+
+  /**
    * Progress callback for real-time updates
    */
   progressCallback?: (progress: TestProgress) => void;
@@ -129,6 +144,13 @@ export interface TestRunOptions {
    * If undefined, the test's own RepeatCount is used.
    */
   repeatCountOverride?: number;
+
+  /**
+   * Additional context properties merged into `TestRun.RunContextDetails` and
+   * `TestSuiteRun.RunContextDetails` (for example, `MachineProfileKey` and `MachineProfile`
+   * captured during `mj test benchmark`).
+   */
+  RunContextExtras?: Record<string, unknown>;
 }
 
 /**
@@ -179,6 +201,29 @@ export interface SuiteRunOptions extends TestRunOptions {
    * when tests perform repeated logins from the same IP.
    */
   delayBetweenTests?: number;
+
+  /**
+   * Filter tests by transport layer ('server' | 'client' | 'all').
+   * Reads `Configuration.transport` off each test (falling back to bundle-based inference
+   * or 'server' when omitted). Server-side wire-companion bundles that seed state for or
+   * connect a secondary GraphQL client to MJAPI (`realtime-session-guard`,
+   * `calendar-event-links`) are grouped with `'client'` so they run in the MJAPI-attached
+   * worker process ahead of client-transport bundles.
+   */
+  transport?: 'server' | 'client' | 'all';
+
+  /**
+   * Deterministic shard specification for partitioning a suite across multiple isolated
+   * worker processes (`1 <= index <= total`). Applied after all other test filters using
+   * duration-aware Longest Processing Time (LPT) bucketing while preserving original suite
+   * sequence order within each shard.
+   */
+  shard?: {
+    /** 1-based shard index (`1 <= index <= total`). */
+    index: number;
+    /** Total number of shards (`total >= 1`). */
+    total: number;
+  };
 }
 
 /**
@@ -209,6 +254,15 @@ export interface OracleResult {
    * Additional details (oracle-specific)
    */
   details?: unknown;
+
+  /**
+   * When true, this oracle is *advisory*: its result is reported and scored for
+   * diagnostics but does NOT gate the test's Passed/Failed status. Used for
+   * efficiency/quality signals (e.g. step-count) that shouldn't fail an
+   * otherwise-successful run. Drivers set this from the oracle's config; absent
+   * or false means the oracle gates as normal.
+   */
+  advisory?: boolean;
 }
 
 /**
@@ -318,6 +372,70 @@ export interface TestRunResult {
    * Resolved variables that were used for this test run
    */
   resolvedVariables?: ResolvedTestVariables;
+
+  /**
+   * Execution-tier label a tiered driver reports — e.g. Computer Use's
+   * `'replay'` / `'replay-with-heal'` / `'llm'`. The tier that PRODUCED this
+   * result: a replay that diverged and fell back reports `'llm'`. Reporting
+   * segments tier mix / replay share by it. Absent for single-tier drivers.
+   */
+  tier?: string;
+
+  /**
+   * Replay telemetry, present whenever a replay was ATTEMPTED — so the drift
+   * signal (`diverged` > 0) survives even a green LLM-fallback result. Absent
+   * on pure-LLM runs. See {@link ReplayTelemetry}.
+   */
+  replay?: ReplayTelemetry;
+}
+
+/**
+ * Lightweight summary of a superseded FAILED attempt, oldest first, threaded
+ * back to the driver by a retry loop so a retry is not a blind re-roll.
+ *
+ * On this branch nothing populates it — the retry loop that does lives with the
+ * regression suite. It is declared here because the tiered driver already reads
+ * `failureMemo` off the latest entry: replay's in-attempt LLM fallback and the
+ * cross-attempt memo are the same seam, and splitting them across branches would
+ * fork `ComputerUseTestDriver` for no gain.
+ */
+export interface PriorAttemptSummary {
+  /** 1-based attempt number. */
+  attempt: number;
+  /** Terminal status of this superseded attempt. */
+  status: 'Passed' | 'Failed' | 'Skipped' | 'Error' | 'Timeout';
+  /** Score this attempt achieved. */
+  score: number;
+  /** How long this attempt ran, in ms. */
+  durationMs: number;
+  /** Error/diagnostic message from this attempt, if any. */
+  errorMessage?: string;
+  /**
+   * The driver's non-blind retry memo for this attempt — a short, payload-free
+   * "here's what went wrong last time" the driver can feed to the next attempt
+   * so attempt 2+ isn't a blind re-roll. Present only when the driver produced one.
+   */
+  failureMemo?: string;
+}
+
+/**
+ * Compact per-attempt replay outcome a tiered driver may surface.
+ * Mirrors the engine's replay counts so a report's replay-health panel and the
+ * "is replay lying to us?" check can be computed without the full step list.
+ */
+export interface ReplayTelemetry {
+  /** The replay sub-tier the run dispatched into. */
+  tier: 'replay' | 'replay-with-heal';
+  /** Number of script steps replayed. */
+  steps: number;
+  /** Steps that self-healed (recorded target drifted, re-resolved). */
+  healed: number;
+  /** Steps that diverged (replay+heal failed) — the UI-drift signal. */
+  diverged: number;
+  /** Whether every step hit or healed (no unrecovered divergence). */
+  allStepsSucceeded: boolean;
+  /** Whether a divergence forced an in-attempt fall back to the LLM tier. */
+  fellBackToLlm: boolean;
 }
 
 /**
@@ -538,6 +656,16 @@ export interface RunContextDetails {
    * Pull request number (if applicable)
    */
   prNumber?: string;
+
+  /**
+   * Deterministic machine capability fingerprint key (e.g. `darwin-arm64-apple-m5-16c-sqlserver22-local`).
+   */
+  MachineProfileKey?: string;
+
+  /**
+   * Full machine capability & calibration fingerprint captured for benchmark runs.
+   */
+  MachineProfile?: Record<string, unknown>;
 
   /**
    * Additional custom properties for extensibility
@@ -828,4 +956,10 @@ export interface SuiteFixtureContext {
 
   /** Rows the driver created and must delete; teardown sweeps these best-effort. */
   CreatedRecords: { EntityName: string; PrimaryKeyID: string }[];
+
+  /**
+   * Published rubric versions captured when the suite started, keyed by rubric id.
+   * A version published after the suite starts does not replace these.
+   */
+  PinnedRubricVersions?: Record<string, { id: string; label: string }>;
 }

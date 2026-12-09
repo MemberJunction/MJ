@@ -19,6 +19,12 @@ fork, without a routing dependency, and without copy-and-paste.
 > `mj standards check` ([`@memberjunction/standards`](../packages/Standards/README.md)), not with
 > good intentions.
 
+> **New to MJ UI, or deciding how to build something?** Start with
+> [Building UI on MemberJunction](BUILDING_UI_ON_MJ.md) ([illustrated edition](https://docs.memberjunction.org/v6/building-ui/)).
+> It explains *why* these layers exist, adds the two foundation floors beneath L0, and walks
+> through choosing between Explorer, your own Angular app, and an Angular Element. This guide
+> remains the source of truth for the layer rules themselves.
+
 ---
 
 ## 1. Why this exists
@@ -50,6 +56,8 @@ MJ app and every app built **on** MJ can follow it.
 ```
 ┌─ L3  MJ Explorer surface                    ← the ONLY layer that may navigate
 │      ├── Entity form:      BaseFormComponent + @RegisterClass('<Entity Name>')
+│      │   (the forms framework itself, ng-base-forms, is L2 and runs in any Angular app;
+│      │    see FORMS_ARCHITECTURE_GUIDE.md)
 │      └── Resource/dashboard: BaseResourceComponent / BaseDashboard
 │      Owns: NavigationService, NotifyLoadComplete(), query-param round-trip,
 │            toasts, tab/deep-link decisions.
@@ -462,6 +470,7 @@ fine; having neither is not.
 | `packages/Angular/Generic/trees` | L1 | A clean `Before*`/`After*` event module (`events/tree-events.ts`) with tests. |
 | `packages/Angular/Generic/entity-viewer` | L2 | Data-reading widget done right — `ProviderToUse` throughout, grid events as cancelable pairs. |
 | `packages/Angular/Generic/task-graph-editor` | L1 + L2 | Run view is paint-only; `<mj-task-graph-debugger>` is the session-owning wrap (`RouteOperation` + frames) so Explorer Runs and the test harness stay zero-code. |
+| `packages/Angular/Generic/dashboard-viewer` | L2 | Unified 1-Platform / 2-Canvas dashboard viewer (`Card Grid` + `Golden Layout`), all 5 part runtimes (`View`, `Query`, `Artifact`, `WebURL`, `Component` compiled + runtime via `DriverClass` + `ClassFactory.GetRegistrationAsync`), `<mj-dashboard-part-dialog>` (`PartInputsEditor`), and `<mj-dashboard-properties-dialog>` — zero Router/Explorer coupling. Reusable app dashboard parts (`BaseDashboardPart`) live at L2, read through `ProviderToUse`, emit `NavigationRequested`/`PartEvent`, and register in `MJ: Components` (`metadata/applications/` `relatedEntities["MJ: Components"]`). |
 | `packages/Angular/Explorer/shared` | L3 | `BaseResourceComponent`, `NavigationService`, the query-param round-trip. |
 
 ---

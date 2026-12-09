@@ -11,7 +11,7 @@ export function Public(): PropertyDecorator | MethodDecorator | ClassDecorator {
     Directive(`@${DIRECTIVE_NAME}`)(targetOrPrototype, propertyKey, descriptor);
 }
 
-export const publicDirective: DirectiveBuilder = {
+export const PublicDirective: DirectiveBuilder = {
   typeDefs: `directive @${DIRECTIVE_NAME} on FIELD_DEFINITION`,
   transformer: (schema) => {
     const fieldMapper: FieldMapper = (fieldConfig) => {
@@ -21,7 +21,7 @@ export const publicDirective: DirectiveBuilder = {
       } else {
         // `@Public` directive not present, so will require auth
         const { resolve = defaultFieldResolver } = fieldConfig;
-        const directiveResolver: GraphQLFieldResolver<unknown, AppContext> = async (
+        const directiveResolver: GraphQLFieldResolver<unknown, AppContext> = (
           source,
           args,
           context,
@@ -31,7 +31,7 @@ export const publicDirective: DirectiveBuilder = {
           if (!context?.userPayload?.userRecord?.IsActive) {
             throw new AuthorizationError();
           }
-          return await resolve(source, args, context, info);
+          return resolve(source, args, context, info);
         };
 
         return { ...fieldConfig, resolve: directiveResolver };
@@ -40,3 +40,6 @@ export const publicDirective: DirectiveBuilder = {
     return mapSchema(schema, { [MapperKind.OBJECT_FIELD]: fieldMapper });
   },
 };
+
+/** @deprecated Use {@link PublicDirective}. */
+export const publicDirective = PublicDirective;

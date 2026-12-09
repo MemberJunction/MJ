@@ -1,7 +1,34 @@
 import { configInfo } from '../config.js';
 import { AuthProviderConfig, LogError, LogStatus, LogStatusEx, UserInfo, type IMetadataProvider } from '@memberjunction/core';
-import { AuthProviderFactory } from '@memberjunction/auth-providers';
+import { AuthProviderFactory, LocalDevProvider } from '@memberjunction/auth-providers';
 import { AuthProviderEngine } from './AuthProviderEngine.js';
+
+/**
+ * Returns true when local development auth is enabled via `MJ_DEV_AUTH_ENABLED=true`
+ * or `configInfo.devAuth?.enabled === true`.
+ */
+export function IsLocalDevAuthEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const rawEnv = env.MJ_DEV_AUTH_ENABLED?.trim().toLowerCase();
+  if (rawEnv === 'true' || rawEnv === '1') {
+    return true;
+  }
+  if (rawEnv === 'false' || rawEnv === '0') {
+    return false;
+  }
+  return configInfo?.devAuth?.enabled === true;
+}
+
+/**
+ * Enforces the production safety invariant: throws a fatal error if local dev auth
+ * is enabled while `NODE_ENV === 'production'`.
+ */
+export function AssertLocalDevAuthAllowed(env: NodeJS.ProcessEnv = process.env): void {
+  if (IsLocalDevAuthEnabled(env) && env.NODE_ENV?.trim().toLowerCase() === 'production') {
+    throw new Error(
+      '[SECURITY] Local dev auth (MJ_DEV_AUTH_ENABLED) is strictly forbidden when NODE_ENV=production. Refusing to start.'
+    );
+  }
+}
 
 /**
  * Initialize authentication providers from configuration.
@@ -14,7 +41,9 @@ import { AuthProviderEngine } from './AuthProviderEngine.js';
  * {@link initializeAuthProvidersFromMetadata}, which runs later in startup once a database
  * connection and a system user exist.
  */
-export function initializeAuthProviders(): void {
+export function InitializeAuthProviders(): void {
+  AssertLocalDevAuthAllowed();
+
   const factory = AuthProviderFactory.Instance;
 
   // Clear any existing providers
@@ -40,6 +69,19 @@ export function initializeAuthProviders(): void {
     }
   }
 
+  if (IsLocalDevAuthEnabled()) {
+    configInfo.authProviders = configInfo.authProviders ?? [];
+    if (!configInfo.authProviders.some((p) => p.type === 'local' || p.name === 'local')) {
+      const localConfig = LocalDevProvider.ConfigFromEnvironment({
+        ...process.env,
+        MJ_DEV_AUTH_ENABLED: 'true',
+      });
+      if (localConfig) {
+        configInfo.authProviders.push(localConfig);
+      }
+    }
+  }
+
   // Initialize providers from authProviders config
   if (configInfo.authProviders && configInfo.authProviders.length > 0) {
     for (const providerConfig of configInfo.authProviders) {
@@ -60,6 +102,11 @@ export function initializeAuthProviders(): void {
   // authProviders array at this point, and erroring here would cry wolf on every boot.
 }
 
+/** @deprecated Use {@link InitializeAuthProviders}. */
+export function initializeAuthProviders(): void {
+  return InitializeAuthProviders();
+}
+
 /**
  * Layers the metadata provider catalog on top of the config-declared providers.
  *
@@ -74,7 +121,7 @@ export function initializeAuthProviders(): void {
  *
  * @returns the number of providers registered from metadata.
  */
-export async function initializeAuthProvidersFromMetadata(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
+export async function InitializeAuthProvidersFromMetadata(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
   try {
     await AuthProviderEngine.Instance.Config(false, contextUser, provider);
     const count = await AuthProviderEngine.Instance.RegisterAll(contextUser);
@@ -87,6 +134,11 @@ export async function initializeAuthProvidersFromMetadata(contextUser?: UserInfo
     LogError(`[Auth] Could not load the authentication provider catalog from metadata (${message}). Continuing with providers from mj.config.cjs.`);
     return 0;
   }
+}
+
+/** @deprecated Use {@link InitializeAuthProvidersFromMetadata}. */
+export async function initializeAuthProvidersFromMetadata(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
+  return InitializeAuthProvidersFromMetadata(contextUser, provider);
 }
 
 /**
@@ -119,7 +171,7 @@ export async function initializeAuthProvidersFromMetadata(contextUser?: UserInfo
  *
  * @returns the number of providers registered from metadata after the refresh.
  */
-export async function refreshAuthProviders(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
+export async function RefreshAuthProviders(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
   await AuthProviderEngine.Instance.Config(true, contextUser, provider);
 
   // Probe the reloaded catalog BEFORE clearing anything: reading Providers throws
@@ -127,12 +179,17 @@ export async function refreshAuthProviders(contextUser?: UserInfo, provider?: IM
   // failure must abort the refresh while the registry is still intact.
   const pendingRows = AuthProviderEngine.Instance.Providers.length;
 
-  initializeAuthProviders();
+  InitializeAuthProviders();
   const count = await AuthProviderEngine.Instance.RegisterAll(contextUser);
   LogStatus(
     `[Auth] Provider registry refreshed — ${count} of ${pendingRows} metadata provider(s) registered on top of the config-declared set.`
   );
   return count;
+}
+
+/** @deprecated Use {@link RefreshAuthProviders}. */
+export async function refreshAuthProviders(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number> {
+  return RefreshAuthProviders(contextUser, provider);
 }
 
 /**
@@ -142,7 +199,7 @@ export async function refreshAuthProviders(contextUser?: UserInfo, provider?: IM
  * Split out from {@link initializeAuthProviders} because "no providers" is only genuinely wrong
  * once BOTH sources have had their turn.
  */
-export function validateAuthProvidersRegistered(): boolean {
+export function ValidateAuthProvidersRegistered(): boolean {
   const hasProviders = AuthProviderFactory.Instance.hasProviders();
   if (!hasProviders) {
     LogError(
@@ -151,4 +208,9 @@ export function validateAuthProvidersRegistered(): boolean {
     );
   }
   return hasProviders;
+}
+
+/** @deprecated Use {@link ValidateAuthProvidersRegistered}. */
+export function validateAuthProvidersRegistered(): boolean {
+  return ValidateAuthProvidersRegistered();
 }

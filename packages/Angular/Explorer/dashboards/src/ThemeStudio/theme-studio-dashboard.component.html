@@ -394,9 +394,15 @@
 
           <div class="card">
             <h3><span class="ic"><i class="fa-solid fa-font"></i></span>Typography<span class="scope">Everywhere</span></h3>
-            <div class="row"><div class="lab">Font family</div>
-              <div class="ctl"><select [(ngModel)]="seeds.fontFamily" (ngModelChange)="onSeedsChanged()">
+            <div class="row"><div class="lab">Body font</div>
+              <div class="ctl"><select aria-label="Body font" [(ngModel)]="seeds.fontFamily" (ngModelChange)="onSeedsChanged()">
                 @for (f of fontOptions; track f.value) {
+                  <option [value]="f.value">{{ f.label }}</option>
+                }
+              </select></div></div>
+            <div class="row"><div class="lab">Heading font<small>h1–h6 display face</small></div>
+              <div class="ctl"><select aria-label="Heading font" [ngModel]="Seeds.fontFamilyDisplay ?? ''" (ngModelChange)="OnHeadingFontChanged($event)">
+                @for (f of HeadingFontOptions; track f.value) {
                   <option [value]="f.value">{{ f.label }}</option>
                 }
               </select></div></div>
@@ -531,8 +537,8 @@
                 <div class="adv-lab"><span class="step-num esc">3</span>Custom CSS<span class="esc-tag">escape hatch</span></div>
                 <p class="sub">Only for what tokens can't express. Appended to the theme overlay, auto-scoped to this theme. <code>&#64;import</code> is not supported and is removed on save.</p>
                 <div class="sel-chips">
-                  @for (s of chromeSelectorInfo; track s.selector) {
-                    <button type="button" class="sel-chip" [title]="s.description" (click)="insertChromeSelector(s.selector)">{{ s.selector }}</button>
+                  @for (s of chromeSelectorInfo; track s.Selector) {
+                    <button type="button" class="sel-chip" [title]="s.Description" (click)="insertChromeSelector(s.Selector)">{{ s.Selector }}</button>
                   }
                 </div>
                 <div class="css-tools">

@@ -26,10 +26,14 @@ import {
   TabShownEvent,
   WorkspaceTab,
   LayoutNode,
-  FlattenLayoutToSingleStack
+  FlattenLayoutToSingleStack,
+  TabService
 } from '@memberjunction/ng-base-application';
 import { MJGlobal } from '@memberjunction/global';
-import { BaseResourceComponent, HomeAppPinService, NavigationService, IsRecordTabsStyle, IsRecordsTabConfiguration, IsRecordsRegionTab, IsRecordDockedToWorkspace, RECORD_DOCKED_TO_WORKSPACE_KEY, GetRecordSourceContext, SafeDetectChanges, ExplorerBreakpointService, ResolveRecordTypeIcon } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, HomeAppPinService, NavigationService, IsRecordTabsStyle, IsRecordsTabConfiguration, IsRecordsRegionTab, IsRecordDockedToWorkspace, RECORD_DOCKED_TO_WORKSPACE_KEY, GetRecordSourceContext, SafeDetectChanges, ExplorerBreakpointService, ResolveRecordTypeIcon, ResolveRecordTabDisplayTitle,
+  GetDeletedRecordFromEvent, RecordTabShowsRecord, RemoveDeletedRecordFromOrigin, OriginToTabConfiguration, OriginHasReturnTarget,
+  NormalizeRecordIdForMatch } from '@memberjunction/ng-shared';
+import type { DeletedRecordRef, RecordSourceContext } from '@memberjunction/ng-shared';
 import { ResourceData, MJResourceTypeEntity, ResourcePermissionEngine } from '@memberjunction/core-entities';
 import { RecordOriginCrumbComponent } from '../record-open/record-origin-crumb.component';
 import { RecordSwitcherService } from '../record-open/record-switcher.service';
@@ -42,6 +46,8 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 
 /** Fallback tab accent when an app has no color (matches pre-existing usage) */
 const DEFAULT_APP_COLOR = '#757575';
+/** A single-field key in URL-segment form ('Field|value'); group 1 is the value. */
+const SINGLE_FIELD_URL_SEGMENT = /^[^|]+\|([^|]+)$/;
 /**
  * Container for Golden Layout tabs with app-colored styling.
  *
@@ -60,25 +66,71 @@ const DEFAULT_APP_COLOR = '#757575';
   encapsulation: ViewEncapsulation.None
 })
 export class TabContainerComponent extends BaseAngularComponent implements OnInit, OnDestroy, AfterViewInit {
-  @ViewChild('glContainer', { static: false }) glContainer!: ElementRef<HTMLDivElement>;
-  @ViewChild('directContentContainer', { static: false }) directContentContainer!: ElementRef<HTMLDivElement>;
-  @ViewChild('recordsGlContainer', { static: false }) recordsGlContainer?: ElementRef<HTMLDivElement>;
+  @ViewChild('glContainer', { static: false }) GlContainer!: ElementRef<HTMLDivElement>;
+
+  /** @deprecated Use {@link GlContainer}. */
+  get glContainer(): ElementRef<HTMLDivElement> {
+    return this.GlContainer;
+  }
+  /** @deprecated Use {@link GlContainer}. */
+  set glContainer(value: ElementRef<HTMLDivElement>) {
+    this.GlContainer = value;
+  }
+  @ViewChild('directContentContainer', { static: false }) DirectContentContainer!: ElementRef<HTMLDivElement>;
+
+  /** @deprecated Use {@link DirectContentContainer}. */
+  get directContentContainer(): ElementRef<HTMLDivElement> {
+    return this.DirectContentContainer;
+  }
+  /** @deprecated Use {@link DirectContentContainer}. */
+  set directContentContainer(value: ElementRef<HTMLDivElement>) {
+    this.DirectContentContainer = value;
+  }
+  @ViewChild('recordsGlContainer', { static: false }) RecordsGlContainer?: ElementRef<HTMLDivElement>;
+
+  /** @deprecated Use {@link RecordsGlContainer}. */
+  get recordsGlContainer(): ElementRef<HTMLDivElement> | undefined {
+    return this.RecordsGlContainer;
+  }
+  /** @deprecated Use {@link RecordsGlContainer}. */
+  set recordsGlContainer(value: ElementRef<HTMLDivElement> | undefined) {
+    this.RecordsGlContainer = value;
+  }
 
   /**
    * Emitted when the first resource component finishes loading.
    * This allows the shell to keep showing its loading indicator until the first
    * resource is ready, eliminating the visual gap between shell loading and resource loading.
    */
-  @Output() firstResourceLoadComplete = new EventEmitter<void>();
+  @Output() FirstResourceLoadComplete = new EventEmitter<void>();
+
+  /**
+   * @deprecated Use {@link FirstResourceLoadComplete}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (firstResourceLoadComplete) keeps working. Must stay AFTER FirstResourceLoadComplete: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() firstResourceLoadComplete = this.FirstResourceLoadComplete;
 
   /**
    * Emitted when Golden Layout fails to initialize after multiple retries.
    * The shell can use this to show an error dialog and redirect.
    */
-  @Output() layoutInitError = new EventEmitter<void>();
+  @Output() LayoutInitError = new EventEmitter<void>();
+
+  /**
+   * @deprecated Use {@link LayoutInitError}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (layoutInitError) keeps working. Must stay AFTER LayoutInitError: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() layoutInitError = this.LayoutInitError;
 
   private pinService = inject(HomeAppPinService);
   private navigationService = inject(NavigationService);
+  private tabService = inject(TabService);
   private recordSwitcher = inject(RecordSwitcherService);
   private subscriptions: Subscription[] = [];
   private layoutInitRetryCount = 0;
@@ -96,12 +148,49 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   // and onTabShown can race to call loadTabContent, resulting in duplicate component rendering.
   private tabsCurrentlyLoading = new Set<string>();
 
+  // A load asked for while the same tab is already loading, by tab id: the container that caller
+  // passed. Dropping that request lost the newer container, so a pane GL re-rendered mid-load
+  // stayed blank — the in-flight load attached to the discarded element. The queued load runs
+  // once the in-flight one finishes, against whichever container is live by then.
+  private queuedTabLoads = new Map<string, unknown>();
+
+  // Bumped by cleanupTabComponent (resource change, close, region move), by tab id. A load that
+  // sees its tab's generation change across an await stands down: whoever cleaned the tab up owns
+  // its next load, and finishing would mount the old resource or attach to a pane that is gone.
+  private tabLoadGenerations = new Map<string, number>();
+
+  // The content wrapper each tab's last load mounted, by tab id. A queued load skips when this is
+  // already in the live pane — reloading would only build a duplicate of what is on screen.
+  private mountedTabContent = new Map<string, HTMLElement>();
+
+  // Set in ngOnDestroy so a load resolving after teardown does nothing.
+  private isDestroyed = false;
+
+  // Record-tab shows GL fired while the records region was HIDDEN, by tab id.
+  // Their content loads are deferred until the region is the visible surface —
+  // see the TabShown handler in wireRecordsLayoutEvents.
+  //
+  // A SET, not a map of containers: the replay deliberately re-resolves the live
+  // container via GetContainer(tabId), so a parked one would never be read — and
+  // holding it would retain a GL container, and its possibly-detached DOM, for as
+  // long as the region stays hidden. The type says the id is all that is kept.
+  private pendingRecordShows = new Set<string>();
+
   // NEW: Smart component cache for preserving state across tab switches
   private cacheManager: ComponentCacheManager;
 
   // Single-resource mode: render component directly without Golden Layout
   // This avoids the 20px height issue when GL header is hidden
-  useSingleResourceMode = false;
+  UseSingleResourceMode = false;
+
+  /** @deprecated Use {@link UseSingleResourceMode}. */
+  get useSingleResourceMode() {
+    return this.UseSingleResourceMode;
+  }
+  /** @deprecated Use {@link UseSingleResourceMode}. */
+  set useSingleResourceMode(value) {
+    this.UseSingleResourceMode = value;
+  }
   private singleResourceComponentRef: ComponentRef<BaseResourceComponent> | null = null;
   /** Cache identity of the current single-resource component for detachment */
   private singleResourceCacheIdentity: { driverClass: string; recordId: string; appId: string; tabId: string; discriminator?: string } | null = null;
@@ -110,10 +199,46 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   private isCreatingInitialTabs = false; // Flag to prevent syncTabsWithConfiguration during initial tab creation
 
   // Context menu state
-  contextMenuVisible = false;
-  contextMenuX = 0;
-  contextMenuY = 0;
-  contextMenuTabId: string | null = null;
+  ContextMenuVisible = false;
+
+  /** @deprecated Use {@link ContextMenuVisible}. */
+  get contextMenuVisible() {
+    return this.ContextMenuVisible;
+  }
+  /** @deprecated Use {@link ContextMenuVisible}. */
+  set contextMenuVisible(value) {
+    this.ContextMenuVisible = value;
+  }
+  ContextMenuX = 0;
+
+  /** @deprecated Use {@link ContextMenuX}. */
+  get contextMenuX() {
+    return this.ContextMenuX;
+  }
+  /** @deprecated Use {@link ContextMenuX}. */
+  set contextMenuX(value) {
+    this.ContextMenuX = value;
+  }
+  ContextMenuY = 0;
+
+  /** @deprecated Use {@link ContextMenuY}. */
+  get contextMenuY() {
+    return this.ContextMenuY;
+  }
+  /** @deprecated Use {@link ContextMenuY}. */
+  set contextMenuY(value) {
+    this.ContextMenuY = value;
+  }
+  ContextMenuTabId: string | null = null;
+
+  /** @deprecated Use {@link ContextMenuTabId}. */
+  get contextMenuTabId(): string | null {
+    return this.ContextMenuTabId;
+  }
+  /** @deprecated Use {@link ContextMenuTabId}. */
+  set contextMenuTabId(value: string | null) {
+    this.ContextMenuTabId = value;
+  }
   /** The control that opened the context menu — focus returns here on close */
   private contextMenuAnchor: HTMLElement | null = null;
 
@@ -246,7 +371,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     const activeTab = config.tabs.find(t => t.id === config.activeTabId);
     if (activeTab && this.isRecordTab(activeTab)) {
       const app = this.appManager.GetAppById(activeTab.applicationId);
-      this.RecordBarTitle = activeTab.title;
+      this.RecordBarTitle = this.resolveTabTitle(activeTab);
       this.RecordBarIcon = ResolveRecordTypeIcon(activeTab.configuration, this.ProviderToUse);
       this.RecordBarColor = app?.GetColor() || DEFAULT_APP_COLOR;
     }
@@ -274,12 +399,16 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       : null;
     return {
       TabId: tab.id,
-      Title: tab.title,
+      Title: this.resolveTabTitle(tab),
       Icon: ResolveRecordTypeIcon(tab.configuration, this.ProviderToUse),
       Color: app?.GetColor() || DEFAULT_APP_COLOR,
       OriginLabel: originLabel,
       IsActive: tab.id === activeTabId
     };
+  }
+
+  private resolveTabTitle(tab: WorkspaceTab): string {
+    return ResolveRecordTabDisplayTitle(tab, this.ProviderToUse) || tab.title;
   }
 
   /** True while the RECORDS region is the visible surface (active tab is a record) */
@@ -307,6 +436,8 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     SafeDetectChanges(this.cdr);
   }
 
+  private recordsLayoutInitRetryCount = 0;
+
   /**
    * Keep the RECORDS region in lockstep with the workspace configuration:
    * resolve region visibility (active tab is a record), lazily initialize the
@@ -328,6 +459,14 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     const activeTab = config.tabs.find(t => t.id === config.activeTabId);
     const showing = !!activeTab && this.isRecordTab(activeTab);
 
+    if (showing !== this.ShowRecordsRegion) {
+      this.ShowRecordsRegion = showing;
+      // Flush NOW — the visibility class must land BEFORE records GL init/tab
+      // creation so synchronous TabShown events see ShowRecordsRegion=true and
+      // load the active record immediately instead of parking it.
+      this.flushRegionCd();
+    }
+
     // EAGER init + sync on EVERY emission. The region container always keeps
     // its full layout box (visibility-hidden, never display:none — see the
     // component CSS), so the records GL can initialize and reconcile even
@@ -342,16 +481,41 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       this.syncRecordsTabs(recordTabs);
     }
 
-    if (showing !== this.ShowRecordsRegion) {
-      this.ShowRecordsRegion = showing;
-      // Flush NOW — the visibility class must land in this pass, not
-      // whenever the next unrelated emission happens to run CD.
-      this.flushRegionCd();
+    if (this.ShowRecordsRegion) {
+      this.flushPendingRecordShows();
     }
 
     if (showing && activeTab && this.recordsLayoutInitialized) {
       this.focusRecordsTab(activeTab.id);
+      this.reloadBlankActiveRecordTab(activeTab.id);
     }
+  }
+
+  /**
+   * Load the active record tab again when its pane is empty and nothing is loading it.
+   *
+   * GL loads a pane on its FIRST show only, and opening a record that is already the active tab
+   * only re-focuses it, so a pane whose load attached nowhere stayed blank on every re-open until
+   * Reset Layout deleted the tab. This makes re-opening it the recovery. A loaded pane always
+   * holds a content wrapper (the component's, or an error card's); the origin crumb alone is not
+   * content.
+   */
+  private reloadBlankActiveRecordTab(tabId: string): void {
+    if (!this.ShowRecordsRegion || this.recordsCreatingTabs || this.recordsRebuilding) {
+      return;
+    }
+    if (this.tabsCurrentlyLoading.has(tabId) || this.pendingRecordShows.has(tabId)) {
+      return;
+    }
+    const live = this.recordsLayoutManager.GetContainer(tabId);
+    if (!live?.element || this.paneHasContent(live.element)) {
+      return;
+    }
+    // Detach whatever an earlier load left attached (to a discarded element) so the reload
+    // reattaches it from the cache instead of missing and building a duplicate.
+    this.cleanupTabComponent(tabId);
+    this.recordsLayoutManager.MarkTabNotLoaded(tabId);
+    this.loadShownRecordTab(tabId, live).catch(e => LogError(`Blank record tab reload failed for ${tabId}: ${e}`));
   }
 
   /** Add/remove/style record tabs in the records GL to match the configuration */
@@ -380,7 +544,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         const app = this.appManager.GetAppById(tab.applicationId);
         this.recordsLayoutManager.UpdateTabStyle(tab.id, {
           isPinned: tab.isPinned,
-          title: tab.title,
+          title: this.resolveTabTitle(tab),
           appColor: app?.GetColor() || DEFAULT_APP_COLOR,
           typeIcon: this.resolveTabTypeIcon(tab)
         });
@@ -404,6 +568,236 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    */
   public IsRecordTabEditing(tabId: string): boolean {
     return this.componentRefs.get(tabId)?.instance.IsEditing() === true;
+  }
+
+  /**
+   * Promote (pin) a records-region preview tab because its form just entered
+   * edit mode — VS Code's promote-on-modify. A pinned tab is neither
+   * replaceable by the next plain open nor rendered italic, which is the
+   * permanent form of the protection the pool predicate's IsEditing() read
+   * gives only transiently (#4345: that read ends the moment the user saves,
+   * so the just-saved record was replaced by the next row click).
+   *
+   * Region-scoped on purpose: a record DOCKED to the workspace and every tab
+   * under the classic style keep user-owned pin state — pinning a main-layout
+   * tab also flips the shell out of single-resource mode, which is not this
+   * feature's call to make.
+   */
+  public PromoteRecordTabOnEdit(tabId: string): void {
+    const tab = this.workspaceManager.GetTab(tabId);
+    if (!tab || tab.isPinned || !this.isRecordTab(tab)) {
+      return;
+    }
+    this.workspaceManager.PinTab(tabId);
+  }
+
+  /**
+   * Wire a resource's edit-mode callback to promotion. Resolves the tab id at
+   * event time through the instance (not a closure) because cached components
+   * are re-homed under a different tab id by RebindTabId when reattached.
+   * Only the `true` edge acts: promotion is sticky, so the `false` that
+   * SaveRecord / Cancel emit must never unpin.
+   */
+  private wireEditModePromotion(instance: Pick<BaseResourceComponent, 'getTabId' | 'ResourceEditModeChangedEvent'>): void {
+    instance.ResourceEditModeChangedEvent = (editing: boolean) => {
+      if (editing) {
+        this.PromoteRecordTabOnEdit(instance.getTabId());
+      }
+    };
+  }
+
+  /**
+   * The reattach seam. A component detached into the cache mid-edit keeps its
+   * EditMode, and reattaching it never re-runs StartEditMode, so no
+   * EditModeChanged fires — the only signal left is the synchronous IsEditing()
+   * read. Without this, an edited record closed and re-opened lands in a
+   * fresh temp tab that is editing, unpinned and italic: the exact
+   * inconsistency #4345 set out to remove.
+   */
+  private promoteIfReattachedEditing(instance: Pick<BaseResourceComponent, 'IsEditing'>, tabId: string): void {
+    if (instance.IsEditing()) {
+      this.PromoteRecordTabOnEdit(tabId);
+    }
+  }
+
+  private hiddenTabIds?: Set<string>;
+  private wiredContainers?: WeakSet<object>;
+
+  private getHiddenTabIds(): Set<string> {
+    if (!this.hiddenTabIds) {
+      this.hiddenTabIds = new Set<string>();
+    }
+    return this.hiddenTabIds;
+  }
+
+  private getWiredContainers(): WeakSet<object> {
+    if (!this.wiredContainers) {
+      this.wiredContainers = new WeakSet<object>();
+    }
+    return this.wiredContainers;
+  }
+
+  /**
+   * Determines whether a tab's pane is currently visible on screen, accounting for:
+   * - Active tab focus
+   * - Side-by-side Golden Layout split panes (`glContainer.isHidden === false`)
+   * - Stacked background tabs (`glContainer.isHidden === true` or `hide` event)
+   * - Dual Main/Records region visibility (`ShowRecordsRegion`)
+   */
+  private isTabCurrentlyVisible(tabId: string, activeTabId: string | null): boolean {
+    if (tabId === activeTabId) {
+      return true;
+    }
+
+    if (this.RecordsStyleActive) {
+      const tab = this.workspaceManager?.GetTab?.(tabId);
+      if (tab && this.isRecordTab(tab) !== Boolean(this.ShowRecordsRegion)) {
+        return false;
+      }
+    }
+
+    if (this.getHiddenTabIds().has(tabId)) {
+      return false;
+    }
+
+    const glContainer = (
+      this.recordsLayoutManager?.GetContainer?.(tabId) ??
+      this.layoutManager?.GetContainer?.(tabId)
+    ) as { isHidden?: boolean } | undefined;
+
+    if (glContainer && typeof glContainer.isHidden === 'boolean') {
+      return !glContainer.isHidden;
+    }
+
+    return false;
+  }
+
+  /**
+   * Deactivates change detection for a hidden or inactive tab view.
+   * Detaches the component's ChangeDetectorRef so background/idle tabs
+   * do not participate in Angular change detection passes.
+   */
+  public DeactivateTabView(tabId: string): void {
+    const ref = this.componentRefs.get(tabId) ||
+      (this.singleResourceCacheIdentity?.tabId === tabId ? this.singleResourceComponentRef : null);
+    if (ref) {
+      try {
+        ref.changeDetectorRef.detach();
+      } catch {
+        // Change detector already detached or destroyed
+      }
+    }
+  }
+
+  /** @deprecated Use {@link DeactivateTabView}. */
+  public deactivateTabView(tabId: string): void {
+    this.DeactivateTabView(tabId);
+  }
+
+  /**
+   * Activates change detection for a visible/active tab view.
+   * Reattaches the component's ChangeDetectorRef and triggers markForCheck()
+   * so updates accumulated while inactive are rendered immediately.
+   */
+  public ActivateTabView(tabId: string): void {
+    const ref = this.componentRefs.get(tabId) ||
+      (this.singleResourceCacheIdentity?.tabId === tabId ? this.singleResourceComponentRef : null);
+    if (ref) {
+      try {
+        ref.changeDetectorRef.reattach();
+        ref.changeDetectorRef.markForCheck();
+      } catch {
+        // Change detector already destroyed
+      }
+    }
+  }
+
+  /** @deprecated Use {@link ActivateTabView}. */
+  public activateTabView(tabId: string): void {
+    this.ActivateTabView(tabId);
+  }
+
+  /**
+   * Synchronizes change detection across all tab components.
+   * Reattaches the active tab AND any visible side-by-side split-pane tabs in the active
+   * region, while detaching hidden/stacked tabs and tabs in the inactive region.
+   */
+  public SyncTabChangeDetection(activeTabId: string | null): void {
+    if (!activeTabId) return;
+
+    if (this.UseSingleResourceMode) {
+      if (this.singleResourceComponentRef) {
+        try {
+          this.singleResourceComponentRef.changeDetectorRef.reattach();
+          this.singleResourceComponentRef.changeDetectorRef.markForCheck();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    this.componentRefs.forEach((ref, tabId) => {
+      try {
+        if (this.isTabCurrentlyVisible(tabId, activeTabId)) {
+          ref.changeDetectorRef.reattach();
+          ref.changeDetectorRef.markForCheck();
+        } else {
+          ref.changeDetectorRef.detach();
+        }
+      } catch {
+        // ignore
+      }
+    });
+  }
+
+  /** @deprecated Use {@link SyncTabChangeDetection}. */
+  public syncTabChangeDetection(activeTabId: string | null): void {
+    this.SyncTabChangeDetection(activeTabId);
+  }
+
+  /**
+   * Wires Golden Layout container show/hide events to activate/deactivate
+   * the component's Angular change detection when tabs are hidden or shown.
+   */
+  private wireContainerVisibilityEvents(tabId: string, container: unknown): void {
+    if (!container || typeof container !== 'object') {
+      return;
+    }
+    const glContainer = container as {
+      isHidden?: boolean;
+      state?: { tabId?: string };
+      on?: (event: string, callback: () => void) => void;
+    };
+    if (glContainer.isHidden === true) {
+      this.getHiddenTabIds().add(tabId);
+    } else if (glContainer.isHidden === false) {
+      this.getHiddenTabIds().delete(tabId);
+    }
+
+    const wired = this.getWiredContainers();
+    if (wired.has(container)) {
+      return;
+    }
+    if (typeof glContainer.on === 'function') {
+      wired.add(container);
+      glContainer.on('hide', () => {
+        const resolvedTabId = glContainer.state?.tabId ?? tabId;
+        this.getHiddenTabIds().add(resolvedTabId);
+        this.DeactivateTabView(resolvedTabId);
+      });
+      glContainer.on('show', () => {
+        const resolvedTabId = glContainer.state?.tabId ?? tabId;
+        this.getHiddenTabIds().delete(resolvedTabId);
+        const tab = this.workspaceManager?.GetTab?.(resolvedTabId);
+        const inHiddenRegion = Boolean(
+          this.RecordsStyleActive && tab && this.isRecordTab(tab) !== Boolean(this.ShowRecordsRegion)
+        );
+        if (!inHiddenRegion) {
+          this.ActivateTabView(resolvedTabId);
+        }
+      });
+    }
   }
 
   /**
@@ -444,7 +838,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // configuration emission.
     const nextRecordId = (config['recordId'] as string) || tab.resourceRecordId || '';
     const changed =
-      (existing.ResourceRecordID || '') !== nextRecordId ||
+      !TabContainerComponent.IsSameRecordId(existing.ResourceRecordID, nextRecordId) ||
       (existingConfig['Entity'] as string | undefined) !== (config['Entity'] as string | undefined) ||
       (existingConfig['applicationId'] as string | undefined) !== tab.applicationId;
     if (!changed) {
@@ -463,12 +857,61 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     if (this.workspaceManager.GetActiveTabId() === tab.id) {
       const container = this.recordsLayoutManager.GetContainer(tab.id);
       if (container) {
-        void this.loadTabContent(tab.id, container).then(() => {
-          this.recordsLayoutManager.MarkTabLoaded(tab.id);
-        });
+        this.loadShownRecordTab(tab.id, container).catch(e => LogError(`Record tab reload failed for ${tab.id}: ${e}`));
       }
     }
     return true;
+  }
+
+  /**
+   * Load a record tab's content into its GL container and mark it loaded —
+   * the second half of the TabShown handler, split out so a show parked
+   * while the region was hidden can be replayed on reveal.
+   */
+  private async loadShownRecordTab(tabId: string, container: unknown): Promise<void> {
+    await this.loadTabContent(tabId, container);
+    // Mark loaded ONLY when content actually attached to the LIVE
+    // container. During layout restore, GL can re-render item elements
+    // while an async load is in flight — the load appends into a
+    // detached element and the visible pane stays blank. Leaving the
+    // tab unmarked lets the next show retry, which hits the component
+    // cache and reattaches instantly into the live element.
+    const live = this.recordsLayoutManager.GetContainer(tabId);
+    if (live?.element && this.paneHasContent(live.element)) {
+      this.recordsLayoutManager.MarkTabLoaded(tabId);
+    }
+  }
+
+  /**
+   * True when a pane holds content: a `.tab-content-wrapper` (a mounted component or an error
+   * card). The origin crumb goes in before content does, so a pane whose load failed after the
+   * crumb holds an element but no content.
+   */
+  private paneHasContent(el: HTMLElement): boolean {
+    return Array.from(el.children ?? []).some(c => c.classList?.contains('tab-content-wrapper'));
+  }
+
+  /**
+   * Replay the shows parked while the records region was hidden (see the
+   * TabShown handler). Always against the LIVE container: a breakpoint
+   * rebuild between park and reveal replaces the one GL handed us (and its
+   * Destroy fires TabClosed, which drops the stale entry anyway).
+   */
+  private flushPendingRecordShows(): void {
+    if (this.pendingRecordShows.size === 0) {
+      return;
+    }
+    const parked = [...this.pendingRecordShows];
+    this.pendingRecordShows.clear();
+    for (const tabId of parked) {
+      if (this.recordsLayoutManager.IsTabLoaded(tabId)) {
+        continue;
+      }
+      const live = this.recordsLayoutManager.GetContainer(tabId);
+      if (live) {
+        this.loadShownRecordTab(tabId, live).catch(e => LogError(`Deferred record tab load failed for ${tabId}: ${e}`));
+      }
+    }
   }
 
   /** Focus a records-region tab without feeding back into SetActiveTab loops */
@@ -490,18 +933,25 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     if (this.recordsLayoutInitialized) {
       return;
     }
-    const container = this.recordsGlContainer?.nativeElement;
-    if (!container) {
-      return; // Template not settled yet — the next sync pass retries
-    }
-    // NEVER initialize GL inside a zero-size (hidden) container — it bakes a
-    // 0x0 internal size into every stack it later creates and the region
-    // renders collapsed forever. Happens when the region flip is reverted
-    // (activation stolen) before this deferred init runs; staying
-    // uninitialized is safe — the next real show retries.
-    if (container.getBoundingClientRect().height === 0) {
+    const container = this.RecordsGlContainer?.nativeElement;
+    if (!container || container.getBoundingClientRect().height === 0) {
+      // NEVER initialize GL inside a missing or zero-size (hidden) container —
+      // it bakes a 0x0 internal size into every stack it later creates and the
+      // region renders collapsed forever. If the records region IS the active
+      // surface (e.g. startup deep link to a record before layout settles),
+      // schedule a bounded retry so initialization is not stranded.
+      if (this.ShowRecordsRegion && this.recordsLayoutInitRetryCount < this.MAX_LAYOUT_INIT_RETRIES) {
+        this.recordsLayoutInitRetryCount++;
+        setTimeout(() => {
+          const latest = this.workspaceManager.GetConfiguration();
+          if (latest && !this.recordsLayoutInitialized) {
+            this.syncRecordsRegion(latest);
+          }
+        }, 50);
+      }
       return;
     }
+    this.recordsLayoutInitRetryCount = 0;
     // Mobile: headerless GL — the record bar replaces the strip
     this.recordsLayoutManager.Initialize(container, { HideHeaders: this.mobileRecordsActive });
     this.recordsLayoutInitialized = true;
@@ -521,6 +971,14 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       // loading such a layout would render a ghost pane for a closed record.
       if (layoutToLoad?.root && recordTabs.length > 0 && this.layoutCoversExactTabSet(layoutToLoad.root, recordTabs)) {
         if (this.recordsLayoutManager.LoadLayout(layoutToLoad)) {
+          recordTabs.forEach(tab => this.updateTabDisplayName(tab));
+          setTimeout(() => {
+            const latest = this.workspaceManager.GetConfiguration();
+            if (latest?.activeTabId && this.ShowRecordsRegion) {
+              this.focusRecordsTab(latest.activeTabId);
+            }
+            this.recordsLayoutManager.updateSize();
+          }, 50);
           return;
         }
       }
@@ -580,7 +1038,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       tabId: tab.id,
       appId: tab.applicationId,
       appColor: app?.GetColor() || DEFAULT_APP_COLOR,
-      title: tab.title,
+      title: this.resolveTabTitle(tab),
       route: tab.configuration['route'] as string || '',
       isPinned: tab.isPinned,
       isLoaded: false,
@@ -631,17 +1089,38 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       this.layoutManager.ActiveTab.subscribe(tabId => {
         if (tabId) {
           this.workspaceManager.SetActiveTab(tabId);
+          this.SyncTabChangeDetection(tabId);
         }
       }),
       this.layoutManager.TabDoubleClicked.subscribe(tabId => {
         this.workspaceManager.TogglePin(tabId);
       }),
       this.layoutManager.TabRightClicked.subscribe(event => {
-        this.showContextMenu(event.x, event.y, event.tabId, event.anchorEl);
+        this.ShowContextMenu(event.x, event.y, event.tabId, event.anchorEl);
       })
     );
 
     this.wireRecordsLayoutEvents();
+
+    // A record deleted in this session: close every tab showing it and move the
+    // user off it (see HandleRecordDeleted). Remote deletes are left to the
+    // record tab itself, which shows a banner rather than vanishing under the user.
+    this.subscriptions.push(
+      MJGlobal.Instance.GetEventListener().subscribe(event => {
+        // Read the key NOW: right after raising 'delete' the entity calls
+        // NewRecord() and its key is gone.
+        const deleted = GetDeletedRecordFromEvent(event);
+        if (!deleted || deleted.Remote) {
+          return;
+        }
+        // Deferred one macrotask: the event fires inside BaseEntity.Delete(), and
+        // the deleting form still has to finish (success toast, RecordDeleted
+        // handlers) before its tab is torn down.
+        setTimeout(() => {
+          this.HandleRecordDeleted(deleted).catch(err => LogError(err));
+        }, 0);
+      })
+    );
 
     // Breakpoint crossings rebuild the records GL in the other chrome mode
     // (headerless+flattened vs full strip+splits). Skip-if-equal: the
@@ -681,8 +1160,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
           // the region is the visible surface for this configuration.
           this.syncRecordsRegion(config);
           this.updateRecordSurfaceState(config);
+          this.SyncTabChangeDetection(config.activeTabId);
 
-          if (this.useSingleResourceMode) {
+          if (this.UseSingleResourceMode) {
             // In single-resource mode, reload content if the tab content changed
             // The same tab ID can have different content (tab gets reused)
             const activeTab = config.tabs.find(t => t.id === config.activeTabId) || config.tabs[0];
@@ -738,21 +1218,29 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   private wireRecordsLayoutEvents(): void {
     this.subscriptions.push(
       this.recordsLayoutManager.TabShown.subscribe(async event => {
-        if (event.isFirstShow) {
-          await this.loadTabContent(event.tabId, event.container);
-          // Mark loaded ONLY when content actually attached to the LIVE
-          // container. During layout restore, GL can re-render item elements
-          // while an async load is in flight — the load appends into a
-          // detached element and the visible pane stays blank. Leaving the
-          // tab unmarked lets the next show retry, which hits the component
-          // cache and reattaches instantly into the live element.
-          const live = this.recordsLayoutManager.GetContainer(event.tabId);
-          if (live?.element && live.element.childElementCount > 0) {
-            this.recordsLayoutManager.MarkTabLoaded(event.tabId);
-          }
+        if (!event.isFirstShow) {
+          return;
         }
+        // LAZY content. The records GL initializes EAGERLY (see
+        // ensureRecordsLayoutInitialized) so the strip and the pill never
+        // drift from the workspace — and as it builds, GL fires 'show' for
+        // every stack's active tab while the region is still
+        // visibility-hidden behind the main surface. Loading content on
+        // those shows means every restored record hydrates at BOOT: an open
+        // AI Agent Run pulls its whole run tree (every prompt run, action
+        // log, step) before the user has looked at it, and client-side
+        // RunView coalescing folds the ACTIVE tab's own reads into the same
+        // requests, so the surface the user is looking at waits for records
+        // they are not. Park the show; it is replayed when the region shows.
+        if (!this.ShowRecordsRegion) {
+          this.pendingRecordShows.add(event.tabId);
+          return;
+        }
+        this.pendingRecordShows.delete(event.tabId);
+        await this.loadShownRecordTab(event.tabId, event.container);
       }),
       this.recordsLayoutManager.TabClosed.subscribe(async tabId => {
+        this.pendingRecordShows.delete(tabId);
         this.cleanupTabComponent(tabId);
         // REBUILD guard (breakpoint crossing): Destroy() fires TabClosed for
         // every pane. The tabs are NOT closing — the layout is being rebuilt
@@ -786,6 +1274,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         this.recordsRegionActiveTabId = tabId;
         if (tabId && this.ShowRecordsRegion && !this.recordsCreatingTabs && !this.recordsRebuilding) {
           this.workspaceManager.SetActiveTab(tabId);
+          this.SyncTabChangeDetection(tabId);
         }
       }),
       this.recordsLayoutManager.LayoutChanged.subscribe(() => {
@@ -805,14 +1294,20 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         this.workspaceManager.TogglePin(tabId);
       }),
       this.recordsLayoutManager.TabRightClicked.subscribe(event => {
-        this.showContextMenu(event.x, event.y, event.tabId, event.anchorEl);
+        this.ShowContextMenu(event.x, event.y, event.tabId, event.anchorEl);
       })
     );
   }
 
   ngAfterViewInit(): void {
+    const config = this.workspaceManager.GetConfiguration();
+    if (config) {
+      this.syncRecordsRegion(config);
+      this.updateRecordSurfaceState(config);
+    }
+
     // Initialize Golden Layout only if we're not in single-resource mode
-    if (!this.useSingleResourceMode) {
+    if (!this.UseSingleResourceMode) {
       this.initializeGoldenLayout();
     } else {
       // In single-resource mode, load content directly
@@ -826,15 +1321,15 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    */
   private initializeGoldenLayout(forceCreateTabs = false): void {
     // If we are in single resource mode we do NOT need to do this work as golden layout should not exist in that state
-    if (this.useSingleResourceMode)
+    if (this.UseSingleResourceMode)
       return;
 
-    if (!this.glContainer?.nativeElement) {
+    if (!this.GlContainer?.nativeElement) {
       this.layoutInitRetryCount++;
 
       if (this.layoutInitRetryCount > this.MAX_LAYOUT_INIT_RETRIES) {
         console.error(`Golden Layout container not available after ${this.MAX_LAYOUT_INIT_RETRIES} retries, emitting error`);
-        this.layoutInitError.emit();
+        this.LayoutInitError.emit();
         return;
       }
 
@@ -873,7 +1368,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     }
 
     // Initialize Golden Layout (we have config now)
-    this.layoutManager.Initialize(this.glContainer.nativeElement);
+    this.layoutManager.Initialize(this.GlContainer.nativeElement);
 
     // Mark layout as initialized
     this.layoutInitialized = true;
@@ -986,7 +1481,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // Destroy all cached component instances
     this.cacheManager.clearCache();
 
-    if (this.useSingleResourceMode) {
+    if (this.UseSingleResourceMode) {
       // Force reload by clearing the signature check
       this.currentSingleResourceSignature = null;
       this.singleResourceComponentRef = null;
@@ -1029,8 +1524,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     if (activeTab && this.isRecordTab(activeTab)) {
       const container = this.recordsLayoutManager.GetContainer(activeTab.id);
       if (container) {
-        await this.loadTabContent(activeTab.id, container);
-        this.recordsLayoutManager.MarkTabLoaded(activeTab.id);
+        await this.loadShownRecordTab(activeTab.id, container);
       }
     }
   }
@@ -1056,6 +1550,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   }
 
   ngOnDestroy(): void {
+    // Loads still awaiting check this and stand down; queued ones never run.
+    this.isDestroyed = true;
+    this.queuedTabLoads.clear();
     // Pane crumbs are appRef-attached views — destroy them or they stay in
     // every CD pass after the container is gone (logout/tenant teardown).
     this.originCrumbRefs.forEach(ref => ref.destroy());
@@ -1089,7 +1586,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    */
   @HostListener('window:resize')
   onWindowResize(): void {
-    if (this.layoutInitialized && !this.useSingleResourceMode) {
+    if (this.layoutInitialized && !this.UseSingleResourceMode) {
       this.layoutManager.updateSize();
     }
   }
@@ -1107,13 +1604,13 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // Determine if we should use single-resource mode
     const shouldUseSingleResourceMode = !tabBarVisible;
 
-    if (shouldUseSingleResourceMode !== this.useSingleResourceMode) {
-      this.useSingleResourceMode = shouldUseSingleResourceMode;
+    if (shouldUseSingleResourceMode !== this.UseSingleResourceMode) {
+      this.UseSingleResourceMode = shouldUseSingleResourceMode;
       // Defer detectChanges to next microtask to avoid ExpressionChangedAfterItHasBeenCheckedError
       // when this handler fires during an already-running change detection cycle.
       Promise.resolve().then(() => this.cdr.detectChanges());
 
-      if (this.useSingleResourceMode) {
+      if (this.UseSingleResourceMode) {
         // Transitioning to single-resource mode
         // **CRITICAL FIX**: Wait for the template to render directContentContainer
         // before trying to load content. detectChanges() only marks dirty, doesn't render immediately.
@@ -1225,7 +1722,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     this.currentSingleResourceSignature = newSignature;
 
     // Get the container element
-    const container = this.directContentContainer?.nativeElement;
+    const container = this.DirectContentContainer?.nativeElement;
     if (!container) {
       // Retry after view is updated
       setTimeout(() => this.loadSingleResourceContent(), 50);
@@ -1246,7 +1743,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     const driverClass = resourceData.Configuration?.resourceTypeDriverClass || resourceData.ResourceType;
     // Entity name discriminates between "new record" tabs of different entities (all
     // have empty ResourceRecordID otherwise). For non-Records resources this is undefined.
-    const cacheDiscriminator = resourceData.Configuration?.Entity as string | undefined;
+    const cacheDiscriminator = this.resolveCacheDiscriminator(resourceData.Configuration);
 
     // **OPTIMIZATION: Check cache first to reuse existing loaded component**
     const cached = this.cacheManager.getCachedComponent(
@@ -1276,7 +1773,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
 
       // Re-home the component's tab binding (see loadTabContent's cached
       // branch — same cross-tab reattach hazard).
-      (cached.componentRef.instance as BaseResourceComponent).RebindTabId(activeTab.id);
+      const cachedInstance = cached.componentRef.instance as BaseResourceComponent;
+      cachedInstance.RebindTabId(activeTab.id);
+      this.promoteIfReattachedEditing(cachedInstance, activeTab.id);
 
       // Reattach the cached wrapper element to single-resource container
       // (sizing via the pane-layout CSS: crumb fixed, content flex-fills)
@@ -1285,6 +1784,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       // Store reference and identity for cleanup/detachment
       this.singleResourceComponentRef = cached.componentRef;
       this.singleResourceCacheIdentity = { driverClass, recordId: resourceData.ResourceRecordID || '', appId: activeTab.applicationId, tabId: activeTab.id, discriminator: cacheDiscriminator };
+      this.ActivateTabView(activeTab.id);
 
       // Reconcile the cached component's preserved queryParams with any INCOMING navigation
       // intent already on the tab config (e.g. a Home pin / deep link that targeted a specific
@@ -1388,6 +1888,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       this.handleResourceCloseRequested(activeTab.id, instance);
     };
 
+    // Promote-on-edit: pin the records preview tab when its form starts editing.
+    this.wireEditModePromotion(instance);
+
     // Record panes lead with their origin crumb
     this.ensureRecordOriginCrumb(activeTab, container);
 
@@ -1409,6 +1912,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // Store reference and identity for cleanup/detachment
     this.singleResourceComponentRef = componentRef as ComponentRef<BaseResourceComponent>;
     this.singleResourceCacheIdentity = { driverClass, recordId: resourceData.ResourceRecordID || '', appId: activeTab.applicationId, tabId: activeTab.id, discriminator: cacheDiscriminator };
+    this.ActivateTabView(activeTab.id);
   }
 
   /**
@@ -1459,9 +1963,16 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   private cleanupSingleResourceComponent(): void {
     if (this.singleResourceComponentRef) {
       if (this.singleResourceCacheIdentity) {
-        const { driverClass, recordId, appId, discriminator } = this.singleResourceCacheIdentity;
+        const { driverClass, recordId, appId, tabId, discriminator } = this.singleResourceCacheIdentity;
+        this.DeactivateTabView(tabId);
         // Mark as DETACHED by resource identity — the ONE consistent key used everywhere.
         this.cacheManager.markAsDetached(driverClass, recordId, appId, discriminator);
+      } else {
+        try {
+          this.singleResourceComponentRef.changeDetectorRef.detach();
+        } catch {
+          // ignore
+        }
       }
       this.singleResourceComponentRef = null;
       this.singleResourceCacheIdentity = null;
@@ -1470,7 +1981,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // Remove children from the container. This detaches the wrapper DOM element
     // without destroying the Angular component — it lives on in the cache.
     // Using removeChild (not innerHTML='') to avoid aggressive DOM cleanup.
-    const container = this.directContentContainer?.nativeElement;
+    const container = this.DirectContentContainer?.nativeElement;
     if (container) {
       while (container.firstChild) {
         container.removeChild(container.firstChild);
@@ -1521,21 +2032,21 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     if (isNewRecordTransition) {
       // Re-key the cache entry first, so when the workspace config emission triggers
       // signature/needsReload checks below, the cache lookup at the new id succeeds.
-      this.cacheManager.rekeyComponent(driverClass, oldRecordId, newRecordId, appId, oldDiscriminator, undefined);
+      this.cacheManager.rekeyComponent(driverClass, oldRecordId, newRecordId, appId, oldDiscriminator, oldDiscriminator);
 
       // Keep the in-memory single-resource identity in sync so detach uses the correct key.
       if (this.singleResourceCacheIdentity?.tabId === tabId) {
         this.singleResourceCacheIdentity = {
           ...this.singleResourceCacheIdentity,
           recordId: newRecordId,
-          discriminator: undefined
+          discriminator: oldDiscriminator
         };
       }
 
       // Pre-compute and stamp the new signature so the configuration-subscription path
       // in single-resource mode doesn't see a "content changed" delta and trigger a
       // needless reload cycle (which would destroy the currently attached component).
-      if (this.useSingleResourceMode && this.currentSingleResourceSignature !== null) {
+      if (this.UseSingleResourceMode && this.currentSingleResourceSignature !== null) {
         const updatedTab: WorkspaceTab = {
           ...tab,
           resourceRecordId: newRecordId,
@@ -1608,13 +2119,28 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     const tab = config?.tabs.find(t => t.id === tabId);
     const isLastTab = config?.tabs.length === 1 && config.tabs[0].id === tabId;
 
-    // DESTROY (not just detach) the cached component before closing. The default
-    // tab-close path detaches and keeps components alive for reuse — but the
-    // discarded form is exactly what we DON'T want to keep: it holds a stale
-    // BaseEntity in view mode. The next "Create New Record" click for the same
-    // entity would otherwise hit the cache discriminator lookup, find this stale
-    // component, and reattach it — surfacing a blank form in view mode instead
-    // of a fresh edit-mode form. Destroy here forces a cache miss on the next click.
+    this.closeTabDestroyingComponent(tabId);
+
+    if (isLastTab && tab) {
+      // CloseTab kept the tab around but unpinned it. Replace it with the app's
+      // default tab so the user lands on a meaningful surface (typically the
+      // home dashboard) instead of staying on the discarded form.
+      await this.openAppDefaultTab(tab.applicationId);
+    }
+  }
+
+  /**
+   * Close a tab and DESTROY (not just detach) its cached component.
+   *
+   * The default tab-close path detaches and keeps components alive for reuse —
+   * but a discarded or deleted record's form is exactly what we DON'T want to
+   * keep: it holds a stale BaseEntity in view mode. The next "Create New Record"
+   * click for the same entity would otherwise hit the cache discriminator
+   * lookup, find this stale component, and reattach it — surfacing a blank form
+   * in view mode instead of a fresh edit-mode form. Destroy here forces a cache
+   * miss on the next open.
+   */
+  private closeTabDestroyingComponent(tabId: string): void {
     if (this.singleResourceCacheIdentity?.tabId === tabId) {
       // Single-resource mode: the component is tracked via singleResource* fields,
       // and its cache entry is currently marked attached. Use the identity directly
@@ -1625,8 +2151,8 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       this.singleResourceComponentRef = null;
       this.singleResourceCacheIdentity = null;
       // Clear the host container's DOM so the user isn't briefly looking at the
-      // destroyed component's wrapper between CloseTab and the default-tab load.
-      const directContainer = this.directContentContainer?.nativeElement;
+      // destroyed component's wrapper between CloseTab and the next tab's load.
+      const directContainer = this.DirectContentContainer?.nativeElement;
       if (directContainer) {
         while (directContainer.firstChild) directContainer.removeChild(directContainer.firstChild);
       }
@@ -1638,19 +2164,89 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     }
 
     this.workspaceManager.CloseTab(tabId);
+  }
 
-    if (isLastTab && tab) {
-      // CloseTab kept the tab around but unpinned it. Replace it with the app's
-      // default tab so the user lands on a meaningful surface (typically the
-      // home dashboard) instead of staying on the discarded form.
-      const app = this.appManager.GetAppById(tab.applicationId);
-      if (app) {
-        const defaultTabRequest = await app.CreateDefaultTab();
-        if (defaultTabRequest) {
-          this.workspaceManager.OpenTab(defaultTabRequest, app.GetColor());
-        }
+  /** Open an app's default tab (its home / landing surface), if it has one. */
+  private async openAppDefaultTab(appId: string): Promise<void> {
+    const app = this.appManager.GetAppById(appId);
+    if (app) {
+      const defaultTabRequest = await app.CreateDefaultTab();
+      if (defaultTabRequest) {
+        this.workspaceManager.OpenTab(defaultTabRequest, app.GetColor());
       }
     }
+  }
+
+  /**
+   * A record was deleted in this session — from its own form, a custom form, a
+   * grid row, or any other `BaseEntity.Delete()`. Nothing may keep showing it:
+   *
+   * 1. Other record tabs whose origin chain names it get the record spliced out,
+   *    so their crumb returns to where the user was before it.
+   * 2. Every record tab showing it closes, its cached form destroyed.
+   * 3. If one of those was the ACTIVE tab, the user is taken back to where it
+   *    was opened from; with no origin (e.g. loaded straight from a URL), to the
+   *    Home dashboard, or the tab's own app landing page when there is no Home
+   *    app. Its URL's history entry is replaced so browser Back can't reopen it.
+   *
+   * Inactive tabs showing it just close: the user wasn't looking at them.
+   */
+  public async HandleRecordDeleted(record: DeletedRecordRef): Promise<void> {
+    const config = this.workspaceManager.GetConfiguration();
+    if (!config) {
+      return;
+    }
+    const showing = config.tabs.filter(t => RecordTabShowsRecord(t, record));
+    const showingIds = new Set(showing.map(t => t.id));
+
+    for (const tab of config.tabs) {
+      if (showingIds.has(tab.id) || !IsRecordsTabConfiguration(tab.configuration)) {
+        continue;
+      }
+      const origin = GetRecordSourceContext(tab.configuration) ?? undefined;
+      const pruned = RemoveDeletedRecordFromOrigin(origin, record);
+      if (pruned !== origin) {
+        this.workspaceManager.UpdateTabConfiguration(tab.id, OriginToTabConfiguration(pruned));
+      }
+    }
+
+    if (showing.length === 0) {
+      return;
+    }
+
+    const activeTab = showing.find(t => t.id === config.activeTabId);
+    const returnTo = activeTab
+      ? RemoveDeletedRecordFromOrigin(GetRecordSourceContext(activeTab.configuration) ?? undefined, record)
+      : undefined;
+    if (activeTab) {
+      // Mark by what the tab's URL carries (its own entity string and id), not
+      // the event's canonical name: the URL is built from the tab.
+      const urlEntity = activeTab.configuration?.['Entity'];
+      this.tabService.MarkRecordUrlForReplacement(
+        typeof urlEntity === 'string' ? urlEntity : record.EntityName,
+        NormalizeRecordIdForMatch(activeTab.resourceRecordId || record.RecordId)
+      );
+    }
+
+    for (const tab of showing) {
+      this.closeTabDestroyingComponent(tab.id);
+    }
+
+    if (activeTab) {
+      await this.leaveDeletedRecord(activeTab, returnTo);
+    }
+  }
+
+  /** Where the user goes after the record they were looking at is deleted. */
+  private async leaveDeletedRecord(deletedTab: WorkspaceTab, origin: RecordSourceContext | undefined): Promise<void> {
+    if (OriginHasReturnTarget(origin)) {
+      await this.navigationService.ReturnToRecordSource(origin);
+      return;
+    }
+    if (await this.navigationService.OpenHomeDashboard()) {
+      return;
+    }
+    await this.openAppDefaultTab(deletedTab.applicationId);
   }
 
   /**
@@ -1662,13 +2258,15 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // IMPORTANT: Check both resourceRecordId AND configuration.recordId
     // because for nav items, the recordId is stored in configuration, not resourceRecordId
     const effectiveRecordId = tab.resourceRecordId || (tab.configuration?.recordId as string) || '';
+    const effectiveAbv = (tab.configuration?.['AlternateBaseView'] as string) || (tab.configuration?.['alternateBaseView'] as string) || '';
     const parts = [
       tab.applicationId,
       tab.configuration?.resourceType || '',
       tab.configuration?.driverClass || '',
       tab.configuration?.Entity || '',  // Include Entity name for Records resource type
       effectiveRecordId,
-      tab.configuration?.route || ''
+      tab.configuration?.route || '',
+      effectiveAbv
     ];
     return parts.join('|');
   }
@@ -1684,7 +2282,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       tabId: tab.id,
       appId: tab.applicationId,
       appColor,
-      title: tab.title,
+      title: this.resolveTabTitle(tab),
       route: tab.configuration['route'] as string || '',
       isPinned: tab.isPinned,
       isLoaded: false,
@@ -1762,9 +2360,11 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     // This can happen when a tab's content changes while active — both the workspace
     // config subscription reload path and onTabShown can race to call this method.
     if (this.tabsCurrentlyLoading.has(tabId)) {
+      this.queuedTabLoads.set(tabId, container);
       return;
     }
     this.tabsCurrentlyLoading.add(tabId);
+    const generation = this.tabLoadGenerations.get(tabId) ?? 0;
 
     try {
       const tab = this.workspaceManager.GetTab(tabId);
@@ -1775,7 +2375,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       }
 
       // Get the container element from Golden Layout
-      const glContainer = container as { element: HTMLElement };
+      let glContainer = container as { element: HTMLElement };
       if (!glContainer?.element) {
         LogError('Golden Layout container element not found');
         this.emitFirstLoadCompleteOnce();
@@ -1784,9 +2384,23 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
 
       // Extract resource data from tab configuration
       const resourceData = await this.getResourceDataFromTab(tab);
+      if (this.tabLoadSuperseded(tabId, generation)) {
+        return;
+      }
+      // GL may have re-rendered this pane while we awaited — attach to the live element.
+      const liveAfterResourceData = this.liveTabContainer(tabId, glContainer);
+      if (!liveAfterResourceData) {
+        this.emitFirstLoadCompleteOnce();
+        return;
+      }
+      glContainer = liveAfterResourceData;
       if (!resourceData) {
         LogError(`Unable to create ResourceData for tab: ${tab.title}`);
-        this.emitFirstLoadCompleteOnce();
+        this.renderTabErrorCard(glContainer.element, {
+          IconClass: 'fa-solid fa-triangle-exclamation',
+          Title: 'This tab could not be opened.',
+          Detail: `The information needed to show "${tab.title}" could not be read. Close the tab and open it again.`,
+        });
         return;
       }
 
@@ -1801,7 +2415,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       const driverClass = resourceData.Configuration?.resourceTypeDriverClass || resourceData.ResourceType;
       // Discriminate distinct "new record" tabs of different entities (all have empty
       // ResourceRecordID otherwise — would silently collide in the cache).
-      const cacheDiscriminator = resourceData.Configuration?.Entity as string | undefined;
+      const cacheDiscriminator = this.resolveCacheDiscriminator(resourceData.Configuration);
 
       // Check if we have a cached component for this resource
       const cached = this.cacheManager.getCachedComponent(
@@ -1814,6 +2428,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       if (cached) {
         // Reattach the cached wrapper element
         glContainer.element.appendChild(cached.wrapperElement);
+        this.mountedTabContent.set(tabId, cached.wrapperElement);
 
         // Mark as attached to this tab
         this.cacheManager.markAsAttached(
@@ -1829,10 +2444,22 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         // DIFFERENT tab id — without the rebind its query-param
         // subscription listens to the dead tab forever and deliveries to
         // this tab are lost.
-        (cached.componentRef.instance as BaseResourceComponent).RebindTabId(tabId);
+        const cachedInstance = cached.componentRef.instance as BaseResourceComponent;
+        cachedInstance.RebindTabId(tabId);
+        this.promoteIfReattachedEditing(cachedInstance, tabId);
 
         // Keep legacy componentRefs map updated
         this.componentRefs.set(tabId, cached.componentRef);
+
+        // Wire GL container show/hide if supported
+        this.wireContainerVisibilityEvents(tabId, glContainer);
+
+        // Set change detection state based on pane visibility (active or visible split pane)
+        if (this.isTabCurrentlyVisible(tabId, this.workspaceManager.GetActiveTabId())) {
+          this.ActivateTabView(tabId);
+        } else {
+          this.DeactivateTabView(tabId);
+        }
 
         // If resource is already loaded, update tab title immediately and signal
         // load-complete so the shell clears any loading overlay.
@@ -1850,6 +2477,20 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         BaseResourceComponent,
         driverClass
       );
+      if (this.tabLoadSuperseded(tabId, generation)) {
+        return;
+      }
+      // The lazy registration lookup can outlive the container too — move to the live one.
+      const liveAfterRegistration = this.liveTabContainer(tabId, glContainer);
+      if (!liveAfterRegistration) {
+        this.emitFirstLoadCompleteOnce();
+        return;
+      }
+      if (liveAfterRegistration !== glContainer) {
+        liveAfterRegistration.element.innerHTML = '';
+        this.ensureRecordOriginCrumb(tab, liveAfterRegistration.element);
+        glContainer = liveAfterRegistration;
+      }
 
       if (!resourceReg) {
         LogError(`Unable to find resource registration for driver class: ${driverClass}`);
@@ -1893,6 +2534,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         this.handleResourceCloseRequested(tabId, instance);
       };
 
+      // Promote-on-edit: pin the records preview tab when its form starts editing.
+      this.wireEditModePromotion(instance);
+
       // Wire up display name change notifications (routed to whichever
       // Golden Layout hosts this tab)
       instance.DisplayNameChangedEvent = (newName: string) => {
@@ -1913,6 +2557,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
 
       // Add to Golden Layout container
       glContainer.element.appendChild(componentElement);
+      this.mountedTabContent.set(tabId, componentElement);
 
       // Cache the component for future reuse
       this.cacheManager.cacheComponent(
@@ -1924,6 +2569,16 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
 
       // Store reference for cleanup (legacy)
       this.componentRefs.set(tabId, componentRef as ComponentRef<BaseResourceComponent>);
+
+      // Wire GL container show/hide if supported
+      this.wireContainerVisibilityEvents(tabId, glContainer);
+
+      // Set change detection state based on pane visibility (active or visible split pane)
+      if (this.isTabCurrentlyVisible(tabId, this.workspaceManager.GetActiveTabId())) {
+        this.ActivateTabView(tabId);
+      } else {
+        this.DeactivateTabView(tabId);
+      }
 
     } catch (e) {
       // A tab whose resource can't resolve (e.g. a persisted tab referencing an
@@ -1939,7 +2594,82 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       }
     } finally {
       this.tabsCurrentlyLoading.delete(tabId);
+      this.runQueuedTabLoad(tabId);
     }
+  }
+
+  /**
+   * Run the load queued while `tabId` was loading (see `queuedTabLoads`), into the live container.
+   * Record tabs go through `loadShownRecordTab`, so they are marked loaded only once content is in
+   * the pane.
+   *
+   * When the load that just finished already mounted the tab's content into the live pane, there is
+   * nothing to do. Otherwise the tab is cleaned up first: the finished load may have left its
+   * component attached (to a discarded element), and the cache only hands out detached components,
+   * so reloading over it would build a second component and leak the first on ApplicationRef.
+   */
+  private runQueuedTabLoad(tabId: string): void {
+    if (!this.queuedTabLoads.has(tabId)) {
+      return;
+    }
+    const queued = this.queuedTabLoads.get(tabId);
+    this.queuedTabLoads.delete(tabId);
+    const tab = this.workspaceManager.GetTab(tabId);
+    if (this.isDestroyed || !tab) {
+      return;
+    }
+    const isRecord = this.isRecordTab(tab);
+    const manager = isRecord ? this.recordsLayoutManager : this.layoutManager;
+    const live = (manager.GetContainer(tabId) ?? queued) as { element?: HTMLElement } | undefined;
+    const mounted = this.mountedTabContent.get(tabId);
+    if (mounted && live?.element && mounted.parentElement === live.element) {
+      if (isRecord) {
+        this.recordsLayoutManager.MarkTabLoaded(tabId);
+      }
+      return;
+    }
+    this.cleanupTabComponent(tabId);
+    if (isRecord) {
+      this.loadShownRecordTab(tabId, live).catch(e => LogError(`Queued record tab load failed for ${tabId}: ${e}`));
+    } else {
+      this.loadTabContent(tabId, live).catch(e => LogError(`Queued tab load failed for ${tabId}: ${e}`));
+    }
+  }
+
+  /**
+   * True when a load of `tabId` started at `generation` must stop after an await: the component was
+   * destroyed, the tab closed, or the tab was cleaned up (resource change, close, region move) and a
+   * newer load owns it.
+   */
+  private tabLoadSuperseded(tabId: string, generation: number): boolean {
+    if (this.isDestroyed) {
+      return true;
+    }
+    const superseded = !this.workspaceManager.GetTab(tabId)
+      || (this.tabLoadGenerations.get(tabId) ?? 0) !== generation;
+    if (superseded) {
+      // Same as the other early exits: never leave the shell's first-load overlay up.
+      this.emitFirstLoadCompleteOnce();
+    }
+    return superseded;
+  }
+
+  /**
+   * The container to attach `tabId`'s content to: `current`, unless GL has since replaced it (its
+   * element left the document) with a live one. A load that attaches to a replaced element leaves
+   * the visible pane blank with nothing logged. Null when `current` left the document and GL has
+   * no live container for the tab (closed, or its layout is mid-destroy): the load must stop rather
+   * than mount into a dead element.
+   */
+  private liveTabContainer(tabId: string, current: { element: HTMLElement }): { element: HTMLElement } | null {
+    if (current.element?.isConnected !== false) {
+      return current;
+    }
+    const tab = this.workspaceManager.GetTab(tabId);
+    const manager = tab && this.isRecordTab(tab) ? this.recordsLayoutManager : this.layoutManager;
+    const live = manager.GetContainer(tabId);
+    // Return GL's own container (not a copy) so its show/hide events can still be wired.
+    return live?.element?.isConnected !== false && live?.element ? (live as { element: HTMLElement }) : null;
   }
 
   /**
@@ -2021,8 +2751,10 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       const manager = tab && this.isRecordTab(tab) ? this.recordsLayoutManager : this.layoutManager;
       manager.UpdateTabStyle(tabId, { title: displayName });
 
-      // Update the tab title in workspace configuration for persistence
-      this.workspaceManager.UpdateTabTitle(tabId, displayName);
+      // Update the tab title in workspace configuration for persistence only when it actually changed
+      if (!tab || tab.title !== displayName) {
+        this.workspaceManager.UpdateTabTitle(tabId, displayName);
+      }
 
     } catch (error) {
       console.error('[TabContainer.updateTabTitleFromResource] Error updating tab title:', error);
@@ -2133,10 +2865,32 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    */
   private static findResourceTypeTolerant(rows: MJResourceTypeEntity[], resourceType: string): MJResourceTypeEntity | null {
     const wanted = resourceType.trim().toLowerCase();
-    const normalize = (name: string) => name.trim().toLowerCase().replace(/^mj:\s*/, '');
     return rows.find(r => r.Name.trim().toLowerCase() === wanted)
-      ?? rows.find(r => normalize(r.Name) === normalize(wanted))
+      ?? rows.find(r => TabContainerComponent.IsSameResourceType(r.Name, resourceType))
       ?? null;
+  }
+
+  /**
+   * Whether two resource type names refer to the same type, ignoring case and the 'MJ: '
+   * prefix. A loaded component's ResourceType is the stored row name ('User Views'), while
+   * its tab's configuration keeps whatever the caller passed ('MJ: User Views').
+   */
+  public static IsSameResourceType(a: string | null | undefined, b: string | null | undefined): boolean {
+    const normalize = (name: string | null | undefined) => (name ?? '').trim().toLowerCase().replace(/^mj:\s*/, '');
+    return normalize(a) === normalize(b);
+  }
+
+  /**
+   * Whether two resource record ids name the same record. A component's ResourceRecordSaved
+   * stores a single-field key in the URL-segment form ('ID|<uuid>'), while its tab may keep the
+   * bare value ('<uuid>'). The field name is dropped only when the other id is a bare value, so
+   * two ids that both contain '|' are compared as they are.
+   */
+  public static IsSameRecordId(a: string | null | undefined, b: string | null | undefined): boolean {
+    const left = (a ?? '').trim().toLowerCase();
+    const right = (b ?? '').trim().toLowerCase();
+    const bareValue = (id: string): string => SINGLE_FIELD_URL_SEGMENT.exec(id)?.[1] ?? id;
+    return left === right || bareValue(left) === right || left === bareValue(right);
   }
 
   private async getResourceTypeId(resourceType: string): Promise<string> {
@@ -2287,6 +3041,16 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     }
   }
 
+  /** Destroy the crumbs whose element is inside `host`, before `host` is wiped. */
+  private destroyOriginCrumbsIn(host: HTMLElement): void {
+    this.originCrumbRefs?.forEach((ref, tabId) => {
+      const el = (ref.hostView as unknown as { rootNodes: HTMLElement[] }).rootNodes?.[0];
+      if (el && host.contains?.(el)) {
+        this.destroyOriginCrumb(tabId);
+      }
+    });
+  }
+
   private destroyOriginCrumb(tabId: string): void {
     const ref = this.originCrumbRefs.get(tabId);
     if (ref) {
@@ -2296,6 +3060,14 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   }
 
   private cleanupTabComponent(tabId: string): void {
+    // A load still awaiting for this tab stands down, and one queued behind it is dropped: the
+    // caller (close, resource change, region move) decides what loads next.
+    this.tabLoadGenerations.set(tabId, (this.tabLoadGenerations.get(tabId) ?? 0) + 1);
+    this.queuedTabLoads.delete(tabId);
+    this.mountedTabContent.delete(tabId);
+    this.getHiddenTabIds().delete(tabId);
+    // Deactivate change detection for this tab view
+    this.DeactivateTabView(tabId);
     // The pane crumb belongs to the pane, not the cached component — always
     // destroyed here; the next attach recreates it in the new pane.
     this.destroyOriginCrumb(tabId);
@@ -2362,9 +3134,25 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
           const existingRecordId = existingResourceData?.ResourceRecordID || '';
           const newRecordId = tab.resourceRecordId || tab.configuration['recordId'] as string || '';
 
-          const needsReload = existingResourceData?.ResourceType !== tab.configuration['resourceType'] ||
+          // Entity tells dynamic views apart: every one carries recordId 'dynamic', so without it
+          // opening #Contacts into a tab showing #Accounts retitles the tab and keeps the Accounts
+          // grid. Saved-view configs never carry Entity, so both sides are undefined there. It is
+          // also part of ComponentCacheManager's key for 'dynamic', which is what stops this
+          // reload from being handed back the component it just detached.
+          const existingEntity = existingResourceData?.Configuration?.Entity as string | undefined;
+          const newEntity = tab.configuration['Entity'] as string | undefined;
+          const existingAbv = ((existingResourceData?.Configuration?.['AlternateBaseView'] ?? existingResourceData?.Configuration?.['alternateBaseView']) as string | undefined) || '';
+          const newAbv = ((tab.configuration['AlternateBaseView'] ?? tab.configuration['alternateBaseView']) as string | undefined) || '';
+
+          // The record id comparison accepts the URL-segment form ResourceRecordSaved writes into
+          // the component's Data ('ID|<uuid>' for a tab that keeps '<uuid>'). An exact comparison
+          // reloads the same cached component on every configuration emission, and each reload
+          // emits a new configuration.
+          const needsReload = !TabContainerComponent.IsSameResourceType(existingResourceData?.ResourceType, tab.configuration['resourceType'] as string | undefined) ||
                              existingResourceData?.Configuration?.applicationId !== tab.applicationId ||
-                             existingRecordId !== newRecordId ||
+                             !TabContainerComponent.IsSameRecordId(existingRecordId, newRecordId) ||
+                             existingEntity !== newEntity ||
+                             existingAbv !== newAbv ||
                              (tab.configuration['resourceType'] === 'Custom' && existingDriverClass !== newDriverClass);
 
           if (needsReload) {
@@ -2397,7 +3185,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         const app = this.appManager.GetAppById(tab.applicationId);
         const styleUpdate: Partial<TabComponentState> = {
           isPinned: tab.isPinned,
-          title: tab.title,
+          title: this.resolveTabTitle(tab),
           appColor: app?.GetColor() || DEFAULT_APP_COLOR
         };
         if (IsRecordsTabConfiguration(tab.configuration)) {
@@ -2420,11 +3208,11 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   /**
    * Show context menu
    */
-  showContextMenu(x: number, y: number, tabId: string, anchorEl?: HTMLElement): void {
-    this.contextMenuX = x;
-    this.contextMenuY = y;
-    this.contextMenuTabId = tabId;
-    this.contextMenuVisible = true;
+  ShowContextMenu(x: number, y: number, tabId: string, anchorEl?: HTMLElement): void {
+    this.ContextMenuX = x;
+    this.ContextMenuY = y;
+    this.ContextMenuTabId = tabId;
+    this.ContextMenuVisible = true;
     // Remember the invoking control so closing can hand focus back (the
     // slot button passes itself; right-click falls back to whatever was
     // focused). aria-expanded reflects the open menu on the anchor.
@@ -2452,7 +3240,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       const clickHandler = (event: MouseEvent) => {
         const target = event.target as HTMLElement;
         if (!target.closest('.context-menu')) {
-          this.hideContextMenu();
+          this.HideContextMenu();
           document.removeEventListener('click', clickHandler, true);
           document.removeEventListener('keydown', keyHandler, true);
         }
@@ -2460,7 +3248,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
 
       const keyHandler = (event: KeyboardEvent) => {
         if (event.key === 'Escape') {
-          this.hideContextMenu();
+          this.HideContextMenu();
           document.removeEventListener('click', clickHandler, true);
           document.removeEventListener('keydown', keyHandler, true);
         }
@@ -2471,12 +3259,17 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     }, 0);
   }
 
+  /** @deprecated Use {@link ShowContextMenu}. */
+  showContextMenu(x: number, y: number, tabId: string, anchorEl?: HTMLElement): void {
+    return this.ShowContextMenu(x, y, tabId, anchorEl);
+  }
+
   /**
    * Hide context menu
    */
-  hideContextMenu(restoreFocus = true): void {
-    this.contextMenuVisible = false;
-    this.contextMenuTabId = null;
+  HideContextMenu(restoreFocus = true): void {
+    this.ContextMenuVisible = false;
+    this.ContextMenuTabId = null;
     const anchor = this.contextMenuAnchor;
     this.contextMenuAnchor = null;
     if (anchor?.classList.contains('mj-tab-type-slot')) {
@@ -2493,12 +3286,17 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     }
   }
 
+  /** @deprecated Use {@link HideContextMenu}. */
+  hideContextMenu(restoreFocus = true): void {
+    return this.HideContextMenu(restoreFocus);
+  }
+
   /**
    * role="menu" keyboard model: ArrowUp/Down rove (wrapping) over enabled
    * items, Home/End jump, Escape closes with focus return, Tab dismisses
    * (native menus don't trap Tab).
    */
-  onMenuKeydown(event: KeyboardEvent): void {
+  OnMenuKeydown(event: KeyboardEvent): void {
     const items = Array.from(document.querySelectorAll<HTMLButtonElement>('.context-menu [role="menuitem"]:not([disabled])'));
     if (items.length === 0) {
       return;
@@ -2526,36 +3324,56 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         // deferred document-level teardown listener attaches.
         event.preventDefault();
         event.stopPropagation();
-        this.hideContextMenu();
+        this.HideContextMenu();
         break;
       case 'Tab':
-        this.hideContextMenu(false);
+        this.HideContextMenu(false);
         break;
     }
+  }
+
+  /** @deprecated Use {@link OnMenuKeydown}. */
+  onMenuKeydown(event: KeyboardEvent): void {
+    return this.OnMenuKeydown(event);
   }
 
   /**
    * Check if context menu tab is pinned
    */
-  get isContextTabPinned(): boolean {
-    if (!this.contextMenuTabId) return false;
-    const tab = this.workspaceManager.GetTab(this.contextMenuTabId);
+  get IsContextTabPinned(): boolean {
+    if (!this.ContextMenuTabId) return false;
+    const tab = this.workspaceManager.GetTab(this.ContextMenuTabId);
     return tab?.isPinned || false;
   }
 
+  /** @deprecated Use {@link IsContextTabPinned}. */
+  get isContextTabPinned(): boolean {
+    return this.IsContextTabPinned;
+  }
+
   /** Context tab is a records-REGION record — eligible for "Move to Workspace" */
-  get canContextMoveToWorkspace(): boolean {
+  get CanContextMoveToWorkspace(): boolean {
     // Docked/region composition is a DESKTOP concept — no move actions on mobile
-    if (!this.contextMenuTabId || !this.RecordsStyleActive || this.mobileRecordsActive) return false;
-    const tab = this.workspaceManager.GetTab(this.contextMenuTabId);
+    if (!this.ContextMenuTabId || !this.RecordsStyleActive || this.mobileRecordsActive) return false;
+    const tab = this.workspaceManager.GetTab(this.ContextMenuTabId);
     return !!tab && IsRecordsRegionTab(tab.configuration);
   }
 
+  /** @deprecated Use {@link CanContextMoveToWorkspace}. */
+  get canContextMoveToWorkspace(): boolean {
+    return this.CanContextMoveToWorkspace;
+  }
+
   /** Context tab is a DOCKED record — eligible for "Move to Records" */
-  get canContextMoveToRecords(): boolean {
-    if (!this.contextMenuTabId || !this.RecordsStyleActive || this.mobileRecordsActive) return false;
-    const tab = this.workspaceManager.GetTab(this.contextMenuTabId);
+  get CanContextMoveToRecords(): boolean {
+    if (!this.ContextMenuTabId || !this.RecordsStyleActive || this.mobileRecordsActive) return false;
+    const tab = this.workspaceManager.GetTab(this.ContextMenuTabId);
     return !!tab && IsRecordsTabConfiguration(tab.configuration) && IsRecordDockedToWorkspace(tab.configuration);
+  }
+
+  /** @deprecated Use {@link CanContextMoveToRecords}. */
+  get canContextMoveToRecords(): boolean {
+    return this.CanContextMoveToRecords;
   }
 
   /**
@@ -2566,13 +3384,18 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    * (b) a single-resource→multi-tab transition triggered by the flip exempts
    * it from the force-pin sweep (it IS the activeTabId).
    */
-  onContextMoveToWorkspace(): void {
-    const tabId = this.contextMenuTabId;
-    this.hideContextMenu(false);
+  OnContextMoveToWorkspace(): void {
+    const tabId = this.ContextMenuTabId;
+    this.HideContextMenu(false);
     if (!tabId) return;
     this.workspaceManager.SetActiveTab(tabId);
     this.workspaceManager.UpdateTabConfiguration(tabId, { [RECORD_DOCKED_TO_WORKSPACE_KEY]: true });
     this.assertMovedTabActivation(tabId);
+  }
+
+  /** @deprecated Use {@link OnContextMoveToWorkspace}. */
+  onContextMoveToWorkspace(): void {
+    return this.OnContextMoveToWorkspace();
   }
 
   /**
@@ -2582,13 +3405,18 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    * the returned tab. `false` (not undefined) so the choice is explicit in
    * the persisted configuration.
    */
-  onContextMoveToRecords(): void {
-    const tabId = this.contextMenuTabId;
-    this.hideContextMenu(false);
+  OnContextMoveToRecords(): void {
+    const tabId = this.ContextMenuTabId;
+    this.HideContextMenu(false);
     if (!tabId) return;
     this.workspaceManager.SetActiveTab(tabId);
     this.workspaceManager.UpdateTabConfiguration(tabId, { [RECORD_DOCKED_TO_WORKSPACE_KEY]: false });
     this.assertMovedTabActivation(tabId);
+  }
+
+  /** @deprecated Use {@link OnContextMoveToRecords}. */
+  onContextMoveToRecords(): void {
+    return this.OnContextMoveToRecords();
   }
 
   /**
@@ -2610,73 +3438,98 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   /**
    * Toggle pin from context menu
    */
-  onContextPin(): void {
-    if (this.contextMenuTabId) {
-      this.workspaceManager.TogglePin(this.contextMenuTabId);
+  OnContextPin(): void {
+    if (this.ContextMenuTabId) {
+      this.workspaceManager.TogglePin(this.ContextMenuTabId);
     }
-    this.hideContextMenu();
+    this.HideContextMenu();
+  }
+
+  /** @deprecated Use {@link OnContextPin}. */
+  onContextPin(): void {
+    return this.OnContextPin();
   }
 
   /**
    * Close tab from context menu
    */
-  onContextClose(): void {
-    if (this.contextMenuTabId) {
-      const tab = this.workspaceManager.GetTab(this.contextMenuTabId);
+  OnContextClose(): void {
+    if (this.ContextMenuTabId) {
+      const tab = this.workspaceManager.GetTab(this.ContextMenuTabId);
       const manager = tab && this.isRecordTab(tab) ? this.recordsLayoutManager : this.layoutManager;
-      manager.RemoveTab(this.contextMenuTabId);
+      manager.RemoveTab(this.ContextMenuTabId);
     }
     // The anchor lives on the closed tab — nothing to return focus to.
-    this.hideContextMenu(false);
+    this.HideContextMenu(false);
+  }
+
+  /** @deprecated Use {@link OnContextClose}. */
+  onContextClose(): void {
+    return this.OnContextClose();
   }
 
   /**
    * Close all other tabs from context menu
    */
-  onContextCloseOthers(): void {
-    if (this.contextMenuTabId) {
-      this.workspaceManager.CloseOtherTabs(this.contextMenuTabId);
+  OnContextCloseOthers(): void {
+    if (this.ContextMenuTabId) {
+      this.workspaceManager.CloseOtherTabs(this.ContextMenuTabId);
     }
-    this.hideContextMenu();
+    this.HideContextMenu();
+  }
+
+  /** @deprecated Use {@link OnContextCloseOthers}. */
+  onContextCloseOthers(): void {
+    return this.OnContextCloseOthers();
   }
 
   /**
    * Close tabs to the right from context menu
    */
-  onContextCloseToRight(): void {
-    if (this.contextMenuTabId) {
-      this.workspaceManager.CloseTabsToRight(this.contextMenuTabId);
+  OnContextCloseToRight(): void {
+    if (this.ContextMenuTabId) {
+      this.workspaceManager.CloseTabsToRight(this.ContextMenuTabId);
     }
-    this.hideContextMenu();
+    this.HideContextMenu();
+  }
+
+  /** @deprecated Use {@link OnContextCloseToRight}. */
+  onContextCloseToRight(): void {
+    return this.OnContextCloseToRight();
   }
 
   /**
    * Check if context menu tab is pinned to Home dashboard
    */
-  get isContextTabPinnedToHome(): boolean {
-    if (!this.contextMenuTabId) return false;
-    const tab = this.workspaceManager.GetTab(this.contextMenuTabId);
+  get IsContextTabPinnedToHome(): boolean {
+    if (!this.ContextMenuTabId) return false;
+    const tab = this.workspaceManager.GetTab(this.ContextMenuTabId);
     if (!tab) return false;
     const resourceType = this.resolveResourceType(tab);
     return this.pinService.IsPinned(resourceType, tab.configuration as Record<string, unknown>);
   }
 
+  /** @deprecated Use {@link IsContextTabPinnedToHome}. */
+  get isContextTabPinnedToHome(): boolean {
+    return this.IsContextTabPinnedToHome;
+  }
+
   /**
    * Pin current context menu tab to Home dashboard
    */
-  async onContextPinToHome(): Promise<void> {
-    if (this.isContextTabPinnedToHome) {
-      this.hideContextMenu();
+  async OnContextPinToHome(): Promise<void> {
+    if (this.IsContextTabPinnedToHome) {
+      this.HideContextMenu();
       return;
     }
-    if (!this.contextMenuTabId) {
-      this.hideContextMenu();
+    if (!this.ContextMenuTabId) {
+      this.HideContextMenu();
       return;
     }
 
-    const tab = this.workspaceManager.GetTab(this.contextMenuTabId);
+    const tab = this.workspaceManager.GetTab(this.ContextMenuTabId);
     if (!tab) {
-      this.hideContextMenu();
+      this.HideContextMenu();
       return;
     }
 
@@ -2715,7 +3568,12 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       );
     }
 
-    this.hideContextMenu();
+    this.HideContextMenu();
+  }
+
+  /** @deprecated Use {@link OnContextPinToHome}. */
+  async onContextPinToHome(): Promise<void> {
+    return this.OnContextPinToHome();
   }
 
   /**
@@ -2739,11 +3597,11 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     try {
       // Find the active content element — differs by mode
       let contentEl: HTMLElement | null = null;
-      if (this.useSingleResourceMode) {
-        contentEl = this.directContentContainer?.nativeElement ?? null;
+      if (this.UseSingleResourceMode) {
+        contentEl = this.DirectContentContainer?.nativeElement ?? null;
       } else {
         // In Golden Layout mode, find the active tab's content pane
-        contentEl = this.glContainer?.nativeElement?.querySelector(
+        contentEl = this.GlContainer?.nativeElement?.querySelector(
           '.lm_item_container .lm_content'
         ) as HTMLElement | null;
       }
@@ -2769,10 +3627,10 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   public async CaptureActiveThumbnail(): Promise<string | undefined> {
     try {
       let contentEl: HTMLElement | null = null;
-      if (this.useSingleResourceMode) {
-        contentEl = this.directContentContainer?.nativeElement ?? null;
+      if (this.UseSingleResourceMode) {
+        contentEl = this.DirectContentContainer?.nativeElement ?? null;
       } else {
-        contentEl = this.glContainer?.nativeElement?.querySelector(
+        contentEl = this.GlContainer?.nativeElement?.querySelector(
           '.lm_item_container .lm_content'
         ) as HTMLElement | null;
       }
@@ -2789,7 +3647,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    * forever we emit all events upstream
    */
   private emitFirstLoadCompleteOnce(): void {
-    this.firstResourceLoadComplete.emit(); // do this each time to be sure we don't suppress messages
+    this.FirstResourceLoadComplete.emit(); // do this each time to be sure we don't suppress messages
   }
 
   /**
@@ -2810,10 +3668,22 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         `Context: ${JSON.stringify(context, null, 2)}`
     );
 
-    // Clear the host before injecting the error UI.
+    this.renderTabErrorCard(host, {
+      IconClass: 'fa-solid fa-puzzle-piece',
+      Title: 'This view isn’t available in the running build.',
+      Detail: `No component is registered for driver class "${driverClass}". The Angular package that provides this view likely isn't bundled into this Explorer build.`,
+    });
+  }
+
+  /**
+   * Replace a pane's content with an error card, so a tab that cannot load says so instead of
+   * staying blank. Also satisfies the shell's first-load gate so the loading overlay clears.
+   */
+  private renderTabErrorCard(host: HTMLElement, text: { IconClass: string; Title: string; Detail: string }): void {
+    this.destroyOriginCrumbsIn(host);
     host.innerHTML = '';
     const wrapper = document.createElement('div');
-    wrapper.className = 'tab-content-wrapper missing-resource-error';
+    wrapper.className = 'tab-content-wrapper tab-load-error';
     wrapper.style.cssText = 'width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; padding: 32px; box-sizing: border-box;';
     wrapper.setAttribute('role', 'alert');
 
@@ -2831,19 +3701,21 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     ].join(';');
 
     const icon = document.createElement('div');
-    icon.innerHTML = '<i class="fa-solid fa-puzzle-piece"></i>';
+    const glyph = document.createElement('i');
+    glyph.className = text.IconClass;
+    icon.appendChild(glyph);
     icon.style.cssText = 'font-size: 32px; color: var(--mj-status-warning); margin-bottom: 12px;';
 
     const title = document.createElement('h2');
-    title.textContent = 'This view isn’t available in the running build.';
+    title.textContent = text.Title;
     title.style.cssText = 'font-size: 18px; font-weight: 600; margin: 0 0 12px 0; color: var(--mj-status-warning-text);';
 
     const detail = document.createElement('p');
-    detail.textContent = `No component is registered for driver class "${driverClass}". The Angular package that provides this view likely isn't bundled into this Explorer build.`;
+    detail.textContent = text.Detail;
     detail.style.cssText = 'font-size: 14px; line-height: 1.5; color: var(--mj-text-secondary); margin: 0 0 12px 0;';
 
     const hint = document.createElement('p');
-    hint.textContent = 'See browser console for technical details (driver class, application, nav item).';
+    hint.textContent = 'See the browser console for technical details.';
     hint.style.cssText = 'font-size: 12px; color: var(--mj-text-muted); margin: 0; font-style: italic;';
 
     card.appendChild(icon);
@@ -2855,5 +3727,26 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
 
     // Unblock the shell's first-load gate so the loading overlay clears.
     this.emitFirstLoadCompleteOnce();
+  }
+
+  private resolveCacheDiscriminator(configuration?: Record<string, unknown> | null): string | undefined {
+    if (typeof ComponentCacheManager.GetCacheDiscriminator === 'function') {
+      return ComponentCacheManager.GetCacheDiscriminator(configuration);
+    }
+    if (!configuration) {
+      return undefined;
+    }
+    const entity = typeof configuration['Entity'] === 'string' && configuration['Entity'].trim().length > 0
+      ? configuration['Entity'].trim()
+      : '';
+    const rawAbv = configuration['AlternateBaseView'];
+    const abv = typeof rawAbv === 'string' && rawAbv.trim().length > 0 ? rawAbv.trim() : '';
+    if (!entity && !abv) {
+      return undefined;
+    }
+    if (entity && abv) {
+      return `${entity}|abv:${abv}`;
+    }
+    return entity || `abv:${abv}`;
   }
 }

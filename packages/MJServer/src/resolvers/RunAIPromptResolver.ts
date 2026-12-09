@@ -11,74 +11,76 @@ import { ChatParams, ChatMessage, ChatMessageRole, GetAIAPIKey, BaseLLM } from '
 import { MJGlobal } from '@memberjunction/global';
 import { MJAIModelVendorEntity } from '@memberjunction/core-entities';
 import { GetReadWriteProvider } from '../util.js';
+import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
 
 @ObjectType()
 export class AIPromptRunResult {
     @Field()
-    success: boolean;
+    success: boolean;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    output?: string;
+    output?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    parsedResult?: string;
+    parsedResult?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    error?: string;
+    error?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    executionTimeMs?: number;
+    executionTimeMs?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    tokensUsed?: number;
+    tokensUsed?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    promptRunId?: string;
+    promptRunId?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    rawResult?: string;
+    rawResult?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    validationResult?: string;
+    validationResult?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    chatResult?: string;
+    chatResult?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class SimplePromptResult {
     @Field()
-    success: boolean;
+    success: boolean;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    result?: string;
+    result?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    resultObject?: string; // JSON stringified object
+    resultObject?: string; // JSON stringified object — case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field()
-    modelName: string;
+    modelName: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    error?: string;
+    error?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    executionTimeMs?: number;
+    executionTimeMs?: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 @ObjectType()
 export class EmbedTextResult {
     @Field(() => [[Number]])
-    embeddings: number[][];
+    embeddings: number[][];  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field()
-    modelName: string;
+    modelName: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field(() => Int)
-    vectorDimensions: number;
+    vectorDimensions: number;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 
     @Field({ nullable: true })
-    error?: string;
+    error?: string;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
 /**
@@ -103,6 +105,8 @@ interface SimplePromptModelChoice {
     APIName: string;
 }
 
+@RefuseScopeLimitedPrincipals()
+@RefuseImpersonationSessions()
 @Resolver()
 export class RunAIPromptResolver extends ResolverBase {
     /**
@@ -328,6 +332,7 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('rerunFromPromptRunID', { nullable: true }) rerunFromPromptRunID?: string,
         @Arg('systemPromptOverride', { nullable: true }) systemPromptOverride?: string
     ): Promise<AIPromptRunResult> {
+        AssertNotImpersonationSession(userPayload, 'RunAIPrompt');
         // Check API key scope authorization for prompt execution
         await this.CheckAPIKeyScopeAuthorization('prompt:execute', promptId, userPayload);
 
@@ -418,7 +423,7 @@ export class RunAIPromptResolver extends ResolverBase {
     }
 
     /** The `AI Model Types.Name` that means "a chat LLM", compared lowercased. */
-    private static readonly SimplePromptLLMTypeName = 'llm';
+    private static readonly simplePromptLLMTypeName = 'llm';
 
     /**
      * Selects a runnable model + vendor for simple prompt execution.
@@ -551,7 +556,7 @@ export class RunAIPromptResolver extends ResolverBase {
      */
     private isLLMModel(model: MJAIModelEntityExtended): boolean {
         const typeName = AIEngine.Instance.ModelTypesByID.get(model.AIModelTypeID)?.Name ?? model.AIModelType;
-        return typeName?.trim().toLowerCase() === RunAIPromptResolver.SimplePromptLLMTypeName;
+        return typeName?.trim().toLowerCase() === RunAIPromptResolver.simplePromptLLMTypeName;
     }
 
     /**
@@ -571,25 +576,18 @@ export class RunAIPromptResolver extends ResolverBase {
     }
     
     /**
-     * Helper method to select an embedding model by size
+     * Selects a local embedding model by size: `'small'` is the lowest-PowerRank active local model;
+     * `'medium'` and anything else is the platform default (`AIEngine.DefaultLocalEmbeddingModel`).
+     * Picking by position in the list would shift whenever a model is added.
      * @private
      */
     private selectEmbeddingModelBySize(modelSize: string): MJAIModelEntityExtended {
-        const localModels = AIEngine.Instance.LocalEmbeddingModels;
-        
-        if (!localModels || localModels.length === 0) {
+        const engine = AIEngine.Instance;
+        const model = modelSize === 'small' ? engine.LowestPowerLocalEmbeddingModel : engine.DefaultLocalEmbeddingModel;
+        if (!model) {
             throw new Error('No local embedding models available');
         }
-        
-        // Models are already sorted by PowerRank (highest first)
-        switch (modelSize) {
-            case 'small':
-                return localModels[localModels.length - 1]; // Lowest power
-            case 'medium':
-            default:
-                const midIndex = Math.floor(localModels.length / 2);
-                return localModels[midIndex] || localModels[0];
-        }
+        return model;
     }
     
     /**
@@ -700,6 +698,7 @@ export class RunAIPromptResolver extends ResolverBase {
         @Arg('modelPower', { nullable: true }) modelPower?: string,
         @Arg('responseFormat', { nullable: true }) responseFormat?: string
     ): Promise<SimplePromptResult> {
+        AssertNotImpersonationSession(userPayload, 'ExecuteSimplePrompt');
         // Check API key scope authorization for simple prompt execution
         await this.CheckAPIKeyScopeAuthorization('prompt:execute', '*', userPayload);
 
@@ -825,8 +824,10 @@ export class RunAIPromptResolver extends ResolverBase {
     async EmbedText(
         @Arg('textToEmbed', () => [String]) textToEmbed: string[],
         @Arg('modelSize') modelSize: string,
-        @Ctx() { userPayload }: { userPayload: UserPayload }
+        @Ctx() { userPayload }: { userPayload: UserPayload },
+        @Arg('inputType', { nullable: true, description: "'query' for search text, 'document' (default) for text that is stored and compared" }) inputType?: string
     ): Promise<EmbedTextResult> {
+        AssertNotImpersonationSession(userPayload, 'EmbedText');
         // Check API key scope authorization for embedding generation
         await this.CheckAPIKeyScopeAuthorization('embedding:generate', '*', userPayload);
 
@@ -847,6 +848,11 @@ export class RunAIPromptResolver extends ResolverBase {
             // Ensure AI Engine is configured
             await AIEngine.Instance.Config(false, currentUser);
             
+            const role = inputType === 'query' || inputType === 'document' ? inputType : undefined;
+            if (inputType != null && !role) {
+                return { embeddings: [], modelName: 'Unknown', vectorDimensions: 0, error: `inputType must be 'query' or 'document'` };
+            }
+
             // Select embedding model by size
             const model = this.selectEmbeddingModelBySize(modelSize);
             
@@ -863,7 +869,7 @@ export class RunAIPromptResolver extends ResolverBase {
                 }
                 
                 // Use AIEngine's EmbedText method
-                const result = await AIEngine.Instance.EmbedText(model, text);
+                const result = await AIEngine.Instance.EmbedText(model, text, undefined, { inputType: role });
                 
                 if (result && result.vector && result.vector.length > 0) {
                     embeddings.push(result.vector);
@@ -904,9 +910,10 @@ export class RunAIPromptResolver extends ResolverBase {
     async EmbedTextSystemUser(
         @Arg('textToEmbed', () => [String]) textToEmbed: string[],
         @Arg('modelSize') modelSize: string,
-        @Ctx() { userPayload }: { userPayload: UserPayload }
+        @Ctx() { userPayload }: { userPayload: UserPayload },
+        @Arg('inputType', { nullable: true, description: "'query' for search text, 'document' (default) for text that is stored and compared" }) inputType?: string
     ): Promise<EmbedTextResult> {
         // Reuse the same logic as the regular mutation
-        return this.EmbedText(textToEmbed, modelSize, { userPayload });
+        return this.EmbedText(textToEmbed, modelSize, { userPayload }, inputType);
     }
 }

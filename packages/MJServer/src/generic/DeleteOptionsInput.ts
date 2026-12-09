@@ -27,6 +27,10 @@ export class DeleteOptionsInput {
      * When set to true, the delete operation will BYPASS Validate() and the actual
      * process of deleting the record from the database but WILL invoke any associated
      * actions (AI Actions, Entity Actions, etc...).
+     *
+     * **NOT honoured over the wire.** {@link DeleteOptionsInput.SanitizeFromWire} forces it
+     * back to false on every GraphQL request so a wire caller cannot bypass delete permission /
+     * RLS checks (`DeleteRLSFilterID`) or trigger `OnAfterDeleteExecute` cache evictions.
      */
     @Field(() => Boolean)
     ReplayOnly: boolean;
@@ -50,41 +54,64 @@ export class DeleteOptionsInput {
      * schema-sync gate requires `DeleteOptionsInput` to carry every `EntityDeleteOptions` field;
      * {@link DeleteOptionsInput.SanitizeFromWire} forces it back to false on every request. See
      * that method for why.
+     *
+     * **Optional on the wire, on purpose.** This field did not exist in 5.51.x, and every other
+     * field here is required, so making it required too turned a 6.1 upgrade into a hard failure
+     * for every client that spells out `options___` on a delete (`Field
+     * "DeleteOptionsInput.SkipRecordChanges" of required type "Boolean!" was not provided`). A
+     * 5.51 client that omits it and a 6.1 client that sends `false` mean the same thing, and the
+     * server forces it to `false` regardless, so `null`/absent defaults to `false` here.
      */
-    @Field(() => Boolean)
-    SkipRecordChanges: boolean;
+    @Field(() => Boolean, { nullable: true, defaultValue: false })
+    SkipRecordChanges?: boolean;
 
     /**
      * Strips wire-unreachable capabilities from client-supplied delete options.
      *
-     * `SkipRecordChanges` suppresses an audit row, which is a strictly higher privilege than
-     * "may delete" — and the only authorization a delete mutation performs is `entity:delete`.
-     * Honouring the flag from the wire would let ANY caller permitted to delete override an
-     * administrator's entity-level `TrackRecordChanges` decision, per call. The field is on this
-     * InputType because the schema-sync gate mirrors every `EntityDeleteOptions` field onto it,
-     * not because a client was ever meant to set it.
+     * - `SkipRecordChanges` suppresses an audit row, which is a strictly higher privilege than
+     *   "may delete" — and the only authorization a delete mutation performs is `entity:delete`.
+     *   Honouring the flag from the wire would let ANY caller permitted to delete override an
+     *   administrator's entity-level `TrackRecordChanges` decision, per call.
+     * - `ReplayOnly` skips `CheckWritePermissionGate` and `CheckRecordRLS(..., Delete)` while still
+     *   firing `OnAfterDeleteExecute` (which broadcasts `BaseEntityEventType.Delete` and evicts
+     *   cached rows from in-process engines such as `ApplicationSettingEngine`). Matching REST's
+     *   `EntityCRUDHandler.deleteEntity`, `ReplayOnly` is an in-process capability only and is
+     *   never honoured over the wire.
      *
-     * This also restores parity with the save path, which has no `SaveOptionsInput` at all: its
-     * twin (`EntitySaveOptions.SkipRecordChanges` / `SkipGeoCoding`) is inexpressible over
-     * GraphQL. Suppression stays what it was designed to be — an IN-PROCESS capability that
-     * `IntegrationEngine` sets on its own saves, never crossing a resolver.
+     * Both fields remain on this InputType because the schema-sync gate mirrors every
+     * `EntityDeleteOptions` field onto it, not because a client was ever meant to set them.
+     * This also restores parity with the save path, which has no `SaveOptionsInput` at all.
      *
-     * Downgrades rather than throws, deliberately: the thing being protected is the audit row,
-     * so the right outcome is delete proceeds, audit is written, attempt is logged. Throwing
-     * would yield no delete AND no audit row.
+     * Downgrades rather than throws, deliberately: the delete proceeds through normal permission
+     * and RLS checks with audit logging intact, and the attempt is logged.
      *
      * Call this at EVERY wire entry point that accepts a `DeleteOptionsInput` — currently
      * `ResolverBase.DeleteRecord` (which every generated `DeleteX` mutation routes through) and
      * `FileCategoryResolver.DeleteFileCategory` (which builds its own delete and does not).
      */
     public static SanitizeFromWire(options: DeleteOptionsInput, entityName: string, userEmail?: string): DeleteOptionsInput {
-        if (!options?.SkipRecordChanges) {
+        const stripSkipRecordChanges = Boolean(options?.SkipRecordChanges);
+        const stripReplayOnly = Boolean(options?.ReplayOnly);
+        if (!stripSkipRecordChanges && !stripReplayOnly) {
             return options;
         }
-        LogError(
-            `Ignoring SkipRecordChanges on a ${entityName} delete requested by ${userEmail ?? 'an unidentified caller'}: ` +
-            `the Record Change (audit) row cannot be suppressed over the wire.`
-        );
-        return { ...options, SkipRecordChanges: false };
+        const caller = userEmail ?? 'an unidentified caller';
+        if (stripSkipRecordChanges) {
+            LogError(
+                `Ignoring SkipRecordChanges on a ${entityName} delete requested by ${caller}: ` +
+                `the Record Change (audit) row cannot be suppressed over the wire.`
+            );
+        }
+        if (stripReplayOnly) {
+            LogError(
+                `Ignoring ReplayOnly on a ${entityName} delete requested by ${caller}: ` +
+                `ReplayOnly cannot bypass delete permission/RLS checks or trigger post-delete hooks over the wire.`
+            );
+        }
+        return {
+            ...options,
+            ...(stripSkipRecordChanges ? { SkipRecordChanges: false } : {}),
+            ...(stripReplayOnly ? { ReplayOnly: false } : {}),
+        };
     }
 }

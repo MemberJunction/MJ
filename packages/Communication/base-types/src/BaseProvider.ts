@@ -2,6 +2,26 @@ import { BaseEntity, UserInfo } from "@memberjunction/core";
 import { RegisterClass } from "@memberjunction/global";
 import { MJCommunicationProviderEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationRunEntity, MJTemplateEntityExtended } from "@memberjunction/core-entities";
 import { ProviderCredentialsBase } from "./CredentialUtils";
+import type {
+    CreateDomainAuthParams,
+    CreateDomainAuthResult,
+    DeleteDomainAuthParams,
+    MessageClass,
+    NormalizedActivityEvent,
+    VerifyDomainAuthParams,
+    VerifyDomainAuthResult,
+} from "./V2Types";
+import type {
+    CalendarEventResult,
+    CalendarTarget,
+    CancelEventParams,
+    CreateEventParams,
+    GetEventParams,
+    SyncEventsParams,
+    SyncEventsResult,
+    UpdateEventParams
+} from "./Calendar";
+import type { CommunicationStructuredError } from "./StructuredError";
 
 /**
  * Information about a single recipient
@@ -108,6 +128,16 @@ export class Message {
     public Headers?: Record<string, string>;
 
     /**
+     * Optional CommunicationLog ID for provider webhook correlation (e.g., SendGrid customArgs).
+     */
+    public CorrelationLogID?: string;
+
+    /**
+     * When true, disables provider-side open/click tracking because MJ first-party tracking is active.
+     */
+    public DisableProviderTracking?: boolean;
+
+    /**
      * Optional. When true, the send is a DRY RUN: the engine and the provider execute their FULL
      * pipeline — validation, credential resolution, addressing, template resolution/rendering and
      * provider-specific payload construction — but the provider MUST NOT contact its external
@@ -122,6 +152,19 @@ export class Message {
      * lifecycle, stopping only at the external transport boundary.
      */
     public DryRun?: boolean;
+
+    /**
+     * Optional compliance message class (`Transactional`, `Operational`, or `Marketing`).
+     * Used when V1 sends run through the compliance gate; defaults to `Transactional` on
+     * single sends and `Operational` on entity-communications bulk sends.
+     */
+    public MessageClass?: MessageClass;
+
+    /**
+     * Optional opt-in flag to run the V2 compliance gate on V1 `SendSingleMessage` /
+     * `SendMessages` calls. Can also be enabled globally with `MJ_COMMS_V1_COMPLIANCE_GATE=true`.
+     */
+    public CheckComplianceGate?: boolean;
 
     constructor(copyFrom?: Message) {
         // copy all properties from the message to us, used for copying a message
@@ -163,16 +206,29 @@ export class MessageResult {
     public Success: boolean;
     public Error: string;
     /**
+     * Provider-assigned message identifier (for example SendGrid X-Message-Id),
+     * persisted to CommunicationLog.ProviderMessageID for webhook correlation.
+     */
+    public ProviderMessageID?: string;
+    /**
      * True when this result was produced by a dry-run send (`Message.DryRun` was true): the
      * provider ran its full preflight + payload construction and reported success WITHOUT
      * contacting its external service. Absent/false for real sends.
      */
     public DryRun?: boolean;
+    /**
+     * Optional standardized structured error details for permission, auth, policy, or provider failures.
+     */
+    public StructuredError?: CommunicationStructuredError;
 };
 
 export type BaseMessageResult = {
     Success: boolean;
     ErrorMessage?: string;
+    /**
+     * Optional standardized structured error details for permission, auth, policy, or provider failures.
+     */
+    StructuredError?: CommunicationStructuredError;
 }
 
 export type GetMessagesParams<T = Record<string, any>> = {
@@ -222,6 +278,28 @@ export type GetMessagesParams<T = Record<string, any>> = {
      * subject to the same capability caveat as `ReceivedAfter`.
      */
     ReceivedBefore?: Date;
+
+    /**
+     * Optional. Restrict results to messages directly contained in one of the specified
+     * folders or labels. Accepts well-known aliases (`'inbox'`, `'sent'`, `'drafts'`,
+     * `'archive'`, `'trash'`, `'spam'`), custom folder/label display names (e.g. `'GitHub'`),
+     * nested folder paths (e.g. `'Inbox/GitHub'`), or raw provider folder/label IDs.
+     *
+     * Matches messages directly in the named folder(s) — not arbitrary child subfolders unless
+     * explicitly included. Subject to `MessageRetrievalCapabilities.FilterByFolder` and reported
+     * via `GetMessagesResult.AppliedFilters.IncludeFolders`.
+     */
+    IncludeFolders?: string[];
+
+    /**
+     * Optional. Exclude messages belonging to any of the specified folders or labels
+     * (e.g. `['GitHub', 'Deleted Items', 'Junk Email']`). Accepts well-known aliases,
+     * custom display names, nested folder paths, or raw provider folder/label IDs.
+     *
+     * Subject to `MessageRetrievalCapabilities.FilterByFolder` and reported via
+     * `GetMessagesResult.AppliedFilters.ExcludeFolders`.
+     */
+    ExcludeFolders?: string[];
 };
 
 /**
@@ -241,6 +319,8 @@ export type MessageRetrievalCapabilities = {
     FilterByReceivedDate: boolean;
     /** Whether `UnreadOnly` is pushed to the provider rather than ignored. */
     FilterByUnread: boolean;
+    /** Whether `IncludeFolders` / `ExcludeFolders` are pushed to the provider rather than ignored. */
+    FilterByFolder: boolean;
 };
 
 /**
@@ -255,6 +335,8 @@ export type AppliedMessageFilters = {
     ReceivedAfter: boolean;
     ReceivedBefore: boolean;
     UnreadOnly: boolean;
+    IncludeFolders?: boolean;
+    ExcludeFolders?: boolean;
 };
 
 
@@ -274,6 +356,17 @@ export type GetMessageMessage = {
      * Optional: providers that cannot supply it leave it undefined.
      */
     CCRecipients?: string[];
+    /**
+     * All BCC recipients of the message, normalized to bare email addresses. Only a copy held by
+     * the sending mailbox carries them. Optional: undefined means the provider does not say.
+     */
+    BCCRecipients?: string[];
+    /**
+     * Whether the mailbox being read sent the message (`Outbound`) or received it (`Inbound`).
+     * A message sent on someone's behalf from this mailbox is `Outbound` even though its From is
+     * the other person. Optional: undefined means the provider does not say.
+     */
+    Direction?: 'Inbound' | 'Outbound';
     Body: string;
     /**
      * In some providers, such as MS Graph, replies can be sent to multiple other recipients
@@ -286,6 +379,15 @@ export type GetMessageMessage = {
      * The ID of the thread the message belongs to
      */
     ThreadID?: string;
+    /**
+     * Provider folder or primary label ID containing the message, when available.
+     */
+    FolderID?: string;
+    /**
+     * Human-readable display name of the folder or primary label containing the message,
+     * when resolved by the provider.
+     */
+    FolderName?: string;
     /**
      * Date and times associated with the message
      */
@@ -406,6 +508,157 @@ export type GetEventsResult<T = Record<string, any>> = BaseMessageResult & {
     RecurrenceExpanded?: boolean;
 };
 
+/**
+ * Normalized free/busy slot within a schedule window.
+ */
+export type FreeBusyScheduleSlot = {
+    StartTime: Date;
+    EndTime: Date;
+    Status: 'Free' | 'Tentative' | 'Busy' | 'OutOfOffice' | 'WorkingElsewhere' | 'Unknown';
+    Subject?: string;
+};
+
+export type GetFreeBusyParams<T = Record<string, unknown>> = {
+    /** Acting user mailbox identifier (e.g., contextUser.Email). */
+    Identifier?: string;
+    /** Target email addresses whose schedules should be queried. */
+    Schedules: string[];
+    StartDateTime: Date;
+    EndDateTime: Date;
+    /** Interval granularity in minutes (defaults to 30). */
+    AvailabilityViewIntervalMinutes?: number;
+    ContextData?: T;
+};
+
+export type GetFreeBusyResult<T = Record<string, unknown>> = BaseMessageResult & {
+    Schedules: Array<{
+        ScheduleID: string;
+        AvailabilityView?: string;
+        Slots: FreeBusyScheduleSlot[];
+        Error?: string;
+    }>;
+    SourceData?: T[];
+};
+
+export type MeetingTimeSuggestion = {
+    StartTime: Date;
+    EndTime: Date;
+    Confidence: number;
+    OrganizerAvailability?: string;
+    AttendeeAvailability: Array<{ Email: string; Availability: string }>;
+    SuggestionReason?: string;
+};
+
+export type FindMeetingTimesParams<T = Record<string, unknown>> = {
+    /** Organizer mailbox identifier (e.g., contextUser.Email). */
+    Identifier?: string;
+    Attendees: Array<{ Email: string; Required?: boolean }>;
+    StartDateTime: Date;
+    EndDateTime: Date;
+    DurationMinutes: number;
+    MaxCandidates?: number;
+    MinimumAttendeePercentage?: number;
+    ContextData?: T;
+};
+
+export type FindMeetingTimesResult<T = Record<string, unknown>> = BaseMessageResult & {
+    Suggestions: MeetingTimeSuggestion[];
+    EmptySuggestionsReason?: string;
+    SourceData?: T;
+};
+
+export type CreateCalendarEventParams<T = Record<string, unknown>> = {
+    /** Organizer mailbox identifier (e.g., contextUser.Email). */
+    Identifier?: string;
+    Subject: string;
+    Body?: string;
+    IsHTML?: boolean;
+    StartTime: Date;
+    EndTime: Date;
+    TimeZone?: string;
+    Location?: string;
+    Attendees?: Array<{ Email: string; Name?: string; Required?: boolean }>;
+    IsOnlineMeeting?: boolean;
+    /** When true, validates and builds the payload without calling the external provider API. */
+    DryRun?: boolean;
+    ContextData?: T;
+};
+
+export type CreateCalendarEventResult<T = Record<string, unknown>> = BaseMessageResult & {
+    Event?: GetEventsEvent;
+    OnlineMeetingUrl?: string | null;
+    DryRun?: boolean;
+    SourceData?: T;
+};
+
+export type UpdateCalendarEventParams<T = Record<string, unknown>> = {
+    /** Organizer mailbox identifier (e.g., contextUser.Email). */
+    Identifier?: string;
+    EventID: string;
+    Subject?: string;
+    Body?: string;
+    IsHTML?: boolean;
+    StartTime?: Date;
+    EndTime?: Date;
+    TimeZone?: string;
+    Location?: string;
+    Attendees?: Array<{ Email: string; Name?: string; Required?: boolean }>;
+    DryRun?: boolean;
+    ContextData?: T;
+};
+
+export type UpdateCalendarEventResult<T = Record<string, unknown>> = BaseMessageResult & {
+    Event?: GetEventsEvent;
+    DryRun?: boolean;
+    SourceData?: T;
+};
+
+export type RespondToCalendarEventParams<T = Record<string, unknown>> = {
+    /** Attendee mailbox identifier (e.g., contextUser.Email). */
+    Identifier?: string;
+    EventID: string;
+    Response: 'Accept' | 'TentativelyAccept' | 'Decline';
+    Comment?: string;
+    SendResponse?: boolean;
+    DryRun?: boolean;
+    ContextData?: T;
+};
+
+export type RespondToCalendarEventResult = BaseMessageResult & {
+    DryRun?: boolean;
+};
+
+export type CancelCalendarEventParams<T = Record<string, unknown>> = {
+    /** Organizer mailbox identifier (e.g., contextUser.Email). */
+    Identifier?: string;
+    EventID: string;
+    Comment?: string;
+    DryRun?: boolean;
+    ContextData?: T;
+};
+
+export type CancelCalendarEventResult = BaseMessageResult & {
+    DryRun?: boolean;
+};
+
+/**
+ * Parameters for probing whether the configured enterprise credential has permission
+ * to read mail and/or calendar for a specific user mailbox (Exchange RBAC / Workspace scope check).
+ */
+export type VerifyMailboxAccessParams = {
+    Identifier: string;
+    CheckMailRead?: boolean;
+    CheckCalendarRead?: boolean;
+};
+
+export type VerifyMailboxAccessResult = BaseMessageResult & {
+    Identifier: string;
+    CanReadMail: boolean;
+    CanReadCalendar: boolean;
+    MailErrorMessage?: string;
+    CalendarErrorMessage?: string;
+};
+
 export type ForwardMessageParams = {
     /**
      * The ID of the message to forward
@@ -429,6 +682,12 @@ export type ForwardMessageParams = {
     * The recipients to send a blind copy of the forwarded message to
     */
     BCCRecipients?: string[];
+
+    /**
+     * Provider-specific context data, as on the other message operations. MS Graph reads
+     * `ContextData.Email` as the mailbox to forward from.
+     */
+    ContextData?: Record<string, unknown>;
 };
 
 export type ForwardMessageResult<T = Record<string, any>> = BaseMessageResult & {
@@ -523,16 +782,27 @@ export type GetSingleMessageResult<T = Record<string, any>> = BaseMessageResult 
     SourceData?: T;
 };
 
+/** Per-message failure detail returned when a batch mailbox operation partially fails. */
+export type BatchMessageOperationFailure = {
+    MessageID: string;
+    ErrorMessage: string;
+};
+
 /**
- * Parameters for deleting a message
+ * Parameters for deleting one or more messages
  */
 export type DeleteMessageParams<T = Record<string, any>> = {
     /**
-     * The ID of the message to delete
+     * The ID of a single message to delete (backwards-compatible single-message form).
+     * Supply `MessageID`, `MessageIDs`, or both.
      */
-    MessageID: string;
+    MessageID?: string;
     /**
-     * If true, permanently delete the message. If false, move to trash (if supported).
+     * Optional array of message IDs to delete in a single batch call.
+     */
+    MessageIDs?: string[];
+    /**
+     * If true, permanently delete the message(s). If false, move to trash (if supported).
      * Defaults to false.
      */
     PermanentDelete?: boolean;
@@ -543,9 +813,17 @@ export type DeleteMessageParams<T = Record<string, any>> = {
 };
 
 /**
- * Result of deleting a message
+ * Result of deleting one or more messages
  */
 export type DeleteMessageResult<T = Record<string, any>> = BaseMessageResult & {
+    /**
+     * Count of messages successfully deleted/trashed.
+     */
+    DeletedCount?: number;
+    /**
+     * Per-message failures when operating on a batch.
+     */
+    FailedMessageIDs?: BatchMessageOperationFailure[];
     /**
      * If populated, holds provider-specific result data
      */
@@ -553,17 +831,32 @@ export type DeleteMessageResult<T = Record<string, any>> = BaseMessageResult & {
 };
 
 /**
- * Parameters for moving a message to a different folder
+ * Parameters for moving one or more messages to a different folder/label
  */
 export type MoveMessageParams<T = Record<string, any>> = {
     /**
-     * The ID of the message to move
+     * The ID of a single message to move (backwards-compatible single-message form).
+     * Supply `MessageID`, `MessageIDs`, or both.
      */
-    MessageID: string;
+    MessageID?: string;
     /**
-     * The ID of the destination folder
+     * Optional array of message IDs to move in a single batch call.
      */
-    DestinationFolderID: string;
+    MessageIDs?: string[];
+    /**
+     * The ID of the destination folder/label. Optional when `DestinationFolderName` is supplied.
+     */
+    DestinationFolderID?: string;
+    /**
+     * Optional display name or path (e.g. `'Low Priority'` or `'Projects/Alpha'`) of the destination
+     * folder/label, automatically resolved via `ListFolders`.
+     */
+    DestinationFolderName?: string;
+    /**
+     * When `true` and `DestinationFolderName` does not yet exist, automatically creates the folder/label
+     * via `CreateFolder` before moving messages. Defaults to `false`.
+     */
+    CreateFolderIfMissing?: boolean;
     /**
      * Optional, provider-specific context data
      */
@@ -571,13 +864,78 @@ export type MoveMessageParams<T = Record<string, any>> = {
 };
 
 /**
- * Result of moving a message
+ * Result of moving one or more messages
  */
 export type MoveMessageResult<T = Record<string, any>> = BaseMessageResult & {
     /**
-     * The new message ID after moving (some providers assign new IDs)
+     * The new message ID after moving (some providers assign new IDs; populated for single-message moves)
      */
     NewMessageID?: string;
+    /**
+     * Count of messages successfully moved.
+     */
+    MovedCount?: number;
+    /**
+     * Resolved destination folder/label metadata when available.
+     */
+    DestinationFolder?: MessageFolder;
+    /**
+     * Per-message failures when operating on a batch.
+     */
+    FailedMessageIDs?: BatchMessageOperationFailure[];
+    /**
+     * If populated, holds provider-specific result data
+     */
+    Result?: T;
+};
+
+/**
+ * Parameters for creating a mail folder (MS Graph) or label (Gmail)
+ */
+export type CreateFolderParams<T = Record<string, unknown>> = {
+    /**
+     * Display name of the folder or label to create.
+     */
+    FolderName: string;
+    /**
+     * Optional ID of the parent folder/label for nested creation.
+     */
+    ParentFolderID?: string;
+    /**
+     * Optional display name of the parent folder/label for nested creation.
+     */
+    ParentFolderName?: string;
+    /**
+     * When `true` (default), checks whether a matching folder/label already exists and returns it
+     * with `AlreadyExisted: true` instead of failing on duplicate creation.
+     */
+    IfNotExists?: boolean;
+    /**
+     * Optional target mailbox email address (for app-only providers).
+     */
+    MailboxEmail?: string;
+    /**
+     * Optional, provider-specific context data
+     */
+    ContextData?: T;
+};
+
+/**
+ * Result of creating a mail folder or label
+ */
+export type CreateFolderResult<T = Record<string, unknown>> = BaseMessageResult & {
+    /**
+     * Created or existing folder metadata.
+     */
+    Folder?: MessageFolder;
+    /**
+     * True when `IfNotExists` matched an existing folder instead of creating a new one.
+     */
+    AlreadyExisted?: boolean;
+    /**
+     * Standardized structured error details (mirrors `StructuredError` for ergonomic access).
+     */
+    ErrorInfo?: CommunicationStructuredError;
     /**
      * If populated, holds provider-specific result data
      */
@@ -674,19 +1032,32 @@ export type MarkAsReadParams<T = Record<string, any>> = {
  */
 export type MarkAsReadResult<T = Record<string, any>> = BaseMessageResult & {
     /**
+     * Count of messages successfully updated.
+     */
+    UpdatedCount?: number;
+    /**
+     * Per-message failures when operating on a batch.
+     */
+    FailedMessageIDs?: BatchMessageOperationFailure[];
+    /**
      * If populated, holds provider-specific result data
      */
     Result?: T;
 };
 
 /**
- * Parameters for archiving a message
+ * Parameters for archiving one or more messages
  */
 export type ArchiveMessageParams<T = Record<string, any>> = {
     /**
-     * The ID of the message to archive
+     * The ID of a single message to archive (backwards-compatible single-message form).
+     * Supply `MessageID`, `MessageIDs`, or both.
      */
-    MessageID: string;
+    MessageID?: string;
+    /**
+     * Optional array of message IDs to archive in a single batch call.
+     */
+    MessageIDs?: string[];
     /**
      * Optional, provider-specific context data
      */
@@ -694,9 +1065,17 @@ export type ArchiveMessageParams<T = Record<string, any>> = {
 };
 
 /**
- * Result of archiving a message
+ * Result of archiving one or more messages
  */
 export type ArchiveMessageResult<T = Record<string, any>> = BaseMessageResult & {
+    /**
+     * Count of messages successfully archived.
+     */
+    ArchivedCount?: number;
+    /**
+     * Per-message failures when operating on a batch.
+     */
+    FailedMessageIDs?: BatchMessageOperationFailure[];
     /**
      * If populated, holds provider-specific result data
      */
@@ -1075,9 +1454,10 @@ export type WebhookNotificationInput = {
 export type NormalizedNotification = {
     /**
      * `'message'` for a content-change notification, `'lifecycle'` for a subscription
-     * lifecycle event (see {@link NormalizedNotification.LifecycleEvent}).
+     * lifecycle event (see {@link NormalizedNotification.LifecycleEvent}), or `'activity'`
+     * for normalized delivery/engagement webhook events.
      */
-    Kind: 'message' | 'lifecycle';
+    Kind: 'message' | 'lifecycle' | 'activity';
     /**
      * The remote subscription ID this notification concerns, when the service includes
      * it (Graph does).
@@ -1117,6 +1497,10 @@ export type NormalizedNotification = {
      * For `Kind: 'lifecycle'`: which lifecycle event occurred.
      */
     LifecycleEvent?: 'subscriptionRemoved' | 'missed' | 'reauthorizationRequired';
+    /**
+     * For `Kind: 'activity'`: normalized delivery and engagement events extracted from the webhook payload.
+     */
+    ActivityEvents?: NormalizedActivityEvent[];
     /**
      * The raw provider payload for this item, for consumer needs beyond the normalized
      * fields above.
@@ -1173,6 +1557,7 @@ export type ProviderOperation =
     | 'DeleteMessage'
     | 'MoveMessage'
     | 'ListFolders'
+    | 'CreateFolder'
     | 'MarkAsRead'
     | 'ArchiveMessage'
     | 'SearchMessages'
@@ -1182,7 +1567,22 @@ export type ProviderOperation =
     | 'RenewSubscription'
     | 'DeleteSubscription'
     | 'ParseNotification'
-    | 'GetEvents';
+    | 'GetEvents'
+    | 'CreateEvent'
+    | 'UpdateEvent'
+    | 'CancelEvent'
+    | 'GetEvent'
+    | 'SyncEvents'
+    | 'GetFreeBusy'
+    | 'FindMeetingTimes'
+    | 'CreateCalendarEvent'
+    | 'UpdateCalendarEvent'
+    | 'RespondToCalendarEvent'
+    | 'CancelCalendarEvent'
+    | 'VerifyMailboxAccess'
+    | 'CreateDomainAuthentication'
+    | 'VerifyDomainAuthentication'
+    | 'DeleteDomainAuthentication';
 
 
 /**
@@ -1220,7 +1620,7 @@ export abstract class BaseCommunicationProvider {
      * promising a filter it silently ignores.
      */
     public get MessageRetrieval(): MessageRetrievalCapabilities {
-        return { FilterByReceivedDate: false, FilterByUnread: false };
+        return { FilterByReceivedDate: false, FilterByUnread: false, FilterByFolder: false };
     }
 
     /**
@@ -1300,7 +1700,7 @@ export abstract class BaseCommunicationProvider {
      * Override in subclasses to accurately reflect capabilities.
      * Default implementation returns only the core abstract methods.
      */
-    public getSupportedOperations(): ProviderOperation[] {
+    public getSupportedOperations(): ProviderOperation[] {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
         return ['SendSingleMessage', 'GetMessages', 'ForwardMessage', 'ReplyToMessage', 'CreateDraft'];
     }
 
@@ -1309,8 +1709,13 @@ export abstract class BaseCommunicationProvider {
      * @param operation - The operation to check
      * @returns true if the operation is supported
      */
-    public supportsOperation(operation: ProviderOperation): boolean {
+    public SupportsOperation(operation: ProviderOperation): boolean {
         return this.getSupportedOperations().includes(operation);
+    }
+
+    /** @deprecated Use {@link SupportsOperation}. */
+    public supportsOperation(operation: ProviderOperation): boolean {
+        return this.SupportsOperation(operation);
     }
 
     /**
@@ -1391,6 +1796,167 @@ export abstract class BaseCommunicationProvider {
         };
     }
 
+    // ========================================================================
+    // CALENDAR EVENTS - create, update, cancel, read one, sync (see Calendar.ts)
+    // Concrete for the same reason GetEvents is: a provider without a calendar inherits a refusal
+    // that names itself and the operation, instead of failing to compile. A provider that supports
+    // them overrides each one, lists it in getSupportedOperations(), and runs CalendarTargetError
+    // first: these operations never act on a default account.
+    // ========================================================================
+
+    /**
+     * Creates an event in the target calendar. With attendees, the provider sends the invitations.
+     * @param params - the calendar (required) and the event
+     * @param credentials - optional per-request credentials override
+     */
+    public async CreateEvent(params: CreateEventParams, credentials?: ProviderCredentialsBase): Promise<CalendarEventResult> {
+        return { Success: false, ErrorMessage: this.calendarRefusal('CreateEvent', params.Target, credentials) };
+    }
+
+    /**
+     * Changes the given fields of an event. A changed attendee list replaces the old one.
+     * @param params - the calendar (required), the event's ID in it, and the changes
+     * @param credentials - optional per-request credentials override
+     */
+    public async UpdateEvent(params: UpdateEventParams, credentials?: ProviderCredentialsBase): Promise<CalendarEventResult> {
+        return { Success: false, ErrorMessage: this.calendarRefusal('UpdateEvent', params.Target, credentials) };
+    }
+
+    /**
+     * Cancels an event. An event that is already gone counts as cancelled.
+     * @param params - the calendar (required), the event's ID in it, and an optional comment
+     * @param credentials - optional per-request credentials override
+     */
+    public async CancelEvent(params: CancelEventParams, credentials?: ProviderCredentialsBase): Promise<BaseMessageResult> {
+        return { Success: false, ErrorMessage: this.calendarRefusal('CancelEvent', params.Target, credentials) };
+    }
+
+    /**
+     * Reads one event, with each attendee's response.
+     * @param params - the calendar (required) and the event's ID in it
+     * @param credentials - optional per-request credentials override
+     */
+    public async GetEvent(params: GetEventParams, credentials?: ProviderCredentialsBase): Promise<CalendarEventResult> {
+        return { Success: false, ErrorMessage: this.calendarRefusal('GetEvent', params.Target, credentials) };
+    }
+
+    /**
+     * Reads what changed in a calendar since a sync token, or the whole window when there is none.
+     * @param params - the calendar (required), the token from the last sync, and the window for a full sync
+     * @param credentials - optional per-request credentials override
+     */
+    public async SyncEvents(params: SyncEventsParams, credentials?: ProviderCredentialsBase): Promise<SyncEventsResult> {
+        return { Success: false, Changes: [], ErrorMessage: this.calendarRefusal('SyncEvents', params.Target, credentials) };
+    }
+
+    /** The message every calendar operation a provider does not override returns. */
+    private calendarRefusal(operation: string, target: CalendarTarget | undefined, credentials?: ProviderCredentialsBase): string {
+        return `${this.ProviderName} does not support ${operation} (Identifier: ${target?.Identifier || 'none'}, credentials provided: ${!!credentials})`;
+    }
+
+    /**
+     * Queries free/busy schedule slots for one or more email addresses.
+     * Override in subclasses that support this operation.
+     */
+    public async GetFreeBusy(
+        params: GetFreeBusyParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<GetFreeBusyResult> {
+        return {
+            Success: false,
+            Schedules: [],
+            ErrorMessage: `${this.ProviderName} does not support GetFreeBusy (Schedules: ${params.Schedules?.length ?? 0}, credentials provided: ${!!credentials})`
+        };
+    }
+
+    /**
+     * Suggests optimal meeting times across attendees within a time window.
+     * Override in subclasses that support this operation.
+     */
+    public async FindMeetingTimes(
+        params: FindMeetingTimesParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<FindMeetingTimesResult> {
+        return {
+            Success: false,
+            Suggestions: [],
+            ErrorMessage: `${this.ProviderName} does not support FindMeetingTimes (Identifier: ${params.Identifier || 'none'}, credentials provided: ${!!credentials})`
+        };
+    }
+
+    /**
+     * Creates a new calendar event and optionally sends invitations or creates an online meeting link.
+     * Override in subclasses that support this operation.
+     */
+    public async CreateCalendarEvent(
+        params: CreateCalendarEventParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<CreateCalendarEventResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support CreateCalendarEvent (Subject: ${params.Subject}, credentials provided: ${!!credentials})`
+        };
+    }
+
+    /**
+     * Updates an existing calendar event.
+     * Override in subclasses that support this operation.
+     */
+    public async UpdateCalendarEvent(
+        params: UpdateCalendarEventParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<UpdateCalendarEventResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support UpdateCalendarEvent (EventID: ${params.EventID}, credentials provided: ${!!credentials})`
+        };
+    }
+
+    /**
+     * Responds to a calendar invitation (Accept, TentativelyAccept, or Decline).
+     * Override in subclasses that support this operation.
+     */
+    public async RespondToCalendarEvent(
+        params: RespondToCalendarEventParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<RespondToCalendarEventResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support RespondToCalendarEvent (EventID: ${params.EventID}, Response: ${params.Response}, credentials provided: ${!!credentials})`
+        };
+    }
+
+    /**
+     * Cancels a calendar event organized by the target mailbox.
+     * Override in subclasses that support this operation.
+     */
+    public async CancelCalendarEvent(
+        params: CancelCalendarEventParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<CancelCalendarEventResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support CancelCalendarEvent (EventID: ${params.EventID}, credentials provided: ${!!credentials})`
+        };
+    }
+
+    /**
+     * Probes whether the configured enterprise credential is authorized to read mail and/or
+     * calendar for a specific mailbox (Exchange RBAC / Workspace scope preflight check).
+     */
+    public async VerifyMailboxAccess(
+        params: VerifyMailboxAccessParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<VerifyMailboxAccessResult> {
+        return {
+            Success: false,
+            Identifier: params.Identifier,
+            CanReadMail: false,
+            CanReadCalendar: false,
+            ErrorMessage: `${this.ProviderName} does not support VerifyMailboxAccess (Identifier: ${params.Identifier}, credentials provided: ${!!credentials})`
+        };
+    }
+
     /**
      * Lists folders/mailboxes available in the provider.
      * Override in subclasses that support this operation.
@@ -1405,6 +1971,23 @@ export abstract class BaseCommunicationProvider {
         return {
             Success: false,
             ErrorMessage: `${this.ProviderName} does not support ListFolders (ParentFolderID: ${params.ParentFolderID || 'root'}, credentials provided: ${!!credentials})`
+        };
+    }
+
+    /**
+     * Creates a mail folder or label in the provider.
+     * Override in subclasses that support folder/label creation.
+     * @param params - Parameters for creating the folder/label
+     * @param credentials - Optional credentials override for this request
+     * @returns Promise<CreateFolderResult> - The created or existing folder metadata
+     */
+    public async CreateFolder(
+        params: CreateFolderParams,
+        credentials?: ProviderCredentialsBase
+    ): Promise<CreateFolderResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support CreateFolder (FolderName: ${params.FolderName}, credentials provided: ${!!credentials})`
         };
     }
 
@@ -1624,15 +2207,57 @@ export abstract class BaseCommunicationProvider {
         return undefined;
     }
 
+    /**
+     * Registers a sending domain with the provider and returns required SPF/DKIM DNS records.
+     */
+    public async CreateDomainAuthentication(
+        params: CreateDomainAuthParams,
+        credentials?: ProviderCredentialsBase,
+    ): Promise<CreateDomainAuthResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support CreateDomainAuthentication (Domain: ${params.Domain}, credentials provided: ${!!credentials})`,
+            DNSRecords: [],
+        };
+    }
+
+    /**
+     * Validates DNS propagation for a previously registered sending domain.
+     */
+    public async VerifyDomainAuthentication(
+        params: VerifyDomainAuthParams,
+        credentials?: ProviderCredentialsBase,
+    ): Promise<VerifyDomainAuthResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support VerifyDomainAuthentication (Domain: ${params.Domain}, credentials provided: ${!!credentials})`,
+            Verified: false,
+            DNSRecords: [],
+        };
+    }
+
+    /**
+     * Removes a sending domain authentication registration from the provider.
+     */
+    public async DeleteDomainAuthentication(
+        params: DeleteDomainAuthParams,
+        credentials?: ProviderCredentialsBase,
+    ): Promise<BaseMessageResult> {
+        return {
+            Success: false,
+            ErrorMessage: `${this.ProviderName} does not support DeleteDomainAuthentication (ProviderDomainID: ${params.ProviderDomainID}, credentials provided: ${!!credentials})`,
+        };
+    }
+
 }
 
 @RegisterClass(BaseEntity, 'MJ: Communication Providers') // sub-class to extend the properties of the base entity
 export class MJCommunicationProviderEntityExtended extends MJCommunicationProviderEntity {
-    private _ProviderMessageTypes: MJCommunicationProviderMessageTypeEntity[];
+    private _providerMessageTypes: MJCommunicationProviderMessageTypeEntity[];
     public get MessageTypes(): MJCommunicationProviderMessageTypeEntity[] {
-        return this._ProviderMessageTypes;
+        return this._providerMessageTypes;
     }
     public set MessageTypes(value: MJCommunicationProviderMessageTypeEntity[]) {
-        this._ProviderMessageTypes = value;
+        this._providerMessageTypes = value;
     }
 }

@@ -22,6 +22,10 @@ const options = {
     ResolvePromptName: (id: string) => `Prompt ${id}`,
 };
 
+/** A spec field as its column stores it: JSON text, whichever shape the spec carried. */
+const asText = (value: string | Record<string, unknown> | undefined): string | undefined =>
+    typeof value === 'object' ? JSON.stringify(value) : value;
+
 /** Re-reads a saved AgentSpec as compiler input, which is what reopening a workflow does. */
 const asCompilerInput = (spec: AgentSpec): { steps: FlowCompilerStep[]; paths: FlowCompilerPath[] } => ({
     steps: (spec.Steps ?? []).map((s) => ({
@@ -35,9 +39,9 @@ const asCompilerInput = (spec: AgentSpec): { steps: FlowCompilerStep[]; paths: F
         ActionID: s.ActionID,
         PromptID: s.PromptID,
         LoopBodyType: s.LoopBodyType,
-        Configuration: s.Configuration,
-        ActionInputMapping: s.ActionInputMapping,
-        ActionOutputMapping: s.ActionOutputMapping,
+        Configuration: asText(s.Configuration),
+        ActionInputMapping: asText(s.ActionInputMapping),
+        ActionOutputMapping: asText(s.ActionOutputMapping),
         TimeoutSeconds: s.TimeoutSeconds,
         RetryCount: s.RetryCount,
         OnErrorBehavior: s.OnErrorBehavior,
@@ -154,7 +158,7 @@ describe('Flow → TaskGraphSpec → Flow', () => {
 });
 
 describe('losses are reported rather than silent', () => {
-    it('reports a person’s step instead of dropping it unannounced', () => {
+    it('round-trips a person’s step instead of dropping it', () => {
         const compiled = CompileFlowToTaskGraph(
             [{ ID: 'a', Name: 'A', StepType: 'Sub-Agent', StartingStep: true, Status: 'Active', SubAgentID: 's' }],
             [],
@@ -165,7 +169,27 @@ describe('losses are reported rather than silent', () => {
             tasks: [...compiled.Spec!.tasks, { tempId: 'h', name: 'Approve', description: '', kind: 'Human' as const, configuration: {}, dependsOn: ['a'] }],
         };
         const saved = ConvertTaskGraphToAgentSpec(withHuman, saveOptions());
-        expect(saved.Losses.some((l) => l.Kind === 'HumanTask' && l.Detail.includes('Approve'))).toBe(true);
+        expect(saved.Losses.some((l) => l.Kind === 'HumanTask')).toBe(false);
+        expect(saved.Spec!.Steps!.some((s) => s.StepType === 'Human' && s.Name === 'Approve')).toBe(true);
+    });
+
+    it('compiles drawn External and Wait steps, and saves them back unchanged', () => {
+        const compiled = CompileFlowToTaskGraph(
+            [
+                { ID: 'e', Name: 'Await payment', StepType: 'External', StartingStep: true, Status: 'Active', Configuration: JSON.stringify({ domain: 'stripe', correlationKey: 'payload.invoiceId', expiresInHours: 72 }) },
+                { ID: 'w', Name: 'Cool off', StepType: 'Wait', StartingStep: false, Status: 'Active', Configuration: JSON.stringify({ durationSeconds: 86400 }) },
+            ],
+            [{ ID: 'p', OriginStepID: 'e', DestinationStepID: 'w', Priority: 0 }],
+            options,
+        );
+        expect(compiled.Errors).toEqual([]);
+        const kinds = compiled.Spec!.tasks.map((t) => [t.kind, t.configuration]);
+        expect(kinds).toContainEqual(['External', { domain: 'stripe', correlationKey: 'payload.invoiceId', expiresInHours: 72 }]);
+        expect(kinds).toContainEqual(['Wait', { durationSeconds: 86400 }]);
+
+        const saved = ConvertTaskGraphToAgentSpec(compiled.Spec!, saveOptions());
+        expect(saved.Losses).toEqual([]);
+        expect(saved.Spec!.Steps!.map((s) => s.StepType).sort()).toEqual(['External', 'Wait']);
     });
 
     it('does NOT report an action step as a human-task loss', () => {
@@ -179,5 +203,37 @@ describe('losses are reported rather than silent', () => {
         const saved = ConvertTaskGraphToAgentSpec(compiled.Spec!, saveOptions());
         expect(saved.Losses).toEqual([]);
         expect(saved.Spec!.Steps![0].StepType).toBe('Action');
+    });
+
+    it('round-trips a multi-root task graph with two starting steps feeding a join', () => {
+        const multiRoot = CompileFlowToTaskGraph(
+            [
+                { ID: 'r1', Name: 'Top 5 Customer Organizations', StepType: 'Sub-Agent', StartingStep: true, Status: 'Active', SubAgentID: 'sub-1' },
+                { ID: 'r2', Name: 'Top 5 Products by Revenue', StepType: 'Sub-Agent', StartingStep: true, Status: 'Active', SubAgentID: 'sub-2' },
+                { ID: 'join', Name: 'Revenue Concentration Analysis', StepType: 'Sub-Agent', StartingStep: false, Status: 'Active', SubAgentID: 'sub-3' },
+            ],
+            [
+                { ID: 'p1', OriginStepID: 'r1', DestinationStepID: 'join', Priority: 0 },
+                { ID: 'p2', OriginStepID: 'r2', DestinationStepID: 'join', Priority: 0 },
+            ],
+            options,
+        );
+        expect(multiRoot.Success).toBe(true);
+
+        const saved = ConvertTaskGraphToAgentSpec(multiRoot.Spec!, saveOptions());
+        expect(saved.Success).toBe(true);
+        expect(saved.Spec!.Steps!.filter((s) => s.StartingStep)).toHaveLength(2);
+
+        const reopenInput = asCompilerInput(saved.Spec!);
+        const reopened = CompileFlowToTaskGraph(reopenInput.steps, reopenInput.paths, options);
+        expect(reopened.Success).toBe(true);
+        expect(reopened.Errors).toHaveLength(0);
+        expect(reopened.Spec!.tasks.map((t) => t.name).sort()).toEqual([
+            'Revenue Concentration Analysis',
+            'Top 5 Customer Organizations',
+            'Top 5 Products by Revenue',
+        ]);
+        const joinTask = reopened.Spec!.tasks.find((t) => t.name === 'Revenue Concentration Analysis')!;
+        expect(joinTask.dependsOn).toHaveLength(2);
     });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { subSplitCompoundBatch } from '../rules/SubSplitter.js';
+import { SubSplitCompoundBatch } from '../rules/SubSplitter.js';
 
 describe('subSplitCompoundBatch', () => {
   // ============================================================
@@ -7,7 +7,7 @@ describe('subSplitCompoundBatch', () => {
   // ============================================================
   it('should not split a single CREATE TABLE statement', () => {
     const batch = 'CREATE TABLE __mj.Users (\n  ID UUID NOT NULL,\n  Name VARCHAR(100)\n);';
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(batch);
   });
@@ -17,7 +17,7 @@ describe('subSplitCompoundBatch', () => {
   // ============================================================
   it('should not split a single INSERT statement', () => {
     const batch = "INSERT INTO __mj.Users (ID, Name) VALUES ('abc', 'Test');";
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(batch);
   });
@@ -31,7 +31,7 @@ describe('subSplitCompoundBatch', () => {
       "INSERT INTO __mj.Users (ID, Name) VALUES ('a1', 'Alice');",
       "INSERT INTO __mj.Users (ID, Name) VALUES ('b2', 'Bob');",
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(3);
     expect(result[0]).toMatch(/^PRINT/);
     expect(result[1]).toMatch(/^INSERT/);
@@ -48,7 +48,7 @@ describe('subSplitCompoundBatch', () => {
       'ALTER TABLE __mj.Users ADD COLUMN Age INTEGER;',
       "INSERT INTO __mj.Users (ID, Name) VALUES ('c3', 'Carol');",
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(2);
     expect(result[0]).toContain('ALTER TABLE');
     expect(result[1]).toContain('INSERT INTO');
@@ -67,7 +67,7 @@ describe('subSplitCompoundBatch', () => {
       '  INSERT INTO __mj.AuditLog (Action) VALUES (\'Get User\');',
       'END;',
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(batch);
   });
@@ -82,7 +82,7 @@ describe('subSplitCompoundBatch', () => {
       "DELETE FROM old data references",
       "that should not cause splitting');",
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     // The INSERT/DELETE inside the string should NOT cause splitting
     expect(result).toHaveLength(1);
   });
@@ -96,7 +96,7 @@ describe('subSplitCompoundBatch', () => {
       'SET @Counter = @Counter + 1;',
       "INSERT INTO __mj.Log (Val) VALUES (@Counter);",
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(batch);
   });
@@ -114,7 +114,7 @@ describe('subSplitCompoundBatch', () => {
       "  PRINT 'Error occurred';",
       'END CATCH',
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(batch);
   });
@@ -124,7 +124,7 @@ describe('subSplitCompoundBatch', () => {
   // ============================================================
   it('should return an empty batch unchanged', () => {
     const batch = '';
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe('');
   });
@@ -138,7 +138,7 @@ describe('subSplitCompoundBatch', () => {
       'SELECT ID, Name FROM __mj.Users',
       'WHERE Active = 1;',
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(batch);
   });
@@ -155,7 +155,7 @@ describe('subSplitCompoundBatch', () => {
       '  RETURN (SELECT COUNT(*) FROM __mj.Users);',
       'END;',
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(batch);
   });
@@ -173,7 +173,7 @@ describe('subSplitCompoundBatch', () => {
       "  INSERT INTO __mj.AuditLog (Action) VALUES ('Update');",
       'END;',
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toBe(batch);
   });
@@ -187,7 +187,7 @@ describe('subSplitCompoundBatch', () => {
       'GRANT INSERT ON __mj.Users TO cdp_UI;',
       'GRANT UPDATE ON __mj.Users TO cdp_UI;',
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(3);
     expect(result[0]).toMatch(/^GRANT SELECT/);
     expect(result[1]).toMatch(/^GRANT INSERT/);
@@ -207,7 +207,7 @@ describe('subSplitCompoundBatch', () => {
       ")",
       "CREATE INDEX IDX_AUTO_MJ_FKEY_Entity_ParentID ON [__mj].[Entity] ([ParentID]);",
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toContain('IF NOT EXISTS');
     expect(result[0]).toContain('CREATE INDEX');
@@ -221,7 +221,7 @@ describe('subSplitCompoundBatch', () => {
       "IF OBJECT_ID('tempdb..#EntityNameMapping') IS NOT NULL",
       "    DROP TABLE #EntityNameMapping;",
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
     expect(result[0]).toContain('IF OBJECT_ID');
     expect(result[0]).toContain('DROP TABLE');
@@ -237,7 +237,7 @@ describe('subSplitCompoundBatch', () => {
       "    ALTER TABLE __mj.Foo ADD Bar VARCHAR(50);",
       "END",
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(1);
   });
 
@@ -251,9 +251,65 @@ describe('subSplitCompoundBatch', () => {
       "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_B')",
       "CREATE INDEX IX_B ON __mj.Foo (Col2);",
     ].join('\n');
-    const result = subSplitCompoundBatch(batch);
+    const result = SubSplitCompoundBatch(batch);
     expect(result).toHaveLength(2);
     expect(result[0]).toContain('IX_A');
     expect(result[1]).toContain('IX_B');
+  });
+});
+
+describe('subSplitCompoundBatch — issue #5364', () => {
+  it('keeps a CREATE OR ALTER TRIGGER whole instead of splitting it at statements in its body (item 7)', () => {
+    // A trigger body need not be wrapped in BEGIN/END, so its statements sit at depth 0.
+    const batch = [
+      'CREATE OR ALTER TRIGGER app.trg_X ON app.T AFTER INSERT AS',
+      'IF NOT EXISTS (SELECT 1 FROM inserted) RETURN;',
+      "INSERT INTO app.Log (Msg) VALUES ('x');",
+    ].join('\n');
+    expect(SubSplitCompoundBatch(batch)).toEqual([batch]);
+  });
+
+  it('splits an IF COL_LENGTH guard, with its BEGIN/END body, from the statements around it (item 3)', () => {
+    const batch = [
+      "IF COL_LENGTH('app.T', 'C') IS NULL",
+      'BEGIN',
+      '  ALTER TABLE app.T ADD C INT NULL;',
+      'END',
+      "UPDATE app.T SET C = 0 WHERE C IS NULL;",
+    ].join('\n');
+    const parts = SubSplitCompoundBatch(batch);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toMatch(/^IF COL_LENGTH[\s\S]*END$/);
+    expect(parts[1]).toMatch(/^UPDATE/);
+  });
+});
+
+describe('subSplitCompoundBatch — statements after a CTE statement (issue #5799)', () => {
+  const cteUpdate = `WITH Tree AS (
+    SELECT e.ID FROM ${'${mjSchema}'}.Entity e WHERE e.Name = 'Root'
+    UNION ALL
+    SELECT c.ID FROM ${'${mjSchema}'}.Entity c INNER JOIN Tree t ON c.ParentID = t.ID
+)
+UPDATE ta
+SET RecordID = 'x; PRINT y'
+FROM dbo.Assignment ta
+WHERE ta.EntityID IN (SELECT ID FROM Tree)`;
+
+  it('splits a trailing PRINT off a WITH-led UPDATE ending in ;', () => {
+    const parts = SubSplitCompoundBatch(`${cteUpdate};\n\nPRINT CONCAT('Rows: ', @@ROWCOUNT);`);
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toBe(`${cteUpdate};`);
+    expect(parts[1]).toBe(`PRINT CONCAT('Rows: ', @@ROWCOUNT);`);
+  });
+
+  it('splits at a new statement line when the CTE statement has no ;', () => {
+    const parts = SubSplitCompoundBatch(`${cteUpdate}\nPRINT 'done'`);
+    expect(parts).toEqual([cteUpdate, `PRINT 'done'`]);
+  });
+
+  it('keeps INSERT … SELECT after a CTE together, and a lone CTE statement whole', () => {
+    const insert = `;WITH a AS (SELECT 1 AS x)\nINSERT INTO t (x)\nSELECT x FROM a`;
+    expect(SubSplitCompoundBatch(insert)).toEqual([insert]);
+    expect(SubSplitCompoundBatch(`${cteUpdate};`)).toEqual([`${cteUpdate};`]);
   });
 });

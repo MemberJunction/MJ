@@ -6,24 +6,64 @@ import * as t from '@babel/types';
 // See: https://github.com/babel/babel/discussions/13093
 type TraverseModule = typeof _traverse & { default?: typeof _traverse };
 const traverse = (((_traverse as TraverseModule).default) ?? _traverse) as typeof _traverse;
-import { ComponentSpec, ComponentQueryDataRequirement, SimpleEntityFieldInfo } from '@memberjunction/interactive-component-types';
+import {
+  ComponentSpec,
+  ComponentQueryDataRequirement,
+  SimpleEntityFieldInfo,
+} from '@memberjunction/interactive-component-types';
 import type { EntityFieldInfo } from '@memberjunction/core';
 import { Metadata } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
-import { LibraryLintCache } from './library-lint-cache';
+import { CompiledValidator, LibraryLintCache } from './library-lint-cache';
 import type { LinterOptions } from './linter-options';
 import { TypeContext } from './type-context';
 import { TypeInferenceEngine } from './type-inference-engine';
 import { ControlFlowAnalyzer } from './control-flow-analyzer';
 import { SemanticValidator } from './schema-validation';
 import { TypeCompatibilityRule, LintContext as TypeRuleLintContext } from './type-rules/type-compatibility-rule';
-import { ComponentPropRule } from './schema-validation/component-prop-rule';
+import { ComponentPropRule, type LintContext as PropRuleLintContext } from './schema-validation/component-prop-rule';
 import { BaseLintRule } from './lint-rule';
+import { ResolveTsxLanguageInfo, TypeCheckTsxComponentSpec } from './tsx/tsx-type-checker';
 import { MJGlobal } from '@memberjunction/global';
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
 import { GetDialect } from '@memberjunction/sql-dialect';
 // Side-effect import: triggers @RegisterClass decorators on all built-in rules
 import './runtime-rules';
+
+/**
+ * Legacy JS type-inference / type-shaped lint rules skipped when linting TSX components
+ * (`language === 'tsx'`), where strict TypeScript diagnostics from {@link TypeCheckTsxComponentSpec}
+ * replace heuristic JS type inference while security and policy rules remain active.
+ */
+export const TSX_SKIPPED_TYPE_RULES: ReadonlySet<string> = new Set([
+  'type-inference-errors',
+  'type-mismatch-operation',
+  'unsafe-formatting-methods',
+  'unsafe-array-operations',
+  'entity-field-access-validation',
+  'query-result-field-access-validation',
+  'data-result-validation',
+  'component-props-validation',
+  'child-component-prop-validation',
+  'event-parameter-validation',
+  'callback-event-validation',
+  'styles-validation',
+  'utilities-api-validation',
+  'ai-tools-availability-check',
+  'search-availability-check',
+  'property-name-consistency',
+  'undefined-component-usage',
+  'undefined-jsx-component',
+  'chart-field-validation',
+  'datagrid-field-validation',
+]);
+
+function isTsxComponentSpec(componentSpec?: ComponentSpec): boolean {
+  if (!componentSpec || typeof componentSpec !== 'object') {
+    return false;
+  }
+  return ResolveTsxLanguageInfo(componentSpec).isTsx;
+}
 
 export interface LintResult {
   success: boolean;
@@ -33,11 +73,39 @@ export interface LintResult {
   mediumCount?: number;
   lowCount?: number;
   hasErrors: boolean;
+  /** Gate G8 deterministic contract hash when TSX verification ran. */
+  tsxContractHash?: string;
 }
 
 export interface LintOptions {
-  debugMode?: boolean;
+  debugMode?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
+
+/**
+ * Structured context for a violation where a component reads a field that its entity
+ * or query does not have. The message only previews a few valid fields; this carries
+ * the complete list so a consumer (for example an automated fixer) can use it without
+ * parsing message text.
+ */
+export interface FieldAccessViolationDetails {
+  Kind: 'field-access';
+  /** The field the component tried to read. */
+  Field: string;
+  /** Whether the row came from an entity (RunView) or a saved query (RunQuery). */
+  TargetType: 'entity' | 'query';
+  /** The entity or query name. */
+  TargetName: string;
+  /**
+   * Up to three existing fields that resemble {@link Field} — names containing it or close
+   * to it in spelling — best first. Empty when nothing resembles it.
+   */
+  SimilarFields: string[];
+  /** Every field that does exist on the target. */
+  AvailableFields: string[];
+}
+
+/** Structured, rule-specific context attached to a {@link Violation}. */
+export type ViolationDetails = FieldAccessViolationDetails;
 
 export interface Violation {
   rule: string;
@@ -51,11 +119,12 @@ export interface Violation {
     text: string;
     example?: string;
   };
+  Details?: ViolationDetails;
 }
 
 export class ComponentLinter {
 
-  public static async validateComponentSyntax(code: string, componentName: string): Promise<{ valid: boolean; errors: string[] }> {
+  public static async ValidateComponentSyntax(code: string, componentName: string): Promise<{ valid: boolean; errors: string[] }> {
     try {
       const parseResult = parser.parse(code, {
         sourceType: 'module',
@@ -90,6 +159,11 @@ export class ComponentLinter {
     }
   }
 
+  /** @deprecated Use {@link ValidateComponentSyntax}. */
+  public static async validateComponentSyntax(code: string, componentName: string): Promise<{ valid: boolean; errors: string[] }> {
+    return this.ValidateComponentSyntax(code, componentName);
+  }
+
   /**
    * The SQL dialect used for WHERE clause validation in semantic validators.
    * Defaults to SQL Server. Set via the `sqlDialect` parameter on `lintComponent()`.
@@ -101,7 +175,7 @@ export class ComponentLinter {
     return ComponentLinter._sqlDialect;
   }
 
-  public static async lintComponent(
+  public static async LintComponent(
     code: string,
     componentName: string,
     componentSpec?: ComponentSpec,
@@ -114,6 +188,9 @@ export class ComponentLinter {
     if (sqlDialect) {
       ComponentLinter._sqlDialect = sqlDialect;
     }
+    // Callers pass `spec.name`, which can be undefined at runtime; rules call string
+    // methods on the name, so fall back to the spec's name and then to ''.
+    componentName = componentName || componentSpec?.name || '';
     try {
       // Require contextUser when libraries need to be checked
       if (componentSpec?.libraries && componentSpec.libraries.length > 0 && !contextUser) {
@@ -165,17 +242,22 @@ export class ComponentLinter {
 
       // Continue with existing linting logic
       const ast = parseResult;
+      const isTsx = isTsxComponentSpec(componentSpec);
 
       // ═══════════════════════════════════════════════════════════════════════════
-      // PHASE 1 REFACTOR: Run Type Inference ONCE before all rules
-      // This creates a shared TypeContext that all rules can consume
+      // PHASE 1 REFACTOR: Run Type Inference ONCE before all rules (JSX mode only).
+      // TSX specs delegate type checking to TypeCheckTsxComponentSpec and skip
+      // legacy JS type inference completely.
       // ═══════════════════════════════════════════════════════════════════════════
-      const typeEngine = new TypeInferenceEngine(componentSpec, contextUser);
-      const controlFlowAnalyzer = new ControlFlowAnalyzer(ast, componentSpec);
-
-      // Run type inference analysis once
-      await typeEngine.analyze(ast);
-      const typeContext = typeEngine.getTypeContext();
+      let typeEngine: TypeInferenceEngine | undefined;
+      let controlFlowAnalyzer: ControlFlowAnalyzer | undefined;
+      let typeContext: TypeContext | undefined;
+      if (!isTsx) {
+        typeEngine = new TypeInferenceEngine(componentSpec, contextUser);
+        controlFlowAnalyzer = new ControlFlowAnalyzer(ast, componentSpec);
+        await typeEngine.analyze(ast);
+        typeContext = typeEngine.getTypeContext();
+      }
 
       // Discover all registered lint rules via ClassFactory
       const ruleRegistrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseLintRule);
@@ -186,12 +268,30 @@ export class ComponentLinter {
         if (instance) allRules.push(instance);
       }
 
-      // Filter rules based on component type
-      const applicableRules = isRootComponent
+      // Filter rules based on component type and JSX/TSX mode
+      const scopeFilteredRules = isRootComponent
         ? allRules.filter(rule => rule.AppliesTo === 'all' || rule.AppliesTo === 'root')
         : allRules.filter(rule => rule.AppliesTo === 'all' || rule.AppliesTo === 'child');
 
+      const applicableRules = isTsx
+        ? scopeFilteredRules.filter(rule => !TSX_SKIPPED_TYPE_RULES.has(rule.Name))
+        : scopeFilteredRules;
+
       const violations: Violation[] = [];
+      let tsxContractHash: string | undefined;
+
+      // In TSX mode, run Gate G8 TypeScript compiler verification unless caller opted out
+      if (isTsx && componentSpec && !options?.skipTsxTypeCheck) {
+        const tsxSpec: ComponentSpec = { ...componentSpec, name: componentName, code };
+        const tsxResult = TypeCheckTsxComponentSpec(tsxSpec, {
+          entityMetadata: options?.entityMetadata,
+          entityMetadataResolver: options?.entityMetadataResolver,
+          componentResolver: options?.componentResolver,
+          ...options?.tsxTypeCheck,
+        });
+        violations.push(...tsxResult.violations);
+        tsxContractHash = tsxResult.contractHash;
+      }
 
       // Run each rule with error handling to prevent crashes
       for (const rule of applicableRules) {
@@ -207,47 +307,43 @@ export class ComponentLinter {
       }
 
       // ═══════════════════════════════════════════════════════════════════════════
-      // PHASE 1 REFACTOR: Run new TypeCompatibilityRule with shared context
-      // This consolidates all type checking into a single rule
+      // PHASE 1 REFACTOR: Run new TypeCompatibilityRule with shared context (JSX only)
       // ═══════════════════════════════════════════════════════════════════════════
-      try {
-        const typeCompatRule = new TypeCompatibilityRule();
-        const lintContext: TypeRuleLintContext = {
-          componentName,
-          componentSpec,
-          typeContext,
-          typeEngine,
-          controlFlowAnalyzer,
-          sqlDialect: ComponentLinter._sqlDialect,
-        };
-        const typeViolations = typeCompatRule.validate(ast, lintContext);
-        violations.push(...typeViolations);
-      } catch (error) {
-        console.warn('TypeCompatibilityRule failed during execution:', error instanceof Error ? error.message : error);
-        if (debugMode) {
-          console.error('Full error:', error);
+      if (!isTsx && typeContext && typeEngine && controlFlowAnalyzer) {
+        try {
+          const typeCompatRule = new TypeCompatibilityRule();
+          const lintContext: TypeRuleLintContext = {
+            componentName,
+            componentSpec,
+            typeContext,
+            typeEngine,
+            controlFlowAnalyzer,
+            sqlDialect: ComponentLinter._sqlDialect,
+          };
+          const typeViolations = typeCompatRule.validate(ast, lintContext);
+          violations.push(...typeViolations);
+        } catch (error) {
+          console.warn('TypeCompatibilityRule failed during execution:', error instanceof Error ? error.message : error);
+          if (debugMode) {
+            console.error('Full error:', error);
+          }
         }
       }
 
       // ═══════════════════════════════════════════════════════════════════════════
-      // PHASE 3 REFACTOR: Run new ComponentPropRule with shared context
-      // This consolidates all component prop validation into a single rule:
-      // - Prop existence (from dependency-prop-validation)
-      // - Required props checking
-      // - Prop type validation (via TypeContext)
-      // - Semantic constraint validation (via SemanticValidators)
-      // - Unknown props warning
+      // PHASE 3 REFACTOR: Run ComponentPropRule (prop types in JSX; semantic constraints in both JSX & TSX)
       // ═══════════════════════════════════════════════════════════════════════════
       try {
         const componentPropRule = new ComponentPropRule();
-        const lintContext: TypeRuleLintContext = {
+        const lintContext: PropRuleLintContext = {
           componentName,
           componentSpec,
-          typeContext,
-          typeEngine,
-          controlFlowAnalyzer,
+          typeContext: typeContext ?? null,
+          typeEngine: typeEngine ?? null,
+          controlFlowAnalyzer: controlFlowAnalyzer ?? null,
           sqlDialect: ComponentLinter._sqlDialect,
           componentResolver: options?.componentResolver,
+          skipPropTypeChecks: isTsx,
         };
         const propViolations = componentPropRule.validate(ast, lintContext);
         violations.push(...propViolations);
@@ -323,6 +419,7 @@ export class ComponentLinter {
         mediumCount,
         lowCount,
         hasErrors: criticalCount > 0 || highCount > 0,
+        ...(tsxContractHash !== undefined ? { tsxContractHash } : {}),
       };
     } catch (error) {
       // If parsing fails, return a parse error
@@ -344,6 +441,20 @@ export class ComponentLinter {
         hasErrors: true,
       };
     }
+  }
+
+  /** @deprecated Use {@link LintComponent}. */
+  public static async lintComponent(
+    code: string,
+    componentName: string,
+    componentSpec?: ComponentSpec,
+    isRootComponent?: boolean,
+    contextUser?: UserInfo,
+    debugMode?: boolean,
+    options?: LinterOptions,
+    sqlDialect?: SQLParserDialect,
+  ): Promise<LintResult> {
+    return this.LintComponent(code, componentName, componentSpec, isRootComponent, contextUser, debugMode, options, sqlDialect);
   }
 
   private static validateDataRequirements(ast: t.File, componentSpec: ComponentSpec, options?: LinterOptions): Violation[] {
@@ -1314,6 +1425,43 @@ export class ComponentLinter {
   }
 
   /**
+   * Runs one library validator on every node of the AST. A validator that throws is
+   * skipped for that node, and its failures are reported once per lint with the
+   * error's message and the number of nodes it failed on. Logging the raw error
+   * object prints `{}` in JSON log pipelines and, for a validator that throws on
+   * every node, floods the log with one line per node.
+   */
+  private static runValidatorOverAst(
+    ast: t.File,
+    libraryName: string,
+    validatorName: string,
+    validateFn: CompiledValidator['validateFn'],
+    context: Parameters<CompiledValidator['validateFn']>[3],
+    debugMode?: boolean,
+  ): void {
+    let failures = 0;
+    let firstError: unknown = null;
+    traverse(ast, {
+      enter(path: NodePath) {
+        try {
+          // Validators don't return violations, they push to context.violations
+          validateFn(ast, path, t, context);
+        } catch (error) {
+          failures++;
+          firstError = firstError ?? error;
+        }
+      },
+    });
+    if (failures > 0) {
+      const message = firstError instanceof Error ? firstError.message : String(firstError);
+      console.warn(`Validator ${libraryName}/${validatorName} failed on ${failures} AST node(s): ${message}`);
+      if (debugMode) {
+        console.error('Full error:', firstError);
+      }
+    }
+  }
+
+  /**
    * Execute pre-compiled validators from cache
    */
   private static executeCompiledValidators(
@@ -1361,20 +1509,7 @@ export class ComponentLinter {
         }
 
         // Traverse AST and apply validator
-        traverse(ast, {
-          enter(path: NodePath) {
-            try {
-              // Validators don't return violations, they push to context.violations
-              validator.validateFn(ast, path, t, context);
-            } catch (error) {
-              // Validator execution error - log but don't crash
-              console.warn(`Validator ${validatorName} failed:`, error);
-              if (debugMode) {
-                console.error('Full error:', error);
-              }
-            }
-          },
-        });
+        ComponentLinter.runValidatorOverAst(ast, libraryName, validatorName, validator.validateFn, context, debugMode);
 
         // Debug logging for this specific validator
         const newViolations = context.violations.length - beforeCount;

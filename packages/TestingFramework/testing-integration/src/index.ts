@@ -16,14 +16,20 @@ export * from './bootstrap-client';
 export * from './ai-verify';
 export * from './check';
 export * from './check-registry';
+export * from './skip-gate';
 import './checks/self-test.check'; // side effect: register the permanent Phase-0 smoke check
 export * from './rls-fixture';
+export * from './rls-census';
 export * from './fls-fixture';
 // NOTE: the check BUNDLES (MJ's own test content) live in the private
 // @memberjunction/integration-test-suite package — importing THAT package registers
 // every bundle on this registry. This framework package deliberately ships content-free.
 export * from './types';
 export * from './IntegrationTestDriver';
+export * from './perf-profiler';
+export * from './perf-harness';
+export * from './machine-profile';
+export * from './perf-baseline-store';
 
 // The @RegisterClass decorator on IntegrationTestDriver fires via the export above.
 //

@@ -1,7 +1,21 @@
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { BaseSingleton } from '@memberjunction/global';
-import { BridgeHandlerMap } from '@memberjunction/code-execution';
 import { MJActionEntity, MJActionEntity_IRuntimeActionConfiguration } from '@memberjunction/core-entities';
+import type { ActionRunScope } from './ActionEngine-Base';
+import type { ActionRunAudience } from './ActionAudience';
+
+/**
+ * Host-side bridge handler function invoked when sandboxed Runtime-action code calls
+ * `__bridgeCall(name, args)`. Structurally identical to `BridgeHandler` in `@memberjunction/code-execution`,
+ * kept here so `@memberjunction/actions-base` remains isomorphic without pulling in Node/isolated-vm deps.
+ */
+export type BridgeHandler = (args: unknown) => Promise<unknown> | unknown;
+
+/**
+ * Name -> handler map returned by {@link RuntimeActionBridgeBuilder.BuildHandlers} and passed
+ * to `CodeExecutionService.Execute()`.
+ */
+export type BridgeHandlerMap = Record<string, BridgeHandler>;
 
 /**
  * Shared context passed to `RuntimeActionBridgeBuilder.BuildHandlers` at
@@ -27,6 +41,17 @@ export interface BridgeContext {
      * the default global provider when not supplied.
      */
     provider?: IMetadataProvider;
+    /**
+     * The calling agent run's scope (`RunActionParams.RunScope`). Handlers that dispatch further actions or agents
+     * must pass it on, so a nested Scoped Search searches the run's tenant instead of trusting the sandboxed code's
+     * parameters. Absent outside an agent run.
+     */
+    runScope?: ActionRunScope;
+    /**
+     * The calling run's audience (`RunActionParams.Audience`). The engine refuses a Runtime action under an audience
+     * today (it does not declare `SupportsAudience`), so this is normally absent; handlers pass it on or refuse.
+     */
+    audience?: ActionRunAudience;
 }
 
 /**

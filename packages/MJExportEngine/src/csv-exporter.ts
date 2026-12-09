@@ -1,5 +1,5 @@
 import { BaseExporter } from './base-exporter';
-import { ExportOptions, ExportResult, ExportData } from './types';
+import { ExportOptions, ExportResult, ExportData, ExportColumn } from './types';
 
 /**
  * CSV exporter - lightweight, no external dependencies
@@ -52,7 +52,7 @@ export class CSVExporter extends BaseExporter {
       for (const row of sampledData) {
         const values = this.extractRowValues(row, columns);
         const line = values
-          .map(value => this.escapeCSVValue(this.formatCSVValue(value)))
+          .map((value, index) => this.escapeCSVValue(this.formatCSVValue(value, columns[index])))
           .join(this.delimiter);
         lines.push(line);
       }
@@ -104,9 +104,14 @@ export class CSVExporter extends BaseExporter {
   /**
    * Format a value for CSV output
    */
-  private formatCSVValue(value: unknown): string {
+  private formatCSVValue(value: unknown, column?: ExportColumn): string {
     if (value === null || value === undefined) {
       return '';
+    }
+
+    // A calendar day is written as ISO 8601 `YYYY-MM-DD`: no time to invent, and no zone to shift it.
+    if (column?.dataType === 'dateonly') {
+      return this.calendarDay(value) ?? String(value);
     }
 
     if (value instanceof Date) {
@@ -121,6 +126,29 @@ export class CSVExporter extends BaseExporter {
       return JSON.stringify(value);
     }
 
-    return String(value);
+    // Numbers/bigints are never formula vectors — a leading '-' here is a negative number.
+    if (typeof value === 'number' || typeof value === 'bigint') {
+      return String(value);
+    }
+
+    return this.neutralizeSpreadsheetFormula(String(value));
   }
+
+  /**
+   * CSV/formula-injection defense (OWASP): a text cell beginning with `=`, `+`, `-`, `@`,
+   * tab or CR is executed as a formula when the export is opened in Excel/Sheets, so data
+   * authored by one user could run as a formula on another user's machine. Prefix such
+   * values with a single quote, which spreadsheets treat as a text marker.
+   *
+   * A signed number that arrives as text (PostgreSQL returns `numeric` columns as strings) is
+   * left alone: `-12.50` is a value, not a formula, and the quote would turn it into text.
+   */
+  private neutralizeSpreadsheetFormula(value: string): string {
+    if (!/^[=+\-@\t\r]/.test(value) || CSVExporter.SIGNED_NUMBER.test(value)) {
+      return value;
+    }
+    return `'${value}`;
+  }
+
+  private static readonly SIGNED_NUMBER = /^[+-](\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?$/i;
 }

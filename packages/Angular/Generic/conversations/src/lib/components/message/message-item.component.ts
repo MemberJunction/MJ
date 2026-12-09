@@ -10,30 +10,84 @@ import {
   OnChanges,
   SimpleChanges,
   DoCheck,
-  TemplateRef
+  TemplateRef,
+  ViewChild,
+  ElementRef
 } from '@angular/core';
-import { MJConversationDetailEntity, MJConversationEntity, MJArtifactEntity, MJArtifactVersionEntity, MJTaskEntity, RatingJSON } from '@memberjunction/core-entities';
+import { MJConversationDetailEntity, MJConversationEntity, MJArtifactEntity, MJArtifactVersionEntity, MJTaskEntity, RatingJSON, UserInfoEngine } from '@memberjunction/core-entities';
 import { UserInfo, RunView, CompositeKey, KeyValuePair } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { AgentResponseForm, FormQuestion, ChoiceQuestionType, ActionableCommand, AutomaticCommand, ConversationUtility, MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
+import { AgentResponseForm, FormQuestion, ChoiceQuestionType, ActionableCommand, AutomaticCommand, OpenResourceCommand, ConversationUtility, IsApprovalResponseForm, MJAIAgentRunEntityExtended, GetCachedMessageCitations, type FormResponseContent, type MessageCitation, type MentionContent } from '@memberjunction/ai-core-plus';
+import type { AgentApprovalCardResult } from './agent-approval-card.component';
+import type { IMJChatCitedSourcesContext, MJChatCitationTransform } from '../slots/slot-interfaces';
 import { FormResponseUtils } from '@memberjunction/ng-forms';
 import { MentionParserService } from '../../services/mention-parser.service';
+import { FormatAgentFailureForDisplay } from '../../utils/agent-failure-display';
+import { SavePinState } from '../../utils/pin-state';
 import { PlanModePreference } from '../../utils/plan-mode-preference';
-import { MarkdownService } from '@memberjunction/ng-markdown';
+import { MarkdownService, type ImageClickedEventArgs } from '@memberjunction/ng-markdown';
 import { MentionAutocompleteService } from '../../services/mention-autocomplete.service';
 import { UICommandHandlerService } from '../../services/ui-command-handler.service';
+import type { ActionableCommandExecutionState } from './actionable-commands.component';
 import { ConversationAgentService } from '../../services/conversation-agent.service';
 import {
   BeforeResponseFormSubmittedEventArgs,
   AfterResponseFormSubmittedEventArgs,
+  BeforeStopClickedEventArgs,
 } from '../../events/chat-events';
-import { UUIDsEqual } from '@memberjunction/global';
+import { ExcludeByUUIDs, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { Subscription } from 'rxjs';
+import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
+import { ResolveSkillChipColors } from '@memberjunction/ng-composer';
 import { BadgeTextForAttachment } from '../../util/attachment-badge';
+import { EMPTY_FORK_CHIPS, ForkChipAriaLabel, ForkChipIcon, ForkChipOpenRequestOf, type ForkChipOpenRequest, type MessageForkChip } from '../../utils/conversation-forks';
+import { ResolveMessageSourceBadge, type MessageSourceBadge } from '../../utils/home-thread-filters';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
+import {
+  AgentAccentVar,
+  type MessageHandoffInfo,
+  type MessageHandedOffFromInfo,
+} from './agent-handoff-card.component';
+
+/** How a saved edit of a message is applied: as a new fork, in place with a rerun of its turn, or in place only. */
+export type MessageEditMode = 'Fork' | 'Resend' | 'Save';
 
 /**
  * Represents an attachment on a message for display
  */
+/**
+ * How much the displayed progress can still be trusted for an in-flight run.
+ *
+ * - `live` — the server is heart-beating; the timer means what it says.
+ * - `checking` — nothing has been heard for a while and the client is re-reading durable state.
+ * - `stalled` — silent long enough that the server's own watchdog will force-fail the run.
+ */
+export type MessageLivenessState = 'live' | 'checking' | 'stalled';
+
+/**
+ * Silence after which an in-flight run is no longer presented as healthy. Three missed heartbeats
+ * (`AgentRunWatchdogConfig.heartbeatIntervalMs` is 30s), so ordinary jitter never trips it.
+ */
+/**
+ * How long the Stop control stays in its "Stopping…" state before it is offered again. The
+ * server's cancellation poll runs every few seconds, so a stop that has not landed by now
+ * most likely did not take.
+ */
+export const STOP_RETRY_AFTER_MS = 15_000;
+
+export const LIVENESS_CHECKING_MS = 90_000;
+
+/**
+ * Silence after which the run is presented as stalled. Matches the watchdog's
+ * `staleThresholdMinutes`, which is the point the server force-fails the run — so the UI stops
+ * claiming progress exactly when the server stops believing in it.
+ */
+export const LIVENESS_STALLED_MS = 5 * 60_000;
+
+/** Minimum gap between re-check requests from one message. The pill re-evaluates every second. */
+export const LIVENESS_RECHECK_THROTTLE_MS = 30_000;
+
 export interface MessageAttachment {
   id: string;
   type: 'Image' | 'Video' | 'Audio' | 'Document';
@@ -79,6 +133,74 @@ export interface MessagePendingArtifactRef {
   visibility: string;
 }
 
+const ARTIFACT_RESOURCE_TYPES = new Set(['artifact', 'file']);
+const FALLBACK_ARTIFACT_RESOURCE_TYPES = new Set(['report', 'dashboard']);
+
+function matchesAttachedArtifactTarget(
+  rawResourceId: string | undefined,
+  artifacts: readonly MessageArtifactRef[],
+  pendingArtifacts: readonly MessagePendingArtifactRef[],
+  suppressNonUuidPlaceholder: boolean
+): boolean {
+  const trimmed = rawResourceId?.trim();
+  if (!trimmed) {
+    return true;
+  }
+  const normalizedName = trimmed.toLowerCase();
+  for (const ref of artifacts) {
+    if (
+      UUIDsEqual(ref.artifact.ID, trimmed) ||
+      UUIDsEqual(ref.version.ID, trimmed) ||
+      ref.artifact.Name?.trim().toLowerCase() === normalizedName ||
+      ref.version.Name?.trim().toLowerCase() === normalizedName
+    ) {
+      return true;
+    }
+  }
+  for (const pending of pendingArtifacts) {
+    if (
+      UUIDsEqual(pending.artifactId, trimmed) ||
+      pending.artifactName?.trim().toLowerCase() === normalizedName
+    ) {
+      return true;
+    }
+  }
+  return suppressNonUuidPlaceholder && !IsValidUUID(trimmed);
+}
+
+/**
+ * Filters out redundant `open:resource` actionable commands when the message already displays
+ * inline artifact card(s), preventing duplicate "Open Document" buttons underneath artifact cards
+ * while keeping valid navigation links to real dashboards, queries, views, records, and external URLs.
+ */
+export function FilterRedundantArtifactCommands(
+  commands: readonly ActionableCommand[],
+  artifacts: readonly MessageArtifactRef[],
+  pendingArtifacts: readonly MessagePendingArtifactRef[] = []
+): ActionableCommand[] {
+  if (commands.length === 0) {
+    return [];
+  }
+  const hasAttachedArtifacts = artifacts.length > 0 || pendingArtifacts.length > 0;
+  if (!hasAttachedArtifacts) {
+    return commands.slice();
+  }
+  return commands.filter((cmd) => {
+    if (cmd.type !== 'open:resource') {
+      return true;
+    }
+    const resourceCmd = cmd as OpenResourceCommand;
+    const rt = (resourceCmd.resourceType ?? '').trim().toLowerCase();
+    if (ARTIFACT_RESOURCE_TYPES.has(rt)) {
+      return !matchesAttachedArtifactTarget(resourceCmd.resourceId, artifacts, pendingArtifacts, true);
+    }
+    if (FALLBACK_ARTIFACT_RESOURCE_TYPES.has(rt)) {
+      return !matchesAttachedArtifactTarget(resourceCmd.resourceId, artifacts, pendingArtifacts, false);
+    }
+    return true;
+  });
+}
+
 /** Shared empty result so the placeholder getter allocates nothing once loading has finished. */
 const NO_PENDING_ARTIFACTS: readonly MessagePendingArtifactRef[] = Object.freeze([]);
 
@@ -98,23 +220,320 @@ const NO_PENDING_ARTIFACTS: readonly MessagePendingArtifactRef[] = Object.freeze
 })
 export class MessageItemComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy, OnChanges, DoCheck {
   @Input() public message!: MJConversationDetailEntity;
-  @Input() public conversation!: MJConversationEntity | null;
-  @Input() public currentUser!: UserInfo;
-  @Input() public allMessages!: MJConversationDetailEntity[];
-  @Input() public isProcessing: boolean = false;
-  @Input() public artifact?: MJArtifactEntity;
+  @Input() public Conversation!: MJConversationEntity | null;
+
+  /** @deprecated Use {@link Conversation}. */
+  @Input() public set conversation(value: MJConversationEntity | null) {
+    this.Conversation = value;
+  }
+  /** @deprecated Use {@link Conversation}. */
+  public get conversation(): MJConversationEntity | null {
+    return this.Conversation;
+  }
+  @Input() public CurrentUser!: UserInfo;
+
+  /** @deprecated Use {@link CurrentUser}. */
+  @Input() public set currentUser(value: UserInfo) {
+    this.CurrentUser = value;
+  }
+  /** @deprecated Use {@link CurrentUser}. */
+  public get currentUser(): UserInfo {
+    return this.CurrentUser;
+  }
+  @Input() public AllMessages!: MJConversationDetailEntity[];
+
+  /** @deprecated Use {@link AllMessages}. */
+  @Input() public set allMessages(value: MJConversationDetailEntity[]) {
+    this.AllMessages = value;
+  }
+  /** @deprecated Use {@link AllMessages}. */
+  public get allMessages(): MJConversationDetailEntity[] {
+    return this.AllMessages;
+  }
+
+  /**
+   * The chips under this message: the forks placed under it and, on a fork's first own message, the
+   * fork's alternatives (an original chip and the other forks of the replaced message). Set by the message list.
+   */
+  @Input() public ForkChips: readonly MessageForkChip[] = EMPTY_FORK_CHIPS;
+
+  /** A chip was clicked: the host opens that fork, or for an original chip, its view at the replaced message. */
+  @Output() public ForkOpenRequested = new EventEmitter<ForkChipOpenRequest>();
+
+  /** The rail a fork view draws this row on: 'Inherited' (faded, dashed) or 'Own' (solid); null in Main. Set by the message list. */
+  @Input() public ForkRail: 'Inherited' | 'Own' | null = null;
+
+  /** The fork marker shown under this row (the last inherited row of a fork view); null for none. Set by the message list. */
+  @Input() public ForkMarkerText: string | null = null;
+
+  /** True when the person may start forks; false hides "Fork from here", and Edit and Regenerate then work in place ({@link EditMode}, {@link InPlaceRole}). Set by the message list. */
+  @Input() public CanFork = true;
+
+  /** The row's role in the latest turn when forking is off: its user message ('User') or its answer ('Answer'); null otherwise. Set by the message list. */
+  @Input() public InPlaceRole: 'User' | 'Answer' | null = null;
+
+  /** Asks the host to rerun this user message's turn in place, after "Save and resend" saved the new text. */
+  @Output() public ResendInPlaceRequested = new EventEmitter<MJConversationDetailEntity>();
+
+  /** True for the latest user message and the last message of the view; their actions show labels. Set by the message list. */
+  @Input() public IsLatestTurn = false;
+
+  /** True while another message of the view is being edited; this row's footer then hides. Set by the message list. */
+  @Input() public EditOpenElsewhere = false;
+
+  /** True for the answer that "Save and resend" will replace while that edit is open; the row dims. Set by the message list. */
+  @Input() public PendingReplace = false;
+
+  /** Emits true when this row's inline editor opens and false when it closes. */
+  @Output() public EditingChanged = new EventEmitter<boolean>();
+
+  /** Outgoing agent handoff card metadata attached to this source AI message. */
+  @Input() public Handoff: MessageHandoffInfo | null = null;
+
+  /** Incoming agent handoff provenance attached to this target AI message. */
+  @Input() public HandedOffFrom: MessageHandedOffFromInfo | null = null;
+
+  /** CSS custom property reference for the target agent's accent color on a handed-off target message. */
+  public get TargetAccentVar(): string {
+    if (!this.HandedOffFrom) {
+      return 'var(--mj-brand-primary)';
+    }
+    return AgentAccentVar(this.message?.AgentID ?? this.HandedOffFrom.TargetAgent.ID);
+  }
+
+  /** CSS custom property reference for the source agent's accent color on a handed-off target message. */
+  public get HandedOffFromAccentVar(): string {
+    if (!this.HandedOffFrom) {
+      return 'var(--mj-brand-primary)';
+    }
+    return AgentAccentVar(this.HandedOffFrom.SourceAgent.ID);
+  }
+
+  /**
+   * True when this message is a handed-off target AI message that has not yet produced
+   * its first streamed token (still in its initial placeholder state).
+   */
+  public get IsHandedOffTargetJoining(): boolean {
+    if (!this.HandedOffFrom || !this.IsInProgressAIMessage) {
+      return false;
+    }
+    const raw = (this.message?.Message ?? '').trim();
+    return raw.length === 0 || raw === '⏳ Starting...';
+  }
+
+  /** True when this source message handed off to a target agent (and did not fail). */
+  public get IsSourceTransferred(): boolean {
+    return Boolean(this.Handoff) && this.Handoff?.Status !== 'Failed';
+  }
+
+  /**
+   * How a saved edit is applied: 'Fork' while the person may fork; with forking off, 'Resend' on the
+   * latest user message and 'Save' on an earlier one; null on an inherited row of a fork view (the row
+   * belongs to the parent path, so Fork from here is offered there instead).
+   */
+  public get EditMode(): MessageEditMode | null {
+    if (this.ForkRail === 'Inherited') {
+      return null;
+    }
+    if (this.CanFork !== false) {
+      return 'Fork';
+    }
+    return (this.InPlaceRole ?? null) === 'User' ? 'Resend' : 'Save';
+  }
+
+  /** The label of the edit's save button. */
+  public get EditSaveLabel(): string {
+    switch (this.EditMode) {
+      case 'Resend':
+        return 'Save and resend';
+      case 'Save':
+        return 'Save';
+      default:
+        return 'Save as fork';
+    }
+  }
+
+  /** The icon of the edit's save button. */
+  public get EditSaveIcon(): string {
+    switch (this.EditMode) {
+      case 'Resend':
+        return 'fa-solid fa-rotate-left';
+      case 'Save':
+        return 'fa-solid fa-check';
+      default:
+        return 'fa-solid fa-code-branch';
+    }
+  }
+
+  /** The keyboard hint under the editor. */
+  public get EditHint(): string {
+    switch (this.EditMode) {
+      case 'Resend':
+        return 'Enter saves and resends, Shift+Enter for a new line, Escape cancels';
+      case 'Save':
+        return 'Enter saves, Shift+Enter for a new line, Escape cancels';
+      default:
+        return 'Enter saves as a fork, Shift+Enter for a new line, Escape cancels';
+    }
+  }
+
+  /** The note on the editor's button row: what the save does to the conversation; null for a plain Save. */
+  public get EditNote(): string | null {
+    switch (this.EditMode) {
+      case 'Resend':
+        return 'The current answer will be replaced.';
+      case 'Save':
+        return null;
+      default:
+        return 'The original message stays here.';
+    }
+  }
+
+  /** The tooltip of the Regenerate button. */
+  public get RegenerateTitle(): string {
+    return this.CanFork !== false ? 'Regenerate as a fork' : 'Regenerate';
+  }
+
+  /** The icon of a chip (see {@link ForkChipIcon}). */
+  public ChipIcon(chip: MessageForkChip): string {
+    return ForkChipIcon(chip);
+  }
+
+  /** The aria-label of a chip (see {@link ForkChipAriaLabel}). */
+  public ChipAriaLabel(chip: MessageForkChip): string {
+    return ForkChipAriaLabel(chip);
+  }
+
+  /** Opens the chip's fork, or the original chip's view at the replaced message; the click does not reach the message bubble. */
+  public OnForkChipClick(chip: MessageForkChip, event: Event): void {
+    event.stopPropagation();
+    this.ForkOpenRequested.emit(ForkChipOpenRequestOf(chip));
+  }
+
+  @Input() public IsProcessing: boolean = false;
+
+  /**
+   * Set by the list while this in-progress bubble shows streamed reply text rather than a status
+   * line. Rendered as the `streaming` class, which the stylesheet uses to lift the status cap.
+   */
+  @Input() public IsStreaming: boolean = false;
+  /** @deprecated Use {@link IsProcessing}. */
+  @Input() public set isProcessing(value: boolean) {
+    this.IsProcessing = value;
+  }
+  /** @deprecated Use {@link IsProcessing}. */
+  public get isProcessing(): boolean {
+    return this.IsProcessing;
+  }
+  @Input() public Artifact?: MJArtifactEntity;
+
+  /** @deprecated Use {@link Artifact}. */
+  @Input() public set artifact(value: MJArtifactEntity | undefined) {
+    this.Artifact = value;
+  }
+  /** @deprecated Use {@link Artifact}. */
+  public get artifact(): MJArtifactEntity | undefined {
+    return this.Artifact;
+  }
   @Input() public artifactVersion?: MJArtifactVersionEntity;
   /**
    * All distinct artifacts attached to this message, each at its latest version.
    * Preferred over the single `artifact`/`artifactVersion` inputs above (which are
    * retained for backward compatibility and kept pointed at the first entry).
    */
-  @Input() public artifacts: MessageArtifactRef[] = [];
-  @Input() public agentRun: MJAIAgentRunEntityExtended | null = null; // Passed from parent, loaded once per conversation
-  @Input() public userAvatarMap: Map<string, {imageUrl: string | null; iconClass: string | null}> = new Map();
-  @Input() public ratings?: RatingJSON[]; // Pre-loaded ratings from parent (RatingsJSON from query)
-  @Input() public isLastMessage: boolean = false; // Whether this is the last message in the conversation
-  @Input() public attachments: MessageAttachment[] = []; // Attachments for this message
+  @Input() public Artifacts: MessageArtifactRef[] = [];
+
+  /** @deprecated Use {@link Artifacts}. */
+  @Input() public set artifacts(value: MessageArtifactRef[]) {
+    this.Artifacts = value;
+  }
+  /** @deprecated Use {@link Artifacts}. */
+  public get artifacts(): MessageArtifactRef[] {
+    return this.Artifacts;
+  }
+  @Input() public AgentRun: MJAIAgentRunEntityExtended | null = null;
+
+  /** @deprecated Use {@link AgentRun}. */
+  @Input() public set agentRun(value: MJAIAgentRunEntityExtended | null) {
+    this.AgentRun = value;
+  }
+  /** @deprecated Use {@link AgentRun}. */
+  public get agentRun(): MJAIAgentRunEntityExtended | null {
+    return this.AgentRun;
+  } // Passed from parent, loaded once per conversation
+  @Input() public UserAvatarMap: Map<string, {imageUrl: string | null; iconClass: string | null}> = new Map();
+
+  /** @deprecated Use {@link UserAvatarMap}. */
+  @Input() public set userAvatarMap(value: Map<string, {imageUrl: string | null; iconClass: string | null}>) {
+    this.UserAvatarMap = value;
+  }
+  /** @deprecated Use {@link UserAvatarMap}. */
+  public get userAvatarMap(): Map<string, {imageUrl: string | null; iconClass: string | null}> {
+    return this.UserAvatarMap;
+  }
+  @Input() public Ratings?: RatingJSON[];
+
+  /** @deprecated Use {@link Ratings}. */
+  @Input() public set ratings(value: RatingJSON[] | undefined) {
+    this.Ratings = value;
+  }
+  /** @deprecated Use {@link Ratings}. */
+  public get ratings(): RatingJSON[] | undefined {
+    return this.Ratings;
+  } // Pre-loaded ratings from parent (RatingsJSON from query)
+  @Input() public IsLastMessage: boolean = false;
+
+  /** @deprecated Use {@link IsLastMessage}. */
+  @Input() public set isLastMessage(value: boolean) {
+    this.IsLastMessage = value;
+  }
+  /** @deprecated Use {@link IsLastMessage}. */
+  public get isLastMessage(): boolean {
+    return this.IsLastMessage;
+  } // Whether this is the last message in the conversation
+
+  /**
+   * True when this is the most recent message in the timeline (or standalone usage).
+   * Defaults to true so standalone usages never unexpectedly auto-collapse.
+   */
+  @Input() public IsLatestMessage: boolean = true;
+
+  /** Hysteresis threshold (px): only collapse when rendered .message-text exceeds this height. */
+  private static readonly COLLAPSE_TRIGGER_HEIGHT_PX = 220;
+
+  private _isLongMessage = false;
+  private _isTextExpanded = false;
+  private _lastMessageIdForCollapse: string | null = null;
+  private _lastMeasuredDisplayMessage: string | null = null;
+  private _lastMeasuredStatus: string | null = null;
+  private _messageTextElRef?: ElementRef<HTMLElement>;
+  private _messageTextResizeObserver: ResizeObserver | null = null;
+
+  @ViewChild('messageTextEl')
+  private set messageTextEl(ref: ElementRef<HTMLElement> | undefined) {
+    if (this._messageTextElRef === ref) {
+      return;
+    }
+    this._messageTextElRef = ref;
+    this.disconnectMessageTextResizeObserver();
+    if (ref?.nativeElement) {
+      this.measureMessageTextHeight();
+      this.observeMessageTextResize(ref.nativeElement);
+    }
+  }
+  private get messageTextEl(): ElementRef<HTMLElement> | undefined {
+    return this._messageTextElRef;
+  }
+  @Input() public Attachments: MessageAttachment[] = [];
+
+  /** @deprecated Use {@link Attachments}. */
+  @Input() public set attachments(value: MessageAttachment[]) {
+    this.Attachments = value;
+  }
+  /** @deprecated Use {@link Attachments}. */
+  public get attachments(): MessageAttachment[] {
+    return this.Attachments;
+  } // Attachments for this message
 
   /**
    * Artifacts attached to this message whose entity rows have not arrived yet.
@@ -128,7 +547,16 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * is still loading an image, both render at once. Entries whose artifact has since loaded are
    * filtered out by {@link pendingArtifactPlaceholders}.
    */
-  @Input() public pendingArtifacts: readonly MessagePendingArtifactRef[] = [];
+  @Input() public PendingArtifacts: readonly MessagePendingArtifactRef[] = [];
+
+  /** @deprecated Use {@link PendingArtifacts}. */
+  @Input() public set pendingArtifacts(value: readonly MessagePendingArtifactRef[]) {
+    this.PendingArtifacts = value;
+  }
+  /** @deprecated Use {@link PendingArtifacts}. */
+  public get pendingArtifacts(): readonly MessagePendingArtifactRef[] {
+    return this.PendingArtifacts;
+  }
 
   /**
    * Optional additive per-message slot template (forwarded from chat-area's
@@ -136,62 +564,352 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * content, before attachments. Receives the message as `$implicit` + a named
    * `message` context binding. Null when no consumer template is projected.
    */
-  @Input() public messageExtraTemplate: TemplateRef<unknown> | null = null;
+  @Input() public MessageExtraTemplate: TemplateRef<unknown> | null = null;
+
+  /** @deprecated Use {@link MessageExtraTemplate}. */
+  @Input() public set messageExtraTemplate(value: TemplateRef<unknown> | null) {
+    this.MessageExtraTemplate = value;
+  }
+  /** @deprecated Use {@link MessageExtraTemplate}. */
+  public get messageExtraTemplate(): TemplateRef<unknown> | null {
+    return this.MessageExtraTemplate;
+  }
 
   // --- Host-level feature gates (forwarded from mj-conversation-chat-area) ---
   // All default true so existing consumers are unaffected; set false to remove
   // the affordance entirely (the control is not rendered, not merely disabled).
   /** Show the per-message agent run-detail grid (run ID, step/token counts, $ cost). */
-  @Input() public showAgentRunDetails: boolean = true;
+  @Input() public ShowAgentRunDetails: boolean = true;
+
+  /** @deprecated Use {@link ShowAgentRunDetails}. */
+  @Input() public set showAgentRunDetails(value: boolean) {
+    this.ShowAgentRunDetails = value;
+  }
+  /** @deprecated Use {@link ShowAgentRunDetails}. */
+  public get showAgentRunDetails(): boolean {
+    return this.ShowAgentRunDetails;
+  }
   /** Show the per-message reaction buttons (like / comment). */
-  @Input() public showReactions: boolean = true;
+  @Input() public ShowReactions: boolean = true;
+
+  /** @deprecated Use {@link ShowReactions}. */
+  @Input() public set showReactions(value: boolean) {
+    this.ShowReactions = value;
+  }
+  /** @deprecated Use {@link ShowReactions}. */
+  public get showReactions(): boolean {
+    return this.ShowReactions;
+  }
   /** Show the per-message thumbs rating control on completed AI messages. */
-  @Input() public showMessageRating: boolean = true;
+  @Input() public ShowMessageRating: boolean = true;
+
+  /** Show the Cited Sources footer bar beneath AI messages that cite records. */
+  @Input() public ShowCitedSources: boolean = true;
+
+  /**
+   * Transform `[[Entity|ID|Label]]` and `@{type:"record",...}` citation tokens into
+   * inline clickable chips inside the message body. Set to `false` to keep inline prose
+   * clean while still optionally rendering the bottom Cited Sources bar.
+   */
+  @Input() public EnableInlineCitations: boolean = true;
+
+  /**
+   * Optional per-message hook to filter, reorder, relabel, or append custom/structured
+   * citations (records, artifacts, or external URLs) before rendering the Cited Sources bar.
+   */
+  @Input() public CitationTransform?: MJChatCitationTransform;
+
+  /**
+   * Optional custom template replacing the entire `<mj-cited-sources-bar>` footer
+   * (forwarded from `mjChatSlot="citedSources"`).
+   */
+  @Input() public CitedSourcesTemplate: TemplateRef<unknown> | null = null;
+
+  /**
+   * Optional custom template for each individual source pill inside `<mj-cited-sources-bar>`
+   * (forwarded from `mjChatSlot="citedSourcePill"`).
+   */
+  @Input() public CitedSourcePillTemplate: TemplateRef<unknown> | null = null;
+
+  /** @deprecated Use {@link ShowMessageRating}. */
+  @Input() public set showMessageRating(value: boolean) {
+    this.ShowMessageRating = value;
+  }
+  /** @deprecated Use {@link ShowMessageRating}. */
+  public get showMessageRating(): boolean {
+    return this.ShowMessageRating;
+  }
   /** Allow pinning messages (the per-message pin button). */
-  @Input() public allowPinning: boolean = true;
+  @Input() public AllowPinning: boolean = true;
+
+  /** @deprecated Use {@link AllowPinning}. */
+  @Input() public set allowPinning(value: boolean) {
+    this.AllowPinning = value;
+  }
+  /** @deprecated Use {@link AllowPinning}. */
+  public get allowPinning(): boolean {
+    return this.AllowPinning;
+  }
   /** Allow editing the user's own messages (the per-message edit button). */
-  @Input() public allowMessageEdit: boolean = true;
+  @Input() public AllowMessageEdit: boolean = true;
+
+  /** @deprecated Use {@link AllowMessageEdit}. */
+  @Input() public set allowMessageEdit(value: boolean) {
+    this.AllowMessageEdit = value;
+  }
+  /** @deprecated Use {@link AllowMessageEdit}. */
+  public get allowMessageEdit(): boolean {
+    return this.AllowMessageEdit;
+  }
   /** Allow deleting the user's own messages (the per-message delete button). */
-  @Input() public allowMessageDelete: boolean = true;
+  @Input() public AllowMessageDelete: boolean = true;
+
+  /** @deprecated Use {@link AllowMessageDelete}. */
+  @Input() public set allowMessageDelete(value: boolean) {
+    this.AllowMessageDelete = value;
+  }
+  /** @deprecated Use {@link AllowMessageDelete}. */
+  public get allowMessageDelete(): boolean {
+    return this.AllowMessageDelete;
+  }
+  /** Hides the response form and actionable commands on this message. */
+  @Input() public ReadOnly = false;
+
+  /**
+   * Whether the Stop control is offered on an in-progress agent reply, and the Continue control on
+   * a stopped one. A host can turn stopping off for a surface without making the conversation
+   * read-only. Default true.
+   */
+  @Input() public AllowStopRun = true;
+
+  /**
+   * How many agent replies are in flight in the open view. The per-reply Stop control is offered
+   * only above one: with a single run the composer's send slot is the stop control, so a pill here
+   * would be a second control for the same thing. With several runs the pill is the only way to
+   * say which one, and the composer stops them all.
+   */
+  @Input() public InFlightCount = 0;
+
+  /**
+   * Whether the viewer may stop this reply's run. The host decides from who started it: a user
+   * stops their own runs, the conversation's owner stops any. Default true.
+   */
+  @Input() public StopAllowed = true;
+
+  /**
+   * Whether inline markdown links in message text open in a new browser tab (`target="_blank"`).
+   * In-page fragment links (`#heading`) and `mailto:` / `tel:` / `sms:` links stay in the
+   * current tab. Default `true`.
+   */
+  @Input() public OpenLinksInNewTab: boolean = true;
   /** Host override for the AI message display name (white-label persona). Null = the agent record's name. */
-  @Input() public assistantDisplayName: string | null = null;
+  @Input() public AssistantDisplayName: string | null = null;
+
+  /** @deprecated Use {@link AssistantDisplayName}. */
+  @Input() public set assistantDisplayName(value: string | null) {
+    this.AssistantDisplayName = value;
+  }
+  /** @deprecated Use {@link AssistantDisplayName}. */
+  public get assistantDisplayName(): string | null {
+    return this.AssistantDisplayName;
+  }
   /** Host image URL for the AI message avatar. Null = the agent's Font Awesome icon. */
   @Input()
-  public set assistantAvatarUrl(value: string | null) {
+  public set AssistantAvatarUrl(value: string | null) {
     if (value !== this._assistantAvatarUrl) {
       this._assistantAvatarUrl = value;
       // A new URL gets a fresh chance even if the previous one 404'd.
-      this.assistantAvatarFailed = false;
+      this.AssistantAvatarFailed = false;
     }
   }
-  public get assistantAvatarUrl(): string | null {
+  public get AssistantAvatarUrl(): string | null {
     return this._assistantAvatarUrl;
+  }
+
+  /** @deprecated Use {@link AssistantAvatarUrl}. */
+  public get assistantAvatarUrl(): string | null {
+    return this.AssistantAvatarUrl;
+  }
+  /** @deprecated Use {@link AssistantAvatarUrl}. */
+  @Input() public set assistantAvatarUrl(value: string | null) {
+    this.AssistantAvatarUrl = value;
   }
   private _assistantAvatarUrl: string | null = null;
 
   /** The last assistantAvatarUrl failed to load — fall back to the icon branch. */
-  public assistantAvatarFailed = false;
+  public AssistantAvatarFailed = false;
 
-  /** The avatar image URL actually rendered: trimmed, and null after a load error
-   *  so a broken/whitespace URL degrades to the agent icon instead of a broken-image glyph. */
-  public get effectiveAssistantAvatarUrl(): string | null {
-    if (this.assistantAvatarFailed) return null;
-    const url = this._assistantAvatarUrl?.trim();
-    return url ? url : null;
+  /** @deprecated Use {@link AssistantAvatarFailed}. */
+  public get assistantAvatarFailed() {
+    return this.AssistantAvatarFailed;
+  }
+  /** @deprecated Use {@link AssistantAvatarFailed}. */
+  public set assistantAvatarFailed(value) {
+    this.AssistantAvatarFailed = value;
   }
 
-  @Output() public editClicked = new EventEmitter<MJConversationDetailEntity>();
-  @Output() public deleteClicked = new EventEmitter<MJConversationDetailEntity>();
-  @Output() public retryClicked = new EventEmitter<MJConversationDetailEntity>();
-  @Output() public testFeedbackClicked = new EventEmitter<MJConversationDetailEntity>();
-  @Output() public artifactClicked = new EventEmitter<{artifactId: string; versionId?: string}>();
-  @Output() public artifactActionPerformed = new EventEmitter<{action: string; artifactId: string}>();
-  @Output() public messageEdited = new EventEmitter<MJConversationDetailEntity>();
-  @Output() public openEntityRecord = new EventEmitter<{entityName: string; compositeKey: CompositeKey}>();
-  @Output() public suggestedResponseSelected = new EventEmitter<{text: string; customInput?: string}>();
-  @Output() public attachmentClicked = new EventEmitter<MessageAttachment>();
-  @Output() public diagnosticRequested = new EventEmitter<string>(); // emits messageId on Shift+Click
-  @Output() public messagePinToggled = new EventEmitter<MJConversationDetailEntity>();
+  /** The avatar image URL actually rendered: host override -> agent LogoURL ->
+   *  default Persona PreviewImageURL, and null after a load error so a broken/whitespace
+   *  URL degrades cleanly to the agent icon instead of a broken-image glyph. */
+  public get EffectiveAssistantAvatarUrl(): string | null {
+    if (this.AssistantAvatarFailed) return null;
+    const hostUrl = this._assistantAvatarUrl?.trim();
+    if (hostUrl) return hostUrl;
+    if (!this.IsAIMessage) return null;
+    const agentID = this.message?.AgentID;
+    if (!agentID) return null;
+    const agent = AIEngineBase.Instance.ReadableAgents.find(a => UUIDsEqual(a.ID, agentID));
+    const logoUrl = agent?.LogoURL?.trim();
+    if (logoUrl) return logoUrl;
+    if (typeof AIEngineBase.Instance.ResolveAgentPersona === 'function') {
+      const personaUrl = AIEngineBase.Instance.ResolveAgentPersona(agentID)?.Persona?.PreviewImageURL?.trim();
+      if (personaUrl) return personaUrl;
+    }
+    return null;
+  }
+
+  /** @deprecated Use {@link EffectiveAssistantAvatarUrl}. */
+  public get effectiveAssistantAvatarUrl(): string | null {
+    return this.EffectiveAssistantAvatarUrl;
+  }
+
+  @Output() public EditClicked = new EventEmitter<MJConversationDetailEntity>();
+
+  /**
+   * @deprecated Use {@link EditClicked}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (editClicked) keeps working. Must stay AFTER EditClicked: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public editClicked = this.EditClicked;
+  @Output() public DeleteClicked = new EventEmitter<MJConversationDetailEntity>();
+
+  /**
+   * @deprecated Use {@link DeleteClicked}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (deleteClicked) keeps working. Must stay AFTER DeleteClicked: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public deleteClicked = this.DeleteClicked;
+  /** Emits this AI reply when the user asks for a new one; the host regenerates it on a new branch. */
+  @Output() public RegenerateRequested = new EventEmitter<MJConversationDetailEntity>();
+
+  /**
+   * @deprecated Use {@link RegenerateRequested}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (RetryClicked) keeps working. Must stay AFTER RegenerateRequested: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public RetryClicked = this.RegenerateRequested;
+
+  /**
+   * @deprecated Use {@link RegenerateRequested}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (retryClicked) keeps working. Must stay AFTER RetryClicked: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public retryClicked = this.RetryClicked;
+  @Output() public TestFeedbackClicked = new EventEmitter<MJConversationDetailEntity>();
+
+  /**
+   * @deprecated Use {@link TestFeedbackClicked}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (testFeedbackClicked) keeps working. Must stay AFTER TestFeedbackClicked: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public testFeedbackClicked = this.TestFeedbackClicked;
+  @Output() public ArtifactClicked = new EventEmitter<{artifactId: string; versionId?: string}>();
+
+  /**
+   * @deprecated Use {@link ArtifactClicked}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (artifactClicked) keeps working. Must stay AFTER ArtifactClicked: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public artifactClicked = this.ArtifactClicked;
+  @Output() public ArtifactActionPerformed = new EventEmitter<{action: string; artifactId: string}>();
+
+  /**
+   * @deprecated Use {@link ArtifactActionPerformed}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (artifactActionPerformed) keeps working. Must stay AFTER ArtifactActionPerformed: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public artifactActionPerformed = this.ArtifactActionPerformed;
+  @Output() public MessageEdited = new EventEmitter<MJConversationDetailEntity>();
+
+  /**
+   * @deprecated Use {@link MessageEdited}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (messageEdited) keeps working. Must stay AFTER MessageEdited: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public messageEdited = this.MessageEdited;
+  @Output() public OpenEntityRecord = new EventEmitter<{entityName: string; compositeKey: CompositeKey}>();
+
+  /**
+   * @deprecated Use {@link OpenEntityRecord}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (openEntityRecord) keeps working. Must stay AFTER OpenEntityRecord: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public openEntityRecord = this.OpenEntityRecord;
+  @Output() public SuggestedResponseSelected = new EventEmitter<{text: string; customInput?: string}>();
+
+  /**
+   * @deprecated Use {@link SuggestedResponseSelected}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (suggestedResponseSelected) keeps working. Must stay AFTER SuggestedResponseSelected: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public suggestedResponseSelected = this.SuggestedResponseSelected;
+  @Output() public AttachmentClicked = new EventEmitter<MessageAttachment>();
+
+  /**
+   * @deprecated Use {@link AttachmentClicked}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (attachmentClicked) keeps working. Must stay AFTER AttachmentClicked: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public attachmentClicked = this.AttachmentClicked;
+  @Output() public DiagnosticRequested = new EventEmitter<string>();
+
+  /**
+   * @deprecated Use {@link DiagnosticRequested}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (diagnosticRequested) keeps working. Must stay AFTER DiagnosticRequested: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public diagnosticRequested = this.DiagnosticRequested; // emits messageId on Shift+Click
+  @Output() public MessagePinToggled = new EventEmitter<MJConversationDetailEntity>();
+
+  /**
+   * @deprecated Use {@link MessagePinToggled}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (messagePinToggled) keeps working. Must stay AFTER MessagePinToggled: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public messagePinToggled = this.MessagePinToggled;
+
+  /**
+   * Raised when this message's run has gone quiet long enough that the displayed state may be
+   * fiction (MJ #4222). The parent answers by re-reading durable state; if the run really is alive
+   * its heartbeat advances and the pill returns to 'live' on the next tick.
+   */
+  @Output() public LivenessCheckRequested = new EventEmitter<string>(); // emits messageId
 
   /**
    * Cancelable — fired BEFORE the response form's values are sent back as a new
@@ -201,21 +919,129 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * NOT fired and `suggestedResponseSelected` is NOT emitted.
    * Follows MJ's established Before/After cancelable event pattern.
    */
-  @Output() public beforeResponseFormSubmitted = new EventEmitter<BeforeResponseFormSubmittedEventArgs>();
+  @Output() public BeforeResponseFormSubmitted = new EventEmitter<BeforeResponseFormSubmittedEventArgs>();
+
+  /**
+   * @deprecated Use {@link BeforeResponseFormSubmitted}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (beforeResponseFormSubmitted) keeps working. Must stay AFTER BeforeResponseFormSubmitted: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public beforeResponseFormSubmitted = this.BeforeResponseFormSubmitted;
 
   /**
    * Fired AFTER the response form's values have been submitted. Carries the form id
    * (using the message ID as a stable per-message identifier) and the submitted
    * values map. Not fired when {@link beforeResponseFormSubmitted} was canceled.
    */
-  @Output() public afterResponseFormSubmitted = new EventEmitter<AfterResponseFormSubmittedEventArgs>();
+  @Output() public AfterResponseFormSubmitted = new EventEmitter<AfterResponseFormSubmittedEventArgs>();
+
+  /**
+   * @deprecated Use {@link AfterResponseFormSubmitted}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (afterResponseFormSubmitted) keeps working. Must stay AFTER AfterResponseFormSubmitted: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() public afterResponseFormSubmitted = this.AfterResponseFormSubmitted;
+  /** Emits the edited text of this message; the host saves it as a new fork. */
+  @Output() public EditResendRequested = new EventEmitter<{ Message: MJConversationDetailEntity; NewText: string }>();
+  /** "Fork from here" was clicked. */
+  @Output() public ForkRequested = new EventEmitter<MJConversationDetailEntity>();
+
+  /**
+   * Fired BEFORE a stop is requested, when the person clicks Stop on this in-progress agent
+   * reply. Listeners may set `event.Cancel = true` to keep the run going; the control then
+   * stays available and nothing else happens. Carries the reply's detail id and the run id
+   * when the chat has seen the run row.
+   */
+  @Output() public BeforeStopClicked = new EventEmitter<BeforeStopClickedEventArgs>();
+
+  /**
+   * Fired when a stop was requested and no `BeforeStopClicked` listener canceled it. Carries
+   * the reply's conversation detail; the host resolves the run behind it, stops it, and fires
+   * its `AfterStopClicked` with the outcome.
+   */
+  @Output() public StopRequested = new EventEmitter<MJConversationDetailEntity>();
+
+  /**
+   * Fired when the user clicks the Task Graph button on the inline workflow card to view
+   * the visual `<mj-task-graph-run-view>` flowchart in the conversation's right-side panel.
+   */
+  @Output() public TaskGraphPanelRequested = new EventEmitter<{
+    parentTaskId: string;
+    workflowTitle: string;
+    workflowName: string;
+    isRunning: boolean;
+  }>();
+
+  /** @deprecated Use {@link TaskGraphPanelRequested}. */
+  @Output() public taskGraphPanelRequested = this.TaskGraphPanelRequested;
+
+  /**
+   * Fired when the user clicks the Workflow Context Header chip to jump to the originating
+   * workflow message (`message.ParentID`). Allows the virtualized message list / chat area to
+   * materialize off-screen messages before scrolling and highlighting.
+   */
+  @Output() public ScrollToMessageRequested = new EventEmitter<string>();
+
+  /** @deprecated Use {@link ScrollToMessageRequested}. */
+  @Output() public scrollToMessageRequested = this.ScrollToMessageRequested;
+
+  /**
+   * True from the moment Stop was clicked until the message leaves In-Progress, so the button
+   * reads "Stopping…" and cannot be clicked twice while the server catches up. Falls back to
+   * false after {@link STOP_RETRY_AFTER_MS} if the run is still going, so a stop that did not
+   * take (the row write was refused, the owning process is gone) can be tried again.
+   */
+  public IsStopping = false;
+  private _stopRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   private _loadTime: number = Date.now();
   private _elapsedTimeInterval: any = null;
-  public _elapsedTimeFormatted: string = '0:00';
-  public _agentRunDurationFormatted: string = '0:00';
-  public isEditing: boolean = false;
-  public editedText: string = '';
+  /** Set in ngOnDestroy so async work that settles afterwards cannot re-arm the elapsed-time interval. */
+  private _isDestroyed = false;
+  public ElapsedTimeFormatted: string = '0:00';
+
+  /** @deprecated Use {@link ElapsedTimeFormatted}. */
+  public get _elapsedTimeFormatted(): string {
+    return this.ElapsedTimeFormatted;
+  }
+  /** @deprecated Use {@link ElapsedTimeFormatted}. */
+  public set _elapsedTimeFormatted(value: string) {
+    this.ElapsedTimeFormatted = value;
+  }
+  public AgentRunDurationFormatted: string = '0:00';
+
+  /** @deprecated Use {@link AgentRunDurationFormatted}. */
+  public get _agentRunDurationFormatted(): string {
+    return this.AgentRunDurationFormatted;
+  }
+  /** @deprecated Use {@link AgentRunDurationFormatted}. */
+  public set _agentRunDurationFormatted(value: string) {
+    this.AgentRunDurationFormatted = value;
+  }
+  public IsEditing: boolean = false;
+
+  /** @deprecated Use {@link IsEditing}. */
+  public get isEditing(): boolean {
+    return this.IsEditing;
+  }
+  /** @deprecated Use {@link IsEditing}. */
+  public set isEditing(value: boolean) {
+    this.IsEditing = value;
+  }
+  public EditedText: string = '';
+
+  /** @deprecated Use {@link EditedText}. */
+  public get editedText(): string {
+    return this.EditedText;
+  }
+  /** @deprecated Use {@link EditedText}. */
+  public set editedText(value: string) {
+    this.EditedText = value;
+  }
   private originalText: string = '';
 
   // Track previous status for DoCheck comparison
@@ -231,15 +1057,63 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   private _messageClasses: string = 'message-item';
   private _stableDisplayMessage: string = '';
   private _stableIsInProgressAIMessage: boolean = false;
+  private _stableLivenessState: MessageLivenessState = 'live';
+  /** When this component started watching the current run. Bounds the server-clock comparison. */
+  private _livenessWatchStart: number = Date.now();
+  /** Last time a re-check was requested, so a quiet run asks once per window, not once per second. */
+  private _lastLivenessRequestAt: number = 0;
 
   // Agent run details
-  public isAgentDetailsExpanded: boolean = false;
-  public detailTasks: MJTaskEntity[] = [];
+  public IsAgentDetailsExpanded: boolean = false;
+
+  /** @deprecated Use {@link IsAgentDetailsExpanded}. */
+  public get isAgentDetailsExpanded(): boolean {
+    return this.IsAgentDetailsExpanded;
+  }
+  /** @deprecated Use {@link IsAgentDetailsExpanded}. */
+  public set isAgentDetailsExpanded(value: boolean) {
+    this.IsAgentDetailsExpanded = value;
+  }
+  public DetailTasks: MJTaskEntity[] = [];
+
+  /** @deprecated Use {@link DetailTasks}. */
+  public get detailTasks(): MJTaskEntity[] {
+    return this.DetailTasks;
+  }
+  /** @deprecated Use {@link DetailTasks}. */
+  public set detailTasks(value: MJTaskEntity[]) {
+    this.DetailTasks = value;
+  }
   private tasksLoaded: boolean = false;
+  private _tasksLoadInFlight: boolean = false;
+  private _tasksReloadQueued: boolean = false;
+  private _taskGraphSub: Subscription | null = null;
+  private _taskPollCounter: number = 0;
+  public WorkflowElapsedFormatted: string = '0:00';
+  public ExpandedWorkflowStepIds = new Set<string>();
+  /**
+   * When this message is a bottom continuation reply (`this.message.ParentID` points to the
+   * originating workflow message), holds the root `MJ: Tasks` row for that workflow so the UI
+   * can render a relational Workflow Context Header without string-parsing.
+   */
+  public OriginatingWorkflowTask: MJTaskEntity | null = null;
 
   // Memoization for mention parsing to prevent repeated parsing on change detection
   private _cachedDisplayMessage: string = '';
-  private _cachedMessageText: string = '';
+  /** The raw Message the cached display text was computed from. */
+  private _cachedRawText: string = '';
+  private _cachedHadHandoff: boolean = false;
+  private _cachedEnableInlineCitations: boolean = true;
+  /** Memoized deduplicated (and optionally transformed) citations for the current message. */
+  private _cachedCitationsRawText: string = '';
+  private _cachedCitationsMessage: MJConversationDetailEntity | null = null;
+  private _cachedCitationsTransform: MJChatCitationTransform | undefined = undefined;
+  private _cachedCitations: readonly MessageCitation[] = [];
+
+  /** Stable bound callback handed to projected `citedSources` templates so they can invoke default navigation. */
+  public readonly OpenCitationBound = (citation: MessageCitation): void => {
+    this.OnCitedSourceClicked(citation);
+  };
 
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocomplete = MentionAutocompleteService.Instance;
@@ -267,14 +1141,45 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     // matching the pre-PR-2 behavior of the previous hardcoded check.
     void this.agentService.getConversationManagerAgent();
 
+    // Auto-load associated workflow tasks for AI messages so the inline workflow
+    // execution card renders immediately without requiring the user to open the gear icon.
+    if (this.IsAIMessage && this.message?.ID) {
+      void this.loadTasks();
+      this.subscribeToTaskGraphEvents();
+    }
+
     // Execute automatic commands if present
     await this.executeAutomaticCommands();
   }
 
+  private subscribeToTaskGraphEvents(): void {
+    if (this._taskGraphSub) {
+      return;
+    }
+    this._taskGraphSub = ConversationsRuntime.Instance.Streaming.TaskGraphEvents$.subscribe((evt) => {
+      if (!this.IsAIMessage || !this.message?.ID) {
+        return;
+      }
+      const matchesMessage = evt.conversationDetailId && UUIDsEqual(evt.conversationDetailId, this.message.ID);
+      const matchesTask =
+        this.DetailTasks.length > 0 &&
+        this.DetailTasks.some(
+          (t) =>
+            (evt.ParentTaskID && (UUIDsEqual(t.ID, evt.ParentTaskID) || UUIDsEqual(t.ParentID, evt.ParentTaskID))) ||
+            (evt.TaskID && UUIDsEqual(t.ID, evt.TaskID))
+        );
+      if (matchesMessage || matchesTask || (this.DetailTasks.length === 0 && this.IsLastMessageInConversation)) {
+        void this.loadTasks();
+      }
+    });
+  }
+
   ngOnChanges(_changes: SimpleChanges) {
-    // No longer need to manage timer for agentRun changes
-    // Parent's 1-second timer + agentRunDuration getter handles all agent run timing
-    // Component's timer only runs for temporary messages (handled in ngAfterViewInit)
+    // Reload tasks if message ID is present on an AI message and hasn't loaded yet
+    if (this.IsAIMessage && this.message?.ID && !this.tasksLoaded) {
+      void this.loadTasks();
+      this.subscribeToTaskGraphEvents();
+    }
   }
 
   /**
@@ -291,10 +1196,12 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
 
     // Check if status changed from non-Complete to Complete
     if (this._previousMessageStatus !== 'Complete' && currentStatus === 'Complete') {
-      // Stop the elapsed time interval
-      if (this._elapsedTimeInterval !== null) {
-        clearInterval(this._elapsedTimeInterval);
-        this._elapsedTimeInterval = null;
+      // When an AI turn finishes, check if it submitted a durable task graph for this message
+      if (this.IsAIMessage && this.message.ID) {
+        void this.loadTasks();
+      }
+      if (!this.HasActiveWorkflowTasks) {
+        this.stopElapsedTimeUpdater();
       }
 
       // Force immediate synchronous change detection for dynamically created components
@@ -306,12 +1213,165 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     // Update previous status for next check
     this._previousMessageStatus = currentStatus;
 
+    // Once the run has ended (stopped or otherwise) the Stop control is gone; clear the
+    // "stopping" state so a later in-progress message on this item starts clean.
+    if (currentStatus !== 'In-Progress' && this.IsStopping) {
+      this.IsStopping = false;
+      this.clearStopRetryTimer();
+    }
+
     // Rebuild cached values so they're stable during Angular's check/verify cycle.
     // ngDoCheck runs once per CD pass but NOT during the dev-mode verify pass, so
     // snapshotting here produces values that don't change between the two reads.
     this._messageClasses = this.buildMessageClasses();
-    this._stableIsInProgressAIMessage = this.isAIMessage && currentStatus === 'In-Progress';
+    this._stableIsInProgressAIMessage = this.IsAIMessage && currentStatus === 'In-Progress';
     this._stableDisplayMessage = this.computeDisplayMessage();
+
+    const currentMessageId = this.message.ID ?? null;
+    if (currentMessageId !== this._lastMessageIdForCollapse) {
+      this._lastMessageIdForCollapse = currentMessageId;
+      this._isTextExpanded = false;
+      this._isLongMessage = false;
+      this._lastMeasuredDisplayMessage = null;
+      this._lastMeasuredStatus = null;
+    }
+
+    if (
+      this._messageTextElRef?.nativeElement &&
+      (this._lastMeasuredDisplayMessage !== this._stableDisplayMessage ||
+        this._lastMeasuredStatus !== (currentStatus ?? null))
+    ) {
+      this.measureMessageTextHeight();
+    }
+
+    // Nothing in flight means nothing to watch — restart the clock so a run that begins later is
+    // measured from when it began, not from when this component was created.
+    const inFlight = this.isLivenessInFlight();
+    const needsTimer = inFlight || this.HasActiveWorkflowTasks;
+    this.refreshLivenessState();
+
+    // Re-arm the elapsed timer here, not only in ngAfterViewInit. A message that becomes
+    // in-progress AFTER the view initialised — the common case, since the row is rendered before
+    // the agent starts — otherwise never got an interval, so its pill never ticked and its liveness
+    // state was never recomputed on a schedule.
+    if (needsTimer && this._elapsedTimeInterval === null) {
+      this.startElapsedTimeUpdater();
+    } else if (!needsTimer) {
+      this.stopElapsedTimeUpdater();
+    }
+  }
+
+  /** Whether something is still running for this message, read live rather than from a cache. */
+  private isLivenessInFlight(): boolean {
+    return (this.IsAIMessage && this.message?.Status === 'In-Progress') || this.IsAgentRunActive;
+  }
+
+  /**
+   * Recompute the liveness state, and ask the host to re-read durable state when it has degraded.
+   *
+   * Called from ngDoCheck AND from the one-second timer, and the timer path is the load-bearing
+   * one. `ChangeDetectorRef.detectChanges()` re-renders this view but does NOT re-invoke this
+   * component's own `ngDoCheck` — that runs only when an ancestor's change detection reaches this
+   * node. During the outage this exists to report, nothing triggers an ancestor pass, so a state
+   * computed only in `ngDoCheck` freezes at 'live' and the pill keeps counting as though healthy.
+   */
+  private refreshLivenessState(): void {
+    if (!this.isLivenessInFlight()) {
+      // Nothing in flight means nothing to watch — restart the clock so a run that begins later is
+      // measured from when it began, not from when this component was created.
+      this._livenessWatchStart = Date.now();
+      this._stableLivenessState = 'live';
+      return;
+    }
+
+    this._stableLivenessState = this.computeLivenessState();
+    if (this._stableLivenessState !== 'live') {
+      this.requestLivenessCheck();
+    }
+  }
+
+  /**
+   * Classify how much the displayed progress can still be trusted.
+   *
+   * Only meaningful while something is in flight; a finished message is always reported `live`.
+   */
+  private computeLivenessState(): MessageLivenessState {
+    if (!this.isLivenessInFlight()) {
+      return 'live';
+    }
+
+    const silence = this.runSilenceMs();
+    if (silence >= LIVENESS_STALLED_MS) {
+      return 'stalled';
+    }
+    if (silence >= LIVENESS_CHECKING_MS) {
+      return 'checking';
+    }
+    return 'live';
+  }
+
+  /**
+   * How long the server has been silent about this run, in milliseconds.
+   *
+   * The primary signal is the browser time at which the last push frame for the run, or for this
+   * message, arrived (progress, streamed content, or the server's 60s liveness pulse). Frames that
+   * name the message cover a row with no MJ agent run, such as one written by a host's own turn
+   * handler. The run's own
+   * `LastHeartbeatAt` / `__mj_UpdatedAt` count too, but on the healthy path they are frozen at the
+   * start time: progress frames carry the server's in-memory entity, which is not saved mid-run.
+   * They matter when the run was re-read from the database.
+   *
+   * Server stamps are on the DATABASE clock and compared against the browser's, so the result is
+   * bounded by how long this component has actually been watching: we can never claim more silence
+   * than we have observed. A browser clock running fast cannot invent a stall.
+   */
+  private runSilenceMs(): number {
+    const now = Date.now();
+    const watching = Math.max(0, now - this._livenessWatchStart);
+
+    const stamps = [this.AgentRun?.LastHeartbeatAt, this.AgentRun?.__mj_UpdatedAt]
+      .filter((d): d is Date => d != null)
+      .map(d => new Date(d).getTime())
+      .filter(t => !Number.isNaN(t));
+
+    const streaming = ConversationsRuntime.Instance.Streaming;
+    const heard = [
+      this.AgentRun?.ID ? streaming.LastHeardFromRun(this.AgentRun.ID) : undefined,
+      this.message?.ID ? streaming.LastHeardForMessage(this.message.ID) : undefined,
+    ];
+    for (const t of heard) {
+      if (t != null) {
+        stamps.push(t);
+      }
+    }
+
+    if (stamps.length === 0) {
+      // No run row yet, or one carrying no timestamps. Our own watch time is all we have.
+      return watching;
+    }
+
+    const serverSilence = now - Math.max(...stamps);
+    return Math.max(0, Math.min(serverSilence, watching));
+  }
+
+  /**
+   * Ask the parent to re-read durable state for this message, at most once per window.
+   *
+   * This closes the loop with the reconciliation triggers: those fire on transport events, and this
+   * one fires on the symptom itself — a run that has simply gone quiet, with no event to notice.
+   */
+  private requestLivenessCheck(): void {
+    const now = Date.now();
+    if (now - this._lastLivenessRequestAt < LIVENESS_RECHECK_THROTTLE_MS) {
+      return;
+    }
+    this._lastLivenessRequestAt = now;
+    this.LivenessCheckRequested.emit(this.message.ID);
+  }
+
+  /** How much the displayed progress can still be trusted. See {@link MessageLivenessState}. */
+  public get LivenessState(): MessageLivenessState {
+    return this._stableLivenessState;
   }
 
   ngAfterViewInit() {
@@ -323,13 +1383,79 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       this._loadTime = Date.now();
     }
     this.startElapsedTimeUpdater();
+    this.measureMessageTextHeight();
     this.cdRef.detectChanges();
   }
 
   ngOnDestroy() {
-    if (this._elapsedTimeInterval !== null) {
-      clearInterval(this._elapsedTimeInterval);
-      this._elapsedTimeInterval = null;
+    this._isDestroyed = true;
+    this.stopElapsedTimeUpdater();
+    this.clearStopRetryTimer();
+    this.disconnectMessageTextResizeObserver();
+    if (this._taskGraphSub) {
+      this._taskGraphSub.unsubscribe();
+      this._taskGraphSub = null;
+    }
+  }
+
+  /** True when this settled, non-latest message exceeds the collapse height threshold. */
+  public get CanCollapseText(): boolean {
+    return !this.IsLatestMessage
+      && !this.IsStreaming
+      && this.MessageStatus !== 'In-Progress'
+      && !this.IsHandedOffTargetJoining
+      && !this.isEditing
+      && this._isLongMessage;
+  }
+
+  /** True when the message text is currently clipped to its collapsed max-height. */
+  public get IsTextCollapsed(): boolean {
+    return this.CanCollapseText && !this._isTextExpanded;
+  }
+
+  /** True when the Show more / Show less toggle button should be rendered. */
+  public get ShowCollapseToggle(): boolean {
+    return this.CanCollapseText;
+  }
+
+  /** Toggles between collapsed and expanded presentation for a long non-latest message. */
+  public ToggleTextExpanded(): void {
+    this._isTextExpanded = !this._isTextExpanded;
+    this.cdRef.detectChanges();
+  }
+
+  private measureMessageTextHeight(): boolean {
+    const el = this._messageTextElRef?.nativeElement;
+    if (!el) {
+      return false;
+    }
+    this._lastMeasuredDisplayMessage = this._stableDisplayMessage ?? this.displayMessage;
+    this._lastMeasuredStatus = this.message?.Status ?? null;
+    const nextIsLong = el.scrollHeight > MessageItemComponent.COLLAPSE_TRIGGER_HEIGHT_PX;
+    if (nextIsLong !== this._isLongMessage) {
+      this._isLongMessage = nextIsLong;
+      this.cdRef.markForCheck();
+      return true;
+    }
+    return false;
+  }
+
+  private observeMessageTextResize(el: HTMLElement): void {
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    this._messageTextResizeObserver = new ResizeObserver(() => {
+      if (this.measureMessageTextHeight()) {
+        this.cdRef.detectChanges();
+      }
+    });
+    this._messageTextResizeObserver.observe(el);
+  }
+
+  private disconnectMessageTextResizeObserver(): void {
+    if (this._messageTextResizeObserver) {
+      this._messageTextResizeObserver.disconnect();
+      this._messageTextResizeObserver = null;
     }
   }
 
@@ -339,7 +1465,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * can dump live streaming state to the browser console — useful for debugging
    * stuck or forever-spinning conversations without any code changes.
    */
-  public onMessageBubbleClick(event: MouseEvent): void {
+  public OnMessageBubbleClick(event: MouseEvent): void {
     const recordBadge = (event.target as HTMLElement | null)?.closest?.('.mention-badge.record') as HTMLElement | null;
     if (recordBadge) {
       event.preventDefault();
@@ -347,48 +1473,134 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       this.openRecordLinkBadge(recordBadge);
       return;
     }
-    if (!event.shiftKey || !this.isAIMessage) return;
+    if (!event.shiftKey || !this.IsAIMessage) return;
     event.preventDefault();
     event.stopPropagation();
-    this.diagnosticRequested.emit(this.message.ID);
+    this.DiagnosticRequested.emit(this.message.ID);
+  }
+
+  /** @deprecated Use {@link OnMessageBubbleClick}. */
+  public onMessageBubbleClick(event: MouseEvent): void {
+    return this.OnMessageBubbleClick(event);
+  }
+
+  /** Keyboard accessibility (Enter / Space) for focusable inline record citation chips. */
+  public OnMessageBubbleKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Enter' && event.key !== ' ') {
+      return;
+    }
+    const recordBadge = (event.target as HTMLElement | null)?.closest?.('.mention-badge.record') as HTMLElement | null;
+    if (!recordBadge) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.openRecordLinkBadge(recordBadge);
+  }
+
+  /** Handles clicks on a pill inside the `<mj-cited-sources-bar>` footer or custom `citedSources` slot. */
+  public OnCitedSourceClicked(citation: MessageCitation): void {
+    if (citation.Kind === 'artifact') {
+      if (citation.ArtifactID) {
+        this.ArtifactClicked.emit({ artifactId: citation.ArtifactID });
+      }
+      return;
+    }
+    if (citation.Kind === 'url') {
+      const rawUrl = citation.Url?.trim();
+      if (rawUrl && /^https?:\/\//i.test(rawUrl) && typeof window !== 'undefined') {
+        window.open(
+          rawUrl,
+          this.OpenLinksInNewTab ? '_blank' : '_self',
+          this.OpenLinksInNewTab ? 'noopener,noreferrer' : undefined
+        );
+      }
+      return;
+    }
+    if (citation.Kind !== 'record' || !citation.EntityName) {
+      return;
+    }
+    const compositeKey = this.resolveCompositeKeyForRecord(
+      citation.EntityName,
+      citation.Keys ?? (citation.RecordID ? { ID: citation.RecordID } : {}),
+      citation.RecordID
+    );
+    if (!compositeKey) {
+      console.warn('Cited source: incomplete primary key', citation.EntityName, citation.RecordID);
+      return;
+    }
+    this.OpenEntityRecord.emit({ entityName: citation.EntityName, compositeKey });
+  }
+
+  /** Builds the strongly-typed context passed to a projected `mjChatSlot="citedSources"` template. */
+  public GetCitedSourcesTemplateContext(): IMJChatCitedSourcesContext {
+    const citations = this.CitedSources;
+    return {
+      $implicit: citations,
+      citations,
+      message: this.message,
+      openCitation: this.OpenCitationBound,
+    };
   }
 
   private openRecordLinkBadge(el: HTMLElement): void {
     const entityName = el.getAttribute('data-record-entity');
     const keysJson = el.getAttribute('data-record-keys');
     if (!entityName) return;
-    let content: { type: 'record'; name: string; entityName: string; keys?: Record<string, string | number> };
+    let keys: Record<string, string | number> = {};
     try {
-      const keys = keysJson ? JSON.parse(keysJson) as Record<string, string | number> : {};
-      content = { type: 'record', name: el.textContent?.trim() || entityName, entityName, keys };
+      keys = keysJson ? (JSON.parse(keysJson) as Record<string, string | number>) : {};
     } catch {
       return;
     }
-    const entity = this.ProviderToUse.EntityByName(entityName);
-    if (!entity) {
-      console.warn('Record link: unknown entity', entityName);
-      return;
-    }
-    const compositeKey = ConversationUtility.CompositeKeyFromRecordLink(
-      content,
-      entity.PrimaryKeys.map(pk => pk.Name)
-    );
+    const compositeKey = this.resolveCompositeKeyForRecord(entityName, keys);
     if (!compositeKey) {
       console.warn('Record link: incomplete primary key', entityName, keysJson);
       return;
     }
-    this.openEntityRecord.emit({ entityName, compositeKey });
+    this.OpenEntityRecord.emit({ entityName, compositeKey });
+  }
+
+  private resolveCompositeKeyForRecord(
+    entityName: string,
+    keys: Record<string, string | number>,
+    fallbackRecordId?: string
+  ): CompositeKey | null {
+    const entity = this.ProviderToUse?.EntityByName?.(entityName);
+    if (!entity) {
+      console.warn('Record link: unknown entity', entityName);
+      return null;
+    }
+    const primaryKeyNames = entity.PrimaryKeys.map(pk => pk.Name);
+    const content: MentionContent = {
+      type: 'record',
+      name: entityName,
+      entityName,
+      keys,
+    };
+    const compositeKey = ConversationUtility.CompositeKeyFromRecordLink(content, primaryKeyNames);
+    if (compositeKey) {
+      return compositeKey;
+    }
+    // Single primary key whose column is not named `ID` (e.g. `[[Entity|42|Label]]`)
+    if (primaryKeyNames.length === 1) {
+      const singleValue = fallbackRecordId ?? (keys['ID'] != null ? String(keys['ID']) : undefined);
+      if (singleValue) {
+        return new CompositeKey([{ FieldName: primaryKeyNames[0], Value: singleValue }]);
+      }
+    }
+    return null;
   }
 
   /**
-   * Starts the elapsed time updater interval for temporary messages only
-   * For agent runs with IDs, the parent's timer + agentRunDuration getter handles updates
-   * Updates every second for temporary messages that use _elapsedTimeFormatted
+   * Starts the elapsed time updater interval for temporary messages, active agent runs,
+   * and active durable workflow task graphs.
    */
   private startElapsedTimeUpdater(): void {
-    // Start timer for temporary messages (in-progress, no ID) OR active agent runs
-    // Both need periodic updates to _elapsedTimeFormatted / _agentRunDurationFormatted
-    if (this.isInProgressAIMessage || this.isAgentRunActive) {
+    if (this._isDestroyed) {
+      return;
+    }
+    if (this.IsInProgressAIMessage || this.IsAgentRunActive || this.HasActiveWorkflowTasks) {
       // Initial update
       this.updateTimers();
       this.cdRef.markForCheck();
@@ -405,22 +1617,76 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  /** Clears the elapsed time interval, if one is running. */
+  private stopElapsedTimeUpdater(): void {
+    if (this._elapsedTimeInterval !== null) {
+      clearInterval(this._elapsedTimeInterval);
+      this._elapsedTimeInterval = null;
+    }
+  }
+
   /**
    * Update all timer displays
    * Called every second by the interval timer
    */
   private updateTimers(): void {
-    // Update temporary message elapsed time
-    if (this.isInProgressAIMessage) {
-      this._elapsedTimeFormatted = this.formatElapsedTime(this.elapsedTimeSinceLoad);
+    const currentStatus = this.message?.Status;
+    this._stableIsInProgressAIMessage = this.IsAIMessage && currentStatus === 'In-Progress';
+    this._stableDisplayMessage = this.computeDisplayMessage();
+    this._messageClasses = this.buildMessageClasses();
+
+    if (this._previousMessageStatus !== 'Complete' && currentStatus === 'Complete') {
+      this._previousMessageStatus = 'Complete';
+      if (this.IsAIMessage && this.message?.ID) {
+        void this.loadTasks();
+      }
     }
 
-    // Update agent run duration for active runs
-    if (this.isAgentRunActive && this.agentRun?.__mj_CreatedAt) {
-      const createdAt = new Date(this.agentRun.__mj_CreatedAt);
-      const now = new Date();
-      const diffMs = now.getTime() - createdAt.getTime();
-      this._agentRunDurationFormatted = this.formatDurationFromMs(diffMs);
+    // Update temporary message elapsed time
+    if (this.IsInProgressAIMessage) {
+      this.ElapsedTimeFormatted = this.formatElapsedTime(this.ElapsedTimeSinceLoad);
+    }
+
+    // Update agent run duration for active runs or while child workflow tasks are still running
+    if (this.IsAgentRunActive || this.HasActiveWorkflowTasks) {
+      const startCandidates: number[] = [];
+      if (this.AgentRun?.__mj_CreatedAt) {
+        const t = new Date(this.AgentRun.__mj_CreatedAt).getTime();
+        if (!Number.isNaN(t)) {
+          startCandidates.push(t);
+        }
+      }
+      for (const task of (this.DetailTasks ?? [])) {
+        const raw = task.StartedAt || task.__mj_CreatedAt;
+        if (raw) {
+          const t = new Date(raw).getTime();
+          if (!Number.isNaN(t)) {
+            startCandidates.push(t);
+          }
+        }
+      }
+      if (startCandidates.length > 0) {
+        const earliestStart = Math.min(...startCandidates);
+        this.AgentRunDurationFormatted = this.formatDurationFromMs(Math.max(0, Date.now() - earliestStart));
+      }
+    }
+
+    // Update active workflow elapsed timer and poll task rows every 3s for real-time status updates
+    if (this.HasActiveWorkflowTasks) {
+      this.WorkflowElapsedFormatted = this.computeWorkflowElapsedFormatted();
+      this._taskPollCounter = (this._taskPollCounter + 1) % 3;
+      if (this._taskPollCounter === 0) {
+        void this.loadTasks();
+      }
+    }
+
+    // Silence only grows with time, so it has to be re-evaluated on the clock rather than on
+    // change detection. This is the only path that runs while the transport is dead.
+    this.refreshLivenessState();
+
+    // The tick stops itself: change detection does not reliably reach this row once it finishes.
+    if (!this.isLivenessInFlight() && !this.HasActiveWorkflowTasks && !this._tasksLoadInFlight) {
+      this.stopElapsedTimeUpdater();
     }
   }
 
@@ -441,7 +1707,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       return '0:00';
     }
 
-    let seconds = Math.floor(diffMs / 1000);
+    let seconds = Math.max(1, Math.floor(diffMs / 1000));
     let minutes = Math.floor(seconds / 60);
     seconds = seconds % 60;
     let hours = Math.floor(minutes / 60);
@@ -452,12 +1718,29 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return formattedTime;
   }
 
-  public get elapsedTimeSinceLoad(): number {
-    return Date.now() - this._loadTime;
+  /**
+   * Time since the message was created: its server creation time once it has one, else when it was first shown. An
+   * agent's reply first renders as a local placeholder, before the server acknowledges the run; it takes the reply
+   * row's creation time when the acknowledgement arrives, so the timer counts from when the server's row began.
+   */
+  public get ElapsedTimeSinceLoad(): number {
+    const createdAt = this.message?.__mj_CreatedAt;
+    // Never negative: the server's clock can run ahead of this browser's.
+    return Math.max(0, Date.now() - (createdAt ? new Date(createdAt).getTime() : this._loadTime));
   }
 
-  public get isAIMessage(): boolean {
+  /** @deprecated Use {@link ElapsedTimeSinceLoad}. */
+  public get elapsedTimeSinceLoad(): number {
+    return this.ElapsedTimeSinceLoad;
+  }
+
+  public get IsAIMessage(): boolean {
     return this.message.Role?.trim().toLowerCase() === 'ai';
+  }
+
+  /** @deprecated Use {@link IsAIMessage}. */
+  public get isAIMessage(): boolean {
+    return this.IsAIMessage;
   }
 
   /**
@@ -467,25 +1750,40 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * real agent name (e.g. {@link isConversationManager}) uses `engineAgentInfo`
    * directly, so a display override can never change routing/behavior decisions.
    */
-  public get aiAgentInfo(): { name: string; iconClass: string; role: string } | null {
+  public get AiAgentInfo(): { name: string; iconClass: string; role: string } | null {
     const info = this.engineAgentInfo;
     if (!info) return null;
-    const override = this.assistantDisplayName?.trim();
+    const override = this.AssistantDisplayName?.trim();
     return override ? { ...info, name: override } : info;
+  }
+
+  /** @deprecated Use {@link AiAgentInfo}. */
+  public get aiAgentInfo(): { name: string; iconClass: string; role: string } | null {
+    return this.AiAgentInfo;
+  }
+
+  /** Normalized Font Awesome icon class for the assistant avatar fallback. */
+  public get EffectiveAssistantIconClass(): string {
+    return this.normalizeIconClass(this.AiAgentInfo?.iconClass || 'fa-robot');
+  }
+
+  /** @deprecated Use {@link EffectiveAssistantIconClass}. */
+  public get effectiveAssistantIconClass(): string {
+    return this.EffectiveAssistantIconClass;
   }
 
   /** The engine-resolved agent identity — no host display overrides applied.
    *  Protected (not private) so the template's run-details header — which labels
    *  the REAL agent's diagnostics and record link — can read it directly. */
   protected get engineAgentInfo(): { name: string; iconClass: string; role: string } | null {
-    if (!this.isAIMessage) return null;
+    if (!this.IsAIMessage) return null;
 
     // Get agent ID from denormalized field (populated when message is created)
     const agentID = this.message.AgentID;
 
     // Look up agent from AIEngineBase cache
-    if (agentID && AIEngineBase.Instance?.Agents) {
-      const agent = AIEngineBase.Instance.Agents.find(a => UUIDsEqual(a.ID, agentID));
+    if (agentID) {
+      const agent = AIEngineBase.Instance.ReadableAgents.find(a => UUIDsEqual(a.ID, agentID));
       if (agent) {
         return {
           name: agent.Name || 'AI Assistant',
@@ -493,6 +1791,14 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
           role: agent.Description || 'AI Assistant'
         };
       } else {
+        // Fallback to denormalized message.Agent name when a brand-new instance hasn't refreshed cache yet
+        if (this.message.Agent) {
+          return {
+            name: this.message.Agent,
+            iconClass: 'fa-robot',
+            role: 'AI Assistant'
+          };
+        }
         // Only log if the message is complete (should have AgentID by then)
         if (this.message.Status === 'Complete') {
           console.warn('⚠️ Agent not found in cache for ID:', agentID);
@@ -509,8 +1815,13 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     };
   }
 
-  public get isUserMessage(): boolean {
+  public get IsUserMessage(): boolean {
     return this.message.Role?.trim().toLowerCase() === 'user';
+  }
+
+  /** @deprecated Use {@link IsUserMessage}. */
+  public get isUserMessage(): boolean {
+    return this.IsUserMessage;
   }
 
   /**
@@ -518,7 +1829,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * Uses the denormalized User field from the view if available,
    * otherwise falls back to current user name
    */
-  public get messageSenderName(): string {
+  public get MessageSenderName(): string {
     // Use the denormalized User field from the ConversationDetail view
     // This is populated from the UserID (if present) or falls back to Conversation.UserID
     if (this.message.User) {
@@ -526,34 +1837,49 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
 
     // Fallback to current user name (for backwards compatibility)
-    return this.currentUser.Name;
+    return this.CurrentUser.Name;
+  }
+
+  /** @deprecated Use {@link MessageSenderName}. */
+  public get messageSenderName(): string {
+    return this.MessageSenderName;
   }
 
   /**
    * Get the user's avatar image URL from the userAvatarMap
    * Uses fast O(1) lookup by UserID
    */
-  public get userAvatarUrl(): string | null {
-    if (!this.isUserMessage || !this.message.UserID) {
+  public get UserAvatarUrl(): string | null {
+    if (!this.IsUserMessage || !this.message.UserID) {
       return null;
     }
-    const avatarData = this.userAvatarMap.get(this.message.UserID);
+    const avatarData = this.UserAvatarMap.get(this.message.UserID);
     return avatarData?.imageUrl || null;
+  }
+
+  /** @deprecated Use {@link UserAvatarUrl}. */
+  public get userAvatarUrl(): string | null {
+    return this.UserAvatarUrl;
   }
 
   /**
    * Get the user's avatar icon class from the userAvatarMap
    * Uses fast O(1) lookup by UserID
    */
-  public get userAvatarIconClass(): string | null {
-    if (!this.isUserMessage || !this.message.UserID) {
+  public get UserAvatarIconClass(): string | null {
+    if (!this.IsUserMessage || !this.message.UserID) {
       return null;
     }
-    const avatarData = this.userAvatarMap.get(this.message.UserID);
+    const avatarData = this.UserAvatarMap.get(this.message.UserID);
     return avatarData?.iconClass || null;
   }
 
-  public get isConversationManager(): boolean {
+  /** @deprecated Use {@link UserAvatarIconClass}. */
+  public get userAvatarIconClass(): string | null {
+    return this.UserAvatarIconClass;
+  }
+
+  public get IsConversationManager(): boolean {
     // Resolved at runtime via the conversation manager agent registered through
     // ConversationsRuntime's DefaultAgentResolver chain — explicit input wins,
     // then app-scoped Application Setting, then global Application Setting, then
@@ -567,8 +1893,41 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this.engineAgentInfo?.name === cmName;
   }
 
-  public get displayMessage(): string {
+  /** @deprecated Use {@link IsConversationManager}. */
+  public get isConversationManager(): boolean {
+    return this.IsConversationManager;
+  }
+
+  public get DisplayMessage(): string {
     return this._stableDisplayMessage;
+  }
+
+  /** @deprecated Use {@link DisplayMessage}. */
+  public get displayMessage(): string {
+    return this.DisplayMessage;
+  }
+
+  /**
+   * Deduplicated (and optionally host-transformed) citations for the current message.
+   * Backed by `ConversationEngine`'s zero-`RunView` `WeakMap` + detail cache so repeated
+   * Angular CD passes and Overlay ↔ Full Chat Workspace switches hit O(1).
+   */
+  public get CitedSources(): readonly MessageCitation[] {
+    const raw = this.displaySourceText();
+    if (
+      raw !== this._cachedCitationsRawText ||
+      this.message !== this._cachedCitationsMessage ||
+      this.CitationTransform !== this._cachedCitationsTransform
+    ) {
+      const baseCitations = GetCachedMessageCitations(this.message, raw).Citations;
+      this._cachedCitationsRawText = raw;
+      this._cachedCitationsMessage = this.message;
+      this._cachedCitationsTransform = this.CitationTransform;
+      this._cachedCitations = this.CitationTransform
+        ? this.CitationTransform(baseCitations, this.message)
+        : baseCitations;
+    }
+    return this._cachedCitations;
   }
 
   /**
@@ -576,29 +1935,52 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * ngDoCheck to snapshot the value; templates read _stableDisplayMessage.
    */
   private computeDisplayMessage(): string {
-    let text = this.message.Message || '';
+    const raw = this.displaySourceText();
+    const hadHandoff = Boolean(this.Handoff);
+    const enableInlineCitations = this.EnableInlineCitations !== false;
 
-    // For Sage, only show the delegation line (starts with emoji)
-    if (this.isConversationManager && text) {
+    // ngDoCheck calls this every pass; an unchanged Message is the same string object, so this
+    // compare is a pointer check and nothing below runs until the text or inline-citation toggle changes.
+    if (
+      raw === this._cachedRawText &&
+      hadHandoff === this._cachedHadHandoff &&
+      enableInlineCitations === this._cachedEnableInlineCitations &&
+      this._cachedDisplayMessage
+    ) {
+      return this._cachedDisplayMessage;
+    }
+
+    let text = raw;
+
+    // For legacy Sage delegation (when no Handoff card is rendered), only show the delegation line (starts with emoji)
+    if (this.IsConversationManager && text && !this.Handoff) {
       const delegationMatch = text.match(/🤖.*Delegating to.*Agent.*/);
       if (delegationMatch) {
         text = delegationMatch[0];
       }
     }
 
-    // Use cached result if message text hasn't changed (avoids re-parsing mentions)
-    if (this._cachedMessageText === text && this._cachedDisplayMessage) {
-      return this._cachedDisplayMessage;
-    }
+    // Transform @mentions (and inline citations when EnableInlineCitations is enabled) to HTML pills
+    const transformed = this.transformMentionsToHTML(text, enableInlineCitations);
 
-    // Transform @mentions to HTML pills
-    const transformed = this.transformMentionsToHTML(text);
-
-    // Cache the result
-    this._cachedMessageText = text;
+    this._cachedRawText = raw;
+    this._cachedHadHandoff = hadHandoff;
+    this._cachedEnableInlineCitations = enableInlineCitations;
     this._cachedDisplayMessage = transformed;
 
     return transformed;
+  }
+
+  /**
+   * The text the bubble renders from: the stored message, with a failed agent reply formatted as the chat has always
+   * shown one (see {@link FormatAgentFailureForDisplay}). Display only: the entity's text is never changed.
+   */
+  private displaySourceText(): string {
+    const raw = this.message.Message || '';
+    if (this.IsAIMessage && this.message.Status === 'Error') {
+      return FormatAgentFailureForDisplay(raw, this.AiAgentInfo?.name ?? 'Agent');
+    }
+    return raw;
   }
 
   /**
@@ -606,58 +1988,143 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * Supports both JSON format (@{type:"agent",id:"uuid",...}) and legacy text format (@AgentName)
    * Uses inline HTML that markdown will preserve
    */
-  private transformMentionsToHTML(text: string): string {
+  private transformMentionsToHTML(text: string, enableInlineCitations: boolean = this.EnableInlineCitations !== false): string {
     if (!text) return '';
 
-    // Get available agents and users for name/icon lookup
-    const agents = this.mentionAutocomplete.getAvailableAgents();
-    const users = this.mentionAutocomplete.getAvailableUsers();
+    // Parse (or hit ConversationEngine O(1) cache for) inline citations
+    const parsedCitations = GetCachedMessageCitations(this.message, text);
 
     // Parse all @{...} tokens
     const tokens = ConversationUtility.ParseSpecialContent(text);
-    if (tokens.length === 0) return text; // No tokens found, return original text
+    const wikiOccurrences = enableInlineCitations
+      ? parsedCitations.Occurrences.filter((o) => o.Syntax === 'wiki')
+      : [];
+    if (tokens.length === 0 && wikiOccurrences.length === 0) {
+      return text;
+    }
 
-    // Replace tokens in reverse order to maintain indices
-    let result = text;
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const token = tokens[i];
+    const mentionCitationIndexByStart = new Map<number, number>();
+    if (enableInlineCitations) {
+      for (const occ of parsedCitations.Occurrences) {
+        if (occ.Syntax === 'mention') {
+          mentionCitationIndexByStart.set(occ.StartIndex, occ.Citation.Index);
+        }
+      }
+    }
+
+    // Get available agents and users for name/icon lookup (only when @{...} tokens exist)
+    const agents = tokens.length > 0 && this.mentionAutocomplete ? this.mentionAutocomplete.getAvailableAgents() : [];
+    const users = tokens.length > 0 && this.mentionAutocomplete ? this.mentionAutocomplete.getAvailableUsers() : [];
+
+    const replacements: Array<{ startIndex: number; endIndex: number; html: string }> = [];
+
+    for (const token of tokens) {
       let html = '';
-
       switch (token.mode) {
         case 'mention':
-          html = this.renderMentionHTML(token.content as any, agents, users);
+          html = this.renderMentionHTML(
+            token.content as Omit<MentionContent, 'type'> & {
+              type: MentionContent['type'] | 'skill';
+              configId?: string;
+              config?: string;
+            },
+            agents,
+            users,
+            mentionCitationIndexByStart.get(token.startIndex)
+          );
           break;
         case 'form':
-          html = this.renderFormHTML(token.content as any);
+          html = this.renderFormHTML(
+            token.content as FormResponseContent
+          );
           break;
         default:
-          // Unknown mode, leave original text as-is
           html = token.originalText;
       }
+      replacements.push({ startIndex: token.startIndex, endIndex: token.endIndex, html });
+    }
 
-      result = result.substring(0, token.startIndex) + html + result.substring(token.endIndex);
+    for (const occ of wikiOccurrences) {
+      replacements.push({
+        startIndex: occ.StartIndex,
+        endIndex: occ.EndIndex,
+        html: this.renderWikiCitationHTML(occ.Citation),
+      });
+    }
+
+    // Sort ascending, discard any overlap, then splice in reverse order to preserve indices
+    replacements.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+    const nonOverlapping: Array<{ startIndex: number; endIndex: number; html: string }> = [];
+    let lastEnd = -1;
+    for (const item of replacements) {
+      if (item.startIndex < lastEnd) continue;
+      lastEnd = item.endIndex;
+      nonOverlapping.push(item);
+    }
+
+    let result = text;
+    for (let i = nonOverlapping.length - 1; i >= 0; i--) {
+      const rep = nonOverlapping[i];
+      result = result.substring(0, rep.startIndex) + rep.html + result.substring(rep.endIndex);
     }
 
     return result;
   }
 
-  private renderMentionHTML(content: any, agents: any[], users: any[]): string {
+  private renderWikiCitationHTML(citation: MessageCitation): string {
+    const entityName = citation.EntityName ?? '';
+    const entity = entityName ? this.ProviderToUse?.EntityByName?.(entityName) : undefined;
+    const entityDisplayName = entity?.DisplayNameOrName?.trim() || entityName;
+    const iconClass = this.normalizeIconClass(entity?.Icon || 'fa-solid fa-up-right-from-square');
+    const keys = citation.Keys ?? (citation.RecordID ? { ID: citation.RecordID } : {});
+    const label =
+      entityName && citation.DisplayName.trim().toLowerCase() === entityName.trim().toLowerCase()
+        ? entityDisplayName
+        : citation.DisplayName;
+    const ariaLabel =
+      entityDisplayName && entityDisplayName.toLowerCase() !== label.trim().toLowerCase()
+        ? `Open ${label} (${entityDisplayName})`
+        : `Open ${label}`;
+    const indexBadge = `<span class="citation-index">[${citation.Index}]</span>`;
+
+    return (
+      `<span class="mention-badge record citation-chip" role="link" tabindex="0"` +
+      ` title="${this.escapeHtml(ariaLabel)}" aria-label="${this.escapeHtml(ariaLabel)}"` +
+      ` data-record-entity="${this.escapeHtml(entityName)}"` +
+      ` data-record-keys="${this.escapeHtml(JSON.stringify(keys))}"` +
+      ` data-citation-index="${citation.Index}">` +
+      `${indexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${this.escapeHtml(label)}</span>`
+    );
+  }
+
+  private renderMentionHTML(
+    content: Omit<MentionContent, 'type'> & {
+      type: MentionContent['type'] | 'skill';
+      configId?: string;
+      config?: string;
+    },
+    agents: Array<{ ID: string; Name?: string | null; IconClass?: string | null; LogoURL?: string | null }>,
+    users: Array<{ ID: string; Name?: string | null }>,
+    citationIndex?: number
+  ): string {
     let name = typeof content.name === 'string' ? content.name : '';
     let iconClass = '';
     let logoURL = '';
     let configPresetName = '';
     let inlineStyle = '';
 
+    let recordEntityDisplayName = '';
+
     // Look up actual name and icon if ID provided
     if (content.type === 'agent' && agents) {
       const agent = agents.find(a => UUIDsEqual(a.ID, content.id));
       if (agent) {
-        name = agent.Name;
+        name = agent.Name || name;
         iconClass = agent.IconClass || '';
         logoURL = agent.LogoURL || '';
 
         // Check for configuration preset (only show if non-default)
-        if (content.configId && AIEngineBase.Instance) {
+        if (content.configId && content.id && AIEngineBase.Instance) {
           const presets = AIEngineBase.Instance.GetAgentConfigurationPresets(content.id, true);
           if (presets && presets.length > 0) {
             const defaultPreset = presets.find(p => p.IsDefault) || presets[0];
@@ -672,7 +2139,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       }
     } else if (content.type === 'user' && users) {
       const user = users.find(u => UUIDsEqual(u.ID, content.id));
-      if (user) name = user.Name;
+      if (user?.Name) name = user.Name;
     } else if (content.type === 'entity') {
       const entity = this.mentionAutocomplete.getAvailableEntities().find(e => UUIDsEqual(e.ID, content.id));
       name = entity ? entity.DisplayNameOrName : name;
@@ -685,41 +2152,62 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       const skill = AIEngineBase.Instance?.Skills?.find(s => UUIDsEqual(s.ID, content.id));
       if (skill) name = skill.Name;
       iconClass = this.normalizeIconClass(skill?.IconClass || 'fa-solid fa-wand-magic-sparkles');
-      // Per-skill accent color (AISkill.Color) overrides the standard skill green — same
-      // logic as the composer chip (mention-editor's createMentionChip). Keep in sync.
+      // Per-skill accent color (AISkill.Color) overrides the standard skill fill. The label must
+      // follow that fill, so both come from the composer chip's ResolveSkillChipColors.
       if (skill?.Color) {
-        inlineStyle = ` style="background: ${this.escapeHtml(skill.Color)}; border-color: rgba(255, 255, 255, 0.35);"`;
+        const colors = ResolveSkillChipColors(skill.Color);
+        inlineStyle = ` style="background: ${this.escapeHtml(colors.Background)}; color: ${this.escapeHtml(colors.Label)}; border-color: rgba(255, 255, 255, 0.35);"`;
       }
     } else if (content.type === 'record') {
       name = (content.name ?? '').trim();
-      iconClass = this.normalizeIconClass('fa-solid fa-up-right-from-square');
+      const recordEntity = content.entityName
+        ? this.ProviderToUse?.EntityByName?.(content.entityName)
+        : undefined;
+      recordEntityDisplayName = recordEntity?.DisplayNameOrName?.trim() || content.entityName?.trim() || 'record';
+      if (name && content.entityName && name.toLowerCase() === content.entityName.trim().toLowerCase()) {
+        name = recordEntityDisplayName;
+      }
+      iconClass = this.normalizeIconClass(recordEntity?.Icon || 'fa-solid fa-up-right-from-square');
     }
 
     const iconOnly = content.type === 'record' && !name;
     const escapedName = name ? this.escapeHtml(name) : '';
+    const baseType =
+      content.type === 'agent' || content.type === 'entity' || content.type === 'query' || content.type === 'skill' || content.type === 'record'
+        ? content.type
+        : 'user';
     const typeClass =
-      (content.type === 'agent' || content.type === 'entity' || content.type === 'query' || content.type === 'skill' || content.type === 'record' ? content.type : 'user')
-      + (iconOnly ? ' icon-only' : '');
+      baseType +
+      (iconOnly ? ' icon-only' : '') +
+      (content.type === 'record' && citationIndex != null ? ' citation-chip' : '');
 
     // Build preset indicator HTML if present
     const presetIndicator = configPresetName
       ? `<span class="preset-indicator">${this.escapeHtml(configPresetName)}</span>`
       : '';
+    const citationIndexBadge =
+      content.type === 'record' && citationIndex != null
+        ? `<span class="citation-index">[${citationIndex}]</span>`
+        : '';
 
     const recordOpenLabel = content.type === 'record'
-      ? (name ? `Open ${name}` : `Open ${content.entityName || 'record'}`)
+      ? (name
+          ? (recordEntityDisplayName && recordEntityDisplayName.toLowerCase() !== name.toLowerCase()
+              ? `Open ${name} (${recordEntityDisplayName})`
+              : `Open ${name}`)
+          : `Open ${recordEntityDisplayName || 'record'}`)
       : '';
     const recordAttrs = content.type === 'record' && content.entityName
-      ? ` role="link" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(content.entityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content)))}"`
+      ? ` role="link" tabindex="0" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(content.entityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content as MentionContent)))}"${citationIndex != null ? ` data-citation-index="${citationIndex}"` : ''}`
       : '';
 
     // Generate HTML based on whether we have an icon
     if (logoURL) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}><img src="${this.escapeHtml(logoURL)}" alt="" />${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<img src="${this.escapeHtml(logoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
     } else if (iconClass) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}><i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
     } else {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}${escapedName}${presetIndicator}</span>`;
     }
   }
 
@@ -735,7 +2223,10 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return iconClass;
   }
 
-  private renderFormHTML(content: { title?: string; fields?: Array<{ name?: string; value: unknown; label?: string; type?: string; displayValue?: string }> }): string {
+  private renderFormHTML(content: Partial<FormResponseContent>): string {
+    if (content.approval) {
+      return this.renderApprovalPillHTML(content);
+    }
     if (!content.fields || content.fields.length === 0) {
       return FormResponseUtils.EscapeHtml(JSON.stringify(content));
     }
@@ -777,6 +2268,48 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  private renderApprovalPillHTML(content: Partial<FormResponseContent>): string {
+    const approval = content.approval!;
+    const approved = approval.decision === 'approve';
+    const stateClass = approved ? 'approval-pill--approved' : 'approval-pill--rejected';
+    const iconClass = approved ? 'fa-solid fa-circle-check' : 'fa-solid fa-circle-xmark';
+    const statusLabel = approved ? 'Approved' : 'Rejected';
+    const summaryLabel = approval.actionLabel || content.title;
+    const extraFields = (content.fields ?? []).filter((f) => {
+      const val = f.value;
+      if (f.name === 'decision' || val == null || val === '') {
+        return false;
+      }
+      return !(Array.isArray(val) && val.length === 0);
+    });
+
+    if (extraFields.length === 0) {
+      const labelHtml = summaryLabel ? ` ${FormResponseUtils.EscapeHtml(summaryLabel)}` : '';
+      return `<span class="form-response-pill single-field approval-pill ${stateClass}"><i class="${iconClass}" aria-hidden="true"></i><strong>${statusLabel}</strong>${labelHtml}</span>`;
+    }
+
+    const headerLabel = summaryLabel
+      ? `${statusLabel}: ${FormResponseUtils.EscapeHtml(summaryLabel)}`
+      : statusLabel;
+    const fieldsHTML = extraFields
+      .map((f) => {
+        const label = FormResponseUtils.EscapeHtml(f.label || f.name || '');
+        const value = this.formatFieldValueHtml(f);
+        return `<div class="pill-field">
+          <div class="field-question">${label}</div>
+          <div class="field-answer">${value}</div>
+        </div>`;
+      })
+      .join('');
+    return `<div class="form-response-pill multi-field approval-pill ${stateClass}">
+      <div class="pill-header">
+        <i class="${iconClass}" aria-hidden="true"></i>
+        ${headerLabel}
+      </div>
+      <div class="pill-fields">${fieldsHTML}</div>
+    </div>`;
+  }
+
   /**
    * Format a field value for HTML display using the shared FormResponseUtils.
    * This handles the inline-HTML context where values need HTML escaping.
@@ -811,24 +2344,79 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return FormResponseUtils.EscapeHtml(text);
   }
 
-  public get isInProgressAIMessage(): boolean {
+  public get IsInProgressAIMessage(): boolean {
     return this._stableIsInProgressAIMessage;
   }
 
-  public get isAgentRunActive(): boolean {
-    if (!this.agentRun) {
+  /**
+   * Whether this message offers a Stop control: an AI reply still in progress, in a conversation
+   * the viewer may write to, when the host lets the viewer stop this run ({@link StopAllowed}),
+   * while more than one reply is in flight (see {@link InFlightCount}).
+   * The server's permission check is the real gate; this only decides whether the control is shown.
+   */
+  public get CanStopRun(): boolean {
+    return this.IsInProgressAIMessage && !this.ReadOnly && this.AllowStopRun && this.StopAllowed !== false && this.InFlightCount > 1;
+  }
+
+  /** Stop button handler: marks the message as stopping and hands the request to the host. */
+  public OnStopClick(): void {
+    if (!this.CanStopRun || this.IsStopping) {
+      return;
+    }
+    // Listeners see the request first and may veto it. Cancel propagates synchronously through
+    // the message-list and chat-area re-emit bindings, so by the time emit() returns,
+    // event.Cancel reflects every subscriber's answer (same contract as the response-form pair).
+    const beforeEvent = new BeforeStopClickedEventArgs(this.message.ID, this.AgentRun?.ID ?? null);
+    this.BeforeStopClicked.emit(beforeEvent);
+    if (beforeEvent.Cancel) {
+      return;
+    }
+    this.IsStopping = true;
+    this.clearStopRetryTimer();
+    this._stopRetryTimer = setTimeout(() => {
+      this._stopRetryTimer = null;
+      this.IsStopping = false;
+      this.cdRef?.markForCheck?.();
+    }, STOP_RETRY_AFTER_MS);
+    this.StopRequested.emit(this.message);
+  }
+
+  private clearStopRetryTimer(): void {
+    if (this._stopRetryTimer) {
+      clearTimeout(this._stopRetryTimer);
+      this._stopRetryTimer = null;
+    }
+  }
+
+  /** @deprecated Use {@link IsInProgressAIMessage}. */
+  public get isInProgressAIMessage(): boolean {
+    return this.IsInProgressAIMessage;
+  }
+
+  public get IsAgentRunActive(): boolean {
+    if (!this.AgentRun) {
       return false;
     }
-    const status = this.agentRun.Status?.toLowerCase();
+    const status = this.AgentRun.Status?.toLowerCase();
     return status === 'in-progress' || status === 'running';
   }
 
-  public get messageStatus(): 'Complete' | 'In-Progress' | 'Error' {
+  /** @deprecated Use {@link IsAgentRunActive}. */
+  public get isAgentRunActive(): boolean {
+    return this.IsAgentRunActive;
+  }
+
+  public get MessageStatus(): 'Complete' | 'In-Progress' | 'Error' {
     return this.message.Status || 'Complete';
   }
 
-  public getStatusText(): string {
-    switch (this.messageStatus) {
+  /** @deprecated Use {@link MessageStatus}. */
+  public get messageStatus(): 'Complete' | 'In-Progress' | 'Error' {
+    return this.MessageStatus;
+  }
+
+  public GetStatusText(): string {
+    switch (this.MessageStatus) {
       case 'In-Progress':
         return 'Processing...';
       case 'Error':
@@ -838,12 +2426,27 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
-  public get isFirstMessageInConversation(): boolean {
-    return this.allMessages.indexOf(this.message) === 0;
+  /** @deprecated Use {@link GetStatusText}. */
+  public getStatusText(): string {
+    return this.GetStatusText();
   }
 
+  public get IsFirstMessageInConversation(): boolean {
+    return this.AllMessages.indexOf(this.message) === 0;
+  }
+
+  /** @deprecated Use {@link IsFirstMessageInConversation}. */
+  public get isFirstMessageInConversation(): boolean {
+    return this.IsFirstMessageInConversation;
+  }
+
+  public get IsLastMessageInConversation(): boolean {
+    return this.AllMessages.indexOf(this.message) === this.AllMessages.length - 1;
+  }
+
+  /** @deprecated Use {@link IsLastMessageInConversation}. */
   public get isLastMessageInConversation(): boolean {
-    return this.allMessages.indexOf(this.message) === this.allMessages.length - 1;
+    return this.IsLastMessageInConversation;
   }
 
   /**
@@ -851,23 +2454,23 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * Show for latest completed AI message that user hasn't rated yet.
    * For older/already-rated messages, ratings accessible via gear menu.
    */
-  public shouldShowRating(): boolean {
+  public ShouldShowRating(): boolean {
     // Must be an AI message
-    if (!this.isAIMessage) return false;
+    if (!this.IsAIMessage) return false;
 
     // Must be completed (not in progress or failed)
-    if (this.messageStatus !== 'Complete') return false;
+    if (this.MessageStatus !== 'Complete') return false;
 
     // Must not be editing
-    if (this.isEditing) return false;
+    if (this.IsEditing) return false;
 
     // Must be the last message in conversation
-    if (!this.isLastMessageInConversation) return false;
+    if (!this.IsLastMessageInConversation) return false;
 
     // Check if current user has already rated this message
-    if (this.ratings && this.ratings.length > 0) {
-      const currentUserId = this.currentUser?.ID;
-      const userHasRated = this.ratings.some(r => UUIDsEqual(r.UserID, currentUserId));
+    if (this.Ratings && this.Ratings.length > 0) {
+      const currentUserId = this.CurrentUser?.ID;
+      const userHasRated = this.Ratings.some(r => UUIDsEqual(r.UserID, currentUserId));
 
       // If user already rated, don't show inline (accessible via gear menu)
       if (userHasRated) return false;
@@ -877,60 +2480,192 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return true;
   }
 
+  /** @deprecated Use {@link ShouldShowRating}. */
+  public shouldShowRating(): boolean {
+    return this.ShouldShowRating();
+  }
+
   /**
    * Check if message has any ratings (for gear icon badge)
    */
+  public HasRatings(): boolean {
+    return !!(this.Ratings && this.Ratings.length > 0);
+  }
+
+  /** @deprecated Use {@link HasRatings}. */
   public hasRatings(): boolean {
-    return !!(this.ratings && this.ratings.length > 0);
+    return this.HasRatings();
   }
 
   /**
    * Get rating count for badge display on gear icon
    */
+  public GetRatingCount(): number {
+    return this.Ratings?.length || 0;
+  }
+
+  /** @deprecated Use {@link GetRatingCount}. */
   public getRatingCount(): number {
-    return this.ratings?.length || 0;
+    return this.GetRatingCount();
   }
 
   /**
    * Get thumbs up count (ratings >= 8)
    */
+  public GetThumbsUpCount(): number {
+    return this.Ratings?.filter(r => r.Rating ? r.Rating >= 8 : false).length || 0;
+  }
+
+  /** @deprecated Use {@link GetThumbsUpCount}. */
   public getThumbsUpCount(): number {
-    return this.ratings?.filter(r => r.Rating ? r.Rating >= 8 : false).length || 0;
+    return this.GetThumbsUpCount();
   }
 
   /**
    * Get thumbs down count (ratings <= 3)
    */
+  public GetThumbsDownCount(): number {
+    return this.Ratings?.filter(r => r.Rating ? r.Rating <= 3 : false).length || 0;
+  }
+
+  /** @deprecated Use {@link GetThumbsDownCount}. */
   public getThumbsDownCount(): number {
-    return this.ratings?.filter(r => r.Rating ? r.Rating <= 3 : false).length || 0;
+    return this.GetThumbsDownCount();
   }
 
   /**
    * Determine if pin/delete actions should show inline (with rating buttons).
    * Show for latest completed AI message that user hasn't rated yet.
    */
-  public shouldShowInlineActions(): boolean {
+  public ShouldShowInlineActions(): boolean {
     // Same logic as shouldShowRating - latest unrated message
-    return this.shouldShowRating();
+    return this.ShouldShowRating();
+  }
+
+  /** @deprecated Use {@link ShouldShowInlineActions}. */
+  public shouldShowInlineActions(): boolean {
+    return this.ShouldShowInlineActions();
+  }
+
+  private static readonly SUPPORTING_ARTIFACTS_EXPANDED_SETTING_KEY = 'mj.conversations.supportingArtifactsExpanded';
+  private static readonly EMPTY_ARTIFACTS: MessageArtifactRef[] = [];
+
+  private _lastArtifactsInput: MessageArtifactRef[] | null = null;
+  private _sortedDisplayArtifactsCache: MessageArtifactRef[] = MessageItemComponent.EMPTY_ARTIFACTS;
+  private _supportingArtifactsCache: MessageArtifactRef[] = MessageItemComponent.EMPTY_ARTIFACTS;
+  private _lastSingleArtifact: MJArtifactEntity | null = null;
+  private _lastSingleArtifactVersion: MJArtifactVersionEntity | null = null;
+  private _singleArtifactCache: MessageArtifactRef[] = MessageItemComponent.EMPTY_ARTIFACTS;
+
+  /**
+   * Whether the Supporting Artifacts grid is expanded when a message has multiple artifacts.
+   * Defaults to `false` (collapsed) when unset and persists the user's global preference via `UserInfoEngine`.
+   */
+  public IsSupportingArtifactsExpanded: boolean = MessageItemComponent.readSupportingArtifactsExpandedPref();
+
+  private static readSupportingArtifactsExpandedPref(): boolean {
+    try {
+      const raw = UserInfoEngine.Instance?.GetSetting(MessageItemComponent.SUPPORTING_ARTIFACTS_EXPANDED_SETTING_KEY);
+      if (raw === 'true') {
+        return true;
+      }
+      if (raw === 'false') {
+        return false;
+      }
+    } catch {
+      // Fallback when UserInfoEngine is not initialized (e.g., unit test harnesses)
+    }
+    return false;
+  }
+
+  public ToggleSupportingArtifacts(event?: Event): void {
+    event?.stopPropagation();
+    this.IsSupportingArtifactsExpanded = !this.IsSupportingArtifactsExpanded;
+    try {
+      UserInfoEngine.Instance?.SetSettingDebounced(
+        MessageItemComponent.SUPPORTING_ARTIFACTS_EXPANDED_SETTING_KEY,
+        String(this.IsSupportingArtifactsExpanded)
+      );
+    } catch {
+      // Ignore in test harnesses without UserInfoEngine
+    }
+    this.cdRef.detectChanges();
   }
 
   /**
-   * The artifacts to render under this message, one card each. Prefers the
-   * `artifacts` array; falls back to the legacy single `artifact`/`artifactVersion`
+   * The artifacts to render under this message, one card each, ordered chronologically
+   * (`version.__mj_CreatedAt` / `artifact.__mj_CreatedAt` ascending) so intermediate
+   * step outputs appear first and the final deliverable appears last.
+   * Prefers the `artifacts` array; falls back to the legacy single `artifact`/`artifactVersion`
    * inputs so older callers that set only those keep working.
    */
-  public get displayArtifacts(): MessageArtifactRef[] {
-    if (this.artifacts && this.artifacts.length > 0) {
-      return this.artifacts;
+  public get DisplayArtifacts(): MessageArtifactRef[] {
+    if (this.Artifacts && this.Artifacts.length > 0) {
+      if (this.Artifacts.length === 1) {
+        return this.Artifacts;
+      }
+      if (this._lastArtifactsInput !== this.Artifacts) {
+        this._lastArtifactsInput = this.Artifacts;
+        const indexed = this.Artifacts.map((item, idx) => {
+          const rawDate = item.version?.__mj_CreatedAt ?? item.artifact?.__mj_CreatedAt ?? null;
+          const timeMs = rawDate ? new Date(rawDate).getTime() : NaN;
+          return { item, idx, timeMs };
+        });
+        indexed.sort((a, b) => {
+          if (!Number.isNaN(a.timeMs) && !Number.isNaN(b.timeMs) && a.timeMs !== b.timeMs) {
+            return a.timeMs - b.timeMs;
+          }
+          return a.idx - b.idx;
+        });
+        this._sortedDisplayArtifactsCache = indexed.map((entry) => entry.item);
+        this._supportingArtifactsCache = this._sortedDisplayArtifactsCache.slice(0, -1);
+      }
+      return this._sortedDisplayArtifactsCache;
     }
-    if (this.artifact && this.artifactVersion) {
-      return [{ artifact: this.artifact, version: this.artifactVersion }];
+    if (this.Artifact && this.artifactVersion) {
+      if (
+        this._lastSingleArtifact !== this.Artifact ||
+        this._lastSingleArtifactVersion !== this.artifactVersion
+      ) {
+        this._lastSingleArtifact = this.Artifact;
+        this._lastSingleArtifactVersion = this.artifactVersion;
+        this._singleArtifactCache = [{ artifact: this.Artifact, version: this.artifactVersion }];
+      }
+      return this._singleArtifactCache;
     }
-    return [];
+    return MessageItemComponent.EMPTY_ARTIFACTS;
   }
 
+  /** @deprecated Use {@link DisplayArtifacts}. */
+  public get displayArtifacts(): MessageArtifactRef[] {
+    return this.DisplayArtifacts;
+  }
+
+  /**
+   * Earlier step-output artifacts (`#1 .. #N-1`) when this message carries multiple artifacts.
+   * Rendered in a compact, collapsible 2-column grid above the featured final deliverable.
+   */
+  public get SupportingArtifacts(): MessageArtifactRef[] {
+    const all = this.DisplayArtifacts;
+    return all.length > 1 ? this._supportingArtifactsCache : MessageItemComponent.EMPTY_ARTIFACTS;
+  }
+
+  /**
+   * The final deliverable artifact (created last) when this message carries multiple artifacts,
+   * or the sole artifact when there is only one.
+   */
+  public get PrimaryArtifact(): MessageArtifactRef | null {
+    const all = this.DisplayArtifacts;
+    return all.length > 0 ? all[all.length - 1] : null;
+  }
+
+  public get HasArtifact(): boolean {
+    return this.DisplayArtifacts.length > 0;
+  }
+
+  /** @deprecated Use {@link HasArtifact}. */
   public get hasArtifact(): boolean {
-    return this.displayArtifacts.length > 0;
+    return this.HasArtifact;
   }
 
   /**
@@ -938,8 +2673,13 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * beside a spinner reads as a title, not as progress, which is the confusion this whole change
    * exists to remove. Matches the media previews' "Loading image..." phrasing.
    */
-  public pendingLabel(pending: MessagePendingArtifactRef): string {
+  public PendingLabel(pending: MessagePendingArtifactRef): string {
     return pending.artifactName ? `Loading ${pending.artifactName}...` : 'Loading attachment...';
+  }
+
+  /** @deprecated Use {@link PendingLabel}. */
+  public pendingLabel(pending: MessagePendingArtifactRef): string {
+    return this.PendingLabel(pending);
   }
 
   /**
@@ -947,66 +2687,131 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * suppressed wholesale: a message can hold a loaded report and an in-flight image at once, and
    * gating on `displayArtifacts.length` would leave that image's window silent.
    */
-  public get pendingArtifactPlaceholders(): readonly MessagePendingArtifactRef[] {
+  public get PendingArtifactPlaceholders(): readonly MessagePendingArtifactRef[] {
     // Shared constant in the steady state, which the parent now keeps us in most of the time by
     // only publishing artifacts that are genuinely still loading. The component is CheckAlways and
     // runs a per-second refresh while an agent run is active, so allocating here would cost for
     // the life of every message.
-    if (this.pendingArtifacts.length === 0) {
+    if (this.PendingArtifacts.length === 0) {
       return NO_PENDING_ARTIFACTS;
     }
-    // UUIDsEqual, not string equality: these two IDs come from different sources — one from the
+    // Case-insensitive, not string equality: these two IDs come from different sources — one from the
     // conversation query, one off a loaded entity — and SQL Server returns upper-case UUIDs where
     // PostgreSQL returns lower-case. A case-sensitive match left a placeholder sitting above the
     // very card it was waiting for. See guides/UUID_COMPARISON_GUIDE.md.
-    const loaded = this.displayArtifacts;
-    return this.pendingArtifacts.filter(p => !loaded.some(a => UUIDsEqual(a.artifact.ID, p.artifactId)));
+    // A set-based exclude, not a nested `.some(UUIDsEqual(...))`: this getter is re-read on every
+    // change-detection pass of a CheckAlways component, once per message.
+    const loadedIds = this.DisplayArtifacts.map(a => a.artifact.ID);
+    return ExcludeByUUIDs(this.PendingArtifacts, loadedIds, p => p.artifactId);
+  }
+
+  /** @deprecated Use {@link PendingArtifactPlaceholders}. */
+  public get pendingArtifactPlaceholders(): readonly MessagePendingArtifactRef[] {
+    return this.PendingArtifactPlaceholders;
   }
 
   /**
    * Check if the artifact is a system-only artifact
    */
+  public get IsSystemArtifact(): boolean {
+    return this.Artifact?.Visibility === 'System Only';
+  }
+
+  /** @deprecated Use {@link IsSystemArtifact}. */
   public get isSystemArtifact(): boolean {
-    return this.artifact?.Visibility === 'System Only';
+    return this.IsSystemArtifact;
   }
 
   /**
    * Unified time pill text for all AI message states
    * Returns the appropriate time display based on message state:
    * - Temporary messages (in-progress): Live elapsed time
-   * - Active agent runs: Live agent run duration (calculated on-demand)
-   * - Completed messages: Final generation time
+   * - Active agent runs / active workflow task graphs: Live duration (updated every second)
+   * - Completed messages: Final generation time (including any child workflow task graph)
    * - Failed messages: Time before failure
    */
-  public get timePillText(): string | null {
+  public get TimePillText(): string | null {
     return this.calculateTimePillText();
   }
 
+  // ── A stopped reply ──────────────────────────────────────────────────────────────────────
+  /** The message the Continue control sends; the next turn then resumes the stopped run. */
+  public static readonly ContinueMessage = 'Continue where you left off';
+
+  /** True when the reply's run was cancelled, by the user or otherwise. */
+  public get IsStoppedRun(): boolean {
+    return this.AgentRun?.Status === MJAIAgentRunEntityExtended.CancelledStatus;
+  }
+
+  /** True when the user stopped the reply's run (the stopped reply, as against a timeout). */
+  public get WasStoppedByUser(): boolean {
+    return MJAIAgentRunEntityExtended.IsUserStopped(this.AgentRun?.Status, this.AgentRun?.CancellationReason);
+  }
+
+  /** The "N steps kept" line under a stopped reply; null when the run kept nothing or was not stopped. */
+  public get StoppedLineText(): string | null {
+    if (!this.IsStoppedRun) {
+      return null;
+    }
+    const steps = this.AgentRunStepCount;
+    return steps > 0 ? `${steps} ${steps === 1 ? 'step' : 'steps'} kept` : null;
+  }
+
+  /**
+   * Whether the Continue control is offered: the last message in the conversation is a reply the
+   * user stopped, the viewer may write, and the host allows stopping ({@link AllowStopRun}). Any
+   * message resumes the run; this one says so.
+   */
+  public get CanContinueStoppedRun(): boolean {
+    return this.WasStoppedByUser && this.IsLastMessageInConversation && !this.ReadOnly && this.AllowStopRun !== false;
+  }
+
+  /** The Continue control: sends {@link ContinueMessage} the way a suggested response is sent. */
+  public OnContinueClick(): void {
+    if (!this.CanContinueStoppedRun) {
+      return;
+    }
+    this.SuggestedResponseSelected.emit({ text: MessageItemComponent.ContinueMessage });
+  }
+
+  /** @deprecated Use {@link TimePillText}. */
+  public get timePillText(): string | null {
+    return this.TimePillText;
+  }
+
   private calculateTimePillText(): string | null {
-    if (this.isUserMessage) {
+    if (this.IsUserMessage) {
       return null;
     }
 
+    // A stopped run: neutral, named as such, with the time it ran before the stop.
+    if (this.IsStoppedRun) {
+      const duration = this.AgentRunDuration ?? this.FormattedGenerationTime;
+      return duration ? `Stopped · ${duration}` : 'Stopped';
+    }
+
     // For temporary messages (in-progress), show live elapsed time
-    if (this.isInProgressAIMessage) {
-      return this._elapsedTimeFormatted;
+    if (this.IsInProgressAIMessage) {
+      return this.ElapsedTimeFormatted;
     }
 
-    // For active agent runs, calculate live duration from agentRun timestamps
-    // This getter recalculates every time using new Date(), so it updates smoothly
-    if (this.isAgentRunActive && this.agentRun?.__mj_CreatedAt) {
-      return this.agentRunDuration;
+    // For active agent runs or active child workflow task graphs, keep the pill ticking live
+    if (this.IsAgentRunActive || this.HasActiveWorkflowTasks) {
+      return this.AgentRunDuration ?? this.WorkflowDurationDisplay;
     }
 
-    // For completed/failed messages with an agent run, use agentRun timestamps.
-    // These are set when the run finishes and never change, so pin/edit saves on the
-    // message entity cannot corrupt the displayed duration.
-    if (this.agentRun?.__mj_CreatedAt && this.agentRun?.__mj_UpdatedAt) {
-      return this.agentRunDuration;
+    // For completed/failed messages with an agent run (and optional child workflow tasks),
+    // use the combined agentRun + workflow task span.
+    if (this.AgentRun?.__mj_CreatedAt && this.AgentRun?.__mj_UpdatedAt) {
+      return this.AgentRunDuration;
+    }
+
+    if ((this.DetailTasks?.length ?? 0) > 0) {
+      return this.WorkflowDurationDisplay;
     }
 
     // No agent run — fall back to message entity timestamps.
-    const fromMessage = this.formattedGenerationTime;
+    const fromMessage = this.FormattedGenerationTime;
     if (fromMessage) {
       return fromMessage;
     }
@@ -1018,12 +2823,12 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     // complete (no in-progress phase observed), `_elapsedTimeFormatted` is still
     // its initial '0:00' — return null in that case so the time pill doesn't render
     // a misleading zero.
-    return this._elapsedTimeFormatted !== '0:00' ? this._elapsedTimeFormatted : null;
+    return this.ElapsedTimeFormatted !== '0:00' ? this.ElapsedTimeFormatted : null;
   }
 
-  public get formattedGenerationTime(): string | null {
+  public get FormattedGenerationTime(): string | null {
     // Only show generation time for AI messages
-    if (this.isUserMessage || !this.message.__mj_CreatedAt || !this.message.__mj_UpdatedAt) {
+    if (this.IsUserMessage || !this.message.__mj_CreatedAt || !this.message.__mj_UpdatedAt) {
       return null;
     }
 
@@ -1050,53 +2855,102 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  /** @deprecated Use {@link FormattedGenerationTime}. */
+  public get formattedGenerationTime(): string | null {
+    return this.FormattedGenerationTime;
+  }
+
   /**
    * Returns the cached CSS class string. Updated in ngDoCheck so the value
    * is stable within a single change detection cycle, preventing
    * ExpressionChangedAfterItHasBeenCheckedError.
    */
-  public get messageClasses(): string {
+  public get MessageClasses(): string {
     return this._messageClasses;
+  }
+
+  /** @deprecated Use {@link MessageClasses}. */
+  public get messageClasses(): string {
+    return this.MessageClasses;
+  }
+
+  /**
+   * Returns turn-origin provenance metadata (`Routine`, `Wake`, `Email`, `SMS`, `Phone`, etc.)
+   * when this message carries a non-null `SourceTypeID`, or `null` for direct user chat.
+   */
+  public get SourceProvenanceBadge(): MessageSourceBadge | null {
+    return this.message ? ResolveMessageSourceBadge(this.message) : null;
   }
 
   private buildMessageClasses(): string {
     const classes: string[] = ['message-item'];
-    if (this.isAIMessage) {
+    if (this.IsAIMessage) {
       classes.push('ai-message');
-      if (this.isInProgressAIMessage) {
+      if (this.IsInProgressAIMessage) {
         classes.push('in-progress');
+        if (this.IsStreaming) {
+          classes.push('streaming');
+        }
       }
-    } else if (this.isUserMessage) {
+    } else if (this.IsUserMessage) {
       classes.push('user-message');
     }
     if (this.message?.IsPinned) {
       classes.push('pinned');
     }
-    if (this.isEditing) {
+    if (this.IsEditing) {
       classes.push('editing');
+    }
+    if (this.PendingReplace) {
+      classes.push('pending-replace');
+    }
+    if (this.ForkRail === 'Inherited') {
+      classes.push('fork-rail-inherited');
+    } else if (this.ForkRail === 'Own') {
+      classes.push('fork-rail-own');
+    }
+    if (this.Handoff) {
+      classes.push('handoff-source');
+      if (this.Handoff.Status !== 'Failed') {
+        classes.push('msg--handed', 'handoff-source-transferred');
+      }
+    }
+    if (this.HandedOffFrom) {
+      classes.push('target-block', 'handoff-target');
     }
     return classes.join(' ');
   }
 
-  public get isMessageEdited(): boolean {
+  public get IsMessageEdited(): boolean {
     // Only show edited badge if user actually edited the message content
     // The OriginalMessageChanged flag is set server-side when the Message field changes on update
-    if (!this.isUserMessage) {
+    if (!this.IsUserMessage) {
       return false;
     }
     return this.message.OriginalMessageChanged === true;
   }
 
-  public onEditClick(): void {
-    if (!this.isProcessing && !this.isEditing) {
-      this.startEditing();
+  /** @deprecated Use {@link IsMessageEdited}. */
+  public get isMessageEdited(): boolean {
+    return this.IsMessageEdited;
+  }
+
+  public OnEditClick(): void {
+    if (!this.IsProcessing && !this.IsEditing) {
+      this.StartEditing();
     }
   }
 
-  public startEditing(): void {
+  /** @deprecated Use {@link OnEditClick}. */
+  public onEditClick(): void {
+    return this.OnEditClick();
+  }
+
+  public StartEditing(): void {
     this.originalText = this.message.Message || '';
-    this.editedText = this.originalText;
-    this.isEditing = true;
+    this.EditedText = this.originalText;
+    this.IsEditing = true;
+    this.EditingChanged.emit(true);
 
     // Focus textarea after Angular renders it
     Promise.resolve().then(() => {
@@ -1109,57 +2963,94 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     });
   }
 
+  /** @deprecated Use {@link StartEditing}. */
+  public startEditing(): void {
+    return this.StartEditing();
+  }
+
+  public CancelEditing(): void {
+    this.closeEditor();
+  }
+
+  /** @deprecated Use {@link CancelEditing}. */
   public cancelEditing(): void {
-    this.isEditing = false;
-    this.editedText = '';
+    return this.CancelEditing();
+  }
+
+  /**
+   * Saves the edit. With forking on, hands the text to the host, which saves it as a new fork; this row is
+   * not changed. With forking off, saves the text on this row (the server marks it edited) and, for the
+   * latest user message, then asks the host to rerun its turn. A failed save keeps the editor open.
+   */
+  public async SaveEdit(): Promise<void> {
+    const text = this.EditedText.trim();
+    const mode = this.EditMode;
+    if (!text || this.EditedText === this.originalText || mode == null) {
+      this.CancelEditing();
+      return;
+    }
+    if (mode === 'Fork') {
+      this.EditResendRequested.emit({ Message: this.message, NewText: text });
+      this.closeEditor();
+      return;
+    }
+    const previous = this.message.Message;
+    this.message.Message = text;
+    if (!(await this.message.Save())) {
+      this.message.Message = previous;
+      MJNotificationService.Instance.CreateSimpleNotification('Could not save the message', 'error', 3000);
+      this.cdRef.detectChanges();
+      return;
+    }
+    this.closeEditor();
+    this.MessageEdited.emit(this.message);
+    if (mode === 'Resend') {
+      this.ResendInPlaceRequested.emit(this.message);
+    }
+  }
+
+  /** Closes the inline editor, tells the list, and renders. */
+  private closeEditor(): void {
+    const wasEditing = this.IsEditing;
+    this.IsEditing = false;
+    this.EditedText = '';
     this.originalText = '';
+    if (wasEditing) {
+      this.EditingChanged.emit(false);
+    }
     this.cdRef.detectChanges();
   }
 
+  /** @deprecated Use {@link SaveEdit}. */
   public async saveEdit(): Promise<void> {
-    if (!this.editedText.trim() || this.editedText === this.originalText) {
-      this.cancelEditing();
-      return;
-    }
-
-    try {
-      // Update the message entity
-      this.message.Message = this.editedText;
-      const saveResult = await this.message.Save();
-
-      if (saveResult) {
-        this.isEditing = false;
-        this.editedText = '';
-        this.originalText = '';
-        // Invalidate display message cache since message changed
-        this._cachedMessageText = '';
-        this._cachedDisplayMessage = '';
-        this.messageEdited.emit(this.message);
-        this.cdRef.detectChanges();
-      } else {
-        console.error('Failed to save message edit');
-        alert('Failed to save message. Please try again.');
-      }
-    } catch (error) {
-      console.error('Error saving message edit:', error);
-      alert('Error saving message. Please try again.');
-    }
+    return this.SaveEdit();
   }
 
-  public onEditKeydown(event: KeyboardEvent): void {
+  public OnEditKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       event.preventDefault();
-      this.cancelEditing();
+      event.stopPropagation();
+      this.CancelEditing();
     } else if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      this.saveEdit();
+      void this.SaveEdit();
     }
   }
 
-  public onDeleteClick(): void {
-    if (!this.isProcessing) {
-      this.deleteClicked.emit(this.message);
+  /** @deprecated Use {@link OnEditKeydown}. */
+  public onEditKeydown(event: KeyboardEvent): void {
+    return this.OnEditKeydown(event);
+  }
+
+  public OnDeleteClick(): void {
+    if (!this.IsProcessing) {
+      this.DeleteClicked.emit(this.message);
     }
+  }
+
+  /** @deprecated Use {@link OnDeleteClick}. */
+  public onDeleteClick(): void {
+    return this.OnDeleteClick();
   }
 
   public async PinMessage(): Promise<void> {
@@ -1168,7 +3059,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     this.message.IsPinned = !previousValue;
     this.cdRef.detectChanges();
 
-    const saved = await this.message.Save();
+    const saved = await SavePinState(this.ProviderToUse, this.message.ID, !previousValue);
     if (!saved) {
       // Revert on failure
       this.message.IsPinned = previousValue;
@@ -1178,109 +3069,263 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       // Notify parent so it can patch the conversation cache in-place.
       // Without this, navigating away and back rebuilds entities from stale cache data,
       // causing the pin state to appear lost until the next full page reload.
-      this.messagePinToggled.emit(this.message);
+      this.MessagePinToggled.emit(this.message);
     }
   }
 
+  public OnTestFeedbackClick(): void {
+    if (!this.IsProcessing) {
+      this.TestFeedbackClicked.emit(this.message);
+    }
+  }
+
+  /** @deprecated Use {@link OnTestFeedbackClick}. */
   public onTestFeedbackClick(): void {
-    if (!this.isProcessing) {
-      this.testFeedbackClicked.emit(this.message);
+    return this.OnTestFeedbackClick();
+  }
+
+  /**
+   * True for an AI reply that is finished and not being edited, for a person who may write, so a new
+   * reply can be asked for: as a fork while the person may fork, else in place on the latest answer only.
+   */
+  public get CanRegenerate(): boolean {
+    const offered = this.CanFork !== false || (this.InPlaceRole ?? null) === 'Answer';
+    return offered && this.IsAIMessage && !this.ReadOnly && !this.IsProcessing && !this.IsEditing && this.MessageStatus !== 'In-Progress';
+  }
+
+  /**
+   * Fork from here (a new fork that replaces this message): only on a finished user message the current
+   * person wrote (the author rule of Edit), when the person may write and may fork, not while processing
+   * or editing. Not on agent answers; Regenerate covers those.
+   */
+  public get CanStartFork(): boolean {
+    return this.CanFork !== false && !this.ReadOnly && !this.IsProcessing && !this.IsEditing && !!this.message?.ID
+      && this.MessageStatus === 'Complete' && this.IsUserMessage && this.isOwnMessage();
+  }
+
+  /** True when the current person wrote this message. */
+  private isOwnMessage(): boolean {
+    return !!this.message.UserID && UUIDsEqual(this.message.UserID, this.CurrentUser?.ID);
+  }
+
+  /** Edit: only the author of a finished user message who may write, when the host allows edits and {@link EditMode} is not null. */
+  public get CanEdit(): boolean {
+    return this.EditMode != null && this.AllowMessageEdit && this.IsUserMessage && !this.ReadOnly && !this.IsEditing
+      && this.MessageStatus === 'Complete' && this.isOwnMessage();
+  }
+
+  /**
+   * True when the row shows its action group (Edit and Fork from here on a user message, Regenerate on an
+   * older answer): a finished row, not being edited, while nothing is processing, for a person who may write.
+   */
+  public get ShowsActionGroup(): boolean {
+    return !this.IsEditing && !this.IsProcessing && this.MessageStatus === 'Complete' && !this.ReadOnly
+      && (this.CanEdit || this.CanStartFork || this.ShowsHeaderRegenerate);
+  }
+
+  /** Regenerate in the header's action group: an answer that is not the last message (the last one carries it in its footer). */
+  public get ShowsHeaderRegenerate(): boolean {
+    return this.CanRegenerate && !this.IsLastMessage;
+  }
+
+  /** Regenerate in the footer of the last message. */
+  public get ShowsFooterRegenerate(): boolean {
+    return this.CanRegenerate && this.IsLastMessage;
+  }
+
+  /** True when the last message shows its footer: not while this row or another row of the view is being edited. */
+  public get ShowsFooter(): boolean {
+    return !this.IsEditing && !this.EditOpenElsewhere && this.IsLastMessage
+      && (this.IsConversationOwner || (this.IsAIMessage && this.MessageStatus === 'Complete'));
+  }
+
+  /** Asks the host to fork the conversation at this message; the click does not reach the message bubble. */
+  public OnForkClick(event: Event): void {
+    event.stopPropagation();
+    if (this.CanStartFork) {
+      this.ForkRequested.emit(this.message);
     }
   }
 
+  /** Asks the host for a new reply in place of this one, when {@link CanRegenerate} allows it. */
+  public OnRegenerateClick(): void {
+    if (this.CanRegenerate) {
+      this.RegenerateRequested.emit(this.message);
+    }
+  }
+
+  /** @deprecated Use {@link OnRegenerateClick}. */
+  public OnRetryClick(): void {
+    this.OnRegenerateClick();
+  }
+
+  /** @deprecated Use {@link OnRegenerateClick}. */
   public onRetryClick(): void {
-    if (!this.isProcessing && this.messageStatus === 'Error') {
-      this.retryClicked.emit(this.message);
-    }
+    this.OnRegenerateClick();
   }
 
-  public onArtifactClick(): void {
-    if (this.hasArtifact && this.artifact) {
-      this.artifactClicked.emit({
-        artifactId: this.artifact.ID,
+  public OnArtifactClick(): void {
+    if (this.HasArtifact && this.Artifact) {
+      this.ArtifactClicked.emit({
+        artifactId: this.Artifact.ID,
         versionId: this.artifactVersion?.ID
       });
     }
   }
 
-  public onArtifactActionPerformed(event: {action: string; artifact: MJArtifactEntity; version?: MJArtifactVersionEntity}): void {
+  /** @deprecated Use {@link OnArtifactClick}. */
+  public onArtifactClick(): void {
+    return this.OnArtifactClick();
+  }
+
+  public OnArtifactActionPerformed(event: {action: string; artifact: MJArtifactEntity; version?: MJArtifactVersionEntity}): void {
     // Handle artifact actions from inline-artifact component
     if (event.action === 'open') {
-      this.artifactClicked.emit({
+      this.ArtifactClicked.emit({
         artifactId: event.artifact.ID,
         versionId: event.version?.ID
       });
     } else {
       // Emit other actions to parent
-      this.artifactActionPerformed.emit({ action: event.action, artifactId: event.artifact.ID });
+      this.ArtifactActionPerformed.emit({ action: event.action, artifactId: event.artifact.ID });
     }
   }
 
-  public toggleReaction(type: 'like' | 'comment'): void {
+  /** @deprecated Use {@link OnArtifactActionPerformed}. */
+  public onArtifactActionPerformed(event: {action: string; artifact: MJArtifactEntity; version?: MJArtifactVersionEntity}): void {
+    return this.OnArtifactActionPerformed(event);
+  }
+
+  public ToggleReaction(type: 'like' | 'comment'): void {
     // TODO: Implement reaction toggling
     console.log('Toggle reaction:', type, 'for message:', this.message.ID);
   }
 
-  public onSaveArtifact(event: Event): void {
+  /** @deprecated Use {@link ToggleReaction}. */
+  public toggleReaction(type: 'like' | 'comment'): void {
+    return this.ToggleReaction(type);
+  }
+
+  public OnSaveArtifact(event: Event): void {
     event.stopPropagation();
     // TODO: Implement artifact save
     console.log('Save artifact for message:', this.message.ID);
   }
 
-  public onShareArtifact(event: Event): void {
+  /** @deprecated Use {@link OnSaveArtifact}. */
+  public onSaveArtifact(event: Event): void {
+    return this.OnSaveArtifact(event);
+  }
+
+  public OnShareArtifact(event: Event): void {
     event.stopPropagation();
     // TODO: Implement artifact share
     console.log('Share artifact for message:', this.message.ID);
   }
 
-  public onExportArtifact(event: Event): void {
+  /** @deprecated Use {@link OnShareArtifact}. */
+  public onShareArtifact(event: Event): void {
+    return this.OnShareArtifact(event);
+  }
+
+  public OnExportArtifact(event: Event): void {
     event.stopPropagation();
     // TODO: Implement artifact export
     console.log('Export artifact for message:', this.message.ID);
+  }
+
+  /** @deprecated Use {@link OnExportArtifact}. */
+  public onExportArtifact(event: Event): void {
+    return this.OnExportArtifact(event);
   }
 
   /**
    * Handle attachment thumbnail click
    * Emits the attachment for the parent to display in the image viewer
    */
+  public OnAttachmentClick(attachment: MessageAttachment): void {
+    this.AttachmentClicked.emit(attachment);
+  }
+
+  /** @deprecated Use {@link OnAttachmentClick}. */
   public onAttachmentClick(attachment: MessageAttachment): void {
-    this.attachmentClicked.emit(attachment);
+    return this.OnAttachmentClick(attachment);
+  }
+
+  /**
+   * An image in the message text was clicked: open it in the chat's image viewer, the way an
+   * attachment thumbnail opens there.
+   */
+  public OnMarkdownImageClicked(image: ImageClickedEventArgs): void {
+    this.AttachmentClicked.emit({
+      id: image.Src,
+      type: 'Image',
+      mimeType: '',
+      fileName: image.Alt || null,
+      sizeBytes: 0,
+      contentUrl: image.Src,
+    });
   }
 
   /**
    * Check if message has any attachments
    */
+  public get HasAttachments(): boolean {
+    return this.Attachments && this.Attachments.length > 0;
+  }
+
+  /** @deprecated Use {@link HasAttachments}. */
   public get hasAttachments(): boolean {
-    return this.attachments && this.attachments.length > 0;
+    return this.HasAttachments;
   }
 
   /**
    * Get only image attachments
    */
+  public get ImageAttachments(): MessageAttachment[] {
+    return this.Attachments?.filter(a => a.type === 'Image') || [];
+  }
+
+  /** @deprecated Use {@link ImageAttachments}. */
   public get imageAttachments(): MessageAttachment[] {
-    return this.attachments?.filter(a => a.type === 'Image') || [];
+    return this.ImageAttachments;
   }
 
   /**
    * Format file size for display
    */
-  public formatFileSize(bytes: number): string {
+  public FormatFileSize(bytes: number): string {
     if (bytes < 1024) return bytes + ' B';
     if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
     return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
   }
 
+  /** @deprecated Use {@link FormatFileSize}. */
+  public formatFileSize(bytes: number): string {
+    return this.FormatFileSize(bytes);
+  }
+
   /** Compact UPPERCASE badge label (artifact-type name wins over file extension). */
-  public badgeTextFor(attachment: MessageAttachment): string {
+  public BadgeTextFor(attachment: MessageAttachment): string {
     return BadgeTextForAttachment(attachment);
+  }
+
+  /** @deprecated Use {@link BadgeTextFor}. */
+  public badgeTextFor(attachment: MessageAttachment): string {
+    return this.BadgeTextFor(attachment);
   }
 
   /**
    * Whether this message has an associated agent run
    * Based on whether the message has an AgentID (not whether agentRun object is loaded)
    */
-  public get hasAgentRun(): boolean {
+  public get HasAgentRun(): boolean {
     return !!this.message?.AgentID;
+  }
+
+  /** @deprecated Use {@link HasAgentRun}. */
+  public get hasAgentRun(): boolean {
+    return this.HasAgentRun;
   }
 
   /**
@@ -1301,91 +3346,602 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * empty. That window is deliberately preserved (byte-identical defaults) rather
    * than fixed here.
    */
-  public get hasAgentDetailsPanelContent(): boolean {
+  public get HasAgentDetailsPanelContent(): boolean {
     // Run-details enabled → gear shows for any agent-run message (the button
     // already AND-gates hasAgentRun), exactly as before the gate existed — even
     // before the agentRun object finishes loading. This keeps the default
     // (showAgentRunDetails=true) byte-identical.
-    if (this.showAgentRunDetails) return true;
-    if (this.detailTasks.length > 0) return true;
-    if (!this.isLastMessage) {
-      if (this.allowMessageDelete && this.isConversationOwner) return true;
-      if (this.allowPinning) return true;
+    if (this.ShowAgentRunDetails) return true;
+    if (this.DetailTasks.length > 0) return true;
+    if (!this.IsLastMessage) {
+      if (this.AllowMessageDelete && this.IsConversationOwner) return true;
+      if (this.AllowPinning) return true;
       // The rating only renders inside the template's `messageStatus === 'Complete'`
       // branch, so an incomplete/errored message must NOT count it as content —
       // otherwise the gear reappears over an empty panel, which is the whole bug
       // this getter exists to prevent.
-      if (this.showMessageRating && this.messageStatus === 'Complete') return true;
+      if (this.ShowMessageRating && this.MessageStatus === 'Complete') return true;
     }
     return false;
+  }
+
+  /** @deprecated Use {@link HasAgentDetailsPanelContent}. */
+  public get hasAgentDetailsPanelContent(): boolean {
+    return this.HasAgentDetailsPanelContent;
   }
 
   /**
    * Toggle the agent details panel expansion
    */
-  public async toggleAgentDetails(): Promise<void> {
-    this.isAgentDetailsExpanded = !this.isAgentDetailsExpanded;
+  public async ToggleAgentDetails(): Promise<void> {
+    this.IsAgentDetailsExpanded = !this.IsAgentDetailsExpanded;
 
     // Load tasks when expanding if not already loaded
-    if (this.isAgentDetailsExpanded && !this.tasksLoaded) {
+    if (this.IsAgentDetailsExpanded && !this.tasksLoaded) {
       await this.loadTasks();
     }
 
     this.cdRef.detectChanges();
   }
 
+  /** @deprecated Use {@link ToggleAgentDetails}. */
+  public async toggleAgentDetails(): Promise<void> {
+    return this.ToggleAgentDetails();
+  }
+
   /**
    * Load tasks associated with this conversation detail
    */
   private async loadTasks(): Promise<void> {
-    if (!this.message?.ID) {
+    if (!this.message?.ID || !this.CurrentUser) {
+      return;
+    }
+    if (this._tasksLoadInFlight) {
+      this._tasksReloadQueued = true;
       return;
     }
 
+    this._tasksLoadInFlight = true;
     try {
+      const safeMsgId = this.message.ID.replace(/'/g, "''");
+      const safeParentId = this.message.ParentID ? this.message.ParentID.replace(/'/g, "''") : null;
+      const extraFilter = safeParentId
+        ? `ConversationDetailID='${safeMsgId}' OR (ConversationDetailID='${safeParentId}' AND ParentID IS NULL)`
+        : `ConversationDetailID='${safeMsgId}'`;
+
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const result = await rv.RunView<MJTaskEntity>(
         {
           EntityName: 'MJ: Tasks',
-          ExtraFilter: `ConversationDetailID='${this.message.ID}'`,
-          OrderBy: '__mj_CreatedAt DESC',
-          ResultType: 'entity_object'
+          ExtraFilter: extraFilter,
+          OrderBy: '__mj_CreatedAt ASC',
+          ResultType: 'entity_object',
+          BypassCache: true
         },
-        this.currentUser
+        this.CurrentUser
       );
 
+      if (this._isDestroyed) {
+        return;
+      }
       if (result.Success) {
-        this.detailTasks = result.Results || [];
+        const allTasks = result.Results || [];
+        if (safeParentId) {
+          this.DetailTasks = allTasks.filter((t) => UUIDsEqual(t.ConversationDetailID, this.message.ID));
+          this.OriginatingWorkflowTask =
+            allTasks.find(
+              (t) => !t.ParentID && UUIDsEqual(t.ConversationDetailID, this.message.ParentID)
+            ) || null;
+        } else {
+          this.DetailTasks = allTasks;
+          this.OriginatingWorkflowTask = null;
+        }
         this.tasksLoaded = true;
+        this.WorkflowElapsedFormatted = this.computeWorkflowElapsedFormatted();
+        if (this.HasActiveWorkflowTasks) {
+          this.AgentRunDurationFormatted = this.WorkflowElapsedFormatted;
+          if (this._elapsedTimeInterval === null) {
+            this.startElapsedTimeUpdater();
+          }
+        }
+        this.cdRef?.detectChanges();
       }
     } catch (error) {
       console.error('Failed to load tasks for conversation detail:', error);
+    } finally {
+      this._tasksLoadInFlight = false;
+      if (this._tasksReloadQueued && !this._isDestroyed) {
+        this._tasksReloadQueued = false;
+        void this.loadTasks();
+      }
+    }
+  }
+
+  private static readonly EMPTY_WORKFLOW_TASKS: MJTaskEntity[] = [];
+  private _workflowCacheFingerprint: string | null = null;
+  private _workflowParentTaskCache: MJTaskEntity | null = null;
+  private _workflowStepsCache: MJTaskEntity[] = MessageItemComponent.EMPTY_WORKFLOW_TASKS;
+  private _workflowTitleCache: string = 'Agent Workflow';
+  private _workflowStatusCache: 'Running' | 'Complete' | 'Failed' | 'Cancelled' = 'Complete';
+  private _workflowCompletedStepCountCache: number = 0;
+  private _workflowSkippedStepCountCache: number = 0;
+  private _workflowProgressPercentCache: number = 0;
+  private _workflowParentTaskIdCache: string | null = null;
+  private _workflowStepSummariesCache: Map<string, string | null> = new Map<string, string | null>();
+
+  private computeWorkflowFingerprint(tasks: MJTaskEntity[] | null | undefined): string {
+    if (!tasks || tasks.length === 0) {
+      return '';
+    }
+    let fp = `${tasks.length}`;
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i];
+      fp += `|${t.ID ?? ''}:${t.ParentID ?? ''}:${t.AgentID ?? ''}:${t.Name ?? ''}:${t.Status ?? ''}:${t.PercentComplete ?? ''}:${String(t.__mj_CreatedAt ?? '')}:${t.Description ?? ''}:${t.OutputPayload?.length ?? 0}:${t.OutputPayload?.slice(0, 64) ?? ''}`;
+    }
+    return fp;
+  }
+
+  private ensureWorkflowCache(): void {
+    const tasks = this.DetailTasks;
+    const fp = this.computeWorkflowFingerprint(tasks);
+    if (this._workflowCacheFingerprint === fp && this._workflowStepsCache) {
+      return;
+    }
+    this._workflowCacheFingerprint = fp;
+    if (!this._workflowStepSummariesCache) {
+      this._workflowStepSummariesCache = new Map<string, string | null>();
+    } else {
+      this._workflowStepSummariesCache.clear();
+    }
+
+    if (!tasks || tasks.length === 0) {
+      this._workflowParentTaskCache = null;
+      this._workflowStepsCache = MessageItemComponent.EMPTY_WORKFLOW_TASKS;
+      this._workflowTitleCache = 'Agent Workflow';
+      this._workflowStatusCache = 'Complete';
+      this._workflowCompletedStepCountCache = 0;
+      this._workflowSkippedStepCountCache = 0;
+      this._workflowProgressPercentCache = 0;
+      this._workflowParentTaskIdCache = null;
+      return;
+    }
+
+    // 1. Parent container task detection
+    let parent: MJTaskEntity | null = null;
+    if (tasks.length > 1) {
+      const parentIdsWithChildren = new UUIDSet(tasks.map((child) => child.ParentID));
+      const parentCandidate = tasks.find(
+        (t) => !t.ParentID && parentIdsWithChildren.Has(t.ID)
+      );
+      if (parentCandidate) {
+        parent = parentCandidate;
+      } else {
+        parent = tasks.find((t) => !t.ParentID && !t.AgentID) ?? null;
+      }
+    }
+    this._workflowParentTaskCache = parent;
+
+    // 2. Ordered executable steps
+    const steps = parent
+      ? tasks.filter((t) => !UUIDsEqual(t.ID, parent.ID))
+      : [...tasks];
+    steps.sort((a, b) => {
+      const aTime = a.__mj_CreatedAt ? new Date(a.__mj_CreatedAt).getTime() : 0;
+      const bTime = b.__mj_CreatedAt ? new Date(b.__mj_CreatedAt).getTime() : 0;
+      return aTime - bTime;
+    });
+    this._workflowStepsCache = steps;
+
+    // 3. Title & ParentTaskID
+    if (parent?.Name) {
+      this._workflowTitleCache = parent.Name;
+    } else if (steps.length === 1) {
+      this._workflowTitleCache = steps[0].Name || 'Agent Task';
+    } else {
+      this._workflowTitleCache = 'Agent Workflow';
+    }
+    this._workflowParentTaskIdCache =
+      parent?.ID ??
+      tasks.find((t) => !!t.ParentID)?.ParentID ??
+      null;
+
+    // 4. Status, counts, and progress percent in one pass
+    if (steps.length === 0) {
+      this._workflowStatusCache = 'Complete';
+      this._workflowCompletedStepCountCache = 0;
+      this._workflowSkippedStepCountCache = 0;
+      this._workflowProgressPercentCache = 0;
+    } else {
+      let hasFailed = false;
+      let hasRunning = false;
+      let allCancelled = true;
+      let completedCount = 0;
+      let skippedCount = 0;
+      let progressSum = 0;
+
+      for (const step of steps) {
+        const status = step.Status;
+        if (status !== 'Cancelled') {
+          allCancelled = false;
+        }
+        if (status === 'Failed') {
+          hasFailed = true;
+        } else if (status === 'In Progress' || status === 'Pending' || status === 'Deferred') {
+          hasRunning = true;
+        }
+        if (status === 'Complete') {
+          completedCount++;
+          progressSum += 100;
+        } else if (status === 'Skipped') {
+          skippedCount++;
+          progressSum += 100;
+        } else if (status === 'In Progress') {
+          progressSum += Math.max(15, Math.min(95, step.PercentComplete || 50));
+        }
+      }
+
+      if (hasFailed) {
+        this._workflowStatusCache = 'Failed';
+      } else if (hasRunning) {
+        this._workflowStatusCache = 'Running';
+      } else if (allCancelled) {
+        this._workflowStatusCache = 'Cancelled';
+      } else {
+        this._workflowStatusCache = 'Complete';
+      }
+      this._workflowCompletedStepCountCache = completedCount;
+      this._workflowSkippedStepCountCache = skippedCount;
+      this._workflowProgressPercentCache = Math.round(progressSum / steps.length);
+    }
+
+    // 5. Single forward pass O(S * K) step summary computation with running seenUpstream map
+    const seenUpstream = new Map<string, string>();
+    for (const step of steps) {
+      const { summary, parsedPayload } = this.computeSingleStepSummary(step, seenUpstream);
+      if (step.ID) {
+        this._workflowStepSummariesCache.set(step.ID, summary);
+      }
+      if (parsedPayload) {
+        for (const [k, v] of Object.entries(parsedPayload)) {
+          seenUpstream.set(k, JSON.stringify(v));
+        }
+      }
+    }
+  }
+
+  private computeSingleStepSummary(
+    step: MJTaskEntity,
+    seenUpstream: ReadonlyMap<string, string>
+  ): { summary: string | null; parsedPayload: Record<string, unknown> | null } {
+    let parsedPayload: Record<string, unknown> | null = null;
+    const rawPayload = step.OutputPayload?.trim();
+    if (rawPayload) {
+      try {
+        const parsed = JSON.parse(rawPayload) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedPayload = parsed as Record<string, unknown>;
+        }
+      } catch {
+        // Non-JSON payload handled as raw string below
+      }
+    }
+
+    const desc = step.Description || '';
+    const outputMarker = desc.indexOf('--- Output ---');
+    if (outputMarker !== -1) {
+      const rawOutput = desc.slice(outputMarker + '--- Output ---'.length).trim();
+      if (rawOutput.length > 0 && !rawOutput.startsWith('output available (')) {
+        const summary = rawOutput.length > 360 ? rawOutput.slice(0, 360) + '…' : rawOutput;
+        return { summary, parsedPayload };
+      }
+    }
+
+    if (rawPayload) {
+      const deltaText = this.formatStepPayloadPreview(rawPayload, parsedPayload, seenUpstream);
+      if (deltaText) {
+        const summary = deltaText.length > 360 ? deltaText.slice(0, 360) + '…' : deltaText;
+        return { summary, parsedPayload };
+      }
+    }
+
+    const cleanDesc = desc.trim();
+    if (step.Status === 'Skipped') {
+      const summary = cleanDesc.length > 0
+        ? `Skipped (conditional prerequisite not met) — ${cleanDesc}`
+        : 'Skipped (conditional prerequisite not met)';
+      return { summary, parsedPayload };
+    }
+    return { summary: cleanDesc.length > 0 ? cleanDesc : null, parsedPayload };
+  }
+
+  private formatStepPayloadPreview(
+    rawPayload: string,
+    parsedPayload: Record<string, unknown> | null,
+    seenUpstream: ReadonlyMap<string, string>
+  ): string | null {
+    if (!rawPayload) {
+      return null;
+    }
+    if (!parsedPayload) {
+      return rawPayload;
+    }
+    const delta: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(parsedPayload)) {
+      if (seenUpstream.get(k) !== JSON.stringify(v)) {
+        delta[k] = v;
+      }
+    }
+    const source = Object.keys(delta).length > 0 ? delta : parsedPayload;
+    const synthesis = (typeof source.synthesis === 'object' && source.synthesis !== null && !Array.isArray(source.synthesis))
+      ? (source.synthesis as Record<string, unknown>)
+      : undefined;
+    const report = (typeof source.report === 'object' && source.report !== null && !Array.isArray(source.report))
+      ? (source.report as Record<string, unknown>)
+      : undefined;
+    const candidate =
+      source.summary ??
+      source.message ??
+      source.explanation ??
+      source.analysis ??
+      synthesis?.executiveSummary ??
+      report?.description ??
+      report?.name ??
+      source.title ??
+      source.queryName;
+    if (typeof candidate === 'string' && candidate.trim()) {
+      return candidate.trim();
+    }
+    return JSON.stringify(source);
+  }
+
+  /**
+   * Smoothly scrolls the chat viewport to the originating workflow message (`this.message.ParentID`)
+   * and briefly highlights it when the user clicks the Workflow Context Header chip.
+   */
+  public ScrollToOriginatingWorkflow(event: MouseEvent): void {
+    event.stopPropagation();
+    if (!this.message?.ParentID) {
+      return;
+    }
+    const targetId = this.message.ParentID;
+    if (this.ScrollToMessageRequested.observed) {
+      this.ScrollToMessageRequested.emit(targetId);
+      return;
+    }
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const candidates = Array.from(document.querySelectorAll<HTMLElement>('[data-message-id]'));
+    const targetEl = candidates.find((el) => UUIDsEqual(el.getAttribute('data-message-id'), targetId));
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      targetEl.classList.add('workflow-origin-highlight');
+      setTimeout(() => targetEl.classList.remove('workflow-origin-highlight'), 2200);
     }
   }
 
   /**
-   * Get formatted duration for the agent run
-   * For active runs: Calculate from created to NOW (live updates)
-   * For completed runs: Calculate from created to updated timestamp (static)
+   * Returns the parent workflow container task when `DetailTasks` contains a parent-child hierarchy.
+   * Prevents rendering the container parent task as a duplicate step card alongside its child steps.
    */
-  public get agentRunDuration(): string | null {
-    if (!this.agentRun || !this.agentRun.__mj_CreatedAt) {
+  public get WorkflowParentTask(): MJTaskEntity | null {
+    this.ensureWorkflowCache();
+    return this._workflowParentTaskCache;
+  }
+
+  /**
+   * Ordered executable workflow steps for this message (excluding the container parent row).
+   */
+  public get WorkflowSteps(): MJTaskEntity[] {
+    this.ensureWorkflowCache();
+    return this._workflowStepsCache;
+  }
+
+  /** Title shown in the inline Workflow Execution Card header. */
+  public get WorkflowTitle(): string {
+    this.ensureWorkflowCache();
+    return this._workflowTitleCache;
+  }
+
+  /** Aggregate status of the workflow ('Running' | 'Complete' | 'Failed' | 'Cancelled'). */
+  public get WorkflowStatus(): 'Running' | 'Complete' | 'Failed' | 'Cancelled' {
+    this.ensureWorkflowCache();
+    return this._workflowStatusCache;
+  }
+
+  /** Whether any workflow step is still pending or actively executing. */
+  public get HasActiveWorkflowTasks(): boolean {
+    this.ensureWorkflowCache();
+    return this._workflowStepsCache.length > 0 && this._workflowStatusCache === 'Running';
+  }
+
+  /** Number of completed workflow steps. */
+  public get WorkflowCompletedStepCount(): number {
+    this.ensureWorkflowCache();
+    return this._workflowCompletedStepCountCache;
+  }
+
+  /** Number of conditionally skipped workflow steps. */
+  public get WorkflowSkippedStepCount(): number {
+    this.ensureWorkflowCache();
+    return this._workflowSkippedStepCountCache;
+  }
+
+  /** Overall completion percentage (0-100) across all workflow steps. */
+  public get WorkflowProgressPercent(): number {
+    this.ensureWorkflowCache();
+    return this._workflowProgressPercentCache;
+  }
+
+  /** Formatted total duration for the workflow execution card. */
+  public get WorkflowDurationDisplay(): string {
+    if (this.HasActiveWorkflowTasks) {
+      return this.WorkflowElapsedFormatted;
+    }
+    return this.computeWorkflowElapsedFormatted();
+  }
+
+  private computeWorkflowElapsedFormatted(): string {
+    const tasks = this.DetailTasks ?? [];
+    if (tasks.length === 0) {
+      return '0:00';
+    }
+    const startTimes = tasks
+      .map((t) => (t.StartedAt ? new Date(t.StartedAt).getTime() : t.__mj_CreatedAt ? new Date(t.__mj_CreatedAt).getTime() : NaN))
+      .filter((n) => !Number.isNaN(n));
+    if (startTimes.length === 0) {
+      return '0:00';
+    }
+    const earliest = Math.min(...startTimes);
+    if (this.HasActiveWorkflowTasks) {
+      return this.formatDurationFromMs(Math.max(0, Date.now() - earliest));
+    }
+    const endTimes = tasks
+      .map((t) => (t.CompletedAt ? new Date(t.CompletedAt).getTime() : t.__mj_UpdatedAt ? new Date(t.__mj_UpdatedAt).getTime() : NaN))
+      .filter((n) => !Number.isNaN(n));
+    const latest = endTimes.length > 0 ? Math.max(...endTimes) : Date.now();
+    return this.formatDurationFromMs(Math.max(1000, latest - earliest));
+  }
+
+  /** Parent task ID for opening `<mj-task-graph-run-view>` in the right-side panel. */
+  public get WorkflowParentTaskID(): string | null {
+    this.ensureWorkflowCache();
+    return this._workflowParentTaskIdCache;
+  }
+
+  /** Whether the completed workflow step list is expanded (always expanded while Running). */
+  public IsWorkflowStepsExpanded: boolean = true;
+
+  public ToggleWorkflowStepsExpanded(event?: Event): void {
+    event?.stopPropagation();
+    if (this.WorkflowStatus === 'Running') {
+      return;
+    }
+    this.IsWorkflowStepsExpanded = !this.IsWorkflowStepsExpanded;
+    this.cdRef.detectChanges();
+  }
+
+  public OpenTaskGraphPanel(event?: Event): void {
+    event?.stopPropagation();
+    const parentId = this.WorkflowParentTaskID;
+    if (!parentId) {
+      return;
+    }
+    this.TaskGraphPanelRequested.emit({
+      parentTaskId: parentId,
+      workflowTitle: this.WorkflowTitle,
+      workflowName: this.WorkflowTitle,
+      isRunning: this.WorkflowStatus === 'Running',
+    });
+  }
+
+  public ToggleWorkflowStepExpand(stepId: string): void {
+    if (this.ExpandedWorkflowStepIds.has(stepId)) {
+      this.ExpandedWorkflowStepIds.delete(stepId);
+    } else {
+      this.ExpandedWorkflowStepIds.add(stepId);
+    }
+    this.cdRef.detectChanges();
+  }
+
+  public IsWorkflowStepExpanded(stepId: string): boolean {
+    return this.ExpandedWorkflowStepIds.has(stepId);
+  }
+
+  public FormatWorkflowStepDuration(step: MJTaskEntity): string | null {
+    if (step.Status === 'Skipped') {
+      return 'Skipped';
+    }
+    if (step.Status === 'Cancelled') {
+      return 'Cancelled';
+    }
+    const startRaw = step.StartedAt || step.__mj_CreatedAt;
+    if (!startRaw) {
       return null;
     }
-
-    // For active runs, return the interval-updated field to avoid
-    // ExpressionChangedAfterItHasBeenCheckedError (new Date() changes between CD cycles)
-    if (this.isAgentRunActive) {
-      return this._agentRunDurationFormatted;
-    }
-
-    // For completed runs, calculate static duration from timestamps
-    if (!this.agentRun.__mj_UpdatedAt) {
+    const startMs = new Date(startRaw).getTime();
+    if (Number.isNaN(startMs)) {
       return null;
     }
-    const createdAt = new Date(this.agentRun.__mj_CreatedAt);
-    const endTime = new Date(this.agentRun.__mj_UpdatedAt);
-    const diffMs = endTime.getTime() - createdAt.getTime();
+    if (step.Status === 'In Progress') {
+      return this.formatDurationFromMs(Math.max(0, Date.now() - startMs));
+    }
+    if (step.Status === 'Pending') {
+      return 'Queued';
+    }
+    const endRaw = step.CompletedAt || step.__mj_UpdatedAt;
+    if (!endRaw) {
+      return null;
+    }
+    const endMs = new Date(endRaw).getTime();
+    if (Number.isNaN(endMs) || endMs < startMs) {
+      return null;
+    }
+    return this.formatDurationFromMs(Math.max(1000, endMs - startMs));
+  }
+
+  public GetWorkflowStepSummary(step: MJTaskEntity): string | null {
+    this.ensureWorkflowCache();
+    if (step?.ID && this._workflowStepSummariesCache.has(step.ID)) {
+      return this._workflowStepSummariesCache.get(step.ID) ?? null;
+    }
+    return this.computeSingleStepSummary(step, new Map<string, string>()).summary;
+  }
+
+  public OpenWorkflowStepAgentRun(step: MJTaskEntity, event: MouseEvent): void {
+    event.stopPropagation();
+    if (!step.AgentRunID) {
+      return;
+    }
+    const entityName = 'MJ: AI Agent Runs';
+    const compositeKey = CompositeKey.FromID(step.AgentRunID);
+    this.OpenEntityRecord.emit({ entityName, compositeKey });
+  }
+
+  /**
+   * Get formatted duration for the agent run (including any child workflow task graph).
+   * For active runs or active workflow task graphs: returns the 1s interval-updated string.
+   * For completed runs: spans from earliest start (agentRun or task) to latest end (agentRun or task).
+   */
+  public get AgentRunDuration(): string | null {
+    const detailTasks = this.DetailTasks ?? [];
+    if (!this.AgentRun || !this.AgentRun.__mj_CreatedAt) {
+      return detailTasks.length > 0 ? this.WorkflowDurationDisplay : null;
+    }
+
+    // For active runs or active child workflow task graphs, return the interval-updated field
+    // to avoid ExpressionChangedAfterItHasBeenCheckedError
+    if (this.IsAgentRunActive || this.HasActiveWorkflowTasks) {
+      return this.AgentRunDurationFormatted !== '0:00'
+        ? this.AgentRunDurationFormatted
+        : this.WorkflowElapsedFormatted;
+    }
+
+    // For completed runs, calculate static duration spanning the agent run and any child workflow tasks
+    if (!this.AgentRun.__mj_UpdatedAt) {
+      return detailTasks.length > 0 ? this.WorkflowDurationDisplay : null;
+    }
+    const startCandidates: number[] = [new Date(this.AgentRun.__mj_CreatedAt).getTime()];
+    const endCandidates: number[] = [new Date(this.AgentRun.__mj_UpdatedAt).getTime()];
+    for (const task of detailTasks) {
+      const sRaw = task.StartedAt || task.__mj_CreatedAt;
+      if (sRaw) {
+        const sMs = new Date(sRaw).getTime();
+        if (!Number.isNaN(sMs)) {
+          startCandidates.push(sMs);
+        }
+      }
+      const eRaw = task.CompletedAt || task.__mj_UpdatedAt;
+      if (eRaw) {
+        const eMs = new Date(eRaw).getTime();
+        if (!Number.isNaN(eMs)) {
+          endCandidates.push(eMs);
+        }
+      }
+    }
+    const earliestStart = Math.min(...startCandidates.filter((n) => !Number.isNaN(n)));
+    const latestEnd = Math.max(...endCandidates.filter((n) => !Number.isNaN(n)));
+    const diffMs = latestEnd - earliestStart;
 
     if (diffMs <= 0) {
       return null;
@@ -1394,78 +3950,118 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this.formatDurationFromMs(diffMs);
   }
 
+  /** @deprecated Use {@link AgentRunDuration}. */
+  public get agentRunDuration(): string | null {
+    return this.AgentRunDuration;
+  }
+
   /**
    * Get total tokens used in the agent run
    */
-  public get agentRunTotalTokens(): number {
-    if (!this.agentRun) {
+  public get AgentRunTotalTokens(): number {
+    if (!this.AgentRun) {
       return 0;
     }
-    return (this.agentRun.TotalPromptTokensUsed || 0) + (this.agentRun.TotalCompletionTokensUsed || 0);
+    return (this.AgentRun.TotalPromptTokensUsed || 0) + (this.AgentRun.TotalCompletionTokensUsed || 0);
+  }
+
+  /** @deprecated Use {@link AgentRunTotalTokens}. */
+  public get agentRunTotalTokens(): number {
+    return this.AgentRunTotalTokens;
   }
 
   /**
    * Get total cost of the agent run
    */
+  public get AgentRunTotalCost(): number {
+    return this.AgentRun?.TotalCost || 0;
+  }
+
+  /** @deprecated Use {@link AgentRunTotalCost}. */
   public get agentRunTotalCost(): number {
-    return this.agentRun?.TotalCost || 0;
+    return this.AgentRunTotalCost;
   }
 
   /**
    * Get number of steps in the agent run
    */
-  public get agentRunStepCount(): number {
+  public get AgentRunStepCount(): number {
     // Count from the Steps array if available
-    if (this.agentRun && (this.agentRun as any).Steps) {
-      return (this.agentRun as any).Steps.length;
+    if (this.AgentRun && (this.AgentRun as any).Steps) {
+      return (this.AgentRun as any).Steps.length;
     }
     return 0;
+  }
+
+  /** @deprecated Use {@link AgentRunStepCount}. */
+  public get agentRunStepCount(): number {
+    return this.AgentRunStepCount;
   }
 
   /**
    * Format number with commas
    */
-  public formatNumber(num: number): string {
+  public FormatNumber(num: number): string {
     return num.toLocaleString();
+  }
+
+  /** @deprecated Use {@link FormatNumber}. */
+  public formatNumber(num: number): string {
+    return this.FormatNumber(num);
   }
 
   /**
    * Open the agent run entity record in a new tab
    */
-  public openAgentRunRecord(): void {
-    if (!this.agentRun?.ID) return;
+  public OpenAgentRunRecord(): void {
+    if (!this.AgentRun?.ID) return;
 
     const compositeKey = new CompositeKey([
-      new KeyValuePair('ID', this.agentRun.ID)
+      new KeyValuePair('ID', this.AgentRun.ID)
     ]);
 
-    this.openEntityRecord.emit({
+    this.OpenEntityRecord.emit({
       entityName: 'MJ: AI Agent Runs',
       compositeKey
     });
   }
 
+  /** @deprecated Use {@link OpenAgentRunRecord}. */
+  public openAgentRunRecord(): void {
+    return this.OpenAgentRunRecord();
+  }
+
   /**
    * Open the agent entity record in a new tab
    */
-  public openAgentRecord(): void {
-    if (!this.agentRun?.AgentID) return;
+  public OpenAgentRecord(): void {
+    if (!this.AgentRun?.AgentID) return;
 
     const compositeKey = new CompositeKey([
-      new KeyValuePair('ID', this.agentRun.AgentID)
+      new KeyValuePair('ID', this.AgentRun.AgentID)
     ]);
 
-    this.openEntityRecord.emit({
+    this.OpenEntityRecord.emit({
       entityName: 'MJ: AI Agents',
       compositeKey
     });
   }
 
+  /** @deprecated Use {@link OpenAgentRecord}. */
+  public openAgentRecord(): void {
+    return this.OpenAgentRecord();
+  }
+
   /**
    * Check if current user is the conversation owner
    */
+  public get IsConversationOwner(): boolean {
+    return UUIDsEqual(this.Conversation?.UserID, this.CurrentUser.ID);
+  }
+
+  /** @deprecated Use {@link IsConversationOwner}. */
   public get isConversationOwner(): boolean {
-    return UUIDsEqual(this.conversation?.UserID, this.currentUser.ID);
+    return this.IsConversationOwner;
   }
 
   /**
@@ -1479,7 +4075,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    */
   private _responseFormRaw: string | null | undefined = undefined;
   private _responseFormCache: AgentResponseForm | null = null;
-  public get responseForm(): AgentResponseForm | null {
+  public get ResponseForm(): AgentResponseForm | null {
     const rawData = this.message.ResponseForm ?? null;
     if (rawData === this._responseFormRaw) return this._responseFormCache;
     this._responseFormRaw = rawData;
@@ -1496,6 +4092,16 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this._responseFormCache;
   }
 
+  /** @deprecated Use {@link ResponseForm}. */
+  public get responseForm(): AgentResponseForm | null {
+    return this.ResponseForm;
+  }
+
+  /** True when {@link ResponseForm} should render as a distinct inline approval card. */
+  public get IsApprovalForm(): boolean {
+    return IsApprovalResponseForm(this.ResponseForm);
+  }
+
   /**
    * Get actionable commands from message
    * Uses ActionableCommands property from MJConversationDetailEntity
@@ -1503,18 +4109,30 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * Cached against the raw JSON string (see {@link responseForm} for rationale).
    */
   private _actionableCommandsRaw: string | null | undefined = undefined;
+  private _actionableCommandsArtifactSig: string = '';
   private _actionableCommandsCache: ActionableCommand[] = [];
-  public get actionableCommands(): ActionableCommand[] {
-    const rawData = this.message.ActionableCommands ?? null;
-    if (rawData === this._actionableCommandsRaw) return this._actionableCommandsCache;
+  public get ActionableCommands(): ActionableCommand[] {
+    const rawData = this.message?.ActionableCommands ?? null;
+    const artifacts = this.DisplayArtifacts ?? [];
+    const pending = this.PendingArtifacts ?? NO_PENDING_ARTIFACTS;
+    const artifactSig =
+      artifacts.map((a) => `${a.artifact?.ID ?? ''}:${a.version?.ID ?? ''}`).join('|') +
+      '#' +
+      pending.map((p) => p.artifactId).join('|');
+    if (rawData === this._actionableCommandsRaw && artifactSig === this._actionableCommandsArtifactSig) {
+      return this._actionableCommandsCache;
+    }
     this._actionableCommandsRaw = rawData;
+    this._actionableCommandsArtifactSig = artifactSig;
     if (!rawData) {
       this._actionableCommandsCache = [];
       return this._actionableCommandsCache;
     }
     try {
       const commands = JSON.parse(rawData);
-      this._actionableCommandsCache = Array.isArray(commands) ? commands : [];
+      this._actionableCommandsCache = Array.isArray(commands)
+        ? FilterRedundantArtifactCommands(commands as ActionableCommand[], artifacts, pending)
+        : [];
     } catch (error) {
       console.error('Failed to parse actionable commands:', error);
       this._actionableCommandsCache = [];
@@ -1522,12 +4140,17 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this._actionableCommandsCache;
   }
 
+  /** @deprecated Use {@link ActionableCommands}. */
+  public get actionableCommands(): ActionableCommand[] {
+    return this.ActionableCommands;
+  }
+
   /**
    * Handle agent response form submission
    * Converts form data to the new @{_mode:"form",...} format
    */
-  public onFormSubmitted(formData: Record<string, any>): void {
-    const form = this.responseForm;
+  public OnFormSubmitted(formData: Record<string, any>): void {
+    const form = this.ResponseForm;
     if (!form) {
       console.error('No response form available for submission');
       return;
@@ -1558,7 +4181,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     // message ID as the form id — each AgentResponseForm is attached to exactly
     // one message, giving a stable per-message identifier.
     const beforeEvent = new BeforeResponseFormSubmittedEventArgs(this.message.ID, formData);
-    this.beforeResponseFormSubmitted.emit(beforeEvent);
+    this.BeforeResponseFormSubmitted.emit(beforeEvent);
     if (beforeEvent.Cancel) {
       return;
     }
@@ -1577,13 +4200,74 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     );
 
     // Emit the formatted message
-    this.suggestedResponseSelected.emit({
+    this.SuggestedResponseSelected.emit({
       text: formMessage,
       customInput: undefined // No longer needed with new format
     });
 
-    this.afterResponseFormSubmitted.emit(
+    this.AfterResponseFormSubmitted.emit(
       new AfterResponseFormSubmittedEventArgs(this.message.ID, formData)
+    );
+  }
+
+  /** @deprecated Use {@link OnFormSubmitted}. */
+  public onFormSubmitted(formData: Record<string, any>): void {
+    return this.OnFormSubmitted(formData);
+  }
+
+  /**
+   * Handles a persisted decision from {@link AgentApprovalCardComponent}, firing Before/After
+   * cancelable events and emitting a structured `@{"_mode":"form",...}` response carrying
+   * `ConfirmedApprovalRequestID` back into the conversation.
+   */
+  public OnApprovalResolved(result: AgentApprovalCardResult): void {
+    const form = this.ResponseForm;
+    if (!form) {
+      console.error('No response form available for approval resolution');
+      return;
+    }
+
+    const beforeEvent = new BeforeResponseFormSubmittedEventArgs(this.message.ID, result.FormData);
+    this.BeforeResponseFormSubmitted.emit(beforeEvent);
+    if (beforeEvent.Cancel) {
+      return;
+    }
+
+    const fields = Object.entries(result.FormData).map(([questionId, value]) => {
+      const question = form.questions.find((q) => q.id === questionId);
+      const questionType = typeof question?.type === 'string' ? question.type : question?.type?.type;
+      const typedValue = value as string | number | boolean | string[];
+      const displayValue =
+        questionId === 'decision'
+          ? result.Status
+          : this.getChoiceDisplayValue(question, typedValue);
+
+      return {
+        name: questionId,
+        value,
+        label: question?.label || (questionId === 'comment' ? 'Note' : questionId === 'decision' ? 'Decision' : questionId),
+        type: questionType,
+        displayValue,
+      };
+    });
+
+    const title = form.title || form.approval?.actionLabel;
+    const formMessage = ConversationUtility.CreateFormResponse('formSubmit', fields, title, {
+      decision: result.Decision,
+      ...(result.ConfirmedApprovalRequestID
+        ? { ConfirmedApprovalRequestID: result.ConfirmedApprovalRequestID }
+        : {}),
+      ...(form.approval?.actionLabel ? { actionLabel: form.approval.actionLabel } : {}),
+      ...(form.approval?.targetSummary ? { targetSummary: form.approval.targetSummary } : {}),
+    });
+
+    this.SuggestedResponseSelected.emit({
+      text: formMessage,
+      customInput: undefined,
+    });
+
+    this.AfterResponseFormSubmitted.emit(
+      new AfterResponseFormSubmittedEventArgs(this.message.ID, result.FormData)
     );
   }
 
@@ -1594,7 +4278,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * Mode (plan phase complete — execute); REJECT intentionally leaves it on (re-plan).
    */
   private applyPlanDecision(formData: Record<string, unknown>): void {
-    const form = this.responseForm;
+    const form = this.ResponseForm;
     const isPlanForm =
       !!form?.questions.some(q => q.id === 'plan') &&
       !!form?.questions.some(q => q.id === 'decision');
@@ -1606,18 +4290,80 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  /** Per-command UI execution state map for inline `invoke:handler` actionable commands. */
+  public ActionableCommandStates: Record<string, ActionableCommandExecutionState> = {};
+
   /**
    * Handle actionable command execution
    */
-  public async onCommandExecuted(command: ActionableCommand): Promise<void> {
-    try {
-      await this.uiCommandHandler.executeActionableCommand(command, {
-        conversationId: this.message.ConversationID,
-        conversationDetailId: this.message.ID
-      });
-    } catch (error) {
-      console.error('Failed to execute command:', command, error);
+  public async OnCommandExecuted(command: ActionableCommand): Promise<void> {
+    const commandIndex = this.ActionableCommands.indexOf(command);
+    const stateKey = commandIndex >= 0 ? `${command.type}_${commandIndex}` : `${command.type}_0`;
+    const isInvokeHandler = command.type === 'invoke:handler';
+    if (isInvokeHandler) {
+      this.ActionableCommandStates = {
+        ...this.ActionableCommandStates,
+        [stateKey]: { Status: 'running' },
+      };
+      this.cdRef.markForCheck();
     }
+    try {
+      const result = await this.uiCommandHandler.ExecuteActionableCommand(command, {
+        conversationId: this.message.ConversationID,
+        conversationDetailId: this.message.ID,
+        Provider: this.ProviderToUse,
+      });
+      if (isInvokeHandler) {
+        if (result) {
+          if (result.Success) {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'completed',
+                CompletedLabel: result.CompletedLabel ?? 'Completed',
+              },
+            };
+            this.cdRef.markForCheck();
+            if (result.ShouldTriggerFollowUp && command.onSuccessPrompt) {
+              this.SuggestedResponseSelected.emit({ text: command.onSuccessPrompt });
+            }
+          } else {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'error',
+                ErrorMessage: result.Message ?? 'Action could not be completed.',
+              },
+            };
+            this.cdRef.markForCheck();
+          }
+        } else {
+          this.ActionableCommandStates = {
+            ...this.ActionableCommandStates,
+            [stateKey]: { Status: 'idle' },
+          };
+          this.cdRef.markForCheck();
+        }
+      }
+    } catch (error) {
+      // compose:email by TYPE ONLY: its body and recipients are the user's correspondence.
+      console.error('Failed to execute command:', command.type === 'compose:email' ? command.type : command, error);
+      if (isInvokeHandler) {
+        this.ActionableCommandStates = {
+          ...this.ActionableCommandStates,
+          [stateKey]: {
+            Status: 'error',
+            ErrorMessage: error instanceof Error ? error.message : 'Action failed unexpectedly.',
+          },
+        };
+        this.cdRef.markForCheck();
+      }
+    }
+  }
+
+  /** @deprecated Use {@link OnCommandExecuted}. */
+  public async onCommandExecuted(command: ActionableCommand): Promise<void> {
+    return this.OnCommandExecuted(command);
   }
 
   /**
@@ -1626,7 +4372,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    */
   private async executeAutomaticCommands(): Promise<void> {
     try {
-      if (!this.isLastMessage)
+      if (!this.IsLastMessage)
         return; // we only do this when the message is the last one in the conversation
 
       // TODO - IMPORTANT

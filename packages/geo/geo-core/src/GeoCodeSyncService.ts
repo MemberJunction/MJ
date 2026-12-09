@@ -1,7 +1,7 @@
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString } from '@memberjunction/global';
 import { BaseEntity, EntityFieldInfo, EntityInfo, IMetadataProvider, IRunViewProvider, Metadata, RunView, UserInfo, LogError } from '@memberjunction/core';
 import { MJRecordGeoCodeEntity, GeoDataEngine } from '@memberjunction/core-entities';
-import { GeoFieldMapping, GeocodeResult, GeocodeStatus, GeocodingSource, ExistingGeoCodeInfo, IsSettledGeoCode, PERMANENT_SKIP_RETRY_COUNT } from './types';
+import { GeoFieldMapping, GeocodeResult, GeocodeStatus, GeocodingSource, ExistingGeoCodeInfo, GeoSyncOutcome, IsSettledGeoCode, PERMANENT_SKIP_RETRY_COUNT } from './types';
 import { ComputeGeoSourceHash } from './hash';
 import { GeocodingProviderRegistry, GeocodeRequest, IGeocodingProvider, ProviderGeocodeResult } from './providers';
 
@@ -36,13 +36,14 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * @param entity - The entity instance that was just saved
      * @param contextUser - The user context for data operations
      * @param mappings - Field-to-location mappings (if not provided, derived from EntityField.ExtendedType metadata)
-     * @param existingGeoCodesMap - Optional pre-loaded map of existing RecordGeoCode rows keyed by
-     *        `RecordID|LocationType`. When provided, eliminates per-record SQL queries in
+     * @param existingGeoCodesMap - Optional pre-loaded map of existing RecordGeoCode rows, built
+     *        with {@link IndexExistingGeoCodes}. When provided, eliminates per-record SQL queries in
      *        FindExistingGeoCode(). Used by the scheduled geocoding job for batch processing.
      * @returns The geocode result from the first successfully geocoded mapping, or null
      *          if no geocoding was performed (e.g., hash unchanged) or all attempts failed.
      *          The caller can use this to patch virtual lat/lng fields on the entity's
      *          SP result before finalizeSave() loads it into the entity object.
+     *          Callers that must tell "nothing to do" from "failed" use {@link Sync}.
      */
     public async SyncIfChanged(
         entity: BaseEntity,
@@ -51,8 +52,26 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
         existingGeoCodesMap?: Map<string, ExistingGeoCodeInfo>,
         providerName?: string | null
     ): Promise<GeocodeResult | null> {
+        const outcome = await this.Sync(entity, contextUser, mappings, existingGeoCodesMap, providerName);
+        return outcome.Status === 'geocoded' ? outcome.Result : null;
+    }
+
+    /**
+     * Same work as {@link SyncIfChanged}, but reports what happened, so a caller that counts
+     * successes can count a failure as one. Never throws: a mapping that throws becomes `failed`.
+     *
+     * With several mappings, the first `geocoded` wins (as in SyncIfChanged); otherwise the
+     * worst outcome is reported — `failed`, then `not_geocodable`, then `skipped`.
+     */
+    public async Sync(
+        entity: BaseEntity,
+        contextUser: UserInfo,
+        mappings?: GeoFieldMapping[],
+        existingGeoCodesMap?: Map<string, ExistingGeoCodeInfo>,
+        providerName?: string | null
+    ): Promise<GeoSyncOutcome> {
         const resolvedMappings = mappings ?? GeoCodeSyncService.BuildMappingsFromMetadata(entity.EntityInfo);
-        if (resolvedMappings.length === 0) return null;
+        if (resolvedMappings.length === 0) return { Status: 'skipped' };
 
         // GeoDataEngine is loaded on-demand (no @RegisterForStartup). Config() is idempotent —
         // concurrent calls dedup, and repeated calls after load return immediately. Both
@@ -62,17 +81,113 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
 
         const provider = GeocodingProviderRegistry.Instance.Resolve(providerName);
 
+        let worst: GeoSyncOutcome = { Status: 'skipped' };
         for (const mapping of resolvedMappings) {
+            let outcome: GeoSyncOutcome;
             try {
-                const result = await this.ProcessMapping(entity, mapping, contextUser, existingGeoCodesMap, provider);
-                if (result) return result;
+                outcome = await this.ProcessMapping(entity, mapping, contextUser, existingGeoCodesMap, provider);
             } catch (e: unknown) {
                 const message = e instanceof Error ? e.message : String(e);
-                LogError(`GeoCodeSyncService: Error processing ${mapping.LocationType} for ${entity.EntityInfo.Name} ${entity.PrimaryKey.ToString()}: ${message}`);
+                outcome = { Status: 'failed', Error: `Error processing ${mapping.LocationType} for ${this.describeRecord(entity)}: ${message}` };
+            }
+            if (outcome.Status === 'geocoded') return outcome;
+            if (outcome.Status === 'failed') LogError(`GeoCodeSyncService: ${outcome.Error}`);
+            if (GeoCodeSyncService.OUTCOME_SEVERITY[outcome.Status] > GeoCodeSyncService.OUTCOME_SEVERITY[worst.Status]) {
+                worst = outcome;
             }
         }
-        return null;
+        return worst;
     }
+
+    /** Ranks non-geocoded outcomes so {@link Sync} reports the worst one across mappings. */
+    private static readonly OUTCOME_SEVERITY: Record<GeoSyncOutcome['Status'], number> = {
+        geocoded: 0,
+        skipped: 1,
+        not_geocodable: 2,
+        failed: 3,
+    };
+
+    /**
+     * The canonical `RecordGeoCode.RecordID` for a record — the ONLY way a RecordID should be built.
+     *
+     * Shape: the bare key value for a single-column key, the values joined with `||` for a
+     * composite key — the shape the generated view's `LEFT JOIN` rebuilds with
+     * `CAST(pk AS <string>)` (sql_codegen.ts generateBaseViewJoins()). Each value goes through
+     * `EntityFieldInfo.FormatCanonicalValue`, which lower-cases UUID columns and keeps every other
+     * string exactly as it is.
+     *
+     * Why lower case: PostgreSQL's view join compares `uuid::text` (always lower case) with
+     * `RecordID` case-sensitively, so an upper-case RecordID is invisible there. SQL Server
+     * compares under a case-insensitive collation, so lower case is correct on both. Without this,
+     * the save path (a lower-case `uuidv4()` in memory) and the scheduled job (SQL Server returns
+     * upper case) wrote the same record two ways (MJ#7316).
+     */
+    public static BuildRecordID(entity: BaseEntity): string {
+        const pkFields = entity.EntityInfo.PrimaryKeys;
+        const pairs = entity.PrimaryKey.KeyValuePairs;
+        if (pairs.length === 0 || pairs.length !== pkFields.length) {
+            throw new Error(
+                `GeoCodeSyncService: cannot build a RecordID for ${entity.EntityInfo.Name}: ` +
+                `the record has ${pairs.length} key value(s) but the entity has ${pkFields.length} primary key field(s).`
+            );
+        }
+        // CompositeKey is loaded from EntityInfo.PrimaryKeys in order (BaseEntity.PrimaryKey), so position i is field i.
+        return pairs.map((pair, i) => {
+            const value = pkFields[i].FormatCanonicalValue(pair.Value);
+            // FormatCanonicalValue turns a missing value into '', which would write a RecordID that
+            // points at no record (or '||x' for a composite key) instead of failing.
+            if (value.trim() === '') {
+                throw new Error(
+                    `GeoCodeSyncService: cannot build a RecordID for ${entity.EntityInfo.Name}: ` +
+                    `primary key field ${pkFields[i].Name} has no value.`
+                );
+            }
+            return value;
+        }).join(GeoCodeSyncService.COMPOSITE_DELIMITER);
+    }
+
+    /**
+     * The canonical form of a RecordID read back from the database. Rows written before MJ#7316
+     * may hold an upper-case GUID; this makes them compare equal to what {@link BuildRecordID}
+     * produces, so no data migration is needed.
+     *
+     * A composite value whose part count does not match the entity's key is returned trimmed but
+     * otherwise unchanged: BuildRecordID can never have written it, so it can never match a record,
+     * and the orphan cleanup is what removes such rows.
+     */
+    public static CanonicalizeRecordID(entityInfo: EntityInfo, recordID: string): string {
+        const pkFields = entityInfo.PrimaryKeys;
+        if (pkFields.length === 1) {
+            return pkFields[0].FormatCanonicalValue(recordID);
+        }
+        const parts = recordID.split(GeoCodeSyncService.COMPOSITE_DELIMITER);
+        if (parts.length !== pkFields.length) {
+            return recordID.trim();
+        }
+        return parts.map((part, i) => pkFields[i].FormatCanonicalValue(part)).join(GeoCodeSyncService.COMPOSITE_DELIMITER);
+    }
+
+    /**
+     * Build the batch lookup map the scheduled job passes to {@link Sync}, from the
+     * `RecordGeoCode` rows of ONE entity. Keys use the canonical RecordID, so a lookup with
+     * {@link HasExistingGeoCode} matches regardless of the letter case either side stored.
+     */
+    public static IndexExistingGeoCodes(entityInfo: EntityInfo, rows: ExistingGeoCodeInfo[]): Map<string, ExistingGeoCodeInfo> {
+        const index = new Map<string, ExistingGeoCodeInfo>();
+        for (const row of rows) {
+            const recordID = GeoCodeSyncService.CanonicalizeRecordID(entityInfo, row.RecordID);
+            index.set(GeoCodeSyncService.BuildGeoCodeMapKey(recordID, row.LocationType), row);
+        }
+        return index;
+    }
+
+    /** Whether the map from {@link IndexExistingGeoCodes} holds a geocode row for this record. */
+    public static HasExistingGeoCode(index: Map<string, ExistingGeoCodeInfo>, entity: BaseEntity, locationType: string): boolean {
+        return index.has(GeoCodeSyncService.BuildGeoCodeMapKey(GeoCodeSyncService.BuildRecordID(entity), locationType));
+    }
+
+    /** Separates the values of a composite key inside RecordID; the view join emits the same literal. */
+    private static readonly COMPOSITE_DELIMITER = '||';
 
     /**
      * Derive geo field mappings from EntityField.ExtendedType metadata.
@@ -109,7 +224,9 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
 
     /**
      * Build the composite key used for ExistingGeoCodeInfo map lookups.
-     * Format: `RecordID|LocationType`
+     * Format: `RecordID|LocationType`. `recordID` must already be canonical
+     * ({@link BuildRecordID} / {@link CanonicalizeRecordID}); prefer {@link IndexExistingGeoCodes}
+     * and {@link HasExistingGeoCode}, which guarantee that.
      */
     public static BuildGeoCodeMapKey(recordID: string, locationType: string): string {
         return `${recordID}|${locationType}`;
@@ -118,8 +235,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
     /**
      * Process a single field mapping for a single entity record.
      * @param existingGeoCodesMap - Optional pre-loaded map for O(1) lookup instead of per-record SQL query
-     * @returns The geocode result if geocoding was performed successfully, or null if
-     *          no geocoding was needed (hash unchanged) or the attempt failed.
+     * @returns What happened — see {@link GeoSyncOutcome}.
      */
     protected async ProcessMapping(
         entity: BaseEntity,
@@ -127,31 +243,22 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
         contextUser: UserInfo,
         existingGeoCodesMap?: Map<string, ExistingGeoCodeInfo>,
         provider?: IGeocodingProvider | null
-    ): Promise<GeocodeResult | null> {
+    ): Promise<GeoSyncOutcome> {
         const hash = ComputeGeoSourceHash(entity, mapping.Fields);
-
-        // Build RecordID matching the format used in the view's LEFT JOIN to vwRecordGeoCodes:
-        // - Single PK: bare value as string (e.g., "38CB433E-F36B-1410-84B4-00BD01F02867")
-        // - Composite PK: values joined with "||" (e.g., "val1||val2")
-        // This must match sql_codegen.ts generateBaseViewJoins() geo JOIN format.
-        const pkPairs = entity.PrimaryKey.KeyValuePairs;
-        const recordId = pkPairs.length === 1
-            ? String(pkPairs[0].Value)
-            : pkPairs.map(pk => String(pk.Value)).join('||');
+        const recordId = GeoCodeSyncService.BuildRecordID(entity);
 
         // SETTLED AND UNCHANGED ⇒ NOTHING TO DO, and decide that BEFORE loading anything.
         //
         // In batch mode the map already holds everything this decision needs, so consulting it
-        // here costs no round trips at all. `FindExistingGeoCode`'s own comment claims it
-        // "check[s] staleness inline to avoid loading the full entity when the hash hasn't
-        // changed" — it never did; it loads unconditionally. This is that check, in the one place
-        // it can actually skip the load.
+        // here costs no round trips at all. The same test runs again on the loaded row below; that
+        // second run is intentional — it is the only one in single-record mode, and the only one
+        // that sees a row found by CreateGeoCodeRow's duplicate-key fallback.
         if (existingGeoCodesMap) {
             const info = existingGeoCodesMap.get(
                 GeoCodeSyncService.BuildGeoCodeMapKey(recordId, mapping.LocationType)
             );
-            if (info && info.SourceFieldHash === hash && IsSettledGeoCode(info.Status, info.RetryCount)) {
-                return null;
+            if (info && this.isSettledFor(info, hash)) {
+                return { Status: 'skipped' };
             }
         }
 
@@ -175,11 +282,11 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
         //
         // A plain `failed` still falls through, because that is a transient API error and retrying
         // it is the point.
-        if (existing && existing.SourceFieldHash === hash && IsSettledGeoCode(existing.Status, existing.RetryCount)) {
-            return null;
-        }
-
-        // Upsert a pending row
+        //
+        // The test runs on the row we will actually write — existing OR the one CreateGeoCodeRow
+        // found after its INSERT hit the unique key (another writer created it first). Testing only
+        // `existing` let that fallback row be marked pending and geocoded again even when it was
+        // already settled (MJ#7316).
         const row = existing ?? await this.CreateGeoCodeRow(
             entity.EntityInfo.ID,
             recordId,
@@ -187,40 +294,62 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
             contextUser,
             entity.ProviderToUse as unknown as IMetadataProvider
         );
-
-        if (!row) {
-            LogError(`GeoCodeSyncService: Failed to create/find RecordGeoCode row`);
-            return null;
+        if (this.isSettledFor(row, hash)) {
+            return { Status: 'skipped' };
         }
 
         row.SourceFieldHash = hash;
         row.Status = 'pending' as GeocodeStatus;
         row.RetryCount = 0; // Reset retries — fresh attempt for new/changed address
         row.GeocodedAt = new Date();
-        const pendingSaved = await row.Save();
-        if (!pendingSaved) {
-            LogError(`GeoCodeSyncService: Failed to save pending RecordGeoCode: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            return null;
+        if (!await row.Save()) {
+            return { Status: 'failed', Error: `Failed to save pending RecordGeoCode for ${this.describeRecord(entity)}: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}` };
         }
+        return this.geocodeAndRecord(entity, mapping, row, hash, provider);
+    }
 
-        // Attempt geocoding
+    /**
+     * Geocode the record and write the outcome to its (already pending) RecordGeoCode row.
+     * A write that fails is reported as `failed`, whatever the provider said.
+     */
+    private async geocodeAndRecord(
+        entity: BaseEntity,
+        mapping: GeoFieldMapping,
+        row: MJRecordGeoCodeEntity,
+        hash: string,
+        provider?: IGeocodingProvider | null
+    ): Promise<GeoSyncOutcome> {
+        let result: GeocodeResult | null;
         try {
-            const result = await this.Geocode(entity, mapping, provider);
-            if (result) {
-                await this.UpdateSuccess(row, result, hash);
-                return result;
-            } else {
-                // No result means the address can't be geocoded (e.g., "Conference Room B").
-                // Mark as not_geocodable so the retry job skips it. If the user later edits
-                // the address, the hash will change and SyncIfChanged will re-attempt.
-                await this.UpdateNotGeocodable(row, 'Geocoding returned no result — address may not be a valid location');
-            }
+            result = await this.Geocode(entity, mapping, provider);
         } catch (e: unknown) {
             // Exception = transient API error — mark as failed for retry
             const message = e instanceof Error ? e.message : String(e);
             await this.UpdateFailure(row, message);
+            return { Status: 'failed', Error: `Geocoding ${this.describeRecord(entity)} failed: ${message}` };
         }
-        return null;
+
+        if (result) {
+            return await this.UpdateSuccess(row, result, hash)
+                ? { Status: 'geocoded', Result: result }
+                : { Status: 'failed', Error: `Geocoded ${this.describeRecord(entity)} but could not save the result: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}` };
+        }
+        // No result means the address can't be geocoded (e.g., "Conference Room B").
+        // Mark as not_geocodable so the retry job skips it. If the user later edits
+        // the address, the hash will change and SyncIfChanged will re-attempt.
+        return await this.UpdateNotGeocodable(row, 'Geocoding returned no result — address may not be a valid location')
+            ? { Status: 'not_geocodable' }
+            : { Status: 'failed', Error: `Could not record ${this.describeRecord(entity)} as not geocodable: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}` };
+    }
+
+    /** Whether a stored geocode answers the question for this address hash (see {@link IsSettledGeoCode}). */
+    private isSettledFor(row: { SourceFieldHash: string | null; Status: string; RetryCount: number | null }, hash: string): boolean {
+        return row.SourceFieldHash === hash && IsSettledGeoCode(row.Status, row.RetryCount);
+    }
+
+    /** `<Entity> <key>` for log and error messages. */
+    private describeRecord(entity: BaseEntity): string {
+        return `${entity.EntityInfo.Name} ${entity.PrimaryKey.ToString()}`;
     }
 
     /**
@@ -247,13 +376,14 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
 
         // Batch mode: O(1) map lookup + single PK load
         if (existingGeoCodesMap) {
-            const key = `${recordID}|${locationType}`;
-            const info = existingGeoCodesMap.get(key);
+            const info = existingGeoCodesMap.get(GeoCodeSyncService.BuildGeoCodeMapKey(recordID, locationType));
+            // A miss means "no row" without a query. That is safe because the map's keys are
+            // canonical (IndexExistingGeoCodes); a row another writer creates after the map was
+            // loaded is caught by CreateGeoCodeRow's duplicate-key fallback.
             if (!info) return null;
 
-            // We have a match — check staleness inline to avoid loading the full entity
-            // when the hash hasn't changed. The caller (ProcessMapping) does this check too,
-            // but we can short-circuit the entity load here for the common "no change" case.
+            // ProcessMapping already skipped the settled-and-unchanged case before calling us,
+            // so a hit here needs the full row.
             const row = await md.GetEntityObject<MJRecordGeoCodeEntity>('MJ: Record Geo Codes', contextUser);
             const loaded = await row.Load(info.ID);
             return loaded ? row : null;
@@ -265,9 +395,12 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
             : new RunView();
         const result = await rv.RunView<MJRecordGeoCodeEntity>({
             EntityName: 'MJ: Record Geo Codes',
-            ExtraFilter: `EntityID='${entityID}' AND RecordID='${recordID}' AND LocationType='${locationType}'`,
+            // On SQL Server the collation is case-insensitive, so this also finds a row written in
+            // the other letter case before MJ#7316. A non-UUID key can contain a quote — escape it.
+            ExtraFilter: `EntityID='${EscapeSQLString(entityID)}' AND RecordID='${EscapeSQLString(recordID)}' AND LocationType='${EscapeSQLString(locationType)}'`,
             ResultType: 'entity_object',
-            MaxRows: 1
+            MaxRows: 1,
+            SkipTotalRowCount: true
         }, contextUser);
         if (result.Success && result.Results.length > 0) {
             return result.Results[0];
@@ -279,6 +412,8 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * Create a new RecordGeoCode row. If the insert fails due to a unique
      * constraint (race condition from concurrent batch geocoding), falls back
      * to loading the existing row.
+     * @throws when the insert fails and no existing row is found; the message carries the
+     *         database's reason, and {@link Sync} reports and logs it once.
      */
     protected async CreateGeoCodeRow(
         entityID: string,
@@ -286,7 +421,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
         locationType: string,
         contextUser: UserInfo,
         entityProvider?: IMetadataProvider
-    ): Promise<MJRecordGeoCodeEntity | null> {
+    ): Promise<MJRecordGeoCodeEntity> {
         // Prefer the owning entity's provider so the new RecordGeoCode row is
         // saved on the same connection as the entity that triggered geocoding.
         // Fall back to the process-wide Metadata facade when none was passed.
@@ -306,20 +441,23 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
             const existing = await this.FindExistingGeoCode(entityID, recordID, locationType, contextUser, undefined, entityProvider);
             if (existing) return existing;
 
-            LogError(`GeoCodeSyncService: Failed to create RecordGeoCode row: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            return null;
+            throw new Error(
+                `Could not create or find the RecordGeoCode row (${locationType}): ` +
+                `${row.LatestResult?.CompleteMessage ?? 'unknown error'}`
+            );
         }
         return row;
     }
 
     /**
      * Update a RecordGeoCode row with successful geocoding results.
+     * @returns whether the row saved; the caller reports a `false` as a failed sync.
      */
     protected async UpdateSuccess(
         row: MJRecordGeoCodeEntity,
         result: GeocodeResult,
         hash: string
-    ): Promise<void> {
+    ): Promise<boolean> {
         row.Latitude = result.Latitude;
         row.Longitude = result.Longitude;
         row.Precision = result.Precision;
@@ -334,10 +472,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
         row.SourceFieldHash = hash;
         row.GeocodedAt = new Date();
         row.ErrorMessage = '';
-        const saved = await row.Save();
-        if (!saved) {
-            LogError(`GeoCodeSyncService: Failed to save successful geocode: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
+        return row.Save();
     }
 
     /**
@@ -345,18 +480,16 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * to coordinates (e.g., "Conference Room B", "TBD"). Won't be retried by the
      * bulk job. If the source record's address fields change, the hash mismatch
      * in SyncIfChanged will trigger a fresh attempt.
+     * @returns whether the row saved; the caller reports a `false` as a failed sync.
      */
-    protected async UpdateNotGeocodable(row: MJRecordGeoCodeEntity, reason: string): Promise<void> {
+    protected async UpdateNotGeocodable(row: MJRecordGeoCodeEntity, reason: string): Promise<boolean> {
         row.Status = 'failed';
         row.ErrorMessage = reason;
         // Settled, not merely failed: no retry can find a location for an address that has none.
         // A hash change (the user edited the address) resets this and re-opens the question.
         row.RetryCount = PERMANENT_SKIP_RETRY_COUNT;
         row.GeocodedAt = new Date();
-        const saved = await row.Save();
-        if (!saved) {
-            LogError(`GeoCodeSyncService: Failed to save not_geocodable status: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
+        return row.Save();
     }
 
     /**

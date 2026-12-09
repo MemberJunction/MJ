@@ -5,18 +5,26 @@
  */
 
 import { z } from 'zod';
+import { IntegrityCheckConfigSchema } from './integrity-check-schema';
 import { cosmiconfigSync } from 'cosmiconfig';
 import path from 'path';
 import { logStatus } from '../Misc/status_logging';
 import { LogError, DatabasePlatform } from '@memberjunction/core';
 import { resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
-import { parseExcludeTableEntry } from '../Database/exclude-tables';
+import { ParseExcludeTableEntry } from '../Database/exclude-tables';
 
 /** Global configuration explorer for finding MJ config files */
 const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
 /** Initial config search result from current working directory */
 const configSearchResult = explorer.search(process.cwd());
+
+/**
+ * Absolute path of the mj.config file cosmiconfig found (undefined when none was found).
+ * Updated by {@link InitializeConfig}. Relative paths in the config, such as
+ * `additionalSchemaInfo`, resolve against this file's directory.
+ */
+export let ConfigFilePath: string | undefined = configSearchResult?.filepath;
 
 /**
  * Represents a general configuration setting with name-value pairs
@@ -66,6 +74,16 @@ const commandInfoSchema = z.object({
   args: z.string().array(),
   /** Optional timeout in milliseconds */
   timeout: z.number().nullish(),
+  /**
+   * Marks a long-running service that never exits on its own (e.g. `npm start`).
+   *
+   * For these, reaching `timeout` without having crashed IS the pass — the command
+   * is a boot check and the timeout is the observation window. Exiting before the
+   * timeout is still a failure, because a service that comes down on its own
+   * crashed. Requires a positive `timeout`; without one the process would never be
+   * killed and CodeGen would wait forever.
+   */
+  isDaemon: z.boolean().nullish(),
   /** When to run the command (e.g., 'before', 'after') */
   when: z.string(),
 });
@@ -115,7 +133,7 @@ const tableInfoSchema = z.object({
 const excludeTableEntrySchema = z.union([
   tableInfoSchema,
   z.string().min(1),
-]).transform((entry) => parseExcludeTableEntry(entry));
+]).transform((entry) => ParseExcludeTableEntry(entry));
 
 const fileEmitSchema = z.object({
   /** Emit one TypeScript file per schema plus a barrel. Default true. */
@@ -157,6 +175,31 @@ const schemaOutputOverrideSchema = z.object({
 
 export type FileEmitConfig = z.infer<typeof fileEmitSchema>;
 export type SchemaOutputOverrideConfig = z.infer<typeof schemaOutputOverrideSchema>;
+
+const rlsEnforcementConfigSchema = z.object({
+  /**
+   * Rollout mode for database-level RLS enforcement DDL generation.
+   * Defaults to `'sensitive'` so all sensitive core entities (`SENSITIVE_RLS_ENTITY_NAMES`)
+   * are enforced natively at the database layer out of the box; set `'off'` explicitly as
+   * an opt-out escape hatch (`mj rls reconcile --mode off`).
+   */
+  mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
+  /** Optional per-entity override (`'on'` or `'off'`) keyed by entity name. */
+  entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+  /** Must be explicitly true to allow database RLS on cold-boot bootstrap entities (`MJ: Users`, `MJ: User Roles`). */
+  allowBootstrapEntities: z.boolean().default(false),
+  /** Database role granted RLS bypass for CodeGen, migrations, and MetadataSync. */
+  bypassRoleName: z.string().default('mj_rls_bypass'),
+  /** Re-classify all RowLevelSecurityFilter records on each CodeGen run. Default true. */
+  classifyFilters: z.boolean().default(true),
+}).default({
+  mode: 'sensitive',
+  allowBootstrapEntities: false,
+  bypassRoleName: 'mj_rls_bypass',
+  classifyFilters: true,
+});
+
+export type RLSEnforcementConfig = z.infer<typeof rlsEnforcementConfigSchema>;
 
 /**
  * Configuration bundle for generating database schema JSON output
@@ -221,6 +264,102 @@ const advancedGenerationFeatureSchema = z.object({
   options: advancedGenerationFeatureOptionSchema.array().nullish(),
 });
 
+/**
+ * Every feature name CodeGen reads through `AdvancedGeneration.featureEnabled()`. A configured
+ * feature whose name is not in this list does nothing; {@link FindUnknownAdvancedGenerationFeatures}
+ * reports such names so a typo or a retired name is not silently ignored (MJ issue #5822).
+ */
+export const KNOWN_ADVANCED_GENERATION_FEATURES: readonly string[] = [
+  'EntityNames',
+  'EntityDescriptions',
+  'EntityDisplayNames',
+  'SmartFieldIdentification',
+  'TransitiveJoinIntelligence',
+  'FormLayoutGeneration',
+  'ParseCheckConstraints',
+  'VirtualEntityFieldDecoration',
+];
+
+/**
+ * The default advanced-generation feature list, shared by the zod schema default and
+ * `DEFAULT_CODEGEN_CONFIG` so the two cannot drift apart.
+ */
+export const DEFAULT_ADVANCED_GENERATION_FEATURES: readonly Readonly<AdvancedGenerationFeature>[] = [
+  {
+    name: 'EntityNames',
+    description: 'Use AI to generate better entity names when creating new entities',
+    enabled: false,
+  },
+  {
+    name: 'EntityDescriptions',
+    description: 'Use AI to generate descriptions for entities, only used when creating new entities',
+    enabled: false,
+  },
+  {
+    name: 'EntityDisplayNames',
+    description:
+      "Use AI to improve Entity.DisplayName where the mechanical name conversion cannot — expanding schema abbreviations into readable names (ACCT_STAT_CD -> 'Account Status Codes'). By default only entities whose names still look opaque AFTER the deterministic conversion are sent to the LLM, so clean names like CustomerOrder cost nothing; set the 'alwaysGenerate' option to true to send every entity. Only writes where Entity.AutoUpdateDisplayName = 1. Every entity starts at 1 and editing DisplayName does not change it, so set it to 0 to freeze a display name an administrator has chosen. Like other entity-level features this runs for new and modified entities, or for all entities when forceRegeneration is enabled.",
+    enabled: false,
+    options: [
+      {
+        name: 'alwaysGenerate',
+        value: false,
+      },
+    ],
+  },
+  {
+    name: 'SmartFieldIdentification',
+    description:
+      'Use AI to determine the Name Field, Default In View fields, and Searchable fields for entities. This sets IsNameField, DefaultInView, and IncludeInUserSearchAPI properties on entity fields. Only applies when new entities/fields are created or when fields allow auto-update.',
+    enabled: true,
+  },
+  {
+    name: 'TransitiveJoinIntelligence',
+    description: 'Use AI to analyze entity relationships and detect junction tables for many-to-many relationships',
+    enabled: true,
+  },
+  {
+    name: 'FormLayoutGeneration',
+    description:
+      'Use AI to generate semantic field categories and layout for new entities, newly added fields, and fields whose upstream schema changes re-opened them for review.',
+    enabled: true,
+  },
+  {
+    name: 'ParseCheckConstraints',
+    description:
+      'Use AI to parse check constraints and generate a description as well as sub-class Validate() methods that reflect the logic of the constraint.',
+    enabled: true,
+  },
+  {
+    name: 'VirtualEntityFieldDecoration',
+    description:
+      'Use AI to analyze SQL view definitions for virtual entities and identify primary keys, foreign keys, and field descriptions. Only runs for virtual entities that lack soft PK/FK annotations. Respects explicit config-defined PKs/FKs (from additionalSchemaInfo) — LLM fills in the gaps.',
+    enabled: true,
+  },
+];
+
+/** A fresh, mutable copy of {@link DEFAULT_ADVANCED_GENERATION_FEATURES}, so no config object shares the constant's entries. */
+export function CopyDefaultAdvancedGenerationFeatures(): AdvancedGenerationFeature[] {
+  return DEFAULT_ADVANCED_GENERATION_FEATURES.map((f) => ({
+    ...f,
+    ...(f.options ? { options: f.options.map((o) => ({ ...o })) } : {}),
+  }));
+}
+
+/**
+ * Returns each configured feature name CodeGen does not read (see {@link KNOWN_ADVANCED_GENERATION_FEATURES}),
+ * once per name, in configured order.
+ */
+export function FindUnknownAdvancedGenerationFeatures(features: readonly AdvancedGenerationFeature[] | null | undefined): string[] {
+  const unknown = new Set<string>();
+  for (const f of features ?? []) {
+    if (!KNOWN_ADVANCED_GENERATION_FEATURES.includes(f.name)) {
+      unknown.add(f.name);
+    }
+  }
+  return Array.from(unknown);
+}
+
 export type AdvancedGeneration = z.infer<typeof advancedGenerationSchema>;
 const advancedGenerationSchema = z.object({
   enableAdvancedGeneration: z.boolean().default(true),
@@ -232,63 +371,64 @@ const advancedGenerationSchema = z.object({
   /** Number of entities to process in parallel during advanced generation (default: 5).
    *  Higher values speed up processing but increase concurrent LLM API calls. */
   batchSize: z.number().min(1).default(5),
+  /** Wall-clock ceiling, in milliseconds, on EACH model call advanced generation makes — per
+   *  failover candidate, mirroring `AIPromptParams.timeoutMS` semantics. `0` restores the previous
+   *  behaviour of no bound at all.
+   *
+   *  Advanced generation had no per-call bound of any kind. `AIPromptRunner` has carried the
+   *  machinery for one since the `timeoutMS` / `DefaultPromptTimeoutMS` work — it composes the
+   *  timeout with any cancellation token into a single AbortSignal that reaches the provider SDK,
+   *  so the socket is torn down rather than abandoned — but it is off unless a caller opts in, and
+   *  CodeGen never did. The consequence was not slowness: a provider that accepts the connection
+   *  and then stalls on keep-alive frames produced a promise that never settled, and because a
+   *  stall raises no error, the failover machinery below was never even entered. The run simply
+   *  stopped making progress.
+   *
+   *  90s is chosen to sit above a legitimately slow reasoning response on the largest prompt in the
+   *  feature set (form-layout generation over a wide table) while still being a small fraction of
+   *  the multi-minute stalls that caused the incident. */
+  callTimeoutMS: z.number().min(0).default(90_000),
+  /** Consecutive provider-side failures (stall/timeout, service unavailable, internal server error)
+   *  after which advanced generation stops issuing LLM calls for the remainder of the run. `0`
+   *  disables the check.
+   *
+   *  This deliberately STOPS ASKING rather than retrying: a second request aimed at a provider that
+   *  is already failing makes its queue worse, and the failover walk one layer down is already
+   *  issuing the retries. Rate limits are excluded — they are transient and per-vendor, and
+   *  failover handles them correctly — as are content and validation errors, which say nothing
+   *  about provider health. Mirrors the existing credential circuit breaker, and trips the same
+   *  one, so a run whose provider has gone away degrades the way a keyless run already does:
+   *  one clear message, then deterministic generation for the remaining entities. */
+  stallFailureCircuitThreshold: z.number().min(0).default(3),
+  /** Optional ceiling on the total USD advanced generation may spend in one run, measured from the
+   *  per-call cost the prompt runner already reports. `0` (the default) means no ceiling, which is
+   *  the behaviour that shipped.
+   *
+   *  Left off by default on purpose: the feature set issues one call per entity, per field and per
+   *  form, so the right number is a function of schema size and model choice, and a surprise cap
+   *  that aborted a developer's legitimate large run mid-way would be a new failure mode. It exists
+   *  so an operator running CodeGen unattended — a runtime schema update, a scheduled re-generation
+   *  — can bound spend, and so that bound is enforced in the one place every call is already
+   *  counted rather than estimated after the fact. */
+  maxRunCostUSD: z.number().min(0).default(0),
+  /** How Smart Field Identification is answered (`Misc/smart-field-decision.ts`):
+   *  - `Prompt` (default): only the `CodeGen: Smart Field Identification` prompt answers, as before.
+   *  - `Shadow`: the prompt answers; a decision model is asked the same closed-set questions beside
+   *    it, and its run records how far the two agreed (`RunName = 'Shadow: codegen-smart-fields'`).
+   *  - `Decision`: the decision answers, and the prompt runs only when it fails or the answering model
+   *    has no calibration for this use.
+   *  Opt-in: a decision cannot give the prompt's reasons, search predicates or full-text settings, and
+   *  CodeGen's output is committed, so a deployment chooses this deliberately. */
+  smartFieldDecisionMode: z.enum(['Prompt', 'Shadow', 'Decision']).default('Prompt'),
   // NOTE: AIVendor and AIModel have been removed. Model configuration is now per-prompt
   // in the AI Prompts table via the MJ: AI Prompt Models relationship.
-  features: advancedGenerationFeatureSchema.array().default([
-    {
-      name: 'EntityNames',
-      description: 'Use AI to generate better entity names when creating new entities',
-      enabled: false,
-    },
-    {
-      name: 'SmartFieldIdentification',
-      description:
-        'Use AI to determine the Name Field, Default In View fields, and Searchable fields for entities. This sets IsNameField, DefaultInView, and IncludeInUserSearchAPI properties on entity fields. Only applies when new entities/fields are created or when fields allow auto-update.',
-      enabled: false,
-    },
-    {
-      name: 'DefaultInViewFields',
-      description:
-        'Use AI to determine which fields in an entity should be shown, by default, in a newly created User View for the entity. This is only used when creating new entities and when new fields are detected.',
-      enabled: false,
-    },
-    {
-      name: 'EntityDescriptions',
-      description: 'Use AI to generate descriptions for entities, only used when creating new entities',
-      enabled: false,
-    },
-    {
-      name: 'EntityFieldDescriptions',
-      description: 'Use AI to generate descriptions for fields, only used when new fields are detected',
-      enabled: false,
-    },
-    {
-      name: 'FormLayout',
-      description:
-        'Use AI to generate better layouts for forms. This includes using AI to determine the way to layout fields on each entity form. The field will still be laid out in the order they are defined in the entity, but the AI will determine the best way to layout the fields on the form. Since generated forms are regenerated every time you run this tool, it will be done every time you run the tool, including for existing entities and fields.',
-      enabled: false,
-    },
-    {
-      name: 'FormTabs',
-      description:
-        "Use AI to decide which entity relationships should have visible tabs and the best order to display those tabs. All relationships will be generated based on the Database Schema, but the EntityRelationship.DisplayInForm. The idea is that the AI will pick which of these tabs should be visible by default. In some cases an entity will have a large # of relationships and it isn't necessarily a good idea to display all of them. This feature only applies when an entity is created or new Entity Relationships are detected. This tool will not change existing EntityRelationship records.",
-      enabled: false,
-    },
-    {
-      name: 'VirtualEntityFieldDecoration',
-      description:
-        'Use AI to analyze SQL view definitions for virtual entities and identify primary keys, foreign keys, and field descriptions. Only runs for virtual entities that lack soft PK/FK annotations. Respects explicit config-defined PKs/FKs (from additionalSchemaInfo) — LLM fills in the gaps.',
-      enabled: true,
-    },
-  ]),
+  features: advancedGenerationFeatureSchema.array().default(() => CopyDefaultAdvancedGenerationFeatures()),
 });
 
-export type IntegrityCheckConfig = z.infer<typeof integrityCheckConfigSchema>;
+/** The advanced-generation config schema, exported so its defaults can be checked against `DEFAULT_CODEGEN_CONFIG`. */
+export const AdvancedGenerationSchema = advancedGenerationSchema;
 
-const integrityCheckConfigSchema = z.object({
-  enabled: z.boolean(),
-  entityFieldsSequenceCheck: z.boolean(),
-});
+export type IntegrityCheckConfig = z.infer<typeof IntegrityCheckConfigSchema>;
 
 export type ForceRegenerationConfig = z.infer<typeof forceRegenerationConfigSchema>;
 
@@ -502,8 +642,8 @@ export type NewEntityDefaults = z.infer<typeof newEntityDefaultsSchema>;
 /**
  * Main configuration object containing all CodeGen settings
  */
-export type ConfigInfo = z.infer<typeof configInfoSchema>;
-const configInfoSchema = z.object({
+export type ConfigInfo = z.infer<typeof ConfigInfoSchema>;
+export const ConfigInfoSchema = z.object({
   newUserSetup: newUserSetupSchema.nullish(),
   settings: settingInfoSchema.array().default([
     { name: 'mj_core_schema', value: '__mj' },
@@ -534,6 +674,39 @@ const configInfoSchema = z.object({
    */
   includeSchemas: z.string().array().optional(),
   /**
+   * Field names to KEEP OUT of generated base views. Empty by default, and an empty list changes
+   * nothing: the base view is emitted as `SELECT alias.*` exactly as before, byte for byte.
+   *
+   * WHAT THIS IS FOR. A base view is what every read goes through — `RunView`, `BaseEntity.Load`,
+   * every grid and form. `SELECT alias.*` means a column no component ever reads is still fetched,
+   * deserialised and held in memory on every one of those reads. Measured on one integration mirror:
+   * a single JSON bookkeeping column was 52–70% of the table's stored bytes (96 MB of one table's
+   * 137 MB), and nothing in the UI read it.
+   *
+   * Entries are matched case-insensitively and may be either a bare field name (applies to every
+   * entity that has a column of that name) or `EntityName.FieldName` (that entity only). An entity
+   * with no matching column is emitted unchanged — the explicit column list appears ONLY for
+   * entities that actually have something excluded, so the blast radius is exactly the entities you
+   * name and nothing else.
+   *
+   * TWO THINGS TO KNOW BEFORE SETTING IT.
+   *
+   * 1. An excluded column is GONE from every MJ read of that entity. `entity.Get('Field')` returns
+   *    undefined. Writes are unaffected (they go through the CRUD routines against the base table),
+   *    but any code path that reads the column through metadata must be repointed first.
+   * 2. CodeGen's own field prune (`spDeleteUnneededEntityFields`) asks "is this column in the base
+   *    VIEW?", so an excluded column's `EntityField` row would be deleted on the next run. CodeGen
+   *    passes the exclusions to the prune as a protected list to prevent that — and REFUSES to apply
+   *    an exclusion at all on a database whose prune routine does not accept that list, rather than
+   *    trading a memory win for silent metadata loss. Watch the run log: an exclusion that was
+   *    refused says so.
+   *
+   * The view also stops auto-absorbing NEW physical columns for the entities that carry an
+   * exclusion, because an explicit column list is enumerated at generation time. CodeGen re-enumerates
+   * on every run, so a new column appears after the next run rather than immediately.
+   */
+  baseViewExcludedFields: z.string().array().default([]),
+  /**
    * When true, CodeGen cascade-delete SQL walks FKs pointing at the entity in
    * EVERY schema in metadata. Default false: only same-schema children.
    * Turning this on (and CascadeDeletes on an entity) will bake consumer
@@ -541,15 +714,55 @@ const configInfoSchema = z.object({
    * Leave off for Open Apps.
    */
   allowCrossSchemaCascadeDeletes: z.boolean().default(false),
+  /**
+   * After the entity-field sync, CodeGen looks for One To Many EntityRelationship rows whose join
+   * field no longer backs them (dropped or renamed FK column, or an FK now pointing at another
+   * entity), among in-scope entities and rows with AutoUpdateFromSchema set. Default false: each
+   * stale row is logged as a warning and kept. True: the stale rows are deleted (#2071).
+   */
+  cleanupStaleRelationships: z.boolean().default(false),
+  /**
+   * Global default for CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` and
+   * `__mj_UpdatedByUserID`) populated from database session context (`mj.user_id`).
+   * Defaults to `false` so existing installations emit zero diffs unless opted in globally
+   * or per-entity via `Entity.Configuration.TrackUserAuditColumns`. `MJ: Record Changes` is
+   * permanently excluded (already carries `UserID`).
+   *
+   * Opting a table in adds two `LEFT JOIN`s to `User` in its base view (`__mj_CreatedByUser` /
+   * `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` FKs (blocking deletion of a `User`
+   * referenced by audited rows; never cascades). Automatic FK indexes and reverse `MJ: Users`
+   * `EntityRelationship` rows are skipped for user-audit columns. Opting out (`true -> false`)
+   * drops the session-user `DEFAULT`, relaxes `NOT NULL` to `NULL`, and stops SP/trigger/runtime
+   * attribution while preserving existing columns and historical data.
+   */
+  trackUserAuditColumns: z.boolean().default(false),
+  /**
+   * Global default nullability for CodeGen-managed system user-audit columns
+   * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`).
+   * - `true` (default): columns are nullable (`NULL`); writes without `mj.user_id` safely store `NULL`.
+   * - `false`: columns are `NOT NULL`; writes without `mj.user_id` are hard-rejected by the DB.
+   *   NOTE: Global `userAuditColumnsNullable: false` is ignored for `mjCoreSchema` (e.g. `__mj`)
+   *   so CodeGen's own raw metadata writes and MJ release migrations are never broken; individual
+   *   entities (including core entities if desired) can still opt into `NOT NULL` per-entity via
+   *   `Entity.Configuration.UserAuditColumnsNullable: false`. On populated tables, adopt `NOT NULL`
+   *   in two steps: enable nullable, backfill existing rows with valid `User.ID`s, then set `false`.
+   */
+  userAuditColumnsNullable: z.boolean().default(true),
   excludeTables: excludeTableEntrySchema.array().default([
     { schema: '%', table: 'sys%' },
-    { schema: '%', table: 'flyway_schema_history' }
+    { schema: '%', table: 'flyway_schema_history' },
+    { schema: '%', table: 'UserEffectivePrincipal' }
   ]),
   /**
    * File-emit behaviour for entity subclasses and GraphQL resolvers.
    * Schema is the incremental unit — see `guides/CODEGEN_LARGE_SCHEMA_GUIDE.md`.
    */
   fileEmit: fileEmitSchema,
+  /**
+   * Database-level Row-Level Security enforcement classification and rollout settings.
+   * Ships switched off (`mode: 'off'`) by default.
+   */
+  rlsEnforcement: rlsEnforcementConfigSchema,
   /**
    * Route (or skip) generated artifacts for matching schemas to a directory
    * other than the default `output.*` entry. First match wins.
@@ -567,7 +780,7 @@ const configInfoSchema = z.object({
     // },
   ]),
   advancedGeneration: advancedGenerationSchema.nullish(),
-  integrityChecks: integrityCheckConfigSchema.default({
+  integrityChecks: IntegrityCheckConfigSchema.default({
     enabled: true,
     entityFieldsSequenceCheck: true,
   }),
@@ -594,10 +807,17 @@ const configInfoSchema = z.object({
     { workingDirectory: '../GeneratedEntities', command: 'npm', args: ['run', 'build'], when: 'after' },
     { workingDirectory: '../GeneratedActions', command: 'npm', args: ['run', 'build'], when: 'after' },
     { workingDirectory: '../MJServer', command: 'npm', args: ['run', 'build'], when: 'after' },
-    { workingDirectory: '../MJAPI', command: 'npm', args: ['start'], timeout: 30000, when: 'after' },
+    { workingDirectory: '../MJAPI', command: 'npm', args: ['start'], timeout: 30000, isDaemon: true, when: 'after' },
   ]),
   /** Path to JSON file containing soft PK/FK definitions for tables without database constraints */
   additionalSchemaInfo: z.string().optional(),
+  /**
+   * Remove what CodeGen created from `additionalSchemaInfo` once the file stops declaring it: soft
+   * foreign keys, value lists and organic keys (with their related entities and unused bridge views).
+   * Only tables the file still lists are touched, and only rows CodeGen wrote from the file
+   * (`Source = 'Config'`). Off by default: every run then reports what it would remove (#4535).
+   */
+  retractRemovedSoftKeys: z.boolean().default(false),
 
   /** Entity and field name normalization settings for ALL CAPS database identifiers */
   entityNaming: z.object({
@@ -790,7 +1010,10 @@ const _IS_PG_DEFAULT = _DEFAULT_DB_PLATFORM === 'postgresql';
  * Exported solely so tests can reset the dedup state between cases — production
  * code never mutates this set directly.
  */
-export const _warnedEnvPrecedencePairs = new Set<string>();
+export const WarnedEnvPrecedencePairs = new Set<string>();
+
+/** @deprecated Use {@link WarnedEnvPrecedencePairs}. */
+export const _warnedEnvPrecedencePairs = WarnedEnvPrecedencePairs;
 /**
  * Resolve a connection field from PG_*-prefixed env vars when `dbPlatform`
  * defaults to PostgreSQL, falling back to the SQL-Server-style env var name
@@ -812,9 +1035,9 @@ function _resolveConnEnv(pgName: string, ssName: string, fallback: string): stri
     pgVal !== undefined &&
     ssVal !== undefined &&
     pgVal !== ssVal &&
-    !_warnedEnvPrecedencePairs.has(pairKey)
+    !WarnedEnvPrecedencePairs.has(pairKey)
   ) {
-    _warnedEnvPrecedencePairs.add(pairKey);
+    WarnedEnvPrecedencePairs.add(pairKey);
     // eslint-disable-next-line no-console
     console.warn(
       `[codegen-lib] ${pgName}=${pgVal} takes precedence over ${ssName}=${ssVal} on a PostgreSQL-default config. ` +
@@ -840,7 +1063,7 @@ function _resolveConnEnv(pgName: string, ssName: string, fallback: string): stri
  * values always win. A `console.warn` records the precedence whenever a PG_*
  * env var and its DB_* counterpart are both set and differ.
  */
-export function applyPlatformDependentEnvVars(config: ConfigInfo, userConfig: Partial<ConfigInfo>): void {
+export function ApplyPlatformDependentEnvVars(config: ConfigInfo, userConfig: Partial<ConfigInfo>): void {
   if (config.dbPlatform !== 'postgresql') return;
 
   const overrides: ReadonlyArray<{
@@ -862,8 +1085,8 @@ export function applyPlatformDependentEnvVars(config: ConfigInfo, userConfig: Pa
     if (userValue !== undefined) continue;
     const ssVal = process.env[ssEnv];
     const pairKey = `${pgEnv}:${ssEnv}`;
-    if (ssVal !== undefined && ssVal !== pgVal && !_warnedEnvPrecedencePairs.has(pairKey)) {
-      _warnedEnvPrecedencePairs.add(pairKey);
+    if (ssVal !== undefined && ssVal !== pgVal && !WarnedEnvPrecedencePairs.has(pairKey)) {
+      WarnedEnvPrecedencePairs.add(pairKey);
       // eslint-disable-next-line no-console
       console.warn(
         `[codegen-lib] ${pgEnv}=${pgVal} takes precedence over ${ssEnv}=${ssVal} on a PostgreSQL config. ` +
@@ -872,6 +1095,11 @@ export function applyPlatformDependentEnvVars(config: ConfigInfo, userConfig: Pa
     }
     apply(pgVal);
   }
+}
+
+/** @deprecated Use {@link ApplyPlatformDependentEnvVars}. */
+export function applyPlatformDependentEnvVars(config: ConfigInfo, userConfig: Partial<ConfigInfo>): void {
+  return ApplyPlatformDependentEnvVars(config, userConfig);
 }
 
 export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
@@ -904,6 +1132,8 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   graphqlPort: 4000,
   verboseOutput: false,
   metadataDirectory: './metadata',
+  trackUserAuditColumns: false,
+  userAuditColumnsNullable: true,
 
   settings: [
     { name: 'mj_core_schema', value: '__mj' },
@@ -968,7 +1198,8 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   excludeSchemas: ['sys', 'staging', '__mj'],
   excludeTables: [
     { schema: '%', table: 'sys%' },
-    { schema: '%', table: 'flyway_schema_history' }
+    { schema: '%', table: 'flyway_schema_history' },
+    { schema: '%', table: 'UserEffectivePrincipal' }
   ],
   customSQLScripts: [],
   dbSchemaJSONOutput: {
@@ -984,48 +1215,14 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
     enableAdvancedGeneration: true,
     allowFullTextSearchAutoUpdate: false,
     batchSize: 5,
-    features: [
-      {
-        name: 'EntityNames',
-        description: 'Use AI to generate better entity names when creating new entities',
-        enabled: false,
-      },
-      {
-        name: 'DefaultInViewFields',
-        description: 'Use AI to determine which fields in an entity should be shown, by default, in a newly created User View for the entity. This is only used when creating new entities and when new fields are detected.',
-        enabled: true,
-      },
-      {
-        name: 'EntityDescriptions',
-        description: 'Use AI to generate descriptions for entities, only used when creating new entities',
-        enabled: false,
-      },
-      {
-        name: 'SmartFieldIdentification',
-        description: 'Use AI to identify the best name field and default field to show in views for each entity',
-        enabled: true,
-      },
-      {
-        name: 'TransitiveJoinIntelligence',
-        description: 'Use AI to analyze entity relationships and detect junction tables for many-to-many relationships',
-        enabled: true,
-      },
-      {
-        name: 'FormLayoutGeneration',
-        description: 'Use AI to generate semantic field categories and layout for new entities, newly added fields, and fields whose upstream schema changes re-opened them for review.',
-        enabled: true,
-      },
-      {
-        name: 'ParseCheckConstraints',
-        description: 'Use AI to parse check constraints and generate a description as well as sub-class Validate() methods that reflect the logic of the constraint.',
-        enabled: true,
-      },
-      {
-        name: 'VirtualEntityFieldDecoration',
-        description: 'Use AI to analyze SQL view definitions for virtual entities and identify primary keys, foreign keys, and field descriptions.',
-        enabled: true,
-      },
-    ],
+    // Kept in step with advancedGenerationSchema's own defaults. This literal is what a workspace
+    // with no advancedGeneration section gets, so a bound missing here is a bound that silently
+    // does not apply on exactly the config-less runs that most need it.
+    callTimeoutMS: 90_000,
+    stallFailureCircuitThreshold: 3,
+    maxRunCostUSD: 0,
+    smartFieldDecisionMode: 'Prompt',
+    features: CopyDefaultAdvancedGenerationFeatures(),
   },
   SQLOutput: {
     enabled: true,
@@ -1049,7 +1246,12 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
 /**
  * Current working directory for the code generation process
  */
-export let currentWorkingDirectory: string = process.cwd();
+export let CurrentWorkingDirectory: string = process.cwd();
+
+export {
+  /** @deprecated Use {@link CurrentWorkingDirectory} instead. */
+  CurrentWorkingDirectory as currentWorkingDirectory,
+};
 
 /**
  * Merge user config with DEFAULT_CODEGEN_CONFIG.
@@ -1060,7 +1262,7 @@ const mergedConfig = configSearchResult?.config
   : DEFAULT_CODEGEN_CONFIG;
 
 /** Parse and validate the merged configuration */
-const configParsing = configInfoSchema.safeParse(mergedConfig);
+const configParsing = ConfigInfoSchema.safeParse(mergedConfig);
 // Don't log errors at module load - commands that need config will validate explicitly
 // if (!configParsing.success) {
 //   LogError('Error parsing config file', null, JSON.stringify(configParsing.error.issues, null, 2));
@@ -1071,13 +1273,13 @@ const configParsing = configInfoSchema.safeParse(mergedConfig);
 // config file (not via env), which `_resolveConnEnv()` could not have known
 // about at the moment it built DEFAULT_CODEGEN_CONFIG.
 if (configParsing.data) {
-  applyPlatformDependentEnvVars(configParsing.data, configSearchResult?.config ?? {});
+  ApplyPlatformDependentEnvVars(configParsing.data, configSearchResult?.config ?? {});
 }
 
 /**
  * Parsed configuration object with fallback to empty object if parsing fails
  */
-export const configInfo = configParsing.data ?? ({} as ConfigInfo);
+export const configInfo = configParsing.data ?? ({} as ConfigInfo);  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
 /**
  * Destructured commonly used configuration values
  */
@@ -1089,15 +1291,16 @@ export const { mjCoreSchema, dbDatabase } = configInfo;
  * @returns Parsed configuration object
  * @throws Error if no configuration is found
  */
-export function initializeConfig(cwd: string): ConfigInfo {
-  currentWorkingDirectory = cwd;
+export function InitializeConfig(cwd: string): ConfigInfo {
+  CurrentWorkingDirectory = cwd;
 
-  const userConfigResult = explorer.search(currentWorkingDirectory);
+  const userConfigResult = explorer.search(CurrentWorkingDirectory);
+  ConfigFilePath = userConfigResult?.filepath;
   const mergedConfig = userConfigResult?.config
     ? mergeConfigs(DEFAULT_CODEGEN_CONFIG, userConfigResult.config)
     : DEFAULT_CODEGEN_CONFIG;
 
-  const maybeConfig = configInfoSchema.safeParse(mergedConfig);
+  const maybeConfig = ConfigInfoSchema.safeParse(mergedConfig);
   if (!maybeConfig.success) {
     // Surface schema-validation failures so misconfiguration doesn't silently
     // fall through to an empty configInfo (which then crashes downstream with
@@ -1117,7 +1320,7 @@ export function initializeConfig(cwd: string): ConfigInfo {
   // merged in — handles the case where `dbPlatform: 'postgresql'` was set in
   // the config file (not via env), which `_resolveConnEnv()` could not have
   // known about at the moment it built DEFAULT_CODEGEN_CONFIG.
-  applyPlatformDependentEnvVars(config, userConfigResult?.config ?? {});
+  ApplyPlatformDependentEnvVars(config, userConfigResult?.config ?? {});
 
   // Update the module-level configInfo so that helpers like
   // resolveEntityPackageName(), resolveEntityImportPackage() and
@@ -1136,24 +1339,89 @@ export function initializeConfig(cwd: string): ConfigInfo {
   return config;
 }
 
+/** @deprecated Use {@link InitializeConfig}. */
+export function initializeConfig(cwd: string): ConfigInfo {
+  return InitializeConfig(cwd);
+}
+
+/** Environment variable that overrides the configured `additionalSchemaInfo` path. */
+export const ADDITIONAL_SCHEMA_INFO_PATH_ENV = 'RSU_ADDITIONAL_SCHEMA_INFO_PATH';
+
+/**
+ * Inputs to {@link ResolveAdditionalSchemaInfoPathFrom}. Kept separate from module state so
+ * the resolution rule can be tested and reused without a loaded config.
+ */
+export interface AdditionalSchemaInfoPathInputs {
+  /** The `additionalSchemaInfo` value from mj.config, if any. */
+  ConfiguredPath?: string;
+  /** Absolute path of the mj.config file the value came from, if one was found. */
+  ConfigFilePath?: string;
+  /** Value of `RSU_ADDITIONAL_SCHEMA_INFO_PATH`, if set. */
+  EnvOverride?: string;
+  /** Directory relative paths fall back to when there is no config file (env override, or no config file found). */
+  WorkingDirectory: string;
+}
+
+/**
+ * Resolves the additionalSchemaInfo path to an absolute path (#5858).
+ *
+ * Order: the `RSU_ADDITIONAL_SCHEMA_INFO_PATH` env override (relative values resolve against
+ * the working directory), then the configured path, resolved against the directory of the
+ * mj.config file that declared it (or the working directory when no file was found).
+ * Absolute paths are kept as-is. Returns undefined when neither is set.
+ *
+ * Resolving against the config file's directory, not process.cwd(), is what keeps the RSU
+ * writer and the CodeGen reader on the same file when they start in different directories.
+ */
+export function ResolveAdditionalSchemaInfoPathFrom(inputs: AdditionalSchemaInfoPathInputs): string | undefined {
+  const envOverride = inputs.EnvOverride?.trim();
+  if (envOverride) {
+    return path.resolve(inputs.WorkingDirectory, envOverride);
+  }
+  const configured = inputs.ConfiguredPath?.trim();
+  if (!configured) {
+    return undefined;
+  }
+  const baseDir = inputs.ConfigFilePath ? path.dirname(inputs.ConfigFilePath) : inputs.WorkingDirectory;
+  return path.resolve(baseDir, configured);
+}
+
+/**
+ * The absolute additionalSchemaInfo path CodeGen reads and RSU writes, from the loaded config
+ * (see {@link ResolveAdditionalSchemaInfoPathFrom}). Undefined when not configured.
+ */
+export function ResolveAdditionalSchemaInfoPath(): string | undefined {
+  return ResolveAdditionalSchemaInfoPathFrom({
+    ConfiguredPath: configInfo.additionalSchemaInfo,
+    ConfigFilePath,
+    EnvOverride: process.env[ADDITIONAL_SCHEMA_INFO_PATH_ENV],
+    WorkingDirectory: CurrentWorkingDirectory,
+  });
+}
+
 /**
  * Gets the output directory for a specific generation type
  * @param type The type of output (e.g., 'SQL', 'Angular')
  * @param useLocalDirectoryIfMissing Whether to use a local directory if config is missing
  * @returns The output directory path or null if not found
  */
-export function outputDir(type: string, useLocalDirectoryIfMissing: boolean): string | null {
+export function OutputDir(type: string, useLocalDirectoryIfMissing: boolean): string | null {
   const outputInfo = configInfo.output.find((o) => o.type.trim().toUpperCase() === type.trim().toUpperCase());
   if (outputInfo) {
     if (outputInfo.appendOutputCode && outputInfo.appendOutputCode === true && configInfo.outputCode)
-      return path.join(currentWorkingDirectory, outputInfo.directory, configInfo.outputCode);
-    else return path.join(currentWorkingDirectory, outputInfo.directory);
+      return path.join(CurrentWorkingDirectory, outputInfo.directory, configInfo.outputCode);
+    else return path.join(CurrentWorkingDirectory, outputInfo.directory);
   } else {
     if (useLocalDirectoryIfMissing) {
       logStatus('>>> No output directory found for type: ' + type + ' within config file, using local directory instead');
-      return path.join(currentWorkingDirectory, 'output', type);
+      return path.join(CurrentWorkingDirectory, 'output', type);
     } else return null;
   }
+}
+
+/** @deprecated Use {@link OutputDir}. */
+export function outputDir(type: string, useLocalDirectoryIfMissing: boolean): string | null {
+  return OutputDir(type, useLocalDirectoryIfMissing);
 }
 
 /**
@@ -1161,13 +1429,18 @@ export function outputDir(type: string, useLocalDirectoryIfMissing: boolean): st
  * @param type The type of output
  * @returns Array of output options or null if not found
  */
-export function outputOptions(type: string): OutputOptionInfo[] | null {
+export function OutputOptions(type: string): OutputOptionInfo[] | null {
   const outputInfo = configInfo.output.find((o) => o.type.trim().toUpperCase() === type.trim().toUpperCase());
   if (outputInfo) {
     return outputInfo.options!;
   } else {
     return null;
   }
+}
+
+/** @deprecated Use {@link OutputOptions}. */
+export function outputOptions(type: string): OutputOptionInfo[] | null {
+  return OutputOptions(type);
 }
 
 /**
@@ -1177,7 +1450,7 @@ export function outputOptions(type: string): OutputOptionInfo[] | null {
  * @param defaultValue Default value if option is not found
  * @returns The option value or default value
  */
-export function outputOptionValue(type: string, optionName: string, defaultValue?: any): any {
+export function OutputOptionValue(type: string, optionName: string, defaultValue?: any): any {
   const outputInfo = configInfo.output?.find((o) => o.type.trim().toUpperCase() === type.trim().toUpperCase());
   if (outputInfo && outputInfo.options) {
     const theOption = outputInfo.options.find((o) => o.name.trim().toUpperCase() === optionName.trim().toUpperCase());
@@ -1188,24 +1461,39 @@ export function outputOptionValue(type: string, optionName: string, defaultValue
   }
 }
 
+/** @deprecated Use {@link OutputOptionValue}. */
+export function outputOptionValue(type: string, optionName: string, defaultValue?: any): any {
+  return OutputOptionValue(type, optionName, defaultValue);
+}
+
 /**
  * Gets commands configured to run at a specific time
  * @param when When the commands should run (e.g., 'before', 'after')
  * @returns Array of commands to execute
  */
-export function commands(when: string): CommandInfo[] {
+export function Commands(when: string): CommandInfo[] {
   if (process.env.MJ_CODEGEN_SKIP_COMMANDS === '1' || process.env.MJ_CODEGEN_SKIP_COMMANDS === 'true') {
     return [];
   }
   return configInfo.commands.filter((c) => c.when.trim().toUpperCase() === when.trim().toUpperCase());
+}
+
+/** @deprecated Use {@link Commands}. */
+export function commands(when: string): CommandInfo[] {
+  return Commands(when);
 }
 /**
  * Gets custom SQL scripts configured to run at a specific time
  * @param when When the scripts should run
  * @returns Array of SQL scripts to execute
  */
-export function customSqlScripts(when: string): CustomSQLScript[] {
+export function CustomSqlScripts(when: string): CustomSQLScript[] {
   return configInfo.customSQLScripts.filter((c) => c.when.trim().toUpperCase() === when.trim().toUpperCase());
+}
+
+/** @deprecated Use {@link CustomSqlScripts}. */
+export function customSqlScripts(when: string): CustomSQLScript[] {
+  return CustomSqlScripts(when);
 }
 
 /**
@@ -1213,8 +1501,13 @@ export function customSqlScripts(when: string): CustomSQLScript[] {
  * @param settingName The name of the setting to retrieve
  * @returns The setting object
  */
-export function getSetting(settingName: string): SettingInfo {
+export function GetSetting(settingName: string): SettingInfo {
   return configInfo.settings.find((s) => s.name.trim().toUpperCase() === settingName.trim().toUpperCase())!;
+}
+
+/** @deprecated Use {@link GetSetting}. */
+export function getSetting(settingName: string): SettingInfo {
+  return GetSetting(settingName);
 }
 
 /**
@@ -1223,10 +1516,15 @@ export function getSetting(settingName: string): SettingInfo {
  * @param defaultValue Default value if setting is not found
  * @returns The setting value or default value
  */
-export function getSettingValue(settingName: string, defaultValue?: any): any {
-  const setting = getSetting(settingName);
+export function GetSettingValue(settingName: string, defaultValue?: any): any {
+  const setting = GetSetting(settingName);
   if (setting) return setting.value;
   else return defaultValue;
+}
+
+/** @deprecated Use {@link GetSettingValue}. */
+export function getSettingValue(settingName: string, defaultValue?: any): any {
+  return GetSettingValue(settingName, defaultValue);
 }
 
 /**
@@ -1245,11 +1543,16 @@ export function getSettingValue(settingName: string, defaultValue?: any): any {
  *
  * @returns True if auto-indexing is enabled (the default), false only if explicitly disabled
  */
-export function autoIndexForeignKeys(): boolean {
+export function AutoIndexForeignKeys(): boolean {
   const keyName = 'auto_index_foreign_keys';
-  const setting = getSetting(keyName);
+  const setting = GetSetting(keyName);
   if (setting) return <boolean>setting.value;
   else return true;
+}
+
+/** @deprecated Use {@link AutoIndexForeignKeys}. */
+export function autoIndexForeignKeys(): boolean {
+  return AutoIndexForeignKeys();
 }
 
 /**
@@ -1285,11 +1588,16 @@ export function autoIndexForeignKeys(): boolean {
  *
  * @returns True if soft-PK auto-indexing is enabled (the default), false only if explicitly disabled
  */
-export function autoIndexSoftPrimaryKeys(): boolean {
+export function AutoIndexSoftPrimaryKeys(): boolean {
   const keyName = 'auto_index_soft_primary_keys';
-  const setting = getSetting(keyName);
+  const setting = GetSetting(keyName);
   if (setting) return <boolean>setting.value;
   else return true;
+}
+
+/** @deprecated Use {@link AutoIndexSoftPrimaryKeys}. */
+export function autoIndexSoftPrimaryKeys(): boolean {
+  return AutoIndexSoftPrimaryKeys();
 }
 
 /**
@@ -1314,7 +1622,7 @@ function coreSchemaFromConfig(cfg: ConfigInfo): string {
     return String(cfg.mjCoreSchema).trim();
   }
   try {
-    const fromFn = typeof mj_core_schema === 'function' ? mj_core_schema() : mj_core_schema;
+    const fromFn = typeof MjCoreSchema === 'function' ? MjCoreSchema() : MjCoreSchema;
     if (fromFn && String(fromFn).trim()) {
       return String(fromFn).trim();
     }
@@ -1340,13 +1648,18 @@ function coreSchemaFromConfig(cfg: ConfigInfo): string {
  * @param config     Optional config override; falls back to the module-level configInfo
  * @returns The npm package name to use for importing entities from this schema
  */
-export function resolveEntityPackageName(schemaName: string, config?: ConfigInfo): string {
+export function ResolveEntityPackageName(schemaName: string, config?: ConfigInfo): string {
   const cfg = config ?? configInfo;
   const epn = cfg.entityPackageName;
   if (typeof epn === 'string') {
     return epn || 'mj_generatedentities';
   }
   return lookupSchemaPackage(epn, schemaName) || 'mj_generatedentities';
+}
+
+/** @deprecated Use {@link ResolveEntityPackageName}. */
+export function resolveEntityPackageName(schemaName: string, config?: ConfigInfo): string {
+  return ResolveEntityPackageName(schemaName, config);
 }
 
 /**
@@ -1357,13 +1670,18 @@ export function resolveEntityPackageName(schemaName: string, config?: ConfigInfo
  * the owning schema's entry, or `mj_generatedentities` when the owning schema is
  * not mapped.
  */
-export function thisEmitEntityPackageName(owningSchema: string, config?: ConfigInfo): string {
+export function ThisEmitEntityPackageName(owningSchema: string, config?: ConfigInfo): string {
   const cfg = config ?? configInfo;
   const epn = cfg.entityPackageName;
   if (typeof epn === 'string') {
     return epn.trim() || 'mj_generatedentities';
   }
   return lookupSchemaPackage(epn, owningSchema) || 'mj_generatedentities';
+}
+
+/** @deprecated Use {@link ThisEmitEntityPackageName}. */
+export function thisEmitEntityPackageName(owningSchema: string, config?: ConfigInfo): string {
+  return ThisEmitEntityPackageName(owningSchema, config);
 }
 
 /**
@@ -1390,7 +1708,7 @@ export function thisEmitEntityPackageName(owningSchema: string, config?: ConfigI
  * @param owningSchema  Schema of the entity currently being generated
  * @param config        Optional config override; falls back to module-level configInfo
  */
-export function resolveEntityImportPackage(
+export function ResolveEntityImportPackage(
   relatedSchema: string,
   owningSchema: string,
   config?: ConfigInfo,
@@ -1414,7 +1732,7 @@ export function resolveEntityImportPackage(
     return '@memberjunction/core-entities';
   }
 
-  const localPackage = thisEmitEntityPackageName(owning, cfg);
+  const localPackage = ThisEmitEntityPackageName(owning, cfg);
 
   if (related.toLowerCase() === owning.toLowerCase()) {
     return localPackage;
@@ -1451,18 +1769,32 @@ export function resolveEntityImportPackage(
   );
 }
 
+/** @deprecated Use {@link ResolveEntityImportPackage}. */
+export function resolveEntityImportPackage(
+  relatedSchema: string,
+  owningSchema: string,
+  config?: ConfigInfo,
+): string {
+  return ResolveEntityImportPackage(relatedSchema, owningSchema, config);
+}
+
 /**
  * Returns all schema names that have an explicit external entity package mapping.
  * These schemas should be skipped during local entity subclass generation because
  * their entities are provided by an installed OpenApp npm package.
  */
-export function getExternalEntitySchemas(config?: ConfigInfo): string[] {
+export function GetExternalEntitySchemas(config?: ConfigInfo): string[] {
   const cfg = config ?? configInfo;
   const epn = cfg.entityPackageName;
   if (typeof epn === 'string') {
     return [];
   }
   return Object.keys(epn);
+}
+
+/** @deprecated Use {@link GetExternalEntitySchemas}. */
+export function getExternalEntitySchemas(config?: ConfigInfo): string[] {
+  return GetExternalEntitySchemas(config);
 }
 
 /**
@@ -1474,16 +1806,26 @@ export const MAX_INDEX_NAME_LENGTH = 128;
  * Gets the MemberJunction core schema name from configuration
  * @returns The core schema name (typically '__mj')
  */
+export function MjCoreSchema(): string {
+  return GetSetting('mj_core_schema').value;
+}
+
+/** @deprecated Use {@link MjCoreSchema}. */
 export function mj_core_schema(): string {
-  return getSetting('mj_core_schema').value;
+  return MjCoreSchema();
 }
 
 /**
  * Returns the configured database platform.
  * Defaults to 'sqlserver' when the user config does not specify one.
  */
-export function dbPlatform(): DatabasePlatform {
+export function DbPlatform(): DatabasePlatform {
   return configInfo.dbPlatform;
+}
+
+/** @deprecated Use {@link DbPlatform}. */
+export function dbPlatform(): DatabasePlatform {
+  return DbPlatform();
 }
 
 /**
@@ -1505,7 +1847,7 @@ export const IN_PROCESS_ADVANCED_GENERATION_ENV = 'RSU_CODEGEN_ADVANCED_GENERATI
  * RSU_CODEGEN_ADVANCED_GENERATION=1. Table-derived names and descriptions are what the runtime path
  * produces; the AI profile stays available to the CLI, which reads the same config untouched.
  */
-export function applyInProcessAdvancedGenerationPolicy(
+export function ApplyInProcessAdvancedGenerationPolicy(
   config: ConfigInfo,
   env: NodeJS.ProcessEnv = process.env
 ): { disabled: boolean; restore: () => void } {
@@ -1524,4 +1866,12 @@ export function applyInProcessAdvancedGenerationPolicy(
       section.enableAdvancedGeneration = true;
     },
   };
+}
+
+/** @deprecated Use {@link ApplyInProcessAdvancedGenerationPolicy}. */
+export function applyInProcessAdvancedGenerationPolicy(
+  config: ConfigInfo,
+  env: NodeJS.ProcessEnv = process.env
+): { disabled: boolean; restore: () => void } {
+  return ApplyInProcessAdvancedGenerationPolicy(config, env);
 }

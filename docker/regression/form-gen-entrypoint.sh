@@ -33,7 +33,37 @@ SKIP_VERIFY=true FORCE_FAIL_THRESHOLD=disabled node "$SCRIPTS/bootstrap-db.cjs"
 echo ""
 
 echo "Step 2: Running MJ migrations..."
-npx mj migrate
+node /app/packages/MJCLI/bin/run.js migrate
+# Provision dedicated non-dbo bypass login (`mj_rls_codegen`) in db_owner + mj_rls_bypass so
+# `mj codegen` passes CheckCLILoginRLSExemption under default-on native DB RLS.
+node -e '
+    const sql = require("mssql");
+    (async () => {
+        const pool = await sql.connect({
+            server: process.env.DB_HOST || "sqlserver",
+            port: parseInt(process.env.DB_PORT || "1433", 10),
+            user: process.env.DB_USERNAME || "sa",
+            password: process.env.DB_PASSWORD,
+            database: "master",
+            options: { trustServerCertificate: true, encrypt: false },
+        });
+        const dbName = (process.env.DB_DATABASE || "MemberJunction_Test").replace(/]/g, "]]");
+        const cgPass = (process.env.CODEGEN_DB_PASSWORD || process.env.DB_PASSWORD || "TestPassword123!").replace(/\x27/g, "\x27\x27");
+        await pool.request().batch(`
+            IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N\x27mj_rls_codegen\x27)
+                CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N\x27${cgPass}\x27, CHECK_POLICY = OFF;
+        `);
+        await pool.request().batch(`
+            USE [${dbName}];
+            IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N\x27mj_rls_codegen\x27)
+                CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+            ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
+            IF DATABASE_PRINCIPAL_ID(N\x27mj_rls_bypass\x27) IS NOT NULL
+                ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
+        `);
+        await pool.close();
+    })().catch(e => { console.error(e); process.exit(1); });
+'
 echo "  ✓ Migrations complete"
 echo ""
 
@@ -52,9 +82,19 @@ echo "Step 3: Running CodeGen to generate Angular entity forms..."
 # metadata that now includes those committed fields and regenerates the output
 # correctly. Without this, single-record reads + saves of demo entities fail
 # at runtime with "Cannot query field _mj__CreatedAt on type AssociationDemoMember_".
-npx mj codegen
+# Both passes must succeed.
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js codegen
+# Pass 1 created the demo EntityField rows; type the email/URL ones so the next
+# pass generates their fields as mailto / external links (T044).
+node "$SCRIPTS/set-demo-field-types.cjs" 2>&1 || {
+    echo "  WARNING: Demo field type update failed — T044 will see plain-text emails"
+}
 echo "  ↻ CodeGen pass 1 complete; re-running against settled metadata..."
-npx mj codegen
+DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
+    node /app/packages/MJCLI/bin/run.js codegen
 echo "  ✓ CodeGen complete (2 passes)"
 echo ""
 

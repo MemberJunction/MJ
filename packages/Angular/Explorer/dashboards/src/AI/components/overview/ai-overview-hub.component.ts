@@ -50,33 +50,62 @@ interface NavigationCard {
       </div>
 
       <!-- Quick Stats Strip -->
-      <div class="stats-strip">
-        <div class="stat-pill">
-          <i class="fa-solid fa-robot"></i>
-          <span class="stat-value">{{ ActiveAgentCount }}</span>
-          <span class="stat-label">Active Agents</span>
-        </div>
-        <div class="stat-pill">
-          <i class="fa-solid fa-microchip"></i>
-          <span class="stat-value">{{ ModelCount }}</span>
-          <span class="stat-label">Models</span>
-        </div>
-        <div class="stat-pill">
-          <i class="fa-solid fa-message-lines"></i>
-          <span class="stat-value">{{ PromptCount }}</span>
-          <span class="stat-label">Prompts</span>
-        </div>
-        <div class="stat-pill">
-          <i class="fa-solid fa-building"></i>
-          <span class="stat-value">{{ VendorCount }}</span>
-          <span class="stat-label">Vendors</span>
-        </div>
-      </div>
+      <mj-surface class="stats-strip" Level="bare" [Frameless]="true" Padding="none" aria-label="AI platform summary metrics">
+        <mj-stat-tile
+          class="overview-stat-tile"
+          Label="Active Agents"
+          [Value]="ActiveAgentCount"
+          IconName="activity"
+          IconTone="success"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [AriaLabel]="'Active Agents: ' + ActiveAgentCount" />
+        <mj-stat-tile
+          class="overview-stat-tile"
+          Label="Models"
+          [Value]="ModelCount"
+          IconName="chart-line"
+          IconTone="info"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [AriaLabel]="'Models: ' + ModelCount" />
+        <mj-stat-tile
+          class="overview-stat-tile"
+          Label="Prompts"
+          [Value]="PromptCount"
+          IconName="info"
+          IconTone="info"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [AriaLabel]="'Prompts: ' + PromptCount" />
+        <mj-stat-tile
+          class="overview-stat-tile"
+          Label="Vendors"
+          [Value]="VendorCount"
+          IconName="check"
+          IconTone="neutral"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [AriaLabel]="'Vendors: ' + VendorCount" />
+      </mj-surface>
 
       <!-- Navigation Cards Grid -->
       <div class="cards-grid">
         @for (card of Cards; track card.Key) {
-          <div class="nav-card" [class]="card.ColorClass" (click)="NavigateToTab(card.NavItemLabel)">
+          <mj-card
+            class="nav-card"
+            [class]="card.ColorClass"
+            Level="elevated"
+            Elevation="sm"
+            Padding="lg"
+            Gap="sm"
+            [Interactive]="true"
+            [AriaLabel]="'Open ' + card.Title"
+            (AfterActivate)="NavigateToTab(card.NavItemLabel)">
             <div class="card-header">
               <div class="card-icon-circle" [class]="card.ColorClass + '-icon'">
                 <i [class]="card.Icon"></i>
@@ -87,13 +116,13 @@ interface NavigationCard {
             <p class="card-description">{{ card.Description }}</p>
             <div class="card-stats">
               @for (stat of card.Stats; track stat.Label) {
-                <span class="card-stat-badge">
+                <mj-badge class="card-stat-badge" Tone="neutral" Variant="subtle" Size="xs" Pill>
                   <span class="card-stat-value">{{ stat.Value }}</span>
                   {{ stat.Label }}
-                </span>
+                </mj-badge>
               }
             </div>
-          </div>
+          </mj-card>
         }
       </div>
     </div>
@@ -145,10 +174,14 @@ interface NavigationCard {
 
     /* Stats Strip */
     .stats-strip {
-      display: flex;
-      flex-wrap: wrap;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 12px;
       margin-bottom: 32px;
+    }
+
+    .overview-stat-tile {
+      min-width: 0;
     }
 
     .stat-pill {
@@ -195,6 +228,11 @@ interface NavigationCard {
       overflow: hidden;
     }
 
+    .nav-card:focus-visible {
+      outline: none;
+      box-shadow: var(--mj-focus-ring);
+    }
+
     .nav-card::before {
       content: '';
       position: absolute;
@@ -217,7 +255,7 @@ interface NavigationCard {
     .card-analytics::before { background: var(--mj-brand-primary); }
     .card-agents::before { background: var(--mj-status-success); }
     .card-prompts::before { background: var(--mj-brand-primary); }
-    .card-models::before { background: var(--mj-color-violet-500, #8b5cf6); }
+    .card-models::before { background: var(--mj-brand-tertiary); }
     .card-requests::before { background: var(--mj-status-warning); }
     .card-config::before { background: var(--mj-text-muted); }
 
@@ -255,8 +293,8 @@ interface NavigationCard {
     }
 
     .card-models-icon {
-      background: color-mix(in srgb, var(--mj-color-violet-500, #8b5cf6) 12%, var(--mj-bg-surface));
-      color: var(--mj-color-violet-500, #8b5cf6);
+      background: color-mix(in srgb, var(--mj-brand-tertiary) 12%, var(--mj-bg-surface));
+      color: var(--mj-brand-tertiary);
     }
 
     .card-requests-icon {
@@ -348,8 +386,8 @@ export class AIOverviewHubComponent extends BaseResourceComponent implements OnI
 
   override async ngOnInit(): Promise<void> {
     super.ngOnInit();
-    this.LoadStats();
-    this.BuildCards();
+    this.loadStats();
+    this.buildCards();
     this.NotifyLoadComplete();
     this.cdr.markForCheck();
   }
@@ -363,14 +401,14 @@ export class AIOverviewHubComponent extends BaseResourceComponent implements OnI
   }
 
   async GetResourceIconClass(data: ResourceData): Promise<string> {
-    return 'fa-solid fa-grid-2';
+    return 'fa-solid fa-table-cells-large';
   }
 
   /**
    * Reads counts from the in-memory AIEngineBase singleton.
    * No database queries are made.
    */
-  private LoadStats(): void {
+  private loadStats(): void {
     const engine = AIEngineBase.Instance;
     this.ActiveAgentCount = engine.Agents.filter(a => a.Status === 'Active').length;
     this.ModelCount = engine.Models.length;
@@ -381,7 +419,7 @@ export class AIOverviewHubComponent extends BaseResourceComponent implements OnI
   /**
    * Constructs the navigation card definitions with live stat data.
    */
-  private BuildCards(): void {
+  private buildCards(): void {
     const engine = AIEngineBase.Instance;
 
     this.Cards = [
@@ -413,7 +451,7 @@ export class AIOverviewHubComponent extends BaseResourceComponent implements OnI
         Key: 'prompts',
         Title: 'Prompts',
         Description: 'Manage prompt templates, categories, and model priority assignments.',
-        Icon: 'fa-solid fa-message-lines',
+        Icon: 'fa-solid fa-comment-dots',
         ColorClass: 'card-prompts',
         NavItemLabel: 'Prompts',
         Stats: [

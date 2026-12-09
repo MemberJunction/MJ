@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="routineConfiguration"
         SectionName="Routine Configuration"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -58,7 +58,7 @@
     <mj-collapsible-panel
         SectionKey="executionSettings"
         SectionName="Execution Settings"
-        Icon="fa fa-play-circle"
+        Icon="fa-solid fa-play-circle"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -117,6 +117,14 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="WakeConfiguration"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -124,7 +132,7 @@
     <mj-collapsible-panel
         SectionKey="schedulingAndTiming"
         SectionName="Scheduling and Timing"
-        Icon="fa fa-clock"
+        Icon="fa-solid fa-clock"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -167,6 +175,14 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ScheduleMode"
+            Type="select"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -174,7 +190,7 @@
     <mj-collapsible-panel
         SectionKey="notifications"
         SectionName="Notifications"
-        Icon="fa fa-bell"
+        Icon="fa-solid fa-bell"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -217,7 +233,7 @@
     <mj-collapsible-panel
         SectionKey="executionHistory"
         SectionName="Execution History"
-        Icon="fa fa-history"
+        Icon="fa-solid fa-history"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -253,6 +269,33 @@
             [FormContext]="formContext"
             LinkType="Record"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="LastCheckedAt"
+            Type="datepicker"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="false"
+            FieldName="AgentConfigurationID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -260,7 +303,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -292,7 +335,7 @@
     <mj-collapsible-panel
         SectionKey="mJUserRoutineRuns"
         SectionName="User Routine Runs"
-        Icon="fa fa-play-circle"
+        Icon="fa-solid fa-play-circle"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -317,7 +360,7 @@
     <mj-collapsible-panel
         SectionKey="mJUserRoutineRecipients"
         SectionName="User Routine Recipients"
-        Icon="fa fa-user-clock"
+        Icon="fa-solid fa-user-clock"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -332,6 +375,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJUserRoutineRecipients', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Lists Section -->
+    <mj-collapsible-panel
+        SectionKey="mJLists"
+        SectionName="Lists"
+        Icon="fa-solid fa-list-ul"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJLists')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Lists','RefreshRoutineID')"
+                [NewRecordValues]="NewRecordValues('MJ: Lists','RefreshRoutineID')"
+                [AllowLoad]="IsSectionExpanded('mJLists')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJLists', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

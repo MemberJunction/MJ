@@ -18,6 +18,8 @@
  * @module @memberjunction/ai-agents
  */
 
+import type { ActionOutputTrustLevel } from '@memberjunction/actions-base';
+
 /**
  * The tool families whose step results are eligible for prior-turn carry-forward —
  * single source of the family values. Stamp sites and the eligibility check both
@@ -50,12 +52,31 @@ export interface CarryForwardToolStepOutput {
     durationMs?: number;
     /** Artifact-family only: the artifact the tool ran against */
     artifactId?: string;
+    /** Artifact-family only: output trust classification of the underlying artifact */
+    trustLevel?: ActionOutputTrustLevel;
+    /** Artifact-family only: provenance label of the underlying artifact (e.g. `'action:Web Search'`) */
+    sourceName?: string;
     /** summarizeRange only: the recursive sub-call's AIPromptRun ID */
     promptRunId?: string;
 }
 
 /** The minimal step projection the prior-turn carry-forward loader fetches and the renderer reads. */
 export interface CarryForwardStepRecord {
+    OutputData: string | null;
+}
+
+/**
+ * The step projection the stopped-run carry-forward loads: the completed Actions and Tool steps
+ * of a run the user stopped, rendered for the next turn so it continues instead of redoing them.
+ * `InputData` carries the action call (`{ actionName, actionParams }`), `OutputData` the result
+ * (`{ actionResult: { success, message, parameters } }` for an action; the
+ * {@link CarryForwardToolStepOutput} contract for a tool).
+ */
+export interface StoppedRunStepRecord {
+    StepNumber: number;
+    StepType: string;
+    StepName: string;
+    InputData: string | null;
     OutputData: string | null;
 }
 

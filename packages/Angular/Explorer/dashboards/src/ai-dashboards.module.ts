@@ -12,7 +12,21 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
 import { SharedDashboardWidgetsModule } from './shared/shared-dashboard-widgets.module';
 import { SharedPipesModule } from './shared/shared-pipes.module';
 import { SearchModule } from '@memberjunction/ng-search';
-import { MJButtonDirective, MJComboboxComponent, MJDropdownComponent, MJSwitchComponent, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageHeaderInteriorComponent, MJPageBodyInteriorComponent, MJFilterPopoverComponent, MJPageSearchComponent, MJFilterPanelComponent, MJFilterFieldComponent, MJFilterChipComponent, MJTabNavComponent, MJViewToggleComponent, MJStatBadgeComponent, MJRefreshButtonComponent, MJLeftNavComponent, MJLeftNavContentComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, MJAlertComponent, MJAccordionModule, MjSlidePanelComponent } from '@memberjunction/ng-ui-components';
+import { QueryViewerModule } from '@memberjunction/ng-query-viewer';
+import { MJButtonDirective, MJClickableDirective, MJComboboxComponent, MJDropdownComponent, MJSwitchComponent, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageHeaderInteriorComponent, MJPageBodyInteriorComponent, MJFilterPopoverComponent, MJPageSearchComponent, MJFilterPanelComponent, MJFilterFieldComponent, MJFilterChipComponent, MJTabNavComponent, MJViewToggleComponent, MJStatBadgeComponent, MJRefreshButtonComponent, MJLeftNavComponent, MJLeftNavContentComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, MJAlertComponent, MJAccordionModule, MjSlidePanelComponent } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJMetricComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
+import { ConversationsModule } from '@memberjunction/ng-conversations';
 
 // AI Components
 import { ModelManagementComponent } from './AI/components/models/model-management.component';
@@ -25,6 +39,11 @@ import { ModelPromptPriorityMatrixComponent } from './AI/components/prompts/mode
 import { PromptVersionControlComponent } from './AI/components/prompts/prompt-version-control.component';
 // AI Instrumentation Widgets (KPICard and TimeSeriesChart are in SharedDashboardWidgetsModule)
 import { LiveExecutionWidgetComponent } from './AI/components/widgets/live-execution-widget.component';
+import {
+  AIAgentActivityWidgetComponent,
+  AI_AGENT_ACTIVITY_WIDGET_CLASS,
+  LoadAIAgentActivityWidget
+} from './AI/components/widgets/ai-agent-activity-widget.component';
 import { PerformanceHeatmapComponent } from './AI/components/charts/performance-heatmap.component';
 import { AgentRequestsResourceComponent } from './AI/components/requests/agent-requests-resource.component';
 import { AutotaggingPipelineResourceComponent } from './AI/components/autotagging/autotagging-pipeline-resource.component';
@@ -48,6 +67,7 @@ import { ClassifySeedTaxonomyComponent } from './AI/components/autotagging/compo
 import { ClassifySetupWizardComponent } from './AI/components/autotagging/dialogs/classify-setup-wizard.component';
 import { TagsResourceComponent, LoadTagsResource } from './AI/components/tags/tags-resource.component';
 import { DuplicateDetectionResourceComponent } from './AI/components/duplicates/duplicate-detection-resource.component';
+import { CompareValueComponent } from './AI/components/duplicates/compare-value.component';
 import { VectorManagementResourceComponent } from './AI/components/vectors/vector-management-resource.component';
 import { AIInstrumentationService } from './AI/services/ai-instrumentation.service';
 import { AIAnalyticsResourceComponent, LoadAIAnalyticsResource } from './AI/components/analytics/ai-analytics-resource.component';
@@ -59,6 +79,7 @@ import { AnalyticsModelPerformanceComponent, LoadAnalyticsModelPerformance } fro
 import { AnalyticsCostBudgetComponent, LoadAnalyticsCostBudget } from './AI/components/analytics/cost-budget/cost-budget.component';
 import { AnalyticsErrorAnalysisComponent, LoadAnalyticsErrorAnalysis } from './AI/components/analytics/error-analysis/error-analysis.component';
 import { AnalyticsUsagePatternsComponent, LoadAnalyticsUsagePatterns } from './AI/components/analytics/usage-patterns/usage-patterns.component';
+import { UsageExplorerComponent, LoadUsageExplorer } from './AI/components/analytics/usage-explorer/usage-explorer.component';
 import { AnalyticsRealtimeOverviewComponent, LoadAnalyticsRealtimeOverview } from './AI/components/analytics/realtime/realtime-overview.component';
 import { AnalyticsRealtimeSessionsComponent, LoadAnalyticsRealtimeSessions } from './AI/components/analytics/realtime/realtime-sessions.component';
 import { RealtimeManagementComponent, LoadRealtimeManagement } from './AI/components/analytics/realtime/realtime-management.component';
@@ -66,6 +87,22 @@ import { AnalyticsRealtimeTranscriptsComponent, LoadAnalyticsRealtimeTranscripts
 
 // AI Overview Hub
 import { AIOverviewHubComponent, LoadAIOverviewHub } from './AI/components/overview/ai-overview-hub.component';
+import { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './ChiefOfStaff/chief-of-staff-overview.component';
+import { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
+import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
+import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
+import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
+import {
+  NotetakerStudioResourceComponent,
+  LoadNotetakerStudioResource
+} from './Notetaker/notetaker-studio-resource.component';
+import {
+  ConnectedAccountsResourceComponent,
+  LoadConnectedAccountsResource
+} from './ConnectedAccounts/connected-accounts-resource.component';
+import { ConnectAccountWizardComponent } from './ConnectedAccounts/connect-account-wizard.component';
+import { ConnectedAccountBindingsDrawerComponent } from './ConnectedAccounts/connected-account-bindings-drawer.component';
+import { AgentConnectedAccountsPanelComponent } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 
 // Knowledge Hub components
 import {
@@ -82,6 +119,22 @@ import {
   LoadVisualizeResource
 } from './KnowledgeHub/components/visualize/visualize-resource.component';
 import { TagCloudComponent } from './KnowledgeHub/components/visualize/tag-cloud/tag-cloud.component';
+import {
+  SemanticGraphExplorerComponent,
+  LoadSemanticGraphExplorerComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/semantic-graph-explorer.component';
+import {
+  CanonReviewQueueComponent,
+  LoadCanonReviewQueueComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.component';
+import {
+  CanonFleetViewComponent,
+  LoadCanonFleetViewComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-fleet-view.component';
+import {
+  CanonDeleteWarningComponent,
+  LoadCanonDeleteWarningComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-delete-warning.component';
 import { RecordDrilldownComponent } from './KnowledgeHub/components/visualize/record-drilldown/record-drilldown.component';
 import {
   SchedulingResourceComponent,
@@ -99,6 +152,7 @@ import { ClusteringModule } from '@memberjunction/ng-clustering';
 import { SchedulingModule } from '@memberjunction/ng-scheduling';
 import { RecordProcessEditorComponent } from '@memberjunction/ng-record-process-studio';
 import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
+import { GraphViewComponent } from '@memberjunction/ng-graph-view';
 
 /**
  * AIDashboardsModule — AI feature area: models, prompts, agents,
@@ -144,6 +198,10 @@ import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
     ClusterVisualizationResourceComponent,
     VisualizeResourceComponent,
     TagCloudComponent,
+    SemanticGraphExplorerComponent,
+    CanonReviewQueueComponent,
+    CanonFleetViewComponent,
+    CanonDeleteWarningComponent,
     RecordDrilldownComponent,
     SchedulingResourceComponent,
     AnalyticsResourceComponent,
@@ -157,13 +215,26 @@ import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
     AnalyticsCostBudgetComponent,
     AnalyticsErrorAnalysisComponent,
     AnalyticsUsagePatternsComponent,
+    UsageExplorerComponent,
     AnalyticsRealtimeOverviewComponent,
     AnalyticsRealtimeSessionsComponent,
     RealtimeManagementComponent,
     AnalyticsRealtimeTranscriptsComponent,
-    AIOverviewHubComponent
+    AIOverviewHubComponent,
+    ChiefOfStaffOverviewComponent,
+    ChiefOfStaffApprovalsComponent,
+    ChiefOfStaffAgentChannelsComponent,
+    ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
+    ConnectAccountWizardComponent,
+    ConnectedAccountBindingsDrawerComponent,
+    AgentConnectedAccountsPanelComponent
   ],
   imports: [
+    ConversationsModule,
+    CompareValueComponent,
     CommonModule,
     FormsModule,
     ReactiveFormsModule,
@@ -178,7 +249,9 @@ import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
     SharedDashboardWidgetsModule,
     SharedPipesModule,
     SearchModule,
+    QueryViewerModule,
     MJButtonDirective,
+    MJClickableDirective,
     MJComboboxComponent,
     MJDropdownComponent,
     MJSwitchComponent,
@@ -204,9 +277,21 @@ import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
     MJAlertComponent,
     MJAccordionModule,
     MjSlidePanelComponent,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJMetricComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
+    AIAgentActivityWidgetComponent,
     ClusteringModule,
     SchedulingModule,
     MJWordCloudComponent,
+    GraphViewComponent,
     RecordProcessEditorComponent
   ],
   providers: [
@@ -219,6 +304,7 @@ import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
     ExecutionMonitoringComponent,
     SystemConfigurationComponent,
     LiveExecutionWidgetComponent,
+    AIAgentActivityWidgetComponent,
     PerformanceHeatmapComponent,
     AgentRequestsResourceComponent,
     AutotaggingPipelineResourceComponent,
@@ -229,6 +315,10 @@ import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
     SearchResultDetailComponent,
     ClusterVisualizationResourceComponent,
     VisualizeResourceComponent,
+    SemanticGraphExplorerComponent,
+    CanonReviewQueueComponent,
+    CanonFleetViewComponent,
+    CanonDeleteWarningComponent,
     SchedulingResourceComponent,
     AnalyticsResourceComponent,
     FeaturePipelinesResourceComponent,
@@ -241,11 +331,22 @@ import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
     AnalyticsCostBudgetComponent,
     AnalyticsErrorAnalysisComponent,
     AnalyticsUsagePatternsComponent,
+    UsageExplorerComponent,
     AnalyticsRealtimeOverviewComponent,
     AnalyticsRealtimeSessionsComponent,
     RealtimeManagementComponent,
     AnalyticsRealtimeTranscriptsComponent,
     AIOverviewHubComponent,
+    ChiefOfStaffOverviewComponent,
+    ChiefOfStaffApprovalsComponent,
+    ChiefOfStaffAgentChannelsComponent,
+    ChiefOfStaffGovernanceComponent,
+    ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
+    ConnectedAccountsResourceComponent,
+    ConnectAccountWizardComponent,
+    ConnectedAccountBindingsDrawerComponent,
+    AgentConnectedAccountsPanelComponent,
     SharedDashboardWidgetsModule
   ]
 })
@@ -255,6 +356,10 @@ export class AIDashboardsModule {
         LoadTagsResource();
         LoadClusterVisualizationResource();
         LoadVisualizeResource();
+        LoadSemanticGraphExplorerComponent();
+        LoadCanonReviewQueueComponent();
+        LoadCanonFleetViewComponent();
+        LoadCanonDeleteWarningComponent();
         LoadSchedulingResource();
         LoadAnalyticsResource();
         LoadFeaturePipelinesResource();
@@ -266,10 +371,25 @@ export class AIDashboardsModule {
         LoadAnalyticsCostBudget();
         LoadAnalyticsErrorAnalysis();
         LoadAnalyticsUsagePatterns();
+        LoadUsageExplorer();
         LoadAnalyticsRealtimeOverview();
         LoadAnalyticsRealtimeSessions();
         LoadRealtimeManagement();
         LoadAnalyticsRealtimeTranscripts();
         LoadAIOverviewHub();
+        LoadChiefOfStaffOverview();
+        LoadChiefOfStaffApprovals();
+        LoadChiefOfStaffAgentChannels();
+        LoadChiefOfStaffGovernance();
+        LoadChiefOfStaffFollowedSurfaces();
+        LoadNotetakerStudioResource();
+        LoadConnectedAccountsResource();
+        LoadAIAgentActivityWidget();
     }
 }
+
+export {
+  AIAgentActivityWidgetComponent,
+  AI_AGENT_ACTIVITY_WIDGET_CLASS,
+  LoadAIAgentActivityWidget
+};

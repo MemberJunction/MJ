@@ -10,15 +10,16 @@
  * paths receive a provider whose `Dialect.PlatformKey` matches the real database.
  */
 import ora from 'ora-classic';
-import { isInteractiveRun } from '../lib/interactive-guard.js';
+import { IsInteractiveRun } from '../lib/interactive-guard.js';
 import { input, confirm, select, password } from '@inquirer/prompts';
 import { createRequire } from 'node:module';
 import { UserInfo, type DatabaseProviderBase } from '@memberjunction/core';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import { initializeProvider, cleanupProvider } from '@memberjunction/metadata-sync';
-import { getValidatedConfig } from '../config.js';
+import type { GitHubClientOptions, GitHubTokenSource } from '@memberjunction/open-app-engine';
+import { GetValidatedConfig, ResolvePostgresMigrationSecurity } from '../config.js';
 
-type ResolvedConfig = ReturnType<typeof getValidatedConfig>;
+type ResolvedConfig = ReturnType<typeof GetValidatedConfig>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Provider initialization — delegated to MetadataSync's shared, db-generic
@@ -32,8 +33,8 @@ type ResolvedConfig = ReturnType<typeof getValidatedConfig>;
  * configured platform, by adapting MJCLI's config to the `MJConfig` shape that
  * MetadataSync's shared `initializeProvider` consumes.
  */
-async function ensureProviderInitialized(): Promise<DatabaseProviderBase> {
-  return initializeProvider(toMJConfig(getValidatedConfig()));
+export async function EnsureProviderInitialized(): Promise<DatabaseProviderBase> {
+  return initializeProvider(toMJConfig(GetValidatedConfig()));
 }
 
 /**
@@ -71,8 +72,13 @@ function toMJConfig(config: ResolvedConfig) {
  * MetadataSync's `cleanupProvider`, which tears down whichever pool (mssql or pg)
  * was opened and resets the shared provider singleton.
  */
-export async function closeConnectionPool(): Promise<void> {
+export async function CloseConnectionPool(): Promise<void> {
   await cleanupProvider();
+}
+
+/** @deprecated Use {@link CloseConnectionPool}. */
+export async function closeConnectionPool(): Promise<void> {
+  return CloseConnectionPool();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -86,24 +92,13 @@ export async function closeConnectionPool(): Promise<void> {
 function getSystemUserInfo(): UserInfo {
   // UserCache is populated by initializeProvider on BOTH platforms (PG via its
   // vwUsers/vwUserRoles bootstrap), so the same lookup works regardless of backend.
-  const sysUser = UserCache.Instance.GetSystemUser();
-  if (sysUser) {
-    return sysUser;
+  // Active system user, else lowest-ID active Owner. Never an arbitrary user.
+  const principal = GetServerPrincipal();
+  if (principal) {
+    return principal;
   }
 
-  // Fallback: find first Owner user
-  const ownerUser = UserCache.Instance.Users.find(u => u.IsActive && u.Type === 'Owner');
-  if (ownerUser) {
-    return ownerUser;
-  }
-
-  // Last resort: first active user
-  const firstUser = UserCache.Instance.Users.find(u => u.IsActive);
-  if (firstUser) {
-    return firstUser;
-  }
-
-  throw new Error('No users found in UserCache. Cannot determine system user for Open App operations.');
+  throw new Error('No active system user or Owner found in UserCache. Cannot determine a user for Open App operations.');
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -114,21 +109,26 @@ function getSystemUserInfo(): UserInfo {
  * Builds a context user for read-only commands (list, info, check-updates).
  * Initializes the MJ runtime and returns the system user.
  */
-export async function buildContextUser(): Promise<UserInfo> {
-  await ensureProviderInitialized();
+export async function BuildContextUser(): Promise<UserInfo> {
+  await EnsureProviderInitialized();
   return getSystemUserInfo();
+}
+
+/** @deprecated Use {@link BuildContextUser}. */
+export async function buildContextUser(): Promise<UserInfo> {
+  return BuildContextUser();
 }
 
 /**
  * Builds the full OrchestratorContext for install/upgrade/remove/disable/enable commands.
  */
-export async function buildOrchestratorContext(
+export async function BuildOrchestratorContext(
   command: { log: (msg: string) => void; warn: (msg: string | Error) => void },
   verbose?: boolean,
   interactive: boolean = true,
 ): Promise<OrchestratorContextShape> {
-  const config = getValidatedConfig();
-  const provider = await ensureProviderInitialized();
+  const config = GetValidatedConfig();
+  const provider = await EnsureProviderInitialized();
   const contextUser = getSystemUserInfo();
   const spinner = verbose ? ora() : undefined;
   // Only wire interactive prompt callbacks when this run is actually allowed to prompt.
@@ -136,7 +136,10 @@ export async function buildOrchestratorContext(
   // which then fall back to env/defaults instead of blocking on @inquirer (which errors in CI).
   // `interactive` is the per-command opt-out (--non-interactive); isInteractiveRun() is the
   // global rule: a real terminal unless --no-interactive / CI says otherwise.
-  const wantPrompts = interactive && isInteractiveRun();
+  const wantPrompts = interactive && IsInteractiveRun();
+  // PostgreSQL: the install's migration run and metadata refresh follow the shared PG_SSL_* and
+  // PG_AUTH_MODE settings, like `mj migrate`.
+  const pgSecurity = config.dbPlatform === 'postgresql' ? await ResolvePostgresMigrationSecurity(config) : undefined;
 
   return {
     ContextUser: contextUser,
@@ -150,8 +153,10 @@ export async function buildOrchestratorContext(
       Encrypt: config.dbEncrypt,
       TrustServerCertificate: config.dbTrustServerCertificate,
       RequestTimeout: config.dbRequestTimeout,
+      ...(pgSecurity?.SSL ? { SSL: pgSecurity.SSL } : {}),
+      ...(pgSecurity?.PasswordSource ? { PasswordSource: pgSecurity.PasswordSource } : {}),
     },
-    GitHubOptions: buildGitHubOptions(config),
+    GitHubOptions: BuildGitHubOptions(config),
     RepoRoot: process.cwd(),
     MJVersion: getMJVersion(),
     ServerPackagePath: config.openApps?.serverPackagePath,
@@ -195,6 +200,15 @@ export async function buildOrchestratorContext(
   };
 }
 
+/** @deprecated Use {@link BuildOrchestratorContext}. */
+export async function buildOrchestratorContext(
+  command: { log: (msg: string) => void; warn: (msg: string | Error) => void },
+  verbose?: boolean,
+  interactive: boolean = true,
+): Promise<OrchestratorContextShape> {
+  return BuildOrchestratorContext(command, verbose, interactive);
+}
+
 /**
  * Structural type matching OrchestratorContext from the engine.
  * Defined here to avoid a compile-time import of the engine package.
@@ -212,6 +226,7 @@ interface OrchestratorContextShape {
     Encrypt?: boolean;
     TrustServerCertificate?: boolean;
     RequestTimeout?: number;
+    SSL?: Record<string, unknown>;
   };
   GitHubOptions: {
     Token?: string;
@@ -252,13 +267,26 @@ interface OrchestratorContextShape {
  * — and for a read-only check that shows up as "up to date" (a 404 is indistinguishable from
  * "no releases"), not as an error.
  */
+export function BuildGitHubOptions(config: {
+  openApps?: { github?: { token?: string; tokens?: Record<string, string | undefined> } };
+}): GitHubClientOptions {
+  const configToken = config.openApps?.github?.token;
+  const envToken = process.env.GITHUB_TOKEN;
+  // Recorded so a "cannot read this repository" message names the token that was actually used:
+  // a config token silently beats GITHUB_TOKEN, so exporting a fresh one changes nothing.
+  const tokenSource: GitHubTokenSource | undefined = configToken != null ? 'Config' : envToken != null ? 'Environment' : undefined;
+  return {
+    Token: configToken ?? envToken,
+    TokenMap: filterDefinedTokens(config.openApps?.github?.tokens),
+    TokenSource: tokenSource,
+  };
+}
+
+/** @deprecated Use {@link BuildGitHubOptions}. */
 export function buildGitHubOptions(config: {
   openApps?: { github?: { token?: string; tokens?: Record<string, string | undefined> } };
-}): { Token?: string; TokenMap?: Record<string, string> } {
-  return {
-    Token: config.openApps?.github?.token ?? process.env.GITHUB_TOKEN,
-    TokenMap: filterDefinedTokens(config.openApps?.github?.tokens),
-  };
+}): GitHubClientOptions {
+  return BuildGitHubOptions(config);
 }
 
 function filterDefinedTokens(tokens: Record<string, string | undefined> | undefined): Record<string, string> | undefined {

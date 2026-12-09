@@ -1,18 +1,21 @@
 import { Component, ViewChild, inject } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { ApplicationManager } from '@memberjunction/ng-base-application';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ResourceData, UserRoutineEngine } from '@memberjunction/core-entities';
 import { CompositeKey } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import {
+    ConversationOpenedEventArgs,
     HistoryRecordOpenedEventArgs,
     RoutineCounts,
     RoutineStatusFilter,
     UserRoutinesCommandCenterComponent,
     UserRoutinesView,
 } from '@memberjunction/ng-user-routines';
-import { AgentToolResult, validateStringParam } from '../shared/agent-tool-validation';
-import { buildUserRoutinesAgentContext, resolveRoutineByIDOrName, RoutineSummaryRow } from './user-routines-agent-context';
+import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
+import { BuildUserRoutinesAgentContext, ResolveRoutineByIDOrName, RoutineSummaryRow } from './user-routines-agent-context';
 
 /**
  * Routines app — full-page Explorer host for the User Routines command center
@@ -37,6 +40,7 @@ import { buildUserRoutinesAgentContext, resolveRoutineByIDOrName, RoutineSummary
 })
 export class UserRoutinesResourceComponent extends BaseResourceComponent {
     protected override navigationService = inject(NavigationService);
+    private appManager = inject(ApplicationManager);
 
     @ViewChild('commandCenter') private commandCenter?: UserRoutinesCommandCenterComponent;
 
@@ -115,6 +119,27 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
         this.publishAgentContext();
     }
 
+    /**
+     * Opens the routine's conversation, where every run's reply lives. It is application-scoped,
+     * so the chat sidebar never lists it: the only way in is a deep link into the Chat app's
+     * Conversations item with the conversation ID.
+     */
+    public OnConversationOpened(args: ConversationOpenedEventArgs): void {
+        const chatApp = this.appManager.GetAppByName('Chat');
+        if (!chatApp) {
+            MJNotificationService.Instance.CreateSimpleNotification('The Chat app is not installed, so this conversation cannot be opened here', 'error', 4000);
+            return;
+        }
+        // Query params as well as configuration: an already-open Chat tab is reused and reacts only
+        // to a query-param change (its configuration is read once, at init).
+        void this.navigationService.OpenNavItemByName(
+            'Conversations',
+            { conversationId: args.ConversationID },
+            chatApp.ID,
+            { queryParams: { conversationId: args.ConversationID } },
+        );
+    }
+
     /** Opens the linked execution record (Agent Run / Prompt Run / Action Log) in a tab. */
     public OnHistoryRecordOpened(args: HistoryRecordOpenedEventArgs): void {
         this.navigationService.OpenEntityRecord(args.EntityName, CompositeKey.FromURLSegment(this.ProviderToUse.EntityByName(args.EntityName), args.RecordID));
@@ -155,7 +180,7 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
     private publishAgentContext(): void {
         this.navigationService.SetAgentContext(
             this,
-            buildUserRoutinesAgentContext({
+            BuildUserRoutinesAgentContext({
                 ActiveView: this.ActiveView,
                 SearchText: this.SearchText,
                 StatusFilter: this.StatusFilter,
@@ -248,7 +273,7 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
     }
 
     private async handleSearch(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
-        const check = validateStringParam(params['query'], 'query');
+        const check = ValidateStringParam(params['query'], 'query');
         if (!check.ok) {
             return check.result;
         }
@@ -257,7 +282,7 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
     }
 
     private async handleStatusFilter(params: Record<string, unknown>): Promise<AgentToolResult> {
-        const check = validateStringParam(params['status'], 'status');
+        const check = ValidateStringParam(params['status'], 'status');
         if (!check.ok) {
             return check.result;
         }
@@ -271,7 +296,7 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
     }
 
     private async handleSelect(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
-        const resolved = resolveRoutineByIDOrName(this.routineRows(), params['routine']);
+        const resolved = ResolveRoutineByIDOrName(this.routineRows(), params['routine']);
         if (!resolved.ok) {
             return { Success: false, ErrorMessage: resolved.error };
         }
@@ -281,7 +306,7 @@ export class UserRoutinesResourceComponent extends BaseResourceComponent {
     }
 
     private async handleEdit(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
-        const resolved = resolveRoutineByIDOrName(this.routineRows(), params['routine']);
+        const resolved = ResolveRoutineByIDOrName(this.routineRows(), params['routine']);
         if (!resolved.ok) {
             return { Success: false, ErrorMessage: resolved.error };
         }

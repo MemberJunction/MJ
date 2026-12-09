@@ -70,6 +70,8 @@ export interface DBAutoDocAPIConfig {
     businessDomains?: string[];
     industryContext?: string;
     customInstructions?: string;
+    /** Cap on the customInstructions text sent to each PK/FK inference prompt. Default 6000; 0 sends none. */
+    keyPassMaxChars?: number;
   };
 
   /** Optional output directory (default: ./output) */
@@ -190,7 +192,7 @@ export class DBAutoDocAPI {
    * }
    * ```
    */
-  public async analyze(
+  public async Analyze(
     config: DBAutoDocAPIConfig & { onProgress?: ProgressCallback }
   ): Promise<AnalysisExecutionResult> {
     try {
@@ -248,6 +250,13 @@ export class DBAutoDocAPI {
     }
   }
 
+  /** @deprecated Use {@link Analyze}. */
+  public async analyze(
+    config: DBAutoDocAPIConfig & { onProgress?: ProgressCallback }
+  ): Promise<AnalysisExecutionResult> {
+    return this.Analyze(config);
+  }
+
   /**
    * Resume analysis from a checkpoint
    *
@@ -267,7 +276,7 @@ export class DBAutoDocAPI {
    * });
    * ```
    */
-  public async resume(
+  public async Resume(
     stateFile: string,
     config?: DBAutoDocAPIConfig & { onProgress?: ProgressCallback }
   ): Promise<AnalysisExecutionResult> {
@@ -358,6 +367,79 @@ export class DBAutoDocAPI {
     }
   }
 
+  /** @deprecated Use {@link Resume}. */
+  public async resume(
+    stateFile: string,
+    config?: DBAutoDocAPIConfig & { onProgress?: ProgressCallback }
+  ): Promise<AnalysisExecutionResult> {
+    return this.Resume(stateFile, config);
+  }
+
+  /**
+   * Run incremental database analysis against a prior state.json baseline.
+   *
+   * Introspects the live database, computes structural schema diffs against `baseStateFile`,
+   * reuses statistics/keys/descriptions/normalizations for unchanged tables, and runs
+   * bidirectional PK/FK discovery + affected-subgraph analysis on changed and newly
+   * related tables.
+   */
+  public async AnalyzeIncremental(
+    baseStateFile: string,
+    config: DBAutoDocAPIConfig & { onProgress?: ProgressCallback }
+  ): Promise<AnalysisExecutionResult> {
+    try {
+      const onProgress = config.onProgress || (() => {});
+      const stateManager = new StateManager(baseStateFile);
+      const priorState = await stateManager.load();
+      if (!priorState) {
+        return this.failedIncrementalResult(baseStateFile, `Baseline state file not found: ${baseStateFile}`);
+      }
+
+      const fullConfig = this.buildFullConfig(config);
+      const orchestrator = new AnalysisOrchestrator({
+        config: fullConfig,
+        incrementalFromState: baseStateFile,
+        incrementalBaselineState: priorState,
+        onProgress
+      });
+
+      onProgress('Starting incremental analysis', { baseStateFile });
+      const result = await orchestrator.Execute();
+      return {
+        success: result.success,
+        outputFolder: result.outputFolder,
+        stateFile: result.outputFolder ? path.join(result.outputFolder, 'state.json') : '',
+        summary: result.state.summary,
+        message: result.message
+      };
+    } catch (error) {
+      return this.failedIncrementalResult(baseStateFile, (error as Error).message);
+    }
+  }
+
+  private failedIncrementalResult(baseStateFile: string, message: string): AnalysisExecutionResult {
+    const now = new Date().toISOString();
+    return {
+      success: false,
+      outputFolder: path.dirname(baseStateFile),
+      stateFile: baseStateFile,
+      summary: {
+        createdAt: now,
+        lastModified: now,
+        totalIterations: 0,
+        totalPromptsRun: 0,
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        totalTokens: 0,
+        estimatedCost: 0,
+        totalSchemas: 0,
+        totalTables: 0,
+        totalColumns: 0
+      },
+      message
+    };
+  }
+
   /**
    * Export analysis results as SQL and/or Markdown
    *
@@ -383,7 +465,7 @@ export class DBAutoDocAPI {
    * }
    * ```
    */
-  public async export(
+  public async Export(
     stateFile: string,
     options?: {
       /** Generate SQL extended properties script (default: true) */
@@ -456,6 +538,29 @@ export class DBAutoDocAPI {
     }
   }
 
+  /** @deprecated Use {@link Export}. */
+  public async export(
+    stateFile: string,
+    options?: {
+      /** Generate SQL extended properties script (default: true) */
+      sql?: boolean;
+
+      /** Generate Markdown documentation (default: true) */
+      markdown?: boolean;
+
+      /** Output directory for generated files (default: same as state file directory) */
+      outputDir?: string;
+
+      /** Only include approved items (default: false) */
+      approvedOnly?: boolean;
+
+      /** Minimum confidence threshold for inclusion (0-1, default: 0) */
+      confidenceThreshold?: number;
+    }
+  ): Promise<ExportResult> {
+    return this.Export(stateFile, options);
+  }
+
   /**
    * Get analysis status and metrics
    *
@@ -477,7 +582,7 @@ export class DBAutoDocAPI {
    * }
    * ```
    */
-  public async getStatus(stateFile: string): Promise<AnalysisStatus> {
+  public async GetStatus(stateFile: string): Promise<AnalysisStatus> {
     try {
       const stateManager = new StateManager(stateFile);
       const state = await stateManager.load();
@@ -500,6 +605,11 @@ export class DBAutoDocAPI {
     } catch (error) {
       return { exists: false };
     }
+  }
+
+  /** @deprecated Use {@link GetStatus}. */
+  public async getStatus(stateFile: string): Promise<AnalysisStatus> {
+    return this.GetStatus(stateFile);
   }
 
   /**
@@ -575,7 +685,8 @@ export class DBAutoDocAPI {
         markdownFile: path.join(outputDir, 'summary.md')
       },
       schemas: config.schemas || {},
-      tables: config.tables || {}
+      tables: config.tables || {},
+      seedContext: config.seedContext
     };
   }
 

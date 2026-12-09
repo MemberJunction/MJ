@@ -14,7 +14,7 @@
  * date, then compute recency/aggregate features only over the surviving rows.
  */
 
-import type { AsOfStrategy } from '@memberjunction/predictive-studio-core';
+import { MS_PER_DAY, type AsOfStrategy } from '@memberjunction/predictive-studio-core';
 import type { SourceRow } from './data-access';
 
 /** A single dated event/activity row scoped to a target record. */
@@ -39,7 +39,7 @@ export interface DatedRow {
  * @param labelEventDate the record's label-event date (required for `offset`)
  * @returns the resolved as-of cutoff, or `null` when no filtering applies
  */
-export function resolveAsOfDate(strategy: AsOfStrategy, record: SourceRow, labelEventDate?: Date | null): Date | null {
+export function ResolveAsOfDate(strategy: AsOfStrategy, record: SourceRow, labelEventDate?: Date | null): Date | null {
   switch (strategy.Mode) {
     case 'none':
       return null;
@@ -55,7 +55,7 @@ export function resolveAsOfDate(strategy: AsOfStrategy, record: SourceRow, label
       return parsed;
     }
     case 'offset': {
-      if (strategy.OffsetDays == null) {
+      if ((strategy.OffsetDays === null || strategy.OffsetDays === undefined)) {
         throw new Error(`AsOfStrategy.Mode='offset' requires OffsetDays.`);
       }
       if (!labelEventDate) {
@@ -84,7 +84,7 @@ export function resolveAsOfDate(strategy: AsOfStrategy, record: SourceRow, label
  * @param asOfDate the resolved cutoff, or `null` for no filtering
  * @returns the rows at-or-before the cutoff
  */
-export function filterAsOf(rows: DatedRow[], asOfDate: Date | null): DatedRow[] {
+export function FilterAsOf(rows: DatedRow[], asOfDate: Date | null): DatedRow[] {
   if (asOfDate === null) {
     return rows;
   }
@@ -104,9 +104,9 @@ export function filterAsOf(rows: DatedRow[], asOfDate: Date | null): DatedRow[] 
  * @param rows candidate dated rows (will be filtered to the cutoff internally)
  * @param asOfDate the resolved cutoff; when `null`, recency is measured from "now"
  */
-export function daysSinceLastActivityAsOf(rows: DatedRow[], asOfDate: Date | null): number | null {
+export function DaysSinceLastActivityAsOf(rows: DatedRow[], asOfDate: Date | null): number | null {
   const reference = asOfDate ?? new Date();
-  const surviving = filterAsOf(rows, asOfDate);
+  const surviving = FilterAsOf(rows, asOfDate);
   if (surviving.length === 0) {
     return null;
   }
@@ -129,12 +129,9 @@ export function daysSinceLastActivityAsOf(rows: DatedRow[], asOfDate: Date | nul
  * @param rows candidate dated rows
  * @param asOfDate the resolved cutoff, or `null` for no filtering
  */
-export function activityCountAsOf(rows: DatedRow[], asOfDate: Date | null): number {
-  return filterAsOf(rows, asOfDate).length;
+export function ActivityCountAsOf(rows: DatedRow[], asOfDate: Date | null): number {
+  return FilterAsOf(rows, asOfDate).length;
 }
-
-/** Milliseconds in one day. */
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /**
  * Coerces a loosely-typed source value into a `Date`, or `null` when it cannot

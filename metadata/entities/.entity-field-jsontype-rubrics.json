@@ -1,0 +1,85 @@
+{
+  "_comments": [
+    "JSONType bridge records for the rubric structured columns. See plans/rubrics/RUBRICS_PLAN.md §4.1."
+  ],
+  "fields": {
+    "Name": "MJ: Entity Fields"
+  },
+  "relatedEntities": {
+    "MJ: Entity Fields": [
+      {
+        "fields": {
+          "JSONType": "IRubricCriterionEvaluatorConfig",
+          "JSONTypeIsArray": false,
+          "JSONTypeDefinition": "@file:JSONType-interfaces/IRubricJsonTypes.ts"
+        },
+        "primaryKey": {
+          "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Rubric Criteria&Name=EvaluatorConfig"
+        },
+        "sync": {
+          "lastModified": "2026-11-18T00:23:12.892Z",
+          "checksum": "2d4ea79daaf17624468763a0175862ba400890517a94a0422bbcd6b818087075"
+        }
+      },
+      {
+        "fields": {
+          "JSONType": "IRubricEvidence",
+          "JSONTypeIsArray": true,
+          "JSONTypeDefinition": "@file:JSONType-interfaces/IRubricJsonTypes.ts"
+        },
+        "primaryKey": {
+          "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Rubric Evaluation Scores&Name=Evidence"
+        },
+        "sync": {
+          "lastModified": "2026-11-18T00:23:12.901Z",
+          "checksum": "f5373bd97124c862a6f6765f95bcb7d02d9cf1007f5e46015950206f327164a1"
+        }
+      },
+      {
+        "fields": {
+          "JSONType": "IRubricEvaluationMetadata",
+          "JSONTypeIsArray": false,
+          "JSONTypeDefinition": "@file:JSONType-interfaces/IRubricJsonTypes.ts"
+        },
+        "primaryKey": {
+          "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Rubric Evaluations&Name=Metadata"
+        },
+        "sync": {
+          "lastModified": "2026-11-18T00:23:12.911Z",
+          "checksum": "f5fe6a7bc295245390a3efe03751d5e71ce184c47163d4ec9ab5cf7deaaeddc7"
+        }
+      },
+      {
+        "fields": {
+          "JSONType": "IRubricVersionChangeDetails",
+          "JSONTypeIsArray": false,
+          "JSONTypeDefinition": "@file:JSONType-interfaces/IRubricJsonTypes.ts"
+        },
+        "primaryKey": {
+          "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Rubric Versions&Name=ChangeDetails"
+        },
+        "sync": {
+          "lastModified": "2026-11-18T00:23:12.922Z",
+          "checksum": "224e3e88135fe11da0e81177c1e5db95e5b8aa81ed476825faeae98b5c9080a1"
+        }
+      },
+      {
+        "fields": {
+          "JSONType": "IRubricEvaluatorSelection",
+          "JSONTypeIsArray": false,
+          "JSONTypeDefinition": "@file:JSONType-interfaces/IRubricJsonTypes.ts"
+        },
+        "primaryKey": {
+          "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Rubrics&Name=EvaluatorConfig"
+        },
+        "sync": {
+          "lastModified": "2026-11-18T00:23:12.932Z",
+          "checksum": "0f218acfe6bfab08793f62503f72982d4b83f5731b18b81bb2f37793a0b5a6cc"
+        }
+      }
+    ]
+  },
+  "primaryKey": {
+    "ID": "@lookup:MJ: Entities.Name=MJ: Entity Fields"
+  }
+}

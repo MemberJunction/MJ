@@ -1,14 +1,16 @@
 import { Command, Flags } from '@oclif/core';
+import * as fs from 'node:fs';
 import ora from 'ora-classic';
 import chalk from 'chalk';
-import { AI_FORMAT_MAP, CANONICAL_FORMAT_FLAG, resolveLegacyFormat } from '../../../lib/format-compat.js';
-import { failOnNonInteractive, requireInteractive } from '../../../lib/interactive-guard.js';
+import { AI_FORMAT_MAP, CANONICAL_FORMAT_FLAG, ResolveLegacyFormat } from '../../../lib/format-compat.js';
+import { FailOnNonInteractive, requireInteractive } from '../../../lib/interactive-guard.js';
 
 export default class AgentsRun extends Command {
   static description = 'Execute an AI agent with a prompt or start interactive chat';
 
   static examples = [
     '<%= config.bin %> <%= command.id %> -a "Skip: Requirements Expert" -p "Create a dashboard for sales metrics"',
+    '<%= config.bin %> <%= command.id %> -a "Customer Insight Agent" -f ./prompt.txt',
     '<%= config.bin %> <%= command.id %> -a "Child Component Generator Sub-agent" --chat',
     '<%= config.bin %> <%= command.id %> -a "Skip: Technical Design Expert" -p "Build a React component" --verbose --timeout=600000',
   ];
@@ -22,12 +24,17 @@ export default class AgentsRun extends Command {
     prompt: Flags.string({
       char: 'p',
       description: 'Prompt to execute',
-      exclusive: ['chat'],
+      exclusive: ['chat', 'prompt-file'],
+    }),
+    'prompt-file': Flags.string({
+      char: 'f',
+      description: 'Path to a file containing the prompt to execute',
+      exclusive: ['chat', 'prompt'],
     }),
     chat: Flags.boolean({
       char: 'c',
       description: 'Start interactive chat mode',
-      exclusive: ['prompt'],
+      exclusive: ['prompt', 'prompt-file'],
     }),
     format: CANONICAL_FORMAT_FLAG,
     output: Flags.string({
@@ -50,9 +57,12 @@ export default class AgentsRun extends Command {
 
   async run(): Promise<void> {
     const { flags, metadata } = await this.parse(AgentsRun);
+    const resolvedPrompt = flags['prompt-file']
+      ? fs.readFileSync(flags['prompt-file'], 'utf-8').trim()
+      : flags.prompt;
 
-    if (!flags.prompt && !flags.chat) {
-      this.error('Either --prompt or --chat flag is required');
+    if (!resolvedPrompt && !flags.chat) {
+      this.error('Either --prompt, --prompt-file, or --chat flag is required');
     }
 
     // --chat is a REPL that reads stdin turn by turn: interactive by nature, with no
@@ -67,20 +77,25 @@ export default class AgentsRun extends Command {
           'Use --prompt "<your prompt>" for a single non-interactive execution, or re-run --chat at an interactive terminal.'
         );
       } catch (error) {
-        failOnNonInteractive(this, error);
+        FailOnNonInteractive(this, error);
       }
     }
 
-    const { AgentService, OutputFormatter, ConversationService } = await import('@memberjunction/ai-cli');
+    const { AgentService, OutputFormatter, ConversationService, CloseMJProvider, FlushStdout } = await import('@memberjunction/ai-cli');
 
     const service = new AgentService();
-    const formatter = new OutputFormatter(resolveLegacyFormat({
-        format: flags.format,
-        legacy: flags.output as 'compact' | 'json' | 'table',
-        legacyDefault: 'compact' as const,
-        legacyWasExplicit: metadata.flags.output?.setFromDefault === false,
-        map: AI_FORMAT_MAP,
-      }));
+    const format = ResolveLegacyFormat({
+      Format: flags.format,
+      Legacy: flags.output as 'compact' | 'json' | 'table',
+      LegacyDefault: 'compact' as const,
+      LegacyWasExplicit: metadata.flags.output?.setFromDefault === false,
+      Map: AI_FORMAT_MAP,
+    });
+    const formatter = new OutputFormatter(format);
+
+    let exitCode = 0;
+    const isJson = format === 'json';
+    const spinner = !flags.chat && !isJson ? ora() : null;
 
     try {
       if (flags.chat) {
@@ -91,23 +106,34 @@ export default class AgentsRun extends Command {
         });
       } else {
         // Single prompt execution
-        const spinner = ora();
-        spinner.start(`Executing agent: ${flags.agent}`);
+        spinner?.start(`Executing agent: ${flags.agent}`);
 
-        const result = await service.executeAgent(flags.agent, flags.prompt!, {
+        const result = await service.executeAgent(flags.agent, resolvedPrompt!, {
           verbose: flags.verbose,
           timeout: flags.timeout,
+          SuppressProgress: isJson,
         });
 
-        spinner.stop();
+        spinner?.stop();
         this.log(formatter.formatAgentResult(result));
 
         if (!result.success) {
-          this.exit(1);
+          exitCode = 1;
         }
       }
     } catch (error) {
+      spinner?.fail(`Failed to execute agent: ${flags.agent}`);
       this.error(error as Error);
+    } finally {
+      await CloseMJProvider().catch(() => {});
+    }
+
+    await FlushStdout();
+    if (exitCode !== 0) {
+      this.exit(exitCode);
+    }
+    if (!flags.chat) {
+      setImmediate(() => process.exit(0));
     }
   }
 }

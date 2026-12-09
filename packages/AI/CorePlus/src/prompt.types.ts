@@ -14,6 +14,8 @@ import { ChatResult, ChatMessage, AIAPIKey, ChatTool, ChatToolChoice } from '@me
 import { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended';
 import { MJAIModelEntityExtended } from './MJAIModelEntityExtended';
+import { AIModelRunParams, type AIModelRunResult } from './model-run.types';
+import type { TemplateDataCaptureMode } from './prompt-run-messages.types';
 
 /**
  * Modality types for multi-modal outputs
@@ -132,28 +134,22 @@ export interface ValidationAttempt {
 }
 
 /**
+ * Media attachment stripped by `AIPromptRunner` because the selected LLM driver
+ * did not declare support for its MIME type.
+ */
+export interface StrippedMediaAttachment {
+  /** Attachment file name (or `'(unnamed file)'` when unset). */
+  FileName: string;
+  /** MIME type of the stripped media block (e.g. `'image/png'`, `'video/mp4'`). */
+  MimeType: string;
+  /** Name of the active model whose driver rejected the media attachment. */
+  ModelName: string;
+}
+
+/**
  * Result of an AI prompt execution with generic type for the result
  */
-export interface AIPromptRunResult<T = unknown> {
-  /**
-   * Whether the execution was successful
-   */
-  success: boolean;
-
-  /**
-   * Current execution status
-   */
-  status?: ExecutionStatus;
-
-  /**
-   * Whether the execution was cancelled
-   */
-  cancelled?: boolean;
-
-  /**
-   * Reason for cancellation if applicable
-   */
-  cancellationReason?: CancellationReason;
+export interface AIPromptRunResult<T = unknown> extends AIModelRunResult {
 
   /**
    * The raw result from the AI model
@@ -170,40 +166,6 @@ export interface AIPromptRunResult<T = unknown> {
    * of the properties of this object are included in the result object
    */
   chatResult: ChatResult;
-
-  /**
-   * Error message if execution failed
-   */
-  errorMessage?: string;
-
-  /**
-   * The AIPromptRun entity that was created for tracking
-   */
-  promptRun?: MJAIPromptRunEntity;
-
-  /**
-   * Total execution time in milliseconds
-   */
-  executionTimeMS?: number;
-
-  /**
-   * Number of tokens used in the prompt/input.
-   * This follows the ModelUsage convention from @memberjunction/ai
-   */
-  promptTokens?: number;
-
-  /**
-   * Number of tokens generated in the completion/output.
-   * This follows the ModelUsage convention from @memberjunction/ai
-   */
-  completionTokens?: number;
-
-  /**
-   * Total tokens used (promptTokens + completionTokens).
-   * Note: This is a computed value - when creating objects, you don't need to set this.
-   * @deprecated Use promptTokens and completionTokens separately for clarity
-   */
-  tokensUsed?: number;
 
   /**
    * For hierarchical prompts: Combined prompt tokens including all child prompts.
@@ -223,18 +185,6 @@ export interface AIPromptRunResult<T = unknown> {
    * @deprecated Use combinedPromptTokens and combinedCompletionTokens separately for clarity
    */
   combinedTokensUsed?: number;
-
-  /**
-   * Cost of this execution if provided by the AI provider.
-   * The currency is specified in the costCurrency field.
-   */
-  cost?: number;
-
-  /**
-   * ISO 4217 currency code for the cost field.
-   * Examples: 'USD', 'EUR', 'GBP', 'JPY', etc.
-   */
-  costCurrency?: string;
 
   /**
    * For hierarchical prompts: Combined cost including all child prompts.
@@ -271,11 +221,6 @@ export interface AIPromptRunResult<T = unknown> {
   judgeRationale?: string;
 
   /**
-   * Model information for this result
-   */
-  modelInfo?: ModelInfo;
-
-  /**
    * Metadata about the judging process (only present on the main result)
    */
   judgeMetadata?: JudgeMetadata;
@@ -295,17 +240,18 @@ export interface AIPromptRunResult<T = unknown> {
   };
 
   /**
-   * Model selection information for debugging and analysis
-   */
-  modelSelectionInfo?: AIModelSelectionInfo;
-
-  /**
    * Media generated during this prompt execution.
    * Contains references to AIPromptRunMedia records with full metadata.
    * This provides complete audit trail of all generated media.
    * @since 3.1.0
    */
   media?: PromptRunMediaReference[];
+
+  /**
+   * Non-empty list of media attachments that `AIPromptRunner` stripped into text placeholders
+   * because the selected LLM driver did not support their MIME type (omitted when none were stripped).
+   */
+  StrippedMediaAttachments?: ReadonlyArray<StrippedMediaAttachment>;
 }
 
 /**
@@ -325,13 +271,20 @@ export function ExtractPromptResultText(result: AIPromptRunResult<string>): stri
  */
 export class AIModelSelectionInfo {
   /** The configuration entity that was used, if any */
-  aiConfiguration?: MJAIConfigurationEntity;
+  aiConfiguration?: MJAIConfigurationEntity;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
   /** All models that were considered for selection */
-  modelsConsidered: Array<{
+  ModelsConsidered: Array<{
     /** The model entity */
     model: MJAIModelEntityExtended;
     /** The vendor entity, if a specific vendor was considered */
     vendor?: MJAIVendorEntity;
+    /**
+     * The provider implementation this combination would run through (e.g. `OpenRouterLLM`).
+     * Optional because it is telemetry, not identity — a long candidate list is often a single
+     * driver class repeated, which is the difference between "the chain is misconfigured" and
+     * "one provider has no key".
+     */
+    driverClass?: string;
     /** Priority of this model/vendor combination */
     priority: number;
     /** Whether this model/vendor had an available API key */
@@ -339,68 +292,139 @@ export class AIModelSelectionInfo {
     /** Reason why this model/vendor wasn't available */
     unavailableReason?: string;
   }>;
+
+  /** @deprecated Use {@link ModelsConsidered}. */
+  get modelsConsidered(): Array<{
+    /** The model entity */
+    model: MJAIModelEntityExtended;
+    /** The vendor entity, if a specific vendor was considered */
+    vendor?: MJAIVendorEntity;
+    /** See {@link ModelsConsidered}. */
+    driverClass?: string;
+    /** Priority of this model/vendor combination */
+    priority: number;
+    /** Whether this model/vendor had an available API key */
+    available: boolean;
+    /** Reason why this model/vendor wasn't available */
+    unavailableReason?: string;
+  }> {
+    return this.ModelsConsidered;
+  }
+  /** @deprecated Use {@link ModelsConsidered}. */
+  set modelsConsidered(value: Array<{
+    /** The model entity */
+    model: MJAIModelEntityExtended;
+    /** The vendor entity, if a specific vendor was considered */
+    vendor?: MJAIVendorEntity;
+    /** See {@link ModelsConsidered}. */
+    driverClass?: string;
+    /** Priority of this model/vendor combination */
+    priority: number;
+    /** Whether this model/vendor had an available API key */
+    available: boolean;
+    /** Reason why this model/vendor wasn't available */
+    unavailableReason?: string;
+  }>) {
+    this.ModelsConsidered = value;
+  }
   /** The model entity that was selected */
-  modelSelected: MJAIModelEntityExtended;
+  ModelSelected: MJAIModelEntityExtended;
+
+  /** @deprecated Use {@link ModelSelected}. */
+  get modelSelected(): MJAIModelEntityExtended {
+    return this.ModelSelected;
+  }
+  /** @deprecated Use {@link ModelSelected}. */
+  set modelSelected(value: MJAIModelEntityExtended) {
+    this.ModelSelected = value;
+  }
   /** The vendor entity that was selected, if applicable */
-  vendorSelected?: MJAIVendorEntity;
+  vendorSelected?: MJAIVendorEntity;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
   /** Reason for the selection */
-  selectionReason: string;
+  SelectionReason: string;
+
+  /** @deprecated Use {@link SelectionReason}. */
+  get selectionReason(): string {
+    return this.SelectionReason;
+  }
+  /** @deprecated Use {@link SelectionReason}. */
+  set selectionReason(value: string) {
+    this.SelectionReason = value;
+  }
   /** Whether a fallback model was used */
-  fallbackUsed: boolean;
+  FallbackUsed: boolean;
+
+  /** @deprecated Use {@link FallbackUsed}. */
+  get fallbackUsed(): boolean {
+    return this.FallbackUsed;
+  }
+  /** @deprecated Use {@link FallbackUsed}. */
+  set fallbackUsed(value: boolean) {
+    this.FallbackUsed = value;
+  }
   /** The selection strategy that was used */
-  selectionStrategy?: 'Default' | 'Specific' | 'ByPower';
+  selectionStrategy?: 'Default' | 'Specific' | 'ByPower';  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Gets all model/vendor combinations that have available API keys.
    * These are the valid candidates that can be used for execution or retry.
    * @returns Array of models considered that are available (have API keys)
    */
+  ExtractValidCandidates() {
+    return this.ModelsConsidered.filter(m => m.available);
+  }
+
+  /** @deprecated Use {@link ExtractValidCandidates}. */
   extractValidCandidates() {
-    return this.modelsConsidered.filter(m => m.available);
+    return this.ExtractValidCandidates();
   }
 }  
 
 /**
  * Parameters for executing an AI prompt
  */
-export class AIPromptParams {
+export class AIPromptParams extends AIModelRunParams {
   /**
    * The AI prompt to execute.
    * Note: Get prompts from AIEngine.Instance.Prompts after calling AIEngine.Config()
    */
-  prompt: MJAIPromptEntityExtended;
+  prompt: MJAIPromptEntityExtended;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
 
   /**
    * Data context for template rendering and prompt execution
    */
-  data?: Record<string, unknown>;
-
-  /**
-   * Optional configuration ID for environment-specific behavior
-   */
-  configurationId?: string;
-
-  /**
-   * User context for authentication and permissions
-   */
-  contextUser?: UserInfo;
+  data?: Record<string, unknown>;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Whether to skip validation of the prompt output
    */
-  skipValidation?: boolean;
+  skipValidation?: boolean;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * Optional execution-level validation behavior override ('Warn' | 'Strict' | 'None').
+   * When provided, overrides the prompt entity's ValidationBehavior for this run without
+   * mutating the shared prompt entity.
+   */
+  validationBehavior?: MJAIPromptEntityExtended['ValidationBehavior'];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional custom template data that augments the main data context
    */
-  templateData?: Record<string, unknown>;
+  templateData?: Record<string, unknown>;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * Which template inputs (`data`, `templateData`) this run stores in `AIPromptRun.Messages`.
+   * Overrides the `TemplateDataCapture` of the run's prompts (child prompts, then the main prompt)
+   * and the server default (`aiPromptRuns.templateDataCapture` in mj.config.cjs, otherwise `'None'`).
+   */
+  TemplateDataCapture?: TemplateDataCaptureMode;
 
   /**
    * Optional conversation messages for multi-turn conversations
    * When provided, these messages will be combined with the rendered template
    * for direct conversation-style prompting
    */
-  conversationMessages?: ChatMessage[];
+  conversationMessages?: ChatMessage[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Determines how the rendered template should be used in conversation messages
@@ -408,48 +432,61 @@ export class AIPromptParams {
    * 'user' - Add rendered template as user message
    * 'none' - Don't add rendered template to conversation
    */
-  templateMessageRole?: TemplateMessageRole;
+  templateMessageRole?: TemplateMessageRole;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
-   * Optional cancellation token to abort the prompt execution
-   * When this signal is aborted, the execution will be cancelled and any
-   * running operations will be terminated as gracefully as possible
+   * Child prompt templates already rendered by the caller, so `AIPromptRunner.ExecutePrompt` embeds
+   * them instead of rendering `childPrompts` a second time.
+   *
+   * - **Key**: the parent template's placeholder name — the `parentPlaceholder` of the matching
+   *   `ChildPromptParam` in `childPrompts`, e.g. `'agentSpecificPrompt'`.
+   * - **Value**: that child prompt's fully rendered text, exactly as `RenderChildPromptTemplates`
+   *   returns it in `renderedTemplates`.
+   *
+   * Set by the loop agent when it relocates a volatile specialization into the trailing runtime-state
+   * message: it must render the child once to build that message, and this hands the same text to the
+   * parent render. Absent (the normal case), the runner renders `childPrompts` itself.
    */
-  cancellationToken?: AbortSignal;
+  PreRenderedChildTemplates?: Record<string, string>;
 
   /**
-   * Optional wall-clock bound, in milliseconds, applied to EACH model call this prompt makes
-   * (per failover candidate / per validation retry / per parallel task — mirroring the parallel
-   * coordinator's existing `taskTimeoutMS` semantics).
-   *
-   * When set, AIPromptRunner composes this with `cancellationToken` (if any) into a single abort
-   * signal: BOTH bounds apply and whichever fires first aborts the call. Exceeding the timeout
-   * rejects with a typed `AIPromptTimeoutError` (classified as a retriable NetworkError), so it
-   * flows into the normal failover/retry machinery instead of hanging forever.
-   *
-   * When omitted (and the runner declares no `DefaultPromptTimeoutMS`), the model call is bounded
-   * ONLY by `cancellationToken` — i.e. unbounded if no token is supplied.
+   * Called by the prompt runner once this attempt's template data is final — the native tool-calling
+   * flags (`_NATIVE_TOOL_CALLING`, `_NATIVE_CONTROL_FLOW`) set from the gate's decision — and before
+   * the prompt renders. A caller that rendered something from `data` ahead of the runner renders it
+   * again here, so it reads the same flags as the system prompt: the loop agent's relocated
+   * specialization, which it pre-rendered into `PreRenderedChildTemplates` and the trailing message
+   * before a model was selected. The runner awaits it and reads `PreRenderedChildTemplates` after.
+   * A failover attempt whose decision differs re-renders only the system prompt (see the runner's
+   * `rerenderForNativeDecision`), not what this callback rendered.
    */
-  timeoutMS?: number;
+  OnTemplateDataFinalized?: (params: AIPromptParams) => Promise<void>;
+
+  /**
+   * The system-prompt-and-tools fingerprint of the previous request in this conversation, from
+   * `GetSentPrefixFingerprint`. Set by a caller that replays reasoning to a provider which binds it
+   * to an unchanged prefix. When this request's system prompt or tools differ, the runner sends
+   * it without any replayed reasoning, which that provider would otherwise reject.
+   */
+  ReplayedReasoningPrefix?: string;
 
   /**
    * Optional callback for receiving execution progress updates
    * Provides real-time information about the execution progress
    */
-  onProgress?: ExecutionProgressCallback;
+  onProgress?: ExecutionProgressCallback;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional callback for receiving streaming content updates
    * Called when AI models support streaming responses
    */
-  onStreaming?: ExecutionStreamingCallback;
+  onStreaming?: ExecutionStreamingCallback;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional ID of a previous prompt run to indicate this is a rerun.
    * When provided, the new AIPromptRun record will have its RerunFromPromptRunID
    * field set to this value, establishing a link between the original and rerun executions.
    */
-  rerunFromPromptRunID?: string;
+  rerunFromPromptRunID?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional system prompt override that bypasses template rendering.
@@ -457,7 +494,7 @@ export class AIPromptParams {
    * the prompt's template. This is useful for re-running prompts with the exact
    * system prompt from a previous run.
    */
-  systemPromptOverride?: string;
+  systemPromptOverride?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
 
   /**
@@ -489,21 +526,38 @@ export class AIPromptParams {
    * // Parent template can use {{ analysis }} and {{ summary }} placeholders
    * ```
    */
-  childPrompts?: ChildPromptParam[];
+  childPrompts?: ChildPromptParam[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Internal: Parent prompt run ID for hierarchical execution tracking.
    * This is automatically set by the system when executing child prompts.
    * @internal
    */
-  parentPromptRunId?: string;
+  parentPromptRunId?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * Optional run type override for prompt execution tracking (e.g., 'ResultSelector', 'ParallelChild', 'Single').
+   */
+  RunType?: 'ParallelChild' | 'ParallelParent' | 'ResultSelector' | 'Single';
+
+  /**
+   * Optional execution order within a parallel execution group or sequence.
+   */
+  ExecutionOrder?: number;
 
   /**
    * Additional model-specific parameters that will be passed through to the underlying model.
    * For chat/LLM models, this can include parameters like temperature, topP, topK, etc.
    * The AIPromptRunner will pass these through when building model-specific parameters.
    */
-  additionalParameters?: Record<string, any>;
+  additionalParameters?: Record<string, any>;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * When false, the prompt's template renders without HTML escaping: its output is plain text for a model, not HTML.
+   * Unset keeps the template engine's default (escaped), as every caller got before this member existed. Feature
+   * Pipeline drivers set it to false.
+   */
+  templateAutoescape?: boolean;  // case-violation-ok-legacy-back-compat: new member of shipped camelCase AIPromptParams keeps its casing
 
   /**
    * Optional prompt to use for model selection instead of the main prompt.
@@ -511,7 +565,7 @@ export class AIPromptParams {
    * selection configuration instead of the parent prompt's configuration.
    * If not specified, the main prompt's model selection will be used.
    */
-  modelSelectionPrompt?: MJAIPromptEntityExtended;
+  modelSelectionPrompt?: MJAIPromptEntityExtended;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional runtime override for prompt execution.
@@ -543,36 +597,10 @@ export class AIPromptParams {
    * };
    * ```
    */
-  override?: {
+  override?: {  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
     modelId?: string;
     vendorId?: string;
   };
-
-  /**
-   * Whether to enable verbose logging during prompt execution.
-   * When true, detailed information about model selection, API key checking,
-   * and execution steps will be logged.
-   * Can also be controlled via MJ_AI_VERBOSE environment variable.
-   */
-  verbose?: boolean;
-
-  /**
-   * Optional API keys to use for this prompt execution.
-   * When provided, these keys will override the global API keys for the specified driver classes.
-   * This allows for runtime API key configuration without modifying environment variables
-   * or global settings.
-   * 
-   * @example
-   * ```typescript
-   * const params = new AIPromptParams();
-   * params.prompt = myPrompt;
-   * params.apiKeys = [
-   *   { driverClass: 'OpenAILLM', apiKey: 'sk-...' },
-   *   { driverClass: 'AnthropicLLM', apiKey: 'sk-ant-...' }
-   * ];
-   * ```
-   */
-  apiKeys?: AIAPIKey[];
 
   /**
    * Whether to clean validation syntax from the AI result.
@@ -593,7 +621,7 @@ export class AIPromptParams {
    * // Result becomes: { "name": "John", "items": ["a", "b"] }
    * ```
    */
-  cleanValidationSyntax?: boolean;
+  cleanValidationSyntax?: boolean;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Forces the model-selection step to evaluate credential availability for EVERY candidate
@@ -610,7 +638,7 @@ export class AIPromptParams {
    *
    * Default: false
    */
-  forceFullModelEvaluation?: boolean;
+  forceFullModelEvaluation?: boolean;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Tool declarations to offer the model via its NATIVE tool-calling API, rather than describing
@@ -627,19 +655,19 @@ export class AIPromptParams {
    * Because the gate is re-resolved per failover attempt, the same tools may be declared on one
    * attempt and withheld on the next if failover lands on a model that does not support them.
    */
-  tools?: ChatTool[];
+  tools?: ChatTool[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * How the model may use {@link AIPromptParams.tools}. Ignored when no tools are declared or when
    * the gate resolves false. Omit to accept the provider's default (`'auto'`).
    */
-  toolChoice?: ChatToolChoice;
+  toolChoice?: ChatToolChoice;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Whether the model may emit several tool calls in one turn. Omit to accept the provider's
    * default. Not every provider can express this — Gemini has no equivalent and ignores it.
    */
-  parallelToolCalls?: boolean;
+  parallelToolCalls?: boolean;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Names within {@link AIPromptParams.tools} that are CONTROL-FLOW tools — sub-agent dispatch
@@ -648,7 +676,7 @@ export class AIPromptParams {
    * model's `LLM.NativeControlFlow` resolves to `'implicit'` and strips them otherwise, so an N1
    * hybrid model never sees them. Names not present in `tools` are ignored.
    */
-  controlFlowToolNames?: readonly string[];
+  controlFlowToolNames?: readonly string[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
 
   /**
@@ -666,7 +694,7 @@ export class AIPromptParams {
    * 2. If Step 1 fails, we will use a small LLM using a prompt called 'Repair JSON' within the `MJ: System` category
    *    This prompt will attempt to fix the JSON with a small LLM that knows how to emit proper JSON
    */
-  attemptJSONRepair?: boolean;
+  attemptJSONRepair?: boolean;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional callback fired immediately after the PromptRun record is created and saved.
@@ -692,7 +720,7 @@ export class AIPromptParams {
    * };
    * ```
    */
-  onPromptRunCreated?: (promptRunId: string) => void | Promise<void>;
+  onPromptRunCreated?: (promptRunId: string) => void | Promise<void>;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional effort level override for this prompt execution (1-100).
@@ -727,7 +755,7 @@ export class AIPromptParams {
    * const result = await AIPromptRunner.RunPrompt(params);
    * ```
    */
-  effortLevel?: number | string;
+  effortLevel?: number | string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional maximum length for error messages returned in results.
@@ -750,7 +778,7 @@ export class AIPromptParams {
    * // Long errors will be truncated: "Error message text... [truncated]"
    * ```
    */
-  maxErrorLength?: number;
+  maxErrorLength?: number;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional credential ID for per-request authentication override.
@@ -760,7 +788,7 @@ export class AIPromptParams {
    * 2. AIPromptModel.CredentialID (prompt-model specific)
    * 3. AIModelVendor.CredentialID (model-vendor specific)
    * 4. AIVendor.CredentialID (vendor default)
-   * 5. Legacy: apiKeys[] parameter
+   * 5. Legacy: apiKeys[] parameter, then `APIKeyResolver`
    * 6. Legacy: AI_VENDOR_API_KEY__<DRIVER> environment variables
    *
    * **Important**: When any credential ID is set (priorities 1-4), the system uses
@@ -785,7 +813,7 @@ export class AIPromptParams {
    *
    * @see {@link https://docs.memberjunction.org/ai-authentication AI Authentication Guide}
    */
-  credentialId?: string;
+  credentialId?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * Optional per-request metadata provider for multi-user server isolation.
@@ -793,7 +821,7 @@ export class AIPromptParams {
    * via the same isolated provider as the rest of the agent execution.
    * When omitted, falls back to the global Metadata.Provider.
    */
-  provider?: IMetadataProvider;
+  provider?: IMetadataProvider;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
   /**
    * ID of the agent this prompt is being executed on behalf of, persisted to
@@ -806,7 +834,13 @@ export class AIPromptParams {
    * prompts (e.g. "Loop Agent Type: System Prompt"), so PromptID cannot distinguish a parent's
    * inference from its sub-agent's.
    */
-  agentId?: string;
+  agentId?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * Attribution only; never used for behaviour. The user on whose behalf this prompt
+   * was executed (`AIPromptRun.UserID`). If omitted, falls back to contextUser?.ID.
+   */
+  UserID?: string;
 
   /**
    * Optional file artifacts that may be attached as native content blocks
@@ -817,12 +851,91 @@ export class AIPromptParams {
    * content blocks in the last user message; others are left for artifact
    * tool-based exploration.
    */
-  nativeFileInputs?: NativeFileInput[];
+  nativeFileInputs?: NativeFileInput[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+  /**
+   * When `true`, `AIPromptRunner` replaces inline `data:` / raw base64 media payloads in
+   * `image_url`, `audio_url`, `video_url`, and `file_url` content blocks with a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) before persisting `AIPromptRun.Messages`,
+   * while still delivering real bytes to the LLM and preserving URL / provider file references
+   * (`http://`, `https://`, `gs://`, `s3://`, `files/...`). Defaults to `false`.
+   */
+  OmitMediaPayloadsInRunLog?: boolean;
+
+  /**
+   * When `true`, `AIPromptRunner` redacts the persisted `AIPromptRun.Messages`, `Result`,
+   * `ValidationAttempts`, and `ErrorMessage` payloads so secret calibration outputs (such as
+   * D41 blind-sampled Canon AI reviewer verdicts, Finding 772) are never written in plain text
+   * to `MJ: AI Prompt Runs` while still preserving token/cost/latency metrics. Defaults to `false`.
+   */
+  OmitResultAndMessagesInRunLog?: boolean;
 }
 
+/**
+ * The {@link AIPromptParams} fields that decide who a prompt runs as and which credentials it may
+ * spend: the user, the metadata provider, the AI configuration, the runtime keys and key resolver,
+ * the per-request credential and the credential scope.
+ *
+ * A prompt the runner starts on a caller's behalf — AI JSON repair, the parallel result selector —
+ * must run under the caller's scope. Each one copying these fields by hand is how JSON repair came to
+ * forward `contextUser` and drop the rest, so it ran on the platform's keys inside a customer's run.
+ * Copy them with {@link PickPromptExecutionScope} instead.
+ */
+export type AIPromptExecutionScope = Pick<
+  AIPromptParams,
+  | 'contextUser'
+  | 'provider'
+  | 'configurationId'
+  | 'apiKeys'
+  | 'APIKeyResolver'
+  | 'credentialId'
+  | 'CredentialScope'
+  | 'OmitResultAndMessagesInRunLog'
+>;
 
+/**
+ * Copies the {@link AIPromptExecutionScope} of one prompt's params, for a prompt started on its
+ * behalf. Spread it first and set the new prompt's own fields after it.
+ *
+ * Every field of the scope is listed: `satisfies` makes a field added to the type a compile error
+ * here until it is copied, so a new scope field reaches every internal prompt at once.
+ */
+export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIPromptExecutionScope {
+  return {
+    contextUser: params.contextUser,
+    provider: params.provider,
+    configurationId: params.configurationId,
+    apiKeys: params.apiKeys,
+    APIKeyResolver: params.APIKeyResolver,
+    credentialId: params.credentialId,
+    CredentialScope: params.CredentialScope,
+    OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
+  } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;
+}
 
+/**
+ * Inputs for resolving which user an `AIPromptRun` is attributed to.
+ *
+ * Only the USER is attributed on the prompt run. Which agent run a prompt run belongs to is owned by
+ * the agent layer — `AIAgentRunStep.TargetLogID` — and resolved at query time (see `vwAIUsageFacts`),
+ * so the prompt-execution layer carries no reference up into the agent layer.
+ */
+export interface ResolvePromptRunUserIDInput {
+  /** Explicit user override, if provided. */
+  UserID?: string | null;
+  /** The enclosing agent run, when there is one; its `UserID` is the next fallback. */
+  AgentRun?: { UserID?: string | null } | null;
+  /** The context user the operation runs as; the last fallback. */
+  ContextUser?: { ID?: string | null } | null;
+}
 
+/**
+ * Resolves `AIPromptRun.UserID`: explicit `UserID` > `AgentRun.UserID` > `ContextUser.ID` > null.
+ * An empty string counts as absent at every level.
+ */
+export function ResolvePromptRunUserID(input?: ResolvePromptRunUserIDInput | null): string | null {
+  return input?.UserID || input?.AgentRun?.UserID || input?.ContextUser?.ID || null;
+}
 
 /**
  * Callback function type for execution progress updates
@@ -864,12 +977,12 @@ export class ChildPromptParam {
   /**
    * The child prompt to execute - a full AIPromptParams that can contain its own child prompts
    */
-  childPrompt: AIPromptParams;
+  childPrompt: AIPromptParams;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
 
   /**
    * The placeholder name in the parent template where this child's result will be inserted
    */
-  parentPlaceholder: string;
+  parentPlaceholder: string;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
 
   constructor(childPrompt: AIPromptParams, parentPlaceholder: string) {
     this.childPrompt = childPrompt;

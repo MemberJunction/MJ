@@ -26,13 +26,14 @@ export class BackpropagationEngine {
   /**
    * Execute backpropagation for a set of triggers
    */
-  public async execute(
+  public async Execute(
     state: DatabaseDocumentation,
     run: AnalysisRun,
     triggers: BackpropagationTrigger[]
-  ): Promise<{ tablesUpdated: number; tokensUsed: number }> {
+  ): Promise<{ tablesUpdated: number; tokensUsed: number; updatedTableKeys: string[] }> {
     let tablesUpdated = 0;
     let totalTokensUsed = 0;
+    const updatedTableKeys: string[] = [];
 
     // Group triggers by target table
     const triggersByTable = this.groupTriggersByTable(triggers);
@@ -117,6 +118,7 @@ export class BackpropagationEngine {
         );
 
         tablesUpdated++;
+        updatedTableKeys.push(`${schemaName}.${tableName}`);
 
         this.iterationTracker.addLogEntry(run, {
           level: table.dependencyLevel || 0,
@@ -144,14 +146,23 @@ export class BackpropagationEngine {
       this.iterationTracker.incrementBackpropagation(run);
     }
 
-    return { tablesUpdated, tokensUsed: totalTokensUsed };
+    return { tablesUpdated, tokensUsed: totalTokensUsed, updatedTableKeys };
+  }
+
+  /** @deprecated Use {@link Execute}. */
+  public async execute(
+    state: DatabaseDocumentation,
+    run: AnalysisRun,
+    triggers: BackpropagationTrigger[]
+  ): Promise<{ tablesUpdated: number; tokensUsed: number; updatedTableKeys: string[] }> {
+    return this.Execute(state, run, triggers);
   }
 
   /**
    * Detect insights about parent tables from analysis result
    * Uses LLM-provided insights instead of NLP pattern matching
    */
-  public detectParentInsights(
+  public DetectParentInsights(
     table: TableDefinition,
     analysisResult: any,
     schema?: string,
@@ -175,6 +186,16 @@ export class BackpropagationEngine {
     }
 
     return triggers;
+  }
+
+  /** @deprecated Use {@link DetectParentInsights}. */
+  public detectParentInsights(
+    table: TableDefinition,
+    analysisResult: any,
+    schema?: string,
+    tableName?: string
+  ): BackpropagationTrigger[] {
+    return this.DetectParentInsights(table, analysisResult, schema, tableName);
   }
 
   /**

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   ACCENT_SHAPE,
   BRAND_SHAPE,
+  CheckDerivedThemeContrast,
   contrastRatio,
   deltaEOK,
   derive,
+  DeriveThemeVars,
   emitOverlayCss,
   FAMILY_ANCHOR,
   generateBrandRamp,
@@ -12,6 +14,7 @@ import {
   hexToOKLCH,
   MJ_DEFAULT_SEEDS,
   mixHex,
+  MixHexSRGB,
   oklchToHex,
   TERTIARY_SHAPE,
 } from '../index.js';
@@ -76,6 +79,35 @@ describe('derive() reproduces MJ defaults within tolerance', () => {
       hexToOKLCH(t.tokens.light['--mj-brand-primary']).l,
     );
   });
+
+  it('dark status text pins the 300 step, in lockstep with _tokens.scss (MJ#4564)', () => {
+    // These are Tailwind *-300 hexes copied into derive.ts STATUS.*Text300. _tokens.scss
+    // resolves --mj-status-*-text to --mj-color-*-300 in dark; ThemeStudio previews read
+    // derived.tokens.dark, so the two must not drift apart.
+    expect(t.tokens.dark['--mj-status-success-text']).toBe('#86efac');
+    expect(t.tokens.dark['--mj-status-warning-text']).toBe('#fcd34d');
+    expect(t.tokens.dark['--mj-status-error-text']).toBe('#fca5a5');
+    expect(t.tokens.dark['--mj-status-info-text']).toBe('#93c5fd');
+  });
+
+  it('on-colors and status hover fills match _tokens.scss in both modes (MJ#3372)', () => {
+    // _tokens.scss: on-colors are neutral-900 except light on-primary (white); status hover fills
+    // step lighter (400 light, 300 dark) so the dark label stays legible.
+    const neutral900 = t.primitives['--mj-color-neutral-900'];
+    expect(t.tokens.light['--mj-brand-on-primary']).toBe(t.primitives['--mj-color-neutral-0']);
+    expect(t.tokens.dark['--mj-brand-on-primary']).toBe(neutral900);
+    for (const mode of ['light', 'dark'] as const) {
+      for (const status of ['success', 'warning', 'error', 'info']) {
+        expect(t.tokens[mode][`--mj-status-on-${status}`], `${mode} on-${status}`).toBe(neutral900);
+      }
+    }
+    expect(t.tokens.light['--mj-status-success-hover']).toBe('#4ade80');
+    expect(t.tokens.light['--mj-status-warning-hover']).toBe('#fbbf24');
+    expect(t.tokens.light['--mj-status-error-hover']).toBe('#f87171');
+    expect(t.tokens.dark['--mj-status-success-hover']).toBe('#86efac');
+    expect(t.tokens.dark['--mj-status-warning-hover']).toBe('#fcd34d');
+    expect(t.tokens.dark['--mj-status-error-hover']).toBe('#fca5a5');
+  });
 });
 
 describe('derived extras', () => {
@@ -91,7 +123,30 @@ describe('derived extras', () => {
     expect(t.overlayVars['--mj-shadow-brand-sm']).toContain('rgba(');
     expect(t.overlayVars['--mj-radius-md']).toBe('8px');
     expect(t.overlayVars['--mj-radius-sm']).toBe('4px');
-    expect(t.overlayVars['--mj-font-family']).toContain('Inter');
+    expect(t.overlayVars['--mj-font-family']).toContain('Montserrat');
+    // Unset fontFamilyDisplay is omitted from overlayVars so container-scoped --mj-font-family
+    // overrides flow into headings, while resolved seeds still carry the body font fallback.
+    expect(t.overlayVars['--mj-font-family-display']).toBeUndefined();
+    expect(t.seeds.fontFamilyDisplay).toBe(t.overlayVars['--mj-font-family']);
+    expect(emitOverlayCss('default', t)).not.toContain('--mj-font-family-display:');
+  });
+
+  it('allows overriding fontFamilyDisplay independently of fontFamily', () => {
+    const custom = derive({
+      ...MJ_DEFAULT_SEEDS,
+      fontFamilyDisplay: "'Space Grotesk', 'Montserrat', sans-serif",
+    });
+    expect(custom.overlayVars['--mj-font-family']).toContain('Montserrat');
+    expect(custom.overlayVars['--mj-font-family-display']).toBe("'Space Grotesk', 'Montserrat', sans-serif");
+    expect(emitOverlayCss('custom', custom)).toContain("--mj-font-family-display: 'Space Grotesk', 'Montserrat', sans-serif;");
+  });
+
+  it('follows custom fontFamily for headings when fontFamilyDisplay is unset and merged with MJ_DEFAULT_SEEDS', () => {
+    const georgia = "'Georgia', 'Times New Roman', serif";
+    const derived = derive({ ...MJ_DEFAULT_SEEDS, fontFamily: georgia });
+    expect(derived.overlayVars['--mj-font-family']).toBe(georgia);
+    expect(derived.overlayVars['--mj-font-family-display']).toBeUndefined();
+    expect(derived.seeds.fontFamilyDisplay).toBe(georgia);
   });
 
   it('respects the shape (radius) seed', () => {
@@ -161,20 +216,147 @@ describe('derived extras', () => {
 });
 
 describe('contrast validation', () => {
-  const report = derive(MJ_DEFAULT_SEEDS).contrast;
+  const derived = derive(MJ_DEFAULT_SEEDS);
+  const report = derived.contrast;
 
   it('passes every light-mode pair for the MJ default theme', () => {
     expect(report.light.every((c) => c.passes)).toBe(true);
   });
 
-  it("flags MJ's known dark primary-hover gap and suggests a working clamp", () => {
-    // Real finding: dark mode lightens the primary on hover to brand-300, and white
-    // (on-primary) over it is only ~2.63:1 — under the 3:1 UI bar. The validator must
-    // catch it and propose a clamp that actually clears the threshold.
-    const hover = report.dark.find((c) => c.name === 'text-on-primary (hover)');
+  it('passes every dark-mode pair for the MJ default theme', () => {
+    const failing = report.dark.filter((c) => !c.passes).map((c) => `${c.name} (${c.ratio}:1)`);
+    expect(failing).toEqual([]);
+  });
+
+  it('measures every filled-button label at the 4.5:1 normal-text bar, at rest, hover and active (MJ#3372)', () => {
+    // A 14px semibold button label is not WCAG "large text", so 3:1 is the wrong bar. The old
+    // 3:1 check let dark primary (white on brand-400, 3.23:1) pass and never looked at status fills.
+    const labelPairs = [
+      'text-on-primary', 'text-on-primary (hover)', 'text-on-primary (active)',
+      'text-on-success', 'text-on-success (hover)',
+      'text-on-warning', 'text-on-warning (hover)',
+      'text-on-error', 'text-on-error (hover)', 'text-on-info',
+    ];
+    for (const mode of ['light', 'dark'] as const) {
+      for (const name of labelPairs) {
+        const check = report[mode].find((c) => c.name === name);
+        expect(check, `${mode} ${name}`).toBeDefined();
+        expect(check?.required, `${mode} ${name}`).toBe(4.5);
+        expect(check?.passes, `${mode} ${name} (${check?.ratio}:1)`).toBe(true);
+      }
+    }
+  });
+
+  it('suggests a working clamp when an on-color pair fails', () => {
+    // White over a brand-300-like fill (the pre-MJ#3372 dark hover) is ~2.6:1.
+    const tokens = { ...derived.tokens.dark, '--mj-brand-on-primary': '#ffffff', '--mj-brand-primary-hover': '#4dabd5' };
+    const hover = CheckDerivedThemeContrast(tokens, tokens).dark.find((c) => c.name === 'text-on-primary (hover)');
     expect(hover?.passes).toBe(false);
     expect(hover?.suggestion?.hex).toMatch(/^#[0-9a-f]{6}$/);
     expect(contrastRatio(hover!.fg, hover!.suggestion!.hex)).toBeGreaterThanOrEqual(hover!.required);
+  });
+
+  it('re-declares dark text tiers on elevated and overlay surfaces to clear WCAG AA (Ramp B contrast table)', () => {
+    // On dark elevated/overlay surfaces (neutral-700), global dark muted (neutral-400, ~4.04:1)
+    // and link (brand-300, ~3.99:1) fall under the 4.5:1 AA bar. Ramp B steps elevated and
+    // overlay text one primitive brighter while leaving base and sunken untouched.
+    const dark = derived.tokens.dark;
+    expect(contrastRatio(dark['--mj-text-muted'], dark['--mj-surface-elevated-bg'])).toBeLessThan(4.5);
+    expect(contrastRatio(dark['--mj-text-link'], dark['--mj-surface-elevated-bg'])).toBeLessThan(4.5);
+    expect(contrastRatio(dark['--mj-surface-base-text-muted'], dark['--mj-surface-base-bg'])).toBeGreaterThanOrEqual(4.5);
+
+    const elevatedPairs = [
+      'text-primary-on-elevated',
+      'text-secondary-on-elevated',
+      'text-muted-on-elevated',
+      'link-on-elevated',
+      'link-on-elevated (hover)',
+    ];
+    for (const pairName of elevatedPairs) {
+      const check = report.dark.find((c) => c.name === pairName);
+      expect(check, pairName).toBeDefined();
+      expect(check?.passes, `${pairName} (${check?.ratio}:1)`).toBe(true);
+      expect(check?.ratio).toBeGreaterThanOrEqual(4.5);
+    }
+
+    expect(dark['--mj-surface-overlay-text-secondary']).toBe(dark['--mj-surface-elevated-text-secondary']);
+    expect(dark['--mj-surface-overlay-text-muted']).toBe(dark['--mj-surface-elevated-text-muted']);
+    expect(dark['--mj-surface-overlay-text-link']).toBe(dark['--mj-surface-elevated-text-link']);
+    expect(dark['--mj-surface-overlay-text-link-hover']).toBe(dark['--mj-surface-elevated-text-link-hover']);
+  });
+
+  it('verifies WCAG AA contrast across all five Ramp B surfaces (canvas, sunken, base, elevated, overlay) in light and dark modes', () => {
+    const report2 = CheckDerivedThemeContrast(derived.tokens.light, derived.tokens.dark);
+    expect(report2).toBeDefined();
+
+    const expectedSurfaces = ['canvas', 'sunken', 'surface', 'elevated', 'overlay'];
+    for (const mode of ['light', 'dark'] as const) {
+      for (const surface of expectedSurfaces) {
+        const primaryCheck = report2[mode].find((c) => c.name === `text-primary-on-${surface}`);
+        expect(primaryCheck, `${mode} text-primary-on-${surface}`).toBeDefined();
+        expect(primaryCheck?.passes, `${mode} text-primary-on-${surface} (${primaryCheck?.ratio}:1)`).toBe(true);
+        expect(primaryCheck?.ratio).toBeGreaterThanOrEqual(4.5);
+
+        const secondaryCheck = report2[mode].find((c) => c.name === `text-secondary-on-${surface}`);
+        expect(secondaryCheck, `${mode} text-secondary-on-${surface}`).toBeDefined();
+        expect(secondaryCheck?.passes, `${mode} text-secondary-on-${surface} (${secondaryCheck?.ratio}:1)`).toBe(true);
+        expect(secondaryCheck?.ratio).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('provides selected surface tokens and ensures muted text promoted on selected surface clears WCAG AA', () => {
+    const derivedVars = DeriveThemeVars(MJ_DEFAULT_SEEDS);
+    const light = derivedVars.tokens.light;
+    const dark = derivedVars.tokens.dark;
+
+    expect(light['--mj-surface-base-bg-selected']).toMatch(/^#[0-9a-f]{6}$/);
+    expect(light['--mj-surface-elevated-bg-selected']).toMatch(/^#[0-9a-f]{6}$/);
+    expect(light['--mj-surface-overlay-bg-selected']).toMatch(/^#[0-9a-f]{6}$/);
+    expect(light['--mj-surface-sunken-border']).toBe(light['--mj-border-subtle']);
+    expect(light['--mj-surface-base-border']).toBe(light['--mj-border-default']);
+    expect(light['--mj-surface-elevated-border']).toBe(light['--mj-border-default']);
+    expect(light['--mj-surface-overlay-border']).toBe(light['--mj-border-strong']);
+    expect(light['--mj-surface-base-border-selected']).toBe(light['--mj-brand-primary']);
+    expect(dark['--mj-surface-base-bg-selected']).toMatch(/^#[0-9a-f]{6}$/);
+    expect(dark['--mj-surface-elevated-bg-selected']).toMatch(/^#[0-9a-f]{6}$/);
+    expect(dark['--mj-surface-overlay-bg-selected']).toMatch(/^#[0-9a-f]{6}$/);
+    expect(dark['--mj-surface-sunken-border']).toBe(dark['--mj-border-subtle']);
+    expect(dark['--mj-surface-base-border']).toBe(dark['--mj-border-default']);
+    expect(dark['--mj-surface-elevated-border']).toBe(dark['--mj-border-default']);
+    expect(dark['--mj-surface-overlay-border']).toBe(dark['--mj-border-strong']);
+    expect(dark['--mj-surface-base-border-selected']).toBe(dark['--mj-brand-primary']);
+
+    // Muted text promoted to secondary on selected surface clears 4.5:1 AA
+    expect(contrastRatio(light['--mj-surface-text-muted-selected'], light['--mj-surface-base-bg-selected'])).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(dark['--mj-surface-text-muted-selected'], dark['--mj-surface-base-bg-selected'])).toBeGreaterThanOrEqual(4.5);
+
+    // Selected surface fills mix in sRGB (matching CSS color-mix(in srgb, ...)) rather than linear light
+    expect(MixHexSRGB('#ffffff', '#0076b6', 0.08)).toBe('#ebf4f9');
+    expect(light['--mj-surface-base-bg-selected']).toBe(MixHexSRGB(light['--mj-surface-base-bg'], light['--mj-brand-primary'], 0.08));
+    expect(dark['--mj-surface-base-bg-selected']).toBe(MixHexSRGB(dark['--mj-surface-base-bg'], dark['--mj-brand-primary'], 0.08));
+
+    // Sunken muted/link and selected muted pairs are included and pass WCAG AA in BuildContrastReport
+    for (const mode of ['light', 'dark'] as const) {
+      for (const pairName of [
+        'text-muted-on-sunken',
+        'link-on-sunken',
+        'link-on-sunken (hover)',
+        'text-muted-on-base (selected)',
+        'text-muted-on-elevated (selected)',
+      ]) {
+        const check = derivedVars.contrast[mode].find((c) => c.name === pairName);
+        expect(check, `${mode} ${pairName}`).toBeDefined();
+        expect(check?.passes, `${mode} ${pairName} (${check?.ratio}:1)`).toBe(true);
+        expect(check?.ratio).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // Scoped overlays re-declare radius role tokens so changing the radius seed updates role consumers
+    expect(derivedVars.overlayVars['--mj-radius-control']).toBe('var(--mj-radius-md)');
+    expect(derivedVars.overlayVars['--mj-radius-surface']).toBe('var(--mj-radius-lg)');
+    expect(derivedVars.overlayVars['--mj-radius-overlay']).toBe('var(--mj-radius-lg)');
+    expect(derivedVars.overlayVars['--mj-radius-pill']).toBe('var(--mj-radius-full)');
   });
 });
 

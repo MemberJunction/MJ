@@ -1,6 +1,9 @@
 import { DatabaseProviderBase, IMetadataProvider, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJCompanyIntegrationRecordMapEntity } from '@memberjunction/core-entities';
-import { quoteTextLiteral, type SqlQuoter } from './prefetchFilter.js';
+import { QuoteTextLiteral, type SqlQuoter } from './prefetchFilter.js';
+
+/** How a record map came to point at its MJ row (#3528): the sync inserted it, or matched one that existed. */
+export type PendingRecordMapOrigin = 'Created' | 'Adopted';
 
 /** One external↔MJ mapping awaiting write. */
 export interface PendingRecordMap {
@@ -10,6 +13,8 @@ export interface PendingRecordMap {
     ExternalID: string;
     /** The MJ record's primary key, '|'-joined for composite PKs. */
     EntityRecordID: string;
+    /** Written only when the map row is new; an existing row keeps its origin. */
+    Origin: PendingRecordMapOrigin;
 }
 
 /** A mapping that did not make it to the database, with the reason. */
@@ -131,7 +136,8 @@ export class RecordMapBatch {
             externalID: string,
             entityID: string,
             entityRecordID: string,
-            contextUser: UserInfo
+            contextUser: UserInfo,
+            origin: PendingRecordMapOrigin
         ) => Promise<void>,
     ) {}
 
@@ -235,7 +241,7 @@ export class RecordMapBatch {
 
         // The external IDs are the only free-text values here (the other two are UUIDs), and they
         // are compared against an nvarchar column — see `quoteTextLiteral`.
-        const inList = chunk.map(m => quoteTextLiteral(m.ExternalID, q)).join(',');
+        const inList = chunk.map(m => QuoteTextLiteral(m.ExternalID, q)).join(',');
         const rv = new RunView();
         const result = await rv.RunView<{ ID: string; ExternalSystemRecordID: string; EntityRecordID: string }>({
             EntityName: 'MJ: Company Integration Record Maps',
@@ -277,9 +283,14 @@ export class RecordMapBatch {
                 const loaded = await recordMap.Load(existingID);
                 // The row was read a moment ago, so a failure to load means it has since been
                 // deleted. Insert rather than abandon the mapping.
-                if (!loaded) recordMap.NewRecord();
+                if (!loaded) {
+                    recordMap.NewRecord();
+                    recordMap.Origin = mapping.Origin;
+                }
             } else {
                 recordMap.NewRecord();
+                // An existing mapping keeps the origin it was written with (#3528).
+                recordMap.Origin = mapping.Origin;
             }
 
             recordMap.CompanyIntegrationID = this.companyIntegrationID;
@@ -312,7 +323,7 @@ export class RecordMapBatch {
 
         for (const m of chunk) {
             try {
-                await this.saveSingle(this.companyIntegrationID, m.ExternalID, entityID, m.EntityRecordID, this.contextUser);
+                await this.saveSingle(this.companyIntegrationID, m.ExternalID, entityID, m.EntityRecordID, this.contextUser, m.Origin);
             } catch (err) {
                 this.failures.push({
                     ExternalID: m.ExternalID,

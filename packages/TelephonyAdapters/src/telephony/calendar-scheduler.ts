@@ -6,11 +6,11 @@
 
 import { UserInfo, IMetadataProvider, LogStatus, LogError } from '@memberjunction/core';
 import type { MJAIAgentSessionEntity } from '@memberjunction/core-entities';
+import { MSGraphProvider, type MSGraphCredentials } from '@memberjunction/communication-ms-graph';
 import {
     CalendarWatcher,
     ScheduledBridgeRunner,
     GraphCalendarSource,
-    GraphCalendarClient,
     type CalendarSourceResolver,
     type ScheduledBridgeSessionFactory,
     type StartBridgeSessionParams,
@@ -45,22 +45,31 @@ export interface CalendarSchedulerHandle {
 }
 
 /**
- * Builds the {@link CalendarSourceResolver} that binds the real calendar clients per identity.
+ * Builds the {@link CalendarSourceResolver} that binds a calendar source per identity: Teams
+ * identities read their Graph calendar through the Communication MS Graph provider, authenticated
+ * with the bot's own token (no client secret, no default mailbox: the identity names the calendar).
  */
-export function buildCalendarSourceResolver(teamsConfig: TeamsMeetingsConfig): CalendarSourceResolver {
+export function BuildCalendarSourceResolver(teamsConfig: TeamsMeetingsConfig): CalendarSourceResolver {
+    const graph = new MSGraphProvider();
     return (_identity, provider) => {
         const driver = provider?.DriverClass?.trim();
         if (driver === TEAMS_PROVIDER_DRIVER && teamsConfig.botAccessToken) {
-            return new GraphCalendarSource(new GraphCalendarClient({ Credentials: { AccessToken: teamsConfig.botAccessToken } }));
+            const credentials: MSGraphCredentials = { accessToken: teamsConfig.botAccessToken, disableEnvironmentFallback: true };
+            return new GraphCalendarSource(graph, credentials);
         }
         return null;
     };
 }
 
+/** @deprecated Use {@link BuildCalendarSourceResolver}. */
+export function buildCalendarSourceResolver(teamsConfig: TeamsMeetingsConfig): CalendarSourceResolver {
+    return BuildCalendarSourceResolver(teamsConfig);
+}
+
 /**
  * Builds the {@link ScheduledBridgeSessionFactory} that turns a due bridge into start params.
  */
-export function buildScheduledSessionFactory(teamsService: TeamsMeetingsService): ScheduledBridgeSessionFactory {
+export function BuildScheduledSessionFactory(teamsService: TeamsMeetingsService): ScheduledBridgeSessionFactory {
     return async (ctx) => {
         const joinUrl = ctx.BridgeRow.Address?.trim();
         if (!joinUrl) {
@@ -87,6 +96,11 @@ export function buildScheduledSessionFactory(teamsService: TeamsMeetingsService)
     };
 }
 
+/** @deprecated Use {@link BuildScheduledSessionFactory}. */
+export function buildScheduledSessionFactory(teamsService: TeamsMeetingsService): ScheduledBridgeSessionFactory {
+    return BuildScheduledSessionFactory(teamsService);
+}
+
 /** Loads the `AIAgentSession` to resolve the agent the scheduled bridge belongs to. */
 async function resolveAgentID(
     agentSessionID: string,
@@ -106,12 +120,12 @@ async function resolveAgentID(
  */
 export function StartCalendarScheduler(options: CalendarSchedulerOptions): CalendarSchedulerHandle {
     const watcher = new CalendarWatcher({
-        SourceResolver: buildCalendarSourceResolver(options.TeamsConfig),
+        SourceResolver: BuildCalendarSourceResolver(options.TeamsConfig),
         ContextUser: options.ContextUser,
         MetadataProvider: options.Provider,
     });
     const runner = new ScheduledBridgeRunner({
-        SessionFactory: buildScheduledSessionFactory(options.TeamsService),
+        SessionFactory: BuildScheduledSessionFactory(options.TeamsService),
         ContextUser: options.ContextUser,
         MetadataProvider: options.Provider,
     });

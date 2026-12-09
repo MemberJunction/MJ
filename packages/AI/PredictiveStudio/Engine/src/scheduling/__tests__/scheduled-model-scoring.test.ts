@@ -1,13 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { MJRecordProcessEntity } from '@memberjunction/core-entities';
+import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import type { MJMLModelScoringBindingEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
+import type { ScoringBindingMode } from '../../scoring/scoring-binding';
 
 import {
-  createScheduledModelScoring,
-  cadenceToCron,
+  CreateScheduledModelScoring,
+  CadenceToCron,
   CADENCE_CRON,
   type ScheduleModelScoringOptions,
 } from '../scheduled-model-scoring';
+import { ConsoleCapture } from '../../__tests__/fakes/console-capture';
 
 /**
  * Unit tests for the PS2-6 scheduled-model-scoring helper. NO live DB — a fake
@@ -25,6 +27,8 @@ import {
 
 /** An in-memory MJ: Record Processes double capturing the fields the helper sets. */
 class FakeRecordProcess {
+  /** The id the saved Record Process carries; the helper copies it onto the scoring binding. */
+  public ID = 'rp-1';
   // Strongly-typed columns the helper sets directly.
   public Name = '';
   public EntityID = '';
@@ -79,13 +83,16 @@ class FakeRecordProcess {
  */
 class FakeScoringBinding {
   public ID = 'binding-1';
-  public MLModelID = '';
+  public MLTrainingPipelineID = '';
+  public FeatureName = '';
+  public ViewAuthorizationID: string | null = null;
   public RecordProcessID: string | null = null;
   public TargetEntityID: string | null = null;
   public TargetColumn: string | null = null;
-  public Mode: 'OnDemand' | 'Scheduled' | 'Materialized' = 'OnDemand';
-  public LastScoredAt: Date | null = null;
-  public LastRowCount: number | null = null;
+  public TargetColumnSource: string | null = null;
+  public Status: MJMLModelScoringBindingEntity['Status'] = 'Active';
+  public Mode: ScoringBindingMode = 'OnDemand';
+  public LoadedId: string | null = null;
   public SaveCalled = false;
 
   public constructor(
@@ -93,7 +100,11 @@ class FakeScoringBinding {
     private readonly completeMessage?: string,
   ) {}
 
-  public async Load(): Promise<boolean> {
+  public NewRecord(): boolean {
+    return true;
+  }
+  public async Load(id: string): Promise<boolean> {
+    this.LoadedId = id;
     return true;
   }
   public async Save(): Promise<boolean> {
@@ -102,6 +113,18 @@ class FakeScoringBinding {
   }
   public get LatestResult(): { CompleteMessage?: string } | undefined {
     return this.saveResult ? undefined : { CompleteMessage: this.completeMessage };
+  }
+}
+
+/** A provider transaction double: records whether the helper committed or rolled back. */
+class FakeTransaction {
+  public Committed = false;
+  public RolledBack = false;
+  public async Commit(): Promise<void> {
+    this.Committed = true;
+  }
+  public async Rollback(): Promise<void> {
+    this.RolledBack = true;
   }
 }
 
@@ -116,8 +139,20 @@ function fakeProvider(
   entityId: string,
   rp: FakeRecordProcess,
   binding: FakeScoringBinding,
+  existingBindings: ReadonlyArray<{ ID: string; MLTrainingPipelineID: string }> = [],
+  transaction: FakeTransaction = new FakeTransaction(),
 ): IMetadataProvider {
   return {
+    SupportsEntityTransactions: true,
+    async BeginEntityTransaction() {
+      return transaction;
+    },
+    Authorizations: [{ ID: SEEDED_AUTHORIZATION_ID, Name: 'View Model Predictions' }],
+    async RunView(params: RunViewParams) {
+      if (params.EntityName === 'MJ: ML Models') return { Success: true, Results: [MODEL_ROW], ErrorMessage: '' };
+      if (params.EntityName === 'MJ: ML Model Scoring Bindings') return { Success: true, Results: [...existingBindings], ErrorMessage: '' };
+      throw new Error(`unexpected RunView('${params.EntityName}')`);
+    },
     EntityByName(n: string) {
       return n.trim().toLowerCase() === entityName.trim().toLowerCase()
         ? { ID: entityId, Name: entityName }
@@ -132,6 +167,9 @@ function fakeProvider(
 }
 
 const USER = { ID: 'test-user' } as unknown as UserInfo;
+const SEEDED_AUTHORIZATION_ID = 'auth-view-model-predictions';
+/** The model the helper binds: pipeline `pipe-1` ("Renewal"), a classification. */
+const MODEL_ROW = { ID: 'model-1', PipelineID: 'pipe-1', Pipeline: 'Renewal', ProblemType: 'classification' };
 const ENTITY_NAME = 'Memberships';
 const ENTITY_ID = 'ENT-MEMBERSHIPS';
 
@@ -147,10 +185,12 @@ function setup(
   completeMessage?: string,
   bindingSaveResult = true,
   bindingCompleteMessage?: string,
-): { opts: ScheduleModelScoringOptions; rp: FakeRecordProcess; binding: FakeScoringBinding } {
+  existingBindings: ReadonlyArray<{ ID: string; MLTrainingPipelineID: string }> = [],
+): { opts: ScheduleModelScoringOptions; rp: FakeRecordProcess; binding: FakeScoringBinding; transaction: FakeTransaction } {
   const rp = new FakeRecordProcess(saveResult, completeMessage);
   const binding = new FakeScoringBinding(bindingSaveResult, bindingCompleteMessage);
-  const provider = fakeProvider(ENTITY_NAME, ENTITY_ID, rp, binding);
+  const transaction = new FakeTransaction();
+  const provider = fakeProvider(ENTITY_NAME, ENTITY_ID, rp, binding, existingBindings, transaction);
   const opts: ScheduleModelScoringOptions = {
     modelId: 'model-1',
     targetEntityName: ENTITY_NAME,
@@ -160,35 +200,35 @@ function setup(
     provider,
     ...overrides,
   };
-  return { opts, rp, binding };
+  return { opts, rp, binding, transaction };
 }
 
-// ----- cadenceToCron (pure) ----------------------------------------------------
+// ----- CadenceToCron (pure) ----------------------------------------------------
 
-describe('cadenceToCron', () => {
+describe('CadenceToCron', () => {
   it('defaults to Monthly (0 0 1 * *) when undefined', () => {
-    expect(cadenceToCron(undefined)).toBe('0 0 1 * *');
+    expect(CadenceToCron(undefined)).toBe('0 0 1 * *');
     expect(CADENCE_CRON.Monthly).toBe('0 0 1 * *');
   });
   it('maps the named cadences', () => {
-    expect(cadenceToCron('Monthly')).toBe('0 0 1 * *');
-    expect(cadenceToCron('Weekly')).toBe('0 0 * * 0');
-    expect(cadenceToCron('Daily')).toBe('0 0 * * *');
+    expect(CadenceToCron('Monthly')).toBe('0 0 1 * *');
+    expect(CadenceToCron('Weekly')).toBe('0 0 * * 0');
+    expect(CadenceToCron('Daily')).toBe('0 0 * * *');
   });
   it('passes an explicit cron through (trimmed)', () => {
-    expect(cadenceToCron({ cron: '  15 3 * * 1  ' })).toBe('15 3 * * 1');
+    expect(CadenceToCron({ cron: '  15 3 * * 1  ' })).toBe('15 3 * * 1');
   });
   it('throws on an explicit cadence with an empty cron', () => {
-    expect(() => cadenceToCron({ cron: '   ' })).toThrow(/non-empty `cron`/);
+    expect(() => CadenceToCron({ cron: '   ' })).toThrow(/non-empty `cron`/);
   });
 });
 
-// ----- createScheduledModelScoring — happy path --------------------------------
+// ----- CreateScheduledModelScoring — happy path --------------------------------
 
-describe('createScheduledModelScoring — assembled Record Process', () => {
+describe('CreateScheduledModelScoring — assembled Record Process', () => {
   it('sets Active status, ML Model work type, schedule, and resolves the entity id', async () => {
     const { opts, rp } = setup();
-    const result = await createScheduledModelScoring(opts);
+    const result = await CreateScheduledModelScoring(opts);
 
     expect(result.recordProcess as unknown as FakeRecordProcess).toBe(rp);
     expect(rp.NewRecordCalled).toBe(true);
@@ -203,13 +243,13 @@ describe('createScheduledModelScoring — assembled Record Process', () => {
 
   it('defaults the cadence to Monthly cron (0 0 1 * *)', async () => {
     const { opts, rp } = setup();
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.CronExpression).toBe('0 0 1 * *');
   });
 
   it('honors an explicit cron cadence', async () => {
     const { opts, rp } = setup({ cadence: { cron: '30 2 * * 5' } });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.CronExpression).toBe('30 2 * * 5');
   });
 
@@ -218,56 +258,63 @@ describe('createScheduledModelScoring — assembled Record Process', () => {
     ['Daily', '0 0 * * *'],
   ] as const)('maps the %s cadence to %s', async (cadence, cron) => {
     const { opts, rp } = setup({ cadence });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.CronExpression).toBe(cron);
   });
 
   it('writes Configuration with modelId + default ID primaryKeyField', async () => {
     const { opts, rp } = setup();
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(JSON.parse(rp.Configuration as string)).toEqual({ modelId: 'model-1', primaryKeyField: 'ID' });
   });
 
   it('honors a custom primaryKeyField in Configuration', async () => {
     const { opts, rp } = setup({ primaryKeyField: 'MembershipID' });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(JSON.parse(rp.Configuration as string).primaryKeyField).toBe('MembershipID');
   });
 
-  it('writes OutputMapping mapping the output field to $.score by default', async () => {
-    const { opts, rp } = setup();
-    await createScheduledModelScoring(opts);
-    expect(JSON.parse(rp.OutputMapping as string)).toEqual({ fields: { RenewalScore: '$.score' } });
+  it('writes no OutputMapping in write-back mode: the binding names the column and its copy source (the score by default)', async () => {
+    const { opts, rp, binding } = setup();
+    await CreateScheduledModelScoring(opts);
+    expect(rp.OutputMapping).toBeNull();
+    expect([binding.TargetColumn, binding.TargetColumnSource]).toEqual(['RenewalScore', '$.AdverseProbability']);
   });
 
-  it('writes OutputMapping mapping to $.class when valueKind=class', async () => {
-    const { opts, rp } = setup({ valueKind: 'class', outputField: 'RenewalSegment' });
-    await createScheduledModelScoring(opts);
-    expect(JSON.parse(rp.OutputMapping as string)).toEqual({ fields: { RenewalSegment: '$.class' } });
+  it('writes no OutputMapping when valueKind=class: the binding copies the class', async () => {
+    const { opts, rp, binding } = setup({ valueKind: 'class', outputField: 'RenewalSegment' });
+    await CreateScheduledModelScoring(opts);
+    expect(rp.OutputMapping).toBeNull();
+    expect([binding.TargetColumn, binding.TargetColumnSource]).toEqual(['RenewalSegment', '$.Class']);
   });
 
   it('generates a descriptive default name (with the write-back column) when none is supplied', async () => {
     const { opts, rp } = setup();
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.Name).toBe('Score Memberships with model model-1 → RenewalScore (Monthly)');
   });
 
   it('uses a supplied name verbatim', async () => {
     const { opts, rp } = setup({ name: 'Monthly Renewal Scoring' });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.Name).toBe('Monthly Renewal Scoring');
   });
 });
 
 // ----- scoring binding (lineage) -----------------------------------------------
 
-describe('createScheduledModelScoring — scoring binding (lineage row)', () => {
-  it('upserts a binding with the model, record-process, target-entity, target-column, and Mode=Scheduled', async () => {
+describe('CreateScheduledModelScoring — scoring binding (lineage row)', () => {
+  it('creates an Active binding of the model\'s pipeline: feature name, view authorization, record process, column and source, Mode=Scheduled', async () => {
     const { opts, rp, binding } = setup();
-    const result = await createScheduledModelScoring(opts);
+    const result = await CreateScheduledModelScoring(opts);
 
     expect(binding.SaveCalled).toBe(true);
-    expect(binding.MLModelID).toBe('model-1');
+    expect(binding.MLTrainingPipelineID).toBe('pipe-1');
+    expect(binding.FeatureName).toBe('Renewal');
+    expect(binding.ViewAuthorizationID).toBe(SEEDED_AUTHORIZATION_ID);
+    expect(binding.Status).toBe('Active');
+    expect(binding.TargetColumnSource).toBe('$.AdverseProbability');
+    expect(binding.LoadedId).toBeNull();
     expect(binding.RecordProcessID).toBe(rp.ID);
     expect(binding.TargetEntityID).toBe(ENTITY_ID);
     expect(binding.TargetColumn).toBe('RenewalScore');
@@ -278,32 +325,68 @@ describe('createScheduledModelScoring — scoring binding (lineage row)', () => 
 
   it('binds the resolved target entity id (not a re-resolved one) and the configured output field', async () => {
     const { opts, binding } = setup({ outputField: 'RenewalSegment' });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(binding.TargetEntityID).toBe(ENTITY_ID);
     expect(binding.TargetColumn).toBe('RenewalSegment');
   });
 
-  it('throws (and does not swallow) when the binding fails to save after the RP saved', async () => {
+  it('rolls the Record Process back with a binding that fails to save, and throws the binding\'s error', async () => {
+    const errors = ConsoleCapture.Errors();
     // RP saves OK (true); the binding save fails (false) with a message.
-    const { opts, rp, binding } = setup({}, true, undefined, false, 'binding duplicate key');
-    await expect(createScheduledModelScoring(opts)).rejects.toThrow(/binding duplicate key/);
-    // The RP WAS saved (the failure is surfaced, not rolled back — no cross-row txn).
-    expect(rp.SaveCalled).toBe(true);
-    expect(binding.SaveCalled).toBe(true);
+    const { opts, rp, binding, transaction } = setup({}, true, undefined, false, 'binding duplicate key');
+    await expect(CreateScheduledModelScoring(opts)).rejects.toThrow(/binding duplicate key/);
+    expect([rp.SaveCalled, binding.SaveCalled]).toEqual([true, true]);
+    // Both saves ran in one transaction, rolled back: no Record Process (and no schedule) is left without its binding.
+    expect([transaction.Committed, transaction.RolledBack]).toEqual([false, true]);
+    expect(ConsoleCapture.Lines(errors)).toEqual([expect.stringContaining(`ScoringBindings.Upsert: failed to save scoring binding "Renewal" of pipeline 'pipe-1': binding duplicate key`), expect.stringContaining("CreateScheduledModelScoring: the scoring binding of Record Process 'rp-1' failed for model 'model-1'; the Record Process is rolled back with it")]);
+  });
+
+  it('commits the Record Process and its binding together', async () => {
+    const { opts, transaction } = setup();
+    await CreateScheduledModelScoring(opts);
+    expect([transaction.Committed, transaction.RolledBack]).toEqual([true, false]);
+  });
+
+  it('refuses a provider without entity transactions before saving anything', async () => {
+    const { opts, rp } = setup();
+    const noTransactions: IMetadataProvider = Object.assign(Object.create(opts.provider), { SupportsEntityTransactions: false });
+    await expect(CreateScheduledModelScoring({ ...opts, provider: noTransactions })).rejects.toThrow(/needs a server-side transaction/);
+    expect(rp.SaveCalled).toBe(false);
+  });
+
+  it('takes the feature name, view authorization and class copy source from the options', async () => {
+    const { opts, binding } = setup({ featureName: 'Churn risk', viewAuthorizationId: 'auth-custom', valueKind: 'class' });
+    await CreateScheduledModelScoring(opts);
+    expect(binding).toMatchObject({ FeatureName: 'Churn risk', ViewAuthorizationID: 'auth-custom', TargetColumnSource: '$.Class' });
+  });
+
+  it('updates the pipeline\'s existing binding of the feature on the entity instead of creating a second one', async () => {
+    const { opts, binding } = setup({}, true, undefined, true, undefined, [{ ID: 'existing-binding', MLTrainingPipelineID: 'PIPE-1' }]);
+    await CreateScheduledModelScoring(opts);
+    expect(binding.LoadedId).toBe('existing-binding');
+  });
+
+  it('refuses when no view authorization is given and none is seeded', async () => {
+    const errors = ConsoleCapture.Errors();
+    const { opts, binding } = setup();
+    const noSeed: IMetadataProvider = Object.assign(Object.create(opts.provider), { Authorizations: [] });
+    await expect(CreateScheduledModelScoring({ ...opts, provider: noSeed })).rejects.toThrow(/no view authorization was given and the 'View Model Predictions' authorization is not in the metadata/);
+    expect(binding.SaveCalled).toBe(false);
+    expect(ConsoleCapture.Lines(errors)).toEqual([expect.stringContaining("CreateScheduledModelScoring: the scoring binding of Record Process 'rp-1' failed")]);
   });
 });
 
 // ----- generic output (no write-back column) -----------------------------------
 
-describe('createScheduledModelScoring — generic output (no outputField)', () => {
-  it('omits OutputMapping and creates no binding (binding is null), keeping the RP otherwise intact', async () => {
+describe('CreateScheduledModelScoring — generic output (no outputField)', () => {
+  it('omits OutputMapping and creates a binding with no column, keeping the RP otherwise intact', async () => {
     const { opts, rp, binding } = setup({ outputField: undefined });
-    const result = await createScheduledModelScoring(opts);
+    const result = await CreateScheduledModelScoring(opts);
 
-    // Generic mode: no write-back mapping, no lineage binding row.
+    // Generic mode: no write-back mapping; the binding defines the feature with no column.
     expect(rp.OutputMapping).toBeNull();
-    expect(result.binding).toBeNull();
-    expect(binding.SaveCalled).toBe(false);
+    expect(result.binding as unknown as FakeScoringBinding).toBe(binding);
+    expect(binding).toMatchObject({ SaveCalled: true, TargetColumn: null, TargetColumnSource: null, MLTrainingPipelineID: 'pipe-1' });
 
     // The RP is still a correct scheduled ML Model scoring row.
     expect(rp.SaveCalled).toBe(true);
@@ -319,17 +402,17 @@ describe('createScheduledModelScoring — generic output (no outputField)', () =
 
   it('generates a column-free default name in generic mode', async () => {
     const { opts, rp } = setup({ outputField: undefined });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.Name).toBe('Score Memberships with model model-1 (Monthly)');
   });
 });
 
 // ----- scope mapping -----------------------------------------------------------
 
-describe('createScheduledModelScoring — scope → ScopeType', () => {
+describe('CreateScheduledModelScoring — scope → ScopeType', () => {
   it('maps a filter scope to ScopeType=Filter + ScopeFilter', async () => {
     const { opts, rp } = setup({ scope: { filter: "RenewalDue=1" } });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.ScopeType).toBe('Filter');
     expect(rp.ScopeFilter).toBe('RenewalDue=1');
     expect(rp.ScopeViewID).toBeNull();
@@ -338,7 +421,7 @@ describe('createScheduledModelScoring — scope → ScopeType', () => {
 
   it('maps a view scope to ScopeType=View + ScopeViewID', async () => {
     const { opts, rp } = setup({ scope: { viewId: 'view-42' } });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.ScopeType).toBe('View');
     expect(rp.ScopeViewID).toBe('view-42');
     expect(rp.ScopeFilter).toBeNull();
@@ -346,14 +429,14 @@ describe('createScheduledModelScoring — scope → ScopeType', () => {
 
   it('maps a list scope to ScopeType=List + ScopeListID', async () => {
     const { opts, rp } = setup({ scope: { listId: 'list-7' } });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.ScopeType).toBe('List');
     expect(rp.ScopeListID).toBe('list-7');
   });
 
   it('maps a whole-entity scope (all: true) to ScopeType=Filter + the all-rows predicate (1=1)', async () => {
     const { opts, rp } = setup({ scope: { all: true } });
-    await createScheduledModelScoring(opts);
+    await CreateScheduledModelScoring(opts);
     expect(rp.ScopeType).toBe('Filter');
     expect(rp.ScopeFilter).toBe('(1=1)');
     expect(rp.ScopeViewID).toBeNull();
@@ -363,44 +446,44 @@ describe('createScheduledModelScoring — scope → ScopeType', () => {
 
 // ----- validation --------------------------------------------------------------
 
-describe('createScheduledModelScoring — validation', () => {
+describe('CreateScheduledModelScoring — validation', () => {
   it('throws when modelId is missing', async () => {
     const { opts } = setup({ modelId: '' });
-    await expect(createScheduledModelScoring(opts)).rejects.toThrow(/`modelId` is required/);
+    await expect(CreateScheduledModelScoring(opts)).rejects.toThrow(/`modelId` is required/);
   });
 
   it('throws when targetEntityName is missing', async () => {
     const { opts } = setup({ targetEntityName: '  ' });
-    await expect(createScheduledModelScoring(opts)).rejects.toThrow(/`targetEntityName` is required/);
+    await expect(CreateScheduledModelScoring(opts)).rejects.toThrow(/`targetEntityName` is required/);
   });
 
   it('does NOT throw when outputField is omitted (generic output is valid)', async () => {
     const { opts } = setup({ outputField: undefined });
-    await expect(createScheduledModelScoring(opts)).resolves.toMatchObject({ binding: null });
+    await expect(CreateScheduledModelScoring(opts)).resolves.toMatchObject({ binding: { TargetColumn: null } });
   });
 
   it('throws when no scope selector is populated', async () => {
     const { opts } = setup({ scope: {} });
-    await expect(createScheduledModelScoring(opts)).rejects.toThrow(/exactly one of: filter, viewId, listId, all/);
+    await expect(CreateScheduledModelScoring(opts)).rejects.toThrow(/exactly one of: filter, viewId, listId, all/);
   });
 
   it('throws when more than one scope selector is populated', async () => {
     const { opts } = setup({ scope: { filter: "x=1", viewId: 'v1' } });
-    await expect(createScheduledModelScoring(opts)).rejects.toThrow(/exactly one of: filter, viewId, listId, all/);
+    await expect(CreateScheduledModelScoring(opts)).rejects.toThrow(/exactly one of: filter, viewId, listId, all/);
   });
 
   it('throws when two selectors are populated including all (all + filter)', async () => {
     const { opts } = setup({ scope: { all: true, filter: "x=1" } });
-    await expect(createScheduledModelScoring(opts)).rejects.toThrow(/exactly one of: filter, viewId, listId, all/);
+    await expect(CreateScheduledModelScoring(opts)).rejects.toThrow(/exactly one of: filter, viewId, listId, all/);
   });
 
   it('throws when the target entity is unknown to metadata', async () => {
     const { opts } = setup({ targetEntityName: 'Ghosts' });
-    await expect(createScheduledModelScoring(opts)).rejects.toThrow(/'Ghosts' was not found in metadata/);
+    await expect(CreateScheduledModelScoring(opts)).rejects.toThrow(/'Ghosts' was not found in metadata/);
   });
 
   it('throws (with the save message) when the Record Process fails to save', async () => {
     const { opts } = setup({}, false, 'duplicate key');
-    await expect(createScheduledModelScoring(opts)).rejects.toThrow(/failed to save Record Process.*duplicate key/s);
+    await expect(CreateScheduledModelScoring(opts)).rejects.toThrow(/failed to save Record Process.*duplicate key/s);
   });
 });

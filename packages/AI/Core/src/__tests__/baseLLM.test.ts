@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { BaseLLM } from '../generic/baseLLM';
-import { ChatParams, ChatResult, ChatResultData } from '../generic/chat.types';
+import { BaseLLM, type NormalizedModelUsageParams } from '../generic/baseLLM';
+import { ChatMessage, ChatParams, ChatResult, ChatResultData, ChatToolCall } from '../generic/chat.types';
 import { ClassifyParams, ClassifyResult } from '../generic/classify.types';
 import { SummarizeParams, SummarizeResult } from '../generic/summarize.types';
+import { ThinkingStreamExtractor } from '../generic/thinkingStreamExtractor';
 
 // Concrete test implementation of BaseLLM
 class TestLLM extends BaseLLM {
@@ -430,6 +431,93 @@ describe('BaseLLM', () => {
             expect(() => (llm as unknown as { resetStreamingState(): void }).resetStreamingState()).not.toThrow();
         });
     });
+
+    describe('OO BaseLLM helpers (BuildNormalizedModelUsage, BuildErrorChatResult, OpenAI tool helpers, ThinkingStreamExtractor)', () => {
+        it('BuildNormalizedModelUsage subtracts cacheReadTokens by default and preserves raw promptTokens when promptTokensAlreadyExcludesCache=true', () => {
+            const buildUsage = (p: NormalizedModelUsageParams) =>
+                (llm as unknown as { BuildNormalizedModelUsage(p: NormalizedModelUsageParams): ReturnType<BaseLLM['BuildNormalizedModelUsage']> }).BuildNormalizedModelUsage(p);
+
+            // Inclusive provider (OpenAI / Groq / Cerebras)
+            const inclusive = buildUsage({
+                rawPromptTokens: 1000,
+                completionTokens: 200,
+                cacheReadTokens: 750,
+                cost: 0.012,
+                costCurrency: 'USD',
+            });
+            expect(inclusive.promptTokens).toBe(250);
+            expect(inclusive.completionTokens).toBe(200);
+            expect(inclusive.cacheReadTokens).toBe(750);
+            expect(inclusive.cacheWriteTokens).toBe(0);
+            expect(inclusive.totalInputTokens).toBe(1000);
+            expect(inclusive.cost).toBe(0.012);
+            expect(inclusive.costCurrency).toBe('USD');
+
+            // Clamped at 0 when cacheReadTokens exceeds rawPromptTokens
+            const clamped = buildUsage({ rawPromptTokens: 100, completionTokens: 10, cacheReadTokens: 250 });
+            expect(clamped.promptTokens).toBe(0);
+
+            // Exclusive provider (Anthropic)
+            const exclusive = buildUsage({
+                rawPromptTokens: 300,
+                completionTokens: 150,
+                cacheReadTokens: 1200,
+                cacheWriteTokens: 400,
+                promptTokensAlreadyExcludesCache: true,
+            });
+            expect(exclusive.promptTokens).toBe(300);
+            expect(exclusive.cacheReadTokens).toBe(1200);
+            expect(exclusive.cacheWriteTokens).toBe(400);
+            expect(exclusive.totalInputTokens).toBe(1900);
+        });
+
+        it('BuildErrorChatResult builds a standardized error ChatResult with ErrorAnalyzer classification', () => {
+            const start = new Date('2026-01-01T00:00:00Z');
+            const err = new Error('Upstream 503 unavailable');
+            const result = (llm as unknown as { BuildErrorChatResult(s: Date, e: unknown, st?: string): ChatResult })
+                .BuildErrorChatResult(start, err, 'Error');
+
+            expect(result.success).toBe(false);
+            expect(result.statusText).toBe('Error');
+            expect(result.errorMessage).toBe('Upstream 503 unavailable');
+            expect(result.data.choices).toEqual([]);
+            expect(result.data.usage.promptTokens).toBe(0);
+            expect(result.errorInfo).toBeDefined();
+        });
+
+        it('FormatOpenAICompatibleTools / ToolChoice / ToolCalls / ToolResults / ParseOpenAICompatibleToolCalls wrap wire mapping cleanly', () => {
+            const helpers = llm as unknown as {
+                FormatOpenAICompatibleTools(p: ChatParams): unknown;
+                FormatOpenAICompatibleToolChoice(p: ChatParams): unknown;
+                FormatOpenAICompatibleToolCalls(c: ChatToolCall[]): unknown;
+                FormatOpenAICompatibleToolResults(m: ChatMessage): unknown;
+                ParseOpenAICompatibleToolCalls(raw: unknown): { Calls?: ChatToolCall[]; Malformed?: string };
+                CreateThinkingStreamExtractor(): ThinkingStreamExtractor;
+            };
+
+            const params = new ChatParams();
+            expect(helpers.FormatOpenAICompatibleTools(params)).toBeUndefined();
+            expect(helpers.FormatOpenAICompatibleToolChoice(params)).toBeUndefined();
+
+            params.tools = [{ name: 'search', description: 'Search docs', inputSchema: { type: 'object' } }];
+            params.toolChoice = { type: 'tool', name: 'search' };
+            expect(helpers.FormatOpenAICompatibleTools(params)).toEqual([
+                { type: 'function', function: { name: 'search', description: 'Search docs', parameters: { type: 'object' } } },
+            ]);
+            expect(helpers.FormatOpenAICompatibleToolChoice(params)).toEqual({
+                type: 'function',
+                function: { name: 'search' },
+            });
+
+            const parsed = helpers.ParseOpenAICompatibleToolCalls([
+                { id: 'c1', type: 'function', function: { name: 'search', arguments: '{"q":"mj"}' } },
+            ]);
+            expect(parsed.Calls).toEqual([{ id: 'c1', name: 'search', arguments: { q: 'mj' } }]);
+
+            const extractor = helpers.CreateThinkingStreamExtractor();
+            expect(extractor).toBeInstanceOf(ThinkingStreamExtractor);
+        });
+    });
 });
 
 describe('BaseLLM — native tool calling', () => {
@@ -502,5 +590,48 @@ describe('BaseLLM — native tool calling', () => {
 
             expect(result.modelSpecificResponseDetails?.streamingSuppressedForTools).toBeUndefined();
         });
+    });
+});
+
+describe('BaseLLM — trailing volatile-state seam', () => {
+    /** Exposes the protected extension points so the contract can be asserted without a provider. */
+    class SeamLLM extends TestLLM {
+        public IsVolatile(message: ChatMessage | undefined): boolean { return this.isVolatileStateMessage(message); }
+        public Index(messages: ChatMessage[]): number { return this.trailingVolatileStateIndex(messages); }
+        public Split(messages: ChatMessage[]): { head: ChatMessage[]; tail: ChatMessage[] } | null { return this.splitTrailingVolatileState(messages); }
+    }
+    const volatile: ChatMessage = { role: 'user', content: '<mj-runtime-state>...</mj-runtime-state>', metadata: { volatileState: true } };
+    const plain = (content: string, role: 'user' | 'assistant' = 'user'): ChatMessage => ({ role, content });
+
+    it('recognises a message only by the volatileState metadata flag (text is not inspected here)', () => {
+        const llm = new SeamLLM();
+        expect(llm.IsVolatile(volatile)).toBe(true);
+        expect(llm.IsVolatile(plain('<mj-runtime-state>looks volatile</mj-runtime-state>'))).toBe(false);
+        expect(llm.IsVolatile({ role: 'user', content: 'x', metadata: { volatileState: false } })).toBe(false);
+        expect(llm.IsVolatile(undefined)).toBe(false);
+    });
+
+    it('finds the fragment last, or second-last under an assistant prefill, and never at index 0', () => {
+        const llm = new SeamLLM();
+        expect(llm.Index([plain('history'), volatile])).toBe(1);
+        expect(llm.Index([plain('history'), plain('more'), volatile, plain('{', 'assistant')])).toBe(2);
+        // Nothing precedes it: no stable history to cache ahead of the fragment.
+        expect(llm.Index([volatile])).toBe(-1);
+        expect(llm.Index([volatile, plain('{', 'assistant')])).toBe(-1);
+        // A user message after the fragment is not a prefill; the fragment is then not trailing.
+        expect(llm.Index([plain('history'), volatile, plain('later')])).toBe(-1);
+        expect(llm.Index([plain('history'), plain('no fragment')])).toBe(-1);
+    });
+
+    it('splits into the cacheable head and the volatile tail without copying messages', () => {
+        const llm = new SeamLLM();
+        const h1 = plain('h1'); const h2 = plain('h2', 'assistant'); const prefill = plain('{', 'assistant');
+        const split = llm.Split([h1, h2, volatile, prefill]);
+        expect(split).not.toBeNull();
+        expect(split!.head).toEqual([h1, h2]);
+        expect(split!.tail).toEqual([volatile, prefill]);
+        expect(split!.head[0]).toBe(h1);
+        expect(llm.Split([h1, h2])).toBeNull();
+        expect(llm.Split([volatile])).toBeNull();
     });
 });

@@ -24,7 +24,7 @@ import type { TableDefinition, ColumnDefinition } from '@memberjunction/schema-e
  * Returns `null` for a single table with no FK relationships — a lone box with
  * no connections adds no visual value over the prototype column table.
  */
-export function generateERDMermaid(tables: TableDefinition[]): string | null {
+export function GenerateERDMermaid(tables: TableDefinition[]): string | null {
     if (!tables.length) return null;
 
     const hasAnyFKs = tables.some(t => (t.ForeignKeys?.length ?? 0) > 0);
@@ -44,6 +44,11 @@ export function generateERDMermaid(tables: TableDefinition[]): string | null {
     }
 
     return lines.join('\n');
+}
+
+/** @deprecated Use {@link GenerateERDMermaid}. */
+export function generateERDMermaid(tables: TableDefinition[]): string | null {
+    return GenerateERDMermaid(tables);
 }
 
 // ─── Private helpers ──────────────────────────────────────────────────────────
@@ -88,7 +93,17 @@ function buildRelationshipLines(tables: TableDefinition[]): string[] {
  */
 function toMermaidType(col: ColumnDefinition): string {
     if (col.RawSqlType) {
-        return col.RawSqlType.replace(/\s*\(.*\)/, '').toUpperCase();
+        const raw = col.RawSqlType;
+        const openIdx = raw.indexOf('(');
+        const closeIdx = raw.lastIndexOf(')');
+        if (openIdx !== -1 && closeIdx > openIdx) {
+            let prefixEnd = openIdx;
+            while (prefixEnd > 0 && /\s/.test(raw[prefixEnd - 1])) {
+                prefixEnd--;
+            }
+            return (raw.slice(0, prefixEnd) + raw.slice(closeIdx + 1)).toUpperCase();
+        }
+        return raw.toUpperCase();
     }
 
     const typeMap: Record<string, string> = {

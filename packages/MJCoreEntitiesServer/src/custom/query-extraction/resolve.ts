@@ -5,12 +5,20 @@
  * Every function is stateless: context is passed in as parameters rather than via `this`.
  */
 
-import { EntityInfo, IMetadataProvider, TypeScriptTypeFromSQLType } from "@memberjunction/core";
+import {
+    DatabasePlatform,
+    EntityAlternateBaseViewInfo,
+    EntityInfo,
+    FindAlternateBaseViewByPhysicalName,
+    IMetadataProvider,
+    LogStatus,
+    TypeScriptTypeFromSQLType,
+} from "@memberjunction/core";
 import { MJQueryEntityExtended, MJQueryFieldEntity, MJQueryDependencyEntity, QueryEngine } from "@memberjunction/core-entities";
 import { QueryCompositionEngine } from "@memberjunction/generic-database-provider";
 import { UUIDsEqual } from "@memberjunction/global";
-import { SQLParser } from "@memberjunction/sql-parser";
-import { SQLServerDialect } from "@memberjunction/sql-dialect";
+import { MatchCompositionPath, SQLParser } from "@memberjunction/sql-parser";
+import { GetDialect } from "@memberjunction/sql-dialect";
 import type { MJParameterInfo, SQLSelectColumn, SQLTableReference } from "@memberjunction/sql-parser";
 
 import type {
@@ -70,11 +78,11 @@ export function ResolveCompositionReferences(
         const { parameterMapping, passthroughMappings } = BuildParameterMappings(token.Parameters);
 
         resolved.push({
-            depQuery,
-            referencePath: token.FullPath,
-            alias,
-            parameterMapping,
-            passthroughMappings,
+            DepQuery: depQuery,
+            ReferencePath: token.FullPath,
+            Alias: alias,
+            ParameterMapping: parameterMapping,
+            PassthroughMappings: passthroughMappings,
         });
     }
 
@@ -82,27 +90,27 @@ export function ResolveCompositionReferences(
 }
 
 /**
- * Resolves a query by name and optional category path segments from the metadata cache.
- * Tries category-qualified lookup first, then falls back to name-only (if unambiguous).
+ * Resolves a query the way a composition reference names it: by its full category path and name,
+ * or by a path that is a whole-segment suffix of exactly one same-named query's category path
+ * (`Demos/Active Users` finds `MJ/Demos/Active Users`; a warning is logged, and saving such a
+ * reference is refused by the template validation). Names and path segments compare ignoring case
+ * and surrounding spaces. There is no name-only fallback: a reference with a wrong path, or with no
+ * path for a query that has a category, resolves to nothing, and so does a partial path that is a
+ * suffix of more than one query's path.
  */
 export function ResolveQueryByNameAndCategory(
     queryName: string,
     categorySegments: string[],
     allQueries: MJQueryEntityExtended[]
 ): MJQueryEntityExtended | undefined {
-    const queryNameLower = queryName.toLowerCase();
-
-    if (categorySegments.length > 0) {
-        const expectedPath = `/${categorySegments.join('/')}/`;
-        const match = allQueries.find(q =>
-            q.Name.toLowerCase() === queryNameLower &&
-            q.CategoryPath.toLowerCase() === expectedPath.toLowerCase()
-        );
-        if (match) return match;
-    }
-
-    const nameMatches = allQueries.filter(q => q.Name.toLowerCase() === queryNameLower);
-    return nameMatches.length === 1 ? nameMatches[0] : undefined;
+    const match = MatchCompositionPath(categorySegments, queryName, allQueries);
+    if (match.Kind === 'Exact') return match.Target;
+    if (match.Kind !== 'PartialPath') return undefined;
+    LogStatus(
+        `Warning (MJQ_COMPOSITION_PARTIAL_PATH): the composition reference "${[...categorySegments, queryName].join('/')}" ` +
+        `names the query at "${match.FullPath}" by part of its category path; write the full path {{query:"${match.FullPath}"}}.`
+    );
+    return match.Target;
 }
 
 /**
@@ -183,12 +191,12 @@ export function BuildPassthroughParams(
     const seenParamNames = new Set<string>();
 
     for (const ref of resolvedRefs) {
-        for (const mapping of ref.passthroughMappings) {
+        for (const mapping of ref.PassthroughMappings) {
             const nameLower = mapping.parentParamName.toLowerCase();
             if (seenParamNames.has(nameLower)) continue;
             seenParamNames.add(nameLower);
 
-            const depParam = ref.depQuery.QueryParameters.find(
+            const depParam = ref.DepQuery.QueryParameters.find(
                 p => p.Name.toLowerCase() === mapping.depParamName.toLowerCase()
             );
 
@@ -198,14 +206,14 @@ export function BuildPassthroughParams(
                 isRequired: depParam ? depParam.IsRequired : true,
                 defaultValue: depParam?.DefaultValue ?? null,
                 filters: [],
-                usageLocations: [ref.referencePath],
+                usageLocations: [ref.ReferencePath],
             });
 
             contextMap.set(nameLower, {
-                description: depParam?.Description ?? null,
-                sampleValue: depParam?.SampleValue ?? null,
-                depQueryName: ref.depQuery.Name,
-                depParamName: mapping.depParamName,
+                Description: depParam?.Description ?? null,
+                SampleValue: depParam?.SampleValue ?? null,
+                DepQueryName: ref.DepQuery.Name,
+                DepParamName: mapping.depParamName,
             });
         }
     }
@@ -526,29 +534,36 @@ export function ExpandWildcardFields(
 /**
  * Extracts entity metadata from the SQL to provide context for parameter type inference.
  * Uses SQLParser for robust SQL parsing with MJ template support.
+ *
+ * @param platform The platform the SQL is written for; selects the grammar used to read its
+ *   column references. Defaults to SQL Server.
  */
 export function ExtractEntityMetadataFromSQL(
     sql: string,
     tableRefs: SQLTableReference[],
-    md: IMetadataProvider
+    md: Pick<IMetadataProvider, 'Entities'>,
+    platform: DatabasePlatform = 'sqlserver'
 ): EntityMetadataEntry[] {
     const results: EntityMetadataEntry[] = [];
 
     try {
-        const columnRefs = SQLParser.ExtractColumnRefs(sql, new SQLServerDialect());
+        const columnRefs = SQLParser.ExtractColumnRefs(sql, GetDialect(platform));
 
         for (const tableRef of tableRefs) {
-            const matchingEntity = findEntityByTableRef(md, tableRef);
+            const match = findEntityAndAbvByTableRef(md, tableRef);
 
-            if (matchingEntity) {
+            if (match) {
+                const { entity: matchingEntity, alternateBaseView } = match;
                 const relevantFields = extractRelevantFields(matchingEntity, tableRef, columnRefs);
 
                 if (relevantFields.length > 0) {
                     results.push({
                         name: matchingEntity.Name,
-                        schemaName: matchingEntity.SchemaName,
-                        baseView: matchingEntity.BaseView,
-                        fields: relevantFields,
+                        SchemaName: matchingEntity.SchemaName,
+                        BaseView: alternateBaseView ? alternateBaseView.ViewName : matchingEntity.BaseView,
+                        Fields: relevantFields,
+                        AlternateBaseViewID: alternateBaseView ? alternateBaseView.ID : null,
+                        AlternateBaseViewName: alternateBaseView ? alternateBaseView.Name : null,
                     });
                 }
             }
@@ -657,7 +672,7 @@ function resolveFieldFromSelectColumns(
     if (selectCol.TableQualifier) {
         const ref = aliasToRef.get(selectCol.TableQualifier.toLowerCase());
         if (ref) {
-            const match = ref.depQuery.QueryFields.find(
+            const match = ref.DepQuery.QueryFields.find(
                 f => f.Name.toLowerCase() === selectCol.SourceColumn.toLowerCase()
             );
             if (match) return match;
@@ -666,7 +681,7 @@ function resolveFieldFromSelectColumns(
 
     // No table qualifier — try all composition refs
     for (const ref of Array.from(aliasToRef.values())) {
-        const match = ref.depQuery.QueryFields.find(
+        const match = ref.DepQuery.QueryFields.find(
             f => f.Name.toLowerCase() === selectCol.SourceColumn.toLowerCase()
         );
         if (match) return match;
@@ -685,7 +700,7 @@ function buildDependencyFieldLookup(
     const lookup = new Map<string, MJQueryFieldEntity>();
 
     for (const ref of resolvedRefs) {
-        for (const field of ref.depQuery.QueryFields) {
+        for (const field of ref.DepQuery.QueryFields) {
             const nameLower = field.Name.toLowerCase();
             if (!lookup.has(nameLower)) {
                 lookup.set(nameLower, field);
@@ -960,14 +975,39 @@ function findEntityNameByID(md: IMetadataProvider, entityID: string): string | n
 }
 
 /**
- * Finds an entity by matching a SQL table reference against BaseView/BaseTable + SchemaName.
+ * Finds an entity (and optional registered alternate base view) by matching a SQL table reference
+ * against canonical BaseView/BaseTable + SchemaName first, then against registered EntityAlternateBaseViews.
  */
-function findEntityByTableRef(md: IMetadataProvider, tableRef: SQLTableReference): EntityInfo | undefined {
-    return md.Entities.find(e =>
+function findEntityAndAbvByTableRef(
+    md: Pick<IMetadataProvider, 'Entities'>,
+    tableRef: SQLTableReference
+): { entity: EntityInfo; alternateBaseView?: EntityAlternateBaseViewInfo } | undefined {
+    const canonicalEntity = md.Entities.find(e =>
         (e.BaseView.toLowerCase() === tableRef.TableName.toLowerCase() ||
          e.BaseTable.toLowerCase() === tableRef.TableName.toLowerCase()) &&
         e.SchemaName.toLowerCase() === tableRef.SchemaName.toLowerCase()
     );
+    if (canonicalEntity) {
+        return { entity: canonicalEntity };
+    }
+
+    const abvMatch = FindAlternateBaseViewByPhysicalName(
+        md.Entities,
+        tableRef.TableName,
+        tableRef.SchemaName || undefined
+    );
+    if (abvMatch) {
+        return { entity: abvMatch.entity, alternateBaseView: abvMatch.alternateView };
+    }
+
+    return undefined;
+}
+
+/**
+ * Finds an entity by matching a SQL table reference against BaseView/BaseTable/AlternateBaseView + SchemaName.
+ */
+function findEntityByTableRef(md: Pick<IMetadataProvider, 'Entities'>, tableRef: SQLTableReference): EntityInfo | undefined {
+    return findEntityAndAbvByTableRef(md, tableRef)?.entity;
 }
 
 /**
@@ -989,8 +1029,8 @@ function buildAliasToRefMap(
 ): Map<string, ResolvedCompositionReference> {
     const aliasToRef = new Map<string, ResolvedCompositionReference>();
     for (const ref of resolvedRefs) {
-        if (ref.alias) {
-            aliasToRef.set(ref.alias.toLowerCase(), ref);
+        if (ref.Alias) {
+            aliasToRef.set(ref.Alias.toLowerCase(), ref);
         }
     }
     return aliasToRef;

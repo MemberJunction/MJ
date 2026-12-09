@@ -2,20 +2,64 @@ import { AutotagBase, AutotagProgressCallback } from '../../Core';
 import { AutotagBaseEngine, ContentSourceParams } from '../../Engine';
 import { ContentSourceTypeParamValue } from '../../Engine/generic/content.types';
 import { RunBudget } from '../../Engine/generic/RunBudget';
-import { RegisterClass, NormalizeUUID } from '@memberjunction/global';
-import { IMetadataProvider, UserInfo, Metadata, RunView, LogStatus } from '@memberjunction/core';
-import { MJContentSourceEntity, MJContentItemEntity, MJContentSourceEntity_IContentSourceConfiguration } from '@memberjunction/core-entities';
+import { RegisterClass, NormalizeUUID, FilterByUUIDs, IsPlainObject } from '@memberjunction/global';
+import { IMetadataProvider, UserInfo, Metadata, RunView, LogStatus, LogError } from '@memberjunction/core';
+import {
+    MJContentSourceEntity,
+    MJContentItemEntity,
+    MJContentSourceEntity_IContentSourceConfiguration,
+    MJContentSourceEntity_IContentSourceWebsiteConfiguration,
+} from '@memberjunction/core-entities';
 import * as cheerio from 'cheerio';
 import type { AnyNode } from 'domhandler';
 import { HttpGet, HttpHead } from '@memberjunction/network-utils';
+import {
+    AccessHeadersFor,
+    BasePageRenderer,
+    BasePageRenderPolicy,
+    DiscoverConfigurationLayers,
+    DiscoverRequest,
+    DiscoveredItem,
+    DiscoverWalkEnd,
+    MergedWebsiteConfiguration,
+    ResolvedPipelineTuning,
+    SourceConfigurationLayers,
+    TuningFor,
+    ResolveWebFetchSettings,
+    WebFetchSettings,
+} from '@memberjunction/content-pipeline-base';
+import { CrawlFetchers, CrawlFound, CrawlOptions, DecodeCrawlState, WebsiteCrawl } from './WebsiteCrawl';
+import { CrawlScopeOptions } from './CrawlScope';
+import { WebsiteCrawlFetchers } from './WebsiteCrawlFetchers';
 import { URL } from 'url';
 import dotenv from 'dotenv';
 dotenv.config({ quiet: true })
 
+/** The `Website` settings a walk reads (`IContentSourceWebsiteConfiguration`), merged across the configuration layers. */
+type WebsiteSettings = MJContentSourceEntity_IContentSourceWebsiteConfiguration;
+
+/** The pause between pages when the source sets no `Website.CrawlDelayMs`: one request a second, to be polite. */
+const DEFAULT_CRAWL_DELAY_MS = 1000;
+
+/** The crawl settings a source may also set at the top of its settings (`SourceSpecificConfiguration`), not under `Website`. */
+const FLAT_CRAWL_SETTINGS = ['MaxDepth', 'URLPattern', 'RootURL', 'CrawlSitesInLowerLevelDomain', 'CrawlOtherSitesInTopLevelDomain'] as const;
+
+/** The HTTP options the crawl sends with a request to one URL. */
+interface CrawlRequestHttpOptions {
+    ValidateUrl?: boolean;
+    StripHeadersOnCrossOriginRedirect?: boolean;
+    Signal?: AbortSignal;
+    Headers?: Record<string, string>;
+    Query?: Record<string, string>;
+}
+
 @RegisterClass(AutotagBase, 'AutotagWebsite')
 export class AutotagWebsite extends AutotagBase {
+    public override readonly SupportsExhaustiveWalk = false;
+
     private contextUser: UserInfo;
     private engine: AutotagBaseEngine;
+    private _onProgress?: AutotagProgressCallback;
     protected contentSourceTypeID: string
     // Sensible defaults — overridable per content source via ContentSourceParam rows.
     // CrawlSitesInLowerLevelDomain=true + MaxDepth=2 means we crawl the start URL
@@ -61,18 +105,6 @@ export class AutotagWebsite extends AutotagBase {
     }
 
     /**
-     * Apply the typed `Configuration.Website` sub-object (if present) to this
-     * crawler instance. Each field is optional — unset values leave the existing
-     * (default) instance value intact.
-     *
-     * NOTE: pluggability — today this is hard-coded for AutotagWebsite. Once we
-     * have more source types that need typed per-instance settings (RSS, Cloud
-     * Storage, etc.), this pattern should be promoted to an
-     * `IConfigurableContentSource<TConfig>` interface where each subclass declares
-     * its typed config sub-object key and shape. For now this is the canonical
-     * shape; other autotaggers can copy it when they need typed knobs.
-     */
-    /**
      * Apply per-source `ContentSourceParam` rows to this crawler instance. Values
      * stored in the DB are strings, so we coerce per-key to the right runtime type
      * instead of bulk-assigning (which previously stuffed strings into number /
@@ -113,7 +145,11 @@ export class AutotagWebsite extends AutotagBase {
     }
 
     protected applyWebsiteConfigFromSource(source: MJContentSourceEntity): void {
-        const w = source.ConfigurationObject?.Website;
+        this.applyWebsiteConfig(source.ConfigurationObject?.Website);
+    }
+
+    /** Apply a typed `Configuration.Website` object; unset fields keep their current value. */
+    private applyWebsiteConfig(w: MJContentSourceEntity_IContentSourceConfiguration['Website'] | undefined): void {
         if (!w) return;
         if (typeof w.MaxDepth === 'number' && Number.isFinite(w.MaxDepth)) this.MaxDepth = w.MaxDepth;
         if (typeof w.CrawlSitesInLowerLevelDomain === 'boolean') this.CrawlSitesInLowerLevelDomain = w.CrawlSitesInLowerLevelDomain;
@@ -217,7 +253,11 @@ export class AutotagWebsite extends AutotagBase {
         if (provider) this._provider = provider;
         this.contextUser = contextUser;
         this.contentSourceTypeID = this.engine.SetSubclassContentSourceType('Website');
-        const contentSources: MJContentSourceEntity[] = await this.engine.getAllContentSources(this.contextUser, this.contentSourceTypeID);
+        const allSources: MJContentSourceEntity[] = await this.engine.getAllContentSources(this.contextUser, this.contentSourceTypeID);
+        const contentSources: MJContentSourceEntity[] = contentSourceIDs?.length
+            ? FilterByUUIDs(allSources, contentSourceIDs)
+            : allSources;
+        this._onProgress = onProgress;
 
         // Per-source budget setup — produces a RunBudget for each content
         // source and installs the OnAfterBatch gate on the engine so the
@@ -247,6 +287,7 @@ export class AutotagWebsite extends AutotagBase {
             // budget state into the next Autotag invocation on a shared
             // engine singleton.
             this.engine.OnAfterBatch = null;
+            this._onProgress = undefined;
         }
 
         // Surface per-source budget pause reasons in the log so operators can
@@ -270,26 +311,12 @@ export class AutotagWebsite extends AutotagBase {
      * The canonical implementation lives here; the array-returning
      * `SetContentItemsToProcess` is a thin collector wrapper around this.
      */
-    public async *streamContentItemsToProcess(contentSources: MJContentSourceEntity[]): AsyncIterable<MJContentItemEntity> {
+    public async *streamContentItemsToProcess(contentSources: MJContentSourceEntity[]): AsyncIterable<MJContentItemEntity> {  // case-violation-ok-legacy-back-compat: generator — a delegating stub would return the generator, not yield from it
         for (const contentSource of contentSources) {
-            // Reset instance state to defaults before applying per-source overrides.
-            // Without this, knobs set on the previous source would leak into the next.
-            this.applyDefaultCrawlSettings();
-
-            // First overlay: typed Configuration.Website sub-object (the structured editor
-            // in the form writes here). This is the canonical storage for new sources.
-            this.applyWebsiteConfigFromSource(contentSource);
-
-            // Second overlay: per-source ContentSourceParam rows. These win — legacy
-            // sources configured via the params grid (or anyone who wants a sharper
-            // per-instance override) keep working. We handle each known crawler key
-            // explicitly so the DB-stored string values get the right runtime type
-            // (the prior "bulk dynamic assign" path silently stuffed strings into
-            // number/boolean fields).
-            const contentSourceParamsMap = await this.engine.getContentSourceParams(contentSource, this.contextUser);
-            if (contentSourceParamsMap) {
-                this.overlayCrawlParamsFromMap(contentSourceParamsMap);
-            }
+            this.configureCrawl(
+                contentSource.ConfigurationObject?.Website,
+                await this.engine.getContentSourceParams(contentSource, this.contextUser),
+            );
 
             const contentSourceParams: ContentSourceParams = {
                 contentSourceID: contentSource.ID,
@@ -313,6 +340,7 @@ export class AutotagWebsite extends AutotagBase {
                 let yieldedForSource = 0;
                 for await (const link of this.streamAllLinksFromContentSource(startURL, rootURL, regex)) {
                     try {
+                        this._onProgress?.(yieldedForSource, 0, link);
                         const item = await this.processSingleURL(link, contentSourceParams);
                         if (item) {
                             yieldedForSource++;
@@ -326,11 +354,217 @@ export class AutotagWebsite extends AutotagBase {
                 }
 
                 if (yieldedForSource === 0) {
-                    console.log(`No content items found to process for content source: ${contentSource.Get('Name')}`);
+                    console.log(`No content items found to process for content source: ${contentSource.Name}`);
                 }
             } catch (e) {
-                console.error(`Failed to process content source: ${contentSource.Get('Name')}`);
+                console.error(`Failed to process content source: ${contentSource.Name}`);
             }
+        }
+    }
+
+    /**
+     * Reset the crawl settings to defaults, then apply `Configuration.Website`, then per-source
+     * params (which win). Resetting first keeps one source's knobs from leaking into the next.
+     */
+    private configureCrawl(
+        website: MJContentSourceEntity_IContentSourceConfiguration['Website'] | undefined,
+        params: Map<string, ContentSourceTypeParamValue> | null | undefined,
+    ): void {
+        this.applyDefaultCrawlSettings();
+        this.applyWebsiteConfig(website);
+        if (params) {
+            this.overlayCrawlParamsFromMap(params);
+        }
+    }
+
+    /**
+     * A walk's crawl settings: the defaults, then the source type's declared defaults, then the merged `Website` of
+     * every layer (which wins; the source's flat settings are part of it, see {@link DiscoverCrawlLayers}).
+     */
+    private configureDiscoverCrawl(website: WebsiteSettings, typeDefaults: Map<string, ContentSourceTypeParamValue>): void {
+        this.applyDefaultCrawlSettings();
+        this.overlayCrawlParamsFromMap(typeDefaults);
+        this.applyWebsiteConfig(website);
+    }
+
+    /**
+     * Crawl the site for the pipeline, yielding each page found for Extract to fetch and hash (see
+     * {@link WebsiteCrawl}): breadth-first within the root URL and pattern, optionally seeded from the site's
+     * sitemaps, with pages loaded through the source's page renderer when it names one. A walk with a deadline
+     * stops between pages and returns a resume token, and the next walk carries on from it.
+     *
+     * Everything a walk uses is resolved from its own request, never kept on the instance, so walks of different
+     * sources on one instance cannot hand one another their session or settings.
+     */
+    public async *Discover(request: DiscoverRequest): AsyncGenerator<DiscoveredItem, DiscoverWalkEnd | void, undefined> {
+        // Every setting resolves as Extract resolves it: run, then source, then its settings, then the source type.
+        const layers = DiscoverCrawlLayers(request);
+        const website = MergedWebsiteConfiguration(layers) as WebsiteSettings;
+        this.configureDiscoverCrawl(website, this.typeDefaultCrawlParams(request));
+        const tuning = TuningFor(layers);
+        const crawl = this.CreateCrawl(this.crawlOptions(request, website), this.CreateCrawlFetchers(request, ResolveWebFetchSettings(layers), tuning));
+        const run = crawl.Run(this.usableResumeToken(request));
+        for (;;) {
+            const next = await run.next();
+            if (next.done) {
+                const end = next.value as { ResumeToken?: string };
+                return end.ResumeToken ? { ResumeToken: end.ResumeToken } : undefined;
+            }
+            // The crawl has fetched each page and left out those unchanged since `Since` (by `Last-Modified`, or a
+            // sitemap's `lastmod`), so no page is asked about again here.
+            const found = next.value as CrawlFound;
+            yield { URL: found.URL };
+        }
+    }
+
+    /**
+     * The crawl settings the source type's declared defaults filled into `request.Parameters` (a setting the source
+     * left empty): the lowest layer, below every `Website` setting. What the source's settings set themselves is a
+     * layer of {@link DiscoverCrawlLayers}, ranked with the others.
+     */
+    private typeDefaultCrawlParams(request: DiscoverRequest): Map<string, ContentSourceTypeParamValue> {
+        const own = SettingsOf(request);
+        const defaults = new Map<string, ContentSourceTypeParamValue>();
+        for (const key of FLAT_CRAWL_SETTINGS) {
+            const value = request.Parameters[key];
+            if (value !== undefined && IsUnset(own?.[key])) {
+                defaults.set(key, value);
+            }
+        }
+        return defaults;
+    }
+
+    /**
+     * The crawl a walk runs. A product overrides it to run its own {@link WebsiteCrawl} subclass (its own link
+     * reading, scope or politeness) with the options and fetchers this driver resolved.
+     */
+    protected CreateCrawl(options: CrawlOptions, fetchers: CrawlFetchers): WebsiteCrawl {
+        return new WebsiteCrawl(options, fetchers);
+    }
+
+    /**
+     * How the crawl reads pages and sitemaps (see {@link WebsiteCrawlFetchers}): through the source's page renderer as
+     * its render policy decides, else over HTTP with the SSRF guard and the session applied to its own origins. A
+     * product overrides it to read the web its own way (another fetcher, a proxy).
+     */
+    protected CreateCrawlFetchers(request: DiscoverRequest, web: WebFetchSettings, tuning: ResolvedPipelineTuning): CrawlFetchers {
+        const renderer = web.PageRenderer ? BasePageRenderer.Resolve(web.PageRenderer) : null;
+        if (web.PageRenderer && !renderer) {
+            throw new Error(`PageRenderer '${web.PageRenderer}' is not registered. Check that the package registering it has been loaded.`);
+        }
+        const sourceOrigin = this.originOf(request.URL);
+        return new WebsiteCrawlFetchers({
+            HttpOptions: (url) => this.buildCrawlHttpOptions(url, request),
+            Renderer: renderer,
+            RenderPolicy: BasePageRenderPolicy.Resolve(web.PageRenderMode),
+            EmptyPageTextChars: tuning.EmptyPageTextChars,
+            RenderOptions: web.PageRendererOptions,
+            RenderTimeoutMs: web.RenderTimeoutMs,
+            RenderAccess: (url) => ({
+                Access: this.sessionAppliesToUrl(request, url) ? request.Access : null,
+                AccessOrigins: request.Access?.Origins?.length ? request.Access.Origins : sourceOrigin ? [sourceOrigin] : [],
+            }),
+            UserAgent: web.UserAgent,
+            MaxResponseBytes: web.MaxResponseBytes,
+            Signal: request.Signal,
+        });
+    }
+
+    /** The crawl's options: this driver's crawl settings (after `configureCrawl`) and the walk's. */
+    private crawlOptions(request: DiscoverRequest, website: WebsiteSettings): CrawlOptions {
+        return {
+            ...this.scopeOptions(website),
+            Concurrency: website.Concurrency,
+            CheckLeafPages: website.CheckLeafPages,
+            Politeness: website.RateLimit,
+            SeedURL: request.URL,
+            RootURL: this.RootURL ?? this.getBasePath(request.URL),
+            Pattern: this.URLPattern ? new RegExp(this.URLPattern) : /.*/,
+            MaxDepth: this.MaxDepth,
+            FollowLinks: this.CrawlSitesInLowerLevelDomain,
+            SiblingFanOut: this.CrawlOtherSitesInTopLevelDomain,
+            UseSitemaps: website.UseSitemaps === true,
+            SitemapURLs: website.SitemapURLs,
+            MaxPages: website.MaxPages ?? null,
+            DelayMs: typeof website.CrawlDelayMs === 'number' && website.CrawlDelayMs >= 0 ? website.CrawlDelayMs : DEFAULT_CRAWL_DELAY_MS,
+            Since: request.Since ?? null,
+            Deadline: request.Deadline ?? null,
+            Signal: request.Signal,
+        };
+    }
+
+    /** The resume token, when it is one this crawler wrote; otherwise the walk starts again from the seed. */
+    private usableResumeToken(request: DiscoverRequest): string | null {
+        if (!request.ResumeToken) {
+            return null;
+        }
+        try {
+            DecodeCrawlState(request.ResumeToken);
+            return request.ResumeToken;
+        } catch (error) {
+            LogError(`AutotagWebsite: the saved crawl of '${request.URL}' cannot be resumed, so the walk starts again: ${error instanceof Error ? error.message : String(error)}`);
+            return null;
+        }
+    }
+
+    /** The crawl's URL-normalization, trap and include/exclude settings, as the source set them. */
+    private scopeOptions(website: WebsiteSettings): CrawlScopeOptions {
+        return {
+            MergeWwwAndScheme: website.MergeWwwAndScheme,
+            StripTrackingParams: website.StripTrackingParams,
+            StripQueryParams: website.StripQueryParams,
+            DedupCanonical: website.DedupCanonical,
+            DedupRedirects: website.DedupRedirects,
+            LoopLimit: website.LoopLimit,
+            SkipCalendarPaths: website.SkipCalendarPaths,
+            IncludePatterns: website.IncludePatterns,
+            ExcludePatterns: website.ExcludePatterns,
+        };
+    }
+
+    /**
+     * The HTTP options a walk's request to `url` gets: SSRF-guarded, signal-aware, and with the walk's session only
+     * for its own origins (its headers for that origin: `AccessHeadersFor`). Without a walk (the legacy `Autotag`
+     * crawl), none.
+     */
+    private buildCrawlHttpOptions(url: string, request?: DiscoverRequest): CrawlRequestHttpOptions {
+        if (!request) {
+            return {};
+        }
+        const access = this.sessionAppliesToUrl(request, url) ? request.Access : null;
+        return {
+            ValidateUrl: true,
+            StripHeadersOnCrossOriginRedirect: true,
+            Signal: request.Signal,
+            Headers: AccessHeadersFor(access, url),
+            Query: access?.QueryParameters ? { ...access.QueryParameters } : undefined,
+        };
+    }
+
+    private originOf(url: string): string | null {
+        try {
+            return new URL(url).origin;
+        } catch {
+            return null;
+        }
+    }
+
+    private sessionAppliesToUrl(req: DiscoverRequest, targetUrl: string): boolean {
+        if (!req.Access) {
+            return false;
+        }
+        const allowed = req.Access.Origins?.length ? req.Access.Origins : req.URL ? [req.URL] : [];
+        try {
+            const targetOrigin = new URL(targetUrl).origin;
+            return allowed.some((origin) => {
+                try {
+                    return new URL(origin).origin === targetOrigin;
+                } catch {
+                    return false;
+                }
+            });
+        } catch {
+            return false;
         }
     }
 
@@ -389,7 +623,7 @@ export class AutotagWebsite extends AutotagBase {
      * legitimate pages here.
      */
     protected async processSingleURL(url: string, contentSourceParams: ContentSourceParams): Promise<MJContentItemEntity | null> {
-        const { text, checksum: newHash } = await this.fetchAndExtract(url);
+        const { text, checksum: newHash } = await this.FetchAndExtract(url);
 
         const rv = new RunView();
         const results = await rv.RunViews<MJContentItemEntity>([
@@ -450,12 +684,17 @@ export class AutotagWebsite extends AutotagBase {
         return contentItem;
     }
 
-    public async fetchPageContent(url: string): Promise<string> {
+    public async FetchPageContent(url: string): Promise<string> {
         const { Data: data } = await HttpGet<string>(url, { ResponseType: 'text' });
         return data;
     }
 
-    public getTextWithLineBreaks(element: AnyNode, $: cheerio.CheerioAPI): string {
+    /** @deprecated Use {@link FetchPageContent}. */
+    public async fetchPageContent(url: string): Promise<string> {
+        return this.FetchPageContent(url);
+    }
+
+    public GetTextWithLineBreaks(element: AnyNode, $: cheerio.CheerioAPI): string {
         let text = '';
         const children = $(element).contents();
 
@@ -464,11 +703,16 @@ export class AutotagWebsite extends AutotagBase {
             if (el.type === 'text') {
                 text += $(el).text().trim() + ' ';
             } else if (el.type === 'tag') {
-                text += '\n' + this.getTextWithLineBreaks(el, $) + '\n';
+                text += '\n' + this.GetTextWithLineBreaks(el, $) + '\n';
             }
         }
 
         return text;
+    }
+
+    /** @deprecated Use {@link GetTextWithLineBreaks}. */
+    public getTextWithLineBreaks(element: AnyNode, $: cheerio.CheerioAPI): string {
+        return this.GetTextWithLineBreaks(element, $);
     }
 
     /**
@@ -480,7 +724,7 @@ export class AutotagWebsite extends AutotagBase {
         const $ = cheerio.load(html);
         const body = $('body')[0];
         if (!body) return '';
-        return this.getTextWithLineBreaks(body, $);
+        return this.GetTextWithLineBreaks(body, $);
     }
 
     /**
@@ -495,11 +739,16 @@ export class AutotagWebsite extends AutotagBase {
      * extracted text is what users actually mean by "did the content
      * change?"
      */
-    public async fetchAndExtract(url: string): Promise<{ text: string; checksum: string }> {
+    public async FetchAndExtract(url: string): Promise<{ text: string; checksum: string }> {
         const { Data: data } = await HttpGet<string>(url, { ResponseType: 'text' });
         const text = this.extractTextFromHTML(String(data));
         const checksum = await this.engine.getChecksumFromText(text);
         return { text, checksum };
+    }
+
+    /** @deprecated Use {@link FetchAndExtract}. */
+    public async fetchAndExtract(url: string): Promise<{ text: string; checksum: string }> {
+        return this.FetchAndExtract(url);
     }
 
     /**
@@ -507,15 +756,20 @@ export class AutotagWebsite extends AutotagBase {
      * that just want the text — internal change-detection now uses
      * `fetchAndExtract` to avoid redundant fetches.
      */
-    public async parseWebPage(url: string): Promise<string> {
+    public async ParseWebPage(url: string): Promise<string> {
         try {
-            const pageContent: string = await this.fetchPageContent(url);
+            const pageContent: string = await this.FetchPageContent(url);
             return this.extractTextFromHTML(pageContent);
         }
         catch (error) {
             console.error(`Error processing ${url}:`, error);
             return '';
         }
+    }
+
+    /** @deprecated Use {@link ParseWebPage}. */
+    public async parseWebPage(url: string): Promise<string> {
+        return this.ParseWebPage(url);
     }
 
     /**
@@ -577,7 +831,7 @@ export class AutotagWebsite extends AutotagBase {
 
         const discovered: string[] = [];
         try {
-            const { Data: data } = await HttpGet<string>(url, { ResponseType: 'text' });
+            const { Data: data } = await HttpGet<string>(url, { ResponseType: 'text', ...this.buildCrawlHttpOptions(url) });
             const $ = cheerio.load(data);
             $('a').each((_, element) => {
                 const link = $(element).attr('href');
@@ -680,7 +934,7 @@ export class AutotagWebsite extends AutotagBase {
 
     protected async urlIsValid(url: string): Promise<boolean> {
         try { 
-            const response = await HttpHead(url, { ThrowOnError: false });
+            const response = await HttpHead(url, { ThrowOnError: false, ...this.buildCrawlHttpOptions(url) });
             return response.Status === 200;
         }
         catch (e) {
@@ -711,7 +965,7 @@ export class AutotagWebsite extends AutotagBase {
 
             const extractedLinks: string[] = [];
 
-            const { Data: data } = await HttpGet<string>(url, { ResponseType: 'text' });
+            const { Data: data } = await HttpGet<string>(url, { ResponseType: 'text', ...this.buildCrawlHttpOptions(url) });
             const $ = cheerio.load(data);
 
             $('a').each((_, element) => {
@@ -760,4 +1014,59 @@ export class AutotagWebsite extends AutotagBase {
     protected async delay(ms: number) {
         return new Promise( resolve => setTimeout(resolve, ms) );
     }
+}
+
+/**
+ * A walk's configuration layers ({@link DiscoverConfigurationLayers}) with the crawl settings a source writes at the top
+ * of its settings (`SourceSpecificConfiguration.MaxDepth`, not `.Website.MaxDepth`) moved under the settings layer's
+ * `Website`, so they rank where that layer ranks: below the run's and the source's own `Configuration.Website`, above
+ * the source type's. A value under the settings' own `Website` wins over the same flat one.
+ */
+export function DiscoverCrawlLayers(request: DiscoverRequest): SourceConfigurationLayers {
+    const layers = DiscoverConfigurationLayers(request);
+    const settings = layers.Settings;
+    if (!settings) {
+        return layers;
+    }
+    const flat: Record<string, unknown> = {};
+    for (const key of FLAT_CRAWL_SETTINGS) {
+        const value = CoerceCrawlSetting(key, settings[key]);
+        if (value !== undefined) {
+            flat[key] = value;
+        }
+    }
+    // Only what the settings' own `Website` sets wins over a flat value: a blank or null key there falls through.
+    const nested = IsPlainObject(settings.Website)
+        ? Object.fromEntries(Object.entries(settings.Website as Record<string, unknown>).filter(([, value]) => !IsUnset(value)))
+        : {};
+    return { ...layers, Settings: { ...settings, Website: { ...flat, ...nested } } };
+}
+
+/** The source's own settings (`SourceSpecificConfiguration`), before any type default was filled in. */
+function SettingsOf(request: DiscoverRequest): Readonly<Record<string, unknown>> | undefined {
+    return DiscoverConfigurationLayers(request).Settings;
+}
+
+/** A flat crawl setting as `Website` types it (a form saves numbers and booleans as strings); undefined when unset or unreadable. */
+function CoerceCrawlSetting(key: (typeof FLAT_CRAWL_SETTINGS)[number], value: unknown): number | boolean | string | undefined {
+    if (IsUnset(value)) {
+        return undefined;
+    }
+    if (key === 'MaxDepth') {
+        const n = typeof value === 'number' ? value : Number(String(value).trim());
+        return Number.isFinite(n) ? n : undefined;
+    }
+    if (key === 'CrawlSitesInLowerLevelDomain' || key === 'CrawlOtherSitesInTopLevelDomain') {
+        if (typeof value === 'boolean') {
+            return value;
+        }
+        const text = String(value).trim().toLowerCase();
+        return text === 'true' || text === '1' || text === 'yes';
+    }
+    return typeof value === 'string' ? value.trim() : undefined;
+}
+
+/** Unset as the configuration layers read it: null, undefined or a blank string. */
+function IsUnset(value: unknown): boolean {
+    return value === undefined || value === null || (typeof value === 'string' && value.trim().length === 0);
 }

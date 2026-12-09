@@ -10,10 +10,13 @@ import { describe, it, expect } from 'vitest';
 import { AIModelConfiguration, AIPromptConfiguration, ChatParams, ChatResult } from '@memberjunction/ai';
 import {
     ResolveNativeToolCalling,
+    ResolveToolChoiceForRequest,
     RecordToolCallingMode,
     RecordToolCallingDecision,
     GetToolCallingDecision,
     GetToolCallingMode,
+    RecoveredToolCallingDecision,
+    NativeToolCallingDecision,
     ToolCallingMode
 } from '../nativeToolCallingGate';
 
@@ -165,6 +168,31 @@ describe('ResolveNativeToolCalling — cascade semantics', () => {
     });
 });
 
+describe('ResolveToolChoiceForRequest — the choice that actually goes out', () => {
+    const tools = [{ name: 'run_ad_hoc_query', description: 'x', inputSchema: { type: 'object' } }, { name: 'complete_task', description: 'y', inputSchema: { type: 'object' } }];
+    const rejectsForced: AIModelConfiguration = { LLM: { SupportsForcedToolChoice: false } };
+
+    it("passes 'auto', 'none' and an absent choice through unchanged", () => {
+        expect(ResolveToolChoiceForRequest('auto', tools, rejectsForced)).toBe('auto');
+        expect(ResolveToolChoiceForRequest('none', tools, rejectsForced)).toBe('none');
+        expect(ResolveToolChoiceForRequest(undefined, tools, rejectsForced)).toBeUndefined();
+    });
+    it('keeps a forced choice for a model that accepts it, or whose catalog says nothing', () => {
+        expect(ResolveToolChoiceForRequest({ name: 'complete_task' }, tools, null)).toEqual({ name: 'complete_task' });
+        expect(ResolveToolChoiceForRequest('required', tools, { LLM: { SupportsForcedToolChoice: true } })).toBe('required');
+    });
+    it("downgrades a named choice to 'none' when that tool is not on the request", () => {
+        expect(ResolveToolChoiceForRequest({ name: 'complete_task' }, [tools[0]], null)).toBe('none');
+    });
+    it("downgrades a named or required choice to 'auto' for a model that rejects forced tool choice", () => {
+        expect(ResolveToolChoiceForRequest({ name: 'complete_task' }, tools, rejectsForced)).toBe('auto');
+        expect(ResolveToolChoiceForRequest('required', tools, rejectsForced)).toBe('auto');
+    });
+    it("prefers 'none' over 'auto' when the named tool was stripped, whatever the catalog says", () => {
+        expect(ResolveToolChoiceForRequest({ name: 'complete_task' }, [tools[0]], rejectsForced)).toBe('none');
+    });
+});
+
 describe('tool-calling mode recording', () => {
     it('round-trips a mode through a request object', () => {
         const params = new ChatParams();
@@ -267,5 +295,33 @@ describe('ResolveNativeToolCalling — native tool results', () => {
         expect(GetToolCallingMode(target)).toBe('NativeImplicit');
         RecordToolCallingMode(target, 'NativeFallback');
         expect(GetToolCallingDecision(target)).toMatchObject({ mode: 'NativeFallback', controlFlow: 'implicit', toolResults: true });
+    });
+});
+
+describe('RecoveredToolCallingDecision — a tool call read back out of a provider rejection (#5847)', () => {
+    const decision = (mode: ToolCallingMode): NativeToolCallingDecision => ({
+        useNativeTools: mode !== 'Envelope',
+        mode,
+        controlFlow: mode === 'NativeImplicit' ? 'implicit' : 'envelope',
+        toolResults: true
+    });
+    const result = (recovered?: boolean): ChatResult => {
+        const r = new ChatResult(true, new Date(), new Date());
+        if (recovered !== undefined) r.ToolCallsRecovered = recovered;
+        return r;
+    };
+
+    it('turns a recovered hybrid Native turn into NativeRecovered and keeps the other terms', () => {
+        expect(RecoveredToolCallingDecision(decision('Native'), result(true))).toEqual({ ...decision('Native'), mode: 'NativeRecovered' });
+    });
+
+    it('keeps NativeImplicit, because the loop reads that mode to dispatch control tools', () => {
+        expect(RecoveredToolCallingDecision(decision('NativeImplicit'), result(true)).mode).toBe('NativeImplicit');
+    });
+
+    it('leaves an ordinary result alone', () => {
+        const d = decision('Native');
+        expect(RecoveredToolCallingDecision(d, result())).toBe(d);
+        expect(RecoveredToolCallingDecision(d, result(false))).toBe(d);
     });
 });

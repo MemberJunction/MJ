@@ -5,7 +5,7 @@
  */
 export { ConversionPipeline } from './ConversionPipeline.js';
 export { SQLFileSplitter } from './SQLFileSplitter.js';
-export { splitMigration, extractAffectedEntities } from './MigrationSplitter.js';
+export { SplitMigration, splitMigration, ExtractAffectedEntities, extractAffectedEntities } from './MigrationSplitter.js';
 export type {
   MigrationSplitResult,
   MigrationRegionKind,
@@ -13,13 +13,18 @@ export type {
   BoundaryMethod,
   FileRouting,
 } from './MigrationSplitter.js';
-export { convertMigration, extractKeptTSQL } from './MigrationConverter.js';
-export { IncrementalBaker, stripVolatileHeaders, BakeApplyError } from './IncrementalBaker.js';
+export { ConvertMigration, convertMigration, ExtractKeptTSQL, extractKeptTSQL, RefreshViewWarnings, ViewsAreHandWritten, ExtractCatalogViews, IsMetadataSyncLog } from './MigrationConverter.js';
+export { IncrementalBaker, StripVolatileHeaders, stripVolatileHeaders, BakeApplyError, SelectBakeableEntities, DiffFieldDefaults, FieldDefaultUpdatesSQL, SplitBakedFile, CaptureOnlyResumeCommand } from './IncrementalBaker.js';
 export type {
   BakerWorkingDB,
   CapturedEntitySQL,
   IncrementalBakerOptions,
+  BakeMigrationOptions,
+  BakedFileRegions,
   BakedMigrationResult,
+  BakeableEntityCandidate,
+  EntityFieldDefault,
+  FieldDefaultChange,
 } from './IncrementalBaker.js';
 export type {
   MigrationConversionResult,
@@ -29,8 +34,9 @@ export type {
   MJTranspileResult,
   TSQLToPGTranspiler,
   UnhandledStatement,
+  CatalogViewExtraction,
 } from './MigrationConverter.js';
-export { splitByStatement, summarizeStatements } from './MigrationStatementSplitter.js';
+export { SplitByStatement, splitByStatement, SummarizeStatements, summarizeStatements } from './MigrationStatementSplitter.js';
 export type { StatementBatch, StatementKind } from './MigrationStatementSplitter.js';
 export { DatabaseAuditRunner } from './DatabaseAuditor.js';
 export { NoOpLLMFallback } from './LLMFallback.js';
@@ -57,7 +63,13 @@ export {
   PostgreSQLHeaderBuilder,
   getHeaderBuilder,
   registerHeaderBuilder,
+  PG_EXTENSION_REQUIREMENTS,
+  RequiredPgExtensions,
+  BuildPgExtensionStatements,
   convertFile,
+  GetPGCatalogViewDefinition,
+  CollectTSQLBitColumns,
+  MergeTableColumns,
   printReport,
   postProcess,
   convertIdentifiers,
@@ -78,6 +90,9 @@ export {
   CONVERSION_GAP_MARKERS,
   GAP_MARKER_UNPARSED,
   GAP_MARKER_BATCH_ERROR,
+  GAP_MARKER_NEEDS_HAND_AUTHORING,
+  GAP_MARKER_EXEC_SKIPPED,
+  GAP_MARKER_MISSING_SAVES,
   CreateTableRule,
   ViewRule,
   ProcedureToFunctionRule,
@@ -101,15 +116,17 @@ export type {
   StatementType,
   BatchConverterConfig,
   BatchConverterResult,
+  TableColumnRegistry,
   DialectCombination,
   DialectHeaderBuilder,
+  PgExtensionRequirement,
   ParsedType,
 } from './rules/index.js';
 
 // Post-conversion validation/fixup
-export { deduplicateEntityFieldSequences } from './rules/SequenceDeduplicator.js';
+export { DeduplicateEntityFieldSequences, deduplicateEntityFieldSequences } from './rules/SequenceDeduplicator.js';
 export type { SequenceFix, DeduplicationResult } from './rules/SequenceDeduplicator.js';
 
 // Parity reporting
-export { generateParityReport } from './rules/ParityReporter.js';
+export { GenerateParityReport, generateParityReport } from './rules/ParityReporter.js';
 export type { ParityReport, ParityGap, MigrationFileInfo } from './rules/ParityReporter.js';

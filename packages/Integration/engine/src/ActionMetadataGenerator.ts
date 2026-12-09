@@ -7,7 +7,14 @@
  * derived from the object's fields.
  *
  * Output is designed to be written directly to /metadata/ for `mj sync push`.
+ *
+ * Every generated Action, Action Param and Action Result Code carries a `primaryKey`: `mj sync push`
+ * inserts a record without one as a new row on every push. Pass the previously generated records as
+ * {@link ActionGeneratorConfig.ExistingActionRecords} to keep their IDs, so regenerating and pushing
+ * again updates the same rows.
  */
+
+import { Uuidv4, UUIDSet } from '@memberjunction/global';
 
 // ─── Types ───────────────────────────────────────────────────────────
 
@@ -78,11 +85,38 @@ export interface ActionGeneratorConfig {
     ParentCategoryName?: string;
     /** Whether to emit a category record. Defaults to true. Set false if the category already exists in metadata. */
     CreateCategory?: boolean;
+    /**
+     * The action records this generator wrote last time (the parsed `.<integration>-actions.json`).
+     * Their primary keys are reused for the same records, matched by action `Name`, param `Name` +
+     * `Type`, and `ResultCode`, so a regenerated file updates the rows a previous push created.
+     * Records with no match get a new ID.
+     */
+    ExistingActionRecords?: ExistingActionRecord[];
+}
+
+/** An mj-sync record's primary key */
+interface MetadataPrimaryKey {
+    ID: string;
+}
+
+/** A previously generated record as it reads back from mj-sync JSON; only names and keys are used. */
+export interface ExistingMetadataRecord {
+    // case-violation-ok-legacy-back-compat: mirrors the mj-sync JSON record format
+    fields?: Record<string, unknown>;
+    // case-violation-ok-legacy-back-compat: mirrors the mj-sync JSON record format
+    primaryKey?: { ID?: string };
+}
+
+/** A previously generated action, with the nested records whose keys can be reused. */
+export interface ExistingActionRecord extends ExistingMetadataRecord {
+    // case-violation-ok-legacy-back-compat: mirrors the mj-sync JSON record format
+    relatedEntities?: Record<string, ExistingMetadataRecord[] | undefined>;
 }
 
 /** A single generated action record in mj-sync format */
 interface ActionRecord {
     fields: Record<string, unknown>;
+    primaryKey: MetadataPrimaryKey;
     relatedEntities: {
         'MJ: Action Params': ActionParamRecord[];
         'MJ: Action Result Codes': ActionResultCodeRecord[];
@@ -92,11 +126,13 @@ interface ActionRecord {
 /** A single generated action param record in mj-sync format */
 interface ActionParamRecord {
     fields: Record<string, unknown>;
+    primaryKey: MetadataPrimaryKey;
 }
 
 /** A single generated result code record in mj-sync format */
 interface ActionResultCodeRecord {
     fields: Record<string, unknown>;
+    primaryKey: MetadataPrimaryKey;
 }
 
 /** A single generated category record in mj-sync format */
@@ -130,44 +166,45 @@ export class ActionMetadataGenerator {
         const actions: ActionRecord[] = [];
 
         for (const obj of config.Objects) {
-            actions.push(...this.GenerateActionsForObject(config, obj));
+            actions.push(...this.generateActionsForObject(config, obj));
         }
+        this.reuseExistingKeys(actions, config.ExistingActionRecords ?? []);
 
         return {
-            SyncConfig: this.BuildSyncConfig(),
+            SyncConfig: this.buildSyncConfig(),
             ActionRecords: actions,
-            CategoryRecords: this.BuildCategoryRecords(config),
+            CategoryRecords: this.buildCategoryRecords(config),
         };
     }
 
     // ─── Per-Object Generation ───────────────────────────────────────
 
-    private GenerateActionsForObject(
+    private generateActionsForObject(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo
     ): ActionRecord[] {
         const actions: ActionRecord[] = [];
-        const displayName = obj.DisplayName || this.Humanize(obj.Name);
+        const displayName = obj.DisplayName || this.humanize(obj.Name);
 
         // Get — always generated
-        actions.push(this.BuildGetAction(config, obj, displayName));
+        actions.push(this.buildGetAction(config, obj, displayName));
 
         // Create/Update/Delete/Upsert — only if object supports write
         if (obj.SupportsWrite) {
-            actions.push(this.BuildCreateAction(config, obj, displayName));
-            actions.push(this.BuildUpdateAction(config, obj, displayName));
-            actions.push(this.BuildDeleteAction(config, obj, displayName));
-            actions.push(this.BuildUpsertAction(config, obj, displayName));
+            actions.push(this.buildCreateAction(config, obj, displayName));
+            actions.push(this.buildUpdateAction(config, obj, displayName));
+            actions.push(this.buildDeleteAction(config, obj, displayName));
+            actions.push(this.buildUpsertAction(config, obj, displayName));
         }
 
         // Search — if configured
         if (config.IncludeSearch !== false) {
-            actions.push(this.BuildSearchAction(config, obj, displayName));
+            actions.push(this.buildSearchAction(config, obj, displayName));
         }
 
         // List — if configured
         if (config.IncludeList !== false) {
-            actions.push(this.BuildListAction(config, obj, displayName));
+            actions.push(this.buildListAction(config, obj, displayName));
         }
 
         return actions;
@@ -175,53 +212,53 @@ export class ActionMetadataGenerator {
 
     // ─── Action Builders ─────────────────────────────────────────────
 
-    private BuildGetAction(
+    private buildGetAction(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo,
         displayName: string
     ): ActionRecord {
         const params: ActionParamRecord[] = [
-            this.BuildSystemParam('ExternalID', 'Both', true, `The unique ID of the ${displayName} record to retrieve`),
-            this.BuildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
-            this.BuildSystemParam('Record', 'Output', false, `The retrieved ${displayName} record with all fields`),
+            this.buildSystemParam('ExternalID', 'Both', true, `The unique ID of the ${displayName} record to retrieve`),
+            this.buildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
+            this.buildSystemParam('Record', 'Output', false, `The retrieved ${displayName} record with all fields`),
         ];
 
         // Add output params for each field so agents know what fields exist
         for (const field of obj.Fields) {
-            params.push(this.FieldToOutputParam(field));
+            params.push(this.fieldToOutputParam(field));
         }
 
-        return this.BuildAction(config, obj, 'Get', displayName,
+        return this.buildAction(config, obj, 'Get', displayName,
             `Retrieves a single ${displayName} record from ${config.IntegrationName} by its external ID`,
             params
         );
     }
 
-    private BuildCreateAction(
+    private buildCreateAction(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo,
         displayName: string
     ): ActionRecord {
         const params: ActionParamRecord[] = [
-            this.BuildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
+            this.buildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
         ];
 
         // Input params for writable fields
         for (const field of obj.Fields) {
             if (field.IsReadOnly || field.IsPrimaryKey) continue;
-            params.push(this.FieldToInputParam(field));
+            params.push(this.fieldToInputParam(field));
         }
 
         // Output
-        params.push(this.BuildSystemParam('ExternalID', 'Output', false, `The external ID of the newly created ${displayName} record`));
+        params.push(this.buildSystemParam('ExternalID', 'Output', false, `The external ID of the newly created ${displayName} record`));
 
-        return this.BuildAction(config, obj, 'Create', displayName,
+        return this.buildAction(config, obj, 'Create', displayName,
             `Creates a new ${displayName} record in ${config.IntegrationName}`,
             params
         );
     }
 
-    private BuildUpsertAction(
+    private buildUpsertAction(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo,
         displayName: string
@@ -230,109 +267,109 @@ export class ActionMetadataGenerator {
             ? `The unique field used to match an existing ${displayName} record (defaults to "${obj.UpsertKey}")`
             : `The unique field used to match an existing ${displayName} record (connector default if omitted)`;
         const params: ActionParamRecord[] = [
-            this.BuildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
-            this.BuildSystemParam('IDProperty', 'Input', false, idPropertyDesc),
+            this.buildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
+            this.buildSystemParam('IDProperty', 'Input', false, idPropertyDesc),
         ];
 
         // Input params for writable fields
         for (const field of obj.Fields) {
             if (field.IsReadOnly || field.IsPrimaryKey) continue;
-            params.push(this.FieldToInputParam(field, false)); // None required — upsert may match an existing record
+            params.push(this.fieldToInputParam(field, false)); // None required — upsert may match an existing record
         }
 
         // Output
-        params.push(this.BuildSystemParam('ExternalID', 'Output', false, `The external ID of the created or updated ${displayName} record`));
+        params.push(this.buildSystemParam('ExternalID', 'Output', false, `The external ID of the created or updated ${displayName} record`));
 
-        return this.BuildAction(config, obj, 'Upsert', displayName,
+        return this.buildAction(config, obj, 'Upsert', displayName,
             `Creates or updates a ${displayName} in ${config.IntegrationName} (idempotent upsert keyed on a natural ID)`,
             params
         );
     }
 
-    private BuildUpdateAction(
+    private buildUpdateAction(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo,
         displayName: string
     ): ActionRecord {
         const params: ActionParamRecord[] = [
-            this.BuildSystemParam('ExternalID', 'Both', true, `The external ID of the ${displayName} record to update`),
-            this.BuildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
+            this.buildSystemParam('ExternalID', 'Both', true, `The external ID of the ${displayName} record to update`),
+            this.buildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
         ];
 
         // Input params for writable fields (none required — partial update)
         for (const field of obj.Fields) {
             if (field.IsReadOnly || field.IsPrimaryKey) continue;
-            params.push(this.FieldToInputParam(field, false)); // Not required for updates
+            params.push(this.fieldToInputParam(field, false)); // Not required for updates
         }
 
-        return this.BuildAction(config, obj, 'Update', displayName,
+        return this.buildAction(config, obj, 'Update', displayName,
             `Updates an existing ${displayName} record in ${config.IntegrationName}. Only provided fields are changed.`,
             params
         );
     }
 
-    private BuildDeleteAction(
+    private buildDeleteAction(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo,
         displayName: string
     ): ActionRecord {
         const params: ActionParamRecord[] = [
-            this.BuildSystemParam('ExternalID', 'Input', true, `The external ID of the ${displayName} record to delete`),
-            this.BuildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
+            this.buildSystemParam('ExternalID', 'Input', true, `The external ID of the ${displayName} record to delete`),
+            this.buildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
         ];
 
-        return this.BuildAction(config, obj, 'Delete', displayName,
+        return this.buildAction(config, obj, 'Delete', displayName,
             `Deletes (archives) a ${displayName} record from ${config.IntegrationName}`,
             params
         );
     }
 
-    private BuildSearchAction(
+    private buildSearchAction(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo,
         displayName: string
     ): ActionRecord {
         const params: ActionParamRecord[] = [
-            this.BuildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
-            this.BuildSystemParam('PageSize', 'Input', false, 'Maximum number of records to return (default: 100)'),
-            this.BuildSystemParam('Page', 'Input', false, 'Page number for paginated results (1-based)'),
-            this.BuildSystemParam('Sort', 'Input', false, 'Sort expression (connector-specific format)'),
+            this.buildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
+            this.buildSystemParam('PageSize', 'Input', false, 'Maximum number of records to return (default: 100)'),
+            this.buildSystemParam('Page', 'Input', false, 'Page number for paginated results (1-based)'),
+            this.buildSystemParam('Sort', 'Input', false, 'Sort expression (connector-specific format)'),
         ];
 
         // Input params for searchable fields (all non-PK fields as optional filters)
         for (const field of obj.Fields) {
             if (field.IsPrimaryKey) continue;
-            params.push(this.FieldToInputParam(field, false)); // All optional for search
+            params.push(this.fieldToInputParam(field, false)); // All optional for search
         }
 
         // Outputs
-        params.push(this.BuildSystemParam('Records', 'Output', false, `Array of matching ${displayName} records`));
-        params.push(this.BuildSystemParam('TotalCount', 'Output', false, 'Total number of matching records'));
-        params.push(this.BuildSystemParam('HasMore', 'Output', false, 'Whether more pages of results exist'));
+        params.push(this.buildSystemParam('Records', 'Output', false, `Array of matching ${displayName} records`));
+        params.push(this.buildSystemParam('TotalCount', 'Output', false, 'Total number of matching records'));
+        params.push(this.buildSystemParam('HasMore', 'Output', false, 'Whether more pages of results exist'));
 
-        return this.BuildAction(config, obj, 'Search', displayName,
+        return this.buildAction(config, obj, 'Search', displayName,
             `Searches for ${displayName} records in ${config.IntegrationName} matching the given field filters`,
             params
         );
     }
 
-    private BuildListAction(
+    private buildListAction(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo,
         displayName: string
     ): ActionRecord {
         const params: ActionParamRecord[] = [
-            this.BuildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
-            this.BuildSystemParam('PageSize', 'Input', false, 'Maximum number of records to return per page (default: 100)'),
-            this.BuildSystemParam('Cursor', 'Input', false, 'Opaque cursor for fetching the next page (from previous ListResult)'),
-            this.BuildSystemParam('Sort', 'Input', false, 'Sort expression (connector-specific format)'),
-            this.BuildSystemParam('Records', 'Output', false, `Array of ${displayName} records in this page`),
-            this.BuildSystemParam('HasMore', 'Output', false, 'Whether more pages of results exist'),
-            this.BuildSystemParam('NextCursor', 'Output', false, 'Cursor to pass for the next page'),
-            this.BuildSystemParam('TotalCount', 'Output', false, 'Total number of records, if known'),
+            this.buildSystemParam('CompanyIntegrationID', 'Input', false, 'Optional: specific CompanyIntegration to use'),
+            this.buildSystemParam('PageSize', 'Input', false, 'Maximum number of records to return per page (default: 100)'),
+            this.buildSystemParam('Cursor', 'Input', false, 'Opaque cursor for fetching the next page (from previous ListResult)'),
+            this.buildSystemParam('Sort', 'Input', false, 'Sort expression (connector-specific format)'),
+            this.buildSystemParam('Records', 'Output', false, `Array of ${displayName} records in this page`),
+            this.buildSystemParam('HasMore', 'Output', false, 'Whether more pages of results exist'),
+            this.buildSystemParam('NextCursor', 'Output', false, 'Cursor to pass for the next page'),
+            this.buildSystemParam('TotalCount', 'Output', false, 'Total number of records, if known'),
         ];
 
-        return this.BuildAction(config, obj, 'List', displayName,
+        return this.buildAction(config, obj, 'List', displayName,
             `Lists ${displayName} records from ${config.IntegrationName} with cursor-based pagination`,
             params
         );
@@ -340,7 +377,7 @@ export class ActionMetadataGenerator {
 
     // ─── Core Builders ───────────────────────────────────────────────
 
-    private BuildAction(
+    private buildAction(
         config: ActionGeneratorConfig,
         obj: IntegrationObjectInfo,
         verb: IntegrationActionVerb,
@@ -355,6 +392,7 @@ export class ActionMetadataGenerator {
         };
 
         return {
+            primaryKey: this.newPrimaryKey(),
             fields: {
                 Name: `${config.IntegrationName} - ${verb} ${displayName}`,
                 Description: description,
@@ -367,18 +405,19 @@ export class ActionMetadataGenerator {
             },
             relatedEntities: {
                 'MJ: Action Params': params,
-                'MJ: Action Result Codes': this.BuildStandardResultCodes(verb),
+                'MJ: Action Result Codes': this.buildStandardResultCodes(verb),
             },
         };
     }
 
-    private BuildSystemParam(
+    private buildSystemParam(
         name: string,
         type: 'Input' | 'Output' | 'Both',
         isRequired: boolean,
         description: string
     ): ActionParamRecord {
         return {
+            primaryKey: this.newPrimaryKey(),
             fields: {
                 ActionID: '@parent:ID',
                 Name: name,
@@ -391,13 +430,14 @@ export class ActionMetadataGenerator {
         };
     }
 
-    private FieldToInputParam(field: IntegrationFieldInfo, requiredOverride?: boolean): ActionParamRecord {
+    private fieldToInputParam(field: IntegrationFieldInfo, requiredOverride?: boolean): ActionParamRecord {
         return {
+            primaryKey: this.newPrimaryKey(),
             fields: {
                 ActionID: '@parent:ID',
                 Name: field.Name,
                 Type: 'Input',
-                ValueType: this.MapFieldTypeToValueType(field.Type),
+                ValueType: this.mapFieldTypeToValueType(field.Type),
                 IsArray: false,
                 IsRequired: requiredOverride ?? field.IsRequired,
                 Description: field.Description || `${field.DisplayName || field.Name} field`,
@@ -405,13 +445,14 @@ export class ActionMetadataGenerator {
         };
     }
 
-    private FieldToOutputParam(field: IntegrationFieldInfo): ActionParamRecord {
+    private fieldToOutputParam(field: IntegrationFieldInfo): ActionParamRecord {
         return {
+            primaryKey: this.newPrimaryKey(),
             fields: {
                 ActionID: '@parent:ID',
                 Name: field.Name,
                 Type: 'Output',
-                ValueType: this.MapFieldTypeToValueType(field.Type),
+                ValueType: this.mapFieldTypeToValueType(field.Type),
                 IsArray: false,
                 IsRequired: false,
                 Description: field.Description || `${field.DisplayName || field.Name} value from the retrieved record`,
@@ -419,26 +460,100 @@ export class ActionMetadataGenerator {
         };
     }
 
-    private BuildStandardResultCodes(verb: IntegrationActionVerb): ActionResultCodeRecord[] {
+    private buildStandardResultCodes(verb: IntegrationActionVerb): ActionResultCodeRecord[] {
         const codes: ActionResultCodeRecord[] = [
-            { fields: { ActionID: '@parent:ID', ResultCode: 'SUCCESS', IsSuccess: true, Description: `${verb} operation completed successfully` } },
-            { fields: { ActionID: '@parent:ID', ResultCode: 'EXECUTOR_ERROR', IsSuccess: false, Description: 'Internal executor error' } },
+            this.buildResultCode('SUCCESS', true, `${verb} operation completed successfully`),
+            this.buildResultCode('EXECUTOR_ERROR', false, 'Internal executor error'),
         ];
 
         if (verb === 'Get') {
-            codes.push({ fields: { ActionID: '@parent:ID', ResultCode: 'NOT_FOUND', IsSuccess: false, Description: 'Record not found' } });
+            codes.push(this.buildResultCode('NOT_FOUND', false, 'Record not found'));
         }
         if (verb === 'Create' || verb === 'Update' || verb === 'Delete' || verb === 'Upsert') {
-            codes.push({ fields: { ActionID: '@parent:ID', ResultCode: `${verb.toUpperCase()}_FAILED`, IsSuccess: false, Description: `${verb} operation failed` } });
-            codes.push({ fields: { ActionID: '@parent:ID', ResultCode: 'NOT_SUPPORTED', IsSuccess: false, Description: `${verb} not supported by this connector` } });
+            codes.push(this.buildResultCode(`${verb.toUpperCase()}_FAILED`, false, `${verb} operation failed`));
+            codes.push(this.buildResultCode('NOT_SUPPORTED', false, `${verb} not supported by this connector`));
         }
 
         return codes;
     }
 
+    private buildResultCode(resultCode: string, isSuccess: boolean, description: string): ActionResultCodeRecord {
+        return {
+            primaryKey: this.newPrimaryKey(),
+            fields: { ActionID: '@parent:ID', ResultCode: resultCode, IsSuccess: isSuccess, Description: description },
+        };
+    }
+
+    // ─── Primary Keys ────────────────────────────────────────────────
+
+    /** A new primary key, upper-case like the IDs elsewhere in MJ metadata. */
+    private newPrimaryKey(): MetadataPrimaryKey {
+        return { ID: Uuidv4().toUpperCase() };
+    }
+
+    /**
+     * Gives each generated record the ID its counterpart had in the previous output, so a
+     * regenerated file updates rather than duplicates. An ID is never handed out twice: if two
+     * generated records match the same existing one, the second keeps its new ID.
+     */
+    private reuseExistingKeys(actions: ActionRecord[], existing: ExistingActionRecord[]): void {
+        if (existing.length === 0) return;
+        const used = new UUIDSet();
+        const existingActions = this.indexByKey(existing, r => this.textField(r, 'Name'));
+        for (const action of actions) {
+            const previous = existingActions.get(this.textField(action, 'Name'));
+            this.reuseKey(action, previous, used);
+            if (!previous) continue;
+            const related = previous.relatedEntities ?? {};
+            this.reuseKeysForChildren(action.relatedEntities['MJ: Action Params'], related['MJ: Action Params'] ?? [],
+                r => `${this.textField(r, 'Name')}|${this.textField(r, 'Type')}`, used);
+            this.reuseKeysForChildren(action.relatedEntities['MJ: Action Result Codes'], related['MJ: Action Result Codes'] ?? [],
+                r => this.textField(r, 'ResultCode'), used);
+        }
+    }
+
+    private reuseKeysForChildren(
+        generated: Array<{ fields: Record<string, unknown>; primaryKey: MetadataPrimaryKey }>,
+        existing: ExistingMetadataRecord[],
+        naturalKey: (record: ExistingMetadataRecord) => string,
+        used: UUIDSet
+    ): void {
+        const byKey = this.indexByKey(existing, naturalKey);
+        for (const record of generated) {
+            this.reuseKey(record, byKey.get(naturalKey(record)), used);
+        }
+    }
+
+    /** Copies the previous record's ID onto the generated one, unless it is missing or already taken. */
+    private reuseKey(
+        record: { primaryKey: MetadataPrimaryKey },
+        previous: ExistingMetadataRecord | undefined,
+        used: UUIDSet
+    ): void {
+        const previousID = previous?.primaryKey?.ID?.trim();
+        if (!previousID || used.Has(previousID)) return;
+        record.primaryKey = { ID: previousID };
+        used.Add(previousID);
+    }
+
+    /** First record per natural key; records with an empty key are skipped. */
+    private indexByKey<T extends ExistingMetadataRecord>(records: T[], naturalKey: (record: T) => string): Map<string, T> {
+        const index = new Map<string, T>();
+        for (const record of records) {
+            const key = naturalKey(record);
+            if (key && !index.has(key)) index.set(key, record);
+        }
+        return index;
+    }
+
+    private textField(record: ExistingMetadataRecord, field: string): string {
+        const value = record.fields?.[field];
+        return typeof value === 'string' ? value : '';
+    }
+
     // ─── .mj-sync.json ──────────────────────────────────────────────
 
-    private BuildSyncConfig(): Record<string, unknown> {
+    private buildSyncConfig(): Record<string, unknown> {
         return {
             entity: 'MJ: Actions',
             filePattern: '**/.*.json',
@@ -479,7 +594,7 @@ export class ActionMetadataGenerator {
 
     // ─── Category Generation ─────────────────────────────────────────
 
-    private BuildCategoryRecords(config: ActionGeneratorConfig): CategoryRecord[] {
+    private buildCategoryRecords(config: ActionGeneratorConfig): CategoryRecord[] {
         if (config.CreateCategory === false) return [];
 
         const fields: Record<string, unknown> = {
@@ -497,7 +612,7 @@ export class ActionMetadataGenerator {
     // ─── Helpers ─────────────────────────────────────────────────────
 
     /** Converts a field data type to an ActionParam ValueType */
-    private MapFieldTypeToValueType(fieldType: string): string {
+    private mapFieldTypeToValueType(fieldType: string): string {
         switch (fieldType.toLowerCase()) {
             case 'boolean':
             case 'number':
@@ -518,7 +633,7 @@ export class ActionMetadataGenerator {
     }
 
     /** Converts a snake_case or lowercase name to a human-readable form */
-    private Humanize(name: string): string {
+    private humanize(name: string): string {
         return name
             .replace(/_/g, ' ')
             .replace(/([a-z])([A-Z])/g, '$1 $2')

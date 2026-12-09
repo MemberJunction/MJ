@@ -1,0 +1,298 @@
+import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
+import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { ResourceData } from '@memberjunction/core-entities';
+import { LogError } from '@memberjunction/core';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+  GraphQLDataProvider,
+  GraphQLMeetingClient,
+  type MeetingInfo,
+} from '@memberjunction/graphql-dataprovider';
+import type { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
+
+/** An error the meeting room reports (its `ErrorOccurred` output). `emit`'s parameter is optional, so drop `undefined`. */
+type LiveRoomError = NonNullable<Parameters<MJLiveKitRoomComponent['ErrorOccurred']['emit']>[0]>;
+
+/**
+ * Meetings Resource — multi-party scheduled and ad-hoc meeting hub in Explorer (the Meet app's "Meetings").
+ *
+ * Coordinates:
+ * - Meeting list view (`mj-meeting-list`)
+ * - Scheduling / editing form (`mj-meeting-schedule-form`)
+ * - Pre-join lobby with AV checks & dial-in info (`mj-meeting-lobby`)
+ * - Active multi-party call (`mj-livekit-agent-room` in join mode)
+ *
+ * When the host or a co-host joins a meeting that is not yet `Live`, it calls `StartMeeting` first: the server marks
+ * the meeting `Live` and brings its agent participants into the room. In the room, the host's "End meeting for
+ * everyone" ends the meeting (`EndMeeting`), not only the LiveKit room.
+ *
+ * Registered via `@RegisterClass(BaseResourceComponent, 'MeetingsResource')`.
+ */
+@RegisterClass(BaseResourceComponent, 'MeetingsResource')
+@Component({
+  standalone: false,
+  selector: 'mj-meetings-resource',
+  template: `
+    @switch (Phase) {
+      @case ('live') {
+        <div class="mj-mtg-live-container">
+          <mj-livekit-agent-room
+            class="mj-mtg-room"
+            Mode="join"
+            [RoomName]="LiveRoomName"
+            [Provider]="ProviderToUse"
+            [StartWithMicrophone]="StartWithMic"
+            [StartWithCamera]="StartWithCam"
+            [ShowAgentState]="true"
+            [EnableLayoutSwitcher]="true"
+            [EnableLeaveControl]="true"
+            [EnableEndForAll]="IsHostOrCoHost"
+            [MeetingID]="IsHostOrCoHost ? ActiveMeeting?.ID ?? null : null"
+            (ErrorOccurred)="OnLiveRoomError($event)"
+            (Disconnected)="OnLiveRoomLeft()"
+          ></mj-livekit-agent-room>
+        </div>
+      }
+      @case ('lobby') {
+        @if (ActiveMeeting) {
+          <div class="mj-mtg-resource-wrapper">
+            <button type="button" class="mj-mtg-back-btn" (click)="OnLobbyCancelled()">
+              <i class="fa-solid fa-arrow-left"></i> Back to Meetings
+            </button>
+            @if (StartError) {
+              <mj-alert Variant="error" Title="The meeting could not start" [Message]="StartError" [Dismissible]="true"></mj-alert>
+            }
+            <mj-meeting-lobby
+              [Meeting]="ActiveMeeting"
+              [Provider]="ProviderToUse"
+              (JoinConfirmed)="OnJoinConfirmed($event)"
+              (Cancelled)="OnLobbyCancelled()"
+            ></mj-meeting-lobby>
+          </div>
+        }
+      }
+      @case ('schedule') {
+        <div class="mj-mtg-resource-wrapper">
+          <button type="button" class="mj-mtg-back-btn" (click)="OnScheduleCancelled()">
+            <i class="fa-solid fa-arrow-left"></i> Back to Meetings
+          </button>
+          <mj-meeting-schedule-form
+            [Provider]="ProviderToUse"
+            [Meeting]="EditingMeeting || undefined"
+            (MeetingSaved)="OnMeetingSaved($event)"
+            (Cancelled)="OnScheduleCancelled()"
+          ></mj-meeting-schedule-form>
+        </div>
+      }
+      @default {
+        <div class="mj-mtg-resource-wrapper">
+          @if (EndError) {
+            <mj-alert Variant="error" Title="The meeting did not end" [Message]="EndError" [Dismissible]="true"></mj-alert>
+          }
+          <mj-meeting-list
+            [Provider]="ProviderToUse"
+            (JoinMeeting)="OnJoinMeetingFromList($event)"
+            (ScheduleRequested)="OnScheduleRequested()"
+            (EditMeetingRequested)="OnEditMeetingRequested($event)"
+          ></mj-meeting-list>
+        </div>
+      }
+    }
+  `,
+  styles: [
+    `
+      :host {
+        display: block;
+        height: 100%;
+        overflow-y: auto;
+        background: var(--mj-bg-page, #f8fafc);
+      }
+      .mj-mtg-resource-wrapper {
+        padding: var(--mj-space-4, 16px);
+      }
+      .mj-mtg-live-container {
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+      .mj-mtg-room {
+        display: block;
+        height: 100%;
+      }
+      .mj-mtg-back-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        border: none;
+        background: none;
+        color: var(--mj-brand-primary, #0076b6);
+        font-size: 0.875rem;
+        font-weight: 500;
+        cursor: pointer;
+        padding: 8px 12px;
+        margin-bottom: 12px;
+        border-radius: 6px;
+      }
+      .mj-mtg-back-btn:hover {
+        background: rgba(0, 118, 182, 0.08);
+      }
+    `,
+  ],
+})
+export class MeetingsResource extends BaseResourceComponent implements OnInit {
+  private readonly cdr = inject(ChangeDetectorRef);
+  public Phase: 'list' | 'schedule' | 'lobby' | 'live' = 'list';
+  public ActiveMeeting: MeetingInfo | null = null;
+  public EditingMeeting: MeetingInfo | null = null;
+  public LiveRoomName: string = '';
+  public StartWithMic: boolean = true;
+  public StartWithCam: boolean = false;
+  /** Why the last attempt to start the meeting on join failed, shown in the lobby. */
+  public StartError: string | null = null;
+  /** Why the last "End meeting for everyone" failed, shown on the list the user returns to. */
+  public EndError: string | null = null;
+  /** True while the host's join is starting the meeting. A second Join is ignored until it settles. */
+  public Starting = false;
+
+  /**
+   * Whether the signed-in user is the active meeting's host or a co-host. Decides whether joining starts the meeting
+   * and whether "End meeting for everyone" is offered. The server checks the same rule again on `StartMeeting` and
+   * `EndMeeting`; this copy only shapes the UI.
+   */
+  public get IsHostOrCoHost(): boolean {
+    const meeting = this.ActiveMeeting;
+    const userID = this.ProviderToUse?.CurrentUser?.ID;
+    if (!meeting || !userID) {
+      return false;
+    }
+    if (UUIDsEqual(meeting.HostUserID, userID)) {
+      return true;
+    }
+    return (meeting.Participants ?? []).some((p) => (p.Role === 'Host' || p.Role === 'CoHost') && UUIDsEqual(p.UserID, userID));
+  }
+
+  override ngOnInit(): void {
+    super.ngOnInit();
+    void this.initialize();
+  }
+
+  private async initialize(): Promise<void> {
+    const config = this.Data?.Configuration as { MeetingID?: string } | undefined;
+    const initialMeetingId = config?.MeetingID || this.Data?.ResourceRecordID;
+    if (initialMeetingId) {
+      try {
+        const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
+        const meeting = await client.GetMeeting(initialMeetingId);
+        if (meeting) {
+          this.ActiveMeeting = meeting;
+          this.Phase = 'lobby';
+        }
+      } catch (err) {
+        console.warn('MeetingsResource: unable to resolve initial meeting deep-link', err);
+      }
+    }
+    this.NotifyLoadComplete();
+  }
+
+  public OnScheduleRequested(): void {
+    this.EditingMeeting = null;
+    this.Phase = 'schedule';
+  }
+
+  public OnEditMeetingRequested(meeting: MeetingInfo): void {
+    this.EditingMeeting = meeting;
+    this.Phase = 'schedule';
+  }
+
+  public OnMeetingSaved(meeting: MeetingInfo): void {
+    this.ActiveMeeting = meeting;
+    this.EditingMeeting = null;
+    this.Phase = 'lobby';
+  }
+
+  public OnScheduleCancelled(): void {
+    this.EditingMeeting = null;
+    this.Phase = 'list';
+  }
+
+  public OnJoinMeetingFromList(meeting: MeetingInfo): void {
+    this.EndError = null;
+    this.ActiveMeeting = meeting;
+    this.Phase = 'lobby';
+  }
+
+  public async OnJoinConfirmed(prefs: { startWithAudio: boolean; startWithVideo: boolean }): Promise<void> {
+    if (this.Starting) {
+      return;
+    }
+    this.StartError = null;
+    try {
+      if (!(await this.startMeetingIfHost())) {
+        return;
+      }
+      this.StartWithMic = prefs.startWithAudio;
+      this.StartWithCam = prefs.startWithVideo;
+      this.LiveRoomName = this.ActiveMeeting?.RoomName || '';
+      this.Phase = 'live';
+    } finally {
+      // The GraphQL reply arrives outside change detection, so the lobby would stay on screen without this.
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Starts the active meeting when the host or a co-host joins it before it is `Live`. Returns `false`, with
+   * {@link StartError} set, when the start fails; the caller then stays in the lobby.
+   */
+  private async startMeetingIfHost(): Promise<boolean> {
+    const meeting = this.ActiveMeeting;
+    if (!meeting || meeting.Status === 'Live' || !this.IsHostOrCoHost) {
+      return true;
+    }
+    this.Starting = true;
+    this.cdr.markForCheck();
+    try {
+      const result = await new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance).StartMeeting(meeting.ID);
+      if (!result.Success) {
+        this.StartError = result.ErrorMessage || 'The server did not say why.';
+        LogError(`MeetingsResource: StartMeeting failed for meeting ${meeting.ID}: ${this.StartError}`);
+        return false;
+      }
+      this.ActiveMeeting = result.Meeting ?? meeting;
+      return true;
+    } finally {
+      this.Starting = false;
+    }
+  }
+
+  public OnLobbyCancelled(): void {
+    this.StartError = null;
+    this.ActiveMeeting = null;
+    this.Phase = 'list';
+  }
+
+  /**
+   * Keeps a failed "End meeting for everyone" for the list: the room still disconnects the user, so without this the
+   * meeting would stay Live with nothing on screen saying so. Other room errors are the room's own to show.
+   */
+  public OnLiveRoomError(error: LiveRoomError): void {
+    if (error.Kind === 'end-meeting') {
+      this.EndError = error.Message;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnLiveRoomLeft(): void {
+    this.LiveRoomName = '';
+    this.ActiveMeeting = null;
+    this.Phase = 'list';
+  }
+
+  async GetResourceDisplayName(_data: ResourceData): Promise<string> {
+    return this.ActiveMeeting?.Title || 'Meetings';
+  }
+
+  async GetResourceIconClass(_data: ResourceData): Promise<string> {
+    return 'fa-solid fa-calendar-users';
+  }
+}

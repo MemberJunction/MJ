@@ -1,81 +1,187 @@
 <!--
-  Entity-agnostic model-prediction panel. Renders NOTHING unless the current
-  record's entity has active scoring bindings (HasPredictions gate). Driven
-  entirely by metadata — no entity-specific or domain-specific markup.
+  Entity-agnostic model-prediction panel (§5.8.5). Renders NOTHING unless the record has a prediction the user is
+  authorized to see, a pipeline feature value, or a failed read (shown with its reason). Driven entirely by Feature
+  Values and binding metadata.
 -->
-@if (HasPredictions) {
+@if (HasContent) {
   <mj-collapsible-panel
       SectionKey="modelPredictions"
+      [Order]="DisplayOrder"
       SectionName="Model Predictions"
       Icon="fa-solid fa-wand-magic-sparkles"
       [Form]="FormComponent"
       [FormContext]="FormContext"
       [BadgeCount]="Cards.length">
 
-    <div class="mpp-cards">
-      @for (card of Cards; track card.bindingId) {
-        <div class="mpp-card">
+    @if (LoadError) {
+      <div class="mpp-load-error" data-testid="ps-prediction-load-error" role="alert">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+        <span>{{ LoadError }}</span>
+      </div>
+    }
 
-          <!-- Header: label + provenance -->
-          <div class="mpp-card-head">
-            <div class="mpp-label">{{ card.label }}</div>
-            <div class="mpp-provenance">
-              <i class="fa-solid fa-diagram-project mpp-prov-icon" aria-hidden="true"></i>
-              <span>{{ card.provenance }}</span>
-              @if (card.lastScored) {
-                <span class="mpp-dot" aria-hidden="true">·</span>
-                <span class="mpp-scored">Scored {{ card.lastScored }}</span>
-              }
-            </div>
-          </div>
+    @if (Cards.length > 0) {
+      <div class="mpp-cards">
+        @for (card of Cards; track card.BindingID) {
+          <div class="mpp-card" data-testid="ps-prediction-card" [attr.data-binding-id]="card.BindingID">
 
-          <!-- Value -->
-          <div class="mpp-value-row">
-            <span class="mpp-value" [class.mpp-value-muted]="card.displayValue === '—'">
-              {{ card.displayValue }}
-            </span>
-          </div>
-
-          <!-- Probability gauge — neutral 3-band tercile. No moral direction. -->
-          @if (card.isProbability) {
-            <div class="mpp-gauge" role="img"
-                 [attr.aria-label]="card.label + ' ' + card.displayValue + ', ' + card.band + ' band'">
-              <div class="mpp-gauge-track">
-                <div class="mpp-gauge-fill"
-                     [class.mpp-band-low]="card.band === 'low'"
-                     [class.mpp-band-mid]="card.band === 'mid'"
-                     [class.mpp-band-high]="card.band === 'high'"
-                     [style.width.%]="card.gaugePct"></div>
-              </div>
-              <div class="mpp-gauge-scale">
-                <span>0%</span>
-                <span>50%</span>
-                <span>100%</span>
-              </div>
-            </div>
-          }
-
-          <!-- Top drivers (feature importance) — omitted cleanly when unavailable -->
-          @if (card.drivers.length > 0) {
-            <div class="mpp-drivers">
-              <div class="mpp-drivers-title">
-                <i class="fa-solid fa-ranking-star" aria-hidden="true"></i>
-                Top drivers
-              </div>
-              @for (driver of card.drivers; track driver.name) {
-                <div class="mpp-driver">
-                  <span class="mpp-driver-name" [title]="driver.name">{{ driver.name }}</span>
-                  <span class="mpp-driver-bar-track">
-                    <span class="mpp-driver-bar-fill" [style.width.%]="driver.relativePct"></span>
-                  </span>
+            <div class="mpp-card-head">
+              <div class="mpp-head-left">
+                <div class="mpp-label">{{ card.Label }}</div>
+                <div class="mpp-provenance">
+                  <i class="fa-solid fa-diagram-project mpp-prov-icon" aria-hidden="true"></i>
+                  <span>{{ card.Provenance }}</span>
+                  @if (card.LastScored) {
+                    <span class="mpp-dot" aria-hidden="true">·</span>
+                    <span class="mpp-scored">Scored {{ card.LastScored }}</span>
+                  }
                 </div>
+              </div>
+            </div>
+
+            <div class="mpp-value-row">
+              <span class="mpp-value" data-testid="ps-prediction-value" [class.mpp-value-muted]="card.DisplayValue === '—'">
+                {{ card.DisplayValue }}
+              </span>
+              @if (card.StatusLabel) {
+                <span class="mpp-status-badge" [class]="'mpp-status-badge mpp-badge-' + card.BadgeColor">
+                  @if (card.BadgeIcon) {
+                    <i [class]="'fa-solid ' + card.BadgeIcon" aria-hidden="true"></i>
+                  }
+                  <span>{{ card.StatusLabel }}</span>
+                </span>
               }
             </div>
-          }
 
+            @if (card.Class) {
+              <div class="mpp-class" data-testid="ps-prediction-class">
+                Predicted <strong>{{ card.Class }}</strong>
+                @if (card.ClassProbability) {
+                  <span class="mpp-muted">({{ card.ClassProbability }})</span>
+                }
+              </div>
+            }
+
+            @if (card.Kind === 'probability') {
+              <div class="mpp-gauge" role="img" [attr.aria-label]="card.Label + ' ' + card.DisplayValue + (card.StatusLabel ? ', ' + card.StatusLabel : '')">
+                <div class="mpp-gauge-track">
+                  <div [class]="'mpp-gauge-fill mpp-color-' + card.BadgeColor" [style.width.%]="card.GaugePct"></div>
+                </div>
+                <div class="mpp-gauge-scale">
+                  <span>0%</span>
+                  <span>50%</span>
+                  <span>100%</span>
+                </div>
+              </div>
+            }
+
+            @if (card.Classes.length > 2) {
+              <div class="mpp-classes">
+                @for (c of card.Classes; track c.Class) {
+                  <div class="mpp-driver">
+                    <span class="mpp-driver-name" [title]="c.Class">{{ c.Class }} · {{ c.Pct }}%</span>
+                    <span class="mpp-driver-bar-track"><span class="mpp-driver-bar-fill" [style.width.%]="c.Pct"></span></span>
+                  </div>
+                }
+              </div>
+            }
+
+            @if (card.Drivers.length > 0) {
+              <div class="mpp-drivers" data-testid="ps-prediction-drivers">
+                <div class="mpp-drivers-title">
+                  <i class="fa-solid fa-ranking-star" aria-hidden="true"></i>
+                  Why this record
+                </div>
+                @for (driver of card.Drivers; track driver.Name) {
+                  <div class="mpp-driver">
+                    <span class="mpp-driver-name" [title]="driver.Name + (driver.RaisesAdverse ? ': raises' : ': lowers')">
+                      <i [class]="driver.RaisesAdverse ? 'fa-solid fa-arrow-up mpp-up' : 'fa-solid fa-arrow-down mpp-down'" aria-hidden="true"></i>
+                      {{ driver.Name }}
+                    </span>
+                    <span class="mpp-driver-bar-track">
+                      <span class="mpp-driver-bar-fill" [style.width.%]="driver.RelativePct"></span>
+                    </span>
+                  </div>
+                }
+              </div>
+            }
+
+            @if (card.History.length > 0) {
+              <div class="mpp-history">
+                <div class="mpp-drivers-title">
+                  <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                  History
+                </div>
+                <svg class="mpp-sparkline" viewBox="-4 -4 108 108" preserveAspectRatio="none" role="img" [attr.aria-label]="card.Label + ' history, ' + card.History.length + ' values'">
+                  @if (card.History.length > 1) {
+                    <polyline class="mpp-sparkline-line" [attr.points]="card.SparklinePoints"></polyline>
+                  }
+                  @for (p of card.History; track p.ID) {
+                    <circle class="mpp-sparkline-point" data-testid="ps-prediction-history-point" [attr.cx]="p.X" [attr.cy]="p.Y" r="3">
+                      <title>{{ p.AsOf }}: {{ p.Display }}</title>
+                    </circle>
+                  }
+                </svg>
+              </div>
+            }
+
+            <div class="mpp-lineage" data-testid="ps-prediction-lineage">
+              @if (card.Lineage.Source === 'Model') {
+                <span>Model v{{ card.Lineage.ModelVersion || '?' }}</span>
+                @if (card.Lineage.ScoringRunID) {
+                  <span class="mpp-dot" aria-hidden="true">·</span>
+                  <span>scoring run {{ card.Lineage.ScoringRunID }}</span>
+                }
+              } @else {
+                <span>Entered by a person</span>
+              }
+              @if (card.Lineage.AsOf) {
+                <span class="mpp-dot" aria-hidden="true">·</span>
+                <span>as of {{ card.Lineage.AsOf }}</span>
+              }
+              @if (card.Lineage.InTraining) {
+                <span class="mpp-dot" aria-hidden="true">·</span>
+                <span class="mpp-optimistic">
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                  this record was in the training set, so the score is optimistic
+                </span>
+              }
+            </div>
+          </div>
+        }
+      </div>
+    }
+
+    @if (DerivedValues.length > 0) {
+      <div class="mpp-derived" data-testid="ps-derived-values">
+        <div class="mpp-drivers-title">
+          <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+          Derived values
         </div>
-      }
-    </div>
+        @for (v of DerivedValues; track v.Key) {
+          <div class="mpp-derived-row">
+            <div class="mpp-derived-head">
+              <span class="mpp-derived-name">{{ v.FeatureName }}</span>
+              <span class="mpp-derived-value" [class.mpp-value-muted]="!v.HasValue">{{ v.DisplayValue }}</span>
+            </div>
+            <div class="mpp-derived-meta">
+              <span>{{ v.Pipeline }}@if (v.PipelineVersion !== null) { v{{ v.PipelineVersion }}}</span>
+              @if (ConfidencePct(v); as pct) {
+                <span class="mpp-dot" aria-hidden="true">·</span>
+                <span>confidence {{ pct }}</span>
+              }
+              @if (v.Source === 'Human') {
+                <span class="mpp-dot" aria-hidden="true">·</span>
+                <span>entered by a person</span>
+              }
+            </div>
+            @if (v.Reasoning) {
+              <div class="mpp-derived-reasoning">{{ v.Reasoning }}</div>
+            }
+          </div>
+        }
+      </div>
+    }
 
   </mj-collapsible-panel>
 }

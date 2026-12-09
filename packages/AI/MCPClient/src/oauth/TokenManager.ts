@@ -9,7 +9,7 @@
 
 import { Metadata, RunView, UserInfo, LogError, LogStatus, BaseEntity, CompositeKey, IMetadataProvider } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { DescribeTokenEndpointFailure } from '@memberjunction/global';
+import { DescribeTokenEndpointFailure, UserScopedCacheKey } from '@memberjunction/global';
 import type {
     OAuthTokenSet,
     OAuthTokenResponse,
@@ -17,7 +17,7 @@ import type {
     OAuthClientRegistration
 } from './types.js';
 import { OAuthErrorMessages } from './ErrorMessages.js';
-import { getOAuthAuditLogger } from './OAuthAuditLogger.js';
+import { GetOAuthAuditLogger } from './OAuthAuditLogger.js';
 
 /** Entity name for OAuth tokens */
 const ENTITY_OAUTH_TOKENS = 'MJ: O Auth Tokens';
@@ -58,7 +58,10 @@ export class TokenManager {
     /** Locks for concurrent refresh protection */
     private readonly refreshLocks: Map<string, Promise<TokenRefreshResult>> = new Map();
 
-    /** In-memory token cache for faster access */
+    /**
+     * In-memory token cache, keyed by connection and user (see {@link cacheKey}), so a hit for one
+     * user never skips another user's own lookup and credential-access audit.
+     */
     private readonly tokenCache: Map<string, OAuthTokenSet> = new Map();
 
     constructor(expirationThresholdSeconds = DEFAULT_EXPIRATION_THRESHOLD_SECONDS) {
@@ -75,7 +78,7 @@ export class TokenManager {
      * @param tokens - Token set to store
      * @param contextUser - User context
      */
-    public async storeTokens(
+    public async StoreTokens(
         connectionId: string,
         tokens: OAuthTokenSet,
         contextUser: UserInfo,
@@ -175,14 +178,25 @@ export class TokenManager {
                 await entity.Save();
             }
 
-            // Update in-memory cache
-            this.tokenCache.set(connectionId, tokens);
+            // The connection's tokens changed: no user's cached copy is current any more
+            this.forgetConnection(connectionId);
+            this.cacheTokens(connectionId, contextUser, tokens);
 
             LogStatus(`[OAuth] Stored tokens for connection ${connectionId}`);
         } catch (error) {
             LogError(`[OAuth] Failed to store tokens: ${error}`);
             throw error;
         }
+    }
+
+    /** @deprecated Use {@link StoreTokens}. */
+    public async storeTokens(
+        connectionId: string,
+        tokens: OAuthTokenSet,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<void> {
+        return this.StoreTokens(connectionId, tokens, contextUser, provider);
     }
 
     /**
@@ -192,12 +206,13 @@ export class TokenManager {
      * @param contextUser - User context
      * @returns Token set or null if not found
      */
-    public async loadTokens(
+    public async LoadTokens(
         connectionId: string,
         contextUser: UserInfo
     ): Promise<OAuthTokenSet | null> {
         // Check in-memory cache first
-        const cached = this.tokenCache.get(connectionId);
+        const key = this.cacheKey(connectionId, contextUser);
+        const cached = key ? this.tokenCache.get(key) : undefined;
         if (cached) {
             return cached;
         }
@@ -262,7 +277,7 @@ export class TokenManager {
             };
 
             // Update in-memory cache
-            this.tokenCache.set(connectionId, tokens);
+            this.cacheTokens(connectionId, contextUser, tokens);
 
             return tokens;
         } catch (error) {
@@ -272,6 +287,14 @@ export class TokenManager {
         }
     }
 
+    /** @deprecated Use {@link LoadTokens}. */
+    public async loadTokens(
+        connectionId: string,
+        contextUser: UserInfo
+    ): Promise<OAuthTokenSet | null> {
+        return this.LoadTokens(connectionId, contextUser);
+    }
+
     /**
      * Checks if stored tokens are valid (not expired or expiring soon).
      *
@@ -279,13 +302,18 @@ export class TokenManager {
      * @param contextUser - User context
      * @returns true if tokens are valid
      */
-    public async isTokenValid(connectionId: string, contextUser: UserInfo): Promise<boolean> {
-        const tokens = await this.loadTokens(connectionId, contextUser);
+    public async IsTokenValid(connectionId: string, contextUser: UserInfo): Promise<boolean> {
+        const tokens = await this.LoadTokens(connectionId, contextUser);
         if (!tokens) {
             return false;
         }
 
-        return this.isTokenSetValid(tokens);
+        return this.IsTokenSetValid(tokens);
+    }
+
+    /** @deprecated Use {@link IsTokenValid}. */
+    public async isTokenValid(connectionId: string, contextUser: UserInfo): Promise<boolean> {
+        return this.IsTokenValid(connectionId, contextUser);
     }
 
     /**
@@ -294,11 +322,16 @@ export class TokenManager {
      * @param tokens - Token set to check
      * @returns true if valid
      */
-    public isTokenSetValid(tokens: OAuthTokenSet): boolean {
+    public IsTokenSetValid(tokens: OAuthTokenSet): boolean {
         const now = Math.floor(Date.now() / 1000);
         const threshold = now + this.expirationThresholdSeconds;
 
         return tokens.expiresAt > threshold;
+    }
+
+    /** @deprecated Use {@link IsTokenSetValid}. */
+    public isTokenSetValid(tokens: OAuthTokenSet): boolean {
+        return this.IsTokenSetValid(tokens);
     }
 
     /**
@@ -311,20 +344,20 @@ export class TokenManager {
      * @returns Valid token set
      * @throws Error if tokens cannot be obtained
      */
-    public async getValidTokens(
+    public async GetValidTokens(
         connectionId: string,
         clientRegistration: OAuthClientRegistration,
         tokenEndpoint: string,
         contextUser: UserInfo
     ): Promise<OAuthTokenSet> {
-        const tokens = await this.loadTokens(connectionId, contextUser);
+        const tokens = await this.LoadTokens(connectionId, contextUser);
 
         if (!tokens) {
             throw new Error('No tokens stored for this connection. Authorization required.');
         }
 
         // Check if tokens are still valid
-        if (this.isTokenSetValid(tokens)) {
+        if (this.IsTokenSetValid(tokens)) {
             return tokens;
         }
 
@@ -334,7 +367,7 @@ export class TokenManager {
         }
 
         // Refresh the tokens
-        const refreshResult = await this.refreshTokens(
+        const refreshResult = await this.RefreshTokens(
             connectionId,
             tokens,
             clientRegistration,
@@ -352,6 +385,16 @@ export class TokenManager {
         return refreshResult.tokens;
     }
 
+    /** @deprecated Use {@link GetValidTokens}. */
+    public async getValidTokens(
+        connectionId: string,
+        clientRegistration: OAuthClientRegistration,
+        tokenEndpoint: string,
+        contextUser: UserInfo
+    ): Promise<OAuthTokenSet> {
+        return this.GetValidTokens(connectionId, clientRegistration, tokenEndpoint, contextUser);
+    }
+
     /**
      * Refreshes tokens using the refresh token.
      *
@@ -365,7 +408,7 @@ export class TokenManager {
      * @param contextUser - User context
      * @returns Refresh result
      */
-    public async refreshTokens(
+    public async RefreshTokens(
         connectionId: string,
         currentTokens: OAuthTokenSet,
         clientRegistration: OAuthClientRegistration,
@@ -395,6 +438,17 @@ export class TokenManager {
         } finally {
             this.refreshLocks.delete(connectionId);
         }
+    }
+
+    /** @deprecated Use {@link RefreshTokens}. */
+    public async refreshTokens(
+        connectionId: string,
+        currentTokens: OAuthTokenSet,
+        clientRegistration: OAuthClientRegistration,
+        tokenEndpoint: string,
+        contextUser: UserInfo
+    ): Promise<TokenRefreshResult> {
+        return this.RefreshTokens(connectionId, currentTokens, clientRegistration, tokenEndpoint, contextUser);
     }
 
     /**
@@ -433,12 +487,12 @@ export class TokenManager {
                 };
 
                 // Store the new tokens
-                await this.storeTokens(connectionId, refreshedTokens, contextUser);
+                await this.StoreTokens(connectionId, refreshedTokens, contextUser);
 
                 LogStatus(`[OAuth] Successfully refreshed tokens for ${connectionId}`);
 
                 // Audit log: Token refreshed (T049)
-                const auditLogger = getOAuthAuditLogger();
+                const auditLogger = GetOAuthAuditLogger();
                 await auditLogger.logTokenRefreshed({
                     connectionId,
                     issuerUrl: currentTokens.issuer,
@@ -459,7 +513,7 @@ export class TokenManager {
                 // Check if error is retryable
                 if (!OAuthErrorMessages.isRetryable(errorMessage)) {
                     // Audit log: Token refresh failed (T050)
-                    const auditLogger = getOAuthAuditLogger();
+                    const auditLogger = GetOAuthAuditLogger();
                     await auditLogger.logTokenRefreshFailed({
                         connectionId,
                         issuerUrl: currentTokens.issuer,
@@ -483,7 +537,7 @@ export class TokenManager {
         }
 
         // Audit log: Token refresh failed after all retries (T050)
-        const auditLogger = getOAuthAuditLogger();
+        const auditLogger = GetOAuthAuditLogger();
         await auditLogger.logTokenRefreshFailed({
             connectionId,
             issuerUrl: currentTokens.issuer,
@@ -565,7 +619,7 @@ export class TokenManager {
      * @param connectionId - MCP Server Connection ID
      * @param contextUser - User context
      */
-    public async revokeCredentials(connectionId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
+    public async RevokeCredentials(connectionId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
         try {
             const md = provider ?? (new Metadata() as unknown as IMetadataProvider);
             const rv = RunView.FromMetadataProvider(md);
@@ -604,13 +658,13 @@ export class TokenManager {
                 }
             }
 
-            // Clear from in-memory cache
-            this.tokenCache.delete(connectionId);
+            // Clear every user's cached copy
+            this.forgetConnection(connectionId);
 
             LogStatus(`[OAuth] Revoked credentials for connection ${connectionId}`);
 
             // Audit log: Credentials revoked (T051)
-            const auditLogger = getOAuthAuditLogger();
+            const auditLogger = GetOAuthAuditLogger();
             await auditLogger.logCredentialsRevoked({
                 connectionId,
                 revokedBy: contextUser.ID
@@ -621,18 +675,51 @@ export class TokenManager {
         }
     }
 
+    /** @deprecated Use {@link RevokeCredentials}. */
+    public async revokeCredentials(connectionId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        return this.RevokeCredentials(connectionId, contextUser, provider);
+    }
+
     /**
      * Handles a refresh failure by determining if re-authorization is needed.
      *
      * @param errorMessage - The error message from the failed refresh
      * @returns Object indicating whether re-authorization is required
      */
-    public handleRefreshFailure(errorMessage: string): { requiresReauthorization: boolean; userMessage: string } {
+    public HandleRefreshFailure(errorMessage: string): { requiresReauthorization: boolean; userMessage: string } {
         const mapped = OAuthErrorMessages.mapError(errorMessage);
         return {
             requiresReauthorization: mapped.requiresReauthorization,
             userMessage: mapped.userMessage
         };
+    }
+
+    /** @deprecated Use {@link HandleRefreshFailure}. */
+    public handleRefreshFailure(errorMessage: string): { requiresReauthorization: boolean; userMessage: string } {
+        return this.HandleRefreshFailure(errorMessage);
+    }
+
+    /** The cache key for `connectionId` as loaded by `contextUser`, or null when there is no user to key on. */
+    private cacheKey(connectionId: string, contextUser: UserInfo | undefined): string | null {
+        return UserScopedCacheKey(contextUser?.ID, connectionId);
+    }
+
+    /** Caches `tokens` for this connection and user; does nothing without a user to key on. */
+    private cacheTokens(connectionId: string, contextUser: UserInfo | undefined, tokens: OAuthTokenSet): void {
+        const key = this.cacheKey(connectionId, contextUser);
+        if (key) {
+            this.tokenCache.set(key, tokens);
+        }
+    }
+
+    /** Drops every user's cached tokens for a connection. */
+    private forgetConnection(connectionId: string): void {
+        const prefix = `${connectionId}:`;
+        for (const key of [...this.tokenCache.keys()]) {
+            if (key.startsWith(prefix)) {
+                this.tokenCache.delete(key);
+            }
+        }
     }
 
     /**

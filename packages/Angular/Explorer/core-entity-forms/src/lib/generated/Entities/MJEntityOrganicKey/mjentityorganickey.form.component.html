@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="keyIdentity"
         SectionName="Key Identity"
-        Icon="fa fa-id-card"
+        Icon="fa-solid fa-id-card"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -49,7 +49,7 @@
     <mj-collapsible-panel
         SectionKey="matchingLogic"
         SectionName="Matching Logic"
-        Icon="fa fa-equals"
+        Icon="fa-solid fa-equals"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -83,7 +83,7 @@
     <mj-collapsible-panel
         SectionKey="configurationPriority"
         SectionName="Configuration & Priority"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -113,11 +113,29 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="false"
+            FieldName="Source"
+            Type="select"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -149,7 +167,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityOrganicKeyRelatedEntities"
         SectionName="Entity Organic Key Related Entities"
-        Icon="fa fa-project-diagram"
+        Icon="fa-solid fa-project-diagram"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

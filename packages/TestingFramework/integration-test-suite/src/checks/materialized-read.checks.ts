@@ -19,8 +19,8 @@
  * snapshot is FABRICATED directly (raw `CREATE TABLE` + a sentinel `INSERT` via `ctx.Pool`) with its metadata
  * (`MJ: Materialized Results` + the `MJ: Materialized Result Queries` join) seeded through `Metadata`. This is
  * fully deterministic and, via the deliberately-divergent sentinel row, the strongest possible "came from the
- * snapshot" signal. SQL-Server only: the fabrication uses `ctx.Pool` (an mssql pool), so the bundle skips
- * (skip-as-pass) when no pool is present (PostgreSQL / client transport).
+ * snapshot" signal. SQL-Server only: the fabrication uses `ctx.Pool` (an mssql pool), so the checks skip
+ * when no pool is present (PostgreSQL / client transport).
  *
  * FIXTURES: a self-contained Query Category + a template Query (`… WHERE Name = {{ marker }}`, so
  * MJQueryEntityServer auto-extracts the `marker` row-filter parameter) + its output QueryFields, a fabricated
@@ -29,7 +29,7 @@
  * RequiresMutation-gated — they always run when the bundle is selected.
  */
 import { randomUUID } from 'node:crypto';
-import { RunQuery, RunView, Metadata, LogError } from '@memberjunction/core';
+import { DatabaseProviderBase, RunQuery, RunView, Metadata, LogError } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type {
@@ -40,9 +40,10 @@ import type {
     MJMaterializedResultQueryEntity,
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, SkipCheck } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
+import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 
 /** Everything the bundle creates, held module-scoped so Teardown can clean up whatever Setup got to. */
 interface MaterializedReadFixtures {
@@ -69,14 +70,16 @@ function requireFixtures(): MaterializedReadFixtures {
 }
 
 /**
- * Fabricate the snapshot + seed its metadata. Skips (no fixtures set → checks skip-as-pass) when there is no
- * mssql pool (PostgreSQL / client transport), since the fabrication is raw T-SQL.
+ * Fabricate the snapshot + seed its metadata. Skips (no fixtures set → checks skip) when there is no
+ * server database provider (client transport). Supports both SQL Server and PostgreSQL.
  */
-export async function createMaterializedReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
-    if (!ctx.Pool) {
-        console.log(`      → materialized-read SKIPPED (no assertions will run): no mssql pool on this run path — snapshot fabrication is T-SQL only`);
+export async function CreateMaterializedReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
+    if (!(ctx.Provider instanceof DatabaseProviderBase)) {
+        console.log(`      → materialized-read SKIPPED (no assertions will run): no database provider on this run path — snapshot fabrication requires server transport`);
         return;
     }
+    const dbProvider = ctx.Provider;
+    const isPg = dbProvider.PlatformKey === 'postgresql';
     const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
     const schema = ctx.Schema ?? '__mj';
     const user = ctx.User;
@@ -100,27 +103,35 @@ export async function createMaterializedReadFixtures(ctx: IntegrationCheckContex
     // `| sqlString` so the LIVE path (negative control) renders a quoted string literal; without it the value
     // interpolates unquoted → "Invalid column name". The materialized path BINDS the value (spec-driven), so it
     // is unaffected. The `marker` parameter is still auto-extracted from the token.
-    query.SQL = `SELECT ID, Name FROM ${schema}.vwEntities WHERE Name = {{ marker | sqlString }}`;
+    query.SQL = isPg
+        ? `SELECT "ID", "Name" FROM "${schema}"."vwEntities" WHERE "Name" = {{ marker | sqlString }}`
+        : `SELECT ID, Name FROM ${schema}.vwEntities WHERE Name = {{ marker | sqlString }}`;
     query.UsesTemplate = true;
     query.Status = 'Approved';
-    if (!await query.Save()) throw new Error(`Fixture query save failed: ${query.LatestResult?.CompleteMessage}`);
+    if (!await query.Save(FixtureQuerySaveOptions())) throw new Error(`Fixture query save failed: ${query.LatestResult?.CompleteMessage}`);
     fixtures.Query = query;
 
     await QueryEngine.Instance.Config(true, user);
-    await ensureQueryMetadata(md, user, query.ID);
+    await ensureQueryMetadata(md, user, query.ID, isPg);
     await QueryEngine.Instance.Config(true, user);
 
     // 3) Fabricate the physical snapshot with the surrogate row-id the read orders by, carrying the sentinel row
     //    (a Name that does NOT exist in the live vwEntities source). ViewName points straight at this table — the
     //    read does `SELECT <cols> FROM <schema>.<ViewName>`, which works on a table just as on a wrapper view.
-    await ctx.Pool.request().query(
-        `CREATE TABLE [${schema}].[${matObject}] (` +
-        `  __mj_MaterializedRowID INT IDENTITY(1,1) NOT NULL,` +
-        `  ID UNIQUEIDENTIFIER NULL,` +
-        `  Name NVARCHAR(500) NULL` +
-        `);` +
-        `INSERT INTO [${schema}].[${matObject}] (ID, Name) VALUES ('${sentinelID}', N'${sentinel}');`
-    );
+    const ddlSql = isPg
+        ? `CREATE TABLE "${schema}"."${matObject}" (` +
+          `  "__mj_MaterializedRowID" INT GENERATED ALWAYS AS IDENTITY NOT NULL,` +
+          `  "ID" UUID NULL,` +
+          `  "Name" VARCHAR(500) NULL` +
+          `); ` +
+          `INSERT INTO "${schema}"."${matObject}" ("ID", "Name") VALUES ('${sentinelID}', '${sentinel}');`
+        : `CREATE TABLE [${schema}].[${matObject}] (` +
+          `  __mj_MaterializedRowID INT IDENTITY(1,1) NOT NULL,` +
+          `  ID UNIQUEIDENTIFIER NULL,` +
+          `  Name NVARCHAR(500) NULL` +
+          `);` +
+          `INSERT INTO [${schema}].[${matObject}] (ID, Name) VALUES ('${sentinelID}', N'${sentinel}');`;
+    await dbProvider.ExecuteSQL(ddlSql, undefined, { isMutation: true, description: 'MR: fabricate query snapshot table' }, user);
 
     // 4) The MaterializedResult (RowFilterBroad, Active) + its ReadFilterSpec matching the query's `marker` param,
     //    then the join row linking it to the query. tryBuildMaterializedQueryPlan reads these live (BypassCache).
@@ -143,12 +154,17 @@ export async function createMaterializedReadFixtures(ctx: IntegrationCheckContex
     fixtures.Link = link;
 }
 
+/** @deprecated Use {@link CreateMaterializedReadFixtures}. */
+export async function createMaterializedReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
+    return CreateMaterializedReadFixtures(ctx);
+}
+
 /**
  * Guarantee the query carries the `marker` parameter and the ID/Name output QueryFields the read plan needs.
  * Template save normally auto-extracts both; create any missing piece so the bundle is deterministic regardless
  * of the extraction path on the credential-free lane.
  */
-async function ensureQueryMetadata(md: Metadata, user: UserInfo, queryID: string): Promise<void> {
+async function ensureQueryMetadata(md: Metadata, user: UserInfo, queryID: string, isPg = false): Promise<void> {
     const q = QueryEngine.Instance.Queries.find((x) => UUIDsEqual(x.ID, queryID));
     const haveFields = new Set((q?.QueryFields ?? []).map((f) => (f.Name ?? '').toLowerCase()));
     let seq = (q?.QueryFields ?? []).length;
@@ -159,8 +175,13 @@ async function ensureQueryMetadata(md: Metadata, user: UserInfo, queryID: string
             field.Name = name;
             field.Sequence = ++seq;
             // Only f.Name is used by the materialized read plan; a generic declared type keeps the row valid.
-            field.SQLBaseType = name === 'ID' ? 'uniqueidentifier' : 'nvarchar';
-            field.SQLFullType = name === 'ID' ? 'uniqueidentifier' : 'nvarchar(500)';
+            if (isPg) {
+                field.SQLBaseType = name === 'ID' ? 'uuid' : 'character varying';
+                field.SQLFullType = name === 'ID' ? 'uuid' : 'character varying(500)';
+            } else {
+                field.SQLBaseType = name === 'ID' ? 'uniqueidentifier' : 'nvarchar';
+                field.SQLFullType = name === 'ID' ? 'uniqueidentifier' : 'nvarchar(500)';
+            }
             if (!await field.Save()) {
                 LogError(`materialized-read: could not create QueryField ${name}: ${field.LatestResult?.CompleteMessage}`);
             }
@@ -175,13 +196,16 @@ async function ensureQueryMetadata(md: Metadata, user: UserInfo, queryID: string
  * Category would leak on every run). `IsSaved` skips the row MR3 already removed; the per-delete catch handles the
  * join row the subclass deleted out from under the in-memory object.
  */
-export async function teardownMaterializedReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
+export async function TeardownMaterializedReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
     const safeDelete = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
         try { await fn(); } catch (e) { console.error(`materialized-read teardown (${label}): ${e instanceof Error ? e.message : String(e)}`); }
     };
     try {
-        if (fixtures && ctx.Pool) {
-            await ctx.Pool.request().query(`IF OBJECT_ID('[${fixtures.Schema}].[${fixtures.MatObject}]', 'U') IS NOT NULL DROP TABLE [${fixtures.Schema}].[${fixtures.MatObject}];`);
+        if (fixtures && ctx.Provider instanceof DatabaseProviderBase) {
+            const dropSql = ctx.Provider.PlatformKey === 'postgresql'
+                ? `DROP TABLE IF EXISTS "${fixtures.Schema}"."${fixtures.MatObject}";`
+                : `IF OBJECT_ID('[${fixtures.Schema}].[${fixtures.MatObject}]', 'U') IS NOT NULL DROP TABLE [${fixtures.Schema}].[${fixtures.MatObject}];`;
+            await ctx.Provider.ExecuteSQL(dropSql, undefined, { isMutation: true, description: 'MR: drop query snapshot table' }, ctx.User);
         }
         if (fixtures?.Link?.IsSaved) await safeDelete('link', () => fixtures!.Link.Delete());
         if (fixtures?.MaterializedResult?.IsSaved) await safeDelete('materializedResult', () => fixtures!.MaterializedResult.Delete());
@@ -190,6 +214,11 @@ export async function teardownMaterializedReadFixtures(ctx: IntegrationCheckCont
     } finally {
         fixtures = undefined;
     }
+}
+
+/** @deprecated Use {@link TeardownMaterializedReadFixtures}. */
+export async function teardownMaterializedReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
+    return TeardownMaterializedReadFixtures(ctx);
 }
 
 /** True when a result set contains the sentinel row (matched by its ID). */
@@ -202,7 +231,7 @@ export const MaterializedReadChecks: NamedCheck[] = [
         Id: 'materialized-read.MR1',
         Name: 'MR1: a Materialized read is served FROM THE SNAPSHOT — returns the sentinel row and RenderedSQL references materialized_<…> + the surrogate order key',
         Fn: async (ctx): Promise<void> => {
-            if (!fixtures) { console.warn('  ⚠ materialized-read.MR1 SKIPPED — no fixtures (no mssql pool on this run path).'); return; }
+            if (!fixtures) { SkipCheck('no fixtures: no mssql pool on this run path (snapshot fabrication is T-SQL only, SQL Server server transport)'); }
             const { Query, Sentinel, SentinelID } = requireFixtures();
             const rq = new RunQuery();
             const result = await rq.RunQuery({ QueryID: Query.ID, DataSource: 'Materialized', Parameters: { marker: Sentinel } }, ctx.User);
@@ -217,7 +246,7 @@ export const MaterializedReadChecks: NamedCheck[] = [
         Id: 'materialized-read.MR2',
         Name: 'MR2 (negative control): the SAME query read Live returns the sentinel NOWHERE and RenderedSQL does not reference the snapshot',
         Fn: async (ctx): Promise<void> => {
-            if (!fixtures) { console.warn('  ⚠ materialized-read.MR2 SKIPPED — no fixtures (no mssql pool on this run path).'); return; }
+            if (!fixtures) { SkipCheck('no fixtures: no mssql pool on this run path (snapshot fabrication is T-SQL only, SQL Server server transport)'); }
             const { Query, Sentinel, SentinelID } = requireFixtures();
             const rq = new RunQuery();
             const result = await rq.RunQuery({ QueryID: Query.ID, DataSource: 'Live', Parameters: { marker: Sentinel } }, ctx.User);
@@ -232,7 +261,7 @@ export const MaterializedReadChecks: NamedCheck[] = [
         Id: 'materialized-read.MR3',
         Name: 'MR3: deleting the MaterializedResult (join row present) cleans the join first — no raw FK error (reverse-direction FK cleanup)',
         Fn: async (ctx): Promise<void> => {
-            if (!fixtures) { console.warn('  ⚠ materialized-read.MR3 SKIPPED — no fixtures (no mssql pool on this run path).'); return; }
+            if (!fixtures) { SkipCheck('no fixtures: no mssql pool on this run path (snapshot fabrication is T-SQL only, SQL Server server transport)'); }
             const { MaterializedResult, Link } = requireFixtures();
             const rv = RunView.FromMetadataProvider(ctx.Provider as IMetadataProvider);
             const before = await rv.RunView<{ ID: string }>({ EntityName: 'MJ: Materialized Result Queries', ExtraFilter: `ID='${Link.ID}'`, Fields: ['ID'], ResultType: 'simple' }, ctx.User);
@@ -253,6 +282,6 @@ for (const check of MaterializedReadChecks) {
 }
 
 IntegrationCheckRegistry.Instance.RegisterLifecycle('materialized-read', {
-    Setup: async (ctx) => { await createMaterializedReadFixtures(ctx); },
-    Teardown: async (ctx) => { await teardownMaterializedReadFixtures(ctx); },
+    Setup: async (ctx) => { await CreateMaterializedReadFixtures(ctx); },
+    Teardown: async (ctx) => { await TeardownMaterializedReadFixtures(ctx); },
 });

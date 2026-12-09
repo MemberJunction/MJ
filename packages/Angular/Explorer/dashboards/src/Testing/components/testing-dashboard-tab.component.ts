@@ -62,14 +62,27 @@ interface TestAlert {
       <div class="dashboard-container">
 
         <!-- KPI Row -->
-        <div class="kpi-row">
-          @for (kpi of KpiCards; track kpi.title) {
-            <app-kpi-card [data]="kpi"></app-kpi-card>
-          }
-        </div>
+        <mj-surface class="testing-kpi-surface" Level="bare" [Frameless]="true" Padding="none" aria-label="Testing key metrics">
+          <div class="kpi-row" style="margin-bottom: 0;">
+            @for (kpi of KpiCards; track kpi.title) {
+              <mj-stat-tile
+                [Label]="kpi.title"
+                [Value]="kpi.loading ? '…' : kpi.value"
+                [IconName]="kpi.color === 'success' ? 'check' : kpi.color === 'danger' ? 'alert-triangle' : kpi.color === 'warning' ? 'alert-triangle' : 'activity'"
+                [IconTone]="kpi.color === 'danger' ? 'error' : kpi.color === 'primary' ? 'info' : kpi.color"
+                [Tone]="kpi.color === 'danger' ? 'error' : kpi.color === 'primary' ? 'neutral' : kpi.color"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                [BadgeText]="kpi.subtitle ?? null"
+                [BadgeTone]="kpi.color === 'danger' ? 'error' : kpi.color === 'primary' ? 'info' : kpi.color"
+                BadgeVariant="subtle" />
+            }
+          </div>
+        </mj-surface>
 
         <!-- Live Activity Section -->
-        <div class="live-activity-card">
+        <mj-card class="live-activity-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
           <div class="section-header">
             @if (RunningTests.length > 0) {
               <span class="live-dot"></span>
@@ -98,13 +111,13 @@ interface TestAlert {
               }
             </div>
           }
-        </div>
+        </mj-card>
 
         <!-- Lower Content: 2-column layout -->
         <div class="lower-grid">
 
           <!-- Left Column: Recent Runs -->
-          <div class="card recent-runs-card">
+          <mj-card class="card recent-runs-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
             <div class="section-header">
               <h3><i class="fa-solid fa-history"></i> Recent Runs</h3>
             </div>
@@ -127,13 +140,13 @@ interface TestAlert {
                   Title="No completed test runs found" />
               }
             </div>
-          </div>
+          </mj-card>
 
           <!-- Right Column: Suite Health + Alerts -->
           <div class="right-column">
 
             <!-- Suite Health -->
-            <div class="card suite-health-card">
+            <mj-card class="card suite-health-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
               <div class="section-header">
                 <h3><i class="fa-solid fa-heartbeat"></i> Suite Health</h3>
               </div>
@@ -152,9 +165,9 @@ interface TestAlert {
                           [style.background]="GetPassRateColor(suite.passRate)">
                         </div>
                       </div>
-                      <span class="suite-health-pct" [style.color]="GetPassRateColor(suite.passRate)">
+                      <mj-badge class="suite-health-pct" [Tone]="suite.passRate >= 80 ? 'success' : suite.passRate >= 50 ? 'warning' : 'error'" Variant="subtle" Size="xs" Pill>
                         {{ suite.passRate | number:'1.0-0' }}%
-                      </span>
+                      </mj-badge>
                     </div>
                   </div>
                 } @empty {
@@ -162,10 +175,10 @@ interface TestAlert {
                     Title="No test suites found" />
                 }
               </div>
-            </div>
+            </mj-card>
 
             <!-- Alerts -->
-            <div class="card alerts-card">
+            <mj-card class="card alerts-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
               <div class="section-header">
                 <h3><i class="fa-solid fa-triangle-exclamation"></i> Alerts</h3>
               </div>
@@ -175,7 +188,7 @@ interface TestAlert {
                     <i class="fa-solid"
                        [class.fa-arrow-trend-down]="alert.reason === 'regression'"
                        [class.fa-circle-exclamation]="alert.reason === 'low-score'"
-                       [style.color]="alert.reason === 'regression' ? '#ef4444' : '#f59e0b'">
+                       [style.color]="alert.reason === 'regression' ? 'var(--mj-status-error)' : 'var(--mj-status-warning)'">
                     </i>
                     <div class="alert-info">
                       <span class="alert-name">{{ alert.testName }}</span>
@@ -187,14 +200,16 @@ interface TestAlert {
                         }
                       </span>
                     </div>
-                    <app-test-status-badge [status]="alert.status"></app-test-status-badge>
+                    <mj-badge [Tone]="alert.reason === 'regression' ? 'error' : 'warning'" Variant="subtle" Size="xs" Pill>
+                      {{ alert.status }}
+                    </mj-badge>
                   </div>
                 } @empty {
                   <mj-empty-state Variant="success" Size="compact"
                     Title="No alerts - all tests healthy" />
                 }
               </div>
-            </div>
+            </mj-card>
 
           </div>
         </div>
@@ -587,10 +602,28 @@ interface TestAlert {
 })
 export class TestingDashboardTabComponent implements OnInit, OnDestroy {
 
-  @Input() initialState: Record<string, unknown> | null = null;
+  @Input() InitialState: Record<string, unknown> | null = null;
+
+  /** @deprecated Use {@link InitialState}. */
+  @Input() set initialState(value: Record<string, unknown> | null) {
+    this.InitialState = value;
+  }
+  /** @deprecated Use {@link InitialState}. */
+  get initialState(): Record<string, unknown> | null {
+    return this.InitialState;
+  }
   /** When true, the inner bespoke .page-header is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
-  @Output() stateChange = new EventEmitter<Record<string, unknown>>();
+  @Output() StateChange = new EventEmitter<Record<string, unknown>>();
+
+  /**
+   * @deprecated Use {@link StateChange}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (stateChange) keeps working. Must stay AFTER StateChange: class fields
+   * initialise in order, and the other way round this captures undefined.
+   */
+  @Output() stateChange = this.StateChange;
 
   private destroy$ = new Subject<void>();
 
@@ -763,50 +796,50 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
   }
 
   private buildKpiCards(kpis: TestingDashboardKPIs): KPICardData[] {
-    const trendDir = kpis.passRateTrend > 0
+    const trendDir = kpis.PassRateTrend > 0
       ? 'up' as const
-      : kpis.passRateTrend < 0
+      : kpis.PassRateTrend < 0
         ? 'down' as const
         : 'stable' as const;
 
     return [
       {
         title: 'Active Tests',
-        value: kpis.totalTestsActive,
+        value: kpis.TotalTestsActive,
         icon: 'fa-vial',
         color: 'primary',
-        subtitle: `${kpis.totalTestRuns} runs this period`
+        subtitle: `${kpis.TotalTestRuns} runs this period`
       },
       {
         title: 'Pass Rate',
-        value: `${kpis.passRateThisMonth.toFixed(1)}%`,
+        value: `${kpis.PassRateThisMonth.toFixed(1)}%`,
         icon: 'fa-check-circle',
-        color: kpis.passRateThisMonth >= 90 ? 'success' : kpis.passRateThisMonth >= 75 ? 'warning' : 'danger',
-        trend: kpis.passRateTrend !== 0 ? {
+        color: kpis.PassRateThisMonth >= 90 ? 'success' : kpis.PassRateThisMonth >= 75 ? 'warning' : 'danger',
+        trend: kpis.PassRateTrend !== 0 ? {
           direction: trendDir,
-          percentage: Math.abs(Math.round(kpis.passRateTrend * 10) / 10),
+          percentage: Math.abs(Math.round(kpis.PassRateTrend * 10) / 10),
           period: 'vs previous period'
         } : undefined
       },
       {
         title: 'Total Cost',
-        value: `$${kpis.totalCostThisMonth.toFixed(2)}`,
+        value: `$${kpis.TotalCostThisMonth.toFixed(2)}`,
         icon: 'fa-dollar-sign',
         color: 'warning',
         subtitle: 'This period'
       },
       {
         title: 'Avg Duration',
-        value: this.FormatDuration(kpis.averageDuration),
+        value: this.FormatDuration(kpis.AverageDuration),
         icon: 'fa-clock',
         color: 'info',
         subtitle: 'Per test run'
       },
       {
         title: 'Pending Review',
-        value: kpis.testsPendingReview,
+        value: kpis.TestsPendingReview,
         icon: 'fa-clipboard-check',
-        color: kpis.testsPendingReview > 10 ? 'warning' : 'success',
+        color: kpis.TestsPendingReview > 10 ? 'warning' : 'success',
         subtitle: 'Tests need feedback'
       }
     ];

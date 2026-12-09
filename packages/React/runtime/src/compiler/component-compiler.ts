@@ -13,10 +13,15 @@ import {
   ComponentError,
   RuntimeContext
 } from '../types';
-import { ComponentStyles, ComponentObject } from '@memberjunction/interactive-component-types';
+import { ComponentStyles, ComponentObject, ComponentLanguage } from '@memberjunction/interactive-component-types';
+import { ResolveBabelFilename, ResolveBabelPresetsForLanguage } from './babel-config';
 import { LibraryRegistry } from '../utilities/library-registry';
-import { LibraryLoader } from '../utilities/library-loader';
-import { unwrapLibraryComponent, unwrapLibraryComponents, unwrapAllLibraryComponents } from '../utilities/component-unwrapper';
+import {
+  FindDomSubresourceByUrl,
+  IsAllowedSubresourceUrl,
+  LibraryLoader,
+} from '../utilities/library-loader';
+import { UnwrapLibraryComponent, UnwrapLibraryComponents, UnwrapAllLibraryComponents } from '../utilities/component-unwrapper';
 import { MJComponentLibraryEntity } from '@memberjunction/core-entities';
 
 /**
@@ -49,7 +54,14 @@ export class ComponentCompiler {
    * @param config - Optional compiler configuration
    */
   constructor(config?: Partial<CompilerConfig>) {
-    this.config = { ...DEFAULT_COMPILER_CONFIG, ...config };
+    this.config = {
+      ...DEFAULT_COMPILER_CONFIG,
+      ...config,
+      babel: {
+        presets: config?.babel?.presets ?? DEFAULT_COMPILER_CONFIG.babel.presets,
+        plugins: config?.babel?.plugins ?? DEFAULT_COMPILER_CONFIG.babel.plugins,
+      },
+    };
     this.compilationCache = new Map();
   }
 
@@ -57,8 +69,13 @@ export class ComponentCompiler {
    * Sets the Babel instance to use for compilation
    * @param babel - The Babel standalone instance
    */
-  setBabelInstance(babel: any): void {
+  SetBabelInstance(babel: any): void {
     this.babelInstance = babel;
+  }
+
+  /** @deprecated Use {@link SetBabelInstance}. */
+  setBabelInstance(babel: any): void {
+    return this.SetBabelInstance(babel);
   }
 
   /**
@@ -66,13 +83,13 @@ export class ComponentCompiler {
    * @param options - Compilation options
    * @returns Promise resolving to compilation result
    */
-  async compile(options: CompileOptions): Promise<CompilationResult> {
+  async Compile(options: CompileOptions): Promise<CompilationResult> {
     const startTime = Date.now();
 
     try {
       // Check cache first if enabled
       if (this.config.cache) {
-        const cached = this.getCachedComponent(options.componentName, options.componentCode);
+        const cached = this.getCachedComponent(options.componentName, options.componentCode, options.codeLanguage);
         if (cached) {
           return {
             success: true,
@@ -115,7 +132,7 @@ export class ComponentCompiler {
 
       // Cache if enabled
       if (this.config.cache) {
-        this.cacheComponent(compiledComponent, options.componentCode);
+        this.cacheComponent(compiledComponent, options.componentCode, options.codeLanguage);
       }
 
       return {
@@ -135,6 +152,11 @@ export class ComponentCompiler {
     }
   }
 
+  /** @deprecated Use {@link Compile}. */
+  async compile(options: CompileOptions): Promise<CompilationResult> {
+    return this.Compile(options);
+  }
+
   /**
    * Transpiles JSX/React code to JavaScript
    * @param code - Source code to transpile
@@ -152,12 +174,18 @@ export class ComponentCompiler {
     }
 
     const wrappedCode = this.wrapComponentCode(code, componentName, options.libraries, options.dependencies);
+    const language: ComponentLanguage = options.codeLanguage ?? 'jsx';
+    const basePresets = options.babelPresets || this.config.babel.presets;
+    const presets = language === 'tsx'
+      ? ResolveBabelPresetsForLanguage('tsx', basePresets)
+      : basePresets;
+    const filename = ResolveBabelFilename(componentName, language);
 
     try {
       const result = this.babelInstance.transform(wrappedCode, {
-        presets: options.babelPresets || this.config.babel.presets,
+        presets,
         plugins: options.babelPlugins || this.config.babel.plugins,
-        filename: `${componentName}.jsx`,
+        filename,
         sourceMaps: this.config.sourceMaps,
         minified: this.config.minify
       });
@@ -482,9 +510,13 @@ export class ComponentCompiler {
       return loadedLibraries;
     }
 
-    // Only works in browser environment
-    if (typeof window === 'undefined') {
-      console.warn('Library loading is only supported in browser environments');
+    // CDN library loading needs a document to append <script> tags to — not merely a `window`.
+    // React Native defines `window` but has no `document`, so testing for `window` sent Hermes down
+    // the script-loading path and produced a thrown "Library 'lodash' not found" for every
+    // component that declared one. Hosts without a document supply libraries through
+    // `RuntimeContext.libraries` instead, which the factory merges either way.
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      console.warn('Library loading via CDN is only supported in environments with a DOM; relying on the runtime context for libraries');
       return loadedLibraries;
     }
 
@@ -629,8 +661,14 @@ export class ComponentCompiler {
   private async loadStyles(urls: string[]): Promise<void> {
     const loadPromises = urls.map(url => {
       return new Promise<void>((resolve) => {
-        // Check if stylesheet already exists
-        const existingLink = document.querySelector(`link[href="${url}"]`);
+        if (!IsAllowedSubresourceUrl(url)) {
+          resolve();
+          return;
+        }
+
+        // Check if stylesheet already exists via direct href attribute comparison instead of
+        // interpolating the URL into a CSS selector.
+        const existingLink = FindDomSubresourceByUrl('link', 'href', url);
         if (existingLink) {
           resolve();
           return;
@@ -659,8 +697,15 @@ export class ComponentCompiler {
    */
   private loadScript(url: string, globalName: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      // Check if script already exists
-      const existingScript = document.querySelector(`script[src="${url}"]`);
+      if (!IsAllowedSubresourceUrl(url)) {
+        reject(new Error(`Refused to load script from non-http(s) URL: ${url}`));
+        return;
+      }
+
+      // Check if script already exists. Compare src attributes directly instead of interpolating
+      // the URL into a CSS selector, where quotes/brackets in a URL would break (or redirect) the
+      // selector match.
+      const existingScript = FindDomSubresourceByUrl('script', 'src', url);
       if (existingScript) {
         // Wait for it to finish loading with exponential backoff
         let attempts = 0;
@@ -788,9 +833,9 @@ export class ComponentCompiler {
         });
 
         // Create bound versions of unwrap functions with debug flag
-        const boundUnwrapLibraryComponent = (lib: any, name: string) => unwrapLibraryComponent(lib, name, this.config.debug);
-        const boundUnwrapLibraryComponents = (lib: any, ...names: string[]) => unwrapLibraryComponents(lib, ...names, this.config.debug as any);
-        const boundUnwrapAllLibraryComponents = (lib: any) => unwrapAllLibraryComponents(lib, this.config.debug);
+        const boundUnwrapLibraryComponent = (lib: any, name: string) => UnwrapLibraryComponent(lib, name, this.config.debug);
+        const boundUnwrapLibraryComponents = (lib: any, ...names: string[]) => UnwrapLibraryComponents(lib, ...names, this.config.debug as any);
+        const boundUnwrapAllLibraryComponents = (lib: any) => UnwrapAllLibraryComponents(lib, this.config.debug);
 
         // Execute the factory creator to get the createComponent function
         let createComponentFn;
@@ -936,9 +981,9 @@ export class ComponentCompiler {
    * @param code - Component source code
    * @returns Cached component or undefined
    */
-  private getCachedComponent(componentName: string, code: string): CompiledComponent | undefined {
+  private getCachedComponent(componentName: string, code: string, codeLanguage?: ComponentLanguage): CompiledComponent | undefined {
     // Create cache key based on name AND content hash
-    const cacheKey = this.createCacheKey(componentName, code);
+    const cacheKey = this.createCacheKey(componentName, code, codeLanguage);
     return this.compilationCache.get(cacheKey);
   }
 
@@ -948,7 +993,7 @@ export class ComponentCompiler {
    * @param code - Component source code
    * @returns Cache key
    */
-  private createCacheKey(componentName: string, code: string): string {
+  private createCacheKey(componentName: string, code: string, codeLanguage?: ComponentLanguage): string {
     // Simple hash function for code content
     let hash = 0;
     for (let i = 0; i < code.length; i++) {
@@ -956,7 +1001,8 @@ export class ComponentCompiler {
       hash = ((hash << 5) - hash) + char;
       hash = hash & hash; // Convert to 32-bit integer
     }
-    return `${componentName}_${hash.toString(36)}`;
+    const langPrefix = codeLanguage === 'tsx' ? 'tsx_' : '';
+    return `${componentName}_${langPrefix}${hash.toString(36)}`;
   }
 
   /**
@@ -964,7 +1010,7 @@ export class ComponentCompiler {
    * @param component - Component to cache
    * @param code - Original source code
    */
-  private cacheComponent(component: CompiledComponent, code: string): void {
+  private cacheComponent(component: CompiledComponent, code: string, codeLanguage?: ComponentLanguage): void {
     // Enforce cache size limit
     if (this.compilationCache.size >= this.config.maxCacheSize) {
       // Remove oldest entry (first in map)
@@ -973,7 +1019,7 @@ export class ComponentCompiler {
         this.compilationCache.delete(firstKey);
     }
 
-    const cacheKey = this.createCacheKey(component.name, code);
+    const cacheKey = this.createCacheKey(component.name, code, codeLanguage);
     this.compilationCache.set(cacheKey, component);
   }
 
@@ -996,23 +1042,38 @@ export class ComponentCompiler {
   /**
    * Clears the compilation cache
    */
-  clearCache(): void {
+  ClearCache(): void {
     this.compilationCache.clear();
+  }
+
+  /** @deprecated Use {@link ClearCache}. */
+  clearCache(): void {
+    return this.ClearCache();
   }
 
   /**
    * Gets current cache size
    * @returns Number of cached components
    */
-  getCacheSize(): number {
+  GetCacheSize(): number {
     return this.compilationCache.size;
+  }
+
+  /** @deprecated Use {@link GetCacheSize}. */
+  getCacheSize(): number {
+    return this.GetCacheSize();
   }
 
   /**
    * Updates compiler configuration
    * @param config - New configuration options
    */
-  updateConfig(config: Partial<CompilerConfig>): void {
+  UpdateConfig(config: Partial<CompilerConfig>): void {
     this.config = { ...this.config, ...config };
+  }
+
+  /** @deprecated Use {@link UpdateConfig}. */
+  updateConfig(config: Partial<CompilerConfig>): void {
+    return this.UpdateConfig(config);
   }
 }

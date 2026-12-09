@@ -2,7 +2,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { QuickBooksBaseAction } from '../quickbooks-base.action';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
-import { ACCOUNTING_VERBS, ERP_INTEGRATION, erpPluginKey } from '../../../constants';
+import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../constants';
 
 /**
  * Standard transaction interface
@@ -39,7 +39,7 @@ export interface TransactionLine {
 /**
  * Action to retrieve transactions from QuickBooks Online
  */
-@RegisterClass(BaseAction, erpPluginKey(ACCOUNTING_VERBS.GetGLEntries, ERP_INTEGRATION.QuickBooksOnline))
+@RegisterClass(BaseAction, ErpPluginKey(ACCOUNTING_VERBS.GetGLEntries, ERP_INTEGRATION.QuickBooksOnline))
 @RegisterClass(BaseAction, 'GetQuickBooksTransactionsAction')
 export class GetQuickBooksTransactionsAction extends QuickBooksBaseAction {
     
@@ -167,6 +167,13 @@ export class GetQuickBooksTransactionsAction extends QuickBooksBaseAction {
         }
         if (maxAmount !== undefined) {
             conditions.push(`TotalAmt <= ${maxAmount}`);
+        }
+
+        // Document number filter (#5823): the verb's DocumentNumber, so a caller looking up one journal
+        // entry does not read a whole posting date and filter client-side.
+        const documentNumber = this.getParamValue(params.Params, 'DocumentNumber');
+        if (documentNumber !== undefined && documentNumber !== null && String(documentNumber).trim() !== '') {
+            conditions.push(`DocNumber = '${EscapeQBOString(String(documentNumber).trim())}'`);
         }
 
         // Add entity filter based on transaction type
@@ -312,4 +319,12 @@ export class GetQuickBooksTransactionsAction extends QuickBooksBaseAction {
                line.DepositLineDetail?.AccountRef?.name ||
                line.JournalEntryLineDetail?.AccountRef?.name;
     }
+}
+
+/**
+ * Escapes a value for a single-quoted string literal in the QuickBooks Online query language, where a
+ * backslash escapes the next character.
+ */
+export function EscapeQBOString(value: string): string {
+    return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }

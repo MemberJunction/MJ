@@ -77,6 +77,10 @@ Thumbs.db
 
 # Large media files
 *.mp4
+# ...except the two small generated stand-in avatars the fragmented MP4 reader tests read (made by the script beside them)
+!packages/AI/Core/src/__tests__/fixtures/avatar-standin-*.mp4
+# ...and the meeting bot's small generated lip-sync fixture (made by the script beside it)
+!packages/AI/RealtimeBridge/Providers/LiveKitNative/src/__tests__/fixtures/avatar-sync-flash-beep.mp4
 *.tiff
 *.avi
 *.flv
@@ -96,6 +100,13 @@ Thumbs.db
 # .env.* rule above and is tracked by grandfathering; this one needs the explicit
 # negation because git only ignores files it isn't already tracking.)
 !docker/workbench/.env.database.example
+!citizen-builder/.env.example
+# Same file, bundled copy: `mj agent init` copies src/init-templates/citizen-builder/ into the new
+# workspace and creates .env FROM this .env.example. Without the negation the file exists only on
+# the machine that authored it — every clean checkout (and CI) scaffolds a workspace with no .env.
+!packages/MJCLI/src/init-templates/citizen-builder/.env.example
+# Template for the gitignored docker/regression/.env.test (QUICKSTART step 2 copies it).
+!docker/regression/.env.test.example
 mj server info.txt
 member_junction_code_for_documentation.pdf
 member_junction_code_for_documentation.txt
@@ -111,6 +122,10 @@ Schema Files/
 # generated TypeDoc output — but hand-written decision records are tracked
 /docs/*
 !/docs/decisions/
+!/docs/telemetry-shareable-schema.md
+!/docs/opentelemetry-setup.md
+!/docs/limits-sweep-inventory.csv
+!/docs/limits-config-and-sweep.md
 SQL Scripts/generated/
 **/SQL Scripts/generated/
 *.old
@@ -133,7 +148,6 @@ SQL Scripts/internal_only/schema to-do.txt
 SQL Scripts/internal_only/spCreateUpdateAccountCompanyIntegration.sql
 SQL Scripts/internal_only/Trim 990 Raw Data.sql
 packages/GraphQLDataProvider/dist-browser/
-packages/MJExplorer/kendo-ui-license.txt
 build.log.json
 
 packages/Templates-Old/.angular/
@@ -168,7 +182,6 @@ packages/AI/MCPServer/build/Server.js
 sql_logging/
 .sql-log-push/
 .sql-log-watch/
-kendo-license.txt
 metadata/demo-prompt.md
 .mj-ai/
 notes.txt
@@ -184,6 +197,7 @@ report.json
 report.html
 packages/MJAPI/src/generated/class-registrations-manifest.ts
 packages/MJExplorer/src/app/generated/class-registrations-manifest.ts
+packages/MJExplorer/src/app/generated/public-pages.generated.ts
 .needs-manifest-rebuild
 
 # Test coverage output
@@ -206,6 +220,9 @@ packages/DBAutoDoc/autocare-config.json
 # Local test/credential directories
 amith-sf/
 benchmark-*/
+!packages/TestingFramework/integration-test-suite/benchmark-logs/
+!packages/TestingFramework/integration-test-suite/benchmark-logs/**
+packages/TestingFramework/integration-test-suite/benchmark-logs/benchmark-*
 Demos/sample-skip-code-fix-prompt.json
 
 # Per-run artifacts from /audit-memory-leaks
@@ -240,3 +257,27 @@ migrations/v*/*__RSU_*.sql
 # .github/scripts/stage-package-licenses.mjs. The root LICENSE is the only
 # source of truth; committing 300 copies would let them drift from it.
 packages/**/LICENSE
+
+# Terraform working directories and state (infrastructure/terraform/**)
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+
+# Standards gate finding dump (CI artifact / local --json output)
+standards-findings.json
+
+# Throwaway output of the strict-template verification config (see
+# packages/Angular/Explorer/core-entity-forms/tsconfig.stricttemplates.json)
+dist-stricttmpl/
+
+# CodeGraph local index
+.codegraph/
+
+# Local one-off verification scripts (e.g. scratch-4946-e2e.mjs). They read a local .env and
+# hard-coded test data, so they never belong in the repo.
+scratch-*.mjs
+gen-lang-client-0516550786-6a039e3b0346.json
+
+# Internal Software Factory run specs — never committed to the public MJ repo
+.mj/specs/

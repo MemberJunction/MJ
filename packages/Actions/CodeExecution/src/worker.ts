@@ -43,7 +43,8 @@
 
 import ivm from 'isolated-vm';
 import { CodeExecutionParams, CodeExecutionResult } from './types';
-import { getLibrarySource, isModuleAllowed, getAllowedModuleNames } from './libraries';
+import { GetLibrarySource, IsModuleAllowed, GetAllowedModuleNames } from './libraries';
+import { ExecuteSandboxFetch } from './networkFetch';
 
 /**
  * Message types for IPC communication with parent process
@@ -204,13 +205,80 @@ async function executeInIsolate(
             globalThis.SyntaxError = SyntaxError;
         `);
 
-        // SECURITY: Block network access via fetch() API (available in Node.js 18+)
-        // This is a global in modern Node.js and must be explicitly disabled
-        await context.eval(`
-            globalThis.fetch = () => {
-                throw new Error('Security Error: Network access via fetch() is not allowed in sandboxed code');
-            };
-        `);
+        // SECURITY: Network access is disabled by default (`networkAccess !== true`).
+        // Only when `params.networkAccess === true` do we expose an SSRF-guarded,
+        // host-mediated `fetch()` wrapper bounded by `timeoutMs` (blocking private/loopback/
+        // metadata/internal targets and re-validating redirects); otherwise `globalThis.fetch`
+        // throws a Security Error synchronously.
+        if (params.networkAccess === true) {
+            const hostFetchRef = new ivm.Reference(
+                async (url: string, initJson?: string): Promise<string> => {
+                    try {
+                        let parsedInit: RequestInit | undefined;
+                        if (initJson) {
+                            const rawInit = JSON.parse(initJson) as {
+                                method?: string;
+                                headers?: Record<string, string>;
+                                body?: string;
+                            };
+                            parsedInit = {
+                                method: rawInit.method,
+                                headers: rawInit.headers,
+                                body: rawInit.body
+                            };
+                        }
+                        const response = await ExecuteSandboxFetch(url, parsedInit, {
+                            TimeoutMs: timeoutMs,
+                            AllowedNetworkHosts: params.allowedNetworkHosts,
+                            RequireAllowlist: true
+                        });
+                        return JSON.stringify({
+                            ok: response.Ok,
+                            status: response.Status,
+                            statusText: response.StatusText,
+                            headers: response.Headers,
+                            bodyText: response.BodyText
+                        });
+                    } catch (err) {
+                        const message = err instanceof Error ? err.message : String(err);
+                        return JSON.stringify({ __fetchError: message });
+                    }
+                }
+            );
+            await jail.set('_hostFetch', hostFetchRef);
+            await context.eval(`
+                globalThis.fetch = async (url, init) => {
+                    const serializedInit = init ? JSON.stringify({
+                        method: init.method,
+                        headers: init.headers,
+                        body: init.body
+                    }) : undefined;
+                    const envelope = await _hostFetch.apply(
+                        undefined,
+                        [String(url), serializedInit],
+                        { result: { promise: true } }
+                    );
+                    const res = envelope ? JSON.parse(envelope) : null;
+                    if (!res || res.__fetchError) {
+                        throw new Error(res?.__fetchError || 'Network request failed');
+                    }
+                    return {
+                        ok: res.ok,
+                        status: res.status,
+                        statusText: res.statusText,
+                        headers: res.headers,
+                        text: async () => res.bodyText,
+                        json: async () => JSON.parse(res.bodyText)
+                    };
+                };
+            `);
+        } else {
+            await context.eval(`
+                globalThis.fetch = () => {
+                    throw new Error('Security Error: Network access via fetch() is not allowed in sandboxed code');
+                };
+            `);
+        }
 
         // ===================================================================
         // BRIDGE SETUP
@@ -329,13 +397,13 @@ async function executeInIsolate(
             }
 
             // Check if module is allowed
-            if (!isModuleAllowed(moduleName)) {
-                const allowedList = getAllowedModuleNames().join(', ');
+            if (!IsModuleAllowed(moduleName)) {
+                const allowedList = GetAllowedModuleNames().join(', ');
                 throw new Error(`Module '${moduleName}' is not available. Allowed modules: ${allowedList}`);
             }
 
             // Load the library source
-            const libSource = getLibrarySource(moduleName);
+            const libSource = GetLibrarySource(moduleName);
             if (!libSource) {
                 throw new Error(`Failed to load library '${moduleName}'`);
             }

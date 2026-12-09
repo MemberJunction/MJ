@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 
 const componentCss = readFileSync(fileURLToPath(new URL('../lib/explorer-app.component.css', import.meta.url)), 'utf8');
 const componentHtml = readFileSync(fileURLToPath(new URL('../lib/explorer-app.component.html', import.meta.url)), 'utf8');
+const componentTs = readFileSync(fileURLToPath(new URL('../lib/explorer-app.component.ts', import.meta.url)), 'utf8');
 
 describe('login surface theming contract', () => {
   it('references no primitive tokens (they do not adapt to dark mode or theming)', () => {
@@ -243,5 +244,58 @@ describe('login surface overflow contract', () => {
     expect(wrapper).not.toMatch(/justify-content:\s*center/);
     expect(ruleBody('.login-wrapper--centered .main-banner')).toContain('margin-top: auto');
     expect(ruleBody('.login-wrapper--centered .login-btn')).toContain('margin-bottom: auto');
+  });
+});
+
+/**
+ * First-paint brand overlay: the org brand's persisted CSS must be re-injected before the login
+ * screen or the shell's loading screen paints. The only code that runs that early is this
+ * component's constructor, so it must call the theme service's restore. Pinned on the source,
+ * like the login contract above: the component takes ~20 injected services and no harness
+ * here builds it with DI.
+ */
+describe('first-paint brand overlay restore', () => {
+  it('the constructor restores the persisted org brand overlay before anything renders', () => {
+    const ctor = componentTs.slice(componentTs.indexOf('  constructor('));
+    const body = ctor.slice(ctor.indexOf(') {'), ctor.indexOf('\n  }\n'));
+    // A live statement, not a substring: a commented-out call would still `toContain`.
+    expect(body).toMatch(/^\s*this\.themeService\.RestorePersistedBrandOverlay\(\);/m);
+  });
+});
+
+describe('global stylesheet and typography contract (WS4)', () => {
+  const stylesScss = readFileSync(fileURLToPath(new URL('../lib/styles.scss', import.meta.url)), 'utf8');
+  const typographyScss = readFileSync(fileURLToPath(new URL('../lib/styles/_typography.scss', import.meta.url)), 'utf8');
+  const pkgJson = JSON.parse(readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8')) as {
+    version?: string;
+    dependencies?: Record<string, string>;
+    scripts?: Record<string, string>;
+  };
+
+  it('bundles Font Awesome Free 6.7.2 from explorer-app without requiring host package.json edits', () => {
+    expect(pkgJson.dependencies?.['@fortawesome/fontawesome-free']).toBe('6.7.2');
+    expect(pkgJson.scripts?.['copy-assets']).toContain('node_modules/@fortawesome/fontawesome-free/css/all.min.css');
+    expect(pkgJson.scripts?.['copy-assets']).toContain('node_modules/@fortawesome/fontawesome-free/webfonts/*');
+    expect(stylesScss).toContain("@import './styles/fontawesome/css/all.min';");
+  });
+
+  it('imports card-grid styles alongside the other ng-ui-components primitives', () => {
+    expect(stylesScss).toContain("@import '@memberjunction/ng-ui-components/dist/lib/card-grid/card-grid';");
+  });
+
+  it('bundles @memberjunction/ui-primitives-core tokens.css and primitives.css under the @layer cascade', () => {
+    expect(pkgJson.version).toBeTruthy();
+    expect(pkgJson.dependencies?.['@memberjunction/ui-primitives-core']).toBe(pkgJson.version);
+    expect(pkgJson.scripts?.['copy-assets']).toContain('node_modules/@memberjunction/ui-primitives-core/styles/tokens.css');
+    expect(pkgJson.scripts?.['copy-assets']).toContain('node_modules/@memberjunction/ui-primitives-core/styles/primitives.css');
+    expect(stylesScss).toContain('@layer reset, tokens, primitives, components, utilities;');
+    expect(stylesScss).toContain("@import './styles/ui-primitives/tokens';");
+    expect(stylesScss).toContain("@import './styles/ui-primitives/primitives';");
+    const withoutNeutralShadowRgba = stylesScss.replace(/rgba\(\s*(?:0\s*,\s*0\s*,\s*0|255\s*,\s*255\s*,\s*255)\s*,[^)]+\)/g, '');
+    expect(withoutNeutralShadowRgba).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/);
+  });
+
+  it('binds headings to --mj-font-family-display with --mj-font-family fallback', () => {
+    expect(typographyScss).toContain('var(--mj-font-family-display, var(--mj-font-family, "Montserrat", sans-serif))');
   });
 });

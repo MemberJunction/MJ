@@ -24,8 +24,9 @@
  * @module @memberjunction/ai-prompts
  */
 
-import { AIModelConfiguration, AIPromptConfiguration, ChatParams, ChatResult, ResolveEffectiveModelConfiguration } from '@memberjunction/ai';
+import { AIModelConfiguration, AIPromptConfiguration, ChatParams, ChatResult, ChatTool, ChatToolChoice, ResolveEffectiveModelConfiguration } from '@memberjunction/ai';
 import { MJAIPromptRunEntity } from '@memberjunction/core-entities';
+import { SharedWeakMap } from './sharedWeakMap';
 
 /**
  * Which tool-calling path a run took. Derived from the entity so it tracks the column's CHECK
@@ -143,6 +144,53 @@ export function ResolveNativeToolCalling(input: NativeToolCallingGateInput): Nat
     };
 }
 
+/**
+ * The caller's tool choice, made valid for the tools going out and for the selected model.
+ *
+ * - A choice that names a tool must name one on the request; every provider rejects a forced call
+ *   to an undeclared tool. The agent forces `complete_task` on its final turn without knowing the
+ *   selected model's control flow, and under the hybrid that control tool is stripped, so the
+ *   choice becomes `'none'`: the envelope turn the hybrid owes.
+ * - A model whose catalog sets `LLM.SupportsForcedToolChoice` to `false` rejects any forced choice
+ *   (a named tool or `'required'`), so it gets `'auto'` and the prompt is what steers it.
+ *
+ * @param choice The caller's tool choice
+ * @param sentTools The tools actually on the request
+ * @param catalogConfiguration The merged catalog configuration for the selected model and vendor
+ * @returns The tool choice to send
+ */
+export function ResolveToolChoiceForRequest(
+    choice: ChatToolChoice | undefined,
+    sentTools: readonly ChatTool[] | undefined,
+    catalogConfiguration: AIModelConfiguration | null | undefined
+): ChatToolChoice | undefined {
+    if (choice === undefined || choice === 'auto' || choice === 'none') {
+        return choice;
+    }
+    if (choice !== 'required' && !(sentTools ?? []).some((t) => t.name === choice.name)) {
+        return 'none';
+    }
+    return catalogConfiguration?.LLM?.SupportsForcedToolChoice === false ? 'auto' : choice;
+}
+
+/**
+ * The decision to record on a result whose tool calls the driver read back out of a provider
+ * rejection ({@link ChatResult.ToolCallsRecovered}, Groq's `tool_use_failed` — #5847).
+ *
+ * Only a hybrid `'Native'` turn becomes `'NativeRecovered'`. A `'NativeImplicit'` turn keeps its mode,
+ * because the agent loop reads that mode to know control tools are dispatchable and that plain text
+ * ends the turn; one column cannot carry both facts. Every other result keeps the gate's decision.
+ *
+ * @param decision The gate's decision for the request
+ * @param result The result the model call returned
+ * @returns The decision to record on the result
+ */
+export function RecoveredToolCallingDecision(decision: NativeToolCallingDecision, result: ChatResult): NativeToolCallingDecision {
+    return result.ToolCallsRecovered === true && decision.mode === 'Native'
+        ? { ...decision, mode: 'NativeRecovered' }
+        : decision;
+}
+
 // =============================================================================
 // Mode recording — carrying the decision from the model call to the prompt run
 // =============================================================================
@@ -153,9 +201,18 @@ export function ResolveNativeToolCalling(input: NativeToolCallingGateInput): Nat
  * prompt runner chose is the runner's own bookkeeping and has no business on the wire contract.
  *
  * A WeakMap keyed by the request/result object is safe under concurrency — every prompt run builds
- * its own `ChatParams` — and leaks nothing, since entries disappear with the objects.
+ * its own `ChatParams` — and leaks nothing, since entries disappear with the objects. It is shared by
+ * every copy of this package ({@link SharedWeakMap}): the Loop agent type that reads `toolResults`
+ * back may come from a different copy than the runner that recorded it.
  */
-const toolCallingDecisionByObject = new WeakMap<ChatParams | ChatResult, NativeToolCallingDecision>();
+const toolCallingDecisionByObject = SharedWeakMap<ToolCallingTagTarget, NativeToolCallingDecision>('ai-prompts:toolCallingDecision');
+
+/**
+ * What a tool-calling decision can be recorded on: the request, its result, or the error a model call
+ * threw. A thrown error carries the decision so a failover error result built from it can still record
+ * which path the failed call took.
+ */
+export type ToolCallingTagTarget = ChatParams | ChatResult | Error;
 
 /**
  * Tags a request (at gate time) or a result (after a fallback) with the tool-calling mode.
@@ -175,13 +232,13 @@ export function RecordToolCallingMode(target: ChatParams | ChatResult, mode: Too
     });
 }
 
-/** Tags a request (at gate time) or a result with the gate's whole decision; the loop reads `toolResults` back. */
-export function RecordToolCallingDecision(target: ChatParams | ChatResult, decision: NativeToolCallingDecision): void {
+/** Tags a request (at gate time), a result or a thrown error with the gate's whole decision; the loop reads `toolResults` back. */
+export function RecordToolCallingDecision(target: ToolCallingTagTarget, decision: NativeToolCallingDecision): void {
     toolCallingDecisionByObject.set(target, decision);
 }
 
-/** Reads back the whole decision for a request or result, or undefined when nothing tagged it. */
-export function GetToolCallingDecision(target: ChatParams | ChatResult | null | undefined): NativeToolCallingDecision | undefined {
+/** Reads back the whole decision for a request, result or thrown error, or undefined when nothing tagged it. */
+export function GetToolCallingDecision(target: ToolCallingTagTarget | null | undefined): NativeToolCallingDecision | undefined {
     return target ? toolCallingDecisionByObject.get(target) : undefined;
 }
 

@@ -5,24 +5,45 @@ import 'reflect-metadata';
 import { Subject, firstValueFrom } from 'rxjs';
 import { AuthenticationError, AuthorizationError } from 'type-graphql';
 import sql from 'mssql';
-import { getSigningKeys, getSystemUser, getValidationOptions, verifyUserRecord, extractUserInfoFromPayload } from './auth/index.js';
+import { GetSigningKeys, GetSystemUser, GetValidationOptions, VerifyUserRecord, ExtractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
+import {
+  EvaluateTargetImpersonationEligibility,
+  ParseImpersonationKeyLabel,
+  RunWithImpersonationSession,
+  StampImpersonationSession,
+} from './auth/impersonationGuard.js';
+import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
+import {
+  EvaluateExternalEmailVerification,
+  IsInviteOnlyMode,
+} from './auth/inviteOnlyPolicy.js';
+import {
+  InviteOnlyAuthenticationError,
+  IsInviteOnlyAuthenticationError,
+} from './auth/inviteOnlyAuthError.js';
 import { TokenExpiredError, AuthProviderFactory } from '@memberjunction/auth-providers';
-import { authCache } from './cache.js';
-import { userEmailMap, apiKey, mj_core_schema } from './config.js';
-import { buildBoundaryLogPayload } from './logging/boundaryLogPayload.js';
+import { AuthCache, HashAuthToken } from './cache.js';
+import { userEmailMap, apiKey, mj_core_schema, configInfo } from './config.js';
+import { BuildPostgreSQLConnectionConfig, PostgreSQLReadOnlyPool, ResolvePostgreSQLEndpoint, ResolvePostgreSQLReadOnlyCredentials } from './postgresqlPoolSettings.js';
+import { BuildBoundaryLogPayload } from './logging/boundaryLogPayload.js';
 import { StartupLogger } from './logging/StartupLogger.js';
-import { DataSourceInfo, UserPayload } from './types.js';
+import { DataSourceInfo, ProviderInfo, UserPayload } from './types.js';
+import type { MagicLinkScopeEntry } from './auth/magicLink/types.js';
+import { ReadRequestOrigin } from './requestOrigin.js';
 import { GetReadOnlyDataSource, GetReadWriteDataSource } from './util.js';
+import { RunWithRequestSessionId, StampProviderOriginSessionId } from './requestSessionContext.js';
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
 import type { RequestHandler, Request, Response, NextFunction } from 'express';
-import { DatabaseProviderBase, UserInfo, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
+import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
-import { Metadata } from '@memberjunction/core';
+import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
+import { GenericDatabaseProvider, RunWithServerRequestCache } from '@memberjunction/generic-database-provider';
+import { Metadata, IsValidTimeZone, TIME_ZONE_HEADER } from '@memberjunction/core';
 import { IdentityClaimEngineServer } from '@memberjunction/core-entities-server';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserCache, resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 
@@ -45,7 +66,7 @@ function isDebugLogLevel(): boolean {
   if (isDebugLevelCache === undefined) {
     isDebugLevelCache = StartupLogger.resolveLevelFromConfig() === 'debug';
   }
-  return isDebugLevelCache;
+  return isDebugLevelCache || GetDiagnosticContext()?.sessionId != null;
 }
 
 const SESSION_AUDIT_TYPE = 'Session Established';
@@ -110,7 +131,7 @@ async function writeSessionAudit(args: {
     // as them silently fails the permission check (this is exactly why the built-in
     // CreateAuditLogRecord, which saves as `user`, drops guest session rows). We record
     // the real session user in UserID but write the row as the system user.
-    const writer = await getSystemUser();
+    const writer = await GetSystemUser();
     const auditType = provider.AuditLogTypes?.find(
       (t) => t?.Name?.trim().toLowerCase() === args.auditTypeName.trim().toLowerCase(),
     );
@@ -144,6 +165,28 @@ async function writeSessionAudit(args: {
   }
 }
 
+/**
+ * Logs a session whose User record is not the identity its token carries, and returns whether that
+ * is the case. Runs once per issued token (inside the session-audit dedup). A `USER_EMAIL_MAP`
+ * rewrite is reported as such; any other difference means the lookup reached another person's
+ * record. Anonymous magic-link sessions run as a synthetic principal by design and are skipped.
+ */
+function reportIdentityMismatch(loginEmail: LoginEmailResolution, sessionUser: UserInfo): boolean {
+  if (sessionUser.IsMagicLinkAnonymous || EmailsMatch(loginEmail.TokenEmail, sessionUser.Email)) {
+    return false;
+  }
+  if (loginEmail.Remapped) {
+    console.warn(
+      `[Auth] USER_EMAIL_MAP remapped login '${loginEmail.TokenEmail}' to '${loginEmail.LookupEmail}'; the session runs as user ${sessionUser.ID} (${sessionUser.Email})`,
+    );
+  } else {
+    console.warn(
+      `[Auth] Login identity '${loginEmail.TokenEmail ?? ''}' resolved to user ${sessionUser.ID} with a different email (${sessionUser.Email}); check the User records for this address`,
+    );
+  }
+  return true;
+}
+
 /** Best-effort failure audit: decodes the attempted identity, dedupes, attributes to the system user. */
 async function auditLoginFailure(
   bearerToken: string | undefined,
@@ -170,7 +213,7 @@ async function auditLoginFailure(
       return; // already logged this failing identity/token — don't let a retry loop spam
     }
     // No-arg: getSystemUser pulls from the process-global UserCache (no ConnectionPool needed here).
-    const systemUser = await getSystemUser();
+    const systemUser = await GetSystemUser();
     if (!systemUser) {
       return;
     }
@@ -203,12 +246,17 @@ async function auditLoginFailure(
 // userRecord may be a SHARED cached instance (e.g. multiple recruiters on one per-company
 // link) — mutating it would leak one session's scope to another. Non-magic-link sessions,
 // and named sessions with no resource scope, are returned untouched.
-function buildMagicLinkSessionUser(userRecord: UserInfo, payload: jwt.JwtPayload): UserInfo {
+export function BuildMagicLinkSessionUser(userRecord: UserInfo, payload: jwt.JwtPayload): UserInfo {
   if (payload['mj_magic_link'] !== true) {
     return userRecord;
   }
   const md = Metadata.Provider; // global-provider-ok: server-side magic-link session built under the server's single default provider
   const isAnon = payload['mj_anon'] === true;
+  const rawSid = payload['mj_sid'];
+  const mjSid = typeof rawSid === 'string' ? rawSid.trim() : '';
+  if (isAnon && !mjSid) {
+    throw new AuthenticationError('Anonymous magic-link session token is missing required mj_sid claim');
+  }
   const scopes = payload['mj_scopes'];
 
   // Per-session resource scope (single-resource share; multi-resource union is a follow-on).
@@ -278,6 +326,7 @@ function buildMagicLinkSessionUser(userRecord: UserInfo, payload: jwt.JwtPayload
     // Mark the session so the CurrentUser field resolver serves these synthesized roles
     // (the shared Anonymous principal holds none in the DB). See UserInfo.IsMagicLinkAnonymous.
     sessionUser.IsMagicLinkAnonymous = true;
+    sessionUser.AnonymousVisitorID = mjSid;
   }
   return sessionUser;
 }
@@ -316,7 +365,7 @@ function extractWidgetGuestContext(payload: jwt.JwtPayload): WidgetGuestContext 
 
 const verifyAsync = async (issuer: string, token: string): Promise<jwt.JwtPayload> =>
   new Promise((resolve, reject) => {
-    const options = getValidationOptions(issuer);
+    const options = GetValidationOptions(issuer);
     
     if (!options) {
       reject(new Error(`No validation options found for issuer ${issuer}`));
@@ -336,16 +385,9 @@ const verifyAsync = async (issuer: string, token: string): Promise<jwt.JwtPayloa
       verifyOptions.audience = options.audience;
     }
 
-    jwt.verify(token, getSigningKeys(issuer), verifyOptions, (err, jwt) => {
+    jwt.verify(token, GetSigningKeys(issuer), verifyOptions, (err, jwt) => {
       if (jwt && typeof jwt !== 'string' && !err) {
         const payload = jwt.payload ?? jwt;
-
-        // Per-request token confirmation — debug-only (one of the worst
-        // "constantly on" offenders on an authenticated server).
-        if (isDebugLogLevel()) {
-          const userInfo = extractUserInfoFromPayload(payload);
-          console.log(`Valid token: ${userInfo.fullName || 'Unknown'} (${userInfo.email || userInfo.preferredUsername || 'Unknown'})`);
-        }
         resolve(payload);
       } else {
         console.warn('Invalid token');
@@ -359,18 +401,18 @@ const verifyAsync = async (issuer: string, token: string): Promise<jwt.JwtPayloa
  */
 export interface RequestContext {
   /** The API endpoint path (e.g., '/graphql', '/mcp') */
-  endpoint: string;
+  endpoint: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
   /** HTTP method (e.g., 'POST', 'GET') */
-  method: string;
+  method: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
   /** GraphQL operation name if available */
-  operationName?: string;
+  operationName?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   /** Client IP address */
-  ipAddress?: string;
+  ipAddress?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   /** User-Agent header */
-  userAgent?: string;
+  userAgent?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
-export const getUserPayload = async (
+export const GetUserPayload = async (
   bearerToken: string,
   sessionId = 'default',
   dataSources: DataSourceInfo[],
@@ -388,7 +430,7 @@ export const getUserPayload = async (
     // This authenticates as the specific user who owns the API key
     if (userApiKey && userApiKey !== String(undefined)) {
       // Use system user as context for validation operations
-      const systemUser = await getSystemUser(readOnlyDataSource);
+      const systemUser = await GetSystemUser(readOnlyDataSource);
       const apiKeyEngine = GetAPIKeyEngine();
       const validationResult = await apiKeyEngine.ValidateAPIKey(
         {
@@ -406,11 +448,9 @@ export const getUserPayload = async (
       );
 
       if (validationResult.IsValid && validationResult.User && validationResult.APIKeyId) {
-        // Get the user from UserCache to ensure UserRoles is properly populated
+        // Get the user from UserCache in O(1) to ensure UserRoles is properly populated
         // The validationResult.User from APIKeyEngine doesn't include UserRoles
-        const cachedUser = UserCache.Instance.Users.find(
-          u => UUIDsEqual(u.ID, validationResult.User.ID)
-        );
+        const cachedUser = UserCache.Instance.UserByID(validationResult.User.ID);
 
         // Use cached user if available, otherwise fall back to the validation result
         const resolvedUser = cachedUser || validationResult.User;
@@ -419,8 +459,79 @@ export const getUserPayload = async (
         // very often the SHARED UserCache instance, and stamping it in place
         // leaks one session's row-filter bindings / acting context to every
         // concurrent session of the same user (same pattern as
-        // buildMagicLinkSessionUser — see sessionUserClone.ts).
+        // BuildMagicLinkSessionUser — see sessionUserClone.ts).
         const userRecord = CloneUserForSessionContext(resolvedUser);
+
+        // Inspect the validated MJ: API Keys record directly from ValidateAPIKey (single lookup),
+        // falling back to ValidateKeyByHash ONLY when a mock/older engine omits APIKey — and
+        // strictly FAIL CLOSED when the key record cannot be read so an impersonation key can
+        // NEVER fall through as an unguarded regular API key on a revoke race or failed RunView.
+        let keyEntity = validationResult.APIKey;
+        if (!keyEntity) {
+          if (!validationResult.APIKeyHash) {
+            throw new AuthenticationError('Invalid API key');
+          }
+          const keyLookup = await apiKeyEngine.ValidateKeyByHash(validationResult.APIKeyHash, systemUser);
+          if (!keyLookup?.Valid || !keyLookup.APIKey) {
+            throw new AuthenticationError('Invalid API key');
+          }
+          keyEntity = keyLookup.APIKey;
+        }
+        const rawKeyExpiryMs = keyEntity.ExpiresAt ? new Date(keyEntity.ExpiresAt).getTime() : NaN;
+        const apiKeyExpiresAtMs = Number.isFinite(rawKeyExpiryMs) ? rawKeyExpiryMs : undefined;
+
+        const parsedImpersonation = ParseImpersonationKeyLabel(keyEntity.Label);
+        let impersonationSession: UserPayload['impersonationSession'] | undefined;
+        if (parsedImpersonation) {
+          if (
+            parsedImpersonation.format === 'v1' &&
+            parsedImpersonation.targetUserId &&
+            !UUIDsEqual(parsedImpersonation.targetUserId, userRecord.ID)
+          ) {
+            throw new AuthenticationError('Invalid API key');
+          }
+
+          // Mid-session TOCTOU protection: re-verify on every request that the target user has NOT
+          // been promoted to Owner, Administrator, Developer, Integration, or User Impersonation.
+          const md = Metadata.Provider; // global-provider-ok: pre-context auth path
+          const targetRoleNames = (userRecord.UserRoles ?? [])
+            .map((ur) => (ur.Role ?? '').trim())
+            .filter(Boolean);
+          const targetRoleIds = new Set(
+            (userRecord.UserRoles ?? [])
+              .map((ur) => (ur.RoleID ? NormalizeUUID(ur.RoleID) : ''))
+              .filter(Boolean)
+          );
+          const eligibility = EvaluateTargetImpersonationEligibility(
+            {
+              ID: userRecord.ID,
+              Name: userRecord.Name,
+              Email: userRecord.Email,
+              Type: userRecord.Type,
+              IsActive: userRecord.IsActive,
+              RoleNames: targetRoleNames,
+              RoleIDs: targetRoleIds,
+            },
+            {
+              actorUserId: parsedImpersonation.actorUserId,
+              systemUserId: systemUser?.ID ?? null,
+              authorizations: md?.Authorizations ?? [],
+              authorizationRoles: md?.AuthorizationRoles ?? [],
+            }
+          );
+          if (!eligibility.Eligible) {
+            throw new AuthenticationError('Impersonated target user is no longer eligible for impersonation');
+          }
+
+          impersonationSession = StampImpersonationSession(userRecord, {
+            apiKeyId: validationResult.APIKeyId,
+            mode: parsedImpersonation.mode,
+            readOnly: parsedImpersonation.readOnly,
+            actorUserId: parsedImpersonation.actorUserId,
+            targetUserId: userRecord.ID,
+            expiresAtMs: apiKeyExpiresAtMs,
+          });
+        }
 
         // Row-filter bindings for this key, rebuilt PER REQUEST from the
         // APIKeysEngineBase cache (staleness envelope = scopeCacheTTLMs, same
@@ -446,6 +557,8 @@ export const getUserPayload = async (
           sessionId,
           apiKeyId: validationResult.APIKeyId,
           apiKeyHash: validationResult.APIKeyHash,
+          ...(apiKeyExpiresAtMs !== undefined ? { apiKeyExpiresAtMs } : {}),
+          ...(impersonationSession ? { impersonationSession } : {}),
         };
       }
 
@@ -463,7 +576,7 @@ export const getUserPayload = async (
       const systemKeyDigest = createHash('sha256').update(String(systemApiKey)).digest();
       const providedKeyDigest = createHash('sha256').update(String(apiKey)).digest();
       if (timingSafeEqual(systemKeyDigest, providedKeyDigest)) {
-        const systemUser = await getSystemUser(readOnlyDataSource);
+        const systemUser = await GetSystemUser(readOnlyDataSource);
         return {
           userRecord: systemUser,
           email: systemUser.Email,
@@ -485,7 +598,12 @@ export const getUserPayload = async (
       throw new AuthenticationError('Missing token');
     }
 
-    const payload = jwt.decode(token);
+    const authCacheKey = HashAuthToken(token);
+    const cachedAuth = AuthCache.get(authCacheKey);
+    const payload =
+      cachedAuth && typeof cachedAuth === 'object'
+        ? cachedAuth
+        : jwt.decode(token);
     if (!payload || typeof payload === 'string') {
       throw new AuthenticationError('Invalid token payload');
     }
@@ -497,7 +615,7 @@ export const getUserPayload = async (
       throw new TokenExpiredError(expiryDate);
     }
 
-    if (!authCache.has(token)) {
+    if (!cachedAuth) {
       const issuer = payload.iss;
       if (!issuer) {
         console.warn('No issuer claim on token');
@@ -512,14 +630,28 @@ export const getUserPayload = async (
       }
 
       await verifyAsync(issuer, token);
-      authCache.set(token, true);
+      AuthCache.set(authCacheKey, payload);
+    }
+
+    // Enforce invite-only / verified-email gate before user lookup/provisioning.
+    const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
+    const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
+    const emailVerification = EvaluateExternalEmailVerification({
+      Payload: payload,
+      UserHandling: configInfo.userHandling,
+      ProviderName: matchedProvider?.name,
+      Issuer: issuer,
+    });
+    if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
+      throw new InviteOnlyAuthenticationError(emailVerification.Reason);
     }
 
     // Use provider to extract user information
-    const userInfo = extractUserInfoFromPayload(payload);
-    const email = userInfo.email ? ((userEmailMap ?? {})[userInfo.email] ?? userInfo.email) : userInfo.preferredUsername;
+    const userInfo = ExtractUserInfoFromPayload(payload);
+    const loginEmail = ResolveUserLookupEmail(userInfo, userEmailMap);
+    const email = loginEmail.LookupEmail;
     
-    const userRecord = await verifyUserRecord(
+    const userRecord = await VerifyUserRecord(
       email, 
       userInfo.firstName, 
       userInfo.lastName, 
@@ -528,9 +660,15 @@ export const getUserPayload = async (
     );
 
     if (!userRecord) {
+      if (IsInviteOnlyMode(configInfo.userHandling)) {
+        throw new InviteOnlyAuthenticationError('Invite-only sign-in refused: no invited user account exists for this email.');
+      }
       console.error(`User ${email} not found`);
       throw new AuthorizationError();
     } else if (!userRecord.IsActive) {
+      if (IsInviteOnlyMode(configInfo.userHandling)) {
+        throw new InviteOnlyAuthenticationError('Invite-only sign-in refused: the invited user account is inactive.');
+      }
       console.error(`User ${email} found but inactive`);
       throw new AuthorizationError();
     }
@@ -539,11 +677,17 @@ export const getUserPayload = async (
     // Anonymous principal with an in-memory UserInfo carrying the claimed role(s), so
     // the session enforces exactly the link's granted scope (no DB accretion). No-op
     // for everything else.
-    const sessionUser = buildMagicLinkSessionUser(userRecord, payload);
+    const sessionUser = BuildMagicLinkSessionUser(userRecord, payload);
+
+    // Debug-only confirmation of a freshly verified token. It names the user by ID only.
+    if (!cachedAuth && isDebugLogLevel()) {
+      console.log(`Valid token: user ${sessionUser.ID}`);
+    }
 
     // Session-established audit — once per issued token (deduped), fire-and-forget so
     // it never adds latency to the request. The dedup mark is set synchronously here.
     if (markSessionAuditSeen(sessionAuditKey('sess', payload))) {
+      const identityMismatch = reportIdentityMismatch(loginEmail, sessionUser);
       void writeSessionAudit({
         user: sessionUser,
         auditTypeName: SESSION_AUDIT_TYPE,
@@ -551,7 +695,16 @@ export const getUserPayload = async (
         payload,
         requestContext,
         requestDomain,
-        description: `Session established via ${payload.iss ?? 'unknown provider'}`,
+        description: identityMismatch
+          ? `Session established via ${payload.iss ?? 'unknown provider'}: token identity '${loginEmail.TokenEmail ?? ''}' runs as user '${sessionUser.Email}'`
+          : `Session established via ${payload.iss ?? 'unknown provider'}`,
+        extraDetails: {
+          tokenEmail: loginEmail.TokenEmail ?? null,
+          lookupEmail: loginEmail.LookupEmail ?? null,
+          resolvedUserEmail: sessionUser.Email ?? null,
+          remappedByUserEmailMap: loginEmail.Remapped,
+          identityMismatch,
+        },
       });
     }
 
@@ -578,7 +731,21 @@ export const getUserPayload = async (
       }
     }
 
-    return { userRecord: sessionUser, email: sessionUser.Email, sessionId, emailVerified };
+    const tokenExpiresAtMs =
+      typeof payload.exp === 'number' && Number.isFinite(payload.exp) ? payload.exp * 1000 : undefined;
+    const magicLinkScopes =
+      payload['mj_magic_link'] === true && Array.isArray(payload['mj_scopes'])
+        ? (payload['mj_scopes'] as MagicLinkScopeEntry[])
+        : undefined;
+
+    return {
+      userRecord: sessionUser,
+      email: sessionUser.Email,
+      sessionId,
+      emailVerified,
+      ...(tokenExpiresAtMs !== undefined ? { tokenExpiresAtMs } : {}),
+      ...(magicLinkScopes ? { magicLinkScopes } : {}),
+    };
   } catch (error) {
     // An anonymous request presenting no credentials at all (a health check, a CORS
     // preflight-adjacent probe, a client mid-handshake) is routine, same as an expired
@@ -595,12 +762,15 @@ export const getUserPayload = async (
     }
     // Best-effort failure audit (token scanning / brute-force signal). Never blocks auth.
     void auditLoginFailure(bearerToken, error, requestContext, requestDomain);
-    if (isMissingToken) {
-      throw error; // preserve the original message — see comment above
+    if (isMissingToken || IsInviteOnlyAuthenticationError(error)) {
+      throw error; // preserve explicit missing-token and invite-only refusal messages
     }
     throw new AuthenticationError('Unable to authenticate user');
   }
 };
+
+/** @deprecated Use {@link GetUserPayload}. */
+export const getUserPayload = GetUserPayload;
 
 /**
  * Extracts auth headers and builds a RequestContext from an Express request.
@@ -622,6 +792,30 @@ function parseRequestHostname(origin: string | undefined): string | undefined {
   }
 }
 
+/**
+ * The caller's IANA time zone from the `x-mj-timezone` header, or undefined when the header is
+ * absent, repeated, or names no zone this runtime knows (callers then use UTC).
+ */
+function readTimeZoneHeader(req: IncomingMessage): string | undefined {
+  const value = req.headers[TIME_ZONE_HEADER];
+  return typeof value === 'string' && IsValidTimeZone(value) ? value : undefined;
+}
+
+function readSingleAuthHeader(req: IncomingMessage, headerName: string): string {
+  const raw = req.headers[headerName];
+  if (raw === undefined) {
+    return '';
+  }
+  if (Array.isArray(raw)) {
+    const distinct = Array.from(new Set(raw.map((v) => v.trim()).filter(Boolean)));
+    if (distinct.length > 1) {
+      throw new AuthenticationError(`Conflicting duplicate '${headerName}' headers`);
+    }
+    return distinct[0] ?? '';
+  }
+  return raw.trim();
+}
+
 function extractAuthInputs(req: IncomingMessage): {
   bearerToken: string;
   sessionId: string;
@@ -629,13 +823,19 @@ function extractAuthInputs(req: IncomingMessage): {
   systemApiKey: string;
   userApiKey: string;
   requestContext: RequestContext;
+  timeZone: string | undefined;
 } {
   const sessionIdRaw = req.headers['x-session-id'];
   const requestDomain = parseRequestHostname(req.headers.origin);
   const sessionId = sessionIdRaw ? sessionIdRaw.toString() : '';
-  const bearerToken = req.headers.authorization ?? '';
-  const systemApiKey = String(req.headers['x-mj-api-key']);
-  const userApiKey = String(req.headers['x-api-key']);
+  const bearerToken = readSingleAuthHeader(req, 'authorization');
+  const systemApiKey = readSingleAuthHeader(req, 'x-mj-api-key');
+  const primaryUserApiKey = readSingleAuthHeader(req, 'x-api-key');
+  const altUserApiKey = readSingleAuthHeader(req, 'x-mj-user-api-key');
+  if (primaryUserApiKey && altUserApiKey && primaryUserApiKey !== altUserApiKey) {
+    throw new AuthenticationError('Conflicting user API key headers');
+  }
+  const userApiKey = primaryUserApiKey || altUserApiKey;
   const expressReq = req as e.Request;
 
   const requestContext: RequestContext = {
@@ -643,7 +843,7 @@ function extractAuthInputs(req: IncomingMessage): {
     method: expressReq.method || 'POST',
     operationName: undefined,
     ipAddress: expressReq.ip || expressReq.socket?.remoteAddress || undefined,
-    userAgent: req.headers['user-agent'] as string | undefined,
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
   };
 
   return {
@@ -653,6 +853,7 @@ function extractAuthInputs(req: IncomingMessage): {
     systemApiKey,
     userApiKey,
     requestContext,
+    timeZone: readTimeZoneHeader(req),
   };
 }
 
@@ -665,7 +866,7 @@ function extractAuthInputs(req: IncomingMessage): {
  *
  * Register OAuth callback routes BEFORE this middleware so they remain unauthenticated.
  */
-export function createUnifiedAuthMiddleware(
+export function CreateUnifiedAuthMiddleware(
   dataSources: DataSourceInfo[]
 ): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -677,10 +878,10 @@ export function createUnifiedAuthMiddleware(
     }
 
     try {
-      const { bearerToken, sessionId, requestDomain, systemApiKey, userApiKey, requestContext } =
+      const { bearerToken, sessionId, requestDomain, systemApiKey, userApiKey, requestContext, timeZone } =
         extractAuthInputs(req);
 
-      const userPayload = await getUserPayload(
+      const userPayload = await GetUserPayload(
         bearerToken,
         sessionId,
         dataSources,
@@ -695,6 +896,9 @@ export function createUnifiedAuthMiddleware(
         res.status(401).json({ error: 'Invalid token' });
         return;
       }
+      if (timeZone) {
+        userPayload.TimeZone = timeZone;
+      }
 
       // Attach to request for downstream consumers
       req.userPayload = userPayload;
@@ -702,7 +906,21 @@ export function createUnifiedAuthMiddleware(
       (req as unknown as Record<string, unknown>)['user'] = userPayload;
       (req as unknown as Record<string, unknown>)['mjUser'] = userPayload.userRecord;
 
-      next();
+      const proceed = (): void => {
+        const invokeNext = (): void => {
+          if (typeof RunWithRequestSessionId === 'function') {
+            RunWithRequestSessionId(userPayload.sessionId, () => next());
+          } else {
+            next();
+          }
+        };
+        RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, () =>
+          typeof RunWithServerRequestCache === 'function'
+            ? RunWithServerRequestCache(invokeNext)
+            : invokeNext()
+        );
+      };
+      RunWithImpersonationSession(userPayload.impersonationSession, proceed);
     } catch (error) {
       if (error instanceof TokenExpiredError) {
         res.status(401).json({
@@ -724,10 +942,21 @@ export function createUnifiedAuthMiddleware(
         res.status(401).json({ error: 'Authentication required' });
         return;
       }
+      if (IsInviteOnlyAuthenticationError(error)) {
+        res.status(401).json({ error: error.message });
+        return;
+      }
       console.error('Auth error:', error);
       res.status(401).json({ error: 'Authentication failed' });
     }
   };
+}
+
+/** @deprecated Use {@link CreateUnifiedAuthMiddleware}. */
+export function createUnifiedAuthMiddleware(
+  dataSources: DataSourceInfo[]
+): RequestHandler {
+  return CreateUnifiedAuthMiddleware(dataSources);
 }
 
 /**
@@ -736,42 +965,316 @@ export function createUnifiedAuthMiddleware(
  * The unified auth middleware has already resolved `req.userPayload` before this runs.
  * This function reads the payload and creates per-request database providers.
  */
-export const contextFunction =
-  ({ setupComplete$, dataSource, dataSources }: { setupComplete$: Subject<unknown>; dataSource: sql.ConnectionPool, dataSources: DataSourceInfo[] }) =>
-  async ({ req }: { req: IncomingMessage }) => {
-    await firstValueFrom(setupComplete$); // wait for setup to complete before processing the request
-
-    // Log the GraphQL operation for debugging (skip introspection noise)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const reqAny = req as any;
-    const operationName: string | undefined = reqAny.body?.operationName;
-    // Per-request GraphQL boundary line — debug-only. Kept (not deleted) so the
-    // data is available when an operator opts into debug, but off by default.
-    if (operationName !== 'IntrospectionQuery' && isDebugLogLevel()) {
-      console.dir(buildBoundaryLogPayload(operationName), { depth: null, breakLength: 200 });
+export const ContextFunction =
+  ({ setupComplete$, dataSource, dataSources }: { setupComplete$: Subject<unknown>; dataSource: sql.ConnectionPool, dataSources: DataSourceInfo[] }) => {
+    let isSetupComplete = false;
+    let setupSub: { unsubscribe(): void } | undefined;
+    setupSub = setupComplete$.subscribe({
+      next: () => {
+        isSetupComplete = true;
+        setupSub?.unsubscribe();
+      },
+    });
+    if (isSetupComplete) {
+      setupSub.unsubscribe();
     }
 
-    // Auth already happened in the unified auth middleware — just read the result
-    const expressReq = req as e.Request;
-    const userPayload = expressReq.userPayload;
-    if (!userPayload) {
-      throw new AuthenticationError('No user payload — auth middleware may not have run');
-    }
+    return async ({ req }: { req: IncomingMessage }) => {
+      if (!isSetupComplete) {
+        await firstValueFrom(setupComplete$); // wait for setup to complete before processing the request
+        isSetupComplete = true;
+      }
 
-    if (Metadata.Provider.Entities.length === 0 ) { // global-provider-ok: diagnostic warning about global provider state
-      console.warn('WARNING: No entities found in global/shared metadata, this can often be due to the use of **global** Metadata/RunView/DB Providers in a multi-user environment. Check your code to make sure you are using the providers passed to you in AppContext by MJServer and not calling new Metadata() new RunView() new RunQuery() and similar patterns as those are unstable at times in multi-user server environments!!!'); // global-provider-ok: diagnostic warning text mentions the anti-pattern by name
-    }
+      // Log the GraphQL operation for debugging (skip introspection noise)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const reqAny = req as any;
+      const operationName: string | undefined = reqAny.body?.operationName;
+      // Per-request GraphQL boundary line — debug-only. Kept (not deleted) so the
+      // data is available when an operator opts into debug, but off by default.
+      if (operationName !== 'IntrospectionQuery' && isDebugLogLevel()) {
+        console.dir(BuildBoundaryLogPayload(operationName), { depth: null, breakLength: 200 });
+      }
 
-    // Create per-request provider instance based on database type
-    const providers = await createPerRequestProviders(dataSource, dataSources);
+      // Auth already happened in the unified auth middleware — just read the result
+      const expressReq = req as e.Request;
+      const userPayload = expressReq.userPayload;
+      if (!userPayload) {
+        throw new AuthenticationError('No user payload — auth middleware may not have run');
+      }
 
-    return {
-      dataSource,
-      dataSources,
-      userPayload,
-      providers,
+      if (Metadata.Provider.Entities.length === 0 ) { // global-provider-ok: diagnostic warning about global provider state
+        console.warn('WARNING: No entities found in global/shared metadata, this can often be due to the use of **global** Metadata/RunView/DB Providers in a multi-user environment. Check your code to make sure you are using the providers passed to you in AppContext by MJServer and not calling new Metadata() new RunView() new RunQuery() and similar patterns as those are unstable at times in multi-user server environments!!!'); // global-provider-ok: diagnostic warning text mentions the anti-pattern by name
+      }
+
+      const materializedProviders: DatabaseProviderBase[] = [];
+      const providers = await createLazyOrEagerPerRequestProviders(
+        dataSource,
+        dataSources,
+        userPayload.sessionId,
+        materializedProviders,
+      );
+
+      const responseEmitter = expressReq.res as { once?: (event: string, listener: () => void) => void } | undefined;
+      responseEmitter?.once?.('close', () => {
+        for (const provider of materializedProviders) {
+          provider.DetachInvalidationListeners();
+        }
+        materializedProviders.length = 0;
+      });
+
+      const hasRawApiKeyHeader = Boolean(
+        (typeof req.headers['x-api-key'] === 'string' && req.headers['x-api-key'].trim()) ||
+        (Array.isArray(req.headers['x-api-key']) && req.headers['x-api-key'].length > 0) ||
+        (typeof req.headers['x-mj-user-api-key'] === 'string' && req.headers['x-mj-user-api-key'].trim()) ||
+        (Array.isArray(req.headers['x-mj-user-api-key']) && req.headers['x-mj-user-api-key'].length > 0)
+      );
+
+      return {
+        dataSource,
+        dataSources,
+        userPayload,
+        providers,
+        ClientIp: expressReq.ip,
+        RequestOrigin: ReadRequestOrigin(req.headers.origin),
+        UserAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+        HasRawApiKeyHeader: hasRawApiKeyHeader,
+      };
     };
   };
+
+/**
+ * Propagates process-wide native RLS session-stamping configuration from `Metadata.Provider`
+ * onto a newly created per-request or read-only provider so per-request GraphQL providers
+ * sharing the same database pool never silently run unstamped when stamping is enabled.
+ */
+function inheritRLSSessionStampingConfig(provider: DatabaseProviderBase): void {
+  const globalProvider = Metadata.Provider; // global-provider-ok: per-request providers inherit process-wide RLS stamping configuration
+  if (globalProvider instanceof GenericDatabaseProvider && provider instanceof GenericDatabaseProvider) {
+    provider.CopyRLSSessionStampingConfigFrom(globalProvider);
+  }
+}
+
+function stampAndTrackMaterializedProvider(
+  provider: DatabaseProviderBase,
+  sessionId: string | undefined,
+  materializedProviders: DatabaseProviderBase[],
+): DatabaseProviderBase {
+  inheritRLSSessionStampingConfig(provider);
+  if (typeof StampProviderOriginSessionId === 'function') {
+    StampProviderOriginSessionId(provider, sessionId);
+  }
+  materializedProviders.push(provider);
+  return provider;
+}
+
+/**
+ * Builds lazy per-request `ProviderInfo[]` descriptors for PostgreSQL when global metadata,
+ * `LocalCacheManager`, and the shared PG pool(s) are warm in memory, deferring provider
+ * instantiation until a resolver actually accesses a given provider type.
+ */
+export function TryBuildLazyPostgresProviders(
+  sessionId: string | undefined,
+  materializedProviders: DatabaseProviderBase[],
+): ProviderInfo[] | null {
+  const primaryProvider = Metadata.Provider as unknown as { DatabaseConnection?: import('pg').Pool }; // global-provider-ok: bootstrap (per-connection PG pool sharing)
+  const primaryPool = primaryProvider?.DatabaseConnection;
+  if (
+    typeof PostgreSQLDataProvider.CanConfigureFromGlobalSync !== 'function' ||
+    !PostgreSQLDataProvider.CanConfigureFromGlobalSync(primaryPool)
+  ) {
+    return null;
+  }
+
+  const readOnlyPool = PostgreSQLReadOnlyPool.Instance.Pool;
+  const adhocReadOnlyPool = PostgreSQLReadOnlyPool.Instance.AdhocPool;
+  const credentials = ResolvePostgreSQLReadOnlyCredentials(configInfo);
+  if (readOnlyPool && credentials && !PostgreSQLDataProvider.CanConfigureFromGlobalSync(readOnlyPool)) {
+    return null;
+  }
+  if (adhocReadOnlyPool && credentials && !PostgreSQLDataProvider.CanConfigureFromGlobalSync(adhocReadOnlyPool)) {
+    return null;
+  }
+
+  const endpoint = ResolvePostgreSQLEndpoint();
+
+  const buildRwSync = (): DatabaseProviderBase => {
+    const pgConfig = new PostgreSQLProviderConfigData(
+      BuildPostgreSQLConnectionConfig(endpoint, configInfo.databaseSettings, 'api'),
+      mj_core_schema,
+      0,
+      undefined,
+      undefined,
+      false,
+    );
+    pgConfig.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
+    pgConfig.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
+    pgConfig.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    const pgProvider = new PostgreSQLDataProvider();
+    if (!pgProvider.ConfigureFromGlobalSync(pgConfig, primaryPool!)) {
+      throw new Error('PostgreSQLDataProvider.ConfigureFromGlobalSync failed after readiness check');
+    }
+    return stampAndTrackMaterializedProvider(pgProvider, sessionId, materializedProviders);
+  };
+
+  const buildRoSync = (pool: import('pg').Pool, purpose: 'read-only' | 'adhoc-read-only'): DatabaseProviderBase => {
+    const roConfig = new PostgreSQLProviderConfigData(
+      BuildPostgreSQLConnectionConfig({ ...endpoint, ...credentials! }, configInfo.databaseSettings, purpose),
+      mj_core_schema,
+      0,
+      undefined,
+      undefined,
+      false,
+    );
+    const roProvider = new PostgreSQLDataProvider();
+    if (!roProvider.ConfigureFromGlobalSync(roConfig, pool)) {
+      throw new Error(`PostgreSQLDataProvider.ConfigureFromGlobalSync (${purpose}) failed after readiness check`);
+    }
+    return stampAndTrackMaterializedProvider(roProvider, sessionId, materializedProviders);
+  };
+
+  let rwInstance: DatabaseProviderBase | null = null;
+  let roInstance: DatabaseProviderBase | null = null;
+  let adhocRoInstance: DatabaseProviderBase | null = null;
+
+  const lazyProviders: ProviderInfo[] = [
+    {
+      type: 'Read-Write',
+      get provider(): DatabaseProviderBase {
+        if (!rwInstance) {
+          rwInstance = buildRwSync();
+        }
+        return rwInstance;
+      },
+    },
+  ];
+
+  if (readOnlyPool && credentials) {
+    lazyProviders.push({
+      type: 'Read-Only',
+      get provider(): DatabaseProviderBase {
+        if (!roInstance) {
+          roInstance = buildRoSync(readOnlyPool, 'read-only');
+        }
+        return roInstance;
+      },
+    });
+  }
+
+  if (adhocReadOnlyPool && credentials) {
+    lazyProviders.push({
+      type: 'Adhoc-Read-Only',
+      get provider(): DatabaseProviderBase {
+        if (!adhocRoInstance) {
+          adhocRoInstance = buildRoSync(adhocReadOnlyPool, 'adhoc-read-only');
+        }
+        return adhocRoInstance;
+      },
+    });
+  }
+
+  return lazyProviders;
+}
+
+function tryBuildLazySqlServerProviders(
+  dataSource: sql.ConnectionPool,
+  dataSources: DataSourceInfo[],
+  sessionId: string | undefined,
+  materializedProviders: DatabaseProviderBase[],
+): ProviderInfo[] | null {
+  if (resolveDbPlatformFromEnv() === 'postgresql') {
+    return TryBuildLazyPostgresProviders(sessionId, materializedProviders);
+  }
+
+  const buildRwSync = (): DatabaseProviderBase | null => {
+    const config = new SQLServerProviderConfigData(dataSource, mj_core_schema, 0, undefined, undefined, false);
+    config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
+    config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
+    config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    const sqlProvider = new SQLServerDataProvider();
+    if (!sqlProvider.ConfigureFromGlobalSync(config)) {
+      return null;
+    }
+    return stampAndTrackMaterializedProvider(sqlProvider, sessionId, materializedProviders);
+  };
+
+  let readOnlyPool: sql.ConnectionPool | null = null;
+  try {
+    readOnlyPool = GetReadOnlyDataSource(dataSources, { allowFallbackToReadWrite: false });
+  } catch {
+    readOnlyPool = null;
+  }
+
+  if (
+    typeof SQLServerDataProvider.CanConfigureFromGlobalSync !== 'function' ||
+    !SQLServerDataProvider.CanConfigureFromGlobalSync(dataSource)
+  ) {
+    return null;
+  }
+  if (readOnlyPool && !SQLServerDataProvider.CanConfigureFromGlobalSync(readOnlyPool)) {
+    return null;
+  }
+
+  const buildRoSync = (): DatabaseProviderBase | null => {
+    if (!readOnlyPool) {
+      return null;
+    }
+    const rConfig = new SQLServerProviderConfigData(readOnlyPool, mj_core_schema, 0, undefined, undefined, false);
+    const roProvider = new SQLServerDataProvider();
+    if (!roProvider.ConfigureFromGlobalSync(rConfig)) {
+      return null;
+    }
+    return stampAndTrackMaterializedProvider(roProvider, sessionId, materializedProviders);
+  };
+
+  let rwInstance: DatabaseProviderBase | null = null;
+  let roInstance: DatabaseProviderBase | null = null;
+
+  const lazyProviders: ProviderInfo[] = [
+    {
+      type: 'Read-Write',
+      get provider(): DatabaseProviderBase {
+        if (!rwInstance) {
+          rwInstance = buildRwSync() as DatabaseProviderBase;
+        }
+        return rwInstance;
+      },
+    },
+  ];
+
+  if (readOnlyPool) {
+    lazyProviders.push({
+      type: 'Read-Only',
+      get provider(): DatabaseProviderBase {
+        if (!roInstance) {
+          roInstance = buildRoSync() as DatabaseProviderBase;
+        }
+        return roInstance;
+      },
+    });
+  }
+
+  return lazyProviders;
+}
+
+async function createLazyOrEagerPerRequestProviders(
+  dataSource: sql.ConnectionPool,
+  dataSources: DataSourceInfo[],
+  sessionId: string | undefined,
+  materializedProviders: DatabaseProviderBase[],
+): Promise<ProviderInfo[]> {
+  const lazy = tryBuildLazySqlServerProviders(dataSource, dataSources, sessionId, materializedProviders);
+  if (lazy) {
+    return lazy;
+  }
+  const eager = await createPerRequestProviders(dataSource, dataSources);
+  for (const entry of eager) {
+    stampAndTrackMaterializedProvider(entry.provider, sessionId, materializedProviders);
+  }
+  return eager;
+}
+
+/** @deprecated Use {@link ContextFunction}. */
+export const contextFunction = ContextFunction;
 
 /**
  * Creates per-request DatabaseProviderBase instances for the GraphQL context.
@@ -780,7 +1283,7 @@ export const contextFunction =
 async function createPerRequestProviders(
   dataSource: sql.ConnectionPool,
   dataSources: DataSourceInfo[]
-): Promise<Array<{ provider: DatabaseProviderBase; type: 'Read-Write' | 'Read-Only' }>> {
+): Promise<Array<{ provider: DatabaseProviderBase; type: 'Read-Write' | 'Read-Only' | 'Adhoc-Read-Only' }>> {
   const isPostgres = resolveDbPlatformFromEnv() === 'postgresql';
 
   let p: DatabaseProviderBase;
@@ -788,24 +1291,29 @@ async function createPerRequestProviders(
     p = await createPostgresProvider();
   } else {
     const config = new SQLServerProviderConfigData(dataSource, mj_core_schema, 0, undefined, undefined, false);
+    config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
+    config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
+    config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
     const sqlProvider = new SQLServerDataProvider();
     await sqlProvider.Config(config);
     p = sqlProvider as unknown as DatabaseProviderBase;
   }
 
-  const providers: Array<{ provider: DatabaseProviderBase; type: 'Read-Write' | 'Read-Only' }> = [
+  inheritRLSSessionStampingConfig(p);
+  const providers: Array<{ provider: DatabaseProviderBase; type: 'Read-Write' | 'Read-Only' | 'Adhoc-Read-Only' }> = [
     { provider: p, type: 'Read-Write' }
   ];
 
+  const rp = await CreateReadOnlyProvider(dataSources);
+  if (rp) {
+    providers.push({ provider: rp, type: 'Read-Only' });
+  }
+
   if (isPostgres) {
-    const rp = await tryCreateReadOnlyPostgresProvider();
-    if (rp) {
-      providers.push({ provider: rp, type: 'Read-Only' });
-    }
-  } else {
-    const rp = await tryCreateReadOnlyProvider(dataSources);
-    if (rp) {
-      providers.push({ provider: rp, type: 'Read-Only' });
+    const adhocRo = await tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.AdhocPool, 'adhoc-read-only');
+    if (adhocRo) {
+      inheritRLSSessionStampingConfig(adhocRo);
+      providers.push({ provider: adhocRo, type: 'Adhoc-Read-Only' });
     }
   }
 
@@ -813,26 +1321,37 @@ async function createPerRequestProviders(
 }
 
 /**
+ * Opens a provider on the read-only database login, for the current platform. Resolves null when no
+ * read-only login is configured; it never falls back to the read-write pool.
+ * @param dataSources the data sources MJAPI opened at startup
+ */
+export async function CreateReadOnlyProvider(dataSources: DataSourceInfo[]): Promise<DatabaseProviderBase | null> {
+  const roProvider = resolveDbPlatformFromEnv() === 'postgresql'
+    ? await tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.Pool, 'read-only')
+    : await tryCreateReadOnlyProvider(dataSources);
+  if (roProvider) {
+    inheritRLSSessionStampingConfig(roProvider);
+  }
+  return roProvider;
+}
+
+/**
  * Creates a PostgreSQL per-request provider, sharing the connection pool
  * from the primary provider to avoid pool exhaustion.
  */
 async function createPostgresProvider(): Promise<DatabaseProviderBase> {
-  const { PostgreSQLDataProvider, PostgreSQLProviderConfigData } = await import('@memberjunction/postgresql-dataprovider');
-  const pgHost = process.env.PG_HOST || process.env.DB_HOST || 'localhost';
-  const pgPort = parseInt(process.env.PG_PORT || process.env.DB_PORT || '5432', 10);
-  const pgUser = process.env.PG_USERNAME || process.env.DB_USERNAME || 'postgres';
-  const pgPass = process.env.PG_PASSWORD || process.env.DB_PASSWORD || '';
-  const pgDatabase = process.env.PG_DATABASE || process.env.DB_DATABASE || '';
-
   const pgProvider = new PostgreSQLDataProvider();
   const pgConfig = new PostgreSQLProviderConfigData(
-    { Host: pgHost, Port: pgPort, Database: pgDatabase, User: pgUser, Password: pgPass },
+    BuildPostgreSQLConnectionConfig(ResolvePostgreSQLEndpoint(), configInfo.databaseSettings, 'api'),
     mj_core_schema,
     0,
     undefined,
     undefined,
     false, // use existing metadata from global provider
   );
+  pgConfig.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
+  pgConfig.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
+  pgConfig.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
 
   // Share the connection pool from the primary provider to avoid pool exhaustion
   const primaryProvider = Metadata.Provider as unknown as { DatabaseConnection?: import('pg').Pool }; // global-provider-ok: bootstrap (per-connection PG pool sharing)
@@ -846,39 +1365,30 @@ async function createPostgresProvider(): Promise<DatabaseProviderBase> {
 }
 
 /**
- * Attempts to create a read-only PostgreSQL provider using DB_READ_ONLY_USERNAME/PASSWORD.
- * Shares the connection pool from the primary provider. Returns null if no read-only credentials are configured.
+ * Creates a read-only PostgreSQL per-request provider on one of the read-only pools MJAPI opened
+ * at startup with the read-only login. Returns null when no read-only pool/login is configured, so
+ * the caller never falls back to the read-write pool.
  */
-async function tryCreateReadOnlyPostgresProvider(): Promise<DatabaseProviderBase | null> {
-  const roUser = process.env.PG_READ_ONLY_USERNAME || process.env.DB_READ_ONLY_USERNAME;
-  const roPass = process.env.PG_READ_ONLY_PASSWORD || process.env.DB_READ_ONLY_PASSWORD;
-  if (!roUser || !roPass) {
+async function tryCreatePostgresReadOnlyProvider(
+  readOnlyPool: import('pg').Pool | null,
+  purpose: 'read-only' | 'adhoc-read-only',
+): Promise<DatabaseProviderBase | null> {
+  const credentials = ResolvePostgreSQLReadOnlyCredentials(configInfo);
+  if (!readOnlyPool || !credentials) {
     return null;
   }
 
   try {
-    const { PostgreSQLDataProvider, PostgreSQLProviderConfigData } = await import('@memberjunction/postgresql-dataprovider');
-    const pgHost = process.env.PG_HOST || process.env.DB_HOST || 'localhost';
-    const pgPort = parseInt(process.env.PG_PORT || process.env.DB_PORT || '5432', 10);
-    const pgDatabase = process.env.PG_DATABASE || process.env.DB_DATABASE || '';
-
     const roProvider = new PostgreSQLDataProvider();
     const roConfig = new PostgreSQLProviderConfigData(
-      { Host: pgHost, Port: pgPort, Database: pgDatabase, User: roUser, Password: roPass },
+      BuildPostgreSQLConnectionConfig({ ...ResolvePostgreSQLEndpoint(), ...credentials }, configInfo.databaseSettings, purpose),
       mj_core_schema,
       0,
       undefined,
       undefined,
       false,
     );
-
-    const primaryProvider = Metadata.Provider as unknown as { DatabaseConnection?: import('pg').Pool }; // global-provider-ok: bootstrap (share primary provider's PG pool with the read-only provider)
-    if (primaryProvider?.DatabaseConnection) {
-      await roProvider.ConfigWithSharedPool(roConfig, primaryProvider.DatabaseConnection);
-    } else {
-      await roProvider.Config(roConfig);
-    }
-
+    await roProvider.ConfigWithSharedPool(roConfig, readOnlyPool);
     return roProvider;
   } catch (_err) {
     return null;

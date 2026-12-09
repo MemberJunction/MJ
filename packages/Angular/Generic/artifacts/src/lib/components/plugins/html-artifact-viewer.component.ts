@@ -2,7 +2,7 @@ import { Component } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { DataSnapshot } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.component';
+import { BaseArtifactViewerPluginComponent, FILE_EXPORT_KEY, type ArtifactExportOption } from '../base-artifact-viewer.component';
 
 /**
  * Viewer component for HTML artifacts
@@ -15,14 +15,14 @@ import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.compo
       <div class="html-toolbar">
         <button class="btn-icon" [class.active]="viewMode === 'preview'"
                 title="Preview" (click)="viewMode = 'preview'">
-          <i class="fas fa-eye"></i> Preview
+          <i class="fa-solid fa-eye"></i> Preview
         </button>
         <button class="btn-icon" [class.active]="viewMode === 'source'"
                 title="Source" (click)="viewMode = 'source'">
-          <i class="fas fa-code"></i> Source
+          <i class="fa-solid fa-code"></i> Source
         </button>
         <button class="btn-icon" title="Copy HTML" (click)="onCopy()">
-          <i class="fas fa-copy"></i> Copy
+          <i class="fa-solid fa-copy"></i> Copy
         </button>
       </div>
       <div class="html-content-container">
@@ -54,14 +54,15 @@ import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.compo
       align-items: center;
       gap: 8px;
       padding: 8px;
-      background: #f5f5f5;
-      border-bottom: 1px solid #ddd;
+      background: var(--mj-bg-surface-sunken);
+      border-bottom: 1px solid var(--mj-border-default);
     }
 
     .btn-icon {
       padding: 6px 12px;
-      background: white;
-      border: 1px solid #ccc;
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-primary);
+      border: 1px solid var(--mj-border-default);
       border-radius: 4px;
       cursor: pointer;
       font-size: 12px;
@@ -71,14 +72,14 @@ import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.compo
     }
 
     .btn-icon:hover {
-      background: #e9ecef;
-      border-color: #999;
+      background: var(--mj-bg-surface-hover);
+      border-color: var(--mj-border-strong);
     }
 
     .btn-icon.active {
-      background: #007acc;
-      color: white;
-      border-color: #007acc;
+      background: var(--mj-brand-primary);
+      color: var(--mj-text-inverse);
+      border-color: var(--mj-brand-primary);
     }
 
     .html-content-container {
@@ -88,7 +89,8 @@ import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.compo
 
     .html-preview {
       padding: 20px;
-      background: white;
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-primary);
       height: 100%;
       overflow: auto;
     }
@@ -96,9 +98,36 @@ import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.compo
 })
 @RegisterClass(BaseArtifactViewerPluginComponent, 'HtmlArtifactViewerPlugin')
 export class HtmlArtifactViewerComponent extends BaseArtifactViewerPluginComponent {
-  public htmlContent = '';
-  public safeHtmlContent: SafeHtml = '';
-  public viewMode: 'preview' | 'source' = 'preview';
+  public HtmlContent = '';
+
+  /** @deprecated Use {@link HtmlContent}. */
+  public get htmlContent() {
+    return this.HtmlContent;
+  }
+  /** @deprecated Use {@link HtmlContent}. */
+  public set htmlContent(value) {
+    this.HtmlContent = value;
+  }
+  public SafeHtmlContent: SafeHtml = '';
+
+  /** @deprecated Use {@link SafeHtmlContent}. */
+  public get safeHtmlContent(): SafeHtml {
+    return this.SafeHtmlContent;
+  }
+  /** @deprecated Use {@link SafeHtmlContent}. */
+  public set safeHtmlContent(value: SafeHtml) {
+    this.SafeHtmlContent = value;
+  }
+  public ViewMode: 'preview' | 'source' = 'preview';
+
+  /** @deprecated Use {@link ViewMode}. */
+  public get viewMode(): 'preview' | 'source' {
+    return this.ViewMode;
+  }
+  /** @deprecated Use {@link ViewMode}. */
+  public set viewMode(value: 'preview' | 'source') {
+    this.ViewMode = value;
+  }
 
   /**
    * HTML artifacts always have content to display
@@ -128,8 +157,20 @@ export class HtmlArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     content = content.replace(/\\t/g, '');
     content = content.replace(/\\\\t/g, '');
 
-    this.htmlContent = content;
-    this.safeHtmlContent = this.sanitizer.sanitize(1, this.htmlContent) || '';
+    this.HtmlContent = content;
+    this.SafeHtmlContent = this.sanitizer.sanitize(1, this.HtmlContent) || '';
+  }
+
+  /** The page source, once loaded. */
+  public override GetExportOptions(): ArtifactExportOption[] {
+    return this.HtmlContent ? [this.FileExportOption('HTML (.html)', 'fa-solid fa-file-code', 'The page source')] : [];
+  }
+
+  public override async RunExport(key: string): Promise<void> {
+    if (key !== FILE_EXPORT_KEY) {
+      return super.RunExport(key);
+    }
+    this.DownloadTextFile(this.HtmlContent, this.ExportFileName('html'), 'text/html');
   }
 
   public override GetCurrentStateSnapshot(): DataSnapshot | null {
@@ -141,13 +182,18 @@ export class HtmlArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     return snap;
   }
 
-  onCopy(): void {
-    if (this.htmlContent) {
-      navigator.clipboard.writeText(this.htmlContent).then(() => {
+  OnCopy(): void {
+    if (this.HtmlContent) {
+      navigator.clipboard.writeText(this.HtmlContent).then(() => {
         console.log('✅ Copied HTML to clipboard');
       }).catch(err => {
         console.error('Failed to copy to clipboard:', err);
       });
     }
+  }
+
+  /** @deprecated Use {@link OnCopy}. */
+  onCopy(): void {
+    return this.OnCopy();
   }
 }

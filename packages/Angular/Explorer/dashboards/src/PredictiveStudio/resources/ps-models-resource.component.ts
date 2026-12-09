@@ -1,10 +1,12 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject } from '@angular/core';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import { JsonParse } from '@memberjunction/predictive-studio-core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { PSResourceBase } from './ps-resource-base';
 import { PSPanelKey } from '../predictive-studio.types';
-import { MODELS_SECTIONS, PSSection, sectionGroups, sectionsInGroup, sectionLabel, hasSection } from '../predictive-studio.nav';
-import { buildModelsAgentContext, resolvePSRecord, buildPSNotFoundError } from '../predictive-studio-agent-context';
+import { MODELS_SECTIONS, PSSection, SectionGroups, SectionsInGroup, SectionLabel, HasSection } from '../predictive-studio.nav';
+import { BuildModelsAgentContext, ResolvePSRecord, BuildPSNotFoundError } from '../predictive-studio-agent-context';
 import { validateStringParam } from '../../shared/agent-tool-validation';
 
 /**
@@ -20,7 +22,7 @@ import { validateStringParam } from '../../shared/agent-tool-validation';
   standalone: false,
   selector: 'mj-ps-models-resource',
   template: `
-    <mj-page-header-interior [Title]="activeLabel" [Subtitle]="activeSubtitle">
+    <mj-page-header-interior [Title]="ActiveLabel" [Subtitle]="ActiveSubtitle">
     </mj-page-header-interior>
     <mj-page-body-interior [Flex]="true" [Padding]="false">
       @if (isLoading) {
@@ -35,25 +37,48 @@ import { validateStringParam } from '../../shared/agent-tool-validation';
           <button mjButton variant="secondary" size="sm" (click)="retryLoad()"><i class="fa-solid fa-rotate-right"></i> Try again</button>
         </div>
       } @else {
-        <div class="ps-models-host" data-testid="ps-models-shell">
-          <aside class="ps-leftnav">
-            @for (group of groups; track group) {
-              @if (group) { <div class="ps-nav-group">{{ group }}</div> }
-              @for (item of itemsForGroup(group); track item.key) {
-                <button class="ps-nav-item" [class.active]="activeSection === item.key"
-                  [attr.data-testid]="'ps-nav-' + item.key" (click)="selectSection(item.key)">
-                  <i [class]="item.icon"></i> <span>{{ item.label }}</span>
-                </button>
-              }
-            }
-          </aside>
+        <div class="ps-models-host" [class.nav-collapsed]="IsNavCollapsed" data-testid="ps-models-shell">
+          @if (IsNavCollapsed) {
+            <div class="ps-nav-collapsed-strip" role="region" aria-label="Models navigation (collapsed)">
+              <button class="ps-nav-rail-collapse" type="button" (click)="ToggleNav()" aria-label="Expand models navigation" title="Expand navigation">
+                <i class="fa-solid fa-chevron-right"></i>
+              </button>
+              <div class="ps-nav-collapsed-strip-label"><i class="fa-solid fa-cubes"></i> Models</div>
+            </div>
+          }
 
-          <section class="ps-content" [class.fill]="activeSection === 'registry'" [attr.data-testid]="'ps-panel-' + activeSection">
-            @switch (activeSection) {
-              @case ('registry') { <ps-registry [engine]="engine" [provider]="ProviderToUse" [currentUser]="ProviderToUse.CurrentUser"></ps-registry> }
-              @case ('production') { <ps-production [engine]="engine"></ps-production> }
+          <as-split direction="horizontal" class="models-splitter" unit="percent" [gutterSize]="IsNavCollapsed ? 0 : 6" (dragEnd)="OnSplitDragEnd($event.sizes)">
+            @if (!IsNavCollapsed) {
+              <as-split-area [size]="NavSizePct" [minSize]="10" [maxSize]="30">
+                <aside class="ps-leftnav">
+                  <div class="ps-leftnav-header">
+                    <span class="ps-leftnav-title">Lifecycle</span>
+                    <button class="ps-leftnav-collapse-btn" type="button" (click)="ToggleNav()" title="Collapse navigation" aria-label="Collapse navigation">
+                      <i class="fa-solid fa-chevron-left"></i>
+                    </button>
+                  </div>
+                  @for (group of Groups; track group) {
+                    @if (group) { <div class="ps-nav-group">{{ group }}</div> }
+                    @for (item of ItemsForGroup(group); track item.key) {
+                      <button class="ps-nav-item" [class.active]="ActiveSection === item.key"
+                        [attr.data-testid]="'ps-nav-' + item.key" (click)="SelectSection(item.key)">
+                        <i [class]="item.icon"></i> <span>{{ item.label }}</span>
+                      </button>
+                    }
+                  }
+                </aside>
+              </as-split-area>
             }
-          </section>
+
+            <as-split-area [size]="IsNavCollapsed ? 100 : ContentSizePct" [minSize]="50">
+              <section class="ps-content" [class.fill]="ActiveSection === 'registry' || ActiveSection === 'production'" [attr.data-testid]="'ps-panel-' + ActiveSection">
+                @switch (ActiveSection) {
+                  @case ('registry') { <ps-registry [engine]="engine" [provider]="ProviderToUse" [CurrentUser]="ProviderToUse.CurrentUser" [InitialModelId]="initialModelId"></ps-registry> }
+                  @case ('production') { <ps-production [Engine]="engine"></ps-production> }
+                }
+              </section>
+            </as-split-area>
+          </as-split>
         </div>
       }
     </mj-page-body-interior>
@@ -61,15 +86,31 @@ import { validateStringParam } from '../../shared/agent-tool-validation';
   styles: [
     `
       :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
-      .ps-models-host { display: flex; flex: 1; min-height: 0; overflow: hidden; }
-      .ps-leftnav { width: 210px; flex: none; border-right: 1px solid var(--mj-border-default); background: var(--mj-bg-surface-card); overflow-y: auto; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; }
-      .ps-nav-group { font-size: var(--mj-text-xs); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--mj-text-muted); padding: 12px 10px 4px; }
+      .ps-models-host { display: flex; flex: 1; min-height: 0; overflow: hidden; width: 100%; height: 100%; }
+      .models-splitter { flex: 1; width: 100%; height: 100%; min-height: 0; min-width: 0; background: transparent; }
+      .models-splitter .as-split-gutter { background: transparent; transition: background-color 0.15s ease; position: relative; }
+      .models-splitter .as-split-gutter:hover { background-color: var(--mj-brand-primary, #6366f1); }
+      .models-splitter .as-split-gutter::after { content: ''; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 2px; height: 24px; border-radius: 1px; background: var(--mj-border-strong, #cbd5e1); }
+      .models-splitter .as-split-gutter:hover::after { background: var(--mj-text-inverse); }
+
+      .ps-nav-collapsed-strip { width: 44px; min-width: 44px; max-width: 44px; flex: none; background: var(--mj-bg-surface); border-right: 1px solid var(--mj-border-default); display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 14px; z-index: 2; }
+      .ps-nav-rail-collapse { background: var(--mj-bg-surface-card); border: 1px solid var(--mj-border-default); border-radius: 6px; color: var(--mj-text-secondary); cursor: pointer; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; font-size: 11px; transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease; }
+      .ps-nav-rail-collapse:hover { background: var(--mj-bg-surface-hover); color: var(--mj-text-primary); border-color: var(--mj-border-strong); }
+      .ps-nav-collapsed-strip-label { writing-mode: vertical-rl; transform: rotate(180deg); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--mj-text-muted); display: flex; align-items: center; gap: 8px; text-transform: uppercase; }
+
+      .ps-leftnav { width: 100%; height: 100%; border-right: 1px solid var(--mj-border-default); background: var(--mj-bg-surface-card); overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; box-sizing: border-box; }
+      .ps-leftnav-header { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 8px; border-bottom: 1px solid var(--mj-border-subtle); margin-bottom: 4px; }
+      .ps-leftnav-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--mj-text-muted); }
+      .ps-leftnav-collapse-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--mj-border-default); background: var(--mj-bg-surface); color: var(--mj-text-muted); cursor: pointer; transition: all 0.15s ease; padding: 0; }
+      .ps-leftnav-collapse-btn:hover { background: var(--mj-bg-surface-hover); color: var(--mj-text-primary); border-color: var(--mj-border-strong); }
+
+      .ps-nav-group { font-size: var(--mj-text-xs); font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--mj-text-muted); padding: 10px 8px 4px; }
       .ps-nav-item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; border: none; background: transparent; border-radius: var(--mj-radius-md); cursor: pointer; color: var(--mj-text-secondary); font-size: var(--mj-text-sm); font-weight: 500; transition: background .12s, color .12s; }
       .ps-nav-item i { width: 18px; text-align: center; color: var(--mj-text-muted); }
       .ps-nav-item:hover { background: var(--mj-bg-surface-hover); color: var(--mj-text-primary); }
       .ps-nav-item.active { background: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent); color: var(--mj-brand-primary); font-weight: 600; }
       .ps-nav-item.active i { color: var(--mj-brand-primary); }
-      .ps-content { flex: 1; min-width: 0; overflow-y: auto; padding: 8px 14px 24px; }
+      .ps-content { width: 100%; height: 100%; flex: 1; min-width: 0; overflow-y: auto; padding: 8px 14px 24px; }
       /* Fill mode (registry): the section stops page-scrolling so the panel's inner
          columns (model list / detail) can each own their scrollbar. */
       .ps-content.fill { overflow: hidden; display: flex; flex-direction: column; padding-bottom: 14px; }
@@ -90,30 +131,92 @@ export class PSModelsResourceComponent extends PSResourceBase {
 
   private readonly cdrLocal = inject(ChangeDetectorRef);
 
-  public activeSection: PSPanelKey = 'registry';
-  public readonly sections: readonly PSSection[] = MODELS_SECTIONS;
+  public ActiveSection: PSPanelKey = 'registry';
+
+  /** The Models app's sections (the registry and production), in nav order. */
+  public readonly Sections: readonly PSSection[] = MODELS_SECTIONS;
+  /** Whether the tab's query params reached {@link OnQueryParamsChanged} (then the saved ones are not re-applied). */
+  private queryParamsDelivered = false;
+
+  public initialModelId?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+  public IsNavCollapsed = false;
+
+  public NavSizePct = 14;
+
+  public ContentSizePct = 86;
 
   override ngOnInit(): void {
     super.ngOnInit();
-    const initial = this.GetQueryParams()['section'] as PSPanelKey | undefined;
-    if (initial && hasSection(this.sections, initial)) this.activeSection = initial;
+    // The base subscription replays the tab's current params through OnQueryParamsChanged while it subscribes; a
+    // workspace-restored tab's Data still holds the params it was saved with, so they apply only when nothing was
+    // delivered (a deep link to another model must win over the saved one, OF4-50).
+    if (!this.queryParamsDelivered) {
+      const qp = this.GetQueryParams();
+      const initial = qp['section'] as PSPanelKey | undefined;
+      if (initial && HasSection(this.Sections, initial)) this.ActiveSection = initial;
+      if (qp['modelId']) this.initialModelId = qp['modelId'];
+    }
+    this.loadLayoutPrefs();
   }
 
-  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
-    const next = params['section'] as PSPanelKey | undefined;
-    if (next && next !== this.activeSection && hasSection(this.sections, next)) {
-      this.activeSection = next;
-      this.cdrLocal.detectChanges();
+  public ToggleNav(): void {
+    this.IsNavCollapsed = !this.IsNavCollapsed;
+    this.saveLayoutPrefs();
+    this.cdrLocal.detectChanges();
+  }
+
+  public OnSplitDragEnd(sizes: readonly (number | '*')[]): void {
+    if (Array.isArray(sizes) && sizes.length === 2 && typeof sizes[0] === 'number' && typeof sizes[1] === 'number') {
+      this.NavSizePct = Math.round(sizes[0]);
+      this.ContentSizePct = Math.round(sizes[1]);
+      this.saveLayoutPrefs();
     }
+  }
+
+  /** Restores the saved nav layout; an absent, malformed or non-object setting leaves the defaults. */
+  private loadLayoutPrefs(): void {
+    const parsed = JsonParse.ParseJsonText(UserInfoEngine.Instance.GetSetting('mj.predictiveStudio.models.layout'), 'mj.predictiveStudio.models.layout');
+    if (parsed.Ok === false || !JsonParse.IsJsonObject(parsed.Value)) return;
+    const navSizePct = JsonParse.JsonNumber(parsed.Value, 'navSizePct');
+    if (navSizePct !== null && navSizePct >= 10 && navSizePct <= 35) {
+      this.NavSizePct = navSizePct;
+      this.ContentSizePct = 100 - navSizePct;
+    }
+    const isNavCollapsed = JsonParse.JsonBoolean(parsed.Value, 'isNavCollapsed');
+    if (isNavCollapsed !== null) this.IsNavCollapsed = isNavCollapsed;
+  }
+
+  private saveLayoutPrefs(): void {
+    const prefs = {
+      navSizePct: this.NavSizePct,
+      contentSizePct: this.ContentSizePct,
+      isNavCollapsed: this.IsNavCollapsed,
+    };
+    UserInfoEngine.Instance.SetSettingDebounced('mj.predictiveStudio.models.layout', JSON.stringify(prefs));
+  }
+
+  protected override async OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): Promise<void> {
+    this.queryParamsDelivered = true;
+    const next = params['section'] as PSPanelKey | undefined;
+    if (next && next !== this.ActiveSection && HasSection(this.Sections, next)) {
+      this.ActiveSection = next;
+    }
+    if (params['modelId']) {
+      this.initialModelId = params['modelId'];
+      if (this.engine && !this.engine.Models.some((m) => UUIDsEqual(m.ID, params['modelId']))) {
+        await this.engine.Config(true, this.ProviderToUse.CurrentUser || undefined, this.ProviderToUse);
+      }
+    }
+    this.cdrLocal.detectChanges();
   }
 
   /** Deep agent context for the Models door: active section + trained-model lifecycle counts. */
   protected override extraAgentContext(): Record<string, unknown> {
     const models = this.engine.Models;
-    return buildModelsAgentContext({
-      ActiveSection: this.activeSection,
-      ActiveSectionLabel: this.activeLabel,
-      SectionLabels: this.sections.map((s) => s.label),
+    return BuildModelsAgentContext({
+      ActiveSection: this.ActiveSection,
+      ActiveSectionLabel: this.ActiveLabel,
+      SectionLabels: this.Sections.map((s) => s.label),
       TotalModelCount: models.length,
       PublishedModelCount: this.engine.PublishedModels.length,
       DraftModelCount: models.filter((m) => m.Status === 'Draft').length,
@@ -135,32 +238,34 @@ export class PSModelsResourceComponent extends PSResourceBase {
         Handler: async (params: Record<string, unknown>) => {
           const check = validateStringParam(params['section'], 'section');
           if (!check.ok) return check.result;
-          const candidates = this.sections.map((s) => ({ ID: s.key, Name: s.label }));
-          const match = resolvePSRecord(check.value, candidates);
-          if (!match) return { Success: false, ErrorMessage: buildPSNotFoundError(check.value, candidates, 'section') };
-          this.selectSection(match.ID as PSPanelKey);
+          const candidates = this.Sections.map((s) => ({ ID: s.key, Name: s.label }));
+          const match = ResolvePSRecord(check.value, candidates);
+          if (!match) return { Success: false, ErrorMessage: BuildPSNotFoundError(check.value, candidates, 'section') };
+          this.SelectSection(match.ID as PSPanelKey);
           return { Success: true, Data: { activeSection: match.Name } };
         },
       },
     ]);
   }
 
-  public get groups(): string[] { return sectionGroups(this.sections); }
-  public itemsForGroup(group: string): PSSection[] { return sectionsInGroup(this.sections, group); }
-  public get activeLabel(): string { return sectionLabel(this.sections, this.activeSection); }
+  public get Groups(): string[] { return SectionGroups(this.Sections); }
+
+  public ItemsForGroup(group: string): PSSection[] { return SectionsInGroup(this.Sections, group); }
+
+  public get ActiveLabel(): string { return SectionLabel(this.Sections, this.ActiveSection); }
 
   /** Section-specific subtitle for the interior header. */
-  public get activeSubtitle(): string {
+  public get ActiveSubtitle(): string {
     const map: Record<string, string> = {
       registry: 'Versioned trained models, their metrics, and lineage.',
       production: "What's scoring live, and its recent runs.",
     };
-    return map[this.activeSection] ?? '';
+    return map[this.ActiveSection] || '';
   }
 
-  public selectSection(key: PSPanelKey): void {
-    if (this.activeSection === key) return;
-    this.activeSection = key;
+  public SelectSection(key: PSPanelKey): void {
+    if (this.ActiveSection === key) return;
+    this.ActiveSection = key;
     this.UpdateQueryParams({ section: key });
     this.publishAgentContext();
     this.cdrLocal.detectChanges();

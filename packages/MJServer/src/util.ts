@@ -6,7 +6,8 @@ import { URL } from 'url';
 import { z } from 'zod';
 import { DataSourceInfo, ProviderInfo } from './types';
 import sql from 'mssql';
-import { DatabaseProviderBase } from '@memberjunction/core';
+import { DatabaseProviderBase, GetDiagnosticContext, IsDiagnosticCaptureSuppressed } from '@memberjunction/core';
+import { GetGlobalObjectStore } from '@memberjunction/global';
 
 const gzip = promisify(gzipCallback);
 
@@ -23,7 +24,7 @@ type StreamCallback = (jsonObject: any) => void;
  * @param {StreamCallback} [streamCallback] - Optional callback for handling streaming JSON objects.
  * @returns {Promise<any[]>} - A promise that resolves to an array of all JSON objects received during the streaming process.
  */
-export async function sendPostRequest(url: string, payload: any, useCompression: boolean, headers: Record<string, string> | null, streamCallback?: StreamCallback): Promise<any[]> {
+export async function SendPostRequest(url: string, payload: any, useCompression: boolean, headers: Record<string, string> | null, streamCallback?: StreamCallback): Promise<any[]> {
   return new Promise(async (resolve, reject) => {
     try {
       const { protocol, hostname, port, pathname } = new URL(url);
@@ -144,6 +145,11 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
   );
 }
 
+/** @deprecated Use {@link SendPostRequest}. */
+export async function sendPostRequest(url: string, payload: any, useCompression: boolean, headers: Record<string, string> | null, streamCallback?: StreamCallback): Promise<any[]> {
+  return SendPostRequest(url, payload, useCompression, headers, streamCallback);
+}
+
 
   /**
    * Returns the read-only data source if it exists, otherwise returns the read-write data source if options is not provided or if options.allowFallbackToReadWrite is true.
@@ -154,27 +160,45 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
   export function GetReadOnlyDataSource(dataSources: DataSourceInfo[], options?: {allowFallbackToReadWrite: boolean}): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
     const readOnlyDataSource = dataSources.find((ds) => ds.type === 'Read-Only');
     if (readOnlyDataSource) {
-      return extendConnectionPoolWithQuery(readOnlyDataSource.dataSource);
+      return ExtendConnectionPoolWithQuery(readOnlyDataSource.dataSource);
     } 
     else if (!options || options.allowFallbackToReadWrite) {
       // default behavior for backward compatibility prior to MJ 2.22.3 where we introduced this functionality was to have a single
       // connection, so for back-compatability, if we don't have a read-only data source, we'll fall back to the read-write data source
       const readWriteDataSource = dataSources.find((ds) => ds.type === 'Read-Write');
       if (readWriteDataSource) {
-        return extendConnectionPoolWithQuery(readWriteDataSource.dataSource);
+        return ExtendConnectionPoolWithQuery(readWriteDataSource.dataSource);
       }
     }
     throw new Error('No suitable data source found');
   }
 
   /**
-   * Returns the read-only provider if it exists, otherwise returns the original provider if options is not provided or if options.allowFallbackToReadWrite is true.
-   * @param options 
-   * @returns 
+   * Returns the read-only provider if one is configured. Otherwise returns the first (read-write)
+   * provider ONLY when `options.allowFallbackToReadWrite` is true, and `null` when it is omitted.
+   *
+   * When `options.purpose` is `'adhoc'` (untrusted caller-supplied SQL such as `ExecuteAdhocQuery`
+   * or `TestQuerySQL`), prefers the bounded `'Adhoc-Read-Only'` provider when present before
+   * falling back to `'Read-Only'`, keeping ad-hoc SQL isolated from the application `RunView*`
+   * read-only pool.
+   *
+   * The read-only pool exists only when `dbReadOnlyUsername`/`dbReadOnlyPassword` are set, which
+   * most deployments leave unset — so a caller that omits the flag gets `null` on those servers.
+   * Pass it for any pure read.
    */
-  export function GetReadOnlyProvider(providers: Array<ProviderInfo>, options?: {allowFallbackToReadWrite: boolean}): DatabaseProviderBase {
-    if (!providers || providers.length === 0) 
+  export function GetReadOnlyProvider(
+    providers: Array<ProviderInfo>,
+    options?: { allowFallbackToReadWrite?: boolean; purpose?: 'app' | 'adhoc' }
+  ): DatabaseProviderBase {
+    if (!providers || providers.length === 0)
       return null; // no providers available
+
+    if (options?.purpose === 'adhoc') {
+      const adhocProvider = providers.find((p) => p.type === 'Adhoc-Read-Only');
+      if (adhocProvider) {
+        return adhocProvider.provider;
+      }
+    }
 
     const readOnlyProvider = providers.find((p) => p.type === 'Read-Only');
     if (readOnlyProvider) {
@@ -217,7 +241,7 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
   export function GetReadWriteDataSource(dataSources: DataSourceInfo[]): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
     const readWriteDataSource = dataSources.find((ds) => ds.type === 'Read-Write');
     if (readWriteDataSource) {
-      return extendConnectionPoolWithQuery(readWriteDataSource.dataSource);
+      return ExtendConnectionPoolWithQuery(readWriteDataSource.dataSource);
     }
     throw new Error('No suitable read-write data source found');
   }
@@ -226,7 +250,7 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
    * Extends a ConnectionPool with a query method that returns results in the format expected by generated code
    * This provides backwards compatibility with code that expects TypeORM-style query results
    */
-  export function extendConnectionPoolWithQuery(pool: sql.ConnectionPool): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
+  export function ExtendConnectionPoolWithQuery(pool: sql.ConnectionPool): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
     const extendedPool = pool as any;
     extendedPool.query = async (sqlQuery: string, parameters?: any): Promise<any[]> => {
       const request = new sql.Request(pool);
@@ -241,8 +265,64 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
           sqlQuery = sqlQuery.replace(/\?/g, () => `@p${paramIndex++}`);
         }
       }
-      const result = await request.query(sqlQuery);
-      return result.recordset || [];
+      const startTime = performance.now();
+      const notifyPoolSqlObservers = (rowCount: number, errorMessage?: string): void => {
+        if (typeof IsDiagnosticCaptureSuppressed === 'function' && IsDiagnosticCaptureSuppressed()) {
+          return;
+        }
+        const observers = GetGlobalObjectStore()?.['___MJ_SQL_OBSERVERS___'] as
+          | Set<{ onSqlExecuted: (obs: Record<string, unknown>) => void }>
+          | undefined;
+        if (!observers || observers.size === 0) {
+          return;
+        }
+        const ctx = typeof GetDiagnosticContext === 'function' ? GetDiagnosticContext() : undefined;
+        const obs: Record<string, unknown> = {
+          ts: Date.now(),
+          sql: sqlQuery,
+          parameterTypes: Array.isArray(parameters)
+            ? parameters.map((v, idx) => ({
+                name: `p${idx}`,
+                sqlType: v === null ? 'null' : typeof v,
+                byteLength: typeof v === 'string' ? v.length : 0,
+              }))
+            : [],
+          durationMs: performance.now() - startTime,
+          rowCount,
+          isMutation: false,
+          description: 'ConnectionPool.query',
+          ...(errorMessage ? { errorMessage } : {}),
+          ...(ctx
+            ? {
+                diagnosticContext: ctx,
+                sessionId: ctx.sessionId ?? ctx.SessionID,
+                traceId: ctx.traceId ?? ctx.TraceID,
+                spanId: ctx.spanId ?? ctx.SpanID,
+              }
+            : {}),
+        };
+        for (const observer of observers) {
+          try {
+            observer.onSqlExecuted(obs);
+          } catch {
+            // Observer errors must never affect SQL execution
+          }
+        }
+      };
+      try {
+        const result = await request.query(sqlQuery);
+        const rows = result.recordset || [];
+        notifyPoolSqlObservers(rows.length);
+        return rows;
+      } catch (err) {
+        notifyPoolSqlObservers(0, err instanceof Error ? err.message : String(err));
+        throw err;
+      }
     };
     return extendedPool;
   }
+
+/** @deprecated Use {@link ExtendConnectionPoolWithQuery}. */
+export function extendConnectionPoolWithQuery(pool: sql.ConnectionPool): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
+  return ExtendConnectionPoolWithQuery(pool);
+}

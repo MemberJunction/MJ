@@ -1,4 +1,192 @@
 import { EntityInfo, EntityFieldInfo } from '@memberjunction/core';
+import { IsJsonObject, IsNonEmptyString, IsPlainObject, JsonObject, RuntimeValue } from './json-types';
+
+/**
+ * Execution mode mirrored from `@memberjunction/core` `RemoteOpExecMode` for
+ * declaring expected remote operation behavior in component metadata.
+ */
+export type ComponentOperationExecutionMode = 'Sync' | 'LongRunning';
+
+/**
+ * Declares a single `BaseRemotableOperation` that a sandboxed interactive component
+ * is explicitly permitted to invoke via `utilities.ops` (P11).
+ *
+ * Security model: default-deny. Omitting `ComponentDataRequirements.operations`
+ * resolves to an empty allowlist `[]` (zero permitted operations). Empty keys and
+ * wildcard patterns (`*`) are invalid and rejected by runtime validators.
+ */
+export interface ComponentOperationDataRequirement {
+    /**
+     * Exact canonical `BaseRemotableOperation` key registered in MJ metadata / ClassFactory
+     * (e.g., `'Template.Run'`, `'RecordProcess.GetRunStatus'`).
+     * Must be non-empty and must not contain wildcards (`*`, `?`) or whitespace.
+     */
+    operationKey: string;
+
+    /**
+     * Human-readable explanation of why the component invokes this operation.
+     */
+    description?: string;
+
+    /**
+     * Expected execution mode (`'Sync'` or `'LongRunning'`).
+     */
+    executionMode?: ComponentOperationExecutionMode;
+
+    /**
+     * Optional API/capability scope required for invoking this operation.
+     */
+    requiredScope?: string;
+
+    /**
+     * Optional JSON Schema or structured input parameter descriptor for documentation and linting.
+     */
+    inputSchema?: JsonObject;
+
+    /**
+     * Advisory per-session invocation rate ceiling per minute for host governance.
+     */
+    maxCallsPerMinute?: number;
+
+    /**
+     * When true, the component can gracefully degrade if the host or user lacks access.
+     */
+    optional?: boolean;
+}
+
+const VALID_OPERATION_KEY_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+
+/**
+ * Runtime type guard validating a single `BaseRemotableOperation` key in an allowlist.
+ * Rejects empty strings, whitespace, wildcards (`*`, `?`), and control characters.
+ */
+export function IsValidOperationKey(value: RuntimeValue): value is string {
+    if (!IsNonEmptyString(value)) {
+        return false;
+    }
+    if (value !== value.trim()) {
+        return false;
+    }
+    if (value.includes('*') || value.includes('?')) {
+        return false;
+    }
+    return VALID_OPERATION_KEY_REGEX.test(value);
+}
+
+/**
+ * Runtime type guard for {@link ComponentOperationDataRequirement}.
+ */
+export function IsComponentOperationDataRequirement(value: RuntimeValue): value is ComponentOperationDataRequirement {
+    if (!IsPlainObject(value)) {
+        return false;
+    }
+    const operationKey = Reflect.get(value, 'operationKey');
+    if (!IsValidOperationKey(operationKey)) {
+        return false;
+    }
+    const description = Reflect.get(value, 'description');
+    if (description !== undefined && typeof description !== 'string') {
+        return false;
+    }
+    const executionMode = Reflect.get(value, 'executionMode');
+    if (executionMode !== undefined && executionMode !== 'Sync' && executionMode !== 'LongRunning') {
+        return false;
+    }
+    const requiredScope = Reflect.get(value, 'requiredScope');
+    if (requiredScope !== undefined && !IsNonEmptyString(requiredScope)) {
+        return false;
+    }
+    const inputSchema = Reflect.get(value, 'inputSchema');
+    if (inputSchema !== undefined && !IsJsonObject(inputSchema)) {
+        return false;
+    }
+    const maxCallsPerMinute = Reflect.get(value, 'maxCallsPerMinute');
+    if (
+        maxCallsPerMinute !== undefined &&
+        (typeof maxCallsPerMinute !== 'number' || !Number.isFinite(maxCallsPerMinute) || maxCallsPerMinute <= 0)
+    ) {
+        return false;
+    }
+    const optional = Reflect.get(value, 'optional');
+    if (optional !== undefined && typeof optional !== 'boolean') {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Validates an entire `operations` allowlist array, rejecting malformed entries,
+ * empty or wildcard operation keys, and duplicate `operationKey` declarations.
+ */
+export function ValidateOperationAllowlist(
+    operations: RuntimeValue
+): { valid: boolean; errors: string[]; allowlist: ComponentOperationDataRequirement[] } {
+    if (operations === undefined || operations === null) {
+        return { valid: true, errors: [], allowlist: [] };
+    }
+    if (!Array.isArray(operations)) {
+        return {
+            valid: false,
+            errors: ['ComponentDataRequirements.operations must be an array when provided.'],
+            allowlist: [],
+        };
+    }
+
+    const errors: string[] = [];
+    const allowlist: ComponentOperationDataRequirement[] = [];
+    const seenKeys = new Set<string>();
+
+    for (let i = 0; i < operations.length; i++) {
+        const entry: RuntimeValue = operations[i];
+        if (!IsComponentOperationDataRequirement(entry)) {
+            errors.push(`operations[${i}] is invalid: operationKey must be a non-empty exact key without wildcards.`);
+            continue;
+        }
+        if (seenKeys.has(entry.operationKey)) {
+            errors.push(`operations[${i}] duplicates operationKey "${entry.operationKey}".`);
+            continue;
+        }
+        seenKeys.add(entry.operationKey);
+        allowlist.push(entry);
+    }
+
+    return {
+        valid: errors.length === 0,
+        errors,
+        allowlist,
+    };
+}
+
+/**
+ * Resolves the effective allowlist of permitted `BaseRemotableOperation` requirements.
+ * Enforces strict default-deny: omitted or null `operations` resolves to `[]` (zero
+ * permitted operations), and invalid/wildcard entries are never included.
+ */
+export function ResolveAllowedOperations(
+    requirements: Pick<ComponentDataRequirements, 'operations'> | null | undefined
+): readonly ComponentOperationDataRequirement[] {
+    if (!requirements || !Array.isArray(requirements.operations)) {
+        return [];
+    }
+    const { allowlist } = ValidateOperationAllowlist(requirements.operations);
+    return allowlist;
+}
+
+/**
+ * Checks whether a specific `operationKey` is explicitly permitted by `requirements.operations`.
+ * Always returns `false` when `operations` is omitted (default-deny) or when `operationKey` is
+ * empty or contains wildcards.
+ */
+export function IsOperationAllowed(
+    requirements: Pick<ComponentDataRequirements, 'operations'> | null | undefined,
+    operationKey: string
+): boolean {
+    if (!IsValidOperationKey(operationKey)) {
+        return false;
+    }
+    const allowed = ResolveAllowedOperations(requirements);
+    return allowed.some((entry) => entry.operationKey === operationKey);
+}
 
 export interface ComponentDataRequirements {
     /**
@@ -18,6 +206,12 @@ export interface ComponentDataRequirements {
      * Stored Queries that the component will use to fetch data.
      */
     queries: ComponentQueryDataRequirement[];
+
+    /**
+     * Optional allowlist of `BaseRemotableOperation` keys this component is permitted
+     * to invoke via `utilities.ops` (P11). Defaults to `[]` (default-deny) when omitted.
+     */
+    operations?: ComponentOperationDataRequirement[];
 
     /**
      * Description of data access patterns
@@ -181,35 +375,89 @@ export class SimpleEntityFieldInfo {
     /**
      * Name of the field
      */
-    name: string;
+    Name: string;
+
+    /** @deprecated Use {@link Name}. */
+    get name(): string {
+        return this.Name;
+    }
+    /** @deprecated Use {@link Name}. */
+    set name(value: string) {
+        this.Name = value;
+    }
     /**
      * Display sequence usually used for this field
      */
-    sequence: number;
+    Sequence: number;
+
+    /** @deprecated Use {@link Sequence}. */
+    get sequence(): number {
+        return this.Sequence;
+    }
+    /** @deprecated Use {@link Sequence}. */
+    set sequence(value: number) {
+        this.Sequence = value;
+    }
     /**
      * Whether this field is usually displayed in a user-facing view
      */
-    defaultInView: boolean;
+    DefaultInView: boolean;
+
+    /** @deprecated Use {@link DefaultInView}. */
+    get defaultInView(): boolean {
+        return this.DefaultInView;
+    }
+    /** @deprecated Use {@link DefaultInView}. */
+    set defaultInView(value: boolean) {
+        this.DefaultInView = value;
+    }
     /**
      * SQL Server type of the field, e.g., 'varchar', 'int', etc.
      */
-    type: string;
+    Type: string;
+
+    /** @deprecated Use {@link Type}. */
+    get type(): string {
+        return this.Type;
+    }
+    /** @deprecated Use {@link Type}. */
+    set type(value: string) {
+        this.Type = value;
+    }
     /**
      * Whether the field allows null values
      */
-    allowsNull: boolean;
+    AllowsNull: boolean;
+
+    /** @deprecated Use {@link AllowsNull}. */
+    get allowsNull(): boolean {
+        return this.AllowsNull;
+    }
+    /** @deprecated Use {@link AllowsNull}. */
+    set allowsNull(value: boolean) {
+        this.AllowsNull = value;
+    }
     /**
      * Whether the field is part of the primary key
      */
-    isPrimaryKey: boolean;
+    IsPrimaryKey: boolean;
+
+    /** @deprecated Use {@link IsPrimaryKey}. */
+    get isPrimaryKey(): boolean {
+        return this.IsPrimaryKey;
+    }
+    /** @deprecated Use {@link IsPrimaryKey}. */
+    set isPrimaryKey(value: boolean) {
+        this.IsPrimaryKey = value;
+    }
     /**
      * Possible values for the field, if applicable
      */
-    possibleValues?: string[];
+    possibleValues?: string[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
     /**
      * Description of the field
      */
-    description?: string;
+    description?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
     constructor(init?: Partial<SimpleEntityFieldInfo>) {
         if (init) {
@@ -243,12 +491,12 @@ export class SimpleEntityFieldInfo {
      */
     ToEntityFieldInfo(): Partial<EntityFieldInfo> {
         return {
-            Name: this.name,
-            Sequence: this.sequence,
-            DefaultInView: this.defaultInView,
-            Type: this.type,
-            AllowsNull: this.allowsNull,
-            IsPrimaryKey: this.isPrimaryKey,
+            Name: this.Name,
+            Sequence: this.Sequence,
+            DefaultInView: this.DefaultInView,
+            Type: this.Type,
+            AllowsNull: this.AllowsNull,
+            IsPrimaryKey: this.IsPrimaryKey,
             Description: this.description
             // Note: possibleValues cannot be directly mapped back as EntityFieldValues
             // requires EntityFieldValueInfo objects with additional metadata
@@ -284,7 +532,7 @@ export class SimpleQueryFieldInfo extends SimpleEntityFieldInfo {
      * Description of the summary calculation (e.g., "Count of orders per customer").
      * Provides context for how the aggregate value is computed.
      */
-    summaryDescription?: string;
+    summaryDescription?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
     constructor(init?: Partial<SimpleQueryFieldInfo>) {
         super(init);
@@ -308,21 +556,39 @@ export class SimpleEntityInfo {
     /**
      * Name of the entity (unique system-wide, e.g., "Certifications")
      */
-    name: string;
+    Name: string;
+
+    /** @deprecated Use {@link Name}. */
+    get name(): string {
+        return this.Name;
+    }
+    /** @deprecated Use {@link Name}. */
+    set name(value: string) {
+        this.Name = value;
+    }
 
     /**
      * Optional description of the entity
      */
-    description?: string;
+    description?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
 
     /**
      * Complete list of ALL fields in this entity.
      * Used by linter to validate field access with proper severity levels.
      */
-    fields: SimpleEntityFieldInfo[];
+    Fields: SimpleEntityFieldInfo[];
+
+    /** @deprecated Use {@link Fields}. */
+    get fields(): SimpleEntityFieldInfo[] {
+        return this.Fields;
+    }
+    /** @deprecated Use {@link Fields}. */
+    set fields(value: SimpleEntityFieldInfo[]) {
+        this.Fields = value;
+    }
 
     constructor(init?: Partial<SimpleEntityInfo>) {
-        this.fields = [];
+        this.Fields = [];
         if (init) {
             Object.assign(this, init);
         }
@@ -358,7 +624,7 @@ export class SimpleEntityInfo {
      */
     ToEntityInfo(): Partial<EntityInfo> {
         return {
-            Name: this.name,
+            Name: this.Name,
             Description: this.description
             // Note: Fields cannot be directly mapped back as EntityInfo.Fields
             // requires EntityFieldInfo objects with additional metadata and context
@@ -370,8 +636,13 @@ export class SimpleEntityInfo {
      * @param fieldName The field name to check
      * @returns True if the field exists, false otherwise
      */
+    HasField(fieldName: string): boolean {
+        return this.Fields.some(f => f.name === fieldName);
+    }
+
+    /** @deprecated Use {@link HasField}. */
     hasField(fieldName: string): boolean {
-        return this.fields.some(f => f.name === fieldName);
+        return this.HasField(fieldName);
     }
 
     /**
@@ -379,15 +650,25 @@ export class SimpleEntityInfo {
      * @param fieldName The field name to find
      * @returns The SimpleEntityFieldInfo if found, undefined otherwise
      */
+    GetField(fieldName: string): SimpleEntityFieldInfo | undefined {
+        return this.Fields.find(f => f.name === fieldName);
+    }
+
+    /** @deprecated Use {@link GetField}. */
     getField(fieldName: string): SimpleEntityFieldInfo | undefined {
-        return this.fields.find(f => f.name === fieldName);
+        return this.GetField(fieldName);
     }
 
     /**
      * Helper method to get all field names as a Set for efficient lookup
      * @returns Set of all field names in this entity
      */
+    GetFieldNameSet(): Set<string> {
+        return new Set(this.Fields.map(f => f.name));
+    }
+
+    /** @deprecated Use {@link GetFieldNameSet}. */
     getFieldNameSet(): Set<string> {
-        return new Set(this.fields.map(f => f.name));
+        return this.GetFieldNameSet();
     }
 }

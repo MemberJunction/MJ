@@ -24,8 +24,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Model Types&Name=ModelConfiguration"
           },
           "sync": {
-            "lastModified": "2026-09-13T20:06:59.147Z",
-            "checksum": "d192d743ddacf9e3874b023e2a7470810b812472bc48501ef8271878541044d3"
+            "lastModified": "2026-11-18T00:23:12.644Z",
+            "checksum": "79f34d493d51eb3f116ffa893ecae631c50210db4bb4eff650f956c6cbd5a9d9"
           }
         }
       ]
@@ -58,8 +58,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Models&Name=ModelConfiguration"
           },
           "sync": {
-            "lastModified": "2026-09-13T20:06:59.150Z",
-            "checksum": "d192d743ddacf9e3874b023e2a7470810b812472bc48501ef8271878541044d3"
+            "lastModified": "2026-11-18T00:23:12.659Z",
+            "checksum": "79f34d493d51eb3f116ffa893ecae631c50210db4bb4eff650f956c6cbd5a9d9"
           }
         }
       ]
@@ -91,8 +91,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Model Vendors&Name=ModelConfiguration"
           },
           "sync": {
-            "lastModified": "2026-09-13T20:06:59.147Z",
-            "checksum": "d192d743ddacf9e3874b023e2a7470810b812472bc48501ef8271878541044d3"
+            "lastModified": "2026-11-18T00:23:12.673Z",
+            "checksum": "79f34d493d51eb3f116ffa893ecae631c50210db4bb4eff650f956c6cbd5a9d9"
           }
         }
       ]
@@ -124,8 +124,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Prompts&Name=PromptConfiguration"
           },
           "sync": {
-            "lastModified": "2026-09-13T20:06:59.147Z",
-            "checksum": "be40ca60cf56a309f48a92a80cca4a8e60eb84e0e6656900af656d38b0d6f3ba"
+            "lastModified": "2026-11-18T00:23:12.689Z",
+            "checksum": "479cab0faf14a0fe9557e48e9b08e6749e549e7397474b8f06023056d7fbc883"
           }
         }
       ]
@@ -157,14 +157,49 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Prompt Models&Name=PromptConfiguration"
           },
           "sync": {
-            "lastModified": "2026-09-13T20:06:59.141Z",
-            "checksum": "18aa0541be80ceed1e469423c3a94f7b5f1a4f0f627abd2932866237c97b8734"
+            "lastModified": "2026-11-18T00:23:12.704Z",
+            "checksum": "7d227296ea826c68ba1e05aba7c7ea6a5a56ac4e7225fb7237528fb1164877db"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: AI Prompt Models"
+    }
+  },
+  {
+    "_comments": [
+      "Sets JSONType metadata on Configuration (MJ: AI Vendors entity) — the vendor's own",
+      "configuration bag (IAIVendorConfiguration). Its ModelDefaults key is the vendor layer of the",
+      "model-configuration cascade (above AI Models, below AI Model Vendors). Column added by",
+      "V202609281000__v6.2.x__AIVendor_Configuration."
+    ],
+    "fields": {
+      "Name": "MJ: AI Vendors"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "IAIVendorConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IAIConfiguration.ts"
+          },
+          "_comments": [
+            "Configuration field — vendor bag whose ModelDefaults key forms the vendor layer of the cascade"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: AI Vendors&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:12.720Z",
+            "checksum": "cc6668ded43d56e815f8a502f00bd4113e7730ea9360e26aac2fcf917df6c0a6"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Vendors"
     }
   }
 ]

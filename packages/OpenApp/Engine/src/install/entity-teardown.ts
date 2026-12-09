@@ -55,21 +55,40 @@ export interface TeardownPlan {
 }
 
 /**
+ * Nullable FK columns referencing `Entity.ID` whose rows carry provenance/grants/policies owned
+ * by that source entity and must be deleted (never unlinked via `SET NULL`) on teardown so no
+ * orphaned grants, memberships, or access policies remain attached to surviving Core/sibling entities.
+ */
+const DELETE_ON_NULLABLE_ENTITY_FK: ReadonlySet<string> = new Set([
+  'PrincipalGroupMember.SourceEntityID',
+  'RecordAccessGrant.SourceEntityID',
+  'EntityAccessPolicy.SourceEntityID',
+]);
+
+function shouldDeleteChildEdge(parentTable: string, edge: FkEdge): boolean {
+  if (!edge.childNullable) {
+    return true;
+  }
+  return parentTable === 'Entity' && DELETE_ON_NULLABLE_ENTITY_FK.has(`${edge.childTable}.${edge.childCol}`);
+}
+
+/**
  * Builds the FULL FK-dependent teardown for the doomed `Entity` rows, deepest-first. PURE — no DB.
  *
- * Recursively clears all of `Entity`'s FK-dependents via set-based DELETE (NOT-NULL FK → the row
- * can't exist without the entity → delete + recurse into ITS dependents) or UPDATE … SET NULL
- * (nullable FK → the row stands alone → unlink, no recursion, so shared objects like
- * Conversation/User survive). Then the `Entity` rows, then `SchemaInfo`. Each level is scoped by
- * a nested subquery rooted at the doomed entities. Self-refs (nullable → unlink; NOT NULL →
- * covered by the table's own set-delete) and cross-table cycles (path guard) are handled.
+ * Recursively clears all of `Entity`'s FK-dependents via set-based DELETE (NOT-NULL FK or
+ * provenance `SourceEntityID` FK -> the row can't exist meaningfully without the source entity ->
+ * delete + recurse into ITS dependents) or UPDATE … SET NULL (nullable reference FK -> the row
+ * stands alone -> unlink, no recursion, so shared objects like Conversation/User survive). Then
+ * the `Entity` rows, then `SchemaInfo`. Each level is scoped by a nested subquery rooted at the
+ * doomed entities. Self-refs (nullable → unlink; NOT NULL → covered by the table's own set-delete)
+ * and cross-table cycles (path guard) are handled.
  *
  * @param fkEdges the single-column FK edges of the MJ core schema (from {@link EnumerateMjEntityFkGraph})
  * @param dialect the provider's {@link SQLDialect}, used to quote identifiers (`[x]` vs. `"x"`)
  * @param mjSchema the MJ core schema name (e.g. `__mj`)
  * @param rootDoomedPredicate the predicate selecting the doomed `Entity` rows (already dialect-quoted)
  */
-export function buildEntityTeardownPlan(
+export function BuildEntityTeardownPlan(
   fkEdges: FkEdge[],
   dialect: SQLDialect,
   mjSchema: string,
@@ -93,22 +112,28 @@ export function buildEntityTeardownPlan(
     plan.push({ op, table, col: colName, where });
   };
   const walk = (parentTable: string, parentDoomed: string, path: Set<string>): void => {
-    const children = byParent.get(parentTable) ?? [];
+    const rawChildren = byParent.get(parentTable) ?? [];
+    // Execute DELETE provenance edges before nullable SET NULL unlinks on the same parent/child
+    // table (e.g. PrincipalGroupMember.SourceEntityID DELETE before PrincipalHierarchyEntityID NULL).
+    const children = [...rawChildren].sort(
+      (a, b) => Number(shouldDeleteChildEdge(parentTable, b)) - Number(shouldDeleteChildEdge(parentTable, a)),
+    );
     for (const c of children) {
       const where = `${col(c.childCol)} IN (SELECT ${col(c.parentRefCol)} FROM ${q(parentTable)} WHERE ${parentDoomed})`;
       const setNull = `UPDATE ${q(c.childTable)} SET ${col(c.childCol)} = NULL WHERE ${where}`;
       const del = `DELETE FROM ${q(c.childTable)} WHERE ${where}`;
+      const deleteEdge = shouldDeleteChildEdge(parentTable, c);
       if (c.childTable === parentTable) {
-        if (c.childNullable) push(setNull, 'setnull', c.childTable, c.childCol, where);
+        if (!deleteEdge) push(setNull, 'setnull', c.childTable, c.childCol, where);
         continue; // self-ref; NOT NULL covered by the table's own set-delete
       }
       if (path.has(c.childTable)) {
         warnings.push(`FK cycle at ${c.childTable} via ${parentTable}.${c.childCol} — cleared edge without recursing`);
-        if (c.childNullable) push(setNull, 'setnull', c.childTable, c.childCol, where);
-        else push(del, 'delete', c.childTable, c.childCol, where);
+        if (deleteEdge) push(del, 'delete', c.childTable, c.childCol, where);
+        else push(setNull, 'setnull', c.childTable, c.childCol, where);
         continue;
       }
-      if (c.childNullable) {
+      if (!deleteEdge) {
         push(setNull, 'setnull', c.childTable, c.childCol, where); // row survives -> no recursion
       } else {
         const next = new Set(path);
@@ -124,12 +149,22 @@ export function buildEntityTeardownPlan(
   return { statements, plan, warnings };
 }
 
+/** @deprecated Use {@link BuildEntityTeardownPlan}. */
+export function buildEntityTeardownPlan(
+  fkEdges: FkEdge[],
+  dialect: SQLDialect,
+  mjSchema: string,
+  rootDoomedPredicate: string,
+): TeardownPlan {
+  return BuildEntityTeardownPlan(fkEdges, dialect, mjSchema, rootDoomedPredicate);
+}
+
 /**
  * Builds the dialect-quoted predicate that selects the doomed `Entity` rows for `appSchema`
  * (`SchemaName = '<appSchema>'`). Shared by the caller (to seed the walk root) and used verbatim
  * as `rootDoomedPredicate`. Kept here so the quoting stays owned by this module + the dialect.
  */
-export function buildRootDoomedPredicate(dialect: SQLDialect, appSchema: string): string {
+export function BuildRootDoomedPredicate(dialect: SQLDialect, appSchema: string): string {
   // Case-INSENSITIVE match. PostgreSQL folds unquoted identifiers, so an app whose manifest declares
   // schema `__mj_BizAppsTasks` is created + registered on the `Entity` rows as `__mj_bizappstasks`,
   // while the `OpenApp` install record keeps the manifest's mixed casing — a case-sensitive `=` on PG
@@ -137,6 +172,11 @@ export function buildRootDoomedPredicate(dialect: SQLDialect, appSchema: string)
   // compares case-insensitively by default. `LOWER()` on both sides matches regardless of how the
   // dialect folded the identifier (and never over-matches — app schema names don't collide by case).
   return `LOWER(${dialect.QuoteIdentifier('SchemaName')}) = LOWER(${dialect.QuoteStringLiteral(appSchema)})`;
+}
+
+/** @deprecated Use {@link BuildRootDoomedPredicate}. */
+export function buildRootDoomedPredicate(dialect: SQLDialect, appSchema: string): string {
+  return BuildRootDoomedPredicate(dialect, appSchema);
 }
 
 /**
@@ -159,7 +199,12 @@ export async function EnumerateMjEntityFkGraph(
   callbacks?: AppInstallCallbacks,
 ): Promise<FkEdge[]> {
   const sql = dbProvider.Dialect.ForeignKeyGraphSQL(mjSchema);
-  const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(sql);
+  const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
+    sql,
+    undefined,
+    { description: 'OpenApp enumerate FK graph' },
+    dbProvider.CurrentUser,
+  );
   const edges: FkEdge[] = [];
   const composite = new Set<string>();
   for (const r of rows ?? []) {
@@ -203,6 +248,9 @@ export async function ReportTeardownPlan(
     try {
       const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
         `SELECT COUNT(*) AS n FROM ${dialect.QuoteSchema(mjSchema, p.table)} WHERE ${p.where}`,
+        undefined,
+        { description: `OpenApp teardown count ${p.table}` },
+        dbProvider.CurrentUser,
       );
       const n = rows && rows[0] ? Number(rows[0].n) : 0;
       if (n > 0) {
@@ -227,8 +275,13 @@ export async function ReportTeardownPlan(
  * + `BEGIN/COMMIT TRANSACTION`; PostgreSQL emits plain `BEGIN … COMMIT`. This thin wrapper stays for
  * the pure-function test seam. Returns an empty string for an empty statement list.
  */
-export function buildTeardownBatchScript(dialect: SQLDialect, statements: string[]): string {
+export function BuildTeardownBatchScript(dialect: SQLDialect, statements: string[]): string {
   return dialect.AtomicBatchScript(statements);
+}
+
+/** @deprecated Use {@link BuildTeardownBatchScript}. */
+export function buildTeardownBatchScript(dialect: SQLDialect, statements: string[]): string {
+  return BuildTeardownBatchScript(dialect, statements);
 }
 
 /**
@@ -240,9 +293,14 @@ export async function ExecTeardownBatch(
   dialect: SQLDialect,
   statements: string[],
 ): Promise<void> {
-  const script = buildTeardownBatchScript(dialect, statements);
+  const script = BuildTeardownBatchScript(dialect, statements);
   if (!script) return;
-  await dbProvider.ExecuteSQL<Record<string, unknown>>(script);
+  await dbProvider.ExecuteSQL<Record<string, unknown>>(
+    script,
+    undefined,
+    { isMutation: true, description: 'OpenApp entity metadata teardown batch' },
+    dbProvider.CurrentUser,
+  );
 }
 
 /**
@@ -265,7 +323,7 @@ export async function RunFkGraphTeardown(
 ): Promise<void> {
   const dialect = dbProvider.Dialect;
   const fkEdges = await EnumerateMjEntityFkGraph(dbProvider, mjSchema, callbacks);
-  const planned = buildEntityTeardownPlan(fkEdges, dialect, mjSchema, rootDoomedPredicate);
+  const planned = BuildEntityTeardownPlan(fkEdges, dialect, mjSchema, rootDoomedPredicate);
   for (const w of planned.warnings) callbacks?.OnWarn?.('Metadata', `Teardown: ${w}`);
   await ReportTeardownPlan(dbProvider, dialect, mjSchema, planned.plan, callbacks);
   await ExecTeardownBatch(dbProvider, dialect, planned.statements);

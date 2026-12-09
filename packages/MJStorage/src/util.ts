@@ -1,5 +1,5 @@
 import { MJFileStorageProviderEntity, MJFileStorageAccountEntity } from '@memberjunction/core-entities';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, TrimChars } from '@memberjunction/global';
 import { LogStatus, UserInfo } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
 import mime from 'mime-types';
@@ -59,7 +59,7 @@ export interface UserStorageDriverOptions {
  * @throws Error naming the provider, the unresolved `ServerDriverKey`, the keys that ARE
  *         registered, and how to fix it.
  */
-export function resolveStorageDriver(providerEntity: MJFileStorageProviderEntity): FileStorageBase {
+export function ResolveStorageDriver(providerEntity: MJFileStorageProviderEntity): FileStorageBase {
   const driverKey = providerEntity.ServerDriverKey;
   const resolution = MJGlobal.Instance.ClassFactory.TryCreateInstance<FileStorageBase>(FileStorageBase, driverKey);
   if (resolution.Resolved && resolution.Instance) {
@@ -87,6 +87,11 @@ export function resolveStorageDriver(providerEntity: MJFileStorageProviderEntity
   );
 }
 
+/** @deprecated Use {@link ResolveStorageDriver}. */
+export function resolveStorageDriver(providerEntity: MJFileStorageProviderEntity): FileStorageBase {
+  return ResolveStorageDriver(providerEntity);
+}
+
 /**
  * @deprecated This function is being replaced by the enterprise file storage model.
  * Use FileStorageAccount with Credential Engine instead.
@@ -103,7 +108,7 @@ export async function initializeDriverWithUserCredentials(options: UserStorageDr
   const { providerEntity } = options;
 
   // Create the driver instance (throws, naming the key, when the ServerDriverKey resolves to nothing)
-  const driver = resolveStorageDriver(providerEntity);
+  const driver = ResolveStorageDriver(providerEntity);
 
   // Check if this provider requires OAuth authentication
   if (providerEntity.RequiresOAuth) {
@@ -155,6 +160,57 @@ export interface AccountStorageDriverOptions {
 }
 
 /**
+ * The configuration values an account's driver is initialized with, and where they came from.
+ */
+export interface AccountStorageConfig {
+  /**
+   * Where {@link Values} came from: the account's decrypted Credential, the provider's static `Configuration` JSON, or
+   * nothing (the driver then falls back to its own environment variables).
+   */
+  Source: 'Credential' | 'ProviderConfiguration' | 'None';
+  /** The values the driver is initialized with (empty when {@link Source} is `'None'`). */
+  Values: Record<string, unknown>;
+}
+
+/**
+ * Resolves the configuration values an account's storage driver is initialized with: the account's Credential,
+ * decrypted, when it has one; else the provider's static `Configuration` JSON; else nothing. It only reads: it
+ * decrypts, but never writes.
+ *
+ * {@link InitializeDriverWithAccountCredentials} initializes drivers from these values. Code that must reach the same
+ * storage outside the driver (for example, a media server that writes into the account's bucket) reads them here, so
+ * both always agree on which bucket and keys the account means.
+ *
+ * @param options - The account, its provider, and the user whose access decrypts the credential
+ * @returns The values and their source
+ * @throws Error when the account names a Credential that does not exist
+ */
+export async function ResolveAccountStorageConfig(options: AccountStorageDriverOptions): Promise<AccountStorageConfig> {
+  const { accountEntity, providerEntity, contextUser } = options;
+
+  if (accountEntity.CredentialID) {
+    await CredentialEngine.Instance.Config(false, contextUser);
+    const credentialEntity = CredentialEngine.Instance.getCredentialById(accountEntity.CredentialID);
+    if (!credentialEntity) {
+      throw new Error(`Credential with ID ${accountEntity.CredentialID} not found for account "${accountEntity.Name}"`);
+    }
+    const resolved = await CredentialEngine.Instance.getCredential(credentialEntity.Name, {
+      credentialId: accountEntity.CredentialID,
+      contextUser,
+      subsystem: 'FileStorage',
+    });
+    LogStatus(`[ResolveAccountStorageConfig] Decrypted credential "${credentialEntity.Name}" for account "${accountEntity.Name}"`);
+    return { Source: 'Credential', Values: { ...resolved.values } };
+  }
+
+  const configJson = providerEntity.Configuration;
+  if (configJson) {
+    return { Source: 'ProviderConfiguration', Values: JSON.parse(configJson) as Record<string, unknown> };
+  }
+  return { Source: 'None', Values: {} };
+}
+
+/**
  * Initializes a storage driver using account-based credentials from the Credential Engine.
  * This is the enterprise model where credentials are stored in the Credential entity
  * and decrypted at runtime.
@@ -178,12 +234,12 @@ export interface AccountStorageDriverOptions {
  * const objects = await driver.ListObjects('/');
  * ```
  */
-export async function initializeDriverWithAccountCredentials(options: AccountStorageDriverOptions): Promise<FileStorageBase> {
-  const { accountEntity, providerEntity, contextUser } = options;
+export async function InitializeDriverWithAccountCredentials(options: AccountStorageDriverOptions): Promise<FileStorageBase> {
+  const { accountEntity, contextUser } = options;
 
   // Create the driver instance using the provider's driver key. Resolution failure throws here,
   // naming the key — it is NEVER allowed to yield a hollow base instance that fails later.
-  const driver = resolveStorageDriver(providerEntity);
+  const driver = ResolveStorageDriver(options.providerEntity);
 
   // Build the base config with account information (required in enterprise model)
   const baseConfig: StorageProviderConfig = {
@@ -191,26 +247,11 @@ export async function initializeDriverWithAccountCredentials(options: AccountSto
     accountName: accountEntity.Name,
   };
 
-  // Check if the account has a credential configured
-  if (accountEntity.CredentialID) {
-    // Initialize the Credential Engine if not already done
-    await CredentialEngine.Instance.Config(false, contextUser);
+  const config = await ResolveAccountStorageConfig(options);
 
-    // Get the credential by ID and decrypt it
-    const credentialEntity = CredentialEngine.Instance.getCredentialById(accountEntity.CredentialID);
-
-    if (!credentialEntity) {
-      throw new Error(`Credential with ID ${accountEntity.CredentialID} not found for account "${accountEntity.Name}"`);
-    }
-
-    // Resolve the credential to get decrypted values
-    const resolved = await CredentialEngine.Instance.getCredential(credentialEntity.Name, {
-      credentialId: accountEntity.CredentialID,
-      contextUser,
-      subsystem: 'FileStorage',
-    });
-
-    LogStatus(`[initializeDriverWithAccountCredentials] Decrypted credential "${credentialEntity.Name}" for account "${accountEntity.Name}"`);
+  if (config.Source === 'Credential') {
+    // The credential's own values, kept as strings so a token refresh can write them back unchanged.
+    const credentialValues = config.Values as Record<string, string>;
 
     // Create a token refresh callback to persist new tokens back to the database
     // This is critical for providers like Box.com that issue new refresh tokens on each refresh
@@ -219,7 +260,7 @@ export async function initializeDriverWithAccountCredentials(options: AccountSto
         LogStatus(`[initializeDriverWithAccountCredentials] Token refresh callback invoked for account "${accountEntity.Name}"`);
 
         // Get the current credential values and update with new tokens
-        const updatedValues: Record<string, string> = { ...resolved.values };
+        const updatedValues: Record<string, string> = { ...credentialValues };
         updatedValues.refreshToken = newRefreshToken;
         if (newAccessToken) {
           updatedValues.accessToken = newAccessToken;
@@ -244,27 +285,27 @@ export async function initializeDriverWithAccountCredentials(options: AccountSto
     // Initialize the driver with account info + decrypted credential values + token refresh callback
     await driver.initialize({
       ...baseConfig,
-      ...resolved.values,
+      ...credentialValues,
     });
-  } else {
+  } else if (config.Source === 'ProviderConfiguration') {
     // No credential configured - fall back to provider's static configuration
-    const configJson = providerEntity.Configuration;
-    if (configJson) {
-      const config = JSON.parse(configJson);
-      // Merge account info with provider configuration
-      await driver.initialize({
-        ...baseConfig,
-        ...config,
-      });
-      LogStatus(`[initializeDriverWithAccountCredentials] Initialized "${accountEntity.Name}" with provider configuration (no credential)`);
-    } else {
-      // Initialize with just account info (driver may use env vars or other config)
-      await driver.initialize(baseConfig);
-      LogStatus(`[initializeDriverWithAccountCredentials] Warning: No credential or configuration for account "${accountEntity.Name}"`);
-    }
+    await driver.initialize({
+      ...baseConfig,
+      ...config.Values,
+    });
+    LogStatus(`[initializeDriverWithAccountCredentials] Initialized "${accountEntity.Name}" with provider configuration (no credential)`);
+  } else {
+    // Initialize with just account info (driver may use env vars or other config)
+    await driver.initialize(baseConfig);
+    LogStatus(`[initializeDriverWithAccountCredentials] Warning: No credential or configuration for account "${accountEntity.Name}"`);
   }
 
   return driver;
+}
+
+/** @deprecated Use {@link InitializeDriverWithAccountCredentials}. */
+export async function initializeDriverWithAccountCredentials(options: AccountStorageDriverOptions): Promise<FileStorageBase> {
+  return InitializeDriverWithAccountCredentials(options);
 }
 
 /**
@@ -291,7 +332,7 @@ export interface ExtendedUserContextOptions extends UserContextOptions {
 async function initializeDriver(providerEntity: MJFileStorageProviderEntity, userContext?: ExtendedUserContextOptions): Promise<FileStorageBase> {
   // Enterprise model: Use account-based credentials if accountEntity is provided
   if (userContext?.accountEntity) {
-    return initializeDriverWithAccountCredentials({
+    return InitializeDriverWithAccountCredentials({
       accountEntity: userContext.accountEntity,
       providerEntity,
       contextUser: userContext.contextUser,
@@ -308,7 +349,7 @@ async function initializeDriver(providerEntity: MJFileStorageProviderEntity, use
   }
 
   // No user context - use admin/legacy initialization
-  const driver = resolveStorageDriver(providerEntity);
+  const driver = ResolveStorageDriver(providerEntity);
 
   // Check if this provider requires OAuth but no user context was provided
   if (providerEntity.RequiresOAuth) {
@@ -374,7 +415,7 @@ async function initializeDriver(providerEntity: MJFileStorageProviderEntity, use
  * console.log(result.UploadUrl);
  * ```
  */
-export const createUploadUrl = async <TInput extends { ID: string; Name: string; ProviderID: string; ContentType?: string; ProviderKey?: string }>(
+export const CreateUploadUrl = async <TInput extends { ID: string; Name: string; ProviderID: string; ContentType?: string; ProviderKey?: string }>(
   providerEntity: MJFileStorageProviderEntity,
   input: TInput,
   userContext?: UserContextOptions,
@@ -397,6 +438,9 @@ export const createUploadUrl = async <TInput extends { ID: string; Name: string;
 
   return { updatedInput, UploadUrl };
 };
+
+/** @deprecated Use {@link CreateUploadUrl}. */
+export const createUploadUrl = CreateUploadUrl;
 
 /**
  * Creates a pre-authenticated download URL for a file from the specified file storage provider.
@@ -427,7 +471,7 @@ export const createUploadUrl = async <TInput extends { ID: string; Name: string;
  * console.log(downloadUrl);
  * ```
  */
-export const createDownloadUrl = async (
+export const CreateDownloadUrl = async (
   providerEntity: MJFileStorageProviderEntity,
   providerKeyOrName: string,
   userContext?: UserContextOptions,
@@ -435,6 +479,9 @@ export const createDownloadUrl = async (
   const driver = await initializeDriver(providerEntity, userContext);
   return driver.CreatePreAuthDownloadUrl(providerKeyOrName);
 };
+
+/** @deprecated Use {@link CreateDownloadUrl}. */
+export const createDownloadUrl = CreateDownloadUrl;
 
 /**
  * Moves an object from one location to another within the specified file storage provider.
@@ -470,7 +517,7 @@ export const createDownloadUrl = async (
  * }
  * ```
  */
-export const moveObject = async (
+export const MoveObject = async (
   providerEntity: MJFileStorageProviderEntity,
   oldProviderKeyOrName: string,
   newProviderKeyOrName: string,
@@ -479,6 +526,9 @@ export const moveObject = async (
   const driver = await initializeDriver(providerEntity, userContext);
   return driver.MoveObject(oldProviderKeyOrName, newProviderKeyOrName);
 };
+
+/** @deprecated Use {@link MoveObject}. */
+export const moveObject = MoveObject;
 
 /**
  * Copies an object from one location to another within the specified file storage provider.
@@ -510,7 +560,7 @@ export const moveObject = async (
  * }
  * ```
  */
-export const copyObject = async (
+export const CopyObject = async (
   providerEntity: MJFileStorageProviderEntity,
   sourceProviderKeyOrName: string,
   destinationProviderKeyOrName: string,
@@ -519,6 +569,9 @@ export const copyObject = async (
   const driver = await initializeDriver(providerEntity, userContext);
   return driver.CopyObject(sourceProviderKeyOrName, destinationProviderKeyOrName);
 };
+
+/** @deprecated Use {@link CopyObject}. */
+export const copyObject = CopyObject;
 
 /**
  * Deletes a file from the specified file storage provider.
@@ -551,7 +604,7 @@ export const copyObject = async (
  * }
  * ```
  */
-export const deleteObject = async (
+export const DeleteObject = async (
   providerEntity: MJFileStorageProviderEntity,
   providerKeyOrName: string,
   userContext?: UserContextOptions,
@@ -576,6 +629,9 @@ export const deleteObject = async (
 
   return result;
 };
+
+/** @deprecated Use {@link DeleteObject}. */
+export const deleteObject = DeleteObject;
 
 /**
  * Lists objects (files) and prefixes (directories) in a storage provider at the specified path.
@@ -612,7 +668,7 @@ export const deleteObject = async (
  * const docsResult = await listObjects(fileStorageProvider, 'documents/', '/', userContext);
  * ```
  */
-export const listObjects = async (
+export const ListObjects = async (
   providerEntity: MJFileStorageProviderEntity,
   prefix: string,
   delimiter: string = '/',
@@ -641,6 +697,9 @@ export const listObjects = async (
 
   return result;
 };
+
+/** @deprecated Use {@link ListObjects}. */
+export const listObjects = ListObjects;
 
 /**
  * Result of a cross-provider copy operation
@@ -701,7 +760,7 @@ export interface CopyBetweenProvidersOptions {
  * }
  * ```
  */
-export const copyObjectBetweenProviders = async (
+export const CopyObjectBetweenProviders = async (
   sourceProviderEntity: MJFileStorageProviderEntity,
   destinationProviderEntity: MJFileStorageProviderEntity,
   sourcePath: string,
@@ -735,7 +794,7 @@ export const copyObjectBetweenProviders = async (
 
     // Normalize source path: remove leading/trailing slashes and collapse multiple slashes
     // This ensures consistent path handling across different storage providers
-    const normalizedSourcePath = sourcePath.replace(/^\/+|\/+$/g, '').replace(/\/+/g, '/');
+    const normalizedSourcePath = TrimChars(sourcePath, '/').replace(/\/+/g, '/');
     console.log('[copyObjectBetweenProviders] Path normalization:', {
       original: sourcePath,
       normalized: normalizedSourcePath,
@@ -790,6 +849,9 @@ export const copyObjectBetweenProviders = async (
     return result;
   }
 };
+
+/** @deprecated Use {@link CopyObjectBetweenProviders}. */
+export const copyObjectBetweenProviders = CopyObjectBetweenProviders;
 
 /**
  * Result from a single provider's search attempt
@@ -881,7 +943,7 @@ export interface SearchAcrossProvidersOptions {
  * }
  * ```
  */
-export const searchAcrossProviders = async (
+export const SearchAcrossProviders = async (
   providerEntities: MJFileStorageProviderEntity[],
   query: string,
   options?: SearchAcrossProvidersOptions,
@@ -987,6 +1049,9 @@ export const searchAcrossProviders = async (
   return aggregatedResult;
 };
 
+/** @deprecated Use {@link SearchAcrossProviders}. */
+export const searchAcrossProviders = SearchAcrossProviders;
+
 /**
  * Information needed to search a single account
  */
@@ -1084,7 +1149,7 @@ export interface SearchAcrossAccountsOptions {
  * }
  * ```
  */
-export const searchAcrossAccounts = async (
+export const SearchAcrossAccounts = async (
   accounts: AccountSearchInput[],
   query: string,
   options: SearchAcrossAccountsOptions,
@@ -1126,7 +1191,7 @@ export const searchAcrossAccounts = async (
       }
 
       // Initialize driver with account-based credentials
-      const driver = await initializeDriverWithAccountCredentials({
+      const driver = await InitializeDriverWithAccountCredentials({
         accountEntity,
         providerEntity,
         contextUser: options.contextUser,
@@ -1194,3 +1259,6 @@ export const searchAcrossAccounts = async (
 
   return aggregatedResult;
 };
+
+/** @deprecated Use {@link SearchAcrossAccounts}. */
+export const searchAcrossAccounts = SearchAcrossAccounts;

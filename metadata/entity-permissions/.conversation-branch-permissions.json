@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Conversation Branches",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Conversation Children",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Writable Own Conversation Details",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversation Children",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Conversation Children"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Branches&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T01:42:53.186Z",
+      "checksum": "af836e989684dbe07ab6938a07d5a7fdbe38aa7162e0c89f49f9e57d2ac361f4"
+    }
+  }
+]

@@ -7,10 +7,12 @@
  */
 
 // Manifest schema and validation
-export { mjAppManifestSchema } from './manifest/manifest-schema.js';
-export type { MJAppManifest, ManifestPackageEntry, PackageRole } from './manifest/manifest-schema.js';
+export { MjAppManifestSchema, mjAppManifestSchema, IsManifestPublicErrorPage, PUBLIC_PAGE_SLUG_PATTERN, RESERVED_PUBLIC_PAGE_SLUGS } from './manifest/manifest-schema.js';
+export type { MJAppManifest, ManifestPackageEntry, ManifestPublicErrorPage, ManifestPublicPage, ManifestPublicPageEntry, PackageRole } from './manifest/manifest-schema.js';
 export { LoadManifestFromFile, ParseAndValidateManifest, ValidateManifestObject } from './manifest/manifest-loader.js';
 export type { ManifestLoadResult } from './manifest/manifest-loader.js';
+export { ResolvePackagePlatform, PackageRunsOnTier } from './manifest/package-platform.js';
+export type { PackagePlatform, PlatformRoutable } from './manifest/package-platform.js';
 
 // Types
 export type {
@@ -25,7 +27,8 @@ export type {
     AppOperationResult,
     InstalledAppInfo,
     ResolvedDependency,
-    PassthroughInstallOptions
+    PassthroughInstallOptions,
+    DependenciesFromHead
 } from './types/open-app-types.js';
 
 // Dependency resolution
@@ -39,6 +42,7 @@ export type {
 export { ResolveDependencyGraph } from './dependency/dependency-graph-builder.js';
 export type {
     ManifestFetcher,
+    DependencyVersionResolver,
     FetchedManifest,
     RootApp,
     GraphResolutionResult
@@ -47,6 +51,7 @@ export {
     CheckMJVersionCompatibility,
     CheckDependencyVersionCompatibility,
     CoerceToBaseVersion,
+    IsOnCompatibleMajorLine,
     IsValidUpgrade
 } from './dependency/version-checker.js';
 export type { VersionCheckResult } from './dependency/version-checker.js';
@@ -54,11 +59,16 @@ export type { VersionCheckResult } from './dependency/version-checker.js';
 // GitHub client
 export {
     FetchManifestFromGitHub,
+    FetchManifestAtRef,
     ListGitHubReleases,
     ListGitHubTags,
     ValidateGitHubTag,
+    ValidateGitHubRef,
     DownloadMigrations,
+    DownloadMigrationsAtRef,
+    ExtractSqlFilesFromTarGz,
     GetLatestVersion,
+    DescribeUnresolvedVersion,
     ParseGitHubUrl,
     GitHubAccessError,
     IsPrereleaseVersion,
@@ -66,38 +76,51 @@ export {
 } from './github/github-client.js';
 export type {
     GitHubClientOptions,
+    GitHubTokenSource,
     GitHubRelease,
+    GitRefValidationResult,
     ManifestFetchResult,
     MigrationDownloadResult
 } from './github/github-client.js';
 
+// App sources: where an app's manifest, versions and SQL files come from
+export { ResolveAppSource, SubpathFromLocator } from './source/open-app-source.js';
+export type { OpenAppSource, SourceContext, VersionValidationResult } from './source/open-app-source.js';
+export { GitHubAppSource } from './source/github-app-source.js';
+export { LocalAppSource, NormalizeAppSource, IsLocalAppLocator, LOCAL_LOCATOR_PREFIX } from './source/local-app-source.js';
+export type { NormalizedAppSource } from './source/local-app-source.js';
+export { CheckWorkspacePackages, DiscoverWorkspacePackages, DetectDevWorkspaceParent } from './install/workspace-packages.js';
+export type { WorkspacePackageCheck, WorkspacePackageDiscovery } from './install/workspace-packages.js';
+
 // Install handlers
-export { CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, EscapeSqlString } from './install/schema-manager.js';
-export type { SchemaOperationResult, SchemaNameValidation, SchemaNameRule } from './install/schema-manager.js';
+export { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, EscapeSqlString } from './install/schema-manager.js';
+export type { SchemaOperationResult, SchemaNameValidation, SchemaNameRule, CreateAppSchemaOptions } from './install/schema-manager.js';
 
 export { RunAppMigrations } from './install/migration-runner.js';
 export {
-    buildFieldProcExcludedSchemaNames,
-    buildOpenAppRefreshMetadataSQL,
-    buildOtherEntitySchemasQuery,
-    executeOpenAppMetadataRefresh,
-    isOpenAppSchema,
-    normalizeSchema,
+    BuildFieldProcExcludedSchemaNames, buildFieldProcExcludedSchemaNames,
+    BuildOpenAppRefreshMetadataSQL, buildOpenAppRefreshMetadataSQL,
+    BuildOtherEntitySchemasQuery, buildOtherEntitySchemasQuery,
+    ExecuteOpenAppMetadataRefresh, executeOpenAppMetadataRefresh,
+    IsOpenAppSchema, isOpenAppSchema,
+    NormalizeSchema, normalizeSchema,
 } from './install/open-app-metadata-refresh.js';
 export type { RefreshDatabaseConfig } from './install/open-app-metadata-refresh.js';
 export type { MigrationRunOptions, MigrationRunResult, FlywayDatabaseConfig, SkywayDatabaseConfig } from './install/migration-runner.js';
 
-export { AddAppPackages, RemoveAppPackages, RunNpmInstall, RunPackageInstall, BumpPrefixedDependencies, detectPackageManager, hasPnpmCatalog } from './install/package-manager.js';
-export type { PackageManagerOptions, PackageOperationResult, PackageManagerType, VersionStrategy, WorkspaceTarget } from './install/package-manager.js';
+export { AddAppPackages, RemoveAppPackages, RunNpmInstall, RunPackageInstall, RunPackageInstallAsync, EnsurePnpmHoistNpmrc, ResolvePackageInstallTimeoutMs, IsDefaultNpmRegistry, DEFAULT_PACKAGE_INSTALL_TIMEOUT_MS, PACKAGE_INSTALL_TIMEOUT_ENV_VAR, BumpPrefixedDependencies, DetectPackageManager, detectPackageManager, HasPnpmCatalog, hasPnpmCatalog } from './install/package-manager.js';
+export type { PackageManagerOptions, AppPackageGroups, PackageOperationResult, PackageManagerType, VersionStrategy, WorkspaceTarget } from './install/package-manager.js';
 
 export {
     AddServerDynamicPackages,
     AddClientDynamicPackages,
+    AddPublicPages,
+    CheckPublicPageSlugConflicts,
     RemoveServerDynamicPackages,
     PruneDynamicPackagesNotInManifest,
-    ToggleServerDynamicPackages
-} from './install/config-manager.js';
-export type { DynamicPackageEntry, ConfigOperationResult } from './install/config-manager.js';
+    ToggleServerDynamicPackages, SetNewUserTemplate } from './install/config-manager.js';
+export type { DynamicPackageEntry, PublicPageConfigEntry, ConfigOperationResult } from './install/config-manager.js';
+export { OfferTemplateUser, NamesFromEmail, TEMPLATE_USER_ENV, type TemplateUserContext } from './install/template-user.js';
 
 export { AngularConfigManager, DerivePrebundleExcludePatterns } from './install/angular-config-manager.js';
 export type { AngularConfigResult } from './install/angular-config-manager.js';
@@ -121,17 +144,41 @@ export {
     RemoveApp,
     DisableApp,
     EnableApp,
-    RemoveAppEntityMetadata
+    RemoveAppEntityMetadata,
+    SelectCompatiblePublishedVersion,
 } from './install/install-orchestrator.js';
-export type { OrchestratorContext } from './install/install-orchestrator.js';
+export type { OrchestratorContext, SelectCompatibleVersionOptions, SelectCompatibleVersionResult } from './install/install-orchestrator.js';
 
 // FK-graph teardown (Solution 1) + migration-declared Application extraction (Solution 2)
 export {
-    buildEntityTeardownPlan,
+    BuildEntityTeardownPlan, buildEntityTeardownPlan,
     EnumerateMjEntityFkGraph,
     ReportTeardownPlan,
     ExecTeardownBatch,
     RunFkGraphTeardown
 } from './install/entity-teardown.js';
 export type { FkEdge, TeardownPlanItem, TeardownPlan } from './install/entity-teardown.js';
-export { extractApplicationIds } from './install/migration-application-ids.js';
+export { ExtractApplicationIds, extractApplicationIds } from './install/migration-application-ids.js';
+
+// OpenApp scaffolder & Schema Consistency CI template (MC1-MC4 + FK index coverage)
+export {
+    ScaffoldOpenApp,
+    scaffoldOpenApp,
+    GenerateSchemaConsistencyWorkflow,
+    GenerateSchemaConsistencyScript,
+    ExpectedForeignKeyIndexName,
+    StripSqlCommentsAndStrings,
+    ScanMigrationForeignKeyIndexes,
+    SCHEMA_CONSISTENCY_WORKFLOW_PATH,
+    SCHEMA_CONSISTENCY_SCRIPT_PATH,
+} from './scaffold/app-scaffolder.js';
+export type {
+    SchemaConsistencyTemplateOptions,
+    AppScaffoldOptions,
+    ScaffoldedFile,
+    AppScaffoldResult,
+    MigrationSqlInput,
+    DeclaredForeignKeyColumn,
+    MissingForeignKeyIndex,
+    ForeignKeyIndexScanResult,
+} from './scaffold/app-scaffolder.js';

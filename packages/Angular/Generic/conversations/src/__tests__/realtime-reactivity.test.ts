@@ -2,6 +2,7 @@
 // (same convention as the other component suites in this node test environment).
 import '@angular/compiler';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ConversationChatAreaComponent } from '../lib/components/conversation/conversation-chat-area.component';
 
 /**
@@ -71,7 +72,13 @@ function createHarness(): Harness {
   open['windowStore'] = windowStore;
   open['currentUser'] = { ID: 'USER-1' };
   open['cdr'] = { detectChanges: vi.fn() };
-  open['realtimeConversationReady'] = { emit: realtimeConversationReadyEmit };
+  // One stub under both names, matching the component's own shape: the deprecated
+  // `realtimeConversationReady` @Output is the SAME EventEmitter as the canonical
+  // `RealtimeConversationReady`, and only the canonical one is ever emitted on. Object.create
+  // skips the field initialisers, so the alias has to be wired here rather than inherited.
+  const readyEmitter = { emit: realtimeConversationReadyEmit };
+  open['RealtimeConversationReady'] = readyEmitter;
+  open['realtimeConversationReady'] = readyEmitter;
   // Stub the private peripheral-data reload so the timeline-refresh test stays focused.
   open['loadPeripheralData'] = loadPeripheralData;
   open['lastLoadedConversationId'] = 'STALE';
@@ -128,7 +135,7 @@ describe('BUG 2 — session end reloads the active conversation timeline', () =>
   it('reloads the active conversation details so the just-recorded session appears', async () => {
     (h.component as unknown as Record<string, unknown>)['_conversationId'] = 'CONV-ACTIVE';
     // conversationId getter reads _conversationId
-    Object.defineProperty(h.component, 'conversationId', {
+    Object.defineProperty(h.component, 'ConversationId', {
       get() {
         return 'CONV-ACTIVE';
       },
@@ -145,7 +152,7 @@ describe('BUG 2 — session end reloads the active conversation timeline', () =>
   });
 
   it('is a safe no-op when no conversation is open', async () => {
-    Object.defineProperty(h.component, 'conversationId', {
+    Object.defineProperty(h.component, 'ConversationId', {
       get() {
         return null;
       },
@@ -159,7 +166,7 @@ describe('BUG 2 — session end reloads the active conversation timeline', () =>
   });
 
   it('onRealtimeSessionEnded reloads the timeline AND emits ready for a session-created conversation', () => {
-    Object.defineProperty(h.component, 'conversationId', {
+    Object.defineProperty(h.component, 'ConversationId', {
       get() {
         return 'CONV-ACTIVE';
       },
@@ -176,7 +183,7 @@ describe('BUG 2 — session end reloads the active conversation timeline', () =>
   });
 
   it('onRealtimeSessionEnded still refreshes the timeline when NO conversation was created (existing-conversation call)', () => {
-    Object.defineProperty(h.component, 'conversationId', {
+    Object.defineProperty(h.component, 'ConversationId', {
       get() {
         return 'CONV-ACTIVE';
       },
@@ -188,5 +195,28 @@ describe('BUG 2 — session end reloads the active conversation timeline', () =>
 
     expect(h.windowStore.RefreshLatest).toHaveBeenCalledWith({ ID: 'USER-1' });
     expect(h.realtimeConversationReadyEmit).not.toHaveBeenCalled();
+  });
+});
+
+describe('a call that ends: the failure notice', () => {
+  function notifyFor(reason: 'explicit' | 'error' | 'deadline'): ReturnType<typeof vi.fn> {
+    const h = createHarness();
+    const notify = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: notify } as unknown as MJNotificationService);
+    (h.component as unknown as Record<string, unknown>)['RealtimeSession'] = { LastStartError: null, LastSessionError: null };
+    invokePrivate(h.component, 'notifyIfCallFailed', reason);
+    return notify;
+  }
+
+  it("says why when the runtime ended the call over an error", () => {
+    expect(notifyFor('error')).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders a 'deadline' end as a normal end: no failure notice", () => {
+    expect(notifyFor('deadline')).not.toHaveBeenCalled();
+  });
+
+  it("renders an 'explicit' end as a normal end: no failure notice", () => {
+    expect(notifyFor('explicit')).not.toHaveBeenCalled();
   });
 });

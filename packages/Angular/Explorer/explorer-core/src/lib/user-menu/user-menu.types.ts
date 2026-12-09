@@ -31,6 +31,9 @@ export interface UserMenuItem {
     /** Whether item requires Developer role to be visible */
     developerOnly: boolean;
 
+    /** Whether item is an administrative or workspace-management item hidden for restricted participants */
+    adminOnly?: boolean;
+
     /** Whether the item is currently visible (dynamic control) */
     visible: boolean;
 
@@ -60,15 +63,25 @@ export type UserMenuElement = UserMenuItem | UserMenuDivider;
 /**
  * Type guard to check if element is a divider
  */
-export function isUserMenuDivider(element: UserMenuElement): element is UserMenuDivider {
+export function IsUserMenuDivider(element: UserMenuElement): element is UserMenuDivider {
     return 'type' in element && element.type === 'divider';
+}
+
+/** @deprecated Use {@link IsUserMenuDivider}. */
+export function isUserMenuDivider(element: UserMenuElement): element is UserMenuDivider {
+    return IsUserMenuDivider(element);
 }
 
 /**
  * Type guard to check if element is a menu item
  */
-export function isUserMenuItem(element: UserMenuElement): element is UserMenuItem {
+export function IsUserMenuItem(element: UserMenuElement): element is UserMenuItem {
     return !('type' in element);
+}
+
+/** @deprecated Use {@link IsUserMenuItem}. */
+export function isUserMenuItem(element: UserMenuElement): element is UserMenuItem {
+    return IsUserMenuItem(element);
 }
 
 /**
@@ -162,6 +175,15 @@ export interface UserMenuContext {
 
     /** Whether the in-app feedback feature is enabled for this org */
     feedbackEnabled?: boolean;
+
+    /** Whether administrative / workspace-management menu items should be shown (false for restricted participants) */
+    showAdminMenuItems?: boolean;
+
+    /** Whether the real authenticated user holds the `User Impersonation` authorization */
+    canImpersonate?: boolean;
+
+    /** Whether the session is currently impersonating another user */
+    isImpersonating?: boolean;
 }
 
 /**

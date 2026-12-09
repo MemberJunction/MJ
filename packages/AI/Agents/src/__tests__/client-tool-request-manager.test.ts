@@ -6,22 +6,29 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     return {
         ...actual,
         BaseSingleton: class MockBaseSingleton<T> {
-            private static _instance: unknown;
+            private static _instances = new Map<object, object>();
             protected constructor() {}
-            static getInstance<U>(): U {
-                if (!MockBaseSingleton._instance) {
-                    MockBaseSingleton._instance = new (this as unknown as new () => U)();
+            static getInstance<U extends object>(): U {
+                let instance = MockBaseSingleton._instances.get(this);
+                if (!instance) {
+                    const ctor = this as { prototype: U } & (new () => U);
+                    instance = new ctor();
+                    MockBaseSingleton._instances.set(this, instance);
                 }
-                return MockBaseSingleton._instance as U;
+                return instance as U;
             }
         },
     };
 });
 
-vi.mock('@memberjunction/core', () => ({
-    LogStatus: vi.fn(),
-    LogError: vi.fn(),
-}));
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogStatus: vi.fn(),
+        LogError: vi.fn(),
+    };
+});
 
 import { ClientToolRequestManager } from '../ClientToolRequestManager';
 
@@ -211,6 +218,24 @@ describe('ClientToolRequestManager', () => {
 
             manager.ClearSession('session-clear');
             expect(manager.GetSessionTools('session-clear')).toEqual([]);
+        });
+
+        it('should evict the least-recently-used session beyond the session cap', () => {
+            const tool = { Name: 'X', Description: 'X', InputSchema: {} };
+            const max = (ClientToolRequestManager as unknown as { MAX_SESSIONS: number }).MAX_SESSIONS;
+            for (let i = 0; i < max + 5; i++) {
+                manager.SetSessionTools(`cap-${i}`, [tool]);
+            }
+            expect(manager.GetSessionTools('cap-0')).toEqual([]);
+            expect(manager.GetSessionTools(`cap-${max + 4}`)).toHaveLength(1);
+        });
+
+        it('should cap the number of tool definitions stored per session', () => {
+            const tools = Array.from({ length: ClientToolRequestManager.MAX_TOOLS_PER_SESSION + 50 }, (_, i) => (
+                { Name: `T${i}`, Description: 'd', InputSchema: {} }
+            ));
+            manager.SetSessionTools('big-session', tools);
+            expect(manager.GetSessionTools('big-session')).toHaveLength(ClientToolRequestManager.MAX_TOOLS_PER_SESSION);
         });
     });
 });

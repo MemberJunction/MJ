@@ -3,12 +3,16 @@
  */
 
 import { DatabaseDocumentation } from '../types/state.js';
+import { FormatFindingLine } from './DataQualityReportGenerator.js';
+
+/** Data quality lines shown per table in summary.md; the rest are in data-quality.md. */
+const MAX_QUALITY_LINES_PER_TABLE = 10;
 
 export class MarkdownGenerator {
   /**
    * Generate markdown documentation
    */
-  public generate(state: DatabaseDocumentation): string {
+  public Generate(state: DatabaseDocumentation): string {
     const lines: string[] = [];
 
     // Header
@@ -160,6 +164,21 @@ export class MarkdownGenerator {
           lines.push('');
         }
 
+        // Data quality: warnings and errors only; the full list is in data-quality.md
+        const quality = (state.dataQuality ?? []).filter(
+          f => f.SchemaName === schema.name && f.TableName === table.name && f.Severity !== 'info'
+        );
+        if (quality.length > 0) {
+          lines.push('**Data Quality**:');
+          for (const finding of quality.slice(0, MAX_QUALITY_LINES_PER_TABLE)) {
+            lines.push(`- ${FormatFindingLine(finding)}`);
+          }
+          if (quality.length > MAX_QUALITY_LINES_PER_TABLE) {
+            lines.push(`- ...and ${quality.length - MAX_QUALITY_LINES_PER_TABLE} more in data-quality.md`);
+          }
+          lines.push('');
+        }
+
         // Columns
         lines.push('**Columns**:');
         lines.push('');
@@ -253,6 +272,11 @@ export class MarkdownGenerator {
     }
 
     return lines.join('\n');
+  }
+
+  /** @deprecated Use {@link Generate}. */
+  public generate(state: DatabaseDocumentation): string {
+    return this.Generate(state);
   }
 
   /**

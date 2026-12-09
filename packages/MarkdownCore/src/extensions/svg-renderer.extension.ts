@@ -51,7 +51,7 @@ export interface SvgCodeBlockToken extends Tokens.Generic {
  * trusted SVG content or sanitize it on the target platform when rendering
  * user-provided content.
  */
-export function createSvgRendererExtension(): MarkedExtension {
+export function CreateSvgRendererExtension(): MarkedExtension {
   return {
     extensions: [{
       name: 'svgCodeBlock',
@@ -70,7 +70,7 @@ export function createSvgRendererExtension(): MarkedExtension {
           const svgContent = match[1].trim();
 
           // Only process if it looks like valid SVG
-          if (isSvgContent(svgContent)) {
+          if (IsSvgContent(svgContent)) {
             const token: SvgCodeBlockToken = {
               type: 'svgCodeBlock',
               raw: match[0],
@@ -89,17 +89,46 @@ export function createSvgRendererExtension(): MarkedExtension {
   };
 }
 
+/** @deprecated Use {@link CreateSvgRendererExtension}. */
+export function createSvgRendererExtension(): MarkedExtension {
+  return CreateSvgRendererExtension();
+}
+
 /**
  * Basic validation to check if content appears to be SVG.
  * This is a simple check - it doesn't fully validate SVG syntax.
  */
-export function isSvgContent(content: string): boolean {
+export function IsSvgContent(content: string): boolean {
   // Check if it starts with <svg and contains closing </svg>
   const startsWithSvg = content.toLowerCase().startsWith('<svg');
   const hasSvgClosing = content.toLowerCase().includes('</svg>');
 
   // Also accept self-closing SVG (rare but valid)
-  const isSelfClosing = content.toLowerCase().match(/<svg[^>]*\/>/);
+  return (startsWithSvg && hasSvgClosing) || hasSelfClosingSvgTag(content.toLowerCase());
+}
 
-  return (startsWithSvg && hasSvgClosing) || !!isSelfClosing;
+/**
+ * Whether lower-cased `content` holds a `<svg … />` tag: an `<svg` whose next `>` follows a `/`.
+ * Same answer as `/<svg[^>]*\/>/`, found by index: that regex rescans to the next `>` from every
+ * `<svg`, which is quadratic on text full of unclosed openings (CodeQL js/polynomial-redos).
+ * Openings that share one `>` share the answer, so each `>` is checked once.
+ */
+function hasSelfClosingSvgTag(content: string): boolean {
+  let open = content.indexOf('<svg');
+  while (open !== -1) {
+    const tagEnd = content.indexOf('>', open + 4);
+    if (tagEnd === -1) {
+      return false;
+    }
+    if (tagEnd > open + 4 && content[tagEnd - 1] === '/') {
+      return true;
+    }
+    open = content.indexOf('<svg', tagEnd + 1);
+  }
+  return false;
+}
+
+/** @deprecated Use {@link IsSvgContent}. */
+export function isSvgContent(content: string): boolean {
+  return IsSvgContent(content);
 }

@@ -1,0 +1,22 @@
+[
+  {
+    "fields": {
+      "AuthorizationID": "@lookup:MJ: Authorizations.Name=Manage Metadata Overrides",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow"
+    },
+    "primaryKey": {
+      "ID": "9B47460C-1A51-4719-BE92-905BC80B3CBC"
+    }
+  },
+  {
+    "fields": {
+      "AuthorizationID": "@lookup:MJ: Authorizations.Name=Manage Metadata Overrides",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow"
+    },
+    "primaryKey": {
+      "ID": "7064BFB1-9917-4AA8-944E-89D3F51ACA92"
+    }
+  }
+]

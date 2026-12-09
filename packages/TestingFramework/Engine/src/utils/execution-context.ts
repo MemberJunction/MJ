@@ -133,11 +133,13 @@ function detectCIProvider(): {
 
 /**
  * Gather execution context details for test runs.
- * This collects machine info, OS details, Node version, and CI/CD context.
+ * This collects machine info, OS details, Node version, and CI/CD context,
+ * optionally merging caller-supplied extras (such as benchmark `MachineProfile` data).
  *
+ * @param extras - Optional extra fields merged into the returned context object
  * @returns RunContextDetails object with all available context
  */
-export function gatherExecutionContext(): RunContextDetails {
+export function GatherExecutionContext(extras?: Record<string, unknown>): RunContextDetails {
     const ciInfo = detectCIProvider();
 
     return {
@@ -147,22 +149,38 @@ export function gatherExecutionContext(): RunContextDetails {
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         locale: Intl.DateTimeFormat().resolvedOptions().locale,
         ipAddress: getIpAddress(),
-        ...ciInfo
+        ...ciInfo,
+        ...(extras ?? {}),
     };
+}
+
+/** @deprecated Use {@link GatherExecutionContext}. */
+export function gatherExecutionContext(extras?: Record<string, unknown>): RunContextDetails {
+    return GatherExecutionContext(extras);
 }
 
 /**
  * Get the hostname of the current machine.
  * @returns Machine hostname
  */
-export function getMachineName(): string {
+export function GetMachineName(): string {
     return os.hostname();
+}
+
+/** @deprecated Use {@link GetMachineName}. */
+export function getMachineName(): string {
+    return GetMachineName();
 }
 
 /**
  * Get the machine identifier (MAC address).
  * @returns MAC address or undefined if not available
  */
-export function getMachineIdentifier(): string | undefined {
+export function GetMachineIdentifier(): string | undefined {
     return getMachineId();
+}
+
+/** @deprecated Use {@link GetMachineIdentifier}. */
+export function getMachineIdentifier(): string | undefined {
+    return GetMachineIdentifier();
 }

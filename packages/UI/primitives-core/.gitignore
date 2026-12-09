@@ -1,0 +1,6 @@
+dist/
+coverage/
+tests/playwright/harness/dist/
+test-results/
+playwright-report/
+*.tsbuildinfo

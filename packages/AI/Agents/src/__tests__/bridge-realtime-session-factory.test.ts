@@ -63,10 +63,10 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         MJGlobal: {
             Instance: {
                 ClassFactory: {
-                    // The factory resolves through TryCreateInstance, not CreateInstance, precisely so an
+                    // The factory resolves through TryCreateInstanceAsync, not CreateInstance, precisely so an
                     // unresolvable key is an ERROR rather than a hollow anchor-base object that answers
                     // plausibly and wrongly. `Resolved: false` is what an unregistered key looks like.
-                    TryCreateInstance: (_base: unknown, driverClass: string) => {
+                    TryCreateInstanceAsync: async (_base: unknown, driverClass: string) => {
                         tryCreateInstanceCalls++;
                         createdDriverClass = driverClass;
                         return instanceToReturn
@@ -123,6 +123,43 @@ describe('CreateBridgeRealtimeSession', () => {
         expect(createdDriverClass).toBe('SageDriver'); // agent DriverClass wins
         expect((lastStartParams?.agent as { Name: string }).Name).toBe('Sage');
         expect(configSpy).toHaveBeenCalledOnce(); // engine configured defensively
+    });
+
+    it('threads host tools, host framing, the prior transcript, history and conversation into the session start', async () => {
+        const tool = { Name: 'end_call', Description: 'Ends the call', ParametersSchema: { type: 'object', properties: {} } };
+        await CreateBridgeRealtimeSession({
+            AgentID: 'AAAA0000-0000-0000-0000-000000000001',
+            HostTools: [tool],
+            HostFraming: '  This is a phone call.  ',
+            PriorTranscript: ' User: hi\nAssistant: hello ',
+            ConversationMessages: [{ role: 'user', content: 'earlier' }],
+            ConversationID: ' conv-9 ',
+        });
+        expect(lastStartParams?.data).toMatchObject({
+            realtimeHostTools: [tool],
+            realtimeHostFraming: 'This is a phone call.',
+            realtimePriorTranscript: 'User: hi\nAssistant: hello',
+            conversationId: 'conv-9',
+        });
+        expect(lastStartParams?.conversationMessages).toEqual([{ role: 'user', content: 'earlier' }]);
+    });
+
+    it("threads the room delivery of the agent's avatar into the session start, and nothing when absent", async () => {
+        await CreateBridgeRealtimeSession({ AgentID: 'AAAA0000-0000-0000-0000-000000000001', AvatarDelivery: 'room' });
+        expect(lastStartParams?.data).toEqual({ realtimeAvatarDelivery: 'room' });
+    });
+
+    it('marks a phone call in the session start, so its prep asks for no avatar; nothing when it is not one', async () => {
+        await CreateBridgeRealtimeSession({ AgentID: 'AAAA0000-0000-0000-0000-000000000001', PhoneCall: true });
+        expect(lastStartParams?.data).toEqual({ realtimePhoneCall: true });
+        await CreateBridgeRealtimeSession({ AgentID: 'AAAA0000-0000-0000-0000-000000000001', PhoneCall: false });
+        expect(lastStartParams?.data).toBeUndefined();
+    });
+
+    it('starts a fresh call with no history and omits unset realtime extras', async () => {
+        await CreateBridgeRealtimeSession({ AgentID: 'AAAA0000-0000-0000-0000-000000000001' });
+        expect(lastStartParams?.conversationMessages).toEqual([]);
+        expect(lastStartParams?.data).toBeUndefined();
     });
 
     it('resolves by name (case-insensitive) when no id is given', async () => {

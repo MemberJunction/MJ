@@ -107,6 +107,10 @@ Every registered standard, when it was introduced, and what this repo does with 
 | Id | Since | What it enforces |
 |---|---|---|
 | `ui-layers` | 6.0.0 | The four-layer UI architecture — [guide](https://github.com/MemberJunction/MJ/blob/next/guides/UI_LAYERING_GUIDE.md). Widgets may not import `@angular/router` or MJ Explorer, and may not construct a global-provider `RunView`/`Metadata`. Packages opt in with `"mjUILayer"` in their own `package.json`. |
+| `naming-conventions` | 6.2.0 | MJ's inverted naming convention — [guide](https://github.com/MemberJunction/MJ/blob/next/guides/NAMING_CONVENTIONS_GUIDE.md). Public class members and the whole exported API surface are PascalCase — including the members of an exported interface, type literal or enum, and public constructor parameter properties; `private` members are camelCase. `protected` is exempt (MJ base classes declare PascalCase extension points). Framework contracts — Angular `ng*` hooks, oclif command members, base-class overrides, SCREAMING_SNAKE constants — are exempt automatically. Severity says whether a compatible fix exists: anything a `@deprecated` delegating stub can fix is an error; members of an exported data shape are a warn, since an interface has no runtime carrier for a stub (`enforceTypeMembers` opts into the type-only break). Anything tagged `@deprecated` is exempt. Marker: `case-violation-ok-legacy-back-compat`. |
+| `migration-existence-guards` | 6.2.0 | Migration DDL is written plainly — [guide](https://github.com/MemberJunction/MJ/blob/next/guides/SCHEMA_AND_CODE_AUTHORING_GUIDE.md#migrations-are-plain-ddl). Flags `IF OBJECT_ID` / `IF COL_LENGTH` / `IF [NOT] EXISTS` over the catalog and `DROP … IF EXISTS` in the hand-written part of each versioned migration; CodeGen output below the separator is not read, nor is a CodeGen statement pasted without it (one under CodeGen's `/* SQL text to … */` header). Only migrations at or after the `FromVersion` option (a 12-digit timestamp) are read, because applied migrations cannot be edited. Marker: `mj-standards-allow: existence-guard`. |
+| `readable-status-values` | 6.2.0 | CHECK-constrained values are written for people — [guide](https://github.com/MemberJunction/MJ/blob/next/guides/SCHEMA_AND_CODE_AUTHORING_GUIDE.md#value-lists-are-written-for-people). Flags run-together (`'OptedIn'`) and snake_case (`'OPTED_IN'`) values in `CHECK (… IN (…))` lists, in the same migrations as above. Defaults to `warn`. Proper names that are run together by design go in the `AllowedValues` option. Marker: `mj-standards-allow: status-value`. |
+| `migration-string-collation` | 6.3.0 | New string columns declare their collation — [rule](https://github.com/MemberJunction/MJ/blob/next/migrations/CLAUDE.md#critical-migration-content-rules). Flags `NVARCHAR` / `VARCHAR` / `NCHAR` / `CHAR` columns in `CREATE TABLE` and `ALTER TABLE … ADD` without a `COLLATE` clause, or with one other than the `Collation` option (default `SQL_Latin1_General_CP1_CI_AS`), in the hand-written part of each versioned migration at or after `FromVersion`. Without one a column follows the database default, so a case-sensitive database treats it differently from the baseline's columns. The `Exempt` option names, file by file, the migrations that already broke the rule when a repo adopted it; a new migration is never covered by it, so the list does not need moving forward as migrations merge. Temporary tables and table variables are skipped. Marker: `mj-standards-allow: collation`. |
 
 ## Adding a standard
 
@@ -123,6 +127,19 @@ Every registered standard, when it was introduced, and what this repo does with 
 **No runtime dependencies.** This gets installed into client repos and run in CI; every dependency
 is one more thing that can conflict with their tree. The only non-trivial thing it needed was
 semver comparison, which is twenty lines.
+
+The one exception is `typescript`, declared as an **optional peer** for `naming-conventions`, which
+needs a real parser: the naming rule turns on visibility modifiers, decorators and heritage clauses,
+and a text-matching version of it produces false positives in both directions. Optional-peer rather
+than a hard dependency so the host repo pins its own version — any repo with TypeScript source
+already has the compiler, and one without it has nothing for that check to read, so it reports a
+skip instead of failing to install. Every other check stays dependency-free.
+
+**Severity can vary within one check.** A `Violation` may carry its own `Severity`, overriding the
+check's configured one. `naming-conventions` uses it to hard-fail the packages a repo has already
+cleaned while only reporting the rest — a rule with a five-figure tail has no usable single
+severity, because `error` is unadoptable until the tail is gone and `warn` does nothing to stop it
+growing. Omit the field and a finding takes its check's severity, which is what `ui-layers` does.
 
 **Comments are stripped before matching.** MJ source documents itself heavily — a JSDoc block
 explaining "this calls `new RunView()` on the global provider" is a comment about a violation, not

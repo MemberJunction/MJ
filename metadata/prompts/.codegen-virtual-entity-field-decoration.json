@@ -58,7 +58,7 @@
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 4.5",
+            "ModelID": "@lookup:MJ: AI Models.Name=Claude Haiku 5.5",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
             "Priority": 3
           },
@@ -66,29 +66,30 @@
             "ID": "013D9EAD-0C78-4ADC-8424-40C03C1FB044"
           },
           "sync": {
-            "lastModified": "2026-02-13T20:48:56.083Z",
-            "checksum": "681b374ee1553a33bd3eaec4ccf26074c9ecdc0aaf252d7f6efb2a0424addee5"
+            "lastModified": "2026-11-24T20:27:12.019Z",
+            "checksum": "f7b3791c0a8795d8c8b639e72e654ea0422f3af48d605a1e43f081bce7ac68f7"
           }
         },
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
-            "Priority": 10
+            "Priority": 10,
+            "EffortLevel": 20
           },
           "primaryKey": {
             "ID": "6BA72939-D8CD-456E-8AC7-DEA85E3AEE56"
           },
           "sync": {
-            "lastModified": "2026-05-29T19:48:59.413Z",
-            "checksum": "f73dcd14aeb277725c2bf0b147d266c30a90951d1f35572303cd1cf8aba4ca73"
+            "lastModified": "2026-11-24T20:27:12.031Z",
+            "checksum": "1a36e0da4d74276c1c16151204547066b4b73fdd5fe7a6a5b216c06b5a2bce55"
           }
         },
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=GPT 5.5 Instant",
+            "ModelID": "@lookup:MJ: AI Models.Name=GPT-6 Luna",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1
           },
@@ -96,33 +97,30 @@
             "ID": "876D1B7C-925B-461B-8AC9-4B5C1BD7D4EA"
           },
           "sync": {
-            "lastModified": "2026-05-29T19:48:59.431Z",
-            "checksum": "0fbff8e055836faf4ae3e96e5e5a26f1a2665442185baa35f76e4675c832ada6"
+            "lastModified": "2026-10-02T21:42:11.605Z",
+            "checksum": "678044bc528794ef1fbe0c708b488d8a5f0583e4ea828d9e33f0c7a66cd1757a"
           }
         },
         {
           "fields": {
             "PromptID": "@parent:ID",
-            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
-            "Priority": 9
+            "Priority": 9,
+            "EffortLevel": 20
           },
           "primaryKey": {
             "ID": "9C24269C-33DC-4EDA-AA42-16C8567B806F"
           },
           "sync": {
-            "lastModified": "2026-05-29T19:48:59.447Z",
-            "checksum": "1702dcefdc5af476fedab1959e4a7b8e999f71bdf19c2f51f14e2c8b165f96f2"
+            "lastModified": "2026-11-24T20:27:12.043Z",
+            "checksum": "8b8e8d7e008f18978b9cd9433becd542c1c77f9eb0abe5ac7080d720b7d7ce35"
           }
         }
       ]
     },
     "primaryKey": {
       "ID": "BAB684EB-11B1-4DE1-9C27-55EFB239B478"
-    },
-    "sync": {
-      "lastModified": "2026-09-09T11:30:09.213Z",
-      "checksum": "5b488cb6c04777f04435121887824b01febc934e6881ece5ae991368a124c369"
     }
   }
 ]

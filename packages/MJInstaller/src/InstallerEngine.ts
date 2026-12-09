@@ -43,7 +43,7 @@ import { SmokeTestPhase } from './phases/SmokeTestPhase.js';
 import { ClaudePackDoctor } from './diagnostics/ClaudePackDoctor.js';
 import { InstallPlan, type CreatePlanInput, type RunOptions, type DoctorOptions, type InstallResult } from './models/InstallPlan.js';
 import { InstallState } from './models/InstallState.js';
-import { InstallConfigDefaults, resolveFromEnvironment, loadConfigFile, mergeConfigs, type PartialInstallConfig } from './models/InstallConfig.js';
+import { InstallConfigDefaults, ResolveFromEnvironment, LoadConfigFile, MergeConfigs, type PartialInstallConfig } from './models/InstallConfig.js';
 import { PackageManagerCommands } from './models/PackageManager.js';
 import { EventLogger } from './logging/EventLogger.js';
 import { ReportGenerator, type ReportData, type ServiceLogCapture } from './logging/ReportGenerator.js';
@@ -125,11 +125,21 @@ export class InstallerEngine {
   }
 
   /**
-   * Concrete release tag resolved by the scaffold phase this run. Pinned into
-   * `mj.config.cjs` by the configure phase so later `mj migrate` runs target the
-   * same version as the installed code. Undefined when scaffold was skipped (resume).
+   * Concrete release tag resolved by the scaffold phase. Persisted in the
+   * install state, so a resumed install restores it. Pinned into
+   * `mj.config.cjs` by the configure phase and used by the dependency, migrate
+   * and codegen phases so they all target the same version as the installed code.
    */
   private resolvedVersion?: string;
+
+  /**
+   * The one tag every post-scaffold phase uses: the tag the scaffold resolved,
+   * else the plan's explicit tag. `undefined` only when neither is known (the
+   * plan still says `'latest'` and scaffold never recorded a resolution).
+   */
+  private effectiveTag(plan: InstallPlan): string | undefined {
+    return this.resolvedVersion ?? (plan.Tag !== 'latest' ? plan.Tag : undefined);
+  }
 
   // -------------------------------------------------------------------------
   // Public API
@@ -251,7 +261,7 @@ export class InstallerEngine {
     // ── Config chain: Defaults → Env vars → Config file → Plan → RunOptions ──
     const configSources: PartialInstallConfig[] = [plan.Config];
 
-    const envConfig = resolveFromEnvironment();
+    const envConfig = ResolveFromEnvironment();
     if (Object.keys(envConfig).length > 0) {
       configSources.push(envConfig);
       this.emitter.Emit('log', {
@@ -262,7 +272,7 @@ export class InstallerEngine {
     }
 
     if (options?.ConfigFile) {
-      const fileConfig = await loadConfigFile(options.ConfigFile);
+      const fileConfig = await LoadConfigFile(options.ConfigFile);
       configSources.push(fileConfig);
       this.emitter.Emit('log', {
         Type: 'log',
@@ -275,7 +285,18 @@ export class InstallerEngine {
       configSources.push(options.Config);
     }
 
-    const config = mergeConfigs(...configSources);
+    const config = MergeConfigs(...configSources);
+
+    // The monorepo is a pnpm workspace and its build fails under any other package
+    // manager, so coerce rather than fail in the dependencies phase (#4562).
+    if (config.InstallMode === 'monorepo' && config.PackageManager && config.PackageManager !== 'pnpm') {
+      this.emitter.Emit('warn', {
+        Type: 'warn',
+        Phase: 'preflight',
+        Message: `PackageManager "${config.PackageManager}" is not supported for a monorepo install; using pnpm instead.`,
+      });
+      config.PackageManager = 'pnpm';
+    }
 
     // ── Prompt safety net (non-interactive mode) ──────────────────────────
     // In --yes mode, install a catch-all listener that auto-resolves any
@@ -311,6 +332,8 @@ export class InstallerEngine {
     if (!state) {
       state = new InstallState(plan.Dir, plan.Tag);
     }
+    // Restore the tag a previous run's scaffold resolved (undefined on a fresh install).
+    this.resolvedVersion = state.ResolvedTag;
 
     // Iterate through phases
     for (const phaseInfo of plan.Phases) {
@@ -352,6 +375,9 @@ export class InstallerEngine {
         }
 
         state.MarkCompleted(phaseInfo.Id);
+        if (phaseInfo.Id === 'scaffold' && this.resolvedVersion) {
+          state.SetResolvedTag(this.resolvedVersion);
+        }
         await state.Save();
         phasesCompleted.push(phaseInfo.Id);
 
@@ -420,8 +446,10 @@ export class InstallerEngine {
    * Run diagnostics on an existing or target install directory.
    *
    * Performs preflight checks (Node version, disk space, SQL connectivity, etc.)
-   * and known-issue detection. Does **not** modify any files. Results are
-   * returned as a {@link Diagnostics} object and also emitted as `diagnostic` events.
+   * and known-issue detection. Creates `targetDir` if it does not already exist
+   * (preflight needs it to exist to probe the package manager from it), but
+   * changes nothing else. Results are returned as a {@link Diagnostics} object
+   * and also emitted as `diagnostic` events.
    *
    * @param targetDir - Absolute path to the directory to diagnose.
    * @param options - Optional doctor options (currently reserved for future use).
@@ -484,6 +512,20 @@ export class InstallerEngine {
       (check, status, message, suggestedFix) => this.emitDiagnostic(check, status, message, suggestedFix)
     );
     await claudePackDoctor.RunChecks(targetDir, diagnostics);
+
+    // Run runtime and AI provider configuration checks
+    await this.runRuntimeAndAIChecks(targetDir, diagnostics);
+
+    // Filter by scope if requested
+    if (options?.Scope) {
+      const rawScopes = Array.isArray(options.Scope) ? options.Scope : [options.Scope];
+      const requestedScopes = rawScopes.flatMap((s) => s.split(',')).map((s) => s.toLowerCase().trim()).filter(Boolean);
+      if (requestedScopes.length > 0) {
+        diagnostics.Checks = diagnostics.Checks.filter((c) =>
+          requestedScopes.includes((c.Scope ?? 'install').toLowerCase())
+        );
+      }
+    }
 
     // Generate diagnostic report if requested
     if (generateReport) {
@@ -635,9 +677,8 @@ export class InstallerEngine {
     yes: boolean,
     overwriteConfig: boolean = false
   ): Promise<PhaseExecutionResult> {
-    // Prefer the tag resolved this run; on resume (scaffold skipped) fall back to
-    // the plan's explicit tag, but never pin the placeholder 'latest'.
-    const resolvedVersion = this.resolvedVersion ?? (plan.Tag !== 'latest' ? plan.Tag : undefined);
+    // Never pin the placeholder 'latest'.
+    const resolvedVersion = this.effectiveTag(plan);
 
     const result = await this.configure.Run({
       Dir: plan.Dir,
@@ -681,7 +722,7 @@ export class InstallerEngine {
       Config: this.resolvedConfig,
       PackageManager: this.packageManager.Name,
       Emitter: this.emitter,
-      VersionTag: plan.Tag,
+      VersionTag: this.effectiveTag(plan),
     });
 
     return { Warnings: [] };
@@ -707,7 +748,7 @@ export class InstallerEngine {
   private async executeDependencies(plan: InstallPlan): Promise<PhaseExecutionResult> {
     const result = await this.dependency.Run({
       Dir: plan.Dir,
-      Tag: plan.Tag,
+      Tag: this.effectiveTag(plan) ?? plan.Tag,
       PackageManager: this.packageManager.Name,
       Emitter: this.emitter,
     });
@@ -721,7 +762,7 @@ export class InstallerEngine {
       Dir: plan.Dir,
       Emitter: this.emitter,
       Fast: fast,
-      VersionTag: plan.Tag,
+      VersionTag: this.effectiveTag(plan),
       PackageManager: this.packageManager.Name,
     });
 
@@ -978,6 +1019,16 @@ export class InstallerEngine {
       return;
     }
 
+    // Local Dev auth checks
+    if (authType === 'local') {
+      diagnostics.AddCheck({
+        Name: 'Local Dev Auth',
+        Status: 'pass',
+        Message: 'AUTH_TYPE is "local" (local development mock JWT provider).',
+      });
+      this.emitDiagnostic('Local Dev Auth', 'pass', 'AUTH_TYPE is "local".');
+    }
+
     // MSAL auth checks
     if (authType === 'msal') {
       if (!clientId) {
@@ -1060,6 +1111,26 @@ export class InstallerEngine {
 
       const content = await fs.ReadText(envPath);
 
+      if (explorerAuthType === 'local') {
+        const hasLocalDevAuth = /^MJ_DEV_AUTH_ENABLED\s*=\s*['"]?(true|1)['"]?/im.test(content);
+        if (!hasLocalDevAuth) {
+          diagnostics.AddCheck({
+            Name: 'MJAPI auth consistency',
+            Status: 'warn',
+            Message: `Explorer uses local dev auth ("local") but MJAPI .env is missing MJ_DEV_AUTH_ENABLED=true.`,
+            SuggestedFix: 'Add MJ_DEV_AUTH_ENABLED=true to the MJAPI .env file for local development.',
+          });
+          this.emitDiagnostic('MJAPI auth consistency', 'warn', 'MJAPI .env missing MJ_DEV_AUTH_ENABLED=true.');
+        } else {
+          diagnostics.AddCheck({
+            Name: 'MJAPI auth consistency',
+            Status: 'pass',
+            Message: 'MJAPI .env has MJ_DEV_AUTH_ENABLED=true matching Explorer local auth type.',
+          });
+          this.emitDiagnostic('MJAPI auth consistency', 'pass', 'MJAPI .env MJ_DEV_AUTH_ENABLED=true present.');
+        }
+      }
+
       if (explorerAuthType === 'msal') {
         const hasTenantId = /^TENANT_ID\s*=\s*\S+/m.test(content);
         const hasClientId = /^WEB_CLIENT_ID\s*=\s*\S+/m.test(content);
@@ -1107,6 +1178,197 @@ export class InstallerEngine {
       Message: message,
       SuggestedFix: suggestedFix,
     });
+  }
+
+  /**
+   * Run runtime and AI configuration checks (encryption keys, AI provider credentials).
+   */
+  private async runRuntimeAndAIChecks(
+    targetDir: string,
+    diagnostics: Diagnostics
+  ): Promise<void> {
+    const fs = new FileSystemAdapter();
+    const envCandidates = [
+      path.join(targetDir, '.env'),
+      path.join(targetDir, 'packages', 'MJAPI', '.env'),
+      path.join(targetDir, 'apps', 'MJAPI', '.env'),
+    ];
+
+    let combinedEnv = '';
+    for (const envPath of envCandidates) {
+      if (await fs.FileExists(envPath)) {
+        try {
+          combinedEnv += '\n' + (await fs.ReadText(envPath));
+        } catch {
+          // Ignore read errors
+        }
+      }
+    }
+
+    // Helper to get variable from process.env or .env files
+    const getVar = (name: string): string => {
+      if (process.env[name]) return process.env[name]!;
+      const match = combinedEnv.match(new RegExp(`^\\s*${name}\\s*=\\s*["']?([^"'\\r\\n]+)["']?`, 'm'));
+      return match?.[1]?.trim() ?? '';
+    };
+
+    // 1. Encryption Key Check (Scope: 'runtime')
+    const encKey = getVar('MJ_BASE_ENCRYPTION_KEY');
+    if (!encKey) {
+      this.emitDiagnostic(
+        'Base encryption key',
+        'warn',
+        'MJ_BASE_ENCRYPTION_KEY is not configured. Sensitive fields cannot be encrypted.',
+        'Generate a 32-byte hex key and set MJ_BASE_ENCRYPTION_KEY in .env.'
+      );
+      diagnostics.AddCheck({
+        Name: 'Base encryption key',
+        Status: 'warn',
+        Message: 'MJ_BASE_ENCRYPTION_KEY is not configured in environment or .env.',
+        SuggestedFix: 'Generate a 32-byte hex key and set MJ_BASE_ENCRYPTION_KEY in .env.',
+        Code: 'ENCRYPTION_KEY_MISSING',
+        Scope: 'runtime',
+        Remediation: {
+          Type: 'manual',
+        },
+      });
+    } else if (encKey.length < 32) {
+      this.emitDiagnostic(
+        'Base encryption key',
+        'warn',
+        `MJ_BASE_ENCRYPTION_KEY is too short (${encKey.length} chars). Recommend 32+ characters or 64 hex characters.`,
+        'Provide a 32-byte key for AES-256.'
+      );
+      diagnostics.AddCheck({
+        Name: 'Base encryption key',
+        Status: 'warn',
+        Message: `MJ_BASE_ENCRYPTION_KEY is too short (${encKey.length} characters; expected 32+).`,
+        SuggestedFix: 'Use a 32-byte (64 hex characters) key.',
+        Code: 'ENCRYPTION_KEY_INVALID_LENGTH',
+        Scope: 'runtime',
+        Evidence: { Length: encKey.length },
+      });
+    } else {
+      this.emitDiagnostic(
+        'Base encryption key',
+        'pass',
+        'MJ_BASE_ENCRYPTION_KEY is configured with valid length.'
+      );
+      diagnostics.AddCheck({
+        Name: 'Base encryption key',
+        Status: 'pass',
+        Message: 'MJ_BASE_ENCRYPTION_KEY is configured with valid length.',
+        Code: 'ENCRYPTION_KEY_OK',
+        Scope: 'runtime',
+      });
+    }
+
+    // 2. AI Provider Credential Check (Scope: 'ai')
+    const aiProviders: { name: string; keyName: string }[] = [
+      { name: 'OpenAI', keyName: 'OPENAI_API_KEY' },
+      { name: 'Anthropic', keyName: 'ANTHROPIC_API_KEY' },
+      { name: 'Gemini', keyName: 'GEMINI_API_KEY' },
+      { name: 'Groq', keyName: 'GROQ_API_KEY' },
+      { name: 'Mistral', keyName: 'MISTRAL_API_KEY' },
+    ];
+
+    const configuredProviders: string[] = [];
+    for (const provider of aiProviders) {
+      const val = getVar(provider.keyName) || getVar(`AI_VENDOR_API_KEY__${provider.name}LLM`);
+      if (val && val.length > 5) {
+        configuredProviders.push(provider.name);
+      }
+    }
+
+    if (configuredProviders.length > 0) {
+      this.emitDiagnostic(
+        'AI provider credentials',
+        'pass',
+        `Active AI provider credentials detected: ${configuredProviders.join(', ')}.`
+      );
+      diagnostics.AddCheck({
+        Name: 'AI provider credentials',
+        Status: 'pass',
+        Message: `Active AI provider credentials detected: ${configuredProviders.join(', ')}.`,
+        Code: 'AI_CREDENTIAL_OK',
+        Scope: 'ai',
+        Evidence: { ConfiguredProviders: configuredProviders },
+      });
+    } else {
+      this.emitDiagnostic(
+        'AI provider credentials',
+        'warn',
+        'No AI provider credentials detected in environment or .env.',
+        'Add OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY to .env to execute AI agents.'
+      );
+      diagnostics.AddCheck({
+        Name: 'AI provider credentials',
+        Status: 'warn',
+        Message: 'No AI provider credentials detected in environment or .env.',
+        SuggestedFix: 'Set OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY in .env.',
+        Code: 'AI_CREDENTIAL_MISSING',
+        Scope: 'ai',
+        Remediation: {
+          Type: 'manual',
+        },
+      });
+    }
+
+    // 3. Turborepo AI Env Passthrough Check (Scope: 'ai')
+    const turboJsonPath = path.join(targetDir, 'turbo.json');
+    if (await fs.FileExists(turboJsonPath)) {
+      try {
+        const turboRaw = await fs.ReadText(turboJsonPath);
+        const turboParsed = JSON.parse(turboRaw) as {
+          envMode?: string;
+          globalPassThroughEnv?: string[];
+          globalEnv?: string[];
+        };
+        if (turboParsed.envMode !== 'loose') {
+          const allowed = [
+            ...(turboParsed.globalPassThroughEnv ?? []),
+            ...(turboParsed.globalEnv ?? []),
+          ];
+          const passesAiVendorKeys = allowed.some(
+            (pattern) => pattern === 'AI_VENDOR_API_KEY__*' || pattern === '*' || pattern.startsWith('AI_VENDOR_API_KEY__')
+          );
+          if (!passesAiVendorKeys && !turboRaw.includes('AI_VENDOR_API_KEY__')) {
+            this.emitDiagnostic(
+              'Turbo AI env passthrough',
+              'warn',
+              'turbo.json does not include AI_VENDOR_API_KEY__* in globalPassThroughEnv; Turborepo strict mode may strip AI vendor API keys from child processes.',
+              'Add "AI_VENDOR_API_KEY__*" to "globalPassThroughEnv" in turbo.json or pass --env-mode=loose to turbo.'
+            );
+            diagnostics.AddCheck({
+              Name: 'Turbo AI env passthrough',
+              Status: 'warn',
+              Message: 'turbo.json does not pass through AI_VENDOR_API_KEY__* environment variables.',
+              SuggestedFix: 'Add "AI_VENDOR_API_KEY__*" to "globalPassThroughEnv" in turbo.json.',
+              Code: 'TURBO_AI_ENV_STRIPPED',
+              Scope: 'ai',
+              Remediation: {
+                Type: 'manual',
+              },
+            });
+          } else {
+            this.emitDiagnostic(
+              'Turbo AI env passthrough',
+              'pass',
+              'turbo.json passes through AI_VENDOR_API_KEY__* environment variables.'
+            );
+            diagnostics.AddCheck({
+              Name: 'Turbo AI env passthrough',
+              Status: 'pass',
+              Message: 'turbo.json passes through AI_VENDOR_API_KEY__* environment variables.',
+              Code: 'TURBO_AI_ENV_OK',
+              Scope: 'ai',
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed turbo.json
+      }
+    }
   }
 
   // -------------------------------------------------------------------------

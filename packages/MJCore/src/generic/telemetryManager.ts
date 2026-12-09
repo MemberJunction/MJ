@@ -33,6 +33,7 @@
 
 import { BaseSingleton, GetGlobalObjectStore, WarningManager } from '@memberjunction/global';
 import { Metadata } from './metadata.js';
+import { GetDiagnosticContext, IsDiagnosticCaptureSuppressed } from './logging.js';
 
 // ============================================================================
 // TYPES - Using union types per MJ style guide
@@ -92,6 +93,8 @@ export interface TelemetryRunViewParams {
     ViewID?: string;
     /** View name if running a saved view */
     ViewName?: string;
+    /** Effective semantic AlternateBaseView name (explicit or pinned on ViewEntity) */
+    AlternateBaseView?: string;
     /** SQL WHERE clause filter */
     ExtraFilter?: string;
     /** SQL ORDER BY clause */
@@ -158,6 +161,13 @@ export interface TelemetryRunViewsBatchParams {
      * (one entry per view, same order). See {@link StartRows}.
      */
     AfterKeys?: (string | undefined)[];
+    /**
+     * Per-view effective semantic `AlternateBaseView` names, parallel to {@link Entities}
+     * (one entry per view, same order). Keeps reads of the same entity over different
+     * alternate base views on distinct telemetry fingerprints so the Duplicate analyzer
+     * does not falsely flag them as redundant.
+     */
+    AlternateBaseViews?: (string | undefined)[];
     /** Internal marker for engine-initiated calls */
     _fromEngine?: boolean;
     /** When true, every view in the batch opted out of optimization/redundancy analyzers. */
@@ -299,12 +309,22 @@ export interface TelemetryNetworkParams {
     method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
     /** Request URL or endpoint */
     url?: string;
+    /** GraphQL or RPC operation kind/type */
+    operationType?: string;
+    /** GraphQL or RPC operation name */
+    operationName?: string;
     /** Response status code */
     statusCode?: number;
+    /** Alias for status code / status */
+    status?: number | string;
     /** Request size in bytes */
     requestSize?: number;
     /** Response size in bytes */
     responseSize?: number;
+    /** W3C traceparent trace ID */
+    traceId?: string;
+    /** Number of retries performed (e.g. JWT_EXPIRED refresh) */
+    retryCount?: number;
 }
 
 /**
@@ -369,6 +389,16 @@ export interface TelemetrySettings {
     autoTrim: {
         enabled: boolean;
         maxEvents?: number;
+        /**
+         * Cap on retained analyzer insights. Like `maxEvents`, but for the derived collection:
+         * one insight is appended per emitted warning and they were never released.
+         */
+        maxInsights?: number;
+        /**
+         * Cap on concurrently open in-flight events (`_activeEvents`) to prevent leaks
+         * when `StartEvent` is not matched by `EndEvent`. Defaults to 2000.
+         */
+        maxActiveEvents?: number;
         maxAgeMs?: number;
     };
     /** Duplicate detection settings */
@@ -391,6 +421,33 @@ export interface MemorySnapshot {
     heapTotal: number;
     timestamp: number;
 }
+
+/**
+ * Lifecycle phase an {@link TelemetryEventCallback} is notified for: `'start'` when an event is
+ * created (via {@link TelemetryManager.StartEvent}), `'end'` when it completes (via
+ * {@link TelemetryManager.EndEvent} or {@link TelemetryManager.RecordEvent}).
+ */
+export type TelemetryEventLifecycleType = 'start' | 'end';
+
+/**
+ * Configuration options for {@link TelemetryManager.OnEvent}.
+ */
+export interface TelemetryOnEventOptions {
+    /**
+     * Which lifecycle phases to receive. Defaults to:
+     * - `['start', 'end']` when `listener.length >= 2`
+     * - `['end']` when `listener.length < 2`
+     */
+    Phases?: readonly TelemetryEventLifecycleType[];
+}
+
+/**
+ * Callback signature for {@link TelemetryManager.OnEvent}. Invoked synchronously; must never throw
+ * in a way that should disrupt the producer — `OnEvent` already catches and swallows exceptions,
+ * but implementations should still avoid relying on that as a substitute for their own error
+ * handling.
+ */
+export type TelemetryEventCallback = (event: TelemetryEvent, type: TelemetryEventLifecycleType) => void;
 
 /**
  * A single telemetry event
@@ -422,6 +479,10 @@ export interface TelemetryEvent<T extends TelemetryParamsUnion = TelemetryParams
 
     // Hierarchy
     parentEventId?: string;
+    /** Correlation trace ID (from W3C traceparent or DiagnosticContext) */
+    traceId?: string;
+    /** Active diagnostic session ID if captured inside a diagnostic session */
+    sessionId?: string;
 }
 
 /**
@@ -483,11 +544,11 @@ export interface TelemetryAnalyzerContext {
  */
 export interface TelemetryAnalyzer {
     /** Unique name for this analyzer */
-    name: string;
+    name: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Category for grouping warnings in UI */
-    category: string;
+    category: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     /** Analyze an event and optionally return an insight */
-    analyze(event: TelemetryEvent, context: TelemetryAnalyzerContext): TelemetryInsight | null;
+    analyze(event: TelemetryEvent, context: TelemetryAnalyzerContext): TelemetryInsight | null;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
 // ============================================================================
@@ -497,79 +558,119 @@ export interface TelemetryAnalyzer {
 /**
  * Type guard to check if params represent a batch RunViews operation
  */
-export function isBatchRunViewParams(params: TelemetryParamsUnion): params is TelemetryRunViewsBatchParams {
+export function IsBatchRunViewParams(params: TelemetryParamsUnion): params is TelemetryRunViewsBatchParams {
     return typeof params === 'object' &&
            params !== null &&
            'Entities' in params &&
            Array.isArray((params as TelemetryRunViewsBatchParams).Entities);
 }
 
+/** @deprecated Use {@link IsBatchRunViewParams}. */
+export function isBatchRunViewParams(params: TelemetryParamsUnion): params is TelemetryRunViewsBatchParams {
+    return IsBatchRunViewParams(params);
+}
+
 /**
  * Type guard to check if params represent a single RunView operation
  */
-export function isSingleRunViewParams(params: TelemetryParamsUnion): params is TelemetryRunViewParams {
+export function IsSingleRunViewParams(params: TelemetryParamsUnion): params is TelemetryRunViewParams {
     return typeof params === 'object' &&
            params !== null &&
-           !isBatchRunViewParams(params) &&
+           !IsBatchRunViewParams(params) &&
            ('EntityName' in params || 'ViewID' in params || 'ViewName' in params);
+}
+
+/** @deprecated Use {@link IsSingleRunViewParams}. */
+export function isSingleRunViewParams(params: TelemetryParamsUnion): params is TelemetryRunViewParams {
+    return IsSingleRunViewParams(params);
 }
 
 /**
  * Type guard to check if params represent a single RunQuery operation
  */
-export function isSingleRunQueryParams(params: TelemetryParamsUnion): params is TelemetryRunQueryParams {
+export function IsSingleRunQueryParams(params: TelemetryParamsUnion): params is TelemetryRunQueryParams {
     return typeof params === 'object' &&
            params !== null &&
-           !isBatchRunQueryParams(params) &&
+           !IsBatchRunQueryParams(params) &&
            ('QueryID' in params || 'QueryName' in params);
+}
+
+/** @deprecated Use {@link IsSingleRunQueryParams}. */
+export function isSingleRunQueryParams(params: TelemetryParamsUnion): params is TelemetryRunQueryParams {
+    return IsSingleRunQueryParams(params);
 }
 
 /**
  * Type guard to check if params represent a batch RunQueries operation
  */
-export function isBatchRunQueryParams(params: TelemetryParamsUnion): params is TelemetryRunQueriesBatchParams {
+export function IsBatchRunQueryParams(params: TelemetryParamsUnion): params is TelemetryRunQueriesBatchParams {
     return typeof params === 'object' &&
            params !== null &&
            'Queries' in params &&
            Array.isArray((params as TelemetryRunQueriesBatchParams).Queries);
 }
 
+/** @deprecated Use {@link IsBatchRunQueryParams}. */
+export function isBatchRunQueryParams(params: TelemetryParamsUnion): params is TelemetryRunQueriesBatchParams {
+    return IsBatchRunQueryParams(params);
+}
+
 /**
  * Type guard to check if params represent an Engine operation
  */
-export function isEngineParams(params: TelemetryParamsUnion): params is TelemetryEngineParams {
+export function IsEngineParams(params: TelemetryParamsUnion): params is TelemetryEngineParams {
     return typeof params === 'object' &&
            params !== null &&
            'engineClass' in params &&
            'operation' in params;
 }
 
+/** @deprecated Use {@link IsEngineParams}. */
+export function isEngineParams(params: TelemetryParamsUnion): params is TelemetryEngineParams {
+    return IsEngineParams(params);
+}
+
 /**
  * Type guard to check if params represent an AI operation
  */
-export function isAIParams(params: TelemetryParamsUnion): params is TelemetryAIParams {
+export function IsAIParams(params: TelemetryParamsUnion): params is TelemetryAIParams {
     return typeof params === 'object' &&
            params !== null &&
            ('modelID' in params || 'modelName' in params || 'promptID' in params);
 }
 
+/** @deprecated Use {@link IsAIParams}. */
+export function isAIParams(params: TelemetryParamsUnion): params is TelemetryAIParams {
+    return IsAIParams(params);
+}
+
 /**
  * Type guard to check if params represent a Cache operation
  */
-export function isCacheParams(params: TelemetryParamsUnion): params is TelemetryCacheParams {
+export function IsCacheParams(params: TelemetryParamsUnion): params is TelemetryCacheParams {
     return typeof params === 'object' &&
            params !== null &&
            'cacheType' in params &&
            'operation' in params;
 }
 
+/** @deprecated Use {@link IsCacheParams}. */
+export function isCacheParams(params: TelemetryParamsUnion): params is TelemetryCacheParams {
+    return IsCacheParams(params);
+}
+
 /**
  * Type guard to check if params represent a Network operation
  */
-export function isNetworkParams(params: TelemetryParamsUnion): params is TelemetryNetworkParams {
+export function IsNetworkParams(params: TelemetryParamsUnion): params is TelemetryNetworkParams {
     return typeof params === 'object' &&
            params !== null &&
            ('method' in params || 'url' in params || 'statusCode' in params);
+}
+
+/** @deprecated Use {@link IsNetworkParams}. */
+export function isNetworkParams(params: TelemetryParamsUnion): params is TelemetryNetworkParams {
+    return IsNetworkParams(params);
 }
 
 // ============================================================================
@@ -596,7 +697,7 @@ class EngineOverlapAnalyzer implements TelemetryAnalyzer {
         if (params._fromEngine) return null;
 
         // Only check single RunView operations, not batches
-        if (!isSingleRunViewParams(params)) return null;
+        if (!IsSingleRunViewParams(params)) return null;
 
         const entityName = params.EntityName;
         if (!entityName) return null;
@@ -634,7 +735,7 @@ class SameEntityMultipleCallsAnalyzer implements TelemetryAnalyzer {
         if (event.category !== 'RunView') return null;
 
         const params = event.params as TelemetryRunViewParams | TelemetryRunViewsBatchParams;
-        if (!isSingleRunViewParams(params)) return null;
+        if (!IsSingleRunViewParams(params)) return null;
 
         const entityName = params.EntityName;
         if (!entityName) return null;
@@ -643,7 +744,7 @@ class SameEntityMultipleCallsAnalyzer implements TelemetryAnalyzer {
         const entityEvents = context.recentEvents.filter(e => {
             if (e.category !== 'RunView') return false;
             const p = e.params as TelemetryRunViewParams | TelemetryRunViewsBatchParams;
-            return isSingleRunViewParams(p) && p.EntityName === entityName;
+            return IsSingleRunViewParams(p) && p.EntityName === entityName;
         });
 
         // Get unique fingerprints (different filter/orderBy combinations)
@@ -700,7 +801,7 @@ class ParallelizationOpportunityAnalyzer implements TelemetryAnalyzer {
         if (event.category !== 'RunView') return null;
 
         // Guard 1: an already-batched RunViews call is not a candidate to be batched.
-        if (!isSingleRunViewParams(event.params)) return null;
+        if (!IsSingleRunViewParams(event.params)) return null;
 
         // Guard 2 (best-effort): when this event carries a stack trace, attribute it to a caller and
         // require neighbors to match. Absent stack traces (standard level), callSite is null and the
@@ -713,7 +814,7 @@ class ParallelizationOpportunityAnalyzer implements TelemetryAnalyzer {
             if (e.id === event.id) return false;
             if (!e.endTime) return false;
             // Guard 1 (neighbors): only single RunViews can be merged into a batch.
-            if (!isSingleRunViewParams(e.params)) return false;
+            if (!IsSingleRunViewParams(e.params)) return false;
             // Guard 2 (neighbors): when both sides have call sites, they must match.
             if (callSite && e.stackTrace && this.callSiteOf(e.stackTrace) !== callSite) return false;
             // Previous event ended shortly before this one started.
@@ -725,7 +826,7 @@ class ParallelizationOpportunityAnalyzer implements TelemetryAnalyzer {
             const allEvents = [...recentSequential, event];
             const entities = allEvents.map(e => {
                 const p = e.params as TelemetryRunViewParams | TelemetryRunViewsBatchParams;
-                return isSingleRunViewParams(p) ? p.EntityName : 'batch';
+                return IsSingleRunViewParams(p) ? p.EntityName : 'batch';
             });
 
             return {
@@ -766,9 +867,9 @@ class DuplicateRunViewAnalyzer implements TelemetryAnalyzer {
             const params = event.params as TelemetryRunViewParams | TelemetryRunViewsBatchParams;
 
             // Handle both single RunView (EntityName) and batch RunViews (Entities array)
-            const entityName = isSingleRunViewParams(params)
+            const entityName = IsSingleRunViewParams(params)
                 ? params.EntityName || 'Unknown'
-                : isBatchRunViewParams(params)
+                : IsBatchRunViewParams(params)
                     ? params.Entities.filter(Boolean).join(', ')
                     : 'Unknown';
 
@@ -807,6 +908,8 @@ const DEFAULT_SETTINGS: TelemetrySettings = {
     autoTrim: {
         enabled: true,
         maxEvents: 10000,
+        maxInsights: 1000,
+        maxActiveEvents: 2000,
         maxAgeMs: 30 * 60 * 1000  // 30 minutes
     },
     duplicateDetection: {
@@ -818,6 +921,53 @@ const DEFAULT_SETTINGS: TelemetrySettings = {
         dedupeWindowMs: 30000  // 30 seconds
     }
 };
+
+const SENSITIVE_TELEMETRY_KEYS = /(?:token|password|secret|authorization|apikey|api_key|connectionstring|connection_string)/i;
+
+const SAFE_NUMERIC_TOKEN_KEYS: ReadonlySet<string> = new Set([
+    'inputTokens',
+    'outputTokens',
+    'promptTokens',
+    'completionTokens',
+    'totalTokens',
+    'cachedInputTokens',
+]);
+
+type TelemetryParamValue = string | number | boolean | object | null | undefined;
+
+/**
+ * Sanitizes telemetry params by redacting values whose key looks sensitive (credentials, secrets,
+ * auth tokens, connection strings). Finite numeric values for allowlisted token keys
+ * ({@link SAFE_NUMERIC_TOKEN_KEYS}) are preserved untouched so `mj.ai.tokens` OTel counters and
+ * cost-tracking analyzers keep working. All other matching sensitive keys (including non-allowlisted
+ * numeric secrets, NaN/Infinity token values, objects, and strings) are redacted to `'[REDACTED]'`.
+ */
+function sanitizeTelemetryParams<T extends TelemetryParamsUnion>(params: T): T {
+    if (!params || typeof params !== 'object') {
+        return params;
+    }
+    let cloned: Record<string, TelemetryParamValue> | null = null;
+    const record = params as Record<string, TelemetryParamValue>;
+    for (const [key, val] of Object.entries(record)) {
+        if (SENSITIVE_TELEMETRY_KEYS.test(key) && val !== undefined && val !== null) {
+            const isSafeNumericToken = SAFE_NUMERIC_TOKEN_KEYS.has(key) && typeof val === 'number' && Number.isFinite(val);
+            if (!isSafeNumericToken) {
+                if (!cloned) {
+                    cloned = { ...record };
+                }
+                cloned[key] = '[REDACTED]';
+            }
+        }
+    }
+    return (cloned ?? params) as T;
+}
+
+/**
+ * How often the O(n) map sweeps in `trimIfNeeded` are allowed to run. `trimIfNeeded` is called on
+ * every recorded event; walking `_patterns` and `_insightDedupeWindow` that often would make
+ * telemetry cost scale with its own history.
+ */
+const DEEP_TRIM_INTERVAL_MS = 60000;
 
 // ============================================================================
 // TELEMETRY MANAGER
@@ -842,6 +992,73 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
     private _analyzers: TelemetryAnalyzer[] = [];
     private _insights: TelemetryInsight[] = [];
     private _insightDedupeWindow: Map<string, number> = new Map();
+    private _listeners: Map<TelemetryEventCallback, ReadonlySet<TelemetryEventLifecycleType>> = new Map();
+
+    /**
+     * Subscribe to telemetry events as they start and complete (zero-polling flight recorder /
+     * OpenTelemetry span-bridge hook).
+     *
+     * - **2-arg listeners** `(event, type) => ...`: receive balanced `'start'` and `'end'` notifications
+     *   from both `StartEvent`+`EndEvent` and `RecordEvent` (which fires both in immediate succession).
+     * - **1-arg listeners** `(event) => ...`: fire **only once** on `'end'` (when `elapsedMs` is populated)
+     *   for both `StartEvent`+`EndEvent` and `RecordEvent`.
+     * - Listeners can explicitly select phases by passing `{ Phases: ['start', 'end'] }` (or `['start']`, `['end']`).
+     *
+     * Exceptions thrown by `listener` are caught and swallowed — an observer must never disrupt
+     * the producer it is observing. Notification is skipped entirely while diagnostic capture is
+     * suppressed ({@link IsDiagnosticCaptureSuppressed}).
+     *
+     * @returns An idempotent unsubscribe function.
+     */
+    public OnEvent(listener: TelemetryEventCallback, options?: TelemetryOnEventOptions): () => void {
+        const phases: ReadonlySet<TelemetryEventLifecycleType> = options?.Phases
+            ? new Set(options.Phases)
+            : listener.length >= 2
+                ? new Set(['start', 'end'])
+                : new Set(['end']);
+
+        this._listeners.set(listener, phases);
+        let unsubscribed = false;
+        return () => {
+            if (unsubscribed) return;
+            unsubscribed = true;
+            this._listeners.delete(listener);
+        };
+    }
+
+    /**
+     * Epoch time origin (milliseconds) for converting relative `performance.now()` timestamps
+     * (`startTime` / `endTime`) to UTC wall-clock milliseconds.
+     */
+    public get TimeOrigin(): number {
+        if (typeof performance !== 'undefined' && typeof performance.timeOrigin === 'number') {
+            return performance.timeOrigin;
+        }
+        return 0;
+    }
+
+    private notifyEventListeners(event: TelemetryEvent, type: TelemetryEventLifecycleType): void {
+        if (this._listeners.size === 0 || IsDiagnosticCaptureSuppressed()) {
+            return;
+        }
+        for (const [listener, phases] of this._listeners) {
+            if (!phases.has(type)) {
+                continue;
+            }
+            try {
+                listener(event, type);
+            } catch {
+                // Listeners must never disrupt telemetry recording
+            }
+        }
+    }
+
+    /**
+     * When the two map sweeps in {@link trimIfNeeded} last ran. They are O(n) over their maps,
+     * while `trimIfNeeded` itself runs on every recorded event, so they are throttled rather than
+     * paid per event.
+     */
+    private _lastDeepTrimAt = 0;
 
     /**
      * Returns the singleton instance of TelemetryManager
@@ -1008,20 +1225,40 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
 
         const level = this.GetLevelForCategory(category);
         const levelValue = this.GetLevelValue(level);
+        const diagCtx = GetDiagnosticContext();
+        const sanitizedParams = sanitizeTelemetryParams(params);
+        const paramTraceId = (sanitizedParams as { traceId?: string })?.traceId;
 
         const event: TelemetryEvent = {
             id: this.generateId(),
             category,
             operation,
-            fingerprint: this.generateFingerprint(category, params),
+            fingerprint: this.generateFingerprint(category, sanitizedParams),
             startTime: this.getTimestamp(),
-            userId,
-            params: levelValue >= TelemetryLevelValue['standard'] ? params : ({} as TelemetryParamsUnion),
+            userId: userId ?? diagCtx?.userId,
+            traceId: paramTraceId ?? diagCtx?.traceId,
+            sessionId: diagCtx?.sessionId,
+            params: levelValue >= TelemetryLevelValue['standard'] ? sanitizedParams : ({} as TelemetryParamsUnion),
             stackTrace: levelValue >= TelemetryLevelValue['verbose'] ? this.captureStackTrace() : undefined,
             memoryBefore: levelValue >= TelemetryLevelValue['debug'] ? this.captureMemory() : undefined
         };
 
+        const maxActive = this._settings.autoTrim.maxActiveEvents ?? 2000;
+        if (this._settings.autoTrim.enabled && maxActive > 0 && this._activeEvents.size >= maxActive) {
+            const oldestKey = this._activeEvents.keys().next().value;
+            if (oldestKey !== undefined) {
+                const evicted = this._activeEvents.get(oldestKey);
+                this._activeEvents.delete(oldestKey);
+                if (evicted) {
+                    evicted.endTime = this.getTimestamp();
+                    evicted.elapsedMs = evicted.endTime - evicted.startTime;
+                    this.notifyEventListeners(evicted, 'end');
+                }
+            }
+        }
+
         this._activeEvents.set(event.id, event);
+        this.notifyEventListeners(event, 'start');
         return event.id;
     }
 
@@ -1041,7 +1278,11 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
 
         // Merge additional params if provided
         if (additionalParams) {
-            event.params = { ...event.params, ...additionalParams } as TelemetryParamsUnion;
+            event.params = sanitizeTelemetryParams({ ...event.params, ...additionalParams } as TelemetryParamsUnion);
+            const mergedTraceId = (event.params as { traceId?: string })?.traceId;
+            if (mergedTraceId && !event.traceId) {
+                event.traceId = mergedTraceId;
+            }
         }
 
         event.endTime = this.getTimestamp();
@@ -1056,6 +1297,7 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         this.updatePattern(event);
         this.runAnalyzers(event);
         this.trimIfNeeded();
+        this.notifyEventListeners(event, 'end');
 
         return event;
     }
@@ -1163,17 +1405,22 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         const level = this.GetLevelForCategory(category);
         const levelValue = this.GetLevelValue(level);
         const now = this.getTimestamp();
+        const diagCtx = GetDiagnosticContext();
+        const sanitizedParams = sanitizeTelemetryParams(params);
+        const paramTraceId = (sanitizedParams as { traceId?: string })?.traceId;
 
         const event: TelemetryEvent = {
             id: this.generateId(),
             category,
             operation,
-            fingerprint: this.generateFingerprint(category, params),
+            fingerprint: this.generateFingerprint(category, sanitizedParams),
             startTime: now - elapsedMs,
             endTime: now,
             elapsedMs,
-            userId,
-            params: levelValue >= TelemetryLevelValue['standard'] ? params : ({} as TelemetryParamsUnion),
+            userId: userId ?? diagCtx?.userId,
+            traceId: paramTraceId ?? diagCtx?.traceId,
+            sessionId: diagCtx?.sessionId,
+            params: levelValue >= TelemetryLevelValue['standard'] ? sanitizedParams : ({} as TelemetryParamsUnion),
             stackTrace: levelValue >= TelemetryLevelValue['verbose'] ? this.captureStackTrace() : undefined
         };
 
@@ -1181,6 +1428,11 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         this.updatePattern(event);
         this.runAnalyzers(event);
         this.trimIfNeeded();
+        // RecordEvent has no real "start" moment (the event is already complete), but both
+        // lifecycle phases fire in immediate succession so OTel-style span bridges that track
+        // open spans by event id see a balanced start/end pair rather than an orphaned 'end'.
+        this.notifyEventListeners(event, 'start');
+        this.notifyEventListeners(event, 'end');
     }
 
     // ========== PATTERN DETECTION ==========
@@ -1598,7 +1850,7 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
      * Generate fingerprint for RunView operations
      */
     private generateRunViewFingerprint(params: TelemetryRunViewParams | TelemetryRunViewsBatchParams): Record<string, unknown> {
-        if (isBatchRunViewParams(params)) {
+        if (IsBatchRunViewParams(params)) {
             // Batch operation - fingerprint from per-view (entity, filter, orderBy, cursor) tuples.
             // Including the per-view filter/orderBy (when recorded) means two batches over the
             // SAME entity set but DIFFERENT filters get DISTINCT fingerprints — previously they
@@ -1625,7 +1877,10 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
                     const rawStartRow = params.StartRows?.[index];
                     const startRow = rawStartRow ? String(rawStartRow) : '';
                     const afterKey = params.AfterKeys?.[index]?.trim() ?? '';
-                    return `${e}\x1f${filter}\x1f${orderBy}\x1f${startRow}\x1f${afterKey}`;
+                    const abv = params.AlternateBaseViews?.[index]?.toLowerCase().trim() ?? '';
+                    return abv
+                        ? `${e}\x1f${filter}\x1f${orderBy}\x1f${startRow}\x1f${afterKey}\x1f${abv}`
+                        : `${e}\x1f${filter}\x1f${orderBy}\x1f${startRow}\x1f${afterKey}`;
                 })
                 .filter((t): t is string => Boolean(t))
                 .sort();
@@ -1647,6 +1902,7 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             // duplicated first-page read is still detected.
             return {
                 entity: params.EntityName?.toLowerCase().trim(),
+                alternateBaseView: params.AlternateBaseView?.toLowerCase().trim() || undefined,
                 filter: params.ExtraFilter?.toLowerCase().trim(),
                 orderBy: params.OrderBy?.toLowerCase().trim(),
                 resultType: params.ResultType,
@@ -1660,7 +1916,7 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
      * Generate fingerprint for RunQuery operations
      */
     private generateRunQueryFingerprint(params: TelemetryRunQueryParams | TelemetryRunQueriesBatchParams): Record<string, unknown> {
-        if (isBatchRunQueryParams(params)) {
+        if (IsBatchRunQueryParams(params)) {
             // Batch operation - create fingerprint from sorted query list
             const sortedQueries = [...params.Queries]
                 .map(q => q?.toLowerCase().trim())
@@ -1810,14 +2066,46 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
         const { maxEvents, maxAgeMs } = this._settings.autoTrim;
         const now = this.getTimestamp();
 
-        // Trim by age
-        if (maxAgeMs) {
+        // Trim by age (fast-path O(1) check on head when oldest event is still within maxAgeMs)
+        if (maxAgeMs && this._events.length > 0 && now - this._events[0].startTime >= maxAgeMs) {
             this._events = this._events.filter(e => now - e.startTime < maxAgeMs);
         }
 
         // Trim by count
         if (maxEvents && this._events.length > maxEvents) {
             this._events = this._events.slice(-maxEvents);
+        }
+
+        // Three collections derived from `_events` need bounding on the same schedule: `_insights`
+        // gains an entry per emitted warning, `_patterns` one per distinct fingerprint — and every
+        // new filter combination is a distinct fingerprint — and `_insightDedupeWindow` one per
+        // dedupe key. Unbounded, they retain for the life of the process.
+        const maxInsights = this._settings.autoTrim.maxInsights ?? 1000;
+        if (maxInsights && this._insights.length > maxInsights) {
+            this._insights = this._insights.slice(-maxInsights);
+        }
+
+        // The sweeps below walk whole maps, so they are throttled rather than run per event. Both
+        // collections are bounded by time rather than count: an entry that stops recurring should age
+        // out, while one that keeps recurring is live data a count cap would evict for nothing.
+        if (now - this._lastDeepTrimAt > DEEP_TRIM_INTERVAL_MS) {
+            this._lastDeepTrimAt = now;
+            if (maxAgeMs) {
+                for (const [fingerprint, pattern] of this._patterns) {
+                    if (now - pattern.lastSeen > maxAgeMs) {
+                        this._patterns.delete(fingerprint);
+                    }
+                }
+            }
+            // Dedupe keys are stamped with wall-clock time (see the dedupe check), not the
+            // performance clock `now` reads, so they must age against the same clock.
+            const dedupeWindowMs = this._settings.analyzers?.dedupeWindowMs ?? 30000;
+            const wallNow = Date.now();
+            for (const [key, seenAt] of this._insightDedupeWindow) {
+                if (wallNow - seenAt > dedupeWindowMs) {
+                    this._insightDedupeWindow.delete(key);
+                }
+            }
         }
     }
 

@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { NgModule } from '@angular/core';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { RouterModule, RouteReuseStrategy } from '@angular/router';
+import { AngularSplitModule } from 'angular-split';
 
 // Services
 import { SystemValidationService } from './lib/services/system-validation.service';
@@ -14,7 +15,6 @@ import { DragDropModule } from '@angular/cdk/drag-drop';
 // MJ
 import { MJButtonDirective, MJDialogComponent, MJDialogTitlebarComponent, MJDialogActionsComponent, MJDropdownComponent, MJWindowComponent, MJWindowTitlebarComponent, MJEmptyStateComponent, MJAlertComponent } from '@memberjunction/ng-ui-components';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
-import { FileStorageModule } from '@memberjunction/ng-file-storage';
 import { QueryViewerModule } from '@memberjunction/ng-query-viewer';
 import { BaseFormsModule } from '@memberjunction/ng-base-forms';
 import { RecordChangesModule } from '@memberjunction/ng-record-changes';
@@ -28,10 +28,8 @@ import { ListManagementModule } from '@memberjunction/ng-list-management';
 
 // Local Components
 import { ConversationsModule } from '@memberjunction/ng-conversations';
-import { CoreDashboardsModule } from '@memberjunction/ng-dashboards/core-dashboards.module';
+import { DashboardEditorModule } from '@memberjunction/ng-dashboards/dashboard-editor.module';
 import { DashboardViewerModule } from '@memberjunction/ng-dashboard-viewer';
-import { ExplorerSettingsModule } from '@memberjunction/ng-explorer-settings';
-import { AITestHarnessModule } from '@memberjunction/ng-ai-test-harness';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
 import { MemberJunctionSharedModule } from '@memberjunction/ng-shared';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
@@ -39,6 +37,7 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { ResourceContainerComponent } from './lib/generic/resource-container-component';
 import { DashboardPreferencesDialogComponent } from './lib/dashboard-preferences-dialog/dashboard-preferences-dialog.component';
 import { DashboardResource } from './lib/resource-wrappers/dashboard-resource.component';
+import { DashboardAddToMenuComponent } from './lib/resource-wrappers/dashboard-add-to-menu.component';
 import { QueryResource } from './lib/resource-wrappers/query-resource.component';
 import { EntityRecordResource } from './lib/resource-wrappers/record-resource.component';
 import { SearchResultsResource } from './lib/resource-wrappers/search-results-resource.component';
@@ -58,24 +57,29 @@ import {SingleListDetailComponent} from './lib/single-list-detail/single-list-de
 import { ListDetailResource } from './lib/resource-wrappers/list-detail-resource.component';
 import { ChatConversationsResource } from './lib/resource-wrappers/chat-conversations-resource.component';
 import { ChatCollectionsResource } from './lib/resource-wrappers/chat-collections-resource.component';
+import { LibraryResource, LibraryDriveResource } from './lib/resource-wrappers/library-resource.component';
 import { ChatTasksResource } from './lib/resource-wrappers/chat-tasks-resource.component';
 import { ArtifactResource } from './lib/resource-wrappers/artifact-resource.component';
 import { NotificationsResource } from './lib/resource-wrappers/notifications-resource.component';
 import { OAuthCallbackComponent } from './lib/oauth/oauth-callback.component';
+import { LoadConnectedAccountOAuthConsentCommandHandler } from './lib/oauth/connected-account-oauth-consent-handler';
 import { ClaimRedeemComponent } from './lib/identity-claims/claim-redeem.component';
+import { OfficeConnectComponent } from './lib/office/office-connect.component';
+import { PublicArtifactGuestComponent } from './lib/public-guest/public-artifact-guest.component';
 import { SearchModule } from '@memberjunction/ng-search';
 import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
 import { PaginationComponent } from '@memberjunction/ng-pagination';
 import { ConversationFeedbackResource } from './lib/conversation-feedback';
-import { LiveKitRoomResource } from './lib/resource-wrappers/livekit-room-resource.component';
-import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
 
 @NgModule({
   declarations: [
     OAuthCallbackComponent,
     ClaimRedeemComponent,
+    OfficeConnectComponent,
+    PublicArtifactGuestComponent,
     ResourceContainerComponent,
     DashboardResource,
+    DashboardAddToMenuComponent,
     EntityRecordResource,
     SearchResultsResource,
     UserViewResource,
@@ -93,12 +97,13 @@ import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
     ListDetailResource,
     ChatConversationsResource,
     ChatCollectionsResource,
+    LibraryResource,
+    LibraryDriveResource,
     ChatTasksResource,
     ArtifactResource,
     NotificationsResource,
     DashboardPreferencesDialogComponent,
     ConversationFeedbackResource,
-    LiveKitRoomResource,
   ],
   imports: [
     MarkdownModule,
@@ -114,17 +119,15 @@ import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
     QueryViewerModule,
     MemberJunctionSharedModule,
     ConversationsModule,
-    CoreDashboardsModule,
+    DashboardEditorModule,
     DashboardViewerModule,
-    ExplorerSettingsModule,
-    FileStorageModule,
+    AngularSplitModule,
     EntityFormDialogModule,
     RecordSelectorModule,
     ResourcePermissionsModule,
     GenericDialogModule,
     MJProgressBarComponent,
     DragDropModule,
-    AITestHarnessModule, // [3.0] TO DO TO-DO Need to verify this works correctly!
     ArtifactsModule,
     SharedGenericModule,
     EntityViewerModule,
@@ -140,7 +143,6 @@ import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
     MJWindowComponent,
     MJWindowTitlebarComponent,
     PaginationComponent,
-    MJLiveKitRoomComponent,
     MJEmptyStateComponent,
     MJAlertComponent
   ],
@@ -160,7 +162,11 @@ import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
     UserNotificationsComponent,
     ListDetailResource,
     DashboardPreferencesDialogComponent,
-    ConversationFeedbackResource
+    ConversationFeedbackResource,
+    LibraryResource,
+    LibraryDriveResource,
+    ChatCollectionsResource,
+    PublicArtifactGuestComponent
   ],
   providers: [
     { provide: RouteReuseStrategy, useClass: CustomReuseStrategy },
@@ -168,4 +174,8 @@ import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
     StartupValidationService
   ],
 })
-export class ExplorerCoreModule {}
+export class ExplorerCoreModule {
+  constructor() {
+    LoadConnectedAccountOAuthConsentCommandHandler();
+  }
+}

@@ -2,13 +2,18 @@ import {
   ApplicationInfo,
   BaseEngine,
   BaseEnginePropertyConfig,
+  BaseEntity,
+  BaseEntityEvent,
   IMetadataProvider,
+  LogError,
   LogStatus,
+  PermissionConstrainedError,
   RegisterForStartup,
   RunView,
+  RunViewParams,
   UserInfo,
 } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Observable } from 'rxjs';
 
 /**
@@ -67,7 +72,11 @@ import {
 
 /**
  * UserInfoEngine is a singleton engine that provides centralized access to user-specific data
- * including notifications, workspaces, applications, favorites, and record logs.
+ * including notifications, workspaces, applications and favorites.
+ *
+ * Record logs (`MJ: User Record Logs`) are deliberately not cached here: a row is written every time a
+ * user opens a record, so caching them would turn every record open into a cache update in every
+ * process holding the engine. Use {@link LoadRecentRecordLogs} to query them on demand.
  *
  * This engine consolidates multiple user-related RunView calls into a single batched load,
  * improving performance and enabling local caching for faster subsequent access.
@@ -97,17 +106,16 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   // Private storage for entity data
-  private _UserNotifications: MJUserNotificationEntity[] = [];
-  private _Workspaces: MJWorkspaceEntity[] = [];
-  private _UserApplications: MJUserApplicationEntity[] = [];
-  private _UserFavorites: MJUserFavoriteEntity[] = [];
-  private _UserRecordLogs: MJUserRecordLogEntity[] = [];
-  private _UserSettings: MJUserSettingEntity[] = [];
+  private _userNotifications: MJUserNotificationEntity[] = [];
+  private _workspaces: MJWorkspaceEntity[] = [];
+  private _userApplications: MJUserApplicationEntity[] = [];
+  private _userFavorites: MJUserFavoriteEntity[] = [];
+  private _userSettings: MJUserSettingEntity[] = [];
 
   // Notification types (global - not user-specific)
-  private _NotificationTypes: MJUserNotificationTypeEntity[] = [];
+  private _notificationTypes: MJUserNotificationTypeEntity[] = [];
   // User notification preferences (user-specific)
-  private _UserNotificationPreferences: MJUserNotificationPreferenceEntity[] = [];
+  private _userNotificationPreferences: MJUserNotificationPreferenceEntity[] = [];
   // Application role assignments (global - not user-specific)
   private _applicationRoles: MJApplicationRoleEntity[] = [];
 
@@ -117,6 +125,13 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
   // Track the user ID we loaded data for
   private _loadedForUserId: string | null = null;
+  // Track the user ID whose client-side sensitive entities (notifications, settings, notification preferences) were loaded
+  private _clientSensitiveLoadedForUserId: string | null = null;
+  // Track client-side permission denials for sensitive entities loaded outside BaseEnginePropertyConfig
+  private _sensitivePermissionDenied: Set<string> = new Set();
+
+  // Preserve the effective UserInfo used for client-side sensitive entity loads so remote-invalidate refreshes use the same user
+  private _clientSensitiveUser: UserInfo | undefined = undefined;
 
   // Track in-progress CreateDefaultApplications call to prevent duplicate execution
   private _createDefaultAppsPromise: Promise<MJUserApplicationEntity[]> | null = null;
@@ -132,10 +147,19 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   private _settingsDebounceMs: number = 500;
 
   /**
-   * Map of pending setting updates: key -> { value, contextUser, timestamp }
-   * These are queued and flushed after the debounce period of inactivity.
+   * Map of pending setting updates keyed by `${normalizedUserId}:${settingKey}` ->
+   * `{ settingKey, value, contextUser, timestamp }`.
+   * Keying by user ID prevents concurrent server-side or multi-user debounced writes
+   * from colliding or leaking across users.
    */
-  private _pendingSettings: Map<string, { value: string; contextUser?: UserInfo; timestamp: number }> = new Map();
+  private _pendingSettings: Map<string, { settingKey: string; value: string; contextUser?: UserInfo; timestamp: number }> = new Map();
+
+  /**
+   * Engine properties already reported as permission-constrained by
+   * {@link readIfPermitted}, so the notice is logged once per property per process
+   * rather than on every read (notification badges re-read on every emission).
+   */
+  private _permissionNoticesLogged: Set<string> = new Set();
 
   /**
    * Timer handle for the debounce flush
@@ -165,50 +189,45 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       return;
     }
 
-    // Check if we need to reload due to user change
-    if (this._loadedForUserId && this._loadedForUserId !== userId) {
-      forceRefresh = true; // Force refresh if user changed
-    }
-
     // On the client (Network/GraphQL provider), filter user-specific entities by UserID
     // to avoid loading all users' data. On the server (Database provider), load everything
     // because the server handles multiple users from a single process.
-    const isClientSide = this.ProviderToUse.ProviderType === 'Network';
-    const userFilter = isClientSide && userId ? `UserID='${userId}'` : undefined;
+    const isClientSide = md.ProviderType === 'Network';
 
+    // Check if we need to reload due to user change.
+    // Only client-side instances filter by UserID (`userFilter` below); server-side instances
+    // hold the full unfiltered multi-user dataset in memory, so a different caller's contextUser
+    // must NOT force an 8-table BypassCache reload or clobber `_loadedForUserId`.
+    if (isClientSide && this._loadedForUserId && !UUIDsEqual(this._loadedForUserId, userId)) {
+      forceRefresh = true; // Force refresh if client user changed
+    }
+
+    const userFilter = isClientSide && userId ? `UserID='${EscapeSQLString(userId)}'` : undefined;
+
+    // Sensitive per-user entities (`MJ: User Notifications`, `MJ: User Settings`,
+    // `MJ: User Notification Preferences`) are intentionally excluded from BaseEnginePropertyConfig
+    // so they are NEVER loaded into process-global server memory across users.
+    // On client (`Network`) providers they are loaded per-user below via RunViews;
+    // on server (`Database`) providers callers use the async per-user Load* methods.
     const configs: Partial<BaseEnginePropertyConfig>[] = [
       {
         Type: 'entity',
-        EntityName: 'MJ: User Notifications',
-        PropertyName: '_UserNotifications',
-        CacheLocal: true,
-        Filter: userFilter,
-      },
-      {
-        Type: 'entity',
         EntityName: 'MJ: User Notification Types',
-        PropertyName: '_NotificationTypes',
+        PropertyName: '_notificationTypes',
         CacheLocal: true,
         // Global reference table — no user filter
       },
       {
         Type: 'entity',
         EntityName: 'MJ: Workspaces',
-        PropertyName: '_Workspaces',
-        CacheLocal: true,
-        Filter: userFilter,
-      },
-      {
-        Type: 'entity',
-        EntityName: 'MJ: User Settings',
-        PropertyName: '_UserSettings',
+        PropertyName: '_workspaces',
         CacheLocal: true,
         Filter: userFilter,
       },
       {
         Type: 'entity',
         EntityName: 'MJ: User Applications',
-        PropertyName: '_UserApplications',
+        PropertyName: '_userApplications',
         CacheLocal: true,
         Filter: userFilter,
         // Short debounce (vs the 1500ms BaseEngine default). The app switcher, the
@@ -221,21 +240,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       {
         Type: 'entity',
         EntityName: 'MJ: User Favorites',
-        PropertyName: '_UserFavorites',
-        CacheLocal: true,
-        Filter: userFilter,
-      },
-      {
-        Type: 'entity',
-        EntityName: 'MJ: User Record Logs',
-        PropertyName: '_UserRecordLogs',
-        CacheLocal: true,
-        Filter: userFilter,
-      },
-      {
-        Type: 'entity',
-        EntityName: 'MJ: User Notification Preferences',
-        PropertyName: '_UserNotificationPreferences',
+        PropertyName: '_userFavorites',
         CacheLocal: true,
         Filter: userFilter,
       },
@@ -248,8 +253,275 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       },
     ];
 
-    await super.Load(configs, provider, forceRefresh, contextUser);
-    this._loadedForUserId = userId;
+    const previousLoadedUserId = this._loadedForUserId;
+    if (isClientSide || forceRefresh || !this._loadedForUserId) {
+      this._loadedForUserId = userId;
+    }
+
+    try {
+      await super.Load(configs, provider, forceRefresh, contextUser);
+      if (isClientSide) {
+        const effectiveUser = contextUser ?? md.CurrentUser;
+        await this.loadClientSensitiveEntities(md, userId, effectiveUser, Boolean(forceRefresh));
+      } else {
+        this.clearServerSensitiveCaches();
+      }
+    } catch (error) {
+      this._loadedForUserId = previousLoadedUserId;
+      throw error;
+    }
+  }
+
+  /**
+   * Checks whether a property was skipped due to read permission denial, covering both
+   * `BaseEnginePropertyConfig`-managed properties and client-loaded sensitive properties.
+   */
+  public override IsPropertyPermissionConstrained(propertyName: string): boolean {
+    return this._sensitivePermissionDenied.has(propertyName) || super.IsPropertyPermissionConstrained(propertyName);
+  }
+
+  /**
+   * Clears process-global sensitive entity arrays on server (`Database`) providers so
+   * per-user notifications, settings, and notification preferences are never held in shared memory.
+   */
+  private clearServerSensitiveCaches(): void {
+    this._userNotifications = [];
+    this._userSettings = [];
+    this._userNotificationPreferences = [];
+    this._clientSensitiveLoadedForUserId = null;
+    this._clientSensitiveUser = undefined;
+    this._sensitivePermissionDenied.clear();
+    this._pendingSettings.clear();
+  }
+
+  /**
+   * Loads the three Phase 1 sensitive per-user entities (`MJ: User Notifications`,
+   * `MJ: User Settings`, `MJ: User Notification Preferences`) on client (`Network`) providers
+   * in a single batched `RunViews` call scoped to `userId`.
+   */
+  private async loadClientSensitiveEntities(
+    md: IMetadataProvider,
+    userId: string,
+    effectiveUser: UserInfo | undefined,
+    forceRefresh: boolean,
+  ): Promise<void> {
+    if (!forceRefresh && this._clientSensitiveLoadedForUserId && UUIDsEqual(this._clientSensitiveLoadedForUserId, userId)) {
+      return;
+    }
+    if (typeof RunView?.FromMetadataProvider !== 'function') {
+      return;
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    if (typeof rv?.RunViews !== 'function') {
+      return;
+    }
+
+    if (this._clientSensitiveLoadedForUserId && !UUIDsEqual(this._clientSensitiveLoadedForUserId, userId)) {
+      this._clientSensitiveLoadedForUserId = null;
+      this.assignSensitiveArray('_userNotifications', []);
+      this.assignSensitiveArray('_userSettings', []);
+      this.assignSensitiveArray('_userNotificationPreferences', []);
+    }
+
+    this._sensitivePermissionDenied.clear();
+    const userFilter = `UserID='${EscapeSQLString(userId)}'`;
+    const specs: Array<{ entityName: string; propName: '_userNotifications' | '_userSettings' | '_userNotificationPreferences' }> = [
+      { entityName: 'MJ: User Notifications', propName: '_userNotifications' },
+      { entityName: 'MJ: User Settings', propName: '_userSettings' },
+      { entityName: 'MJ: User Notification Preferences', propName: '_userNotificationPreferences' },
+    ];
+
+    const viewsToRun: RunViewParams[] = [];
+    const propsToPopulate: Array<'_userNotifications' | '_userSettings' | '_userNotificationPreferences'> = [];
+    for (const spec of specs) {
+      if (this.isClientReadDenied(md, spec.entityName, effectiveUser)) {
+        this._sensitivePermissionDenied.add(spec.propName);
+        this.assignSensitiveArray(spec.propName, []);
+      } else {
+        viewsToRun.push({
+          EntityName: spec.entityName,
+          ExtraFilter: userFilter,
+          ResultType: 'entity_object',
+          BypassCache: forceRefresh,
+        });
+        propsToPopulate.push(spec.propName);
+      }
+    }
+
+    let allSucceeded = true;
+    if (viewsToRun.length > 0) {
+      const results = await rv.RunViews(viewsToRun, effectiveUser);
+      for (let i = 0; i < propsToPopulate.length; i++) {
+        const propName = propsToPopulate[i];
+        const res = results[i];
+        if (res?.Success) {
+          this.assignSensitiveArray(propName, res.Results ?? []);
+        } else {
+          allSucceeded = false;
+          LogError(`UserInfoEngine: failed to load ${viewsToRun[i].EntityName}: ${res?.ErrorMessage ?? 'unknown error'}`);
+        }
+      }
+    }
+
+    if (allSucceeded) {
+      this._clientSensitiveLoadedForUserId = userId;
+      this._clientSensitiveUser = effectiveUser;
+    } else {
+      this._clientSensitiveLoadedForUserId = null;
+      this._clientSensitiveUser = effectiveUser;
+    }
+  }
+
+  private isClientReadDenied(md: IMetadataProvider, entityName: string, user: UserInfo | undefined): boolean {
+    if (!user || typeof md.EntityByName !== 'function') {
+      return false;
+    }
+    const entityInfo = md.EntityByName(entityName);
+    if (!entityInfo || typeof entityInfo.GetUserPermisions !== 'function') {
+      return false;
+    }
+    return !entityInfo.GetUserPermisions(user).CanRead;
+  }
+
+  private assignSensitiveArray(
+    propName: '_userNotifications' | '_userSettings' | '_userNotificationPreferences',
+    rows: unknown[],
+  ): void {
+    if (propName === '_userNotifications') {
+      this._userNotifications = rows as MJUserNotificationEntity[];
+    } else if (propName === '_userSettings') {
+      this._userSettings = rows as MJUserSettingEntity[];
+    } else {
+      this._userNotificationPreferences = rows as MJUserNotificationPreferenceEntity[];
+    }
+    if (typeof this.emitPropertyChange === 'function') {
+      this.emitPropertyChange(propName);
+    }
+  }
+
+  private readSensitiveData<E>(propertyName: string, entityName: string): E[] {
+    if (this._sensitivePermissionDenied.has(propertyName)) {
+      throw new PermissionConstrainedError(this.constructor.name, [entityName]);
+    }
+    return this.GetConfigData<E>(propertyName);
+  }
+
+  /**
+   * Keeps client-side sensitive entity arrays reactive on local saves/deletes and remote invalidations
+   * without storing those entities in server-side process-global `BaseEngine` caches.
+   */
+  protected override async HandleIndividualBaseEntityEvent(event: BaseEntityEvent): Promise<boolean> {
+    if (this.ProviderToUse?.ProviderType === 'Network' && this._loadedForUserId) {
+      const handled = await this.handleClientSensitiveEntityEvent(event);
+      if (handled) {
+        return true;
+      }
+    }
+    return await super.HandleIndividualBaseEntityEvent(event);
+  }
+
+  private async handleClientSensitiveEntityEvent(event: BaseEntityEvent): Promise<boolean> {
+    if (event.type === 'remote-invalidate') {
+      const payload = event.payload as { entityName?: string } | undefined;
+      const entityName = event.entityName ?? payload?.entityName;
+      const target = this.resolveSensitivePropertyForEntity(entityName);
+      if (!target) {
+        return false;
+      }
+      await this.refreshSingleClientSensitiveEntity(target.entityName, target.propName);
+      return true;
+    }
+
+    if (event.type !== 'save' && event.type !== 'delete') {
+      return false;
+    }
+    const entityName = event.baseEntity?.EntityInfo?.Name;
+    const target = this.resolveSensitivePropertyForEntity(entityName);
+    if (!target || this._sensitivePermissionDenied.has(target.propName)) {
+      return Boolean(target);
+    }
+
+    this.applyClientSensitiveMutation(target.propName, event.type, event.baseEntity);
+    return true;
+  }
+
+  private resolveSensitivePropertyForEntity(
+    entityName: string | undefined,
+  ): { entityName: string; propName: '_userNotifications' | '_userSettings' | '_userNotificationPreferences' } | null {
+    const normalized = entityName?.trim().toLowerCase();
+    if (normalized === 'mj: user notifications') {
+      return { entityName: 'MJ: User Notifications', propName: '_userNotifications' };
+    }
+    if (normalized === 'mj: user settings') {
+      return { entityName: 'MJ: User Settings', propName: '_userSettings' };
+    }
+    if (normalized === 'mj: user notification preferences') {
+      return { entityName: 'MJ: User Notification Preferences', propName: '_userNotificationPreferences' };
+    }
+    return null;
+  }
+
+  private applyClientSensitiveMutation(
+    propName: '_userNotifications' | '_userSettings' | '_userNotificationPreferences',
+    eventType: 'save' | 'delete',
+    entity: BaseEntity,
+  ): void {
+    const recordId = Reflect.get(entity, 'ID') as string | undefined;
+    const recordUserId = Reflect.get(entity, 'UserID') as string | undefined;
+    if (!recordId || (recordUserId && this._loadedForUserId && !UUIDsEqual(recordUserId, this._loadedForUserId))) {
+      return;
+    }
+    const list = this.getSensitiveArray(propName);
+    const idx = list.findIndex((row) => UUIDsEqual(row.ID, recordId));
+    if (eventType === 'delete') {
+      if (idx >= 0) {
+        list.splice(idx, 1);
+        this.emitPropertyChange(propName);
+      }
+      return;
+    }
+    if (idx >= 0) {
+      list[idx] = entity as never;
+    } else {
+      list.push(entity as never);
+    }
+    this.emitPropertyChange(propName);
+  }
+
+  private getSensitiveArray(
+    propName: '_userNotifications' | '_userSettings' | '_userNotificationPreferences',
+  ): Array<{ ID: string }> {
+    if (propName === '_userNotifications') {
+      return this._userNotifications;
+    }
+    if (propName === '_userSettings') {
+      return this._userSettings;
+    }
+    return this._userNotificationPreferences;
+  }
+
+  private async refreshSingleClientSensitiveEntity(
+    entityName: string,
+    propName: '_userNotifications' | '_userSettings' | '_userNotificationPreferences',
+  ): Promise<void> {
+    const md = this.ProviderToUse;
+    const userId = this._loadedForUserId;
+    if (!md || !userId || this._sensitivePermissionDenied.has(propName) || typeof RunView?.FromMetadataProvider !== 'function') {
+      return;
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView(
+      {
+        EntityName: entityName,
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}'`,
+        ResultType: 'entity_object',
+        BypassCache: true,
+      },
+      this._clientSensitiveUser ?? md.CurrentUser,
+    );
+    if (result.Success) {
+      this.assignSensitiveArray(propName, result.Results ?? []);
+    }
   }
 
   // ========================================================================
@@ -264,7 +536,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * `pipe(map(...))` — the public {@link UserNotifications} getter applies the current-user filter.
    */
   public get UserNotifications$(): Observable<MJUserNotificationEntity[]> {
-    return this.ObserveProperty<MJUserNotificationEntity>('_UserNotifications');
+    return this.ObserveProperty<MJUserNotificationEntity>('_userNotifications');
   }
 
   /**
@@ -272,7 +544,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * and re-emits whenever the cache is mutated.
    */
   public get UserFavorites$(): Observable<MJUserFavoriteEntity[]> {
-    return this.ObserveProperty<MJUserFavoriteEntity>('_UserFavorites');
+    return this.ObserveProperty<MJUserFavoriteEntity>('_userFavorites');
   }
 
   /**
@@ -280,7 +552,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * and re-emits whenever the cache is mutated.
    */
   public get UserApplications$(): Observable<MJUserApplicationEntity[]> {
-    return this.ObserveProperty<MJUserApplicationEntity>('_UserApplications');
+    return this.ObserveProperty<MJUserApplicationEntity>('_userApplications');
   }
 
   // ========================================================================
@@ -288,22 +560,182 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   // ========================================================================
 
   /**
-   * Get all notifications for the current user, ordered by creation date (newest first)
+   * Get all notifications for the current user, ordered by creation date (newest first).
+   * On server (`Database`) providers, notifications are not cached globally — use {@link LoadNotificationsForUser}.
    */
   public get UserNotifications(): MJUserNotificationEntity[] {
     if (!this._loadedForUserId) return [];
-    return this.GetConfigData<MJUserNotificationEntity>('_UserNotifications')
+    return this.readSensitiveData<MJUserNotificationEntity>('_userNotifications', 'MJ: User Notifications')
       .filter((n) => UUIDsEqual(n.UserID, this._loadedForUserId))
       .sort((a, b) => new Date(b.Get('__mj_CreatedAt')).getTime() - new Date(a.Get('__mj_CreatedAt')).getTime());
   }
 
   /**
-   * Get all settings for the current user
+   * Get all settings for the current user.
+   * On server (`Database`) providers, settings are not cached globally — use {@link LoadSettingsForUser} or {@link LoadSetting}.
    */
   public get UserSettings(): MJUserSettingEntity[] {
     if (!this._loadedForUserId) return [];
-    return this.GetConfigData<MJUserSettingEntity>('_UserSettings')
+    return this.readSensitiveData<MJUserSettingEntity>('_userSettings', 'MJ: User Settings')
       .filter((s) => UUIDsEqual(s.UserID, this._loadedForUserId));
+  }
+
+  /**
+   * Loads all `MJ: User Settings` rows for a user via a per-user `RunView` (safe on multi-user servers).
+   */
+  public async LoadSettingsForUser(
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<MJUserSettingEntity[]> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user) {
+      return [];
+    }
+    if (md.ProviderType === 'Network' && this._loadedForUserId && UUIDsEqual(this._loadedForUserId, user.ID)) {
+      return this.readIfPermitted('_userSettings', () => this.UserSettings);
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJUserSettingEntity>(
+      {
+        EntityName: 'MJ: User Settings',
+        ExtraFilter: `UserID='${EscapeSQLString(user.ID)}'`,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!result.Success) {
+      LogError(`UserInfoEngine.LoadSettingsForUser: failed: ${result.ErrorMessage}`);
+      return [];
+    }
+    return result.Results;
+  }
+
+  /**
+   * Loads a single `MJ: User Settings` value for a user (per-user `RunView` on servers, local cache on clients).
+   */
+  public async LoadSetting(
+    settingKey: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<string | undefined> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user) {
+      return undefined;
+    }
+    if (md.ProviderType === 'Network') {
+      return this.GetSetting(settingKey);
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJUserSettingEntity>(
+      {
+        EntityName: 'MJ: User Settings',
+        ExtraFilter: `UserID='${EscapeSQLString(user.ID)}' AND Setting='${EscapeSQLString(settingKey)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!result.Success) {
+      LogError(`UserInfoEngine.LoadSetting: failed for '${settingKey}': ${result.ErrorMessage}`);
+      return undefined;
+    }
+    return result.Results[0]?.Value ?? undefined;
+  }
+
+  /**
+   * Loads `MJ: User Notifications` for a user via a per-user `RunView`, newest first (safe on multi-user servers).
+   */
+  public async LoadNotificationsForUser(
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+    maxItems?: number,
+  ): Promise<MJUserNotificationEntity[]> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user) {
+      return [];
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJUserNotificationEntity>(
+      {
+        EntityName: 'MJ: User Notifications',
+        ExtraFilter: `UserID='${EscapeSQLString(user.ID)}'`,
+        OrderBy: '__mj_CreatedAt DESC',
+        ...(maxItems != null && maxItems > 0 ? { MaxRows: maxItems } : {}),
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!result.Success) {
+      LogError(`UserInfoEngine.LoadNotificationsForUser: failed: ${result.ErrorMessage}`);
+      return [];
+    }
+    return result.Results;
+  }
+
+  /**
+   * Loads all `MJ: User Notification Preferences` rows for a target user via `RunView` (safe on multi-user servers).
+   */
+  public async LoadNotificationPreferencesForUser(
+    userId: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<MJUserNotificationPreferenceEntity[]> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user || !userId) {
+      return [];
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJUserNotificationPreferenceEntity>(
+      {
+        EntityName: 'MJ: User Notification Preferences',
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}'`,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!result.Success) {
+      LogError(`UserInfoEngine.LoadNotificationPreferencesForUser: failed: ${result.ErrorMessage}`);
+      return [];
+    }
+    return result.Results;
+  }
+
+  /**
+   * Loads a single `MJ: User Notification Preferences` row for `(userId, typeId)` via `RunView` (safe on multi-user servers).
+   */
+  public async LoadUserPreferenceForType(
+    userId: string,
+    typeId: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<MJUserNotificationPreferenceEntity | null> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md?.CurrentUser;
+    if (!md || !user || !userId || !typeId) {
+      return null;
+    }
+    if (md.ProviderType === 'Network') {
+      return this.GetUserPreferenceForType(userId, typeId) ?? null;
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJUserNotificationPreferenceEntity>(
+      {
+        EntityName: 'MJ: User Notification Preferences',
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND NotificationTypeID='${EscapeSQLString(typeId)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!result.Success) {
+      LogError(`UserInfoEngine.LoadUserPreferenceForType: failed: ${result.ErrorMessage}`);
+      return null;
+    }
+    return result.Results[0] ?? null;
   }
 
   /**
@@ -317,23 +749,70 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * synchronously (e.g. form-variant picker → form reload) depend on
    * this freshness guarantee.
    *
+   * A user who cannot read `MJ: User Settings` (a permission-constrained session such as an
+   * external magic-link user) gets `undefined` — "not set", so callers fall back to their
+   * defaults — instead of a thrown `PermissionConstrainedError`. The denial is logged once.
+   *
    * @param settingKey - The setting key to find (e.g., "default-view-setting/Contacts")
    * @returns The setting value string, or undefined if not found
    */
-  public GetSetting(settingKey: string): string | undefined {
-    const pending = this._pendingSettings.get(settingKey);
+  private pendingSettingMapKey(settingKey: string, contextUser?: UserInfo): string {
+    const userId = contextUser?.ID || this._loadedForUserId || this.ProviderToUse?.CurrentUser?.ID || '';
+    const normalizedUserId = userId ? NormalizeUUID(userId) : '';
+    return `${normalizedUserId}:${settingKey}`;
+  }
+
+  public GetSetting(settingKey: string, contextUser?: UserInfo): string | undefined {
+    const pending = this._pendingSettings.get(this.pendingSettingMapKey(settingKey, contextUser));
     if (pending !== undefined) return pending.value;
-    const setting = this.UserSettings.find((s) => s.Setting === settingKey);
+    const setting = this.readIfPermitted('_userSettings', () => this.UserSettings).find((s) => s.Setting === settingKey);
     return setting?.Value ?? undefined;
   }
 
   /**
    * Get a user setting entity by key.
+   *
+   * Like {@link GetSetting}, a user who cannot read `MJ: User Settings` (e.g. an external
+   * magic-link session) gets `undefined` — "not set" — instead of a thrown
+   * `PermissionConstrainedError`; the denial is logged once.
    * @param settingKey - The setting key to find
    * @returns The MJUserSettingEntity, or undefined if not found
    */
   public GetSettingEntity(settingKey: string): MJUserSettingEntity | undefined {
-    return this.UserSettings.find((s) => s.Setting === settingKey);
+    return this.readIfPermitted('_userSettings', () => this.UserSettings).find((s) => s.Setting === settingKey);
+  }
+
+  /**
+   * Reads a permission-gated engine property for a LOOKUP whose empty answer is safe
+   * ("no such setting", "no notifications"). When the current user lacks read permission
+   * on the property's entity, returns `[]` and logs the denial once per property instead
+   * of letting `PermissionConstrainedError` escape.
+   *
+   * Engines are permission-constrained by design for restricted sessions (external
+   * magic-link users hold only 'Magic Link Baseline' plus a granted role), so these
+   * lookups run at every boot for such users and must not throw.
+   *
+   * Also used by the read-only display collections whose empty answer is equally safe —
+   * {@link UserFavorites}, {@link NotificationPreferences} and {@link NotificationTypes}: no
+   * caller treats an empty one as a cue to create records, and their consumers (Home,
+   * profile, notification settings, Data Explorer) run inside a restricted session too.
+   *
+   * Deliberately NOT used by the raw collection getters whose emptiness means "brand-new
+   * user" (`UserSettings`, `Workspaces`, `UserApplications`, ...): those keep throwing,
+   * because such a caller would otherwise auto-create records for a user who simply cannot
+   * see them. Those callers must check {@link IsPermissionConstrained} first.
+   */
+  private readIfPermitted<E>(propertyName: string, read: () => E[]): E[] {
+    if (!this.IsPropertyPermissionConstrained(propertyName)) {
+      return read();
+    }
+    if (!this._permissionNoticesLogged.has(propertyName)) {
+      this._permissionNoticesLogged.add(propertyName);
+      LogStatus(
+        `UserInfoEngine: current user cannot read ${propertyName} (permission-constrained session); treating it as empty.`,
+      );
+    }
+    return [];
   }
 
   /**
@@ -357,9 +836,13 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       return false;
     }
 
+    const isClientSide = md.ProviderType === 'Network';
+
     try {
-      // Try to find existing setting
-      let setting = this.GetSettingEntity(settingKey);
+      // Try to find existing setting (per-user RunView on server; local cache on client)
+      let setting: MJUserSettingEntity | undefined = isClientSide
+        ? this.GetSettingEntity(settingKey)
+        : await this.findServerSettingEntity(md, userId, settingKey, contextUser ?? md.CurrentUser);
 
       if (setting) {
         // Update existing setting
@@ -379,7 +862,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
         // session/device, or out-of-band) — the UPDATE matched nothing. Recover by
         // recreating the setting instead of failing the write.
         console.warn(`UserInfoEngine.SetSetting: update for '${settingKey}' matched no row — recreating`);
-        this._UserSettings = this._UserSettings.filter((s) => !UUIDsEqual(s.ID, setting!.ID));
+        if (isClientSide) {
+          this._userSettings = this._userSettings.filter((s) => !UUIDsEqual(s.ID, setting!.ID));
+        }
         setting = await md.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', contextUser);
         setting.NewRecord();
         setting.UserID = userId;
@@ -388,9 +873,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
         saved = await setting.Save();
       }
       if (saved) {
-        // If it was a new record, add to cache
-        if (!this._UserSettings.some((s) => UUIDsEqual(s.ID, setting!.ID))) {
-          this._UserSettings.push(setting);
+        // Only cache in local array on client providers (never populate process-global server cache)
+        if (isClientSide && !this._userSettings.some((s) => UUIDsEqual(s.ID, setting!.ID))) {
+          this._userSettings.push(setting);
         }
         return true;
       } else {
@@ -403,13 +888,41 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     }
   }
 
+  private async findServerSettingEntity(
+    md: IMetadataProvider,
+    userId: string,
+    settingKey: string,
+    effectiveUser: UserInfo | undefined,
+  ): Promise<MJUserSettingEntity | undefined> {
+    if (!effectiveUser || typeof RunView?.FromMetadataProvider !== 'function') {
+      return undefined;
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJUserSettingEntity>(
+      {
+        EntityName: 'MJ: User Settings',
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Setting='${EscapeSQLString(settingKey)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      effectiveUser,
+    );
+    return result.Success ? result.Results[0] : undefined;
+  }
+
   /**
    * Delete a user setting by key.
    * @param settingKey - The setting key to delete
+   * @param contextUser - Optional user context for server-side use
    * @returns true if successful (or setting didn't exist), false on error
    */
-  public async DeleteSetting(settingKey: string): Promise<boolean> {
-    const setting = this.GetSettingEntity(settingKey);
+  public async DeleteSetting(settingKey: string, contextUser?: UserInfo): Promise<boolean> {
+    const md = this.ProviderToUse;
+    const isClientSide = md?.ProviderType === 'Network';
+    const userId = contextUser?.ID || md?.CurrentUser?.ID;
+    const setting = isClientSide
+      ? this.GetSettingEntity(settingKey)
+      : (md && userId ? await this.findServerSettingEntity(md, userId, settingKey, contextUser ?? md.CurrentUser) : undefined);
 
     if (!setting) {
       // Setting doesn't exist, consider it a success
@@ -419,14 +932,16 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     try {
       const deleted = await setting.Delete();
       if (deleted) {
-        // Remove from cache
-        const index = this._UserSettings.findIndex((s) => UUIDsEqual(s.ID, setting.ID));
-        if (index >= 0) {
-          this._UserSettings.splice(index, 1);
+        // Remove from client cache
+        if (isClientSide) {
+          const index = this._userSettings.findIndex((s) => UUIDsEqual(s.ID, setting.ID));
+          if (index >= 0) {
+            this._userSettings.splice(index, 1);
+          }
         }
         return true;
       } else {
-        console.error('UserInfoEngine.DeleteSetting: Failed to delete:', setting.LatestResult?.Message);
+        console.error('UserInfoEngine.DeleteSetting: Failed to delete:', setting.LatestResult?.CompleteMessage ?? setting.LatestResult?.Message);
         return false;
       }
     } catch (error) {
@@ -473,8 +988,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @param contextUser - Optional user context for server-side use
    */
   public SetSettingDebounced(settingKey: string, value: string, contextUser?: UserInfo): void {
-    // Queue the setting update
-    this._pendingSettings.set(settingKey, {
+    // Queue the setting update keyed by user + settingKey
+    this._pendingSettings.set(this.pendingSettingMapKey(settingKey, contextUser), {
+      settingKey,
       value,
       contextUser,
       timestamp: Date.now(),
@@ -544,12 +1060,12 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @param settingsToSave - Map of settings to save
    */
   private async doFlushSettings(
-    settingsToSave: Map<string, { value: string; contextUser?: UserInfo; timestamp: number }>,
+    settingsToSave: Map<string, { settingKey: string; value: string; contextUser?: UserInfo; timestamp: number }>,
   ): Promise<void> {
     const savePromises: Promise<boolean>[] = [];
 
-    for (const [key, { value, contextUser }] of settingsToSave) {
-      savePromises.push(this.SetSetting(key, value, contextUser));
+    for (const { settingKey, value, contextUser } of settingsToSave.values()) {
+      savePromises.push(this.SetSetting(settingKey, value, contextUser));
     }
 
     const results = await Promise.all(savePromises);
@@ -578,7 +1094,18 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * Get unread notifications for the current user
    */
   public get UnreadNotifications(): MJUserNotificationEntity[] {
-    return this.UserNotifications.filter((n) => n.Unread);
+    return this.UserNotificationsIfPermitted.filter((n) => n.Unread);
+  }
+
+  /**
+   * The current user's notifications (same filter and order as {@link UserNotifications}),
+   * or `[]` when the user cannot read `MJ: User Notifications` — a permission-constrained
+   * session such as an external magic-link user. Never throws `PermissionConstrainedError`;
+   * the denial is logged once. Use this for badges, counts and lists that should simply
+   * show nothing for such users.
+   */
+  public get UserNotificationsIfPermitted(): MJUserNotificationEntity[] {
+    return this.readIfPermitted('_userNotifications', () => this.UserNotifications);
   }
 
   /**
@@ -593,7 +1120,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    */
   public get Workspaces(): MJWorkspaceEntity[] {
     if (!this._loadedForUserId) return [];
-    return this.GetConfigData<MJWorkspaceEntity>('_Workspaces')
+    return this.GetConfigData<MJWorkspaceEntity>('_workspaces')
       .filter((w) => UUIDsEqual(w.UserID, this._loadedForUserId));
   }
 
@@ -611,7 +1138,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    */
   public get UserApplications(): MJUserApplicationEntity[] {
     if (!this._loadedForUserId) return [];
-    return this.GetConfigData<MJUserApplicationEntity>('_UserApplications')
+    return this.GetConfigData<MJUserApplicationEntity>('_userApplications')
       .filter((ua) => UUIDsEqual(ua.UserID, this._loadedForUserId))
       .sort((a, b) => this.compareUserApplications(a, b));
   }
@@ -644,23 +1171,54 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   }
 
   /**
-   * Get all favorites for the current user, ordered by creation date (newest first)
+   * Get all favorites for the current user, ordered by creation date (newest first).
+   * Empty (not a thrown `PermissionConstrainedError`) for a session that cannot read them.
    */
   public get UserFavorites(): MJUserFavoriteEntity[] {
     if (!this._loadedForUserId) return [];
-    return this.GetConfigData<MJUserFavoriteEntity>('_UserFavorites')
+    return this.readIfPermitted('_userFavorites', () => this.GetConfigData<MJUserFavoriteEntity>('_userFavorites'))
       .filter((f) => UUIDsEqual(f.UserID, this._loadedForUserId))
       .sort((a, b) => new Date(b.Get('__mj_CreatedAt')).getTime() - new Date(a.Get('__mj_CreatedAt')).getTime());
   }
 
   /**
-   * Get all record logs for the current user (recent record access), ordered by LatestAt (most recent first)
+   * Loads a user's most recently accessed records from `MJ: User Record Logs`, newest first.
+   *
+   * This is a query, not a cache read, and it does not require {@link Config} to have run. Record
+   * logs are written on every record open, which makes them a poor fit for an engine cache.
+   *
+   * @param maxItems - Maximum number of logs to return
+   * @param contextUser - The user whose logs to load. Required on the server; on the client it
+   *   defaults to the provider's current user.
+   * @param provider - The provider to query through; defaults to the engine's provider
+   * @returns The logs, newest first; an empty array when there is no user or the query fails
    */
-  public get UserRecordLogs(): MJUserRecordLogEntity[] {
-    if (!this._loadedForUserId) return [];
-    return this.GetConfigData<MJUserRecordLogEntity>('_UserRecordLogs')
-      .filter((r) => UUIDsEqual(r.UserID, this._loadedForUserId))
-      .sort((a, b) => new Date(b.LatestAt).getTime() - new Date(a.LatestAt).getTime());
+  public async LoadRecentRecordLogs(
+    maxItems: number,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<MJUserRecordLogEntity[]> {
+    const md = provider ?? this.ProviderToUse;
+    const user = contextUser ?? md.CurrentUser;
+    if (!user) {
+      return [];
+    }
+    const rv = RunView.FromMetadataProvider(md);
+    const result = await rv.RunView<MJUserRecordLogEntity>(
+      {
+        EntityName: 'MJ: User Record Logs',
+        ExtraFilter: `UserID='${EscapeSQLString(user.ID)}'`,
+        OrderBy: 'LatestAt DESC',
+        MaxRows: maxItems,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!result.Success) {
+      LogError(`UserInfoEngine: failed to load recent record logs: ${result.ErrorMessage}`);
+      return [];
+    }
+    return result.Results;
   }
 
   // ========================================================================
@@ -668,11 +1226,12 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   // ========================================================================
 
   /**
-   * Get ALL notifications in the cache (unfiltered by user).
-   * Useful for server-side admin scenarios.
+   * Get all notifications in the client-side cache (populated only on `Network` providers).
+   * On multi-user server (`Database`) providers this returns `[]` so per-user notifications
+   * are never held in shared process-global memory — use {@link LoadNotificationsForUser} instead.
    */
   public get AllNotifications(): MJUserNotificationEntity[] {
-    return this.GetConfigData<MJUserNotificationEntity>('_UserNotifications');
+    return this.GetConfigData<MJUserNotificationEntity>('_userNotifications');
   }
 
   /**
@@ -680,7 +1239,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * Useful for server-side admin scenarios.
    */
   public get AllUserApplications(): MJUserApplicationEntity[] {
-    return this.GetConfigData<MJUserApplicationEntity>('_UserApplications');
+    return this.GetConfigData<MJUserApplicationEntity>('_userApplications');
   }
 
   /**
@@ -688,7 +1247,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @param userId - The user ID to filter by
    */
   public GetNotificationsForUser(userId: string): MJUserNotificationEntity[] {
-    return (this._UserNotifications || [])
+    return (this._userNotifications || [])
       .filter((n) => UUIDsEqual(n.UserID, userId))
       .sort((a, b) => new Date(b.Get('__mj_CreatedAt')).getTime() - new Date(a.Get('__mj_CreatedAt')).getTime());
   }
@@ -698,7 +1257,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @param userId - The user ID to filter by
    */
   public GetUserApplicationsForUser(userId: string): MJUserApplicationEntity[] {
-    return (this._UserApplications || [])
+    return (this._userApplications || [])
       .filter((ua) => UUIDsEqual(ua.UserID, userId))
       .sort((a, b) => this.compareUserApplications(a, b));
   }
@@ -729,15 +1288,6 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    */
   public GetFavoritesForEntity(entityId: string): MJUserFavoriteEntity[] {
     return this.UserFavorites.filter((f) => UUIDsEqual(f.EntityID, entityId));
-  }
-
-  /**
-   * Get recent record logs for a specific entity
-   * @param entityId - The entity ID to filter by
-   * @param maxItems - Maximum number of items to return (default: 10)
-   */
-  public GetRecentRecordsForEntity(entityId: string, maxItems: number = 10): MJUserRecordLogEntity[] {
-    return this.UserRecordLogs.filter((r) => UUIDsEqual(r.EntityID, entityId)).slice(0, maxItems);
   }
 
   /**
@@ -1056,7 +1606,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       const saved = await userApp.Save();
       if (saved) {
         // Add to cached array
-        this._UserApplications.push(userApp);
+        this._userApplications.push(userApp);
         console.log(`UserInfoEngine.InstallApplication: Installed application ${applicationId} for user ${userId}`);
         return userApp;
       } else {
@@ -1177,15 +1727,15 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       const deleted = await userApp.Delete();
       if (deleted) {
         // Remove from cached array
-        const index = this._UserApplications.findIndex((ua) => UUIDsEqual(ua.ApplicationID, applicationId));
+        const index = this._userApplications.findIndex((ua) => UUIDsEqual(ua.ApplicationID, applicationId));
         if (index >= 0) {
-          this._UserApplications.splice(index, 1);
+          this._userApplications.splice(index, 1);
           // The debounced BaseEngine delete handler stays silent for rows already absent
           // from the array (it can't distinguish "we spliced it" from "never matched the
           // config's Filter"), so the code that spliced must notify observers itself —
           // otherwise DataChange$ consumers (ApplicationManager → app switcher / Home)
           // never learn the app was removed.
-          const config = this.Configs.find((c) => c.PropertyName === '_UserApplications');
+          const config = this.Configs.find((c) => c.PropertyName === '_userApplications');
           if (config) {
             this.notifyAlreadyAppliedMutation(config, 'delete', userApp);
           }
@@ -1247,9 +1797,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
       }, contextUser ?? this.ContextUser);
 
       if (dbResult.Success && dbResult.Results.length > 0) {
-        LogStatus(`UserInfoEngine: Repaired _UserApplications from database (${dbResult.Results.length} records) — in-memory cache was empty`);
-        this._UserApplications = dbResult.Results;
-        this.emitPropertyChange('_UserApplications');
+        LogStatus(`UserInfoEngine: Repaired _userApplications from database (${dbResult.Results.length} records) — in-memory cache was empty`);
+        this._userApplications = dbResult.Results;
+        this.emitPropertyChange('_userApplications');
         return dbResult.Results;
       }
     } catch (error) {
@@ -1274,7 +1824,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     // Verify against the database before creating — if the in-memory cache is empty
     // due to a load failure (e.g., cache timestamp bug), we'd otherwise attempt to
     // create records that already exist, hitting unique constraint violations.
-    const userAppsForUser = this._UserApplications.filter((ua) => UUIDsEqual(ua.UserID, userId));
+    const userAppsForUser = this._userApplications.filter((ua) => UUIDsEqual(ua.UserID, userId));
     if (userAppsForUser.length === 0) {
       const repaired = await this.repairUserApplicationsFromDatabase(userId, contextUser);
       if (repaired.length > 0) {
@@ -1283,7 +1833,7 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     }
 
     // Get existing UserApplication records for this user to prevent duplicates
-    const existingAppIds = new Set(this._UserApplications.filter((ua) => UUIDsEqual(ua.UserID, userId)).map((ua) => ua.ApplicationID));
+    const existingAppIds = new Set(this._userApplications.filter((ua) => UUIDsEqual(ua.UserID, userId)).map((ua) => ua.ApplicationID));
 
     // Active apps flagged DefaultForNewUser, in DefaultSequence order (shared source of truth),
     // then exclude apps that already have UserApplication records for this user.
@@ -1299,7 +1849,12 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
     const createdUserApps: MJUserApplicationEntity[] = [];
 
     // Calculate starting sequence based on existing apps
-    const maxExistingSequence = this._UserApplications.filter((ua) => UUIDsEqual(ua.UserID, userId)).reduce((max, ua) => Math.max(max, ua.Sequence), -1);
+    const maxExistingSequence = this._userApplications.filter((ua) => UUIDsEqual(ua.UserID, userId)).reduce((max, ua) => Math.max(max, ua.Sequence), -1);
+
+    // Saves that failed, kept until the database is re-read: the server's own new-user provisioning
+    // may have created the same rows a moment earlier (the unique key on UserID + ApplicationID then
+    // refuses ours), and that is not an error.
+    const failed: Array<{ App: ApplicationInfo; Detail: string }> = [];
 
     for (const [index, appInfo] of defaultApps.entries()) {
       try {
@@ -1312,31 +1867,84 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
         const saved = await userApp.Save();
         if (saved) {
-          this._UserApplications.push(userApp);
+          this._userApplications.push(userApp);
           createdUserApps.push(userApp);
           console.log(`UserInfoEngine.CreateDefaultApplications: Created UserApplication for ${appInfo.Name}`);
         } else {
-          console.error(`UserInfoEngine.CreateDefaultApplications: Failed to create for ${appInfo.Name}:`, userApp.LatestResult);
+          failed.push({ App: appInfo, Detail: userApp.LatestResult?.CompleteMessage ?? 'unknown error' });
         }
       } catch (error) {
-        console.error(`UserInfoEngine.CreateDefaultApplications: Error for ${appInfo.Name}:`, error instanceof Error ? error.message : String(error));
+        failed.push({ App: appInfo, Detail: error instanceof Error ? error.message : String(error) });
       }
+    }
+
+    if (failed.length > 0) {
+      createdUserApps.push(...(await this.reconcileFailedDefaultApplications(userId, failed, contextUser)));
     }
 
     return createdUserApps;
   }
 
   /**
-   * Get all notification preferences for the current user
+   * After some default-app saves failed, re-reads the user's rows from the database (bypassing the
+   * cache) and keeps the ones that now exist — created by the server's new-user provisioning in the
+   * same window. Only an app that is still missing is reported as an error.
+   *
+   * @returns The database rows that stand in for the failed saves.
+   */
+  private async reconcileFailedDefaultApplications(
+    userId: string,
+    failed: ReadonlyArray<{ App: ApplicationInfo; Detail: string }>,
+    contextUser?: UserInfo,
+  ): Promise<MJUserApplicationEntity[]> {
+    let existing: MJUserApplicationEntity[] = [];
+    try {
+      const rv = new RunView(this.RunViewProviderToUse);
+      const result = await rv.RunView<MJUserApplicationEntity>({
+        EntityName: 'MJ: User Applications',
+        ExtraFilter: `UserID='${userId}'`,
+        ResultType: 'entity_object',
+        BypassCache: true
+      }, contextUser ?? this.ContextUser);
+      existing = result.Success ? result.Results : [];
+    } catch (error) {
+      console.error('UserInfoEngine.CreateDefaultApplications: re-reading UserApplications failed:', error instanceof Error ? error.message : String(error));
+    }
+
+    const existingByApp = IndexByUUID(existing, (ua) => ua.ApplicationID);
+    const cachedIds = new UUIDSet(this._userApplications.map((ua) => ua.ID));
+    const recovered: MJUserApplicationEntity[] = [];
+    for (const { App, Detail } of failed) {
+      const row = existingByApp.Get(App.ID);
+      if (!row) {
+        console.error(`UserInfoEngine.CreateDefaultApplications: Failed to create for ${App.Name}: ${Detail}`);
+        continue;
+      }
+      if (!cachedIds.Has(row.ID)) {
+        this._userApplications.push(row);
+        cachedIds.Add(row.ID);
+      }
+      recovered.push(row);
+      LogStatus(`UserInfoEngine.CreateDefaultApplications: ${App.Name} was already created for this user (by the server); keeping that row`);
+    }
+    return recovered;
+  }
+
+  /**
+   * Get all notification preferences for the current user.
+   * Empty (not a thrown `PermissionConstrainedError`) for a session that cannot read them.
+   * On server (`Database`) providers, preferences are not cached globally — use {@link LoadNotificationPreferencesForUser} or {@link LoadUserPreferenceForType}.
    */
   public get NotificationPreferences(): MJUserNotificationPreferenceEntity[] {
     if (!this._loadedForUserId) return [];
-    return this.GetConfigData<MJUserNotificationPreferenceEntity>('_UserNotificationPreferences')
-      .filter((p) => UUIDsEqual(p.UserID, this._loadedForUserId));
+    return this.readIfPermitted(
+      '_userNotificationPreferences',
+      () => this.readSensitiveData<MJUserNotificationPreferenceEntity>('_userNotificationPreferences', 'MJ: User Notification Preferences'),
+    ).filter((p) => UUIDsEqual(p.UserID, this._loadedForUserId));
   }
 
   public GetUserPreferenceForType(userId: string, typeId: string): MJUserNotificationPreferenceEntity | undefined {
-    return (this._UserNotificationPreferences || []).find((p) => UUIDsEqual(p.UserID, userId) && UUIDsEqual(p.NotificationTypeID, typeId));
+    return (this._userNotificationPreferences || []).find((p) => UUIDsEqual(p.UserID, userId) && UUIDsEqual(p.NotificationTypeID, typeId));
   }
 
   /**
@@ -1350,8 +1958,9 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
   /**
    * Get all notification types.
    * Notification types are global (not user-specific) and define the available notification categories.
+   * Empty (not a thrown `PermissionConstrainedError`) for a session that cannot read them.
    */
   public get NotificationTypes(): MJUserNotificationTypeEntity[] {
-    return this.GetConfigData<MJUserNotificationTypeEntity>('_NotificationTypes');
+    return this.readIfPermitted('_notificationTypes', () => this.GetConfigData<MJUserNotificationTypeEntity>('_notificationTypes'));
   }
 }

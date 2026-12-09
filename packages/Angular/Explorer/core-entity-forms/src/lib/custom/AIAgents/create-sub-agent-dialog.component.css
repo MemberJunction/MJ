@@ -238,7 +238,7 @@
 
 .btn-success {
   background-color: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
 }
 
 .btn-success:hover:not(:disabled) {
@@ -247,7 +247,7 @@
 
 .btn-danger {
   background-color: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .btn-danger:hover:not(:disabled) {
@@ -317,14 +317,4 @@
 
 .sub-agent-dialog::-webkit-scrollbar-thumb:hover {
   background: var(--mj-text-disabled);
-}
-
-/* Ensure dialog appears above banner and other elements */
-:host ::ng-deep .k-dialog,
-:host ::ng-deep .k-window {
-  z-index: 10000 !important;
-}
-
-:host ::ng-deep .k-overlay {
-  z-index: 9999 !important;
 }

@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="systemStatus"
         SectionName="System & Status"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -32,7 +32,7 @@
     <mj-collapsible-panel
         SectionKey="projectHierarchy"
         SectionName="Project Hierarchy"
-        Icon="fa fa-sitemap"
+        Icon="fa-solid fa-sitemap"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -68,7 +68,7 @@
     <mj-collapsible-panel
         SectionKey="projectOverview"
         SectionName="Project Overview"
-        Icon="fa fa-clipboard"
+        Icon="fa-solid fa-clipboard"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -110,9 +110,18 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="OwnerUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
@@ -152,7 +161,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -184,7 +193,7 @@
     <mj-collapsible-panel
         SectionKey="mJProjects"
         SectionName="Projects"
-        Icon="fa fa-project-diagram"
+        Icon="fa-solid fa-project-diagram"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -209,7 +218,7 @@
     <mj-collapsible-panel
         SectionKey="mJConversations"
         SectionName="Conversations"
-        Icon="fa-regular fa-comments"
+        Icon="fa-solid fa-comments"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -234,7 +243,7 @@
     <mj-collapsible-panel
         SectionKey="mJTasks"
         SectionName="Tasks"
-        Icon="fa fa-tasks"
+        Icon="fa-solid fa-tasks"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

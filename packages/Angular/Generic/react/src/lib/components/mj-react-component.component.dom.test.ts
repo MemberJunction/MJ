@@ -6,6 +6,9 @@ import { ReactBridgeService } from '../services/react-bridge.service';
 import { AngularAdapterService } from '../services/angular-adapter.service';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ComponentRegistry } from '@memberjunction/react-runtime';
+import { ComponentSpec } from '@memberjunction/interactive-component-types';
+import { ComponentFrameHost } from '../sandbox/component-frame-host';
+import { CreateReadyMessage, SANDBOX_PROTOCOL_VERSION, SandboxMessage, SandboxMessageHandler, SandboxTransportAdapter } from '../sandbox/sandbox-protocol';
 
 /**
  * DOM tests for MJReactComponent.
@@ -46,7 +49,7 @@ describe('MJReactComponent (DOM)', () => {
 
     TestBed.configureTestingModule({
       imports: [CommonModule],
-      declarations: [MJReactComponent],
+      declarations: [MJReactComponent, ComponentFrameHost],
       providers: [
         { provide: ReactBridgeService, useValue: bridgeStub },
         { provide: AngularAdapterService, useValue: adapterStub },
@@ -104,5 +107,117 @@ describe('MJReactComponent (DOM)', () => {
     // Container is still in the loading (opacity:0) class because not yet initialized.
     const container = fixture.nativeElement.querySelector('.react-component-container');
     expect(container!.classList.contains('loading')).toBe(true);
+  });
+
+  describe('Refresh()', () => {
+    /** The private members Refresh() reads; named here so the test does not reach for `any`. */
+    interface RefreshInternals {
+      compiledComponent: { refresh?: () => void } | null;
+      renderComponent: () => void;
+    }
+
+    it("calls the component's own refresh() when it registered one", () => {
+      const fixture = createFixture();
+      const internals = fixture.componentInstance as unknown as RefreshInternals;
+      const refresh = vi.fn();
+      const render = vi.fn();
+      internals.compiledComponent = { refresh };
+      internals.renderComponent = render;
+
+      fixture.componentInstance.Refresh();
+
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(render).not.toHaveBeenCalled();
+    });
+
+    it('re-renders when the component has no refresh() of its own', () => {
+      const fixture = createFixture();
+      const internals = fixture.componentInstance as unknown as RefreshInternals;
+      const render = vi.fn();
+      internals.compiledComponent = {};
+      internals.renderComponent = render;
+
+      fixture.componentInstance.Refresh();
+
+      expect(render).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the deprecated lowercase refresh() working by delegating to Refresh()', () => {
+      const fixture = createFixture();
+      const spy = vi.spyOn(fixture.componentInstance, 'Refresh').mockImplementation(() => undefined);
+
+      fixture.componentInstance.refresh();
+
+      expect(spy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('SandboxMode opt-in (S1S-AC-4)', () => {
+    it('defaults to in-realm mode with zero <mj-component-frame-host> elements for 100% backward compatibility', () => {
+      const fixture = createFixture();
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.SandboxMode).toBe('in-realm');
+      expect(fixture.nativeElement.querySelector('mj-component-frame-host')).toBeNull();
+      expect(fixture.nativeElement.querySelector('.react-component-wrapper')?.hasAttribute('hidden')).toBe(false);
+    });
+
+    it('mounts <mj-component-frame-host> and skips in-realm ReactBridge bootstrap when SandboxMode="iframe-opaque"', () => {
+      const fixture = createFixture();
+      const bridge = TestBed.inject(ReactBridgeService);
+      const frameHandlers = new Set<SandboxMessageHandler>();
+      let activeChannelId = '';
+
+      const spec: ComponentSpec = {
+        name: 'SandboxedWidget',
+        title: 'Sandboxed Widget',
+        description: 'Widget running in opaque iframe',
+        type: 'widget',
+        location: 'embedded',
+        code: 'export default () => null;',
+        language: 'tsx',
+        functionalRequirements: 'Shows status',
+        technicalDesign: 'Reads tasks',
+        exampleUsage: '<SandboxedWidget />',
+      };
+
+      fixture.componentInstance.SandboxMode = 'iframe-opaque';
+      fixture.componentInstance.Component = spec;
+      fixture.componentInstance.SandboxTransportFactory = (channelId: string): SandboxTransportAdapter => {
+        activeChannelId = channelId;
+        return {
+          TransportKind: 'custom',
+          ChannelId: channelId,
+          IsClosed: false,
+          Send: () => undefined,
+          Subscribe: (handler) => {
+            frameHandlers.add(handler);
+            return () => frameHandlers.delete(handler);
+          },
+          Close: () => frameHandlers.clear(),
+        };
+      };
+
+      const initializedSpy = vi.fn();
+      fixture.componentInstance.Initialized.subscribe(initializedSpy);
+      fixture.detectChanges();
+
+      expect(bridge.getReactContext).not.toHaveBeenCalled();
+      expect(fixture.nativeElement.querySelector('mj-component-frame-host')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('.react-component-wrapper')?.hasAttribute('hidden')).toBe(true);
+
+      const readyMsg: SandboxMessage = CreateReadyMessage(activeChannelId, {
+        ProtocolVersion: SANDBOX_PROTOCOL_VERSION,
+        ComponentName: 'SandboxedWidget',
+      });
+      for (const handler of frameHandlers) {
+        handler(readyMsg);
+      }
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.IsInitialized).toBe(true);
+      expect(fixture.componentInstance.ResolvedComponentSpec?.name).toBe('SandboxedWidget');
+      expect(initializedSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="providerInformation"
         SectionName="Provider Information"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -40,7 +40,7 @@
     <mj-collapsible-panel
         SectionKey="providerConfiguration"
         SectionName="Provider Configuration"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -82,7 +82,7 @@
     <mj-collapsible-panel
         SectionKey="technicalCapabilities"
         SectionName="Technical Capabilities"
-        Icon="fa fa-code"
+        Icon="fa-solid fa-code"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -108,7 +108,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -140,7 +140,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIAgentSessionBridges"
         SectionName="AI Agent Session Bridges"
-        Icon="fa fa-network-wired"
+        Icon="fa-solid fa-network-wired"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -165,7 +165,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIBridgeProviderChannels"
         SectionName="AI Bridge Provider Channels"
-        Icon="fa fa-project-diagram"
+        Icon="fa-solid fa-project-diagram"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -190,7 +190,7 @@
     <mj-collapsible-panel
         SectionKey="mJAIBridgeAgentIdentities"
         SectionName="AI Bridge Agent Identities"
-        Icon="fa fa-id-card"
+        Icon="fa-solid fa-id-card"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -205,6 +205,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJAIBridgeAgentIdentities', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Phone Numbers Section -->
+    <mj-collapsible-panel
+        SectionKey="mJPhoneNumbers"
+        SectionName="Phone Numbers"
+        Icon="fa-solid fa-phone"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJPhoneNumbers')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Phone Numbers','ProviderID')"
+                [NewRecordValues]="NewRecordValues('MJ: Phone Numbers','ProviderID')"
+                [AllowLoad]="IsSectionExpanded('mJPhoneNumbers')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJPhoneNumbers', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

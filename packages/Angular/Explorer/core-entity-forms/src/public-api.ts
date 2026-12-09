@@ -8,10 +8,12 @@ export * from './lib/custom/custom-forms.module';
 // Custom entity form components (must be individually exported for manifest builder)
 export { MJEntityFormComponentExtended } from './lib/custom/Entities/entity-form.component';
 export { MJFileFormComponentExtended } from './lib/custom/Files/file-form.component';
+export { MJContentItemFormComponentExtended, LoadMJContentItemFormComponentExtended } from './lib/custom/ContentItems/content-item-form.component';
+export { MJContentSourceFormComponentExtended, LoadMJContentSourceFormComponentExtended } from './lib/custom/ContentSources/content-source-form.component';
 export { MJEntityActionFormComponentExtended } from './lib/custom/EntityActions/entityaction.form.component';
 export { MJTemplateFormComponentExtended } from './lib/custom/Templates/templates-form.component';
 export { MJAIPromptFormComponentExtended } from './lib/custom/AIPrompts/ai-prompt-form.component';
-export { MJAIAgentFormComponentExtended } from './lib/custom/AIAgents/ai-agent-form.component';
+export { MJAIAgentFormComponentExtended, AIAgentFormPolicy, LoadMJAIAgentFormComponentExtended } from './lib/custom/AIAgents/ai-agent-form.component';
 export { MJAIPromptRunFormComponentExtended } from './lib/custom/AIPromptRuns/ai-prompt-run-form.component';
 export { MJActionFormComponentExtended } from './lib/custom/Actions/action-form.component';
 export { MJActionExecutionLogFormComponentExtended } from './lib/custom/Actions/action-execution-log-form.component';
@@ -23,13 +25,26 @@ export { MJTestSuiteRunFormComponentExtended } from './lib/custom/Tests/test-sui
 export { MJTestSuiteFormComponentExtended } from './lib/custom/Tests/test-suite-form.component';
 export { MJTestRunFeedbackFormComponentExtended } from './lib/custom/Tests/test-run-feedback-form.component';
 export { MJTestRubricFormComponentExtended } from './lib/custom/Tests/test-rubric-form.component';
-export { MJListFormComponentExtended } from './lib/custom/Lists/list-form.component';
+export { MJListFormComponentExtended, MJListFormPolicy, LoadMJListFormComponentExtended } from './lib/custom/Lists/list-form.component';
 export { MJAIAgentSessionFormComponentExtended } from './lib/custom/AIAgentSessions/ai-agent-session-form.component';
 export { MJAIAgentChannelFormComponentExtended } from './lib/custom/AIAgentChannels/ai-agent-channel-form.component';
+export { MJRubricFormComponentExtended, RubricFormPolicy } from './lib/custom/Rubrics/rubric-form.component';
+export { RubricAuthorPanel, RubricDiffPanel, RubricPublishPanel, RubricVersionsPanel } from './lib/custom/Rubrics/rubric-form.panels';
+export { MJRubricEvaluationFormComponentExtended, RubricEvaluationComparePanel, RubricEvaluationFormPolicy, RubricEvaluationResultPanel } from './lib/custom/Rubrics/evaluation-form.component';
+export { MJRubricScaleFormComponentExtended, RubricScaleFormPolicy, RubricScaleLevelsPanel } from './lib/custom/Rubrics/scale-form.component';
+export { MJAIAgentRubricFormComponentExtended, MJRubricBandFormComponentExtended, MJRubricCategoryFormComponentExtended, MJRubricCriterionFormComponentExtended, MJRubricEvaluationScoreFormComponentExtended, MJRubricScaleLevelFormComponentExtended, MJRubricVersionFormComponentExtended, RubricVersionFormPolicy, RubricVersionSummaryPanel } from './lib/custom/Rubrics/record-forms.component';
+export { MLModelFormComponentExtended, LoadMLModelFormComponentExtended, MLModelFormPolicy } from './lib/custom/MLModels/ml-model-form.component';
+export { RecordProcessFormComponentExtended, LoadRecordProcessFormComponentExtended, RecordProcessFormPolicy } from './lib/custom/RecordProcesses/record-process-form.component';
+export { PSModelDetailComponent } from './lib/custom/MLModels/ps-model-detail.component';
+export type { PSOpenRecordRequest, PSInitiatorLink } from './lib/custom/MLModels/ps-model-detail-events';
+export { PSScoringBindingEditorComponent } from './lib/custom/MLModels/ps-scoring-binding-editor.component';
+export * from './lib/custom/MLModels/ml-model-view-models';
+export { ModelPredictionLogic, type PanelBindingRow, type PanelValueRow, type PanelRunRow, type PanelOutputBindingRow, type PredictionCard } from './lib/panels/model-predictions/model-prediction.logic';
 
 // Custom form supporting components
 export { TemplateEditorComponent } from './lib/shared/components/template-editor.component';
 export { ChatMessageViewerComponent } from './lib/custom/AIPromptRuns/chat-message-viewer.component';
+export { PromptRunDataCaptureNoteComponent } from './lib/custom/AIPromptRuns/prompt-run-data-capture-note.component';
 export { AIAgentRunTimelineComponent } from './lib/custom/ai-agent-run/ai-agent-run-timeline.component';
 export { AIAgentRunStepNodeComponent } from './lib/custom/ai-agent-run/ai-agent-run-step-node.component';
 export { AIAgentRunAnalyticsComponent } from './lib/custom/ai-agent-run/ai-agent-run-analytics.component';
@@ -54,5 +69,38 @@ export { NewAgentDialogService } from './lib/custom/AIAgents/new-agent-dialog.se
 // Flow Agent components
 export { FlowAgentFormSectionComponent } from './lib/custom/AIAgents/FlowAgentType/flow-agent-form-section.component';
 
+// AI Agent Form Panels, Toolbar Actions, and Helpers
+export { AgentOverviewPanel } from './lib/panels/ai-agents/agent-overview.panel';
+export { AgentTypeStudioPanel } from './lib/panels/ai-agents/agent-type-studio.panel';
+export { AgentPromptsPanel } from './lib/panels/ai-agents/agent-prompts.panel';
+export { AgentCapabilitiesPanel } from './lib/panels/ai-agents/agent-capabilities.panel';
+export { AgentKnowledgeMemoryPanel } from './lib/panels/ai-agents/agent-knowledge-memory.panel';
+export { AgentGuardrailsPayloadPanel } from './lib/panels/ai-agents/agent-guardrails-payload.panel';
+export { AgentRunsSessionsPanel } from './lib/panels/ai-agents/agent-runs-sessions.panel';
+export { AgentGovernancePanel } from './lib/panels/ai-agents/agent-governance.panel';
+export { AgentRealtimePanel, LoadAgentRealtimePanel } from './lib/panels/ai-agents/agent-realtime.panel';
+export { AIAgentRunToolbarAction, AIAgentPermissionsToolbarAction, LoadAIAgentToolbarActions } from './lib/panels/ai-agents/agent-toolbar-actions';
+export * from './lib/panels/ai-agents/agent-form-helpers';
+
 // Visual Hierarchy & Taxonomy Form Panels
 export * from './lib/custom/HierarchyPanels/hierarchy-form-panels';
+
+// Brand Kit Form Panels
+export { BrandKitAssetsPanelComponent, LoadBrandKitAssetsPanelComponent } from './lib/panels/brand-kits/brand-kit-assets.panel';
+export { BrandKitGenerationPolicyPanelComponent, LoadBrandKitGenerationPolicyPanelComponent } from './lib/panels/brand-kits/brand-kit-generation-policy.panel';
+
+// Row-Level Security Enforcement Form Panel
+export { RLSEnforcementBadgePanel, LoadRLSEnforcementBadgePanel, type RLSEnforcementLayerValue } from './lib/panels/rls-enforcement/rls-enforcement-badge-panel.component';
+
+// Content Source Form Panels
+export {
+    GraphOverlayConfigurationPanel,
+    LoadGraphOverlayConfigurationPanel,
+    type GraphTargetTaxonomyMode,
+    type GraphTargetGroundingMode,
+    type GraphTargetConfig,
+    type GraphOverlayWithTargets,
+    type ContentSourceConfigWithGraphTargets,
+    type GraphLookupOption,
+    type AuthorityTierLookupOption,
+} from './lib/panels/content-sources/graph-overlay-configuration.panel';

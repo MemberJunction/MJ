@@ -19,10 +19,10 @@
  * ## Required configuration
  *
  * The egress sink and the MJStorage account must point at the **same** bucket/container so MJ can read the
- * file LiveKit wrote. Configure the **provider** whose accounts target that sink via either:
+ * file LiveKit wrote. `StartMeetingRoomRecording` (`meetingRecordingStorage.ts`) guarantees that by building the
+ * sink from the same account this module reads: the first account of the provider named by
  *
  *   - env: `MJ_MEETING_RECORDING_STORAGE_PROVIDER=<MJ: File Storage Providers ID>`
- *   - config (`mj.config.cjs`): `meetingRecordingStorageProviderID: '<provider id>'`
  *
  * When unset, registration returns a clear, non-throwing failure explaining the config is required (the
  * recording still stopped; it just isn't registered as a `MJ: Files` row).
@@ -33,7 +33,6 @@
  * the Files row at the sink, set a DIFFERENT provider via:
  *
  *   - env: `MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER=<provider id>`
- *   - config: `meetingRecordingCanonicalStorageProviderID: '<provider id>'`
  *
  * When set and different from the sink provider, the bytes are read from the sink and uploaded into the
  * canonical provider, and the Files row points there. OFF by default.
@@ -44,7 +43,13 @@
 
 import { IMetadataProvider, UserInfo, RunView, LogError, LogStatus } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
-import { MJConversationEntity, MJFileEntity } from '@memberjunction/core-entities';
+import {
+  BUILT_IN_CONVERSATION_TYPE_IDS,
+  CONVERSATION_TYPE_CODES,
+  ConversationEngine,
+  MJConversationEntity,
+  MJFileEntity,
+} from '@memberjunction/core-entities';
 import { FileStorageEngine } from '@memberjunction/storage';
 
 const CONVERSATION_ENTITY = 'MJ: Conversations';
@@ -81,13 +86,13 @@ export interface MeetingRecordingRegistrationConfig {
    * The `MJ: File Storage Providers` id whose accounts target the egress sink (where LiveKit wrote the
    * MP4). Falls back to `process.env.MJ_MEETING_RECORDING_STORAGE_PROVIDER`.
    */
-  sinkStorageProviderID?: string;
+  SinkStorageProviderID?: string;
   /**
    * OPTIONAL canonical provider id — when set AND different from the sink, the MP4 is copied into it and
    * the Files row points there (the "copy into Box" option). Falls back to
    * `process.env.MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER`. OFF by default.
    */
-  canonicalStorageProviderID?: string;
+  CanonicalStorageProviderID?: string;
 }
 
 /**
@@ -100,7 +105,7 @@ export interface MeetingRecordingRegistrationConfig {
  * @param provider The metadata provider servicing this request.
  * @param config Optional config overrides (otherwise read from env).
  */
-export async function registerMeetingRecordingFile(
+export async function RegisterMeetingRecordingFile(
   egress: MeetingRecordingEgressResult,
   contextUser: UserInfo,
   provider: IMetadataProvider,
@@ -115,20 +120,20 @@ export async function registerMeetingRecordingFile(
       };
     }
 
-    const sinkProviderID = config?.sinkStorageProviderID ?? process.env.MJ_MEETING_RECORDING_STORAGE_PROVIDER;
+    const sinkProviderID = config?.SinkStorageProviderID ?? process.env.MJ_MEETING_RECORDING_STORAGE_PROVIDER;
     if (!sinkProviderID) {
       return {
         Success: false,
         ErrorMessage:
           'No meeting-recording storage provider is configured. Set MJ_MEETING_RECORDING_STORAGE_PROVIDER ' +
-          '(or meetingRecordingStorageProviderID in mj.config.cjs) to the MJ: File Storage Providers id ' +
+          'to the MJ: File Storage Providers id ' +
           'whose accounts target the same sink LiveKit egress writes to.',
       };
     }
 
     await FileStorageEngine.Instance.Config(false, contextUser, provider);
 
-    const sinkAccountID = resolveStorageAccountForProvider(sinkProviderID);
+    const sinkAccountID = ResolveStorageAccountForProvider(sinkProviderID);
     if (!sinkAccountID) {
       return {
         Success: false,
@@ -138,7 +143,7 @@ export async function registerMeetingRecordingFile(
       };
     }
 
-    const conversationID = await resolveMeetingConversation(egress, contextUser, provider);
+    const conversationID = await ResolveMeetingConversation(egress, contextUser, provider);
     if (!conversationID) {
       return { Success: false, ErrorMessage: 'Could not resolve or create the Meeting-Room Conversation for the recording.' };
     }
@@ -175,6 +180,16 @@ export async function registerMeetingRecordingFile(
   }
 }
 
+/** @deprecated Use {@link RegisterMeetingRecordingFile}. */
+export async function registerMeetingRecordingFile(
+  egress: MeetingRecordingEgressResult,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+  config?: MeetingRecordingRegistrationConfig,
+): Promise<MeetingRecordingRegistrationResult> {
+  return RegisterMeetingRecordingFile(egress, contextUser, provider, config);
+}
+
 /**
  * Best-effort correlation when a recording STARTS: stamps `Conversation.EgressID` onto the room's
  * Meeting-Room Conversation (if it already exists) so a live recording is tracked against the room. If the
@@ -187,7 +202,7 @@ export async function registerMeetingRecordingFile(
  * @param provider The metadata provider.
  * @returns `true` when an existing conversation was stamped, else `false`.
  */
-export async function correlateRecordingStart(roomName: string, egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean> {
+export async function CorrelateRecordingStart(roomName: string, egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean> {
   try {
     const conversationID = await findConversationByRoomName(roomName, contextUser, provider);
     if (!conversationID) {
@@ -210,12 +225,17 @@ export async function correlateRecordingStart(roomName: string, egressID: string
   }
 }
 
+/** @deprecated Use {@link CorrelateRecordingStart}. */
+export async function correlateRecordingStart(roomName: string, egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean> {
+  return CorrelateRecordingStart(roomName, egressID, contextUser, provider);
+}
+
 /**
  * Resolves the Meeting-Room Conversation for a completed recording: prefer matching by `EgressID` (set on
  * start), fall back to the room name (`ExternalID` + `Type`), else create one following the transcript
  * sink's pattern (scoped `Application` so it stays out of the normal chat list).
  */
-export async function resolveMeetingConversation(
+export async function ResolveMeetingConversation(
   egress: MeetingRecordingEgressResult,
   contextUser: UserInfo,
   provider: IMetadataProvider,
@@ -231,6 +251,15 @@ export async function resolveMeetingConversation(
   return createMeetingConversation(egress.RoomName, contextUser, provider);
 }
 
+/** @deprecated Use {@link ResolveMeetingConversation}. */
+export async function resolveMeetingConversation(
+  egress: MeetingRecordingEgressResult,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<string | null> {
+  return ResolveMeetingConversation(egress, contextUser, provider);
+}
+
 /** Finds a non-archived Meeting-Room Conversation by its `EgressID`. */
 async function findConversationByEgressID(egressID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
   if (!egressID) {
@@ -244,6 +273,7 @@ async function findConversationByEgressID(egressID: string, contextUser: UserInf
       Fields: ['ID'],
       OrderBy: '__mj_CreatedAt DESC',
       MaxRows: 1,
+      SkipTotalRowCount: true,
       ResultType: 'simple',
     },
     contextUser,
@@ -264,6 +294,7 @@ async function findConversationByRoomName(roomName: string, contextUser: UserInf
       Fields: ['ID'],
       OrderBy: '__mj_CreatedAt DESC',
       MaxRows: 1,
+      SkipTotalRowCount: true,
       ResultType: 'simple',
     },
     contextUser,
@@ -277,7 +308,9 @@ async function createMeetingConversation(roomName: string, contextUser: UserInfo
   conversation.NewRecord();
   conversation.UserID = contextUser.ID;
   conversation.Name = `Meeting Room ${roomName}`;
-  conversation.Type = MEETING_ROOM_CONVERSATION_TYPE;
+  conversation.TypeID =
+    ConversationEngine.Instance.ResolveConversationTypeID(CONVERSATION_TYPE_CODES.MEETING_ROOM) ??
+    BUILT_IN_CONVERSATION_TYPE_IDS.MEETING_ROOM;
   conversation.ExternalID = roomName;
   conversation.ApplicationScope = 'Application';
   if (await conversation.Save()) {
@@ -310,7 +343,7 @@ async function resolveFileLocation(
   config?: MeetingRecordingRegistrationConfig,
 ): Promise<FileLocationResult> {
   const outputLocation = egress.OutputLocation!;
-  const canonicalProviderID = config?.canonicalStorageProviderID ?? process.env.MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER;
+  const canonicalProviderID = config?.CanonicalStorageProviderID ?? process.env.MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER;
 
   // Default (v1): point directly at the sink output — playback streams straight from it, no byte copy.
   if (!canonicalProviderID || canonicalProviderID === sinkProviderID) {
@@ -319,7 +352,7 @@ async function resolveFileLocation(
 
   // OPTIONAL "copy into Box": a separate canonical provider IS configured and differs from the sink —
   // read the bytes from the sink and upload them into the canonical provider, then point there.
-  const canonicalKey = await copyEgressOutputToCanonical(outputLocation, sinkAccountID, canonicalProviderID, contextUser);
+  const canonicalKey = await CopyEgressOutputToCanonical(outputLocation, sinkAccountID, canonicalProviderID, contextUser);
   if (!canonicalKey.Success) {
     return { Success: false, ErrorMessage: canonicalKey.ErrorMessage, ProviderID: '', ProviderKey: '' };
   }
@@ -338,14 +371,14 @@ interface CanonicalCopyResult {
  * into Box" option). Reads the bytes via the sink driver's `GetObject({ fullPath })` and re-uploads them
  * into the canonical provider via `FileStorageEngine.UploadFile`. Returns the canonical `ProviderKey`.
  */
-export async function copyEgressOutputToCanonical(
+export async function CopyEgressOutputToCanonical(
   outputLocation: string,
   sinkAccountID: string,
   canonicalProviderID: string,
   contextUser: UserInfo,
 ): Promise<CanonicalCopyResult> {
   const engine = FileStorageEngine.Instance;
-  const canonicalAccountID = resolveStorageAccountForProvider(canonicalProviderID);
+  const canonicalAccountID = ResolveStorageAccountForProvider(canonicalProviderID);
   if (!canonicalAccountID) {
     return {
       Success: false,
@@ -367,6 +400,16 @@ export async function copyEgressOutputToCanonical(
     pathPrefix: `meeting-recordings/${new Date().toISOString().slice(0, 10)}`,
   });
   return { Success: true, ProviderKey: uploaded.StoragePath };
+}
+
+/** @deprecated Use {@link CopyEgressOutputToCanonical}. */
+export async function copyEgressOutputToCanonical(
+  outputLocation: string,
+  sinkAccountID: string,
+  canonicalProviderID: string,
+  contextUser: UserInfo,
+): Promise<CanonicalCopyResult> {
+  return CopyEgressOutputToCanonical(outputLocation, sinkAccountID, canonicalProviderID, contextUser);
 }
 
 /** Creates the `MJ: Files` row pointing at the recording (no byte copy in the default v1 path). */
@@ -420,9 +463,10 @@ async function stampConversationRecording(
 /**
  * Resolves an MJStorage account linked to a provider id (the first one). `IsActive` lives on the
  * *provider*, not the account, so provider-level inactivity is handled upstream by the engine's driver
- * cache; here we just pick the provider's account.
+ * cache; here we just pick the provider's account. Meeting recordings are written to (`StartMeetingRoomRecording`) and
+ * registered from this same account. {@link FileStorageEngine} must already be configured.
  */
-function resolveStorageAccountForProvider(providerID: string): string | null {
+export function ResolveStorageAccountForProvider(providerID: string): string | null {
   const accounts = FileStorageEngine.Instance.GetAccountsByProviderID(providerID);
   return accounts.length > 0 ? accounts[0].ID : null;
 }

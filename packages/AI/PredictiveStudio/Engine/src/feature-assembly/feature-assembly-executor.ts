@@ -15,8 +15,10 @@
  * the preprocessing recipe** for the Python sidecar to *fit then apply*. It does
  * **not** fit impute/standardize/onehot/bin itself:
  *
- * - **Data-assembly step kinds** (`select`, `embedding`, `llm-derived`,
- *   `flow-agent`) → produce raw column values in the matrix.
+ * - **Data-assembly step kinds** (`select`, `embedding`, `flow-agent`,
+ *   `vision-llm`) → produce raw column values in the matrix. Feature Value steps
+ *   (`llm-derived`, `model-prediction`) are refused here (`unpinned-feature-version`):
+ *   only the as-of assembly reads them, pinned and as of each decision date.
  * - **Preprocessing step kinds** (`impute`, `standardize`, `onehot`, `bin`) →
  *   translate into ordered {@link PreprocessingOp}[] returned for the sidecar;
  *   they do NOT transform values in TS.
@@ -48,9 +50,27 @@ import type { AIPromptParams } from '@memberjunction/ai-core-plus';
 import type { VisionLLMFeatureStep } from '@memberjunction/predictive-studio-core';
 
 import { type IFeatureDataAccess, RunViewDataAccess, type SourceRow } from './data-access';
-import { type DatedRow, resolveAsOfDate, daysSinceLastActivityAsOf, activityCountAsOf } from './as-of';
+import { ReadCapExceededError } from './read-cap-error';
+import { type DatedRow, ResolveAsOfDate, DaysSinceLastActivityAsOf, ActivityCountAsOf } from './as-of';
 import { LeakageGuardEnforcer } from './leakage-guard';
 import { VisionFeatureExtractor, type IVisionPromptRunner } from './vision-llm';
+import { AssemblyRefused } from './as-of/refusal';
+
+/**
+ * The assembly input lacks required feature columns. The model was trained on them but they were not available — at
+ * score time, the scope's rows do not carry them (a renamed or dropped column, or a narrow projection). Scoring refuses
+ * naming them rather than produce degenerate predictions; `Columns` names each one.
+ */
+export class MissingFeatureColumnsError extends Error {
+  /** @param Columns the required columns the input lacks @param EntityName the entity the input was assembled for */
+  constructor(public readonly Columns: readonly string[], public readonly EntityName: string) {
+    super(
+      `FeatureAssembly: required feature column(s) [${Columns.join(', ')}] are absent from the assembly input for entity '${EntityName}'. ` +
+        'The model was trained on these columns but they were not available at score time. Scoring is refused to avoid silently producing degenerate predictions.',
+    );
+    this.name = 'MissingFeatureColumnsError';
+  }
+}
 
 /**
  * Resolves a {@link VisionLLMFeatureStep}'s `Prompt` (id/name/inline) into the
@@ -63,9 +83,9 @@ import { VisionFeatureExtractor, type IVisionPromptRunner } from './vision-llm';
 export type VisionPromptResolver = (step: VisionLLMFeatureStep) => Promise<AIPromptParams['prompt']> | AIPromptParams['prompt'];
 
 /**
- * Which of the three contexts the executor is running in. The value is purely a
- * telemetry/diagnostics tag — the assembly logic is identical in all three so
- * that features never differ between train and score (§6.1).
+ * Which of the three contexts the executor is running in. The assembly logic is identical in all three so that
+ * features never differ between train and score (§6.1), with one exception: scoring (`'on-demand'`) never re-reads a
+ * column its rows lack from the training entity; it refuses with {@link MissingFeatureColumnsError}.
  */
 export type AssemblyContext = 'train' | 'materialize' | 'on-demand';
 
@@ -141,10 +161,10 @@ export interface FeatureAssemblyParams {
   primaryKeyField?: string;
   /** Telemetry tag (train / materialize / on-demand). Logic is identical regardless. */
   context?: AssemblyContext;
-  /** Request user — REQUIRED on the server for isolation/audit. */
-  contextUser?: UserInfo;
-  /** Optional provider for multi-provider correctness. */
-  provider?: IMetadataProvider;
+  /** Request user — threaded through every read for isolation/audit. */
+  contextUser: UserInfo;
+  /** The provider every read runs on; required because the reads have no global fallback. */
+  provider: IMetadataProvider;
   /**
    * Optional data-access override — the seam that makes the executor unit-testable
    * without a DB. When omitted, a {@link RunViewDataAccess} is used.
@@ -191,7 +211,7 @@ export class FeatureAssemblyExecutor {
    * @param params the assembly parameters
    * @returns the matrix, feature schema, and preprocessing ops
    */
-  public async assemble(params: FeatureAssemblyParams): Promise<FeatureAssemblyResult> {
+  public async assemble(params: FeatureAssemblyParams): Promise<FeatureAssemblyResult> {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
     const dataAccess = params.dataAccess ?? new RunViewDataAccess(params.contextUser, params.provider);
     const guard = new LeakageGuardEnforcer(params.leakageGuard);
     const pkField = params.primaryKeyField ?? 'ID';
@@ -205,15 +225,14 @@ export class FeatureAssemblyExecutor {
     // 3. Build the ordered RAW column plan (schema) from the data-assembly steps.
     const columnPlan = await this.buildColumnPlan(dataSteps, params, guard, dataAccess);
 
-    // 3a. ANTI-SKEW (the train/serve parity guarantee). On-demand/scheduled scoring receives its
-    //     target records from an upstream scope that may have loaded them with a NARROW field
-    //     projection — dropping virtual/denormalized columns (e.g. a `MembershipType` value-list field
-    //     joined into the entity view but absent from the base table). The model trained on those
-    //     columns, so missing them at score time silently degrades every prediction toward a constant.
-    //     Re-read ONLY the absent required columns from the SAME entity view the training path reads,
-    //     then HARD-FAIL if any are still missing. This is the single seam where skew could enter, so
-    //     it's the single seam we close — symmetrically, for train / materialize / on-demand alike.
-    records = await this.hydrateMissingFeatureColumns(records, columnPlan, params, dataAccess, pkField);
+    // 3a. ANTI-SKEW (the train/serve parity guarantee). Training and materialization may receive narrow rows; the
+    //     absent required columns are re-read from the SAME entity view training reads. Scoring ('on-demand') never
+    //     re-reads: its rows come from the scope's own entity, so a column the scope lacks is refused by name
+    //     (MissingFeatureColumnsError) instead of being filled from the training entity. Then HARD-FAIL on any
+    //     required column still missing.
+    if (params.context !== 'on-demand') {
+      records = await this.hydrateMissingFeatureColumns(records, columnPlan, params, dataAccess, pkField);
+    }
     this.assertRequiredColumnsPresent(records, columnPlan, params);
 
     // 4. Pre-index dated sources by record for as-of features.
@@ -250,13 +269,18 @@ export class FeatureAssemblyExecutor {
     if (!res.Success) {
       throw new Error(`Failed to fetch target records: ${res.ErrorMessage ?? 'unknown error'}`);
     }
+    const cap = params.recordSet.MaxRows;
+    const matched = res.TotalRowCount;
+    if (ReadCapExceededError.IsTruncated(cap, res.Rows.length, matched)) {
+      throw ReadCapExceededError.ForTraining(params.recordSet.EntityName, cap, res.Rows.length, matched);
+    }
     return res.Rows;
   }
 
   /**
    * The RAW columns that must be present on every record because the matrix reads them
    * directly off the row (the `select`-emitter source columns — which also cover the
-   * `llm-derived` / `flow-agent` persisted-attribute reads — plus the train-time target
+   * `flow-agent` persisted-attribute reads — plus the train-time target
    * variable). Embedding / as-of / vision values are fetched or computed, not row-read, so
    * they are deliberately excluded.
    */
@@ -271,7 +295,7 @@ export class FeatureAssemblyExecutor {
       cols.add(params.targetVariable);
     }
     // AsOfStrategy 'column' mode reads its cutoff date off each record — a narrow
-    // scope projection that drops it fails every record at resolveAsOfDate, so it
+    // scope projection that drops it fails every record at ResolveAsOfDate, so it
     // must be hydrated (and asserted) exactly like a feature column.
     if (params.asOf?.Mode === 'column' && params.asOf.Column) {
       cols.add(params.asOf.Column);
@@ -316,9 +340,9 @@ export class FeatureAssemblyExecutor {
     if (!res.Success) {
       return records; // re-read failed — let the guardrail throw with a precise, actionable message
     }
-    const byId = new Map(res.Rows.map((row) => [String(row[pkField] ?? ''), row]));
+    const byId = new Map(res.Rows.map((row) => [String(row[pkField] ?? '').toLowerCase(), row]));
     return records.map((r) => {
-      const fresh = byId.get(String(r[pkField] ?? ''));
+      const fresh = byId.get(String(r[pkField] ?? '').toLowerCase());
       if (!fresh) {
         return r;
       }
@@ -326,6 +350,12 @@ export class FeatureAssemblyExecutor {
       for (const col of missing) {
         if (col in fresh) {
           merged[col] = fresh[col];
+        } else {
+          const lowerCol = col.toLowerCase();
+          const matchedKey = Object.keys(fresh).find((k) => k.toLowerCase() === lowerCol);
+          if (matchedKey !== undefined) {
+            merged[col] = fresh[matchedKey];
+          }
         }
       }
       return merged;
@@ -348,13 +378,7 @@ export class FeatureAssemblyExecutor {
     const required = this.requiredRowColumns(plan, params);
     const absent = required.filter((col) => records.some((r) => !(col in r)));
     if (absent.length > 0) {
-      throw new Error(
-        `FeatureAssembly: required feature column(s) [${absent.join(', ')}] are absent from the ` +
-          `assembly input for entity '${params.targetEntityName}'. The model was trained on these ` +
-          `columns but they were not available at score time — most often a narrow field projection ` +
-          `that dropped a virtual/denormalized column. Scoring is refused to avoid silently producing ` +
-          `degenerate predictions.`,
-      );
+      throw new MissingFeatureColumnsError(absent, params.targetEntityName);
     }
   }
 
@@ -372,11 +396,16 @@ export class FeatureAssemblyExecutor {
       switch (step.Kind) {
         case 'select':
         case 'embedding':
-        case 'llm-derived':
         case 'flow-agent':
         case 'vision-llm':
           dataSteps.push(step);
           break;
+        // A Feature Value is read only as of each row's decision date, from its pinned version (B2, F-FP-11): this
+        // executor has neither, and selecting the persisted column off the row would be today's value. Refused typed.
+        case 'llm-derived':
+          throw new AssemblyRefused({ kind: 'unpinned-feature-version', featureName: (step.Columns || [])[0] || step.Id });
+        case 'model-prediction':
+          throw new AssemblyRefused({ kind: 'unpinned-feature-version', featureName: step.FeatureName });
         case 'impute':
         case 'standardize':
         case 'onehot':
@@ -387,6 +416,9 @@ export class FeatureAssemblyExecutor {
           }
           break;
         }
+        case 'windowed-aggregate':
+        case 'series':
+          throw new Error(`Feature step ${step.Id} (${step.Kind}) needs a Prediction Unit pipeline: it is assembled as of each row's decision date`);
         default: {
           const exhaustive: never = step;
           throw new Error(`Unsupported FeatureStep kind: ${String((exhaustive as FeatureStep).Kind)}`);
@@ -405,21 +437,21 @@ export class FeatureAssemblyExecutor {
   private toPreprocessingOp(step: FeatureStep, guard: LeakageGuardEnforcer): PreprocessingOp | null {
     switch (step.Kind) {
       case 'impute':
-        if (!guard.isFieldAllowed(step.Column)) {
+        if (!guard.IsFieldAllowed(step.Column)) {
           return null;
         }
         return { op: 'impute', col: step.Column, strategy: step.Strategy, fillValue: step.FillValue };
       case 'standardize': {
-        const cols = guard.partitionColumns(step.Columns).allowed;
+        const cols = guard.PartitionColumns(step.Columns).allowed;
         return cols.length > 0 ? { op: 'standardize', cols } : null;
       }
       case 'onehot':
-        if (!guard.isFieldAllowed(step.Column)) {
+        if (!guard.IsFieldAllowed(step.Column)) {
           return null;
         }
         return { op: 'onehot', col: step.Column };
       case 'bin':
-        if (!guard.isFieldAllowed(step.Column)) {
+        if (!guard.IsFieldAllowed(step.Column)) {
           return null;
         }
         // Bin count travels in the recipe via the dedicated `bins` field; the
@@ -444,29 +476,24 @@ export class FeatureAssemblyExecutor {
   ): Promise<ColumnPlan> {
     const schema: FeatureSchemaEntry[] = [];
     const emitters: ColumnEmitter[] = [];
+    const plannedCols = new Set<string>();
 
     for (const step of dataSteps) {
       switch (step.Kind) {
         case 'select':
-          this.planSelectColumns(step.Columns, guard, schema, emitters);
+          this.planSelectColumns(step.Columns, guard, schema, emitters, plannedCols);
           break;
         case 'embedding':
-          this.planEmbeddingColumns(step, guard, schema, emitters);
-          break;
-        case 'llm-derived':
-          // §5.3/§6.5: read the PERSISTED, version-pinned attribute — never recompute inline.
-          // The persisted feature column name is the pipeline ref by convention; resolved
-          // per-record from the target row (the upstream Feature Pipeline wrote it back).
-          this.planLLMDerivedColumns(step, guard, schema, emitters);
+          this.planEmbeddingColumns(step, guard, schema, emitters, plannedCols);
           break;
         case 'flow-agent':
           // INTEGRATION SEAM (§5.4): resolve from a persisted attribute when present;
           // otherwise leave a clearly-commented per-record agent-invocation point.
-          this.planFlowAgentColumns(step, guard, schema, emitters);
+          this.planFlowAgentColumns(step, guard, schema, emitters, plannedCols);
           break;
         case 'vision-llm':
           // §11/§5.6: per-row, stateless vision extraction → one RAW feature column.
-          this.planVisionLLMColumn(step, guard, schema, emitters);
+          this.planVisionLLMColumn(step, guard, schema, emitters, plannedCols);
           break;
         default:
           break;
@@ -476,9 +503,13 @@ export class FeatureAssemblyExecutor {
     // Add as-of feature columns from dated sources (computed in the matrix builder).
     for (const ds of params.datedSources ?? []) {
       for (const f of ds.Features) {
-        if (!guard.isFieldAllowed(f.OutputColumn)) {
+        if (!guard.IsFieldAllowed(f.OutputColumn)) {
           continue;
         }
+        if (plannedCols.has(f.OutputColumn)) {
+          continue;
+        }
+        plannedCols.add(f.OutputColumn);
         schema.push({ Name: f.OutputColumn, Kind: 'numeric' });
         // The actual value is computed in buildMatrix from the dated index; placeholder emitter.
         emitters.push({ column: f.OutputColumn, kind: 'as-of', datedSource: ds, datedFeature: f });
@@ -489,8 +520,18 @@ export class FeatureAssemblyExecutor {
   }
 
   /** Plan plain `select` columns (raw passthrough from the target row). */
-  private planSelectColumns(columns: string[], guard: LeakageGuardEnforcer, schema: FeatureSchemaEntry[], emitters: ColumnEmitter[]): void {
-    for (const col of guard.partitionColumns(columns).allowed) {
+  private planSelectColumns(
+    columns: string[],
+    guard: LeakageGuardEnforcer,
+    schema: FeatureSchemaEntry[],
+    emitters: ColumnEmitter[],
+    plannedCols: Set<string>,
+  ): void {
+    for (const col of guard.PartitionColumns(columns).allowed) {
+      if (plannedCols.has(col)) {
+        continue;
+      }
+      plannedCols.add(col);
       schema.push({ Name: col, Kind: 'numeric' });
       emitters.push({ column: col, kind: 'select', sourceColumn: col });
     }
@@ -502,12 +543,17 @@ export class FeatureAssemblyExecutor {
     guard: LeakageGuardEnforcer,
     schema: FeatureSchemaEntry[],
     emitters: ColumnEmitter[],
+    plannedCols: Set<string>,
   ): void {
     for (let i = 0; i < step.Dims; i++) {
       const name = `emb_${i}`;
-      if (!guard.isFieldAllowed(name)) {
+      if (!guard.IsFieldAllowed(name)) {
         continue;
       }
+      if (plannedCols.has(name)) {
+        continue;
+      }
+      plannedCols.add(name);
       schema.push({ Name: name, Kind: 'embedding' });
       emitters.push({
         column: name,
@@ -520,33 +566,22 @@ export class FeatureAssemblyExecutor {
     }
   }
 
-  /** Plan an llm-derived column read from a persisted, version-pinned attribute. */
-  private planLLMDerivedColumns(
-    step: Extract<FeatureStep, { Kind: 'llm-derived' }>,
-    guard: LeakageGuardEnforcer,
-    schema: FeatureSchemaEntry[],
-    emitters: ColumnEmitter[],
-  ): void {
-    const col = step.FeaturePipelineRef;
-    if (!guard.isFieldAllowed(col)) {
-      return;
-    }
-    schema.push({ Name: col, Kind: 'llm-derived' });
-    // Read the persisted attribute off the target row by its pipeline-ref column name.
-    emitters.push({ column: col, kind: 'select', sourceColumn: col });
-  }
-
   /** Plan flow-agent output columns (resolved from persisted attributes for now). */
   private planFlowAgentColumns(
     step: Extract<FeatureStep, { Kind: 'flow-agent' }>,
     guard: LeakageGuardEnforcer,
     schema: FeatureSchemaEntry[],
     emitters: ColumnEmitter[],
+    plannedCols: Set<string>,
   ): void {
     for (const outName of Object.keys(step.OutputMapping)) {
-      if (!guard.isFieldAllowed(outName)) {
+      if (!guard.IsFieldAllowed(outName)) {
         continue;
       }
+      if (plannedCols.has(outName)) {
+        continue;
+      }
+      plannedCols.add(outName);
       schema.push({ Name: outName, Kind: 'numeric' });
       // INTEGRATION SEAM (§5.4): for now resolve from a persisted attribute of the
       // same name on the target row. When the live Flow Agent runtime is wired,
@@ -571,11 +606,16 @@ export class FeatureAssemblyExecutor {
     guard: LeakageGuardEnforcer,
     schema: FeatureSchemaEntry[],
     emitters: ColumnEmitter[],
+    plannedCols: Set<string>,
   ): void {
     const col = step.Output.FeatureName;
-    if (!guard.isFieldAllowed(col)) {
+    if (!guard.IsFieldAllowed(col)) {
       return;
     }
+    if (plannedCols.has(col)) {
+      return;
+    }
+    plannedCols.add(col);
     // Scalar → numeric matrix column; category → categorical (raw label, typically
     // one-hot encoded by a downstream preprocessing step).
     schema.push({ Name: col, Kind: step.Output.Kind === 'scalar' ? 'numeric' : 'categorical' });
@@ -594,7 +634,7 @@ export class FeatureAssemblyExecutor {
   ): Promise<DatedIndex> {
     const index: DatedIndex = new Map();
     for (const ds of params.datedSources ?? []) {
-      if (!guard.isSourceAllowed(ds.EntityName)) {
+      if (!guard.IsSourceAllowed(ds.EntityName)) {
         continue;
       }
       const res = await dataAccess.fetchRows({ EntityName: ds.EntityName });
@@ -605,14 +645,14 @@ export class FeatureAssemblyExecutor {
       for (const row of res.Rows) {
         const fk = row[ds.ForeignKeyField];
         const dateVal = row[ds.DateField];
-        if (fk == null || dateVal == null) {
+        if ((fk === null || fk === undefined) || (dateVal === null || dateVal === undefined)) {
           continue;
         }
         const date = new Date(dateVal as string | number);
         if (Number.isNaN(date.getTime())) {
           continue;
         }
-        const key = String(fk);
+        const key = String(fk).toLowerCase();
         const list = bySource.get(key) ?? [];
         list.push({ Date: date, Row: row });
         bySource.set(key, list);
@@ -645,7 +685,7 @@ export class FeatureAssemblyExecutor {
     const rows: Array<Array<string | number | boolean | null>> = [];
     for (const record of records) {
       const recordId = String(record[pkField] ?? '');
-      const asOfDate = resolveAsOfDate(params.asOf, record, params.labelEventDates?.[recordId] ?? null);
+      const asOfDate = ResolveAsOfDate(params.asOf, record, params.labelEventDates?.[recordId] ?? null);
 
       const rowValues: Array<string | number | boolean | null> = [];
       for (const emitter of plan.emitters) {
@@ -705,12 +745,12 @@ export class FeatureAssemblyExecutor {
   /** Compute an as-of aggregate for one record from the dated index. */
   private emitAsOfValue(emitter: Extract<ColumnEmitter, { kind: 'as-of' }>, recordId: string, asOfDate: Date | null, datedIndex: DatedIndex): number | null {
     const bySource = datedIndex.get(emitter.datedSource.EntityName);
-    const datedRows = bySource?.get(recordId) ?? [];
+    const datedRows = bySource?.get(recordId.toLowerCase()) ?? bySource?.get(recordId) ?? [];
     switch (emitter.datedFeature.Aggregate) {
       case 'days_since_last_activity':
-        return daysSinceLastActivityAsOf(datedRows, asOfDate);
+        return DaysSinceLastActivityAsOf(datedRows, asOfDate);
       case 'activity_count':
-        return activityCountAsOf(datedRows, asOfDate);
+        return ActivityCountAsOf(datedRows, asOfDate);
       default:
         return null;
     }

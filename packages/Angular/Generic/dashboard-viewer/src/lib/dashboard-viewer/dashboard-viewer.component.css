@@ -25,11 +25,6 @@
     background: var(--dashboard-bg, var(--mj-bg-surface-card));
 }
 
-.dashboard-viewer.editing .layout-container {
-    outline: 2px dashed var(--dashboard-edit-outline, var(--mj-brand-primary));
-    outline-offset: -2px;
-}
-
 /* ========================================
    Toolbar
    ======================================== */
@@ -141,11 +136,1001 @@
     min-height: 0;
 }
 
+.layout-container.hidden-layout {
+    display: none;
+}
+
+/* ========================================
+   Card Grid Layout Mode & Direct-Manipulation Canvas
+   ======================================== */
+
+.card-grid-canvas {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    min-height: 0;
+}
+
+.card-grid-canvas--customizing {
+    padding-bottom: 108px;
+}
+
+.card-grid-canvas--mobile {
+    overflow-x: hidden;
+}
+
+.card-grid-container {
+    flex: 0 0 auto;
+    display: grid;
+    grid-auto-flow: row;
+    grid-auto-rows: var(--mj-card-grid-auto-rows, minmax(48px, auto));
+    align-content: start;
+    padding: var(--mj-card-grid-padding, var(--mj-space-4));
+    min-height: 0;
+    box-sizing: border-box;
+    transition: padding var(--mj-transition-fast);
+}
+
+.card-grid-container--standard {
+    width: 100%;
+    max-width: var(--mj-card-grid-standard-max-width, 1360px);
+    margin-inline: auto;
+}
+
+.card-grid-container--full {
+    width: 100%;
+    max-width: none;
+}
+
+.card-grid-container--customizing {
+    padding-top: var(--mj-space-6);
+    padding-bottom: var(--mj-space-6);
+}
+
+.card-grid-container--mobile {
+    grid-template-columns: minmax(0, 1fr) !important;
+    padding: var(--mj-space-3);
+    overflow-x: hidden;
+}
+
+.card-grid-container--mobile .card-grid-item {
+    grid-column: 1 / -1 !important;
+    grid-row: auto !important;
+    height: auto !important;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.card-grid-container--mobile .card-grid-item--customizing,
+.card-grid-container--mobile .card-grid-customize-bar {
+    cursor: default;
+    touch-action: auto;
+}
+
+.card-grid-container--mobile .card-grid-move-pill {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+}
+
+.card-grid-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+    pointer-events: none;
+}
+
+.card-grid-container--dragging {
+    cursor: grabbing;
+}
+
+.card-grid-container--widget-drag-over {
+    outline: 2px dashed color-mix(in srgb, var(--mj-brand-primary) 55%, transparent);
+    outline-offset: -6px;
+    border-radius: var(--mj-radius-lg);
+    background: color-mix(in srgb, var(--mj-brand-primary) 4%, transparent);
+}
+
+.card-grid-item {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    --mj-component-part-bg: transparent;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-lg);
+    box-shadow: var(--mj-shadow-sm);
+    overflow: hidden;
+    transition:
+        transform 180ms cubic-bezier(0.2, 0, 0, 1),
+        box-shadow 180ms cubic-bezier(0.2, 0, 0, 1),
+        border-color 180ms cubic-bezier(0.2, 0, 0, 1),
+        opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Frameless view mode: zero box chrome so default Home/form widgets look 100% native */
+.card-grid-item--frameless {
+    --mj-component-part-bg: transparent;
+    background: transparent;
+    border-color: transparent;
+    border-width: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
+}
+
+.card-grid-item--frameless > .card-grid-item__body {
+    overflow: visible;
+}
+
+.card-grid-item:not(.card-grid-item--frameless):not(.card-grid-item--customizing) > .card-grid-item__body {
+    padding: var(--mj-space-4);
+}
+
+/* Explicit-height cards scroll cleanly inside their body so content never clips mid-line */
+.card-grid-item--explicit-height {
+    box-sizing: border-box;
+}
+
+.card-grid-item--explicit-height > .card-grid-item__body {
+    overflow-y: auto;
+    min-height: 0;
+    flex: 1;
+}
+
+/* Data & Views parts mounted in Card Grid slots fill their card body cleanly */
+.card-grid-item__body > mj-view-part,
+.card-grid-item__body > mj-query-part,
+.card-grid-item__body > mj-artifact-part,
+.card-grid-item__body > mj-weburl-part {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-height: 240px;
+}
+
+.card-grid-item--locked {
+    border-color: var(--mj-border-strong);
+}
+
+/* Direct-manipulation Customize mode: cards gently lift off the canvas with subtle halo and grab-anywhere affordance */
+.card-grid-item--customizing {
+    background: var(--mj-bg-surface);
+    border: 1.5px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+    border-radius: 14px;
+    box-shadow:
+        0 8px 24px -6px color-mix(in srgb, var(--mj-brand-primary) 12%, rgba(0, 0, 0, 0.10)),
+        0 2px 6px -2px rgba(0, 0, 0, 0.05);
+    overflow: visible;
+    padding: 12px 14px 14px;
+    cursor: grab;
+    touch-action: none;
+}
+
+/* Edit-mode interaction shield: widgets remain visually 100% identical (opacity: 1, zero tint)
+   while ignoring clicks, hovers, text selection, and focus */
+.card-grid-container--customizing .card-grid-item__body,
+.card-grid-item--customizing > .card-grid-item__body {
+    pointer-events: none;
+    user-select: none;
+}
+
+.card-grid-item--customizing:hover {
+    border-color: color-mix(in srgb, var(--mj-brand-primary) 55%, var(--mj-border-default));
+    box-shadow:
+        0 12px 28px -6px color-mix(in srgb, var(--mj-brand-primary) 16%, rgba(0, 0, 0, 0.14)),
+        0 3px 8px -2px rgba(0, 0, 0, 0.06);
+}
+
+.card-grid-item--dragging {
+    max-height: calc(var(--mj-drag-row-span, 1) * 156px);
+    overflow: hidden;
+    border-style: dashed;
+    border-width: 2px;
+    border-color: var(--mj-brand-primary);
+    background: color-mix(in srgb, var(--mj-brand-primary) 9%, var(--mj-bg-surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+    cursor: grabbing;
+}
+
+.card-grid-item--dragging > .card-grid-customize-bar,
+.card-grid-item--dragging > .card-grid-item__body {
+    opacity: 0.14;
+    pointer-events: none;
+}
+
+.card-grid-drop-blueprint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--mj-radius-lg);
+    pointer-events: none;
+    z-index: 8;
+}
+
+.card-grid-drop-blueprint__pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--mj-space-2);
+    padding: var(--mj-space-2) var(--mj-space-4);
+    border-radius: var(--mj-radius-full);
+    background: var(--mj-brand-primary);
+    color: var(--mj-brand-on-primary);
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: var(--mj-shadow-md);
+}
+
+.card-grid-drop-blueprint__size {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px var(--mj-space-2);
+    border-radius: var(--mj-radius-full);
+    background: color-mix(in srgb, var(--mj-brand-on-primary) 20%, transparent);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.card-grid-item--drop-before {
+    box-shadow:
+        inset 0 3px 0 0 var(--mj-brand-primary),
+        0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+}
+
+.card-grid-item--drop-after {
+    box-shadow:
+        inset 0 -3px 0 0 var(--mj-brand-primary),
+        0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+}
+
+.card-grid-item--resizing {
+    border-color: var(--mj-brand-primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+}
+
+/* Live animated Landing-Zone Blueprint slot rendered inside CSS Grid */
+@keyframes cardGridLandingEnter {
+    from {
+        opacity: 0.35;
+        transform: scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+.card-grid-landing-zone {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 120px;
+    padding: var(--mj-space-4);
+    border-radius: var(--mj-radius-lg);
+    border: 2px dashed var(--mj-brand-primary);
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+    pointer-events: none;
+    animation: cardGridLandingEnter 180ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+.card-grid-landing-zone__pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--mj-space-2);
+    padding: var(--mj-space-2) var(--mj-space-4);
+    border-radius: var(--mj-radius-full);
+    background: var(--mj-brand-primary);
+    color: var(--mj-brand-on-primary);
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: var(--mj-shadow-md);
+}
+
+.card-grid-landing-zone__size {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px var(--mj-space-2);
+    border-radius: var(--mj-radius-full);
+    background: color-mix(in srgb, var(--mj-brand-on-primary) 20%, transparent);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+/* Floating elevated drag ghost following pointer smoothly */
+.card-grid-drag-ghost {
+    position: fixed;
+    top: 0;
+    left: 0;
+    margin: -20px 0 0 14px;
+    min-width: 220px;
+    max-width: 310px;
+    padding: 10px 14px;
+    border-radius: var(--mj-radius-lg);
+    border: 2px solid var(--mj-brand-primary);
+    background: var(--mj-bg-surface-elevated);
+    color: var(--mj-text-primary);
+    box-shadow: var(--mj-shadow-xl);
+    pointer-events: none;
+    z-index: 1200;
+    will-change: transform;
+}
+
+.card-grid-drag-ghost__header {
+    display: flex;
+    align-items: center;
+    gap: var(--mj-space-2);
+    min-width: 0;
+}
+
+.card-grid-drag-ghost__icon {
+    color: var(--mj-brand-primary);
+    font-size: 13px;
+    flex-shrink: 0;
+}
+
+.card-grid-drag-ghost__title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+    min-width: 0;
+}
+
+.card-grid-drag-ghost__badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px var(--mj-space-2);
+    border-radius: var(--mj-radius-full);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--mj-brand-primary);
+    background: color-mix(in srgb, var(--mj-brand-primary) 12%, transparent);
+    flex-shrink: 0;
+}
+
+.card-grid-drag-ghost__hint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    font-size: 11px;
+    color: var(--mj-text-muted);
+}
+
+.card-grid-customize-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 4px 4px 6px;
+    border-bottom: 1px solid var(--mj-border-subtle);
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+}
+
+.card-grid-customize-bar:active {
+    cursor: grabbing;
+}
+
+.card-grid-customize-bar--locked {
+    cursor: default;
+}
+
+.card-grid-customize-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--mj-text-secondary);
+}
+
+.card-grid-grip-icon {
+    color: var(--mj-text-muted);
+    font-size: 12px;
+}
+
+.card-grid-customize-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--mj-text-primary);
+}
+
+.card-grid-width-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--mj-brand-primary);
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+    flex-shrink: 0;
+}
+
+.card-grid-origin-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 7px;
+    border-radius: var(--mj-radius-full);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    border: 1px solid transparent;
+    flex-shrink: 0;
+}
+
+.card-grid-origin-pill--global {
+    background: var(--mj-bg-surface-sunken);
+    border-color: var(--mj-border-default);
+    color: var(--mj-text-secondary);
+}
+
+.card-grid-origin-pill--role {
+    background: var(--mj-status-info-bg);
+    border-color: var(--mj-status-info-border);
+    color: var(--mj-status-info-text);
+}
+
+.card-grid-origin-pill--custom {
+    background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+    border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, transparent);
+    color: var(--mj-brand-primary);
+}
+
+.card-grid-origin-pill--locked {
+    background: var(--mj-status-warning-bg);
+    border-color: var(--mj-status-warning-border);
+    color: var(--mj-status-warning-text);
+}
+
+.card-grid-customize-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.card-grid-move-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
+    border-radius: var(--mj-radius-full);
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.card-grid-move-pill:hover:not(:disabled) {
+    background: var(--mj-bg-surface-hover);
+    border-color: var(--mj-border-strong);
+    color: var(--mj-brand-primary);
+}
+
+.card-grid-move-pill:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+.card-grid-move-pill:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
+.card-grid-lock-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--mj-radius-full);
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.card-grid-lock-pill:hover {
+    background: var(--mj-bg-surface-hover);
+    border-color: var(--mj-border-strong);
+    color: var(--mj-text-primary);
+    transform: scale(1.06);
+}
+
+.card-grid-lock-pill--locked {
+    background: var(--mj-status-warning-bg);
+    border-color: var(--mj-status-warning-border);
+    color: var(--mj-status-warning-text);
+}
+
+.card-grid-lock-pill--locked:hover {
+    background: var(--mj-status-warning-bg);
+    border-color: var(--mj-status-warning);
+    color: var(--mj-status-warning-text);
+}
+
+.card-grid-lock-pill:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
+.card-grid-configure-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--mj-radius-full);
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.card-grid-configure-pill:hover {
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+    border-color: color-mix(in srgb, var(--mj-brand-primary) 40%, var(--mj-border-default));
+    color: var(--mj-brand-primary);
+    transform: scale(1.06);
+}
+
+.card-grid-configure-pill:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
+.card-grid-remove-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 9999px;
+    border: 1px solid var(--mj-border-default);
+    background: var(--mj-bg-surface);
+    color: var(--mj-text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.card-grid-remove-pill:hover {
+    background: var(--mj-status-error-bg);
+    border-color: var(--mj-status-error-border);
+    color: var(--mj-status-error-text);
+    transform: scale(1.06);
+}
+
+.card-grid-remove-pill:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
+/* Tactile right-edge drag-to-resize handle */
+.card-grid-resize-handle {
+    position: absolute;
+    top: 44px;
+    right: -7px;
+    bottom: 20px;
+    width: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ew-resize;
+    touch-action: none;
+    z-index: 6;
+}
+
+.card-grid-resize-pill {
+    width: 4px;
+    height: 36px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--mj-brand-primary) 45%, var(--mj-border-strong));
+    transition: background-color 140ms ease, height 140ms ease, width 140ms ease;
+}
+
+.card-grid-resize-handle:hover .card-grid-resize-pill,
+.card-grid-resize-handle:focus-visible .card-grid-resize-pill,
+.card-grid-item--resizing .card-grid-resize-pill {
+    width: 6px;
+    height: 52px;
+    background: var(--mj-brand-primary);
+}
+
+.card-grid-resize-handle:focus-visible {
+    outline: none;
+}
+
+.card-grid-resize-handle:focus-visible .card-grid-resize-pill {
+    box-shadow: var(--mj-focus-ring);
+}
+
+/* Tactile bottom-edge height resize handle */
+.card-grid-resize-handle-bottom {
+    position: absolute;
+    left: 16px;
+    right: 22px;
+    bottom: -7px;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+    touch-action: none;
+    z-index: 6;
+}
+
+.card-grid-resize-pill-horizontal {
+    width: 44px;
+    height: 4px;
+    border-radius: var(--mj-radius-full);
+    background: color-mix(in srgb, var(--mj-brand-primary) 45%, var(--mj-border-strong));
+    transition: background-color 140ms ease, height 140ms ease, width 140ms ease;
+}
+
+.card-grid-resize-handle-bottom:hover .card-grid-resize-pill-horizontal,
+.card-grid-resize-handle-bottom:focus-visible .card-grid-resize-pill-horizontal,
+.card-grid-item--resizing .card-grid-resize-pill-horizontal {
+    width: 64px;
+    height: 6px;
+    background: var(--mj-brand-primary);
+}
+
+.card-grid-resize-handle-bottom:focus-visible {
+    outline: none;
+}
+
+.card-grid-resize-handle-bottom:focus-visible .card-grid-resize-pill-horizontal {
+    box-shadow: var(--mj-focus-ring);
+}
+
+/* Tactile bottom-right 2D corner resize handle (simultaneous colSpan + rowSpan) */
+.card-grid-resize-handle-corner {
+    position: absolute;
+    right: -6px;
+    bottom: -6px;
+    width: 22px;
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: nwse-resize;
+    touch-action: none;
+    z-index: 7;
+}
+
+.card-grid-resize-corner-grip {
+    width: 11px;
+    height: 11px;
+    border-right: 3px solid color-mix(in srgb, var(--mj-brand-primary) 60%, var(--mj-border-strong));
+    border-bottom: 3px solid color-mix(in srgb, var(--mj-brand-primary) 60%, var(--mj-border-strong));
+    border-bottom-right-radius: var(--mj-radius-sm);
+    transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.card-grid-resize-handle-corner:hover .card-grid-resize-corner-grip,
+.card-grid-resize-handle-corner:focus-visible .card-grid-resize-corner-grip,
+.card-grid-item--resizing .card-grid-resize-corner-grip {
+    border-color: var(--mj-brand-primary);
+    transform: scale(1.15);
+}
+
+.card-grid-resize-handle-corner:focus-visible {
+    outline: none;
+}
+
+.card-grid-resize-handle-corner:focus-visible .card-grid-resize-corner-grip {
+    box-shadow: var(--mj-focus-ring);
+}
+
+/* Live translucent ghost preview during drag-resize */
+.card-grid-resize-ghost {
+    position: absolute;
+    inset: 0;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
+    border: 2px dashed var(--mj-brand-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 5;
+}
+
+.card-grid-resize-ghost-badge {
+    padding: 5px 12px;
+    border-radius: 9999px;
+    background: var(--mj-brand-primary);
+    color: var(--mj-brand-on-primary);
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: var(--mj-shadow-md);
+}
+
+/* Minimal floating glass customization bar (+ Add Widget · Reset · Done) */
+.card-grid-floating-bar {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 900;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--mj-bg-surface) 88%, transparent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid color-mix(in srgb, var(--mj-border-strong) 70%, transparent);
+    box-shadow:
+        0 12px 32px -6px rgba(0, 0, 0, 0.22),
+        0 4px 10px -2px rgba(0, 0, 0, 0.10);
+}
+
+.floating-bar-divider {
+    width: 1px;
+    height: 18px;
+    background: var(--mj-border-default);
+}
+
+.floating-bar-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 9999px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mj-text-primary);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.floating-bar-btn:hover {
+    background: var(--mj-bg-surface-hover);
+}
+
+.floating-bar-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
+.floating-bar-btn--accent {
+    color: var(--mj-brand-primary);
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+}
+
+.floating-bar-btn--accent:hover,
+.floating-bar-btn--accent.is-active {
+    background: color-mix(in srgb, var(--mj-brand-primary) 18%, transparent);
+}
+
+.floating-bar-btn--ghost {
+    color: var(--mj-text-secondary);
+}
+
+.floating-bar-btn--done {
+    background: var(--mj-brand-primary);
+    color: var(--mj-brand-on-primary);
+}
+
+.floating-bar-btn--done:hover {
+    background: var(--mj-brand-primary-hover);
+}
+
+@media (pointer: coarse) {
+    .card-grid-resize-handle,
+    .card-grid-resize-handle-bottom,
+    .card-grid-resize-handle-corner {
+        display: none;
+    }
+
+    .card-grid-item--customizing,
+    .card-grid-customize-bar {
+        cursor: default;
+        touch-action: auto;
+    }
+
+    .card-grid-move-pill {
+        width: 44px;
+        height: 44px;
+        min-width: 44px;
+        min-height: 44px;
+    }
+
+    .card-grid-lock-pill,
+    .card-grid-configure-pill,
+    .card-grid-remove-pill {
+        width: 36px;
+        height: 36px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .card-grid-container,
+    .card-grid-item,
+    .card-grid-landing-zone,
+    .card-grid-resize-pill,
+    .card-grid-resize-pill-horizontal,
+    .card-grid-resize-corner-grip,
+    .card-grid-move-pill,
+    .card-grid-lock-pill,
+    .card-grid-remove-pill,
+    .floating-bar-btn {
+        transition: none;
+        animation: none;
+    }
+}
+
+.card-grid-item__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mj-space-2);
+    min-height: 40px;
+    padding: var(--mj-space-2) var(--mj-space-3);
+    background: var(--mj-bg-surface-card);
+    border-bottom: 1px solid var(--mj-border-default);
+}
+
+.card-grid-item__title {
+    display: flex;
+    align-items: center;
+    gap: var(--mj-space-2);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.card-grid-item__title i {
+    color: var(--mj-brand-primary);
+}
+
+.card-grid-item__meta {
+    display: flex;
+    align-items: center;
+    gap: var(--mj-space-1);
+    flex-shrink: 0;
+}
+
+.card-grid-item__lock {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    color: var(--mj-text-muted);
+    font-size: 12px;
+}
+
+.card-grid-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--mj-radius-md);
+    background: transparent;
+    color: var(--mj-text-secondary);
+    cursor: pointer;
+    transition: background-color var(--mj-transition-fast), color var(--mj-transition-fast);
+}
+
+.card-grid-action-btn:hover {
+    background: var(--mj-bg-surface-hover);
+    color: var(--mj-text-primary);
+}
+
+.card-grid-item__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+
+@media (max-width: 768px) {
+    .card-grid-canvas {
+        overflow-x: hidden;
+    }
+
+    .card-grid-canvas--customizing {
+        padding-bottom: var(--mj-space-6);
+    }
+
+    .card-grid-container {
+        grid-template-columns: minmax(0, 1fr) !important;
+        padding: var(--mj-space-3);
+        overflow-x: hidden;
+    }
+
+    .card-grid-item,
+    .card-grid-landing-zone {
+        grid-column: 1 / -1 !important;
+        grid-row: auto !important;
+        height: auto !important;
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .card-grid-item--customizing,
+    .card-grid-customize-bar {
+        cursor: default;
+        touch-action: auto;
+    }
+
+    .card-grid-move-pill {
+        width: 44px;
+        height: 44px;
+        min-width: 44px;
+        min-height: 44px;
+    }
+
+    .card-grid-resize-handle,
+    .card-grid-resize-handle-bottom,
+    .card-grid-resize-handle-corner {
+        display: none;
+    }
+
+    .card-grid-floating-bar {
+        left: var(--mj-space-3);
+        right: auto;
+        bottom: var(--mj-space-4);
+        transform: none;
+        max-width: calc(100vw - 88px);
+    }
+
+    .card-grid-floating-bar--hide-mobile {
+        display: none;
+    }
+}
+
 /* ========================================
    Dashboard Panel Content (our wrapper)
    ======================================== */
 
-/* Dashboard panel wrapper (header + content) */
+/* Dashboard panel wrapper (holds the part content) */
 :host ::ng-deep .dashboard-part-wrapper {
     display: flex;
     flex-direction: column;
@@ -153,23 +1138,17 @@
     background: var(--mj-bg-surface);
 }
 
-/* Dashboard part header */
-:host ::ng-deep .dashboard-part-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 12px;
-    background: var(--mj-bg-surface-card);
-    border-bottom: 1px solid var(--mj-border-default);
-    min-height: 40px;
-    flex-shrink: 0;
-}
-
 /* Dashboard part content */
 :host ::ng-deep .dashboard-part-content {
     flex: 1;
     overflow: auto;
     min-height: 0;
+}
+
+/* Edit-mode interaction shield for Golden Layout parts (visually untouched, zero pointer/selection leakage) */
+.dashboard-viewer.editing .dashboard-part-content {
+    pointer-events: none;
+    user-select: none;
 }
 
 /* ========================================
@@ -266,10 +1245,9 @@ mj-dashboard-viewer .lm_item {
     overflow: hidden !important;
 }
 
-/* Fix for .lm_items - the content container inside stacks */
+/* Fix for .lm_items - the content container inside stacks (its height is set with the stack header below) */
 mj-dashboard-viewer .lm_items {
     width: 100% !important;
-    height: calc(100% - 38px) !important; /* Account for header height (38px) */
     box-sizing: border-box !important;
     position: relative !important;
 }
@@ -317,118 +1295,202 @@ mj-dashboard-viewer .lm_item_container {
     background: var(--mj-bg-surface) !important;
 }
 
-/* Tab header styling */
-mj-dashboard-viewer .lm_header {
-    height: 38px !important;
-    padding-top: 2px !important;
-    padding-left: 4px !important;
-    background: var(--mj-bg-surface-card) !important;
+/* ===== Golden Layout: part tabs and part buttons =====
+   The shell's tab-container and theme rules reach this nested layout. These selectors add
+   .dashboard-viewer to outrank them, with !important where those rules use it. */
+
+/* Stack header: tab track on the left, part buttons on the right (DASHBOARD_STACK_HEADER_HEIGHT) */
+mj-dashboard-viewer .dashboard-viewer .lm_header {
+    display: block !important;
+    height: 44px !important;
+    max-height: none !important;            /* shell.component.css caps nested headers at 40px */
+    padding: 0 !important;
+    background: var(--mj-bg-surface) !important;
     border-bottom: 1px solid var(--mj-border-default) !important;
     overflow: visible !important;
     box-sizing: border-box !important;
+    z-index: auto;                          /* no stacking context, so the tab dropdown list can rise above the part */
+}
+mj-dashboard-viewer .dashboard-viewer .lm_items {
+    height: calc(100% - 44px) !important;
 }
 
-mj-dashboard-viewer .lm_tabs {
-    height: 36px !important;
+/* The tab track, styled like mj-tab-nav. Golden Layout counts each tab's width and right margin; the rest of the
+   spacing beside the tabs is DASHBOARD_TAB_CONTROL_OFFSET (78px): the track's 12px inset, 1px borders and 4px left
+   padding, an 8px gap, the 34px tab dropdown button and its 6px gap, and the controls' 12px inset. */
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tabs {
+    top: 5px !important;
+    left: var(--mj-space-3) !important;
+    right: auto !important;                 /* shell sets left:0; right:0; overflow-x:auto */
+    height: auto !important;
+    overflow: visible !important;
+    padding: var(--mj-space-1) 0 var(--mj-space-1) var(--mj-space-1);   /* the last tab's margin closes the right side */
+    background: var(--mj-bg-surface-card);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-lg);
 }
-
-/* Hide Golden Layout window controls (popout, maximize) */
-mj-dashboard-viewer .lm_controls {
-    display: none !important;
-}
-
-/* Tab styling */
-mj-dashboard-viewer .lm_header .lm_tab {
-    padding: 0 16px 0 28px !important; /* Extra left padding for icon */
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tab {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: var(--mj-space-2) !important;
+    flex: 0 0 auto !important;
+    height: auto !important;
+    margin: 0 var(--mj-space-1) 0 0 !important;
+    padding: 4px var(--mj-space-3) !important;
+    font-family: inherit !important;
     font-size: 13px !important;
-    height: 35px !important;
-    line-height: 35px !important;
-    box-sizing: border-box !important;
-    cursor: pointer !important;
-    user-select: none !important;
+    font-weight: 500 !important;
+    line-height: 1.2 !important;
+    color: var(--mj-text-secondary) !important;
     background: transparent !important;
     border: none !important;
-    border-bottom: 1px solid var(--mj-border-default) !important;
-    transition: all 0.15s ease !important;
-    position: relative !important;
-    z-index: 1 !important;
-    margin-right: 1px !important;
+    border-radius: var(--mj-radius-md) !important;
+    box-shadow: none !important;
+    cursor: pointer !important;
+    transition: background-color var(--mj-transition-fast), color var(--mj-transition-fast) !important;
 }
-
-mj-dashboard-viewer .lm_header .lm_tab:hover {
-    background: var(--mj-bg-surface-sunken) !important;
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tab::after { content: none !important; }  /* shell pipe separators */
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tab:hover:not(.lm_active) {
+    background: color-mix(in srgb, var(--mj-bg-surface) 70%, transparent) !important;
+    color: var(--mj-text-primary) !important;
 }
-
-mj-dashboard-viewer .lm_header .lm_tab.lm_active {
+/* The shell's active tab rule is as specific as the tab rule above, so the tab's box is repeated here */
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tab.lm_active {
+    height: auto !important;
+    margin: 0 var(--mj-space-1) 0 0 !important;
+    border: none !important;
+    border-radius: var(--mj-radius-md) !important;
     background: var(--mj-bg-surface) !important;
-    height: 36px !important;
-    margin-bottom: -1px !important;
-    margin-right: 0 !important;
-    border: 1px solid var(--mj-border-default) !important;
-    border-bottom-color: var(--mj-bg-surface) !important;
-    border-radius: 4px 4px 0 0 !important;
-    z-index: 2 !important;
-}
-
-mj-dashboard-viewer .lm_title {
-    cursor: pointer !important;
-    user-select: none !important;
-}
-
-/* Panel icon styling - icon is direct child of .lm_tab to preserve GL's drag/drop */
-/* Positioned absolutely in the left padding area so it doesn't affect GL's title structure */
-mj-dashboard-viewer .lm_header .lm_tab .panel-icon {
-    position: absolute !important;
-    left: 10px !important;
-    top: 50% !important;
-    transform: translateY(-30%) !important;
-    font-family: "Font Awesome 6 Free", "Font Awesome 6 Pro", "Font Awesome 5 Free", "Font Awesome 5 Pro", FontAwesome !important;
-    font-weight: 900 !important; /* Required for solid icons */
-    font-size: 12px !important;
     color: var(--mj-brand-primary) !important;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
+    box-shadow: var(--mj-shadow-sm) !important;
+}
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tab:focus-visible {
+    outline: 2px solid var(--mj-border-focus) !important;
+    outline-offset: -2px !important;
+}
+mj-dashboard-viewer .dashboard-viewer.editing .lm_header .lm_tab { cursor: grab !important; }
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_title {
+    cursor: inherit !important;
+    line-height: normal !important;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tab .panel-icon {   /* the part's icon */
+    position: static !important;
+    width: auto !important;
+    height: auto !important;
+    transform: none !important;
+    font-size: 13px !important;
+    color: inherit !important;
 }
 
-mj-dashboard-viewer .lm_close_tab {
-    position: absolute !important;
-    right: 4px !important;
-    top: 50% !important;
-    transform: translateY(-50%) !important;
-    width: 16px !important;
-    height: 16px !important;
-    cursor: pointer !important;
-    opacity: 0 !important;
-    transition: all 0.15s ease !important;
+/* Parts are removed only through Remove (with a confirmation): hide GL's close buttons */
+mj-dashboard-viewer .dashboard-viewer .lm_close_tab,
+mj-dashboard-viewer .dashboard-viewer .lm_controls .lm_close,
+mj-dashboard-viewer .dashboard-viewer .lm_controls .lm_popout,
+mj-dashboard-viewer .dashboard-viewer .lm_controls .lm_maximise { display: none !important; }
+
+/* Part buttons (Edit part, Remove) in the header's controls area */
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_controls {
+    top: 0 !important;
+    bottom: 0 !important;
+    right: var(--mj-space-3) !important;
+    z-index: 3;                  /* above tabs that run into it (the shell gives tabs 1 and 2), under the tab dropdown list */
+    align-items: center;
+    gap: 6px;
+}
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_controls > .dashboard-stack-actions {
+    display: flex !important;
+    align-items: center;
+    gap: 6px;
+    width: auto !important;      /* GL base: .lm_controls > * is 18x18 and floats */
+    height: auto !important;
+    float: none !important;
+    opacity: 1 !important;       /* MJ theme: .lm_controls > * is at 0.6 */
+    cursor: default !important;
 }
 
-mj-dashboard-viewer .lm_header .lm_tab:hover .lm_close_tab {
-    opacity: 0.7 !important;
+/* Golden Layout's tab dropdown button, sized like the part buttons and placed left of them. It sits outside the
+   controls' measured width, because Golden Layout shows it only after it measures the tabs. Golden Layout shows
+   and hides it with an inline display, so display here carries no !important. */
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_controls > .lm_tabdropdown {
+    display: inline-flex;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 100%;
+    margin: auto 6px auto 0;
+    width: 32px !important;      /* GL base: .lm_controls > * is 18x18 and floats */
+    height: 32px !important;
+    float: none !important;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid transparent;
+    border-radius: var(--mj-radius-md);
+    color: var(--mj-text-secondary);
+    opacity: 1 !important;       /* MJ theme: .lm_controls > * is at 0.6 */
+    cursor: pointer;
+}
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_controls > .lm_tabdropdown:hover {
+    background-color: var(--mj-bg-surface-hover);
+    color: var(--mj-text-primary);
+}
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_controls > .lm_tabdropdown::before {
+    content: '\f078';            /* chevron-down, in place of GL's border triangle */
+    width: auto;
+    height: auto;
+    border: none;
+    font-family: 'Font Awesome 6 Free';
+    font-weight: 900;
+    font-size: 12px;
+    line-height: 1;
+    color: inherit;
 }
 
-mj-dashboard-viewer .lm_close_tab:hover {
-    opacity: 1 !important;
-    color: var(--mj-status-error) !important;
+/* Tabs that do not fit: Golden Layout's tab dropdown list, as a menu below the header. Golden Layout shows and
+   hides it with an inline display, so display here carries no !important. */
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tabdropdown_list {
+    display: flex;
+    flex-direction: column;
+    top: calc(100% + var(--mj-space-1));
+    right: var(--mj-space-3);
+    z-index: var(--mj-z-dropdown);
+    min-width: 200px;
+    max-height: 290px;
+    overflow-y: auto;
+    padding: var(--mj-space-1);
+    background: var(--mj-bg-surface-elevated);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+    box-shadow: var(--mj-shadow-md);
+}
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tabdropdown_list .lm_tab {
+    display: flex !important;
+    margin: 0 !important;
+    padding: 6px var(--mj-space-2) !important;
+    border-radius: var(--mj-radius-sm) !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tabdropdown_list .lm_tab:hover:not(.lm_active) {
+    background: var(--mj-bg-surface-hover) !important;
+}
+mj-dashboard-viewer .dashboard-viewer .lm_header .lm_tabdropdown_list .lm_title {
+    width: auto;                 /* GL base: 100px */
 }
 
-/* Add padding for close button when editing */
-mj-dashboard-viewer .dashboard-viewer.editing .lm_header .lm_tab {
-    padding-right: 24px !important;
+/* Each stack (a panel of part tabs) is a card */
+mj-dashboard-viewer .dashboard-viewer .lm_stack {
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default) !important;
+    border-radius: var(--mj-radius-lg);
 }
 
 /* ========================================
    View Mode (Not Editing) - Lock Layout
    ======================================== */
-
-/* Hide close buttons on tabs when not editing */
-mj-dashboard-viewer .dashboard-viewer:not(.editing) .lm_close_tab {
-    display: none !important;
-}
-
-/* Remove extra padding for close button when not editing */
-mj-dashboard-viewer .dashboard-viewer:not(.editing) .lm_header .lm_tab {
-    padding-right: 16px !important;
-}
 
 /* Disable splitter dragging when not editing */
 mj-dashboard-viewer .dashboard-viewer:not(.editing) .lm_splitter {

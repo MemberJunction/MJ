@@ -95,7 +95,7 @@ export class ComponentErrorAnalyzer {
    * @param errors Array of error messages
    * @returns Array of failed component names
    */
-  static identifyFailedComponents(errors: string[]): string[] {
+  static IdentifyFailedComponents(errors: string[]): string[] {
     const failedComponents = new Set<string>();
     
     for (const error of errors) {
@@ -106,12 +106,17 @@ export class ComponentErrorAnalyzer {
     return Array.from(failedComponents);
   }
 
+  /** @deprecated Use {@link IdentifyFailedComponents}. */
+  static identifyFailedComponents(errors: string[]): string[] {
+    return this.IdentifyFailedComponents(errors);
+  }
+
   /**
    * Analyzes errors and returns detailed information about failures
    * @param errors Array of error messages
    * @returns Array of detailed failure information
    */
-  static analyzeComponentErrors(errors: string[]): FailedComponentInfo[] {
+  static AnalyzeComponentErrors(errors: string[]): FailedComponentInfo[] {
     const failures: FailedComponentInfo[] = [];
     
     for (const error of errors) {
@@ -129,6 +134,11 @@ export class ComponentErrorAnalyzer {
     });
     
     return Array.from(uniqueFailures.values());
+  }
+
+  /** @deprecated Use {@link AnalyzeComponentErrors}. */
+  static analyzeComponentErrors(errors: string[]): FailedComponentInfo[] {
+    return this.AnalyzeComponentErrors(errors);
   }
 
   /**
@@ -270,13 +280,38 @@ export class ComponentErrorAnalyzer {
   }
 
   /**
+   * The text of the first non-empty `(at …)` group, up to the next `)`. Same result as
+   * `/\(at ([^)]+)\)/`, found by index: that regex rescans to the next `)` from every `(at `, which is
+   * quadratic on a message full of unclosed groups (CodeQL js/polynomial-redos). The next `)` is
+   * remembered across openings.
+   */
+  private static extractAtLocation(error: string): string | undefined {
+    let close = -1;
+    let open = error.indexOf('(at ');
+    while (open !== -1) {
+      const start = open + 4;
+      if (close < start) {
+        close = error.indexOf(')', start);
+        if (close === -1) {
+          return undefined;
+        }
+      }
+      if (close > start) {
+        return error.slice(start, close);
+      }
+      open = error.indexOf('(at ', open + 1);
+    }
+    return undefined;
+  }
+
+  /**
    * Extract additional context from error
    */
   private static extractContext(error: string): string | undefined {
     // Extract file names or additional context
-    const fileMatch = error.match(/\(at ([^)]+)\)/);
-    if (fileMatch) {
-      return fileMatch[1];
+    const location = this.extractAtLocation(error);
+    if (location !== undefined) {
+      return location;
     }
     
     // Extract "created by" information
@@ -291,7 +326,7 @@ export class ComponentErrorAnalyzer {
   /**
    * Format error analysis results for logging
    */
-  static formatAnalysisResults(failures: FailedComponentInfo[]): string {
+  static FormatAnalysisResults(failures: FailedComponentInfo[]): string {
     if (failures.length === 0) {
       return 'No component failures detected';
     }
@@ -311,5 +346,10 @@ export class ComponentErrorAnalyzer {
     });
     
     return result;
+  }
+
+  /** @deprecated Use {@link FormatAnalysisResults}. */
+  static formatAnalysisResults(failures: FailedComponentInfo[]): string {
+    return this.FormatAnalysisResults(failures);
   }
 }

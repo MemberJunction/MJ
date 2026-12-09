@@ -1,0 +1,38 @@
+{
+  "model": "Gemini 4 Hydrogen",
+  "vendor": "Google",
+  "effortLevel": "low",
+  "effortLevelValue": 20,
+  "aiConfiguration": "Canon Extraction Draft",
+  "recordedAt": "2026-12-02T19:36:03.310Z",
+  "promptName": "Graph Concept Extraction",
+  "templatePath": "metadata/prompts/templates/knowledge-hub/graph-concept-extraction.template.md",
+  "templateSha256": "65e3c6f98f096260b830b72d98231a880578aea487fa001bd89aa02e4c04269b",
+  "recorder": "packages/TestingFramework/integration-test-suite/rigs/record-sg5-graph-extraction.ts",
+  "inputs": "SG5 (IT162) checkSg5ContentPipelineGraphStage inputs, run through GraphStage → ManagedPromptConceptSynthesizer → AIPromptRunner",
+  "totalCostUSD": 0.006146550000000001,
+  "sections": {
+    "CHK-BYLAWS-101": {
+      "rawText": "{\"concepts\":[{\"name\":\"Dues Grace Period Policy\",\"conceptType\":\"Policy\",\"description\":\"A policy under the Association Bylaws that grants 60 days past the due date before suspension.\",\"specification\":\"Grants 60 days past due date before suspension.\",\"synonyms\":[],\"parentConceptName\":\"Membership Governance\",\"confidence\":0.95}],\"edges\":[{\"sourceName\":\"Dues Grace Period Policy\",\"sourceEntityName\":\"MJ: Graph Concepts\",\"edgeTypeName\":\"SourcedFrom\",\"targetName\":\"section:current\",\"targetEntityName\":\"MJ: Content Item Chunks\",\"targetRecordId\":\"section:current\",\"weight\":1.0,\"confidence\":0.95,\"description\":\"Dues Grace Period Policy is substantiated by the current document section.\"},{\"sourceName\":\"item:current\",\"sourceEntityName\":\"MJ: Content Items\",\"sourceRecordId\":\"item:current\",\"edgeTypeName\":\"Mentions\",\"targetName\":\"Dues Grace Period Policy\",\"targetEntityName\":\"MJ: Graph Concepts\",\"weight\":1.0,\"confidence\":0.95,\"description\":\"The document item mentions Dues Grace Period Policy.\"},{\"sourceName\":\"Membership Governance\",\"sourceEntityName\":\"MJ: Graph Concepts\",\"edgeTypeName\":\"BroaderThan\",\"targetName\":\"Dues Grace Period Policy\",\"targetEntityName\":\"MJ: Graph Concepts\",\"weight\":1.0,\"confidence\":0.9,\"description\":\"Membership Governance is the broader domain for Dues Grace Period Policy.\"}]}",
+      "promptRunID": "01C6873E-3B47-4269-AF39-03C9C61D3809",
+      "renderedPromptSha256": "522322b96f5aa73d964d646abd935c0b6a7069393a69bca5c6f830497aa79433",
+      "renderedPromptSource": "prompt run messages (matched the template render)",
+      "usage": {
+        "promptTokens": 2244,
+        "completionTokens": 879
+      },
+      "costUSD": 0.002592
+    },
+    "CHK-SOP-202": {
+      "rawText": "{\n  \"concepts\": [\n    {\n      \"name\": \"Dues Grace Period Policy\",\n      \"conceptType\": \"Policy\",\n      \"description\": \"In daily practice, the Dues Grace Period Policy grants 90 days past due date before suspension.\",\n      \"specification\": \"Grants 90 days past due date before suspension.\",\n      \"synonyms\": [],\n      \"parentConceptName\": \"Membership Governance\",\n      \"confidence\": 0.95\n    }\n  ],\n  \"edges\": [\n    {\n      \"sourceName\": \"Dues Grace Period Policy\",\n      \"sourceEntityName\": \"MJ: Graph Concepts\",\n      \"edgeTypeName\": \"SourcedFrom\",\n      \"targetName\": \"section:current\",\n      \"targetEntityName\": \"MJ: Content Item Chunks\",\n      \"targetRecordId\": \"section:current\",\n      \"weight\": 1.0,\n      \"confidence\": 0.95,\n      \"description\": \"The Dues Grace Period Policy is described in this document section.\"\n    },\n    {\n      \"sourceName\": \"item:current\",\n      \"sourceEntityName\": \"MJ: Content Items\",\n      \"sourceRecordId\": \"item:current\",\n      \"edgeTypeName\": \"Mentions\",\n      \"targetName\": \"Dues Grace Period Policy\",\n      \"targetEntityName\": \"MJ: Graph Concepts\",\n      \"weight\": 1.0,\n      \"confidence\": 0.95,\n      \"description\": \"The content item mentions the Dues Grace Period Policy.\"\n    },\n    {\n      \"sourceName\": \"Membership Governance\",\n      \"sourceEntityName\": \"MJ: Graph Concepts\",\n      \"edgeTypeName\": \"BroaderThan\",\n      \"targetName\": \"Dues Grace Period Policy\",\n      \"targetEntityName\": \"MJ: Graph Concepts\",\n      \"weight\": 1.0,\n      \"confidence\": 0.9,\n      \"description\": \"Membership Governance is the broader domain encompassing the Dues Grace Period Policy.\"\n    },\n    {\n      \"sourceName\": \"Dues Grace Period Policy\",\n      \"sourceEntityName\": \"MJ: Graph Concepts\",\n      \"edgeTypeName\": \"Contradicts\",\n      \"targetName\": \"section:current\",\n      \"targetEntityName\": \"MJ: Content Item Chunks\",\n      \"targetRecordId\": \"section:current\",\n      \"weight\": 1.0,\n      \"confidence\": 0.98,\n      \"description\": \"The existing Bylaws-tier Dues Grace Period Policy specifies 60 days past the due date before suspension, which contradicts this section's statement of 90 days.\"\n    }\n  ]\n}",
+      "promptRunID": "256D364A-9EB0-4B39-9C2A-D2F794BB86C7",
+      "renderedPromptSha256": "c571da8bd502ba91d4fbd55b0a3c4c3a2cdd290e94a8835ffee612d7eaa6938b",
+      "renderedPromptSource": "prompt run messages (matched the template render)",
+      "usage": {
+        "promptTokens": 2303,
+        "completionTokens": 1399
+      },
+      "costUSD": 0.00355455
+    }
+  }
+}

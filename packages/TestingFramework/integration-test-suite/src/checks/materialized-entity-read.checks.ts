@@ -17,14 +17,14 @@
  *
  * The materialization only affects reads that explicitly pass `DataSource:'Materialized'` (default Live reads of
  * `MJ: Task Types` are untouched), and the fixture is short-lived + self-cleaning, so it does not perturb other tests.
- * SQL-Server only (raw fabrication via `ctx.Pool`); skips (skip-as-pass) when no mssql pool is present.
+ * SQL-Server only (raw fabrication via `ctx.Pool`); the checks skip when no mssql pool is present.
  */
 import { randomUUID } from 'node:crypto';
-import { RunView, Metadata, LogError } from '@memberjunction/core';
+import { DatabaseProviderBase, RunView, Metadata, LogError } from '@memberjunction/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import type { MJMaterializedResultEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
-import { Assert, AssertEqual } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, SkipCheck } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
@@ -50,11 +50,13 @@ function requireFixtures(): EntityReadFixtures {
     return fixtures;
 }
 
-export async function createEntityReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
-    if (!ctx.Pool) {
-        console.log(`      → materialized-entity-read SKIPPED (no assertions will run): no mssql pool on this run path — snapshot fabrication is T-SQL only`);
+export async function CreateEntityReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
+    if (!(ctx.Provider instanceof DatabaseProviderBase)) {
+        console.log(`      → materialized-entity-read SKIPPED (no assertions will run): no database provider on this run path — snapshot fabrication requires server transport`);
         return;
     }
+    const dbProvider = ctx.Provider;
+    const isPg = dbProvider.PlatformKey === 'postgresql';
     const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
     const entity = md.EntityByName(TARGET_ENTITY);
     if (!entity) {
@@ -73,10 +75,12 @@ export async function createEntityReadFixtures(ctx: IntegrationCheckContext): Pr
 
     // Fabricate the snapshot for the entity's base view: only the columns the checks read (ID + Name), plus the
     // sentinel row (a Name absent from the live view). resolveEffectiveBaseView redirects the read here.
-    await ctx.Pool.request().query(
-        `CREATE TABLE [${schema}].[${matObject}] (ID UNIQUEIDENTIFIER NULL, Name NVARCHAR(500) NULL);` +
-        `INSERT INTO [${schema}].[${matObject}] (ID, Name) VALUES ('${sentinelID}', N'${sentinel}');`
-    );
+    const ddlSql = isPg
+        ? `CREATE TABLE "${schema}"."${matObject}" ("ID" UUID NULL, "Name" VARCHAR(500) NULL); ` +
+          `INSERT INTO "${schema}"."${matObject}" ("ID", "Name") VALUES ('${sentinelID}', '${sentinel}');`
+        : `CREATE TABLE [${schema}].[${matObject}] (ID UNIQUEIDENTIFIER NULL, Name NVARCHAR(500) NULL);` +
+          `INSERT INTO [${schema}].[${matObject}] (ID, Name) VALUES ('${sentinelID}', N'${sentinel}');`;
+    await dbProvider.ExecuteSQL(ddlSql, undefined, { isMutation: true, description: 'EMR: fabricate entity snapshot table' }, ctx.User);
 
     const mr = await md.GetEntityObject<MJMaterializedResultEntity>('MJ: Materialized Results', ctx.User);
     mr.SourceType = 'EntityBaseView';
@@ -91,10 +95,18 @@ export async function createEntityReadFixtures(ctx: IntegrationCheckContext): Pr
     fixtures.MaterializedResult = mr;
 }
 
-export async function teardownEntityReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
+/** @deprecated Use {@link CreateEntityReadFixtures}. */
+export async function createEntityReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
+    return CreateEntityReadFixtures(ctx);
+}
+
+export async function TeardownEntityReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
     try {
-        if (fixtures && ctx.Pool) {
-            await ctx.Pool.request().query(`IF OBJECT_ID('[${fixtures.Schema}].[${fixtures.MatObject}]', 'U') IS NOT NULL DROP TABLE [${fixtures.Schema}].[${fixtures.MatObject}];`);
+        if (fixtures && ctx.Provider instanceof DatabaseProviderBase) {
+            const dropSql = ctx.Provider.PlatformKey === 'postgresql'
+                ? `DROP TABLE IF EXISTS "${fixtures.Schema}"."${fixtures.MatObject}";`
+                : `IF OBJECT_ID('[${fixtures.Schema}].[${fixtures.MatObject}]', 'U') IS NOT NULL DROP TABLE [${fixtures.Schema}].[${fixtures.MatObject}];`;
+            await ctx.Provider.ExecuteSQL(dropSql, undefined, { isMutation: true, description: 'EMR: drop entity snapshot table' }, ctx.User);
         }
         if (fixtures?.MaterializedResult?.IsSaved) {
             try { await fixtures.MaterializedResult.Delete(); } catch (e) { LogError(`materialized-entity-read teardown (MR): ${e instanceof Error ? e.message : String(e)}`); }
@@ -102,6 +114,11 @@ export async function teardownEntityReadFixtures(ctx: IntegrationCheckContext): 
     } finally {
         fixtures = undefined;
     }
+}
+
+/** @deprecated Use {@link TeardownEntityReadFixtures}. */
+export async function teardownEntityReadFixtures(ctx: IntegrationCheckContext): Promise<void> {
+    return TeardownEntityReadFixtures(ctx);
 }
 
 /** Read the target entity with the given DataSource, filtered to the sentinel row. */
@@ -122,7 +139,7 @@ export const MaterializedEntityReadChecks: NamedCheck[] = [
         Id: 'materialized-entity-read.EMR1',
         Name: 'EMR1: RunView(DataSource:Materialized) on an entity is served FROM THE SNAPSHOT — returns the snapshot-only sentinel row',
         Fn: async (ctx): Promise<void> => {
-            if (!fixtures) { console.warn('  ⚠ materialized-entity-read.EMR1 SKIPPED — no fixtures (no mssql pool / entity absent).'); return; }
+            if (!fixtures) { SkipCheck(`no fixtures: no mssql pool on this run path (snapshot fabrication is T-SQL only, SQL Server server transport) or entity '${TARGET_ENTITY}' absent`); }
             const { SentinelID } = requireFixtures();
             const res = await readSentinel(ctx, 'Materialized');
             Assert(res.Success, `materialized RunView must succeed: ${res.ErrorMessage}`);
@@ -137,7 +154,7 @@ export const MaterializedEntityReadChecks: NamedCheck[] = [
         Id: 'materialized-entity-read.EMR2',
         Name: 'EMR2 (negative control): the SAME RunView read Live returns the sentinel nowhere',
         Fn: async (ctx): Promise<void> => {
-            if (!fixtures) { console.warn('  ⚠ materialized-entity-read.EMR2 SKIPPED — no fixtures (no mssql pool / entity absent).'); return; }
+            if (!fixtures) { SkipCheck(`no fixtures: no mssql pool on this run path (snapshot fabrication is T-SQL only, SQL Server server transport) or entity '${TARGET_ENTITY}' absent`); }
             const res = await readSentinel(ctx, 'Live');
             Assert(res.Success, `live RunView must succeed: ${res.ErrorMessage}`);
             AssertEqual(res.Results?.length ?? -1, 0, 'EMR2: the sentinel exists ONLY in the snapshot, so a Live read of the entity must not return it — this attributes EMR1 to the snapshot');
@@ -150,6 +167,6 @@ for (const check of MaterializedEntityReadChecks) {
 }
 
 IntegrationCheckRegistry.Instance.RegisterLifecycle('materialized-entity-read', {
-    Setup: async (ctx) => { await createEntityReadFixtures(ctx); },
-    Teardown: async (ctx) => { await teardownEntityReadFixtures(ctx); },
+    Setup: async (ctx) => { await CreateEntityReadFixtures(ctx); },
+    Teardown: async (ctx) => { await TeardownEntityReadFixtures(ctx); },
 });

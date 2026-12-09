@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { InsertRule } from '../rules/InsertRule.js';
-import { createConversionContext } from '../rules/types.js';
+import { CreateConversionContext } from '../rules/types.js';
 
 const rule = new InsertRule();
-const context = createConversionContext('tsql', 'postgres');
+const context = CreateConversionContext('tsql', 'postgres');
 
 function convert(sql: string): string {
   return rule.PostProcess!(sql, sql, context);
@@ -31,14 +31,14 @@ describe('InsertRule', () => {
    */
   describe('schema substitution ($-expansion, #3171)', () => {
     it('keeps the $1 back-reference working for a normal schema', () => {
-      const ctx = createConversionContext('tsql', 'postgres');
+      const ctx = CreateConversionContext('tsql', 'postgres');
       ctx.Schema = '__mj';
       const out = rule.PostProcess!('INSERT INTO __mj.vwUsers VALUES (1)', '', ctx);
       expect(out).toContain('__mj."vwUsers"');
     });
 
     it('does not expand a $-sequence in the configured schema name', () => {
-      const ctx = createConversionContext('tsql', 'postgres');
+      const ctx = CreateConversionContext('tsql', 'postgres');
       ctx.Schema = 'a$&b';
       const out = rule.PostProcess!('INSERT INTO a$&b.vwUsers VALUES (1)', '', ctx);
       // The schema must appear literally, never with the match spliced into it.
@@ -316,5 +316,130 @@ JOIN (SELECT ID, 1 AS rn FROM [__mj].[ConversationDetail]) x ON x.ID = cd.ID`;
       expect(result).toContain("'__mj_UpdatedAt'");
       expect(result).not.toContain("'\"__mj_UpdatedAt\"'");
     });
+  });
+});
+
+// Issue #5838: the regex passes rewrote text inside string literals. A stored query or a
+// description is data and must reach PostgreSQL unchanged; the code around it still converts.
+describe('InsertRule — string literals pass through unchanged (issue #5838)', () => {
+  it('keeps ISNULL, LEN, GETDATE() and N-prefixes inside a literal byte for byte', () => {
+    const literal = "'SELECT ISNULL(a, 0), LEN(b), GETDATE(), N''x'' FROM t'";
+    const out = convert(`INSERT INTO [__mj].[Query] ([ID], [SQL]) VALUES (NEWID(), N${literal})`);
+    expect(out).toContain(literal);
+    expect(out).toContain('gen_random_uuid()');
+  });
+
+  it('keeps a schema.Name reference inside a literal unquoted', () => {
+    const out = convert("UPDATE [__mj].[Entity] SET [Description] = N'Uses __mj.User and GETDATE()' WHERE ISNULL([Name], '') = 'x'");
+    expect(out).toContain("'Uses __mj.User and GETDATE()'");
+    expect(out).toContain("COALESCE(");
+  });
+
+  it('still converts the same functions in code', () => {
+    const out = convert("UPDATE [__mj].[Entity] SET [Name] = ISNULL([Name], N'') WHERE LEN([Name]) > 0");
+    expect(out).toContain('COALESCE(');
+    expect(out).toContain('LENGTH(');
+    expect(out).not.toMatch(/\bISNULL\b|\bLEN\(/);
+  });
+});
+
+// Issue #3166: PostgreSQL cannot DELETE FROM a CTE. The single-table dedup form deletes from the
+// base table by ctid; any other shape is a counted gap rather than a silent pass-through.
+describe('InsertRule — DELETE through a CTE (issue #3166)', () => {
+  it('rewrites the ROW_NUMBER dedup form to a ctid delete on the base table', () => {
+    const out = convert(';WITH d AS (SELECT ID, ROW_NUMBER() OVER (PARTITION BY Name ORDER BY ID) AS rn FROM [__mj].[Foo]) DELETE FROM d WHERE rn > 1;');
+    expect(out.trim()).toBe(
+      'WITH d AS (SELECT ctid AS mj_ctid, "ID", ROW_NUMBER() OVER (PARTITION BY "Name" ORDER BY "ID") AS rn FROM __mj."Foo") ' +
+      'DELETE FROM __mj."Foo" WHERE ctid IN (SELECT mj_ctid FROM d WHERE rn > 1);'
+    );
+  });
+
+  it('keeps leading blank and comment lines above the rewritten delete', () => {
+    const out = convert('-- dedup\n\n  -- second note\n;WITH d AS (SELECT ID, ROW_NUMBER() OVER (PARTITION BY Name ORDER BY ID) AS rn FROM [__mj].[Foo]) DELETE FROM d WHERE rn > 1;');
+    expect(out).toContain('-- dedup\n\n  -- second note\nWITH d AS (SELECT ctid AS mj_ctid,');
+    expect(out).toContain('DELETE FROM __mj."Foo" WHERE ctid IN (SELECT mj_ctid FROM d WHERE rn > 1);');
+  });
+
+  it('qualifies ctid with the table alias', () => {
+    const out = convert('WITH d AS (SELECT f.ID, ROW_NUMBER() OVER (PARTITION BY f.Name ORDER BY f.ID) AS rn FROM [__mj].[Foo] f) DELETE FROM d WHERE rn > 1');
+    expect(out).toContain('SELECT f.ctid AS mj_ctid,');
+    expect(out).toContain('DELETE FROM __mj."Foo" WHERE ctid IN (SELECT mj_ctid FROM d WHERE rn > 1)');
+  });
+
+  it('turns a CTE over a join into a counted gap', () => {
+    const out = convert('WITH d AS (SELECT f.ID FROM __mj.Foo f INNER JOIN __mj.Bar b ON b.ID = f.BarID) DELETE FROM d');
+    expect(out).toContain('-- NEEDS HAND AUTHORING: DELETE FROM CTE');
+    expect(out).not.toMatch(/^DELETE/m);
+  });
+
+  it('leaves a DELETE that only reads a CTE alone', () => {
+    const out = convert('WITH d AS (SELECT ID FROM __mj.Bar) DELETE FROM __mj.Foo WHERE ID IN (SELECT ID FROM d)');
+    expect(out).not.toContain('ctid');
+    expect(out).toContain('DELETE FROM __mj."Foo"');
+  });
+});
+
+describe('InsertRule — DELETE through a CTE inside a larger batch (issue #3166)', () => {
+  it('rewrites the DELETE after leading comments and keeps the statements that follow it', () => {
+    const sql = [
+      '-- 1. Remove duplicate memberships',
+      'WITH NumberedDupes AS (',
+      '    SELECT ID, ROW_NUMBER() OVER (PARTITION BY ListID, RecordID ORDER BY ID) AS RowNum',
+      '    FROM [__mj].[ListDetail]',
+      ')',
+      'DELETE FROM NumberedDupes WHERE RowNum > 1;',
+      '',
+      "UPDATE [__mj].[ListDetail] SET [Status] = 'Active' WHERE [Status] IS NULL;",
+    ].join('\n');
+    const out = convert(sql);
+    expect(out).toMatch(/^-- 1\. Remove duplicate memberships/);
+    expect(out).toContain('DELETE FROM __mj."ListDetail" WHERE ctid IN (SELECT mj_ctid FROM "NumberedDupes" WHERE "RowNum" > 1);');
+    expect(out).toContain(`UPDATE __mj."ListDetail" SET "Status" = 'Active'`);
+  });
+});
+
+describe('InsertRule — V202611271804 JSON_MODIFY / JSON_QUERY / ISJSON backfill UPDATE', () => {
+  it('transpiles the exact V202611271804 derived-agent SearchScopeAccess backfill UPDATE to valid PostgreSQL jsonb_set', () => {
+    const sql = [
+      'UPDATE a',
+      'SET a.[Configuration] = CASE',
+      "    WHEN a.[Configuration] IS NULL OR LTRIM(RTRIM(a.[Configuration])) = N''",
+      '        THEN N\'{"scope":{"searchScopeAccess":"None"}}\'',
+      '    WHEN ISJSON(a.[Configuration]) = 1',
+      "        AND JSON_VALUE(a.[Configuration], '$.scope.searchScopeAccess') IS NULL",
+      '        THEN JSON_MODIFY(',
+      '            CASE',
+      "                WHEN JSON_QUERY(a.[Configuration], '$.scope') IS NULL",
+      "                    THEN JSON_MODIFY(a.[Configuration], '$.scope', JSON_QUERY(N'{}'))",
+      '                ELSE a.[Configuration]',
+      '            END,',
+      "            '$.scope.searchScopeAccess',",
+      "            N'None'",
+      '        )',
+      '    ELSE a.[Configuration]',
+      'END',
+      'FROM [__mj].[AIAgent] a',
+      'WHERE a.[BaseAgentID] IS NOT NULL',
+      "  AND COALESCE(a.[InstantiationMode], N'None') = N'None'",
+      "  AND a.[SearchScopeAccess] = N'None';",
+    ].join('\n');
+
+    const out = convert(sql);
+
+    // Zero unconverted T-SQL JSON functions
+    expect(out).not.toMatch(/\bJSON_MODIFY\s*\(/i);
+    expect(out).not.toMatch(/\bJSON_QUERY\s*\(/i);
+    expect(out).not.toMatch(/\bJSON_VALUE\s*\(/i);
+    expect(out).not.toMatch(/\bISJSON\s*\(/i);
+
+    // Valid PostgreSQL UPDATE ... AS alias + jsonb_set + IS JSON + ::text CASE branch parity
+    expect(out).toContain('UPDATE __mj."AIAgent" AS a');
+    expect(out).toContain('("Configuration") IS JSON');
+    expect(out).toContain(`("Configuration")::jsonb #>> '{scope,searchScopeAccess}' IS NULL`);
+    expect(out).toContain(`("Configuration")::jsonb -> 'scope' IS NULL`);
+    expect(out).toContain(`jsonb_set(("Configuration")::jsonb, '{scope}', ('{}')::jsonb, true)::text`);
+    expect(out).toContain(`'{scope,searchScopeAccess}', to_jsonb('None'::text), true)::text`);
+    expect(out).toContain('WHERE a."BaseAgentID" IS NOT NULL');
+    expect(out).not.toContain('FROM __mj."AIAgent"');
   });
 });

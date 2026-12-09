@@ -80,6 +80,39 @@ Migration `V202604260056__v5.30.x__Memory_Consolidation_Schema.sql` adds five co
 
 Server-side persistence and vector-store invariant maintenance for these fields lives in [`@memberjunction/core-entities-server`](../MJCoreEntitiesServer/README.md#mjaiagentnoteentityserver-v530x). The pipeline that produces them is documented in [`@memberjunction/ai-agents`](../AI/Agents/README.md#consolidation-pipeline) and [`specs/001-memory-consolidation/spec.md`](../../specs/001-memory-consolidation/spec.md).
 
+#### RecordArtifact Polymorphic Join Schema (v6.3.x+)
+
+Migration `V202611261235__v6.3.x__RecordArtifact_Schema.sql` adds `[__mj].[RecordArtifact]` (generated as `MJRecordArtifactEntity` for entity **`MJ: Record Artifacts`**) to attach one or more `MJ: Artifacts` documents to any MemberJunction entity record via a governed polymorphic foreign key (`EntityID` + `RecordID`, decorated with `EntityIDFieldName: 'EntityID'` in `metadata/entities/.polymorphic-fk-entity-fields.json`):
+
+| Column | Type | Purpose |
+|---|---|---|
+| `EntityID` | uniqueidentifier (FK → `Entity.ID`, NOT NULL) | Target host entity type |
+| `RecordID` | nvarchar(700) NOT NULL | Serialized primary key (compact URL segment) of the host record |
+| `ArtifactID` | uniqueidentifier (FK → `Artifact.ID`, NOT NULL) | Linked `MJ: Artifacts` document or asset |
+| `PinnedArtifactVersionID` | uniqueidentifier (FK → `ArtifactVersion.ID`, NULL) | Optional pin to a specific immutable artifact version |
+| `Role` | nvarchar(100) NOT NULL DEFAULT `'General'` | Semantic role (`General`, `Brief`, `Spec`, `Proposal`, etc.); non-null default ensures SQL Server and PostgreSQL uniqueness parity |
+| `Sequence` | int NOT NULL DEFAULT `0` | Display ordering for artifacts linked to the same host record |
+| `ContextDescription` | nvarchar(max) NULL | Optional context explaining why the artifact is linked |
+| `LinkedByUserID` | uniqueidentifier (FK → `User.ID`, NULL) | User who created the record-to-artifact link |
+
+Uniqueness is enforced across `(EntityID, RecordID, ArtifactID, Role)` (`UQ_RecordArtifact_Record_Artifact_Role`), with composite lookup index `IDX_RecordArtifact_Entity_Record (EntityID, RecordID, Sequence)` and full entity-deletion cleanup in `spDeleteEntityWithCoreDependencies`. See [`guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md`](../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) for the complete decision rubric and UI recipes.
+
+#### Canon & Semantic Graphs
+
+Core Semantic Graph and Canon governance entities, access providers, lifecycle adapters, lazy graph loading, and taxonomy importers live in `@memberjunction/core-entities` (see [`guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md`](../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) for the complete architecture guide):
+
+| Domain | Entities / Tables | Highlights |
+|---|---|---|
+| **Semantic Graph Substrate** | `MJ: Graph Types`, `MJ: Graph Concept Types`, `MJ: Graph Authority Tiers`, `MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edge Types`, `MJ: Graph Edge Type Endpoints`, `MJ: Graph Edge Providers`, `MJ: Graph Edges` | Configurable graph/concept/authority lookups, hierarchical concepts with `EffectiveFrom`/`EffectiveTo` windows and server-owned approval stamps, polymorphic edges (`SourceRecordID`/`TargetRecordID` decorated with `EntityField.EntityIDFieldName`), and composite lookup indexes `IX_GraphEdge_Graph_Status_Source` / `IX_GraphEdge_Graph_Status_Target` |
+| **Access, Scoping & Links** | `MJ: Graph Permissions` (`GraphPermission`), `MJ: Search Scope Graphs` (`SearchScopeGraph`), `MJ: Graph Decision Classes` (`GraphDecisionClass`), `MJ: Graph Links` (`GraphLink`), `MJ: Entity Indices` / `Fields` | Per-graph `None` / `Read` / `Use` / `Approve` grants with exclusive-arc `UserID`/`RoleID` indexes, governed `SearchScope` → `Graph` lane bindings, per-graph autonomy decision classes defaulting to `Review`, polymorphic record-to-graph links (`EntityField.EntityIDFieldName = 'EntityID'`), and database index metadata for weighted path ranking |
+| **Proposal Ledger & Provenance** | `MJ: AI Agent Note Sources` (`AIAgentNoteSource`), `MJ: AI Agent Learning Cycle Proposals` / `Sources`, `MJ: AI Agent Proposal Blind Reviews` (`AIAgentProposalBlindReview`), `MJ: AI Agent Context Items` (`AIAgentContextItem`) | Normalized note provenance DAG, single-path quarantine and verification ledger (`RecordCanonProposal`, `ApplyAutomaticProposalPromotion`, `ProcessExpiredProvisionalProposals`), server-only blind-holdout store for AI reviewer recommendations, and per-run/per-session context exposure and citation telemetry |
+| **Evaluations, Scorecards & Triggers** | `MJ: Graph Extraction Evaluation Runs` / `Items`, `MJ: Graph Scorecard Runs` / `Measures`, `MJ: Graph Metric Triggers` / `Events` | Prompt-run-attributed extraction evaluations, per-graph health scorecards and typed measures, and threshold-breach metric triggers with open-breach uniqueness (`UX_GraphMetricTrigEvt_OpenBreach`) and server-verified acknowledgement (`GraphAcknowledgeMetricTriggerEventOperation`) |
+
+- **Permission Provider (`GraphPermissionProvider`)**: Registered via `@RegisterClass(PermissionProviderBase, 'MJGraphPermissionProvider')` in `src/custom/PermissionProviders/GraphPermissionProvider.ts` and loaded automatically by `LoadPermissionProviders()`. Evaluates `MJ: Graph Permissions` grants for users and roles, mapping `PermissionLevel` (`None` / `Read` / `Use` / `Approve`) to normalized permission actions (`Read`, `Execute`, `Admin`) for the `Graph Permissions` permission domain (`DisplayOrder: 85`, `SupportedGranteeTypes: 'User,Role'`). `PermissionEngine` (`DOMAIN_TO_AUDIT_ENTITIES`, `PERMISSION_DOMAIN_ICONS`) includes `'Graph Permissions'` for cross-domain permission audits and UI icons.
+- **Canon Member Lifecycle Adapters & `StaleMemberPolicy` (`src/graph/canon-members/`)**: Pure read-model adapters unify Canon governance across all 11 Canon-eligible entity kinds (`QueryCanonMemberAdapter`, `ComponentCanonMemberAdapter`, `UserViewCanonMemberAdapter`, `DashboardCanonMemberAdapter`, `ActionCanonMemberAdapter`, `AISkillCanonMemberAdapter`, `AlternateBaseViewCanonMemberAdapter`, `GraphConceptCanonMemberAdapter`, `GraphEdgeCanonMemberAdapter`, `AIAgentNoteCanonMemberAdapter`, `AIAgentExampleCanonMemberAdapter`) via `CanonState` (`Draft | Proposed | Approved | Stale | Deprecated | Rejected`, exported as `CANON_STATES`). `CanonMemberAdapterRegistry` (`LoadCoreCanonMemberAdapters()`, `GetCoreOverrideViolations()`, `AssertNoCoreOverrides()`) locks built-in entity keys while allowing Open Apps to register adapters for custom entities. The four fingerprinted adapters (`MJ: Queries`, `MJ: Components`, `MJ: User Views`, `MJ: Dashboards`) compare live definition hashes against `ApprovedFingerprint` stamps (recording missing post-approval fingerprints server-side via `CanonFingerprintRecording` before comparison), and `ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy)` enforces the non-loosening `'Hide'` / `'Show With Warning'` ceiling without ever widening RLS, FLS, `UserCanRun`, or access-policy visibility.
+- **Lazy Per-Graph Loading (`GraphEngine`)**: `GraphEngine.Config()` loads small graph metadata tables only; concepts load on demand per graph via `EnsureGraphConceptsLoaded(graphId)` / `EnsureGraphsConceptsLoaded(graphIds)` with `IsGraphLoaded(graphId)`, `LoadedGraphIDs`, `ConceptsForGraph(graphId)`, `UnloadGraph(graphId)`, and keyset-paged stored edge queries.
+- **Taxonomy & Semantic-Model Importers (`src/graph/importers/`)**: `ICanonTaxonomyImporter` and `RunCanonTaxonomyImport` (dry-run by default, `'Awaiting Approval'` ledger entries proposing `Proposed` concepts/edges only, 5 MiB payload cap, `MJ: Graph Edge Type Endpoints` validation, `ClaimHash` rejection suppression) ship with built-in implementations for W3C SKOS (`SkosCanonImporter`), Portable Canon Bundles (`ExportCanonGraphBundle` / `CanonBundleImporter`), and Apache Ossie `0.1.1` (`ApacheOssieCanonImporter`).
+
 ### Extended Entity Classes
 
 Several entities require custom business logic beyond what CodeGen can generate. Extended classes use `@RegisterClass` to override the generated base class in MJ's class factory:
@@ -345,7 +378,7 @@ Every generated entity class provides:
 | `Workspaces` | User's workspaces |
 | `UserApplications` | Installed applications (sorted by sequence) |
 | `UserFavorites` | Favorited records (newest first) |
-| `UserRecordLogs` | Recent record access history |
+| `LoadRecentRecordLogs(maxItems, contextUser?)` | Query the user's recently opened records (newest first); not cached |
 | `UserSettings` | User settings key-value pairs |
 | `GetSetting(key)` | Get a setting value by key |
 | `SetSetting(key, value)` | Create or update a setting |
@@ -480,7 +513,7 @@ Source: [`src/engines/knowledgeHubMetadata.ts`](src/engines/knowledgeHubMetadata
 | `EncryptionEngineBase` | Caches encryption keys, algorithms, and key sources |
 | `FileStorageEngine` | Caches file storage accounts and providers |
 | `MCPEngine` | Caches MCP servers, connections, and tools |
-| `ComponentMetadataEngine` | Caches component definitions, libraries, and registries |
+| `ComponentMetadataEngine` | Caches component libraries/registries and performs targeted `FindComponent` / `FindComponentByID` queries supporting `FindComponentOptions` (`version`, `approvalStatus`, `orderByLatestVersion` via `VersionSequence DESC`, and custom `provider`) |
 | `ArtifactMetadataEngine` | Caches artifact type definitions |
 | `TypeTablesCache` | Caches entity relationship display components |
 
@@ -510,6 +543,26 @@ flowchart TD
 ```
 
 Permission levels are hierarchical: **Owner** > **Edit** > **View**. The engine returns the highest applicable level across all sources (direct user grants and role-based grants).
+
+### ArtifactPermissionEngine & Default `DelegateEntityID` Fallback
+
+`ArtifactPermissionEngine` (`src/custom/ArtifactPermissionDelegate.ts`) resolves `CanRead`, `CanEdit`, `CanDelete`, and `CanShare` for `MJ: Artifacts` across ownership, delegated host entities (`DelegateEntityID` + `DelegateRecordID`), direct `MJ: Artifact Permissions`, and inherited `MJ: Collection Permissions`:
+
+1. **Custom delegate precedence**: A delegate registered via `ArtifactPermissionEngine.Instance.RegisterDelegate(...)`, `@RegisterClass(BaseArtifactPermissionDelegate, '<EntityName>')`, or built-in `ParentArtifactPermissionDelegate` (`'MJ: Artifacts'`) always runs first.
+2. **Default entity-level Read/Update fallback**: When an artifact specifies `DelegateEntityID` + `DelegateRecordID` and **no** custom `IArtifactPermissionDelegate` is registered for that entity:
+   - Fails closed (`Denied`) if `DelegateEntityID` does not resolve to an `EntityInfo`, if `contextUser` is missing/anonymous/magic-link-scoped, or if `entityInfo.GetUserPermisions(contextUser)` lacks `CanRead`.
+   - Executes a batched, primary-key-only `RunView` (`ResultType: 'simple'`, `<= 200` keys per chunk) under `contextUser` to confirm the host record exists and passes row-level security; fails closed if inaccessible.
+   - Maps entity permissions cleanly to artifact permissions (`CanRead: true`, `CanEdit: Boolean(perms.CanUpdate)`, `CanDelete: Boolean(perms.CanDelete)`, `CanShare: Boolean(perms.CanUpdate) || isOwner`, `Source: 'Delegate'`).
+3. **Explicit `contextUser` forwarding**: All resolution methods (`ResolvePermissions`, `ResolvePermissionsBatch`, `CheckPermission`, `EvaluateDefaultEntityFallback`, `FilterArtifactsByPermissionBatch`, and `FilterReadableArtifactIDsBatch`) accept and forward an explicit `contextUser: UserInfo` to both metadata permission checks and `RunView`, failing closed on null/missing, inactive, or magic-link-scoped users so they are safe on multi-tenant server paths.
+4. **Batched Vector/Search Retrieval Filtering (`FilterArtifactsByPermissionBatch` / `FilterReadableArtifactIDsBatch`)**: Filters arbitrary candidate hit objects or artifact ID arrays across mixed batches (custom `IArtifactPermissionDelegate`, default entity-level Read/Update fallback grouped by `DelegateEntityID`, and non-delegated owner/shared/collection artifacts) in bounded SQL `IN`-clause chunks of `<= 200` IDs (`ARTIFACT_PERMISSION_IN_CLAUSE_CHUNK_SIZE = 200`, `ResultType: 'simple'`, zero N+1 `GetEntityObject` loops), preserving deterministic input order without mutating inputs.
+
+### `PromoteNoteToArtifact` & `LinkArtifactToRecord` (v6.3.x+)
+
+`src/custom/PromoteNoteToArtifact.ts` provides a dual browser/server helper that promotes any lightweight note or narrative field into a versioned `MJ: Artifacts` document (defaulting to `'Markdown Document'`):
+
+- Creates `MJ: Artifacts` with `DelegateEntityID` + `DelegateRecordID` bound to the host record, initial `v1` `MJ: Artifact Versions`, and an optional `MJ: Record Artifacts` link (`Role` defaults to `'General'`).
+- Forwards an explicit `contextUser?: UserInfo` and `provider?: IMetadataProvider` to every `GetEntityObject`, `RunView`, and entity permission check (denying promotion when the user lacks Read + Update permissions on the host entity).
+- Performs compensating rollback if `v1` version or link persistence fails, and handles `UQ_RecordArtifact_Record_Artifact_Role` unique collisions idempotently by returning the existing link (`LinkReusedExisting: true`).
 
 ## View Filter Architecture
 

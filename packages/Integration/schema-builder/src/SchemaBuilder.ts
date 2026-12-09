@@ -29,6 +29,10 @@ import { SoftFKConfigEmitter } from './SoftFKConfigEmitter.js';
 import { MetadataEmitter } from './MetadataEmitter.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { SchemaEvolution } from './SchemaEvolution.js';
+import {
+    STANDARD_COLUMN_DESCRIPTIONS,
+    type StandardIntegrationColumnName,
+} from './DDLGenerator.js';
 import { IsIntegrationWriteAllowed } from './AccessControl.js';
 import { GetDialect } from '@memberjunction/sql-dialect';
 
@@ -38,10 +42,10 @@ import { GetDialect } from '@memberjunction/sql-dialect';
  * integration-specific artifacts (sync columns, soft FKs, metadata files).
  */
 export class SchemaBuilder {
-    private readonly Engine = new SchemaEngine();
-    private readonly SoftFKEmitter = new SoftFKConfigEmitter();
-    private readonly MetaEmitter = new MetadataEmitter();
-    private readonly Evolution = new SchemaEvolution();
+    private readonly engine = new SchemaEngine();
+    private readonly softFKEmitter = new SoftFKConfigEmitter();
+    private readonly metaEmitter = new MetadataEmitter();
+    private readonly evolution = new SchemaEvolution();
 
     /**
      * Build all artifacts for a set of integration target tables.
@@ -56,26 +60,26 @@ export class SchemaBuilder {
         };
 
         // Step 1: Validate access control
-        const accessErrors = this.ValidateAccessControl(input);
+        const accessErrors = this.validateAccessControl(input);
         if (accessErrors.length > 0) {
             output.Errors.push(...accessErrors);
             return output;
         }
 
         // Step 2: Pre-flight collision checks
-        const collisionWarnings = this.CheckCollisions(input);
+        const collisionWarnings = this.checkCollisions(input);
         output.Warnings.push(...collisionWarnings);
 
         // Step 3: Separate new tables vs evolution
-        const { newConfigs, evolutionConfigs } = this.ClassifyConfigs(input);
+        const { newConfigs, evolutionConfigs } = this.classifyConfigs(input);
 
         // Step 4: Generate DDL using SchemaEngine
         const ddlParts: string[] = [];
 
         // Schema creation statements (deduplicate by schema name)
-        const schemasToCreate = this.GetUniqueSchemas(newConfigs);
+        const schemasToCreate = this.getUniqueSchemas(newConfigs);
         for (const schemaName of schemasToCreate) {
-            ddlParts.push(this.Engine.GenerateCreateSchema(schemaName, input.Platform));
+            ddlParts.push(this.engine.GenerateCreateSchema(schemaName, input.Platform));
             ddlParts.push(''); // blank line separator
         }
 
@@ -89,8 +93,16 @@ export class SchemaBuilder {
             // ~8060 bytes) makes very wide tables (600+ columns) impossible to INSERT into — cap to a
             // fitting core subset + warn, rather than emit a doomed table. No-op on dialects with no
             // in-row limit (PostgreSQL/TOAST). Mutates config.Columns.
-            output.Warnings.push(...this.CapColumnsForRowSize(config, input.Platform));
-            const tableDef = this.ConvertToTableDefinition(config, input.Platform);
+            output.Warnings.push(...this.capColumnsForRowSize(config, input.Platform));
+        }
+
+        // Resolve Soft FKs and Organic Keys onto all TargetTableConfigs BEFORE DDL generation so
+        // both new tables (CreateTable) and evolved tables (AlterTable) emit non-unique indexes
+        // on Soft PK, Soft FK, and Organic Key columns.
+        this.populateSoftFKsAndOrganicKeys(input);
+
+        for (const config of newConfigs) {
+            const tableDef = this.convertToTableDefinition(config, input.Platform);
             // IfNotExists: integration Create-Tables must be idempotent — a physical table
             // may already exist with no MJ entity yet (e.g. a prior run created the table but
             // CodeGen hadn't created the entity), and re-running must not collide.
@@ -103,15 +115,20 @@ export class SchemaBuilder {
             const sourceObj = input.SourceSchema.Objects.find(o => o.ExternalName === config.SourceObjectName);
             if (!sourceObj) continue;
 
-            const diff = this.Evolution.DiffSchema(sourceObj, config, existing, input.Platform);
+            const diff = this.evolution.DiffSchema(sourceObj, config, existing, input.Platform);
             if (diff.Warnings.length > 0) {
                 output.Warnings.push(...diff.Warnings);
             }
-            if (diff.AddedColumns.length === 0 && diff.ModifiedColumns.length === 0 && diff.RemovedColumns.length === 0) {
+            const hasIndexWork = (diff.AddedIndexes?.length ?? 0) > 0 && (
+                existing.Indexes !== undefined ||
+                diff.AddedColumns.length > 0 ||
+                diff.ModifiedColumns.length > 0
+            );
+            if (diff.AddedColumns.length === 0 && diff.ModifiedColumns.length === 0 && diff.RemovedColumns.length === 0 && !hasIndexWork) {
                 continue; // No changes
             }
 
-            ddlParts.push(this.Evolution.GenerateEvolutionMigration(diff, config.SchemaName, config.TableName, input.Platform));
+            ddlParts.push(this.evolution.GenerateEvolutionMigration(diff, config.SchemaName, config.TableName, input.Platform));
             ddlParts.push(''); // blank line separator
         }
 
@@ -139,21 +156,21 @@ export class SchemaBuilder {
 
         // Step 5: Generate soft PK and FK config
         const allConfigs = [...newConfigs, ...evolutionConfigs.map(ec => ec.config)];
-        const allSoftFKs = this.CollectSoftFKs(input, evolutionConfigs);
+        const allSoftFKs = this.collectSoftFKs(input, evolutionConfigs);
         // Always emit additionalSchemaInfo — every integration table needs a soft PK
         if (allConfigs.length > 0) {
-            const existingContent = this.ReadFileIfExists(input.AdditionalSchemaInfoPath);
-            const existingConfig = this.SoftFKEmitter.ParseExistingConfig(existingContent);
-            const withPKs = this.SoftFKEmitter.MergeSoftPKs(existingConfig, allConfigs);
+            const existingContent = this.readFileIfExists(input.AdditionalSchemaInfoPath);
+            const existingConfig = this.softFKEmitter.ParseExistingConfig(existingContent);
+            const withPKs = this.softFKEmitter.MergeSoftPKs(existingConfig, allConfigs);
             // This run's PK/FK resolution REPLACES the prior run's entries for the
             // tables it covers (adds new, removes gone) — clear their FKs before the rebuild so
             // a stale FK never outlives the resolution that once declared it. Clearing happens
             // even when allSoftFKs is empty (a table that lost every FK ends clear).
-            const cleared = this.SoftFKEmitter.ClearForeignKeysForTables(withPKs, allConfigs);
+            const cleared = this.softFKEmitter.ClearForeignKeysForTables(withPKs, allConfigs);
             const merged = allSoftFKs.length > 0
-                ? this.SoftFKEmitter.MergeSchemaConfig(cleared, allSoftFKs)
+                ? this.softFKEmitter.MergeSchemaConfig(cleared, allSoftFKs)
                 : cleared;
-            output.AdditionalSchemaInfoUpdate = this.SoftFKEmitter.EmitConfigFile(
+            output.AdditionalSchemaInfoUpdate = this.softFKEmitter.EmitConfigFile(
                 input.AdditionalSchemaInfoPath, merged
             );
         }
@@ -163,10 +180,10 @@ export class SchemaBuilder {
         if (mjTargets.length > 0) {
             const entityNames = mjTargets.map(c => c.EntityName);
             output.MetadataFiles.push(
-                this.MetaEmitter.EmitEntitySettingsFile(entityNames, input.MetadataDir)
+                this.metaEmitter.EmitEntitySettingsFile(entityNames, input.MetadataDir)
             );
             output.MetadataFiles.push(
-                this.MetaEmitter.EmitMjSyncConfig(input.MetadataDir)
+                this.metaEmitter.EmitMjSyncConfig(input.MetadataDir)
             );
         }
 
@@ -284,20 +301,75 @@ export class SchemaBuilder {
      * Convert an integration TargetTableConfig to a generic TableDefinition.
      * Adds integration-specific sync columns via AdditionalColumns.
      */
-    private ConvertToTableDefinition(config: TargetTableConfig, platform: DatabasePlatform): TableDefinition {
+    private convertToTableDefinition(config: TargetTableConfig, platform: DatabasePlatform): TableDefinition {
         return {
             SchemaName: config.SchemaName,
             TableName: config.TableName,
             EntityName: config.EntityName,
             Description: config.Description,
-            Columns: config.Columns.map(c => this.ConvertColumn(c)),
+            Columns: config.Columns.map(c => this.convertColumn(c)),
             SoftPrimaryKeys: config.PrimaryKeyFields,
-            AdditionalColumns: this.IntegrationSyncColumns(platform),
+            ForeignKeys: (config.SoftForeignKeys ?? []).map(fk => ({
+                ColumnName: fk.FieldName,
+                ReferencedSchema: fk.TargetSchemaName,
+                ReferencedTable: fk.TargetTableName,
+                ReferencedColumn: fk.TargetFieldName,
+                IsSoft: true,
+            })),
+            OrganicKeys: config.OrganicKeyFields,
+            AdditionalColumns: this.integrationSyncColumns(platform),
         };
     }
 
+    /**
+     * Populate each TargetTableConfig's SoftForeignKeys (from SourceSchema relationships/FK fields)
+     * and OrganicKeyFields (from SourceObjectInfo fields marked IsUniqueKey && !IsPrimaryKey) prior
+     * to DDL generation so both CREATE TABLE and ALTER TABLE emit non-unique indexes for them.
+     */
+    private populateSoftFKsAndOrganicKeys(input: SchemaBuilderInput): void {
+        const resolvedFKs = this.softFKEmitter.GenerateConfigEntries(input.SourceSchema, input.TargetConfigs);
+        for (const config of input.TargetConfigs) {
+            const existingFKs = config.SoftForeignKeys ?? [];
+            const seenFields = new Set(existingFKs.map(fk => fk.FieldName.toLowerCase()));
+            const mergedFKs = [...existingFKs];
+            for (const fk of resolvedFKs) {
+                if (
+                    fk.SchemaName.toLowerCase() === config.SchemaName.toLowerCase() &&
+                    fk.TableName.toLowerCase() === config.TableName.toLowerCase() &&
+                    !seenFields.has(fk.FieldName.toLowerCase())
+                ) {
+                    seenFields.add(fk.FieldName.toLowerCase());
+                    mergedFKs.push(fk);
+                }
+            }
+            config.SoftForeignKeys = mergedFKs;
+
+            const sourceObj = input.SourceSchema.Objects.find(o => o.ExternalName === config.SourceObjectName);
+            if (sourceObj) {
+                const existingOKs = config.OrganicKeyFields ?? [];
+                const seenTuples = new Set(existingOKs.map(t => t.map(c => c.toLowerCase()).join(',')));
+                const mergedOKs = [...existingOKs];
+                for (const field of sourceObj.Fields) {
+                    if (field.IsUniqueKey && !field.IsPrimaryKey) {
+                        const targetCol = config.Columns.find(c => c.SourceFieldName === field.Name);
+                        if (targetCol) {
+                            const key = targetCol.TargetColumnName.toLowerCase();
+                            if (!seenTuples.has(key)) {
+                                seenTuples.add(key);
+                                mergedOKs.push([targetCol.TargetColumnName]);
+                            }
+                        }
+                    }
+                }
+                if (mergedOKs.length > 0) {
+                    config.OrganicKeyFields = mergedOKs;
+                }
+            }
+        }
+    }
+
     /** Convert a TargetColumnConfig to a generic ColumnDefinition. */
-    private ConvertColumn(col: TargetColumnConfig): ColumnDefinition {
+    private convertColumn(col: TargetColumnConfig): ColumnDefinition {
         return {
             Name: col.TargetColumnName,
             Type: 'string' as SchemaFieldType, // Overridden by RawSqlType
@@ -326,7 +398,7 @@ export class SchemaBuilder {
      * so there is no platform branching here. Mutates config.Columns in place to the kept subset so all
      * downstream steps (DDL, soft FK, metadata) operate on the columns that actually exist.
      */
-    private CapColumnsForRowSize(config: TargetTableConfig, platform: DatabasePlatform): string[] {
+    private capColumnsForRowSize(config: TargetTableConfig, platform: DatabasePlatform): string[] {
         const dialect = GetDialect(platform);
         const maxRowBytes = dialect.MaxInRowSizeBytes;
         const maxCols = dialect.MaxColumnCount;
@@ -383,50 +455,44 @@ export class SchemaBuilder {
     }
 
     /** Integration-specific sync columns added to every integration table. */
-    private IntegrationSyncColumns(platform: DatabasePlatform): ColumnDefinition[] {
-        return [
+    private integrationSyncColumns(platform: DatabasePlatform): ColumnDefinition[] {
+        const columns: Array<ColumnDefinition & { Name: StandardIntegrationColumnName }> = [
             {
                 Name: '__mj_integration_SyncStatus',
                 Type: 'string' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(50)' : 'VARCHAR(50)',
                 IsNullable: false,
                 DefaultValue: "'Active'",
-                Description: 'Current sync status: Active, Archived, or Error',
             },
             {
                 Name: '__mj_integration_LastSyncedAt',
                 Type: 'datetime' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'DATETIMEOFFSET' : 'TIMESTAMPTZ',
                 IsNullable: true,
-                Description: 'Timestamp of the last successful sync for this record',
             },
             {
                 Name: '__mj_integration_LastSyncedSnapshot',
                 Type: 'string' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(MAX)' : 'TEXT',
                 IsNullable: true,
-                Description: 'The external record values as of the last successful sync, serialized as JSON. The last-known external state, kept independent of local edits, used to detect changes without a watermark and as the common ancestor for field-level merge (combine) on bidirectional push.',
             },
             {
                 Name: '__mj_integration_SyncMessage',
                 Type: 'string' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(MAX)' : 'TEXT',
                 IsNullable: true,
-                Description: 'Human-readable detail when SyncStatus is Error or Conflict (the conflicting fields and values, or the apply error). NULL when Active.',
             },
             {
                 Name: '__mj_integration_ContentHash',
                 Type: 'string' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(64)' : 'VARCHAR(64)',
                 IsNullable: true,
-                Description: 'SHA-256 (hex) of the last-synced external field values. Lets the engine detect changes and skip re-loading/re-writing unchanged records for sources that have no usable watermark (e.g. YourMembership, which re-fetches every record each sync).',
             },
             {
                 Name: '__mj_integration_CustomOverflow',
                 Type: 'string' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(MAX)' : 'TEXT',
                 IsNullable: true,
-                Description: 'Backend staging (system) column: JSON of source fields a record returned that have no field map yet — the extra keys this table has no column for. A post-sync Runtime-Schema-Updation pass promotes pervasive keys to real columns and clears them here. Not user-facing metadata; transient until promotion.',
             },
             // ── Per-record sync ledger (plan §2.5) ──────────────────────────────────────
             {
@@ -434,28 +500,24 @@ export class SchemaBuilder {
                 Type: 'string' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(255)' : 'VARCHAR(255)',
                 IsNullable: true,
-                Description: 'The external system’s version/etag/modified token for the last-synced state, used for optimistic-concurrency (OCC) detection on bidirectional push. Null when the source exposes no version token.',
             },
             {
                 Name: '__mj_integration_LastSeenModifiedValue',
                 Type: 'string' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(255)' : 'VARCHAR(255)',
                 IsNullable: true,
-                Description: 'The watermark / last-modified value observed for THIS record on the last sync (per-record, independent of the entity-map-level CompanyIntegrationSyncWatermark).',
             },
             {
                 Name: '__mj_integration_LastReconciledAt',
                 Type: 'datetime' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'DATETIMEOFFSET' : 'TIMESTAMPTZ',
                 IsNullable: true,
-                Description: 'Timestamp this record was last confirmed against the source system. Lets a reconcile find records not seen recently (delete-detection candidates).',
             },
             {
                 Name: '__mj_integration_LastWriterDirection',
                 Type: 'string' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'NVARCHAR(10)' : 'VARCHAR(10)',
                 IsNullable: true,
-                Description: 'Which side last wrote this row: "Pull" (external→MJ) or "Push" (MJ→external). Informs conflict handling and audit.',
             },
             {
                 Name: '__mj_integration_IsTombstoned',
@@ -463,16 +525,15 @@ export class SchemaBuilder {
                 RawSqlType: platform === 'sqlserver' ? 'BIT' : 'BOOLEAN',
                 IsNullable: false,
                 DefaultValue: platform === 'sqlserver' ? '0' : 'FALSE',
-                Description: 'Explicit soft-delete flag, set when the record is detected as deleted/archived upstream. A queryable tombstone, distinct from the SyncStatus="Archived" text status.',
             },
             {
                 Name: '__mj_integration_DeletedDetectedAt',
                 Type: 'datetime' as SchemaFieldType,
                 RawSqlType: platform === 'sqlserver' ? 'DATETIMEOFFSET' : 'TIMESTAMPTZ',
                 IsNullable: true,
-                Description: 'Timestamp the upstream deletion was detected (set alongside IsTombstoned). Null while the record is live.',
             },
         ];
+        return columns.map(c => ({ ...c, Description: STANDARD_COLUMN_DESCRIPTIONS[c.Name] }));
     }
 
     /**
@@ -480,7 +541,7 @@ export class SchemaBuilder {
      * SchemaEngine wraps DDL in a migration header — we need just the DDL
      * since we produce our own single consolidated migration file.
      */
-    private ReadFileIfExists(filePath: string): string | null {
+    private readFileIfExists(filePath: string): string | null {
         try {
             if (existsSync(filePath)) {
                 return readFileSync(filePath, 'utf-8');
@@ -491,7 +552,7 @@ export class SchemaBuilder {
 
     // ─── Validation & Classification ────────────────────────────────────
 
-    private ValidateAccessControl(input: SchemaBuilderInput): string[] {
+    private validateAccessControl(input: SchemaBuilderInput): string[] {
         const errors: string[] = [];
         for (const config of input.TargetConfigs) {
             if (config.SchemaName === '__mj') {
@@ -505,7 +566,7 @@ export class SchemaBuilder {
         return errors;
     }
 
-    private CheckCollisions(input: SchemaBuilderInput): string[] {
+    private checkCollisions(input: SchemaBuilderInput): string[] {
         const warnings: string[] = [];
         const existingNames = new Set(input.ExistingTables.map(t => `${t.SchemaName}.${t.TableName}`.toLowerCase()));
 
@@ -519,7 +580,7 @@ export class SchemaBuilder {
         return warnings;
     }
 
-    private ClassifyConfigs(input: SchemaBuilderInput): {
+    private classifyConfigs(input: SchemaBuilderInput): {
         newConfigs: TargetTableConfig[];
         evolutionConfigs: Array<{ config: TargetTableConfig; existing: ExistingTableInfo }>;
     } {
@@ -544,7 +605,7 @@ export class SchemaBuilder {
         return { newConfigs, evolutionConfigs };
     }
 
-    private GetUniqueSchemas(configs: TargetTableConfig[]): string[] {
+    private getUniqueSchemas(configs: TargetTableConfig[]): string[] {
         const schemas = new Set<string>();
         for (const config of configs) {
             schemas.add(config.SchemaName);
@@ -552,20 +613,29 @@ export class SchemaBuilder {
         return Array.from(schemas);
     }
 
-    private CollectSoftFKs(
+    private collectSoftFKs(
         input: SchemaBuilderInput,
         evolutionConfigs: Array<{ config: TargetTableConfig; existing: ExistingTableInfo }>
     ): SoftFKEntry[] {
         // From source relationships
-        const fromSource = this.SoftFKEmitter.GenerateConfigEntries(input.SourceSchema, input.TargetConfigs);
+        const fromSource = this.softFKEmitter.GenerateConfigEntries(input.SourceSchema, input.TargetConfigs);
+        const seen = new Set(
+            fromSource.map(fk => `${fk.SchemaName}.${fk.TableName}.${fk.FieldName}`.toLowerCase())
+        );
 
         // From evolution (new FK columns)
         for (const { config, existing } of evolutionConfigs) {
             const sourceObj = input.SourceSchema.Objects.find(o => o.ExternalName === config.SourceObjectName);
             if (!sourceObj) continue;
-            const diff = this.Evolution.DiffSchema(sourceObj, config, existing, input.Platform);
-            const newFKs = this.Evolution.GenerateEvolutionSoftFKUpdates(diff, config);
-            fromSource.push(...newFKs);
+            const diff = this.evolution.DiffSchema(sourceObj, config, existing, input.Platform);
+            const newFKs = this.evolution.GenerateEvolutionSoftFKUpdates(diff, config);
+            for (const fk of newFKs) {
+                const key = `${fk.SchemaName}.${fk.TableName}.${fk.FieldName}`.toLowerCase();
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    fromSource.push(fk);
+                }
+            }
         }
 
         return fromSource;

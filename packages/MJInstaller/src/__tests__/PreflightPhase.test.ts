@@ -1,4 +1,4 @@
-import { createMockFileSystem, createMockProcessRunner, createMockSqlAdapter } from './mocks/adapters.js';
+import { createMockFileSystem, createMockProcessRunner, createMockSqlAdapter, createMockPgAdapter } from './mocks/adapters.js';
 import { createMockEmitter, emittedEvents } from './mocks/emitter.js';
 import { samplePartialConfig } from './mocks/fixtures.js';
 import type { PreflightContext } from '../phases/PreflightPhase.js';
@@ -25,6 +25,13 @@ const mockSql = createMockSqlAdapter();
 vi.mock('../adapters/SqlServerAdapter.js', () => {
   return {
     SqlServerAdapter: function SqlServerAdapter() { return mockSql; },
+  };
+});
+
+const mockPg = createMockPgAdapter();
+vi.mock('../adapters/PostgresAdapter.js', () => {
+  return {
+    PostgresAdapter: function PostgresAdapter() { return mockPg; },
   };
 });
 
@@ -64,6 +71,52 @@ vi.mock('node:net', () => {
   return {
     default: { createServer: vi.fn(() => ({ ...mockServer, once: vi.fn(mockServer.once), listen: vi.fn(mockServer.listen), close: vi.fn(mockServer.close) })) },
     createServer: vi.fn(() => ({ ...mockServer, once: vi.fn(mockServer.once), listen: vi.fn(mockServer.listen), close: vi.fn(mockServer.close) })),
+  };
+});
+
+import { EventEmitter } from 'node:events';
+
+// ---------------------------------------------------------------------------
+// Mock node:http — RunDiagnostics probes occupied ports over HTTP
+// ---------------------------------------------------------------------------
+
+type HttpProbeBehavior =
+  | { kind: 'response'; statusCode: number }
+  | { kind: 'error'; message: string }
+  | { kind: 'timeout' };
+
+let httpProbeBehavior: Record<number, HttpProbeBehavior> = {};
+const httpGetPaths: Array<{ port: number; path: string }> = [];
+
+vi.mock('node:http', () => {
+  const get = vi.fn((options: { port?: number; path?: string }, cb?: (res: EventEmitter & { statusCode?: number; resume: () => void }) => void) => {
+    const port = options.port ?? 0;
+    const reqPath = options.path ?? '/';
+    httpGetPaths.push({ port, path: reqPath });
+
+    const req = new EventEmitter() as EventEmitter & { destroy: () => void };
+    req.destroy = vi.fn();
+
+    const behavior = httpProbeBehavior[port] ?? { kind: 'error', message: 'ECONNREFUSED' };
+    queueMicrotask(() => {
+      if (behavior.kind === 'response' && cb) {
+        const res = new EventEmitter() as EventEmitter & { statusCode?: number; resume: () => void };
+        res.statusCode = behavior.statusCode;
+        res.resume = vi.fn();
+        cb(res);
+      } else if (behavior.kind === 'timeout') {
+        req.emit('timeout');
+      } else {
+        req.emit('error', new Error(behavior.kind === 'error' ? behavior.message : 'ECONNREFUSED'));
+      }
+    });
+
+    return req;
+  });
+
+  return {
+    default: { get },
+    get,
   };
 });
 
@@ -132,6 +185,7 @@ describe('PreflightPhase', () => {
       mockProcess[key].mockReset();
     }
     mockSql.CheckConnectivity.mockReset();
+    mockPg.CheckConnectivity.mockReset().mockResolvedValue({ Reachable: true, LatencyMs: 7 });
 
     phase = new PreflightPhase();
 
@@ -143,6 +197,8 @@ describe('PreflightPhase', () => {
     mockFs.DirectoryExists.mockResolvedValue(true);
     mockSql.CheckConnectivity.mockResolvedValue({ Reachable: true, LatencyMs: 15 });
     netServerBehavior = 'listening';
+    httpProbeBehavior = {};
+    httpGetPaths.length = 0;
   });
 
   // ─── Node version checks ───────────────────────────────────────────
@@ -352,6 +408,19 @@ describe('PreflightPhase', () => {
       expect(sqlCheck!.Status).toBe('fail');
       expect(sqlCheck!.Message).toContain('Connection refused');
       expect(result.Passed).toBe(false);
+    });
+
+    it('checks PostgreSQL (default port 5432) when the platform is postgresql', async () => {
+      mockFs.FileExists.mockImplementation(async (p: string) => !p.endsWith('.env'));
+      const ctx = makeContext();
+      ctx.Config = { ...ctx.Config, DatabasePlatform: 'postgresql', DatabasePort: undefined };
+      const result = await phase.Run(ctx);
+      const pgCheck = result.Diagnostics.Checks.find(c => c.Name === 'PostgreSQL connectivity');
+      expect(pgCheck).toBeDefined();
+      expect(pgCheck!.Status).toBe('pass');
+      expect(pgCheck!.Message).toContain('PostgreSQL port reachable at');
+      expect(mockPg.CheckConnectivity).toHaveBeenCalledWith(expect.any(String), 5432);
+      expect(mockSql.CheckConnectivity).not.toHaveBeenCalled();
     });
 
     it('should skip SQL check when SkipDB is true', async () => {
@@ -623,6 +692,57 @@ describe('PreflightPhase', () => {
       expect(codegenCheck).toBeDefined();
       expect(codegenCheck!.Status).toBe('pass');
     });
+
+    it('marks occupied API and Explorer ports as pass when they respond to HTTP probes', async () => {
+      netServerBehavior = 'EADDRINUSE';
+      httpProbeBehavior = {
+        4000: { kind: 'response', statusCode: 200 },
+        4200: { kind: 'response', statusCode: 200 },
+      };
+
+      const { emitter } = createMockEmitter();
+      const diagnostics = await phase.RunDiagnostics('/test/install', samplePartialConfig(), emitter);
+
+      const apiCheck = diagnostics.Checks.find(c => c.Name === 'Port 4000 (API)');
+      const explorerCheck = diagnostics.Checks.find(c => c.Name === 'Port 4200 (Explorer)');
+      expect(apiCheck?.Status).toBe('pass');
+      expect(apiCheck?.Message).toBe('Port 4000 (API) is active and responding');
+      expect(explorerCheck?.Status).toBe('pass');
+      expect(explorerCheck?.Message).toBe('Port 4200 (Explorer) is active and responding');
+      expect(httpGetPaths).toContainEqual({ port: 4000, path: '/healthcheck' });
+      expect(httpGetPaths).toContainEqual({ port: 4200, path: '/' });
+    });
+
+    it('warns on an occupied port during RunDiagnostics when HTTP probe fails or times out', async () => {
+      netServerBehavior = 'EADDRINUSE';
+      httpProbeBehavior = {
+        4000: { kind: 'error', message: 'ECONNRESET' },
+        4200: { kind: 'timeout' },
+      };
+
+      const { emitter } = createMockEmitter();
+      const diagnostics = await phase.RunDiagnostics('/test/install', samplePartialConfig(), emitter);
+
+      const apiCheck = diagnostics.Checks.find(c => c.Name === 'Port 4000 (API)');
+      const explorerCheck = diagnostics.Checks.find(c => c.Name === 'Port 4200 (Explorer)');
+      expect(apiCheck?.Status).toBe('warn');
+      expect(apiCheck?.Message).toContain('in use');
+      expect(explorerCheck?.Status).toBe('warn');
+      expect(explorerCheck?.Message).toContain('in use');
+    });
+
+    it('still warns without HTTP probing during install preflight (Run)', async () => {
+      netServerBehavior = 'EADDRINUSE';
+      httpProbeBehavior = {
+        4000: { kind: 'response', statusCode: 200 },
+        4200: { kind: 'response', statusCode: 200 },
+      };
+
+      const result = await phase.Run(makeContext());
+      const apiCheck = result.Diagnostics.Checks.find(c => c.Name === 'Port 4000 (API)');
+      expect(apiCheck?.Status).toBe('warn');
+      expect(httpGetPaths).toEqual([]);
+    });
   });
 
   // ─── Event emission ────────────────────────────────────────────────
@@ -645,6 +765,37 @@ describe('PreflightPhase', () => {
 
       const progressEvents = emittedEvents(emitSpy, 'step:progress');
       expect(progressEvents.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('target directory that does not exist yet', () => {
+    it('creates the target directory before probing package manager versions', async () => {
+      // Regression guard: `mj install --dir <new-dir>` failed preflight with
+      // "pnpm not found on PATH" because probeVersion spawned `<pm> --version`
+      // with cwd set to a directory nothing had created yet. Found reproducing #4562.
+      const order: string[] = [];
+      mockFs.CreateDirectory.mockImplementation(async () => { order.push('mkdir'); });
+      mockProcess.RunSimple.mockImplementation(async () => { order.push('probe'); return '10.9.0'; });
+
+      await phase.Run(makeContext({ TargetDir: '/test/does-not-exist-yet' }));
+
+      expect(mockFs.CreateDirectory).toHaveBeenCalledWith('/test/does-not-exist-yet');
+      expect(order.indexOf('mkdir')).toBeGreaterThan(-1);
+      expect(order.indexOf('mkdir')).toBeLessThan(order.indexOf('probe'));
+    });
+
+    it('reports the real reason when a version probe fails', async () => {
+      // A bare `catch { return 'not found' }` told users pnpm was missing on
+      // machines where it was installed and working.
+      mockProcess.RunSimple.mockRejectedValue(new Error('spawn pnpm ENOENT'));
+
+      const result = await phase.Run(makeContext());
+
+      expect(result.Passed).toBe(false);
+      const pmCheck = result.Diagnostics.Checks.find((c) => c.Name === 'Package manager');
+      expect(pmCheck).toBeDefined();
+      expect(pmCheck!.Status).toBe('fail');
+      expect(pmCheck!.Message).toContain('spawn pnpm ENOENT');
     });
   });
 });

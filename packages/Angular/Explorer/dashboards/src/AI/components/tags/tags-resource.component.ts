@@ -26,20 +26,22 @@ import { TreeBranchConfig, TreeLeafConfig } from '@memberjunction/ng-trees';
 import { ResourceData, KnowledgeHubMetadataEngine, MJContentSourceEntity, MJContentSourceTypeEntity_IContentSourceTypeField, MJScheduledJobEntity, MJContentItemDuplicateEntity, UserInfoEngine, MJTagEntity, MJTagSynonymEntity, MJTagScopeEntity } from '@memberjunction/core-entities';
 import { BuildSingleStaticParamConfiguration, ResolveActionJobTypeID } from '../../../shared/action-scheduled-job';
 import { TagEngineBase } from '@memberjunction/tag-engine-base';
-import { RegisterClass, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
+import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
 import { MJLeftNavItem, MJLeftNavSection, TabConfig, MJConfirmService } from '@memberjunction/ng-ui-components';
-import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
+import { GraphQLDataProvider, GraphQLAIClient, type CanonSoleSourceWarningClientResult } from '@memberjunction/graphql-dataprovider';
+import { EvaluateContentSourceCanonDeleteWarning } from '../autotagging/tabs/canon-source-delete-warning.helper';
+import type { CanonSoleSourceConceptItem } from '../../../KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.helpers';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { WordCloudItem } from '@memberjunction/ng-word-cloud';
 import {
-    buildTagsAgentContext,
-    isValidTagsTab,
-    resolveTaxNode,
+    BuildTagsAgentContext,
+    IsValidTagsTab,
+    ResolveTaxNode,
     TaxNodeCandidate,
 } from './tags-agent-context';
-import { validateStringParam } from '../../../shared/agent-tool-validation';
+import { ValidateStringParam } from '../../../shared/agent-tool-validation';
 
 // ── Tab type ──
 
@@ -406,6 +408,15 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     // ── Global state ──
     public IsLoading = true;
+    /** D43 interactive pre-delete warning state for Content Sources (Findings 599, 1011, 1012, 1017). */
+    public ShowCanonDeleteWarning = false;
+    public PendingDeleteSourceCard: SourceCard | null = null;
+    public PendingDeleteAffectedConcepts: CanonSoleSourceConceptItem[] = [];
+    public PendingDeleteUnreadableCount = 0;
+    public PendingDeleteCheckError: string | null = null;
+    protected CheckCanonSoleSourceHandler:
+        | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
+        | null = null;
 
     // ── Accurate total counts from TotalRowCount (not capped by MaxRows) ──
     private totalContentItemCount = 0;
@@ -670,7 +681,16 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     // Raw taxonomy data cache
     /** Public so the template's Health tab can read tag count for the runbar. */
-    public tagsRaw: Record<string, unknown>[] = [];
+    public TagsRaw: Record<string, unknown>[] = [];
+
+    /** @deprecated Use {@link TagsRaw}. */
+    public get tagsRaw(): Record<string, unknown>[] {
+        return this.TagsRaw;
+    }
+    /** @deprecated Use {@link TagsRaw}. */
+    public set tagsRaw(value: Record<string, unknown>[]) {
+        this.TagsRaw = value;
+    }
     private taggedItemsRaw: Record<string, unknown>[] = [];
     private tagAuditLogsRaw: Record<string, unknown>[] = [];
     /** Cached per-tag aggregates from server-side SQL (weights + counts) */
@@ -1076,8 +1096,9 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         this.cdr.detectChanges();
 
         // Tags dashboard's default landing is the Tag Library — load that data
-        // (and the entity-record-document cache used by drill-down) up front.
-        await Promise.all([this.loadTagLibraryData(), this.loadEntityRecordDocCache()]);
+        // first, then populate the entity-record-document cache for referenced items.
+        await this.loadTagLibraryData();
+        await this.loadEntityRecordDocCache();
         this.tabDataLoaded.add('tags');
 
         // If preferences/config set a non-default initial tab, load it eagerly.
@@ -1142,7 +1163,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     /** Report current Tags dashboard state to the agent (deep, bounded). */
     private emitAgentContext(): void {
         const selected = this.TaxSelectedNode;
-        this.navigationService.SetAgentContext(this, buildTagsAgentContext({
+        this.navigationService.SetAgentContext(this, BuildTagsAgentContext({
             ActiveTab: this.ActiveTab,
             SourceCount: this.contentSourcesRaw.length,
             ContentItemCount: this.contentItemsRaw.length,
@@ -1196,7 +1217,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 },
                 Handler: async (params: Record<string, unknown>) => {
                     const tab = params['tab'];
-                    if (!isValidTagsTab(tab)) {
+                    if (!IsValidTagsTab(tab)) {
                         return { Success: false, ErrorMessage: `Invalid tab "${String(tab)}". Expected one of: pipeline, sources, types, tags, taxonomy, history, suggestions, health.` };
                     }
                     await this.SwitchTab(tab as TabName);
@@ -1229,7 +1250,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                     required: ['query'],
                 },
                 Handler: async (params: Record<string, unknown>) => {
-                    const v = validateStringParam(params['query'], 'query');
+                    const v = ValidateStringParam(params['query'], 'query');
                     if (!v.ok) return v.result;
                     this.TagSearchQuery = v.value;
                     this.FilterTags();
@@ -1245,13 +1266,13 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                     required: ['tag'],
                 },
                 Handler: async (params: Record<string, unknown>) => {
-                    const v = validateStringParam(params['tag'], 'tag');
+                    const v = ValidateStringParam(params['tag'], 'tag');
                     if (!v.ok) return v.result;
                     if (this.ActiveTab !== 'taxonomy') {
                         await this.SwitchTab('taxonomy');
                         this.cdr.detectChanges();
                     }
-                    const resolved = resolveTaxNode(v.value, this.getTaxNodeCandidates());
+                    const resolved = ResolveTaxNode(v.value, this.getTaxNodeCandidates());
                     if (!resolved.ok) return { Success: false, ErrorMessage: resolved.error };
                     const node = this.TaxFlatNodes.find(n => UUIDsEqual(n.ID, resolved.value.ID));
                     if (!node) return { Success: false, ErrorMessage: 'Resolved tag is no longer loaded.' };
@@ -1269,9 +1290,9 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                     required: ['tag'],
                 },
                 Handler: async (params: Record<string, unknown>) => {
-                    const v = validateStringParam(params['tag'], 'tag');
+                    const v = ValidateStringParam(params['tag'], 'tag');
                     if (!v.ok) return v.result;
-                    const resolved = resolveTaxNode(v.value, this.getTaxNodeCandidates());
+                    const resolved = ResolveTaxNode(v.value, this.getTaxNodeCandidates());
                     if (!resolved.ok) return { Success: false, ErrorMessage: resolved.error };
                     this.navigationService.OpenEntityRecord(
                         'MJ: Tags',
@@ -1315,7 +1336,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     // ── Tab switching ──
 
     /** Wraps `NavItems` for `<mj-left-nav>`. */
-    public get navSections(): MJLeftNavSection[] {
+    public get NavSections(): MJLeftNavSection[] {
         return [{
             items: this.NavItems.map(n => ({
                 id: n.Tab,
@@ -1326,8 +1347,13 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         }];
     }
 
+    /** @deprecated Use {@link NavSections}. */
+    public get navSections(): MJLeftNavSection[] {
+        return this.NavSections;
+    }
+
     /** Title rendered in the per-section `<mj-page-header-interior>`. */
-    public get currentTabTitle(): string {
+    public get CurrentTabTitle(): string {
         switch (this.ActiveTab) {
             case 'tags':        return 'Overview';
             case 'taxonomy':    return 'Taxonomy Governance';
@@ -1337,8 +1363,13 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         return '';
     }
 
+    /** @deprecated Use {@link CurrentTabTitle}. */
+    public get currentTabTitle(): string {
+        return this.CurrentTabTitle;
+    }
+
     /** Subtitle rendered in the per-section `<mj-page-header-interior>`. */
-    public get currentTabSubtitle(): string {
+    public get CurrentTabSubtitle(): string {
         switch (this.ActiveTab) {
             case 'tags':        return `${this.TagRows.length} unique tags across all content sources`;
             case 'taxonomy':    return 'Manage tag hierarchy, resolve duplicates, and monitor taxonomy health';
@@ -1348,9 +1379,19 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         return '';
     }
 
+    /** @deprecated Use {@link CurrentTabSubtitle}. */
+    public get currentTabSubtitle(): string {
+        return this.CurrentTabSubtitle;
+    }
+
     /** Adapter for `<mj-left-nav>`'s `(ItemClicked)` output. */
-    public onNavItemClicked(item: MJLeftNavItem): void {
+    public OnNavItemClicked(item: MJLeftNavItem): void {
         void this.SwitchTab(item.id as TabName);
+    }
+
+    /** @deprecated Use {@link OnNavItemClicked}. */
+    public onNavItemClicked(item: MJLeftNavItem): void {
+        return this.OnNavItemClicked(item);
     }
 
     public async SwitchTab(tab: TabName): Promise<void> {
@@ -1384,17 +1425,17 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             case 'taxonomy':
                 await this.loadTaxonomyData();
                 // Pull pending suggestions so the Duplicates / Orphans sub-tabs are populated.
-                await this.loadSuggestions();
+                await this.LoadSuggestions();
                 break;
             case 'history':
                 await this.loadRunHistoryData();
                 break;
             case 'suggestions':
-                await this.loadSuggestions();
+                await this.LoadSuggestions();
                 break;
             case 'health':
                 // Health tab uses already-loaded suggestion totals + threshold defaults.
-                if (this.SuggestionRows.length === 0) await this.loadSuggestions();
+                if (this.SuggestionRows.length === 0) await this.LoadSuggestions();
                 break;
         }
     }
@@ -1409,8 +1450,8 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             const [sourcesResult, itemsResult, runsResult, tagsResult, sourceTypesResult, contentTypesResult] = await rv.RunViews([
                 { EntityName: 'MJ: Content Sources', OrderBy: 'Name', ResultType: 'simple' },
                 { EntityName: 'MJ: Content Items', OrderBy: '__mj_UpdatedAt DESC', MaxRows: 200, ResultType: 'simple', Fields: ['ID', 'Name', 'ContentSourceID', 'ContentSourceTypeID', 'ContentSource', 'ContentSourceType', 'ContentType', 'ContentFileType', 'URL', 'Text', 'Checksum', 'EntityRecordDocumentID', '__mj_CreatedAt', '__mj_UpdatedAt'] },
-                { EntityName: 'MJ: Content Process Runs', OrderBy: 'StartTime DESC', MaxRows: 100, ResultType: 'simple' },
-                { EntityName: 'MJ: Content Item Tags', ResultType: 'simple', Fields: ['ID', 'ItemID', 'Item', 'Tag', 'TagID', 'Weight', '__mj_CreatedAt'] },
+                { EntityName: 'MJ: Content Process Runs', OrderBy: 'StartTime DESC', MaxRows: 100, ResultType: 'simple', Fields: ['ID', 'SourceID', 'Source', 'Status', 'StartTime', 'EndTime', 'ProcessedItems', 'ErrorCount'] },
+                { EntityName: 'MJ: Content Item Tags', MaxRows: 2000, ResultType: 'simple', Fields: ['ID', 'ItemID', 'Item', 'Tag', 'TagID', 'Weight', '__mj_CreatedAt'] },
                 { EntityName: 'MJ: Content Source Types', ResultType: 'simple' },
                 { EntityName: 'MJ: Content Types', ResultType: 'simple' }
             ]);
@@ -1424,8 +1465,8 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
             // Use TotalRowCount for accurate KPI/badge counts (the Results arrays are
             // capped by MaxRows for feed display, but TotalRowCount reflects the full DB count)
-            this.totalContentItemCount = itemsResult.Success ? itemsResult.TotalRowCount : 0;
-            this.totalContentTagCount = tagsResult.Success ? tagsResult.TotalRowCount : 0;
+            this.totalContentItemCount = itemsResult.Success ? itemsResult.TotalRowCount ?? 0 : 0;
+            this.totalContentTagCount = tagsResult.Success ? tagsResult.TotalRowCount ?? 0 : 0;
 
             // Load Scheduled Job entities referenced by sources so cron descriptions are available
             await this.loadScheduledJobsForSources();
@@ -1446,7 +1487,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         // types / history surfaces live in the Classify dashboard instead.
         this.NavItems = [
             { Tab: 'tags', Icon: 'fa-solid fa-chart-simple', Label: 'Overview', BadgeText: String(this.totalContentTagCount), BadgeClass: '' },
-            { Tab: 'taxonomy', Icon: 'fa-solid fa-sitemap', Label: 'Taxonomy', BadgeText: String(this.tagsRaw.length || ''), BadgeClass: '' },
+            { Tab: 'taxonomy', Icon: 'fa-solid fa-sitemap', Label: 'Taxonomy', BadgeText: String(this.TagsRaw.length || ''), BadgeClass: '' },
             { Tab: 'suggestions', Icon: 'fa-solid fa-inbox', Label: 'Suggestions', BadgeText: String(this.PendingSuggestionCount || ''), BadgeClass: '' },
             { Tab: 'health', Icon: 'fa-solid fa-heart-pulse', Label: 'Health', BadgeText: '', BadgeClass: '' },
         ];
@@ -1487,7 +1528,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 Name: (item['Name'] as string) ?? 'Unnamed Item',
                 SourceName: (item['ContentSource'] as string) ?? 'Unknown',
                 Tags: itemTags,
-                TimeAgo: this.formatRelativeTime(item['__mj_UpdatedAt'] as string),
+                TimeAgo: this.FormatRelativeTime(item['__mj_UpdatedAt'] as string),
                 Status: this.inferItemStatus(tagsByItem.get(normalizedId) ?? 0)
             };
         });
@@ -1506,7 +1547,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 ID: id,
                 Name: (source['Name'] as string) ?? 'Unnamed',
                 Icon: this.GetSourceTypeIcon(typeName),
-                Meta: `${this.formatNumber(itemCount)} items`,
+                Meta: `${this.FormatNumber(itemCount)} items`,
                 StatusClass: 'active' as const
             };
         });
@@ -1599,7 +1640,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 ItemCount: itemCount,
                 TagCount: tagCount,
                 AvgTags: avgTags,
-                LastRunAgo: lastRun ? this.formatRelativeTime(lastRun['StartTime'] as string) : 'Never',
+                LastRunAgo: lastRun ? this.FormatRelativeTime(lastRun['StartTime'] as string) : 'Never',
                 ContentSourceTypeID: source['ContentSourceTypeID'] as string,
                 ContentTypeID: source['ContentTypeID'] as string,
                 ContentFileTypeID: source['ContentFileTypeID'] as string,
@@ -1869,9 +1910,9 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 SourceName: (run['Source'] as string) ?? 'Unknown',
                 StartedDisplay: startTime ? this.formatDate(startTime) : '\u2014',
                 Duration: duration,
-                Items: processedItems != null ? this.formatNumber(processedItems) : '\u2014',
+                Items: processedItems != null ? this.FormatNumber(processedItems) : '\u2014',
                 Tags: '\u2014',
-                Errors: hasErrors ? this.formatNumber(errorCount!) : (isFailed ? status : '0'),
+                Errors: hasErrors ? this.FormatNumber(errorCount!) : (isFailed ? status : '0'),
                 ErrorClass: isFailed || hasErrors ? 'run-error-text' : ''
             };
         });
@@ -2172,8 +2213,54 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     }
 
     public async DeleteSource(card: SourceCard): Promise<void> {
+        const evalRes = await EvaluateContentSourceCanonDeleteWarning({
+            SourceID: card.ID,
+            Provider: this.ProviderToUse,
+            CheckHandler: this.CheckCanonSoleSourceHandler,
+        });
+        if (evalRes.ShouldShowWarningDialog) {
+            this.PendingDeleteSourceCard = card;
+            this.PendingDeleteAffectedConcepts = evalRes.AffectedConcepts;
+            this.PendingDeleteUnreadableCount = evalRes.UnreadableAffectedConceptCount;
+            this.PendingDeleteCheckError = evalRes.CheckError;
+            this.ShowCanonDeleteWarning = true;
+            this.cdr.detectChanges();
+            return;
+        }
         if (!(await this.confirmService.ConfirmDelete({ title: 'Delete Source', message: `Delete source "${card.Name}"?`, detail: 'This action cannot be undone.' }))) return;
+        await this.executeDeleteSource(card);
+    }
 
+    /** Proceeds with Content Source deletion after acknowledging the D43 warning (never blocks deletion). */
+    public async ConfirmCanonWarningDelete(): Promise<void> {
+        const card = this.PendingDeleteSourceCard;
+        this.resetCanonDeleteWarningState();
+        if (card) {
+            await this.executeDeleteSource(card);
+        }
+    }
+
+    /** Cancels Content Source deletion from the D43 warning dialog. */
+    public CancelCanonWarningDelete(): void {
+        this.resetCanonDeleteWarningState();
+    }
+
+    public OnOpenCanonConcept(event: { EntityName: string; RecordID: string }): void {
+        if (this.navigationService && event.EntityName && event.RecordID) {
+            this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromID(event.RecordID)); // first-pk-ok: MJ: Graph Concepts single PK ID
+        }
+    }
+
+    private resetCanonDeleteWarningState(): void {
+        this.ShowCanonDeleteWarning = false;
+        this.PendingDeleteSourceCard = null;
+        this.PendingDeleteAffectedConcepts = [];
+        this.PendingDeleteUnreadableCount = 0;
+        this.PendingDeleteCheckError = null;
+        this.cdr.detectChanges();
+    }
+
+    private async executeDeleteSource(card: SourceCard): Promise<void> {
         try {
             const md = this.ProviderToUse;
             const entity = await md.GetEntityObject<BaseEntity>('MJ: Content Sources');
@@ -2374,6 +2461,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             Fields: ['ID'],
             ResultType: 'simple',
             MaxRows: 1,
+            SkipTotalRowCount: true,
         });
         if (result.Success && result.Results.length > 0) {
             return result.Results[0].ID;
@@ -2883,7 +2971,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     // HELPER — Formatting
     // ════════════════════════════════════════════
 
-    public formatRelativeTime(dateStr: string | null | undefined): string {
+    public FormatRelativeTime(dateStr: string | null | undefined): string {
         if (!dateStr) return 'Never';
         const now = new Date();
         const then = new Date(dateStr);
@@ -2898,8 +2986,18 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         return `${diffDays}d ago`;
     }
 
-    public formatNumber(n: number): string {
+    /** @deprecated Use {@link FormatRelativeTime}. */
+    public formatRelativeTime(dateStr: string | null | undefined): string {
+        return this.FormatRelativeTime(dateStr);
+    }
+
+    public FormatNumber(n: number): string {
         return n.toLocaleString();
+    }
+
+    /** @deprecated Use {@link FormatNumber}. */
+    public formatNumber(n: number): string {
+        return this.FormatNumber(n);
     }
 
     /** Returns font size in rem for a tag based on its weight (0.0-1.0). Range: 0.7rem to 1.0rem */
@@ -2977,11 +3075,13 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             // Use KnowledgeHubMetadataEngine for cached reference data — instant, no RunView needed
             const engine = KnowledgeHubMetadataEngine.Instance;
             await engine.Config(false); // no-op if already loaded
+            // Vector indexes are cached by AIEngineBase (deferred at startup) — ensure it is loaded.
+            await AIEngineBase.Instance.EnsureLoaded();
 
             this.SourceTypeOptions = engine.ContentSourceTypes.map(t => ({ ID: t.ID, Name: t.Name }));
             this.ContentTypeOptions = engine.ContentTypes.map(t => ({ ID: t.ID, Name: t.Name }));
             this.FileTypeOptions = engine.ContentFileTypes.map(t => ({ ID: t.ID, Name: t.Name }));
-            this.VectorIndexOptions = engine.VectorIndexes.map(vi => ({ ID: vi.ID, Name: vi.Name }));
+            this.VectorIndexOptions = AIEngineBase.Instance.VectorIndexes.map(vi => ({ ID: vi.ID, Name: vi.Name }));
 
             // AI Models from AIEngineBase (already cached)
             if (this.AIModelOptions.length === 0) {
@@ -3195,12 +3295,23 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     /** Cache: EntityRecordDocument ID → RecordID */
     private entityRecordDocCache = new Map<string, string>();
 
-    /** Load ERD RecordIDs for entity-sourced content items */
+    /** Load ERD RecordIDs for entity-sourced content items referenced by loaded items */
     private async loadEntityRecordDocCache(): Promise<void> {
-        if (this.entityRecordDocCache.size > 0) return;
+        const erdIds = Array.from(
+            new Set(
+                this.contentItemsRaw
+                    .map(item => item['EntityRecordDocumentID'] as string | null)
+                    .filter((id): id is string => !!id)
+                    .map(id => NormalizeUUID(id))
+                    .filter(id => !this.entityRecordDocCache.has(id))
+            )
+        );
+        if (erdIds.length === 0) return;
         const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const filter = erdIds.map(id => `'${id.replace(/'/g, "''")}'`).join(',');
         const result = await rv.RunView<{ ID: string; RecordID: string }>({
             EntityName: 'MJ: Entity Record Documents',
+            ExtraFilter: `ID IN (${filter})`,
             ResultType: 'simple',
             Fields: ['ID', 'RecordID'],
         });
@@ -3429,9 +3540,9 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 SourceName: (run['Source'] as string) ?? 'Unknown',
                 StartedDisplay: startTime ? this.formatDate(startTime) : '\u2014',
                 Duration: duration,
-                Items: processedItems != null ? this.formatNumber(processedItems) : '\u2014',
+                Items: processedItems != null ? this.FormatNumber(processedItems) : '\u2014',
                 Tags: '\u2014',
-                Errors: hasErrors ? this.formatNumber(errorCount!) : (isFailed ? status : '0'),
+                Errors: hasErrors ? this.FormatNumber(errorCount!) : (isFailed ? status : '0'),
                 ErrorClass: isFailed || hasErrors ? 'run-error-text' : ''
             };
         });
@@ -3446,8 +3557,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     private resolveVectorIndexName(indexId: string): string {
         if (!indexId) return 'System default';
-        const engine = KnowledgeHubMetadataEngine.Instance;
-        const idx = engine.GetVectorIndexByID(indexId);
+        const idx = AIEngineBase.Instance.GetVectorIndexByID(indexId);
         return idx ? idx.Name : 'Unknown';
     }
 
@@ -3457,7 +3567,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     /** Taxonomy sub-tabs as `TabConfig[]` for `<mj-tab-nav>`. Counts on
      *  Duplicates and Orphans surface as warning/error-variant badges. */
-    public get taxSubTabsConfig(): TabConfig[] {
+    public get TaxSubTabsConfig(): TabConfig[] {
         return [
             { key: 'tree',       label: 'Tree View',  icon: 'fa-solid fa-sitemap' },
             { key: 'duplicates', label: 'Duplicates', icon: 'fa-solid fa-link',
@@ -3471,11 +3581,21 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         ];
     }
 
+    /** @deprecated Use {@link TaxSubTabsConfig}. */
+    public get taxSubTabsConfig(): TabConfig[] {
+        return this.TaxSubTabsConfig;
+    }
+
     /** Adapter for `<mj-tab-nav>`'s string-typed `(TabChange)` output. */
-    public onTaxSubTabChange(key: string): void {
+    public OnTaxSubTabChange(key: string): void {
         if (key === 'tree' || key === 'duplicates' || key === 'orphans' || key === 'treemap' || key === 'audit') {
             this.SwitchTaxSubTab(key);
         }
+    }
+
+    /** @deprecated Use {@link OnTaxSubTabChange}. */
+    public onTaxSubTabChange(key: string): void {
+        return this.OnTaxSubTabChange(key);
     }
 
     public SwitchTaxSubTab(sub: TaxonomySubTab): void {
@@ -3496,11 +3616,11 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const [taggedItemsResult, auditResult] = await rv.RunViews([
-                { EntityName: 'MJ: Tagged Items', ResultType: 'simple' },
+                { EntityName: 'MJ: Tagged Items', Fields: ['ID', 'TagID'], MaxRows: 5000, ResultType: 'simple' },
                 { EntityName: 'MJ: Tag Audit Logs', OrderBy: '__mj_CreatedAt DESC', MaxRows: 200, ResultType: 'simple' }
             ]);
 
-            this.tagsRaw = TagEngineBase.Instance.Tags
+            this.TagsRaw = TagEngineBase.Instance.Tags
                 .map(t => t.GetAll())
                 .sort((a, b) => String(a['Name'] ?? '').localeCompare(String(b['Name'] ?? '')));
             this.taggedItemsRaw = taggedItemsResult.Success ? taggedItemsResult.Results : [];
@@ -3566,8 +3686,9 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
      */
     private populateOrphansFromSuggestions(): void {
         const lows = this.SuggestionRows.filter(s => s.Reason === 'LowUsage' && s.BestMatchTagID);
+        const tagsByID = this.indexTagsByID();
         this.TaxOrphans = lows.map(s => {
-            const tag = this.tagsRaw.find(t => UUIDsEqual(t['ID'] as string, s.BestMatchTagID!));
+            const tag = tagsByID.Get(s.BestMatchTagID!);
             return {
                 ID: s.BestMatchTagID!,
                 Name: tag ? (tag['Name'] as string) : s.ProposedName,
@@ -3592,7 +3713,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         const tagAvgWeights = this.tagAggregateWeights;
 
         // Create flat node list from raw tags (exclude merged/soft-deleted tags)
-        const activeTags = this.tagsRaw.filter(t => (t['Status'] as string)?.toLowerCase() !== 'merged');
+        const activeTags = this.TagsRaw.filter(t => (t['Status'] as string)?.toLowerCase() !== 'merged');
         for (const tag of activeTags) {
             const id = tag['ID'] as string;
             const normalizedId = NormalizeUUID(id);
@@ -3789,7 +3910,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         // avoid an extra DB round-trip per click. The fields we read on the
         // template (IsGlobal, AllowAutoGrow, etc.) are all present in the
         // raw row from the `vwTags` view.
-        const raw = this.tagsRaw.find(t => UUIDsEqual(t['ID'] as string, node.ID));
+        const raw = this.TagsRaw.find(t => UUIDsEqual(t['ID'] as string, node.ID));
         if (!raw) {
             this.SelectedTagFull = null;
             this.SelectedTagSynonyms = [];
@@ -3880,7 +4001,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             const ok = await fresh.Save();
             if (!ok) throw new Error(fresh.LatestResult?.CompleteMessage ?? 'Save failed');
             // Mirror back into the cached tagsRaw row so the toggles reflect immediately.
-            const raw = this.tagsRaw.find(t => UUIDsEqual(t['ID'] as string, tagID));
+            const raw = this.TagsRaw.find(t => UUIDsEqual(t['ID'] as string, tagID));
             if (raw) (raw as Record<string, unknown>)[field as string] = value;
             if (this.SelectedTagFull) {
                 (this.SelectedTagFull as unknown as Record<string, unknown>)[field as string] = value;
@@ -4026,7 +4147,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     public GetTaxBreadcrumb(node: TaxTreeNode): { ID: string; Name: string }[] {
         const breadcrumb: { ID: string; Name: string }[] = [];
         const tagMap = new Map<string, Record<string, unknown>>();
-        for (const t of this.tagsRaw) {
+        for (const t of this.TagsRaw) {
             tagMap.set(t['ID'] as string, t);
         }
 
@@ -4350,36 +4471,20 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     public async MergeTags(sourceTagId: string, targetTagId: string, sourceName: string, targetName: string): Promise<void> {
         if (this.IsMerging) return; // Prevent duplicate calls from button spam
+        const provider = this.ProviderToUse as GraphQLDataProvider;
+        if (!provider) return;
         this.IsMerging = true;
         this.cdr.detectChanges();
 
         try {
-            // Re-parent tagged items from source to target
-            const itemsToMove = this.taggedItemsRaw.filter(ti => (ti['TagID'] as string) === sourceTagId);
-            const md = this.ProviderToUse;
-            for (const ti of itemsToMove) {
-                const entity = await md.GetEntityObject<BaseEntity>('MJ: Tagged Items');
-                await entity.InnerLoad(CompositeKey.FromID(ti['ID'] as string));
-                entity.Set('TagID', targetTagId);
-                await entity.Save();
+            const aiClient = new GraphQLAIClient(provider);
+            const res = await aiClient.MergeTags({
+                sourceTagIDs: [sourceTagId],
+                survivingTagID: targetTagId,
+            });
+            if (!res.Success) {
+                throw new Error(res.ErrorMessage ?? 'Merge failed');
             }
-
-            // Re-parent children of source under target
-            const childTags = this.tagsRaw.filter(t => (t['ParentID'] as string) === sourceTagId);
-            for (const child of childTags) {
-                const entity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
-                await entity.InnerLoad(CompositeKey.FromID(child['ID'] as string));
-                entity.Set('ParentID', targetTagId);
-                await entity.Save();
-            }
-
-            // Clean up co-occurrence records before delete (FK constraint)
-            await this.cleanupTagReferences(sourceTagId);
-
-            // Delete source tag (original behavior — hard delete)
-            const sourceEntity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
-            await sourceEntity.InnerLoad(CompositeKey.FromID(sourceTagId));
-            await sourceEntity.Delete();
 
             this.addTaxAuditEntry('merged', `${sourceName} into ${targetName}`);
             MJNotificationService.Instance.CreateSimpleNotification(`Merged "${sourceName}" into "${targetName}"`, 'success', 3000);
@@ -4420,7 +4525,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     // ── Duplicates ──
 
     private buildTaxDuplicates(): void {
-        const tags = this.tagsRaw
+        const tags = this.TagsRaw
             .filter(t => (t['Status'] as string)?.toLowerCase() !== 'merged')
             .map(t => ({
                 ID: t['ID'] as string,
@@ -4598,12 +4703,12 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         const tagItemCounts = this.tagAggregateCounts;
         const tagAvgWeights = this.tagAggregateWeights;
         const hasChildren = new Set<string>();
-        for (const t of this.tagsRaw) {
+        for (const t of this.TagsRaw) {
             const pid = t['ParentID'] as string;
             if (pid) hasChildren.add(NormalizeUUID(pid));
         }
 
-        this.TaxOrphans = this.tagsRaw
+        this.TaxOrphans = this.TagsRaw
             .filter(t => {
                 const normalizedId = NormalizeUUID(t['ID'] as string);
                 const parentId = t['ParentID'] as string | null;
@@ -4733,6 +4838,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 let deletedCount = 0;
                 for (const orphan of this.TaxOrphans) {
                     try {
+                        await this.cleanupTagReferences(orphan.ID);
                         const entity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
                         await entity.InnerLoad(CompositeKey.FromID(orphan.ID));
                         if (await entity.Delete()) {
@@ -4794,7 +4900,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         this.TaxTreemapCells = cells;
 
         // KPIs
-        const totalTags = this.tagsRaw.length;
+        const totalTags = this.TagsRaw.length;
         const maxDepth = this.TaxFlatNodes.length > 0
             ? Math.max(...this.TaxFlatNodes.map(n => n.Depth))
             : 0;
@@ -4865,7 +4971,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
      */
     private synthesizeAuditEventsFromTags(): TaxAuditEvent[] {
         const events: TaxAuditEvent[] = [];
-        for (const tag of this.tagsRaw) {
+        for (const tag of this.TagsRaw) {
             const name = (tag['Name'] as string) ?? 'Unnamed';
             const createdAt = tag['__mj_CreatedAt'] as string;
             if (createdAt) {
@@ -4988,7 +5094,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     // ── Health Stats ──
 
     private buildTaxHealth(): void {
-        const total = this.tagsRaw.length;
+        const total = this.TagsRaw.length;
         const orphaned = this.TaxOrphans.length;
         const duplicates = this.TaxDuplicates.length;
         const needAttention = this.TaxFlatNodes.filter(n => n.HealthColor === 'yellow').length;
@@ -5352,7 +5458,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     // ========================================================================
 
     /** Load all pending suggestions and refresh the filtered view + nav badge. */
-    public async loadSuggestions(): Promise<void> {
+    public async LoadSuggestions(): Promise<void> {
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const sugsResult = await rv.RunView<Record<string, unknown>>({
@@ -5366,9 +5472,10 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 MJNotificationService.Instance.CreateSimpleNotification(`Failed to load suggestions: ${sugsResult.ErrorMessage}`, 'error', 5000);
                 this.SuggestionRows = [];
             } else {
+                const tagsByID = this.indexTagsByID();
                 this.SuggestionRows = sugsResult.Results.map(r => {
                     const matchID = (r['BestMatchTagID'] as string) ?? null;
-                    const matchTag = matchID ? this.tagsRaw.find(t => UUIDsEqual(t['ID'] as string, matchID)) : null;
+                    const matchTag = matchID ? tagsByID.Get(matchID) ?? null : null;
                     const matchName = matchTag ? (matchTag['Name'] as string) : null;
                     return {
                         ID: r['ID'] as string,
@@ -5376,7 +5483,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                         Reason: r['Reason'] as string,
                         BestMatchTagID: matchID,
                         BestMatchName: matchName,
-                        BestMatchPath: matchTag ? this.computeTagPath(matchTag) : null,
+                        BestMatchPath: matchTag ? this.computeTagPath(matchTag, tagsByID) : null,
                         BestMatchScore: (r['BestMatchScore'] as number) ?? null,
                         SourceContentSourceID: (r['SourceContentSourceID'] as string) ?? null,
                         SourceContentItemID: (r['SourceContentItemID'] as string) ?? null,
@@ -5389,7 +5496,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 });
             }
             this.PendingSuggestionCount = this.SuggestionRows.length;
-            this.applySuggestionFilters();
+            this.ApplySuggestionFilters();
             // Refresh nav badge
             this.buildNavItems();
             this.cdr.detectChanges();
@@ -5399,14 +5506,24 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         }
     }
 
+    /** @deprecated Use {@link LoadSuggestions}. */
+    public async loadSuggestions(): Promise<void> {
+        return this.LoadSuggestions();
+    }
+
     /** Walk the parent chain to build a › -separated breadcrumb for a tag. */
-    private computeTagPath(tag: Record<string, unknown>): string {
+    /** TagsRaw keyed by tag ID, for callers that look up many tags (one scan instead of one per lookup). */
+    private indexTagsByID(): UUIDMap<Record<string, unknown>> {
+        return IndexByUUID(this.TagsRaw, t => t['ID'] as string);
+    }
+
+    private computeTagPath(tag: Record<string, unknown>, tagsByID: UUIDMap<Record<string, unknown>>): string {
         const parts: string[] = [tag['Name'] as string];
         let cursorID = (tag['ParentID'] as string) ?? null;
         const guard = new Set<string>();
         while (cursorID && !guard.has(cursorID) && parts.length < 8) {
             guard.add(cursorID);
-            const next = this.tagsRaw.find(t => UUIDsEqual(t['ID'] as string, cursorID!));
+            const next = tagsByID.Get(cursorID);
             if (!next) break;
             parts.unshift(next['Name'] as string);
             cursorID = (next['ParentID'] as string) ?? null;
@@ -5426,10 +5543,10 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             const n = typeof value === 'number' ? value : Number(value);
             this.SuggestionFilterMinScore = Number.isFinite(n) ? n : null;
         }
-        this.applySuggestionFilters();
+        this.ApplySuggestionFilters();
     }
 
-    public applySuggestionFilters(): void {
+    public ApplySuggestionFilters(): void {
         const reason = this.SuggestionFilterReason;
         const minScore = this.SuggestionFilterMinScore;
         const search = this.SuggestionSearch.trim().toLowerCase();
@@ -5443,6 +5560,11 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             return true;
         });
         this.cdr.detectChanges();
+    }
+
+    /** @deprecated Use {@link ApplySuggestionFilters}. */
+    public applySuggestionFilters(): void {
+        return this.ApplySuggestionFilters();
     }
 
     public ToggleSuggestionSelected(row: SuggestionRow, ev: Event): void {
@@ -5498,7 +5620,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             }
             this.SuggestionRows = this.SuggestionRows.filter(r => !UUIDsEqual(r.ID, row.ID));
             this.PendingSuggestionCount = this.SuggestionRows.length;
-            this.applySuggestionFilters();
+            this.ApplySuggestionFilters();
             this.buildNavItems();
             if (this.SuggestionSelected && UUIDsEqual(this.SuggestionSelected.ID, row.ID)) this.SuggestionSelected = null;
         } catch (error) {
@@ -5580,7 +5702,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 runAt: new Date(),
             };
             this.HealthRunHistory = [
-                { When: new Date(), Trigger: 'Manual · UI', TagsScanned: this.tagsRaw.length, Merge: r.MergeCount, LowUsage: r.LowUsageCount, WideNode: r.WideNodeCount, DurationMs: r.DurationMs },
+                { When: new Date(), Trigger: 'Manual · UI', TagsScanned: this.TagsRaw.length, Merge: r.MergeCount, LowUsage: r.LowUsageCount, WideNode: r.WideNodeCount, DurationMs: r.DurationMs },
                 ...this.HealthRunHistory,
             ].slice(0, 12);
             MJNotificationService.Instance.CreateSimpleNotification(
@@ -5588,7 +5710,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 'info', 4000
             );
             // Pull in the new pending suggestions so Duplicates / Orphans / Suggestions all reflect
-            await this.loadSuggestions();
+            await this.LoadSuggestions();
             healthOk = true;
             this.activityService.Complete(activityID, 'success',
                 `${r.MergeCount} merge · ${r.LowUsageCount} low-usage · ${r.WideNodeCount} wide-node`);

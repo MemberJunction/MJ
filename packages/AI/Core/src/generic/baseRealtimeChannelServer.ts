@@ -1,7 +1,7 @@
 /**
  * @fileoverview Base class for SERVER-SIDE interactive-channel plugins — the server half of the
  * channel plugin registry (`MJ: AI Agent Channels.ServerPluginClass`), mirroring the client half
- * (`BaseRealtimeChannelClient` in `@memberjunction/ng-conversations`, resolved from the same
+ * (`BaseRealtimeChannelClient` in `@memberjunction/realtime-runtime`, resolved from the same
  * registry's `ClientPluginClass`).
  *
  * Lives beside {@link import('./baseRealtime').BaseRealtimeModel} because it is a server-side
@@ -14,16 +14,18 @@
  */
 
 import { RealtimeToolDefinition } from './baseRealtime';
+import type { RealtimeContextNoteOptions } from './realtimeConversationMemory';
 import type { RealtimeTrackDescriptor } from './realtimeTracks';
 
 /**
  * Why an agent session was closed — the server-side channel plugin's view of the session-close
  * provenance. Mirrors the `MJ: AI Agent Sessions.CloseReason` value list (`SessionCloseReason` in
  * `@memberjunction/server`): `'Explicit'` (user hang-up), `'Janitor'` (orphan reconciliation),
- * `'Shutdown'` (graceful host drain), `'Error'` (failure-path teardown). `null` reaches the plugin
+ * `'Shutdown'` (graceful host drain), `'Error'` (failure-path teardown), `'TimeLimit'` (the session's authored
+ * deadline passed), `'Idle'` (no activity past the idle threshold). `null` reaches the plugin
  * only for legacy rows closed before the column existed (or when the reason was never stamped).
  */
-export type RealtimeChannelCloseReason = 'Explicit' | 'Janitor' | 'Shutdown' | 'Error';
+export type RealtimeChannelCloseReason = 'Explicit' | 'Janitor' | 'Shutdown' | 'Error' | 'TimeLimit' | 'Idle';
 
 /**
  * Immutable session facts handed to a {@link BaseRealtimeChannelServer} at
@@ -70,8 +72,9 @@ export interface RealtimeChannelServerContext {
      * before a live session exists. Channels MUST call it null-safely (`this.Context?.SendContextNote?.(…)`).
      *
      * @param text The perception note to surface to the model (plain text; the channel owns any framing).
+     * @param options Optional retention policy (`StateKey`, `Ephemeral`, `MemoryText`) for reconnect memory.
      */
-    SendContextNote?(text: string): void;
+    SendContextNote?(text: string, options?: RealtimeContextNoteOptions): void;
 }
 
 /**

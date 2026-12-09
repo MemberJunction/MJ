@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { IMetadataProvider, Metadata, RoleInfo, RunView } from '@memberjunction/core';
 import { MJAIAgentPermissionEntity, MJUserEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 
 /**
@@ -19,10 +19,12 @@ export interface PermissionRow {
     CanRun: boolean;
     CanEdit: boolean;
     CanDelete: boolean;
+    CanInstantiate: boolean;
     EffectiveCanView: boolean;
     EffectiveCanRun: boolean;
     EffectiveCanEdit: boolean;
     EffectiveCanDelete: boolean;
+    EffectiveCanInstantiate: boolean;
     Comments: string | null;
     /** The underlying entity object for save/delete operations */
     Entity: MJAIAgentPermissionEntity;
@@ -89,7 +91,8 @@ export class AgentPermissionsService {
         canEdit: boolean,
         canDelete: boolean,
         comments: string | null,
-        existingEntity?: MJAIAgentPermissionEntity
+        existingEntity?: MJAIAgentPermissionEntity,
+        canInstantiate: boolean = false
     ): Promise<boolean> {
         const md = this.Provider;
         const entity = existingEntity ||
@@ -102,9 +105,18 @@ export class AgentPermissionsService {
         entity.CanRun = canRun;
         entity.CanEdit = canEdit;
         entity.CanDelete = canDelete;
+        entity.CanInstantiate = canInstantiate;
         entity.Comments = comments;
 
         return entity.Save();
+    }
+
+    /**
+     * Finds the built-in `'UI'` role in metadata (case-insensitive) for the public-root
+     * lockdown baseline safeguard.
+     */
+    public FindUIRole(): RoleInfo | null {
+        return this.roles.find(r => (r.Name ?? '').trim().toLowerCase() === 'ui') ?? null;
     }
 
     /**
@@ -156,16 +168,20 @@ export class AgentPermissionsService {
     }
 
     private buildRows(): PermissionRow[] {
+        // Indexed once: permissions and users both grow with the user base.
+        const usersByID = IndexByUUID(this.users);
+        const rolesByID = IndexByUUID(this.roles);
         return this.permissions.map(p => {
             const grantType: 'user' | 'role' = p.UserID ? 'user' : 'role';
             const grantedToName = p.UserID
-                ? this.users.find(u => UUIDsEqual(u.ID, p.UserID))?.Name || 'Unknown User'
-                : this.roles.find(r => UUIDsEqual(r.ID, p.RoleID))?.Name || 'Unknown Role';
+                ? usersByID.Get(p.UserID)?.Name || 'Unknown User'
+                : rolesByID.Get(p.RoleID)?.Name || 'Unknown Role';
 
             const effectiveCanDelete = p.CanDelete || false;
             const effectiveCanEdit = effectiveCanDelete || (p.CanEdit || false);
             const effectiveCanRun = effectiveCanEdit || (p.CanRun || false);
-            const effectiveCanView = effectiveCanRun || (p.CanView || false);
+            const effectiveCanInstantiate = effectiveCanEdit || (p.CanInstantiate || false);
+            const effectiveCanView = effectiveCanRun || effectiveCanInstantiate || (p.CanView || false);
 
             return {
                 ID: p.ID,
@@ -178,10 +194,12 @@ export class AgentPermissionsService {
                 CanRun: p.CanRun || false,
                 CanEdit: p.CanEdit || false,
                 CanDelete: p.CanDelete || false,
+                CanInstantiate: p.CanInstantiate || false,
                 EffectiveCanView: effectiveCanView,
                 EffectiveCanRun: effectiveCanRun,
                 EffectiveCanEdit: effectiveCanEdit,
                 EffectiveCanDelete: effectiveCanDelete,
+                EffectiveCanInstantiate: effectiveCanInstantiate,
                 Comments: p.Comments || null,
                 Entity: p
             };

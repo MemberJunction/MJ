@@ -9,29 +9,68 @@
  * widget guest is ephemeral). Forensics ride the opaque per-session id (`mj_sid`)
  * carried in the token, plus best-effort structured audit logging. The minted
  * token is validated by the SAME `magic-link` auth provider (same issuer/audience/
- * JWKS) and synthesized into a constrained guest principal by `buildMagicLinkSessionUser`.
+ * JWKS) and synthesized into a constrained guest principal by `BuildMagicLinkSessionUser`.
  *
  * @module @memberjunction/server/widget
  */
 
+import { createPublicKey } from 'node:crypto';
+import jwt from 'jsonwebtoken';
 import { Metadata, RunView, UserInfo, LogError, LogStatus } from '@memberjunction/core';
-import { MJLruCache, UUIDsEqual } from '@memberjunction/global';
+import { ComputeJwkThumbprint, MJLruCache, ToProofPublicJwk, UUIDsEqual, VerifyProofOfPossessionJwt, type ProofPublicJwk, IsEmailShaped } from '@memberjunction/global';
 import type { MJConversationWidgetInstanceEntity, MJConversationEntity } from '@memberjunction/core-entities';
 import { ResolveConfiguredPrincipal } from '../auth/principals.js';
 import { MagicLinkKeyManager } from '../auth/magicLink/MagicLinkKeys.js';
-import { generateSessionId } from '../auth/magicLink/magicLinkCore.js';
+import { GenerateSessionId } from '../auth/magicLink/magicLinkCore.js';
 import { MagicLinkService } from '../auth/magicLink/MagicLinkService.js';
 import { configInfo, type WidgetConfig } from '../config.js';
-import { buildWidgetGuestClaims, evaluateWidgetMint, parseEnabledChannels, type WidgetMintErrorCode } from './widgetCore.js';
-import { verifyHostAssertion, type HostAssertedIdentity } from './host-identity.js';
-import { writeReturningVisitorRecap } from '../agentSessions/ReturningVisitorRecap.js';
-import { resolveIdentityByEmail, mergeVisitorIdentity, forgetVisitor, type ResolvedVisitorIdentity } from './visitorIdentity.js';
+import { BuildWidgetGuestClaims, EvaluateWidgetMint, IsIsolatedGuestRole, ParseEnabledChannels, type GuestRolePolicy, type WidgetMintErrorCode } from './widgetCore.js';
+import { VerifyHostAssertion, type HostAssertedIdentity } from './host-identity.js';
+import { WriteReturningVisitorRecap } from '../agentSessions/ReturningVisitorRecap.js';
+import { ResolveIdentityByEmail, MergeVisitorIdentity, ForgetVisitor, type ResolvedVisitorIdentity } from './visitorIdentity.js';
 
 const WIDGET_ENTITY = 'MJ: Conversation Widget Instances';
 const CONVERSATIONS_ENTITY = 'MJ: Conversations';
 
 /** Shape of the durable visitor anchor key (opaque base64url, same alphabet as generateSessionId). */
 const VISITOR_KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
+
+/**
+ * Maximum clock-skew / late-timer grace window (seconds) after `exp` during which
+ * `RefreshGuestSession` still accepts a widget guest Bearer token and preserves its `mj_sid`.
+ */
+export const REFRESH_GRACE_SECONDS = 300;
+
+/**
+ * Hard end of a widget guest session (seconds after its first mint, `mj_sid_iat`). Refresh keeps the
+ * visitor's `mj_sid`, so without an end a token captured once could be renewed forever and keep reading
+ * that visitor's conversations; past this point refresh is refused and no token outlives it.
+ */
+export const MAX_GUEST_SESSION_SECONDS = 12 * 3600;
+
+/**
+ * The least lifetime a refreshed token may have. Refresh is refused once less than this remains before the hard end,
+ * so the last refresh gets the 403 that makes the widget start a new session. It must exceed the widget's refresh
+ * lead (60 s before `exp`): a token issued with less would be due for refresh at once, every time, until the rate
+ * limiter answered 429 instead. It also keeps a re-minted token's `exp` after its `iat`.
+ */
+export const MIN_REFRESHED_TOKEN_SECONDS = 120;
+
+/** The refresh route's path under the widget mount; the refresh proof must name it (`htu`). */
+export const WIDGET_REFRESH_PATH = '/session/refresh';
+
+/** How far a refresh proof's signing time (`iat`) may be from the server clock, either way. */
+export const REFRESH_PROOF_MAX_SKEW_SECONDS = 60;
+
+/** The session a valid refresh token belongs to, carried into the re-minted token unchanged. */
+interface RefreshableGuestSession {
+  /** `mj_sid`. */
+  SessionId: string;
+  /** `mj_sid_iat`: when the session was first minted, epoch seconds. */
+  StartedAtSeconds: number;
+  /** `cnf.jkt`: the thumbprint of the key the session is bound to. */
+  KeyThumbprint: string;
+}
 
 /** Resolved returning-visitor anchor for a mint: the durable key + the prior conversation to chain from. */
 interface ReturningVisitorResolution {
@@ -43,115 +82,128 @@ interface ReturningVisitorResolution {
 
 /** Per-request forensic context captured for audit (sourced from the HTTP request). */
 export interface WidgetMintAuditContext {
-  ipAddress?: string;
-  userAgent?: string;
-  origin?: string;
+  ipAddress?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
+  userAgent?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
+  origin?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
 /** Input to mint a guest session. */
 export interface MintGuestSessionInput {
   /** The widget's public embed key (pk_live_…). */
-  widgetKey: string;
+  widgetKey: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
   /** The request's Origin header — enforced against the instance allowlist. */
-  origin?: string;
+  origin?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   /**
    * A host-signed RS256 identity assertion (D1 `host-identity` strategy). Required when the
    * resolved widget's AuthStrategy is `HostIdentity`; ignored otherwise. Verified against the
    * host's registered public key; its identity is carried as informational claims only.
    */
-  hostAssertion?: string;
+  hostAssertion?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
   /**
    * The durable returning-visitor anchor (RV1) the client presents from its first-party cookie.
    * Honored only when the widget's `RememberReturningVisitors` toggle is on: a valid presented key
    * chains this visit to the visitor's prior conversation; absent/invalid on a first visit, the
    * server mints a fresh one. Ignored entirely when remembering is off.
    */
-  visitorKey?: string;
-  audit?: WidgetMintAuditContext;
+  visitorKey?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
+  /**
+   * The caller's current guest session JWT (`Authorization: Bearer <token>`), required by
+   * `RefreshGuestSession` so a refresh proves possession of the session being renewed and
+   * preserves its `mj_sid` (`sessionId`).
+   */
+  BearerToken?: string;
+  /**
+   * The widget's proof key (public P-256 JWK, from the mint body's `proofKey`). Its thumbprint is signed into
+   * the token as `cnf.jkt`; a token minted without one cannot be refreshed.
+   */
+  ProofKey?: ProofPublicJwk;
+  /** The refresh proof (`DPoP` header), signed by the key registered at mint. Required by `RefreshGuestSession`. */
+  Proof?: string;
+  audit?: WidgetMintAuditContext;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
 /** Result of a guest-session mint. */
 export interface MintGuestSessionResult {
-  success: boolean;
+  success: boolean;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** The minted session JWT (RS256), held by the widget in memory and refreshed before expiry. */
-  token?: string;
+  token?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** ISO expiry of the session token. */
-  expiresAt?: string;
+  expiresAt?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** The widget instance id (also carried as the `mj_widget_id` claim). */
-  widgetId?: string;
+  widgetId?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** The Application the session is scoped to. */
-  applicationId?: string;
+  applicationId?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** The pinned support agent the widget passes as explicitAgentId for every turn (D5). */
-  pinnedAgentId?: string;
+  pinnedAgentId?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** Which modalities this widget exposes (drives the widget UI). */
-  modality?: string;
+  modality?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /**
    * The opaque per-session id (also the signed scope resourceId). The widget stamps
    * Conversation.ExternalID with this so the Widget Guest RLS filters isolate this guest's rows.
    */
-  sessionId?: string;
+  sessionId?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /**
    * Optional hard ceiling (minutes) on a voice session for this widget. Surfaced so the client
    * voice-abuse guard uses the deployment-configured limit; also enforced server-side at mint.
    */
-  voiceMaxSessionMinutes?: number;
+  voiceMaxSessionMinutes?: number;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** Whether returning-visitor memory is enabled for this widget (gates the cookie + chaining). */
-  rememberReturningVisitors?: boolean;
+  rememberReturningVisitors?: boolean;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /**
    * The durable visitor anchor to persist as a cookie (RV1). Set only when remembering is on:
    * the validated key the client presented, or a freshly minted one on a first visit.
    */
-  visitorKey?: string;
+  visitorKey?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** The visitor's prior conversation for this anchor (RV2 chain); set only on a returning visit. */
-  lastConversationId?: string;
+  lastConversationId?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /**
    * The resolved polymorphic identity entity id (RV4), set only when a host-identity widget asserted a
    * resolvable identity at mint. The client stamps it (with {@link MintGuestSessionResult.linkedRecordId})
    * onto the new conversation so memory injection (RV3) keys off the resolved record, not the cookie.
    */
-  linkedEntityId?: string;
+  linkedEntityId?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** The resolved polymorphic identity record id (RV4); paired with {@link MintGuestSessionResult.linkedEntityId}. */
-  linkedRecordId?: string;
+  linkedRecordId?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /**
    * Interactive channels (by name, e.g. `["Whiteboard"]`) this widget may attach when voice is active
    * (Phase 2). Mirrors the widget instance's `EnabledChannels`; empty (the default) = no channels.
    */
-  enabledChannels?: string[];
-  error?: string;
-  errorCode?: WidgetMintErrorCode;
+  enabledChannels?: string[];  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  error?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  errorCode?: WidgetMintErrorCode;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
 }
 
 /** Input to resolve a returning visitor's identity after they verify (RV4, magic-link upgrade path). */
 export interface ResolveVisitorIdentityInput {
   /** The widget's public embed key. */
-  widgetKey: string;
+  WidgetKey: string;
   /** The durable returning-visitor anchor whose trail should be promoted to the verified identity. */
-  visitorKey: string;
+  VisitorKey: string;
   /** The verified visitor's email (from the authenticated session) — resolved to a record via config. */
-  verifiedEmail: string;
+  VerifiedEmail: string;
   /** The request's Origin header — enforced against the instance allowlist. */
-  origin?: string;
+  origin?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
 /** Result of an RV4 identity resolve+merge. */
 export interface ResolveVisitorIdentityResult {
-  success: boolean;
+  success: boolean;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** The resolved polymorphic pair, when a record matched the verified email. */
-  resolved?: ResolvedVisitorIdentity;
+  resolved?: ResolvedVisitorIdentity;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** How many conversations were stamped with the resolved identity. */
-  mergedConversations?: number;
-  error?: string;
-  errorCode?: WidgetMintErrorCode;
+  mergedConversations?: number;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  error?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  errorCode?: WidgetMintErrorCode;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
 }
 
 /** Input to a "forget me" request (RV5). */
 export interface ForgetVisitorInput {
   /** The widget's public embed key. */
-  widgetKey: string;
+  WidgetKey: string;
   /** The durable returning-visitor anchor to forget. */
-  visitorKey: string;
+  VisitorKey: string;
   /** The request's Origin header — enforced against the instance allowlist. */
-  origin?: string;
+  origin?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
 /**
@@ -169,37 +221,37 @@ interface VisitorPrivacyGateResult {
 
 /** Result of a "forget me" request (RV5). */
 export interface ForgetVisitorResult {
-  success: boolean;
+  success: boolean;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** Count of memory notes archived. */
-  notesArchived?: number;
+  notesArchived?: number;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** Count of conversations whose VisitorKey linkage was cleared. */
-  conversationsCleared?: number;
-  error?: string;
-  errorCode?: WidgetMintErrorCode;
+  conversationsCleared?: number;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  error?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  errorCode?: WidgetMintErrorCode;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
 }
 
 /** Input to request a magic-link identity upgrade for a live guest session (W5). */
 export interface UpgradeGuestSessionInput {
   /** The widget's public embed key. */
-  widgetKey: string;
+  WidgetKey: string;
   /** The email to send the verification link to (becomes the provisioned user's email). */
-  email: string;
+  email: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
   /** The request's Origin header — enforced against the instance allowlist. */
-  origin?: string;
+  origin?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
 /** Result of a magic-link upgrade request. Never carries the token (delivered by email, out-of-band). */
 export interface UpgradeGuestSessionResult {
-  success: boolean;
+  success: boolean;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   /** Whether the verification email was dispatched (false when no comms provider is configured). */
-  emailSent?: boolean;
-  error?: string;
-  errorCode?: WidgetMintErrorCode;
+  emailSent?: boolean;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  error?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
+  errorCode?: WidgetMintErrorCode;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
 }
 
 /** Minimal email sanity check (presence + single `@` with a dotted domain) — not full RFC validation. */
 function isLikelyEmail(email: string): boolean {
-  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
+  return IsEmailShaped(email);
 }
 
 /**
@@ -210,6 +262,8 @@ export class WidgetSessionService {
   constructor(
     private readonly publicUrl: string,
     private readonly config: WidgetConfig,
+    /** Which roles a widget may hand to an anonymous guest; by default only the scope-isolated `Widget Guest`. */
+    private readonly guestRolePolicy: GuestRolePolicy = { GrantableRoleNames: [] },
   ) {}
 
   /**
@@ -229,7 +283,7 @@ export class WidgetSessionService {
         return this.audited({ success: false, errorCode: 'not_found', error: 'Unknown widget key.' }, input, undefined);
       }
 
-      const eligibility = evaluateWidgetMint(
+      const eligibility = EvaluateWidgetMint(
         { Status: widget.Status, AllowedOrigins: widget.AllowedOrigins, Modality: widget.Modality },
         input.origin,
       );
@@ -237,11 +291,11 @@ export class WidgetSessionService {
         return this.audited({ success: false, errorCode: eligibility.errorCode, error: 'Widget mint rejected.' }, input, widget);
       }
 
-      const guestRoleName = this.resolveGuestRoleName(widget.GuestRoleID);
-      if (!guestRoleName) {
-        LogError(`[Widget] Guest role ${widget.GuestRoleID} for widget ${widget.ID} not found in metadata.`);
-        return this.audited({ success: false, errorCode: 'server_error', error: 'Guest role not resolvable.' }, input, widget);
+      const guestRole = this.resolveIsolatedGuestRole(widget);
+      if (guestRole.ok === false) {
+        return this.audited(guestRole.refusal, input, widget);
       }
+      const guestRoleName = guestRole.name;
 
       // D1 host-identity strategy: a HostIdentity widget MUST present a valid host assertion.
       let hostIdentity: HostAssertedIdentity | undefined;
@@ -267,7 +321,21 @@ export class WidgetSessionService {
       // anonymous trail to that record and surface the pair so the client stamps the new conversation.
       const resolvedIdentity = await this.resolveHostIdentityIfApplicable(widget, hostIdentity, returningVisitor, contextUser);
 
-      return this.audited(this.mintToken(widget, guestRoleName, hostIdentity, returningVisitor, resolvedIdentity), input, widget);
+      let proofKeyThumbprint: string | undefined;
+      if (input.ProofKey !== undefined) {
+        const proofKey = ToProofPublicJwk(input.ProofKey);
+        if (!proofKey) {
+          LogError(`[Widget] Mint for widget ${widget.ID} refused: the proof key is not a public P-256 JWK.`);
+          return this.audited({ success: false, errorCode: 'not_found', error: 'Widget mint rejected.' }, input, widget);
+        }
+        proofKeyThumbprint = await ComputeJwkThumbprint(proofKey);
+      }
+
+      return this.audited(
+        this.mintToken(widget, guestRoleName, hostIdentity, returningVisitor, resolvedIdentity, undefined, proofKeyThumbprint),
+        input,
+        widget,
+      );
     } catch (e) {
       LogError(e);
       return { success: false, errorCode: 'server_error', error: e instanceof Error ? e.message : String(e) };
@@ -275,12 +343,147 @@ export class WidgetSessionService {
   }
 
   /**
-   * Refreshes a live guest session. The widget always holds its public key, so a
-   * refresh is a fresh mint by the same key + origin — short-TTL tokens with no
-   * refresh-token machinery (mirrors magic-link's no-refresh-token stance).
+   * Refreshes a live guest session while preserving its per-visitor `sessionId` (`mj_sid`).
+   * Requires the caller's current widget guest JWT (`input.BearerToken`), verified against the
+   * magic-link signing key with a {@link REFRESH_GRACE_SECONDS} post-expiry grace window, and
+   * bound to the resolved widget instance (`mj_widget_id === widget.ID`, `mj_anon === true`,
+   * `mj_magic_link === true`). Any failure returns the same uniform 403 shape as an unknown widget key.
    */
   public async RefreshGuestSession(input: MintGuestSessionInput): Promise<MintGuestSessionResult> {
-    return this.MintGuestSession(input);
+    try {
+      const contextUser = this.resolveLookupUser();
+      if (!contextUser) {
+        LogError('[Widget] No lookup context user available; server not configured.');
+        return { success: false, errorCode: 'server_error', error: 'Server not configured for widget sessions.' };
+      }
+
+      const widget = await this.loadWidgetByKey(input.widgetKey, contextUser);
+      if (!widget) {
+        return this.audited({ success: false, errorCode: 'not_found', error: 'Unknown widget key.' }, input, undefined);
+      }
+
+      const eligibility = EvaluateWidgetMint(
+        { Status: widget.Status, AllowedOrigins: widget.AllowedOrigins, Modality: widget.Modality },
+        input.origin,
+      );
+      if (!eligibility.ok) {
+        return this.audited({ success: false, errorCode: eligibility.errorCode, error: 'Widget mint rejected.' }, input, widget);
+      }
+
+      const guestRole = this.resolveIsolatedGuestRole(widget);
+      if (guestRole.ok === false) {
+        return this.audited(guestRole.refusal, input, widget);
+      }
+      const guestRoleName = guestRole.name;
+
+      let hostIdentity: HostAssertedIdentity | undefined;
+      if (widget.AuthStrategy === 'HostIdentity') {
+        const verified = this.verifyHost(widget, input.hostAssertion);
+        if (!verified) {
+          return this.audited({ success: false, errorCode: 'host_assertion_invalid', error: 'Host identity assertion invalid.' }, input, widget);
+        }
+        hostIdentity = verified;
+      }
+
+      const existingSession = await this.verifyRefreshRequest(input.BearerToken, input.Proof, widget.ID);
+      if (!existingSession) {
+        return this.audited({ success: false, errorCode: 'not_found', error: 'Unknown widget key.' }, input, widget);
+      }
+
+      const returningVisitor = await this.resolveReturningVisitor(widget, input.visitorKey, contextUser);
+      const resolvedIdentity = await this.resolveHostIdentityIfApplicable(widget, hostIdentity, returningVisitor, contextUser);
+
+      return this.audited(
+        this.mintToken(widget, guestRoleName, hostIdentity, returningVisitor, resolvedIdentity, existingSession, existingSession.KeyThumbprint),
+        input,
+        widget,
+      );
+    } catch (e) {
+      LogError(e);
+      return { success: false, errorCode: 'server_error', error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /**
+   * Verifies a `RefreshGuestSession` request: the caller's current widget guest JWT and the proof that the
+   * caller holds the key the token is bound to. Returns the session to carry forward, or `null` when the token
+   * is missing, tampered, expired past {@link REFRESH_GRACE_SECONDS}, past the session's hard end
+   * ({@link MAX_GUEST_SESSION_SECONDS}) or without a session start, non-anonymous, minted for a different
+   * widget, issued by another deployment, or not bound to a key; or when the proof is missing or not made by
+   * that key for this request and token.
+   */
+  private async verifyRefreshRequest(bearerToken: string | undefined, proof: string | undefined, widgetId: string): Promise<RefreshableGuestSession | null> {
+    const session = this.verifyRefreshBearerToken(bearerToken, widgetId);
+    if (!session) {
+      return null;
+    }
+    const verification = await VerifyProofOfPossessionJwt(proof ?? '', {
+      Method: 'POST',
+      PathSuffix: WIDGET_REFRESH_PATH,
+      AccessToken: (bearerToken ?? '').trim(),
+      NowSeconds: Math.floor(Date.now() / 1000),
+      MaxSkewSeconds: REFRESH_PROOF_MAX_SKEW_SECONDS,
+    });
+    if (verification.Valid === false) {
+      LogError(`[Widget] Refresh proof refused for widget ${widgetId} (${verification.Reason}).`);
+      return null;
+    }
+    if (verification.Thumbprint !== session.KeyThumbprint) {
+      LogError(`[Widget] Refresh proof refused for widget ${widgetId}: signed by a key the token is not bound to.`);
+      return null;
+    }
+    return session;
+  }
+
+  /** The token half of {@link verifyRefreshRequest}: everything except the proof. */
+  private verifyRefreshBearerToken(bearerToken: string | undefined, widgetId: string): RefreshableGuestSession | null {
+    const token = (bearerToken ?? '').trim();
+    if (!token) {
+      return null;
+    }
+    try {
+      const jwk = MagicLinkKeyManager.Instance.GetJWKS().keys[0];
+      if (!jwk) {
+        return null;
+      }
+      const publicKey = createPublicKey({ key: { ...jwk }, format: 'jwk' });
+      const verified = jwt.verify(token, publicKey, {
+        algorithms: ['RS256'],
+        audience: this.config.audience,
+        issuer: this.publicUrl,
+        ignoreExpiration: true,
+      });
+      if (typeof verified !== 'object' || verified === null) {
+        return null;
+      }
+      const payload = verified as jwt.JwtPayload;
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (typeof payload.exp !== 'number' || nowSeconds > payload.exp + REFRESH_GRACE_SECONDS) {
+        return null;
+      }
+      if (payload.mj_magic_link !== true || payload.mj_anon !== true) {
+        return null;
+      }
+      if (typeof payload.mj_widget_id !== 'string' || !UUIDsEqual(payload.mj_widget_id, widgetId)) {
+        return null;
+      }
+      const sid = typeof payload.mj_sid === 'string' ? payload.mj_sid.trim() : '';
+      if (sid.length === 0) {
+        return null;
+      }
+      const startedAt = payload.mj_sid_iat;
+      if (typeof startedAt !== 'number' || !Number.isFinite(startedAt) || startedAt + MAX_GUEST_SESSION_SECONDS - nowSeconds < MIN_REFRESHED_TOKEN_SECONDS) {
+        return null;
+      }
+      const keyThumbprint = typeof payload.cnf?.jkt === 'string' ? payload.cnf.jkt : '';
+      if (keyThumbprint.length === 0) {
+        return null;
+      }
+      return { SessionId: sid, StartedAtSeconds: startedAt, KeyThumbprint: keyThumbprint };
+    } catch (e) {
+      LogError(`[Widget] Refresh token verification failed for widget ${widgetId}: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
   }
 
   /**
@@ -343,7 +546,7 @@ export class WidgetSessionService {
    * clicks the emailed link → the existing public `POST /magic-link/redeem` mints a VERIFIED session
    * JWT → the widget swaps it in via `transport.UpdateToken`, preserving the live conversationId.
    *
-   * This converges on the SAME `AuthProviderFactory` + `buildMagicLinkSessionUser` path as the guest
+   * This converges on the SAME `AuthProviderFactory` + `BuildMagicLinkSessionUser` path as the guest
    * mint (D1), so the verified session is just a more-privileged principal on the one pathway. Never
    * throws for business failures — returns a structured result.
    */
@@ -357,11 +560,11 @@ export class WidgetSessionService {
       if (!contextUser) {
         return { success: false, errorCode: 'server_error', error: 'Server not configured for widget sessions.' };
       }
-      const widget = await this.loadWidgetByKey(input.widgetKey, contextUser);
+      const widget = await this.loadWidgetByKey(input.WidgetKey, contextUser);
       if (!widget) {
         return { success: false, errorCode: 'not_found', error: 'Unknown widget key.' };
       }
-      const eligibility = evaluateWidgetMint({ Status: widget.Status, AllowedOrigins: widget.AllowedOrigins, Modality: widget.Modality }, input.origin);
+      const eligibility = EvaluateWidgetMint({ Status: widget.Status, AllowedOrigins: widget.AllowedOrigins, Modality: widget.Modality }, input.origin);
       if (!eligibility.ok) {
         return { success: false, errorCode: eligibility.errorCode, error: 'Widget upgrade rejected.' };
       }
@@ -374,7 +577,7 @@ export class WidgetSessionService {
         return { success: false, errorCode: 'server_error', error: 'Identity verification is not configured.' };
       }
       const service = new MagicLinkService(this.publicUrl, magicLinkConfig);
-      const result = await service.CreateInvite({ email, applicationId: widget.ApplicationID }, contextUser);
+      const result = await service.CreateInvite({ email, ApplicationId: widget.ApplicationID }, contextUser);
       if (!result.success) {
         LogError(`[Widget] Upgrade invite failed for widget ${widget.ID}: ${result.error ?? result.errorCode ?? 'unknown'}`);
         return { success: false, errorCode: 'server_error', error: 'Could not start identity verification.' };
@@ -397,9 +600,9 @@ export class WidgetSessionService {
     // Prefer the per-instance HostPublicKey column (Phase 3 — no config-resident keys); fall back to the
     // interim config map (keyed by PublicKey) for deployments that haven't migrated their key yet.
     const hostKey = widget.HostPublicKey ?? this.config.hostPublicKeys?.[widget.PublicKey];
-    const result = verifyHostAssertion(assertion, hostKey, widget.PublicKey);
-    if (result.ok && result.identity) {
-      return result.identity;
+    const result = VerifyHostAssertion(assertion, hostKey, widget.PublicKey);
+    if (result.ok && result.Identity) {
+      return result.Identity;
     }
     LogError(`[Widget] Host assertion rejected for widget ${widget.ID}: ${result.errorCode ?? 'unknown'}`);
     return null;
@@ -412,13 +615,19 @@ export class WidgetSessionService {
     hostIdentity?: HostAssertedIdentity,
     returningVisitor?: ReturningVisitorResolution,
     resolvedIdentity?: ResolvedVisitorIdentity,
+    existingSession?: RefreshableGuestSession,
+    proofKeyThumbprint?: string,
   ): MintGuestSessionResult {
     const nowSeconds = Math.floor(Date.now() / 1000);
     const ttlMinutes = widget.SessionTTLMinutes || this.config.defaultSessionTtlMinutes;
-    // Generated once and returned to the client: the widget stamps Conversation.ExternalID with
-    // this id so the Widget Guest RLS filters ({{ScopeResourceID}}) isolate this guest's rows.
-    const sessionId = generateSessionId();
-    const claims = buildWidgetGuestClaims({
+    // Generated once on initial mint and preserved across refreshes: the widget (and server-side
+    // voice session creation) stamps Conversation.ExternalID with this id so the Widget Guest RLS
+    // filters ({{ScopeResourceID}}) and AuthorizeSessionAccess isolate this guest's rows.
+    const sessionId = existingSession?.SessionId ?? GenerateSessionId();
+    const startedAtSeconds = existingSession?.StartedAtSeconds ?? nowSeconds;
+    // No token outlives the session's hard end, so the cap holds for API calls as well as for refresh.
+    const ttlSeconds = Math.min(ttlMinutes * 60, startedAtSeconds + MAX_GUEST_SESSION_SECONDS - nowSeconds);
+    const claims = BuildWidgetGuestClaims({
       issuer: this.publicUrl,
       audience: this.config.audience,
       widgetId: widget.ID,
@@ -427,7 +636,9 @@ export class WidgetSessionService {
       applicationId: widget.ApplicationID,
       guestRoleName,
       nowSeconds,
-      ttlSeconds: ttlMinutes * 60,
+      ttlSeconds,
+      sessionStartedAtSeconds: startedAtSeconds,
+      proofKeyThumbprint,
       hostIdentity,
       // RV1/RV2/RV4: carry the returning-visitor anchor + resolved identity as claims so the voice path
       // (server-created conversation) stamps the same fields the text path stamps client-side.
@@ -452,7 +663,7 @@ export class WidgetSessionService {
       sessionId,
       // Phase 2: which interactive channels this widget may attach during a voice session. Read from the
       // per-instance EnabledChannels column (added by the Widget_Public_Hardening migration + CodeGen).
-      enabledChannels: parseEnabledChannels(widget.EnabledChannels),
+      enabledChannels: ParseEnabledChannels(widget.EnabledChannels),
       voiceMaxSessionMinutes: widget.VoiceMaxSessionMinutes ?? undefined,
       rememberReturningVisitors: !!returningVisitor,
       visitorKey: returningVisitor?.visitorKey,
@@ -477,11 +688,11 @@ export class WidgetSessionService {
     if (!widget.RememberReturningVisitors || !hostIdentity?.email || !returningVisitor?.visitorKey) {
       return undefined;
     }
-    const identity = await resolveIdentityByEmail(hostIdentity.email, contextUser, Metadata.Provider, this.config.identityResolution); // global-provider-ok: server-side mint under the single default provider
+    const identity = await ResolveIdentityByEmail(hostIdentity.email, contextUser, Metadata.Provider, this.config.identityResolution); // global-provider-ok: server-side mint under the single default provider
     if (!identity) {
       return undefined;
     }
-    await mergeVisitorIdentity({
+    await MergeVisitorIdentity({
       visitorKey: returningVisitor.visitorKey,
       applicationId: widget.ApplicationID,
       identity,
@@ -499,17 +710,17 @@ export class WidgetSessionService {
    */
   public async ResolveVisitorIdentity(input: ResolveVisitorIdentityInput): Promise<ResolveVisitorIdentityResult> {
     try {
-      const gate = await this.gateVisitorPrivacyRequest(input.widgetKey, input.visitorKey, input.origin);
+      const gate = await this.gateVisitorPrivacyRequest(input.WidgetKey, input.VisitorKey, input.origin);
       if (!gate.ok) {
         return { success: false, errorCode: gate.errorCode, error: gate.error };
       }
-      const identity = await resolveIdentityByEmail(input.verifiedEmail, gate.contextUser, Metadata.Provider, this.config.identityResolution); // global-provider-ok: server-side mint under the single default provider
+      const identity = await ResolveIdentityByEmail(input.VerifiedEmail, gate.contextUser, Metadata.Provider, this.config.identityResolution); // global-provider-ok: server-side mint under the single default provider
       if (!identity) {
         // Verified, but no record matches the email under the configured target — nothing to merge.
         return { success: true, mergedConversations: 0 };
       }
-      const mergedConversations = await mergeVisitorIdentity({
-        visitorKey: input.visitorKey,
+      const mergedConversations = await MergeVisitorIdentity({
+        visitorKey: input.VisitorKey,
         applicationId: gate.widget.ApplicationID,
         identity,
         contextUser: gate.contextUser,
@@ -529,12 +740,12 @@ export class WidgetSessionService {
    */
   public async ForgetVisitor(input: ForgetVisitorInput): Promise<ForgetVisitorResult> {
     try {
-      const gate = await this.gateVisitorPrivacyRequest(input.widgetKey, input.visitorKey, input.origin);
+      const gate = await this.gateVisitorPrivacyRequest(input.WidgetKey, input.VisitorKey, input.origin);
       if (!gate.ok) {
         return { success: false, errorCode: gate.errorCode, error: gate.error };
       }
-      const { notesArchived, conversationsCleared } = await forgetVisitor({
-        visitorKey: input.visitorKey,
+      const { notesArchived, conversationsCleared } = await ForgetVisitor({
+        visitorKey: input.VisitorKey,
         applicationId: gate.widget.ApplicationID,
         contextUser: gate.contextUser,
         provider: Metadata.Provider, // global-provider-ok: server-side mint under the single default provider
@@ -564,7 +775,7 @@ export class WidgetSessionService {
     if (!widget) {
       return { ok: false, errorCode: 'not_found', error: 'Unknown widget key.' };
     }
-    const eligibility = evaluateWidgetMint(
+    const eligibility = EvaluateWidgetMint(
       { Status: widget.Status, AllowedOrigins: widget.AllowedOrigins, Modality: widget.Modality },
       origin,
     );
@@ -597,7 +808,7 @@ export class WidgetSessionService {
     }
     const presented = (presentedKey ?? '').trim();
     const isReturning = VISITOR_KEY_PATTERN.test(presented);
-    const visitorKey = isReturning ? presented : generateSessionId();
+    const visitorKey = isReturning ? presented : GenerateSessionId();
     const lastConversationId = isReturning
       ? await this.findPreviousConversationByVisitorKey(visitorKey, widget.ApplicationID, contextUser)
       : undefined;
@@ -622,7 +833,7 @@ export class WidgetSessionService {
       return;
     }
     // global-provider-ok: server-side mint under the single default provider (same rationale as resolveGuestRoleName).
-    await writeReturningVisitorRecap(
+    await WriteReturningVisitorRecap(
       priorConversationId,
       widget.PinnedAgentID,
       contextUser,
@@ -650,6 +861,7 @@ export class WidgetSessionService {
         ExtraFilter: `VisitorKey = '${visitorKey}' AND ApplicationID = '${applicationId.replace(/'/g, "''")}'`,
         OrderBy: '__mj_CreatedAt DESC',
         MaxRows: 1,
+        SkipTotalRowCount: true,
         Fields: ['ID'],
         ResultType: 'simple',
       },
@@ -674,6 +886,7 @@ export class WidgetSessionService {
         EntityName: WIDGET_ENTITY,
         ExtraFilter: `PublicKey = '${key.replace(/'/g, "''")}'`,
         MaxRows: 1,
+        SkipTotalRowCount: true,
         ResultType: 'entity_object',
       },
       contextUser,
@@ -690,6 +903,30 @@ export class WidgetSessionService {
     const md = Metadata.Provider; // global-provider-ok: pre-auth server-side mint under the single default provider
     const role = md?.Roles.find((r) => UUIDsEqual(r.ID, guestRoleId));
     return role?.Name ?? null;
+  }
+
+  /**
+   * The ONE decision, for mint and refresh alike, of which role a guest token carries: the widget's `GuestRoleID`
+   * must resolve, and it must be a role the deployment may hand to an anonymous visitor
+   * ({@link IsIsolatedGuestRole}). Both refusals are the admin's to fix, so both are logged with the widget id;
+   * the visitor gets a uniform rejection.
+   */
+  private resolveIsolatedGuestRole(
+    widget: MJConversationWidgetInstanceEntity,
+  ): { ok: true; name: string } | { ok: false; refusal: MintGuestSessionResult } {
+    const name = this.resolveGuestRoleName(widget.GuestRoleID);
+    if (!name) {
+      LogError(`[Widget] Guest role ${widget.GuestRoleID} for widget ${widget.ID} not found in metadata.`);
+      return { ok: false, refusal: { success: false, errorCode: 'server_error', error: 'Guest role not resolvable.' } };
+    }
+    if (!IsIsolatedGuestRole(name, this.guestRolePolicy)) {
+      LogError(
+        `[Widget] Widget ${widget.ID} grants guest role '${name}', whose row filters do not isolate anonymous visitors ` +
+          `from each other. Use the Widget Guest role, or list '${name}' in magicLink.grantableRoleNames to allow it (MJ#6043).`,
+      );
+      return { ok: false, refusal: { success: false, errorCode: 'guest_role_not_isolated', error: 'Widget mint rejected.' } };
+    }
+    return { ok: true, name };
   }
 
   /** Resolves the server-side context user used to READ widget config (not the guest principal). */

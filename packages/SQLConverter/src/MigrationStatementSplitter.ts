@@ -65,20 +65,36 @@ const CODEGEN_NAME = /^(spCreate|spUpdate|spDelete|spRecompile|vw|fn|trgUpdate|t
  */
 const HAND_WRITTEN_OBJECT_ALLOWLIST = new Set(['vwentitieswithexternalchangetracking']);
 
+/** Options for {@link SplitByStatement}. */
+export interface SplitByStatementOptions {
+  /**
+   * Treat every `CREATE [OR ALTER] VIEW` as hand-written (`schema-ddl`), whatever its name.
+   * Set for a non-baseline file with no CodeGen banner: CodeGen always writes its banner, so a
+   * `vw…` view there is the app's own (a layered wrapper view, issue #5551), and nothing
+   * regenerates it if it is dropped.
+   */
+  HandWrittenViews?: boolean;
+}
+
 /**
  * Split SQL into GO batches and classify each by its leading statement.
  * Pure function — no I/O.
  */
-export function splitByStatement(sql: string): StatementBatch[] {
+export function SplitByStatement(sql: string, options: SplitByStatementOptions = {}): StatementBatch[] {
   return sql
     .split(GO_SPLIT)
     .map((b) => b.trim())
     .filter((b) => b.length > 0)
-    .map(classifyBatch);
+    .map((b) => classifyBatch(b, options));
+}
+
+/** @deprecated Use {@link SplitByStatement}. */
+export function splitByStatement(sql: string): StatementBatch[] {
+  return SplitByStatement(sql);
 }
 
 /** Classify one GO batch by its first meaningful statement. */
-function classifyBatch(batch: string): StatementBatch {
+function classifyBatch(batch: string, options: SplitByStatementOptions): StatementBatch {
   const code = stripLeadingNoise(batch);
   const head = code.slice(0, 200);
 
@@ -107,6 +123,9 @@ function classifyBatch(batch: string): StatementBatch {
     if (name && HAND_WRITTEN_OBJECT_ALLOWLIST.has(name.toLowerCase())) {
       // Hand-written despite the codegen-style name — keep + transpile.
       return mk('schema-ddl', batch, `${routine[1]} ${name} (hand-written allowlist)`);
+    }
+    if (options.HandWrittenViews && routine[1].toUpperCase() === 'VIEW') {
+      return mk('schema-ddl', batch, `VIEW ${name ?? '?'} (hand-written: no CodeGen banner)`);
     }
     const isGenerated = !!name && CODEGEN_NAME.test(name);
     return isGenerated
@@ -155,11 +174,16 @@ function mk(kind: StatementKind, sql: string, evidence: string): StatementBatch 
 }
 
 /** Roll up a classified batch list into per-kind counts (for census/reporting). */
-export function summarizeStatements(batches: StatementBatch[]): Record<StatementKind, number> {
+export function SummarizeStatements(batches: StatementBatch[]): Record<StatementKind, number> {
   const out = {
     'schema-ddl': 0, comment: 0, 'role-setup': 0, 'codegen-object': 0,
     grant: 0, 'metadata-dml': 0, 'hand-procedural': 0, noise: 0, unknown: 0,
   } as Record<StatementKind, number>;
   for (const b of batches) out[b.kind]++;
   return out;
+}
+
+/** @deprecated Use {@link SummarizeStatements}. */
+export function summarizeStatements(batches: StatementBatch[]): Record<StatementKind, number> {
+  return SummarizeStatements(batches);
 }

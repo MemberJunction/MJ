@@ -10,6 +10,14 @@
 
 import type { StandardCheck } from './types.js';
 import { UILayersCheck } from './checks/ui-layers.js';
+import { NamingConventionsCheck } from './checks/naming-conventions.js';
+import { PolymorphicFKCheck } from './checks/polymorphic-fk.js';
+import { MigrationExistenceGuardsCheck } from './checks/migration-existence-guards.js';
+import { ReadableStatusValuesCheck } from './checks/readable-status-values.js';
+import { MigrationStringCollationCheck } from './checks/migration-string-collation.js';
+import { AgentSkillGovernanceCheck } from './checks/agent-skill-governance.js';
+import { LimitsLiteralsCheck } from './checks/limits-literals.js';
+import { FileLineLimitCheck } from './checks/file-line-limit.js';
 
 /**
  * Every registered standard.
@@ -22,7 +30,17 @@ import { UILayersCheck } from './checks/ui-layers.js';
  * no longer exists gets an "unknown check" warning rather than a silent no-op, so removal is
  * visible — but it is still a breaking change for anyone whose CI names it.
  */
-export const STANDARD_CHECKS: readonly StandardCheck[] = [UILayersCheck];
+export const STANDARD_CHECKS: readonly StandardCheck[] = [
+    UILayersCheck,
+    NamingConventionsCheck,
+    PolymorphicFKCheck,
+    MigrationExistenceGuardsCheck,
+    ReadableStatusValuesCheck,
+    MigrationStringCollationCheck,
+    AgentSkillGovernanceCheck,
+    LimitsLiteralsCheck,
+    FileLineLimitCheck,
+];
 
 /** Look up a check by its config key. */
 export function GetCheck(id: string): StandardCheck | undefined {

@@ -18,11 +18,11 @@
 import type { IConversionRule, ConversionContext, StatementType } from './types.js';
 import { GAP_MARKER_UNPARSED } from './types.js';
 import {
-  convertIdentifiers, removeNPrefix, convertCommonFunctions, quotePascalCaseIdentifiers,
-  convertTopToLimit,
-  castBooleanInsertValues, convertBooleanLiteralComparisons,
+  ConvertIdentifiers, RemoveNPrefix, ConvertCommonFunctions, QuotePascalCaseIdentifiers,
+  ConvertTopToLimit, TransformCodeOnly,
+  CastBooleanInsertValues, ConvertBooleanLiteralComparisons,
 } from './ExpressionHelpers.js';
-import { resolveType } from './TypeResolver.js';
+import { ResolveType } from './TypeResolver.js';
 
 export class DeclareDmlBlockRule implements IConversionRule {
   Name = 'DeclareDmlBlockRule';
@@ -55,13 +55,13 @@ export class DeclareDmlBlockRule implements IConversionRule {
     result = result.replace(/^\s*SET\s+NOCOUNT\s+ON\s*;?\s*\n?/gim, '');
 
     // Convert bracket identifiers: [schema].[table] → schema."table"
-    result = convertIdentifiers(result);
+    result = ConvertIdentifiers(result);
 
     // Remove N prefix from string literals
-    result = removeNPrefix(result);
+    result = RemoveNPrefix(result);
 
     // Convert common functions (ISNULL → COALESCE, etc.)
-    result = convertCommonFunctions(result);
+    result = ConvertCommonFunctions(result);
 
     // Table variables have no PL/pgSQL declaration form — rewrite them to temp tables
     // BEFORE convertDeclare, so they land in the block body, not the DECLARE section.
@@ -94,15 +94,15 @@ export class DeclareDmlBlockRule implements IConversionRule {
     result = this.convertDynamicExec(result);
 
     // Quote PascalCase identifiers (ID, Name, etc.) outside string literals
-    result = quotePascalCaseIdentifiers(result);
+    result = QuotePascalCaseIdentifiers(result);
 
     // Cast SS BIT literals (0/1) → PG FALSE/TRUE at boolean-column positions, exactly
     // as InsertRule does for standalone statements. A DECLARE/DML block reaches PG as
     // one batch, so its INSERTs never pass through InsertRule; without this they keep
     // integer literals and PG rejects them ("column is of type boolean but expression
     // is of type integer"). castBooleanInsertValues rewrites every INSERT in the block.
-    result = castBooleanInsertValues(result, context.TableColumns);
-    result = convertBooleanLiteralComparisons(result, context.TableColumns);
+    result = CastBooleanInsertValues(result, context.TableColumns);
+    result = ConvertBooleanLiteralComparisons(result, context.TableColumns);
 
     // Convert IF condition BEGIN ... END → IF condition THEN ... END IF;
     result = this.convertIfBlocks(result);
@@ -170,7 +170,7 @@ export class DeclareDmlBlockRule implements IConversionRule {
     // cannot drift — a drifted marker is an uncounted gap, i.e. issue #3857 again.
     if (!m) return `${indent}  ${GAP_MARKER_UNPARSED}: ${item}`;
 
-    const pgType = resolveType(m[2].trim());
+    const pgType = ResolveType(m[2].trim());
     if (!init) return `${indent}v_${m[1]} ${pgType};`;
 
     // The initializer is an expression the block's other passes never see — the whole item used
@@ -178,7 +178,7 @@ export class DeclareDmlBlockRule implements IConversionRule {
     // left verbatim it reaches PG as `syntax error at or near "n"`. convertTopToLimit puts LIMIT on
     // its own line, which would split this declaration across lines and break the line-based
     // DECLARE-section split below, so the result is folded back onto one line.
-    const pgInit = convertTopToLimit(init).replace(/\s*\n\s*/g, ' ');
+    const pgInit = ConvertTopToLimit(init).replace(/\s*\n\s*/g, ' ');
     return `${indent}v_${m[1]} ${pgType} := ${pgInit};`;
   }
 
@@ -230,15 +230,17 @@ export class DeclareDmlBlockRule implements IConversionRule {
     );
   }
 
-  /** Convert @variable references to v_variable */
+  /**
+   * Convert @variable references to v_variable, in code only — never inside a string literal or a
+   * comment.
+   *
+   * Comment-awareness is load-bearing. This used a private segmenter that knew only string literals,
+   * so an apostrophe in a header comment (`A guest's session` in V202611161547) opened a phantom string
+   * that inverted every code/string segment after it: the MERGE's `@FilterID` references were treated
+   * as string text, left un-renamed, and later quoted to `@"FilterID"` (`column ... does not exist`).
+   */
   private convertVariableRefs(sql: string): string {
-    // Match @VarName that isn't inside a string literal
-    // Simple approach: replace all @VarName outside of quotes
-    const segments = this.segmentSQL(sql);
-    return segments.map(seg => {
-      if (seg.type !== 'code') return seg.text;
-      return seg.text.replace(/@(\w+)/g, 'v_$1');
-    }).join('');
+    return TransformCodeOnly(sql, (code) => code.replace(/@(\w+)/g, 'v_$1'));
   }
 
   /**
@@ -253,9 +255,7 @@ export class DeclareDmlBlockRule implements IConversionRule {
    */
   private convertPrint(sql: string): string {
     return sql.replace(/^(\s*)PRINT\s+([^;]+);/gim, (_match, indent: string, expr: string) => {
-      const concatenated = this.segmentSQL(expr.trim())
-        .map(seg => (seg.type === 'code' ? seg.text.replace(/\+/g, '||') : seg.text))
-        .join('');
+      const concatenated = TransformCodeOnly(expr.trim(), (code) => code.replace(/\+/g, '||'));
       return `${indent}RAISE NOTICE '%', ${concatenated};`;
     });
   }
@@ -567,37 +567,6 @@ export class DeclareDmlBlockRule implements IConversionRule {
     return parts;
   }
 
-  /** Segment SQL into code and string literal parts */
-  private segmentSQL(sql: string): Array<{ text: string; type: 'code' | 'string' }> {
-    const segments: Array<{ text: string; type: 'code' | 'string' }> = [];
-    let current = '';
-    let inStr = false;
-
-    for (let i = 0; i < sql.length; i++) {
-      if (inStr) {
-        current += sql[i];
-        if (sql[i] === "'" && i + 1 < sql.length && sql[i + 1] === "'") {
-          current += "'";
-          i++;
-        } else if (sql[i] === "'") {
-          segments.push({ text: current, type: 'string' });
-          current = '';
-          inStr = false;
-        }
-      } else {
-        if (sql[i] === "'") {
-          if (current) segments.push({ text: current, type: 'code' });
-          current = "'";
-          inStr = true;
-        } else {
-          current += sql[i];
-        }
-      }
-    }
-    if (current) segments.push({ text: current, type: inStr ? 'string' : 'code' });
-    return segments;
-  }
-
   /**
    * Detects the T-SQL "lookup default constraint in sys.default_constraints, drop it,
    * then ADD DEFAULT val FOR col" pattern and replaces the entire block with PG's
@@ -624,7 +593,7 @@ export class DeclareDmlBlockRule implements IConversionRule {
       const col = m[3];
 
       // Convert [schema].[table] or ${flyway:defaultSchema}.table → __mj."table"
-      table = convertIdentifiers(table);
+      table = ConvertIdentifiers(table);
 
       const quotedCol = col.startsWith('"') ? col : `"${col}"`;
       lines.push(`ALTER TABLE ${table} ALTER COLUMN ${quotedCol} SET DEFAULT ${value};`);
@@ -633,10 +602,10 @@ export class DeclareDmlBlockRule implements IConversionRule {
     // Preserve any standalone DML (UPDATE/INSERT) that follows the default changes
     const dmlMatch = sql.match(/\b(UPDATE|INSERT)\b[\s\S]*$/im);
     if (dmlMatch) {
-      let dml = convertIdentifiers(dmlMatch[0]);
-      dml = removeNPrefix(dml);
-      dml = convertCommonFunctions(dml);
-      dml = quotePascalCaseIdentifiers(dml);
+      let dml = ConvertIdentifiers(dmlMatch[0]);
+      dml = RemoveNPrefix(dml);
+      dml = ConvertCommonFunctions(dml);
+      dml = QuotePascalCaseIdentifiers(dml);
       lines.push('');
       lines.push(dml.trim());
     }

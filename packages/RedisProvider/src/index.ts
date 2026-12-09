@@ -19,7 +19,29 @@
  * });
  * ```
  */
-export { RedisLocalStorageProvider, RedisProviderConfig } from './RedisLocalStorageProvider.js';
+export {
+    RedisLocalStorageProvider,
+    RedisProviderConfig,
+    CachePublishMode,
+    ChannelMessageHandler,
+    KeyLockTimeoutError,
+    KeyLockLostError,
+    ExtendedWriteOptions,
+} from './RedisLocalStorageProvider.js';
+export {
+    TwoTierCacheStorageProvider,
+    TwoTierCacheConfig,
+    DeepFreeze,
+} from './TwoTierCacheStorageProvider.js';
+export {
+    ClearSharedCacheCategories,
+    ENTITY_INVALIDATION_FANOUT_CHANNEL,
+    PublishEntityInvalidationNotices,
+    SHARED_CACHE_WRITE_CATEGORIES,
+    EntityInvalidationNotice,
+    SharedCacheCategoryClear,
+    SharedCacheClearOptions,
+} from './SharedCacheClear.js';
 
 // Re-export CacheChangedEvent from core for convenience
 // (consumers can also import directly from @memberjunction/core)

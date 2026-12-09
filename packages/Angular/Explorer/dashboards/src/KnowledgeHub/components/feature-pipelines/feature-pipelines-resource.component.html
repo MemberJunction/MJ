@@ -53,16 +53,27 @@
     } @else {
       <div class="fp-grid">
         @for (pipeline of FilteredPipelines; track pipeline.ID) {
-          <div class="fp-card" [class.fp-card--disabled]="pipeline.Status !== 'Active'">
+          <mj-card class="fp-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm" [class.fp-card--disabled]="pipeline.Status !== 'Active'">
             <div class="fp-card__head">
               <i class="fp-card__icon" [class]="WorkTypeIcon(pipeline.WorkType)"></i>
               <div class="fp-card__title">
                 <h3 [title]="pipeline.Name">{{ pipeline.Name }}</h3>
-                <span class="fp-card__worktype">{{ pipeline.WorkType }}</span>
+                <div class="fp-card__subhead">
+                  <span class="fp-card__worktype">{{ pipeline.WorkType }}</span>
+                  <mj-badge class="fp-type-badge" [Tone]="pipeline.PipelineType === 'Decision' ? 'info' : 'neutral'" Variant="subtle" Size="xs" Pill [class.fp-type-badge--decision]="pipeline.PipelineType === 'Decision'">{{ pipeline.PipelineType }}</mj-badge>
+                </div>
               </div>
-              <span class="fp-status" [class]="RunStatusClass(pipeline.LastRunStatus)">
+              <mj-badge
+                class="fp-status"
+                [class.fp-status--completed]="pipeline.LastRunStatus === 'Completed'"
+                [class.fp-status--failed]="pipeline.LastRunStatus === 'Failed'"
+                [class.fp-status--running]="pipeline.LastRunStatus === 'Running'"
+                [Tone]="pipeline.LastRunStatus === 'Completed' ? 'success' : (pipeline.LastRunStatus === 'Failed' ? 'error' : (pipeline.LastRunStatus === 'Running' ? 'info' : 'neutral'))"
+                Variant="subtle"
+                Size="xs"
+                Pill>
                 {{ RunStatusLabel(pipeline.LastRunStatus) }}
-              </span>
+              </mj-badge>
             </div>
 
             @if (pipeline.Description) {
@@ -82,11 +93,18 @@
                 <span class="fp-meta-row__k"><i class="fa-solid fa-clock-rotate-left"></i> Last run</span>
                 <span class="fp-meta-row__v">
                   {{ TimeAgo(pipeline.LastRunAt) }}
-                  @if (pipeline.LastRunProcessed != null) {
-                    <span class="fp-meta-row__sub">· {{ pipeline.LastRunSuccess }}/{{ pipeline.LastRunProcessed }} written</span>
+                  @if (pipeline.LastRunOutcomeText) {
+                    <span class="fp-meta-row__sub">· {{ pipeline.LastRunOutcomeText }}</span>
+                  } @else if (pipeline.LastRunProcessed != null) {
+                    <span class="fp-meta-row__sub">· {{ pipeline.LastRunSuccess }}/{{ pipeline.LastRunProcessed }} processed</span>
                   }
                 </span>
               </div>
+              @if (pipeline.LastRunErrorMessage) {
+                <p class="fp-card__error" [title]="pipeline.LastRunErrorMessage">
+                  <i class="fa-solid fa-circle-exclamation"></i> {{ pipeline.LastRunErrorMessage }}
+                </p>
+              }
             </div>
 
             <div class="fp-card__actions">
@@ -102,23 +120,13 @@
                   <i class="fa-solid fa-play"></i> Run
                 }
               </button>
-              <button mjButton variant="secondary" size="sm" (click)="OnEditPipeline(pipeline)">
-                <i class="fa-solid fa-sliders"></i> Edit
+              <button mjButton variant="secondary" size="sm" (click)="OnViewPipeline(pipeline)">
+                <i class="fa-solid fa-eye"></i> View
               </button>
             </div>
-          </div>
+          </mj-card>
         }
       </div>
     }
   </mj-page-body>
 </mj-page-layout>
-
-@if (ShowEditor) {
-  <mj-dialog [Visible]="ShowEditor" Title="Feature Pipeline" [Width]="900" (Close)="OnEditorCancelled()">
-    <mj-record-process-editor
-      [RecordProcessID]="EditingPipelineID"
-      (Saved)="OnEditorSaved($event)"
-      (Cancelled)="OnEditorCancelled()">
-    </mj-record-process-editor>
-  </mj-dialog>
-}

@@ -1,11 +1,11 @@
 import { EntityInfo, EntityFieldInfo, GeneratedFormSectionType, EntityFieldTSType, EntityFieldValueListType, Metadata, UserInfo, EntityRelationshipInfo, EntityOrganicKeyInfo, EntityOrganicKeyRelatedEntityInfo, FieldCategoryInfo } from '@memberjunction/core';
-import { logError, logStatus, logWarning } from '../Misc/status_logging';
+import { logError, logStatus, LogWarning } from '../Misc/status_logging';
 import { UUIDsEqual, ordinalCompare } from '@memberjunction/global';
 import fs from 'fs';
 import path from 'path';
 
 /** FNV-1a 32-bit over UTF-16 code units — stable across Node versions and machines. */
-export function stableHash32(s: string): number {
+export function StableHash32(s: string): number {
     let h = 0x811c9dc5;
     for (let i = 0; i < s.length; i++) {
         h ^= s.charCodeAt(i);
@@ -14,12 +14,22 @@ export function stableHash32(s: string): number {
     return h >>> 0;
 }
 
-export function assignSubModule(componentClassName: string, submoduleCount: number): number {
-    return stableHash32(componentClassName) % submoduleCount;
+/** @deprecated Use {@link StableHash32}. */
+export function stableHash32(s: string): number {
+    return StableHash32(s);
 }
-import { mjCoreSchema, outputOptionValue, configInfo, resolveEntityPackageName } from '../Config/config';
+
+export function AssignSubModule(componentClassName: string, submoduleCount: number): number {
+    return StableHash32(componentClassName) % submoduleCount;
+}
+
+/** @deprecated Use {@link AssignSubModule}. */
+export function assignSubModule(componentClassName: string, submoduleCount: number): number {
+    return AssignSubModule(componentClassName, submoduleCount);
+}
+import { mjCoreSchema, OutputOptionValue, configInfo, ResolveEntityPackageName } from '../Config/config';
 import { GenerationResult, RelatedEntityDisplayComponentGeneratorBase } from './related-entity-components';
-import { sortBySequenceAndCreatedAt, sortRelatedEntities } from '../Misc/util';
+import { SortBySequenceAndCreatedAt, SortRelatedEntities } from '../Misc/util';
 
 /**
  * Schemas whose entities should not appear as related-entity form tabs.
@@ -146,13 +156,23 @@ export class AngularClientGeneratorBase {
     /**
      * Removes orphaned Angular entity form directories that no longer correspond to existing entities.
      * This handles cleanup when entities are renamed or deleted.
+     * Out of scope means untouched, not deleted (#3384): `entities` is this run's scope-narrowed list,
+     * so a directory whose entity sits in an excluded schema is kept. Only directories matching no
+     * in-scope entity of this pass and no out-of-scope entity are removed.
      * @param entityPath The path to the Entities directory containing entity form subdirectories
      * @param entities Array of current EntityInfo objects that should have form directories
+     * @param outOfScopeEntities Known entities outside this run's scope; defaults to the loaded
+     *        metadata's entities in `configInfo.excludeSchemas`. When that cannot be read, nothing is removed.
      */
-    protected cleanupOrphanedEntityDirectories(entityPath: string, entities: EntityInfo[]): void {
+    protected cleanupOrphanedEntityDirectories(entityPath: string, entities: EntityInfo[], outOfScopeEntities?: EntityInfo[]): void {
         try {
             if (!fs.existsSync(entityPath)) {
                 return; // Nothing to clean up if directory doesn't exist
+            }
+            outOfScopeEntities = outOfScopeEntities ?? this.outOfScopeEntities() ?? undefined;
+            if (!outOfScopeEntities) {
+                LogWarning(`   Skipped orphaned entity form cleanup in ${entityPath}: metadata is not loaded, so out-of-scope entities cannot be told apart from deleted ones`);
+                return;
             }
 
             // Get the set of valid entity ClassNames (these should have directories)
@@ -161,6 +181,9 @@ export class AngularClientGeneratorBase {
                     .filter(e => e.PrimaryKeys && e.PrimaryKeys.length > 0 && e.IncludeInAPI)
                     .map(e => e.ClassName)
             );
+            for (const e of outOfScopeEntities) {
+                validClassNames.add(e.ClassName);
+            }
 
             // Read all subdirectories in the Entities folder
             const existingDirs = fs.readdirSync(entityPath, { withFileTypes: true })
@@ -186,6 +209,29 @@ export class AngularClientGeneratorBase {
     }
 
     /**
+     * Loaded entities whose schema is in `configInfo.excludeSchemas` (case-insensitive), or null when
+     * the metadata cannot be read: no provider loaded, or a provider with no entities yet. An empty
+     * list would read as "nothing is out of scope" and let the caller delete their directories.
+     */
+    protected outOfScopeEntities(): EntityInfo[] | null {
+        const excluded = new Set((configInfo.excludeSchemas ?? []).map(s => s.trim().toLowerCase()));
+        if (excluded.size === 0) {
+            return [];
+        }
+        try {
+            const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+            const entities = md.Entities ?? [];
+            if (entities.length === 0) {
+                return null;
+            }
+            return entities.filter(e => excluded.has((e.SchemaName ?? '').trim().toLowerCase()));
+        }
+        catch {
+            return null;
+        }
+    }
+
+    /**
      * Main entry point for generating Angular code for a collection of entities
      * @param entities Array of EntityInfo objects to generate Angular code for
      * @param directory The output directory where generated files will be saved
@@ -193,7 +239,7 @@ export class AngularClientGeneratorBase {
      * @param contextUser The user context for permission checking and personalization
      * @returns Promise<boolean> True if generation was successful, false otherwise
      */
-    public async generateAngularCode(entities: EntityInfo[], directory: string, modulePrefix: string, contextUser: UserInfo, outputType: 'Angular' | 'AngularCoreEntities' = 'Angular'): Promise<boolean> {
+    public async GenerateAngularCode(entities: EntityInfo[], directory: string, modulePrefix: string, contextUser: UserInfo, outputType: 'Angular' | 'AngularCoreEntities' = 'Angular'): Promise<boolean> {
         try {
           const entityPath = path.join(directory, 'Entities');
 
@@ -267,8 +313,8 @@ export class AngularClientGeneratorBase {
               }
           }
       
-          const maxComponentsPerModule = outputOptionValue(outputType, 'maxComponentsPerModule', 25);
-          const submoduleCount = outputOptionValue(outputType, 'submoduleCount', 32);
+          const maxComponentsPerModule = OutputOptionValue(outputType, 'maxComponentsPerModule', 25);
+          const submoduleCount = OutputOptionValue(outputType, 'submoduleCount', 32);
       
           const moduleCode = this.generateAngularModule(componentImports, componentNames, relatedEntityModuleImports, sections, modulePrefix, maxComponentsPerModule, submoduleCount);
           fs.writeFileSync(path.join(directory, 'generated-forms.module.ts'), moduleCode);
@@ -280,6 +326,11 @@ export class AngularClientGeneratorBase {
           return false;
         }
       }
+
+    /** @deprecated Use {@link GenerateAngularCode}. */
+    public async generateAngularCode(entities: EntityInfo[], directory: string, modulePrefix: string, contextUser: UserInfo, outputType: 'Angular' | 'AngularCoreEntities' = 'Angular'): Promise<boolean> {
+        return this.GenerateAngularCode(entities, directory, modulePrefix, contextUser, outputType);
+    }
        
       
       /**
@@ -365,7 +416,7 @@ ${moduleCode}
           }[]>();
 
           for (const item of componentNames) {
-              const bucketIndex = assignSubModule(item.componentName, submoduleCount);
+              const bucketIndex = AssignSubModule(item.componentName, submoduleCount);
               let bucket = buckets.get(bucketIndex);
               if (!bucket) {
                    bucket = [];
@@ -385,7 +436,7 @@ ${moduleCode}
 
               // Soft limit warning if a bucket exceeds maxComponentsPerModule
               if (itemsInBucket.length > maxComponentsPerModule) {
-                   logWarning(
+                   LogWarning(
                        `Angular submodule ${this.SubModuleBaseName}${bucketIndex} has ${itemsInBucket.length} components, ` +
                        `exceeding maxComponentsPerModule (${maxComponentsPerModule}). Consider increasing submoduleCount.`
                    );
@@ -566,7 +617,7 @@ export class ${this.SubModuleBaseName}${moduleNumber} { }
 
         const entityPkg = entity.SchemaName === mjCoreSchema
             ? '@memberjunction/core-entities'
-            : resolveEntityPackageName(entity.SchemaName);
+            : ResolveEntityPackageName(entity.SchemaName);
         return `import { Component } from '@angular/core';
 import { ${entityObjectClass}Entity } from '${entityPkg}';
 import { RegisterClass } from '@memberjunction/global';
@@ -644,15 +695,32 @@ export class ${entity.ClassName}FormComponent extends BaseFormComponent {
       protected generateAngularAdditionalSections(entity: EntityInfo, startIndex: number, fieldCategories?: Record<string, FieldCategoryInfo> | null): AngularFormSectionInfo[] {
           const sections: AngularFormSectionInfo[] = [];
           let index = startIndex;
-          const sortedFields = sortBySequenceAndCreatedAt(entity.Fields);
+          const sortedFields = SortBySequenceAndCreatedAt(entity.Fields);
           for (const field of sortedFields) {
-              if (field.IncludeInGeneratedForm) {
-                  if (field.GeneratedFormSectionType === GeneratedFormSectionType.Category && field.Category && field.Category !== ''  && field.IncludeInGeneratedForm)
+              // A section exists because a RENDERED field lands in it. Use the same predicate the
+              // HTML walk uses, so a section whose only members are skipped (a binary column, an
+              // FK's virtual name field) is never created — the HTML and the component's section
+              // list both come from this array, so an empty panel here would also be a dangling key.
+              if (this.isFieldRenderedInForm(entity, field)) {
+                  if (field.GeneratedFormSectionType === GeneratedFormSectionType.Category && field.Category && field.Category !== '')
                       this.AddSectionIfNeeded(entity, sections, GeneratedFormSectionType.Category, field.Category, field.Sequence);
                   else if (field.GeneratedFormSectionType === GeneratedFormSectionType.Details)
                       this.AddSectionIfNeeded(entity, sections, GeneratedFormSectionType.Details, "Details", field.Sequence);
                   else if (field.GeneratedFormSectionType === GeneratedFormSectionType.Top)
                       this.AddSectionIfNeeded(entity, sections, GeneratedFormSectionType.Top, "Top", field.Sequence);
+              }
+          }
+          // Section ORDER is unchanged by the rule above: a skipped field still contributes its
+          // sequence to a section that exists (it always did), so an FK's virtual name field or a
+          // binary column that happens to be first in its section keeps that section where it was.
+          for (const field of sortedFields) {
+              if (!field.IncludeInGeneratedForm || this.isFieldRenderedInForm(entity, field)) continue;
+              const type = field.GeneratedFormSectionType;
+              const name = type === GeneratedFormSectionType.Category ? field.Category : type === GeneratedFormSectionType.Details ? 'Details' : type === GeneratedFormSectionType.Top ? 'Top' : null;
+              if (!name) continue;
+              const section = sections.find(s => s.Name === name && s.Type === type);
+              if (section && field.Sequence != null && (section.MinSequence == null || field.Sequence < section.MinSequence)) {
+                  section.MinSequence = field.Sequence;
               }
           }
 
@@ -699,7 +767,7 @@ export class ${entity.ClassName}FormComponent extends BaseFormComponent {
                   const formHTML = this.generateSectionHTMLForAngular(entity, section);
                   // Use category-specific icon from metadata if available, otherwise fall back to keyword matching
                   const categoryInfo = fieldCategories ? fieldCategories[section.Name] : undefined;
-                  const icon = categoryInfo?.icon || this.getIconForCategory(section.Name);
+                  const icon = this.normalizeIconClass(categoryInfo?.icon) || this.getIconForCategory(section.Name);
                   // NOTE: We'll set the UniqueKey later in generateSingleEntityTypeScriptForAngular()
                   // For now, just use a placeholder that will be replaced
                   const sectionKey = this.camelCase(section.Name);
@@ -752,9 +820,9 @@ ${indentedFormHTML}
       
           // figure out which fields will be in this section first
           section.Fields = [];
-          const sortedFields = sortBySequenceAndCreatedAt(entity.Fields);
+          const sortedFields = SortBySequenceAndCreatedAt(entity.Fields);
           for (const field of sortedFields) {
-              if (field.IncludeInGeneratedForm) {
+              if (this.isFieldRenderedInForm(entity, field)) {
                   let bMatch: boolean = false;
                   if (field.GeneratedFormSectionType === GeneratedFormSectionType.Top && section.Type === GeneratedFormSectionType.Top) {
                       // match, include the field in the output
@@ -768,13 +836,7 @@ ${indentedFormHTML}
                       // match, include the field in the output
                       bMatch = true;
                   }
-                  if (bMatch && field.Name.toLowerCase() !== 'id') {
-                      // Skip virtual fields that are the name-field-map of an FK field.
-                      // The FK field itself will display the name via RelatedEntityNameFieldMap
-                      // at runtime, so emitting the virtual field would be redundant.
-                      if (field.IsVirtual && this.isVirtualNameFieldForFK(entity, field)) {
-                          continue;
-                      }
+                  if (bMatch) {
                       section.Fields.push(field) // add the field to the section fields array
                   }
               }
@@ -844,6 +906,29 @@ ${indentedFormHTML}
           }
       
           return html;
+      }
+
+      /**
+       * Whether a field is rendered on the generated form at all. This is the single rule behind
+       * both section derivation ({@link generateAngularAdditionalSections}) and field placement
+       * ({@link generateSectionHTMLForAngular}): a section is created only for fields that pass,
+       * so no section is ever emitted empty.
+       *
+       * Excluded:
+       *  - fields not flagged `IncludeInGeneratedForm`, and the `ID` column;
+       *  - virtual fields that are the name-field-map of an FK on the same entity — the FK field
+       *    shows the name at runtime via `RelatedEntityNameFieldMap`, so this would be redundant;
+       *  - binary fields (varbinary / bytea / binary / image). Their value is base64-encoded data —
+       *    an embedding, a file — that a form can neither display nor edit meaningfully, and
+       *    rendering it would put kilobytes of base64 in a textarea.
+       */
+      protected isFieldRenderedInForm(entity: EntityInfo, field: EntityFieldInfo): boolean {
+          if (!field.IncludeInGeneratedForm) return false;
+          if (field.Status === 'Deprecated' || field.Status === 'Disabled') return false;
+          if (field.Name.toLowerCase() === 'id') return false;
+          if (field.IsVirtual && this.isVirtualNameFieldForFK(entity, field)) return false;
+          if (field.IsBinaryFieldType) return false;
+          return true;
       }
 
       /**
@@ -922,12 +1007,12 @@ ${indentedFormHTML}
         const excludedSchemas = schemasExcludedFromGeneratedForms();
 
         // Sort related entities deterministically using the shared sort with cascading tiebreakers
-        const sortedRelatedEntities = sortRelatedEntities(
+        const sortedRelatedEntities = SortRelatedEntities(
             entity.RelatedEntities.filter(re => {
                 if (!re.DisplayInForm || isaChildIDs.has(re.RelatedEntityID)) {
                     return false;
                 }
-                const targetEntity = md.Entities.find(e => UUIDsEqual(e.ID, re.RelatedEntityID));
+                const targetEntity = md.EntityByID(re.RelatedEntityID);
                 if (targetEntity && excludedSchemas.has(targetEntity.SchemaName.toLowerCase())) {
                     return false;
                 }
@@ -943,19 +1028,19 @@ ${indentedFormHTML}
 
             // First, check for custom icon
             if (relatedEntity.DisplayIconType === 'Custom' && relatedEntity.DisplayIcon && relatedEntity.DisplayIcon.length > 0) {
-                icon = `<span class="${relatedEntity.DisplayIcon} tab-header-icon"></span>`;
-                iconClass = relatedEntity.DisplayIcon;
+                iconClass = this.normalizeIconClass(relatedEntity.DisplayIcon) || 'fa-solid fa-table';
+                icon = `<span class="${iconClass} tab-header-icon"></span>`;
             }
             // If no custom icon, try to use the related entity's icon
             else {
-                const re: EntityInfo | undefined = md.Entities.find(e => UUIDsEqual(e.ID, relatedEntity.RelatedEntityID))
+                const re: EntityInfo | undefined = md.EntityByID(relatedEntity.RelatedEntityID)
                 if (re && re.Icon && re.Icon.length > 0) {
-                    icon = `<span class="${re.Icon} tab-header-icon"></span>`;
-                    iconClass = re.Icon;
+                    iconClass = this.normalizeIconClass(re.Icon) || 'fa-solid fa-table';
+                    icon = `<span class="${iconClass} tab-header-icon"></span>`;
                 }
                 else {
                     // Fall back to default table icon
-                    iconClass = 'fa fa-table';
+                    iconClass = 'fa-solid fa-table';
                 }
             }
 
@@ -1040,16 +1125,16 @@ ${componentCodeWithIndent}
         let index = startIndex;
         for (const organicKey of organicKeys) {
             for (const relatedEntity of organicKey.RelatedEntities) {
-                const re: EntityInfo | undefined = md.Entities.find(e => UUIDsEqual(e.ID, relatedEntity.RelatedEntityID));
+                const re: EntityInfo | undefined = md.EntityByID(relatedEntity.RelatedEntityID);
                 if (re && excludedSchemas.has(re.SchemaName.toLowerCase())) {
                     continue;
                 }
                 const tabName = relatedEntity.DisplayName || relatedEntity.RelatedEntity;
 
                 // Determine icon from the related entity
-                let iconClass = 'fa fa-link';
+                let iconClass = 'fa-solid fa-link';
                 if (re && re.Icon && re.Icon.length > 0) {
-                    iconClass = re.Icon;
+                    iconClass = this.normalizeIconClass(re.Icon) || 'fa-solid fa-link';
                 }
 
                 // Build a unique section key
@@ -1196,61 +1281,92 @@ ${componentCodeWithIndent}
       }
 
       /**
-       * Maps category names to appropriate Font Awesome icon classes
+       * Normalizes any Font Awesome icon class string (legacy `fa fa-*`, FA Pro `fa-light`/`fa-duotone`/`fa-thin`,
+       * or renamed FA5 glyphs) to Font Awesome 6 Free Solid (`fa-solid fa-*`).
+       */
+      protected normalizeIconClass(icon: string | null | undefined): string {
+          const trimmed = (icon ?? '').trim();
+          if (!trimmed) {
+              return '';
+          }
+          const iconRenameMap: Record<string, string> = {
+              'fa-map-marker-alt': 'fa-location-dot',
+              'fa-cog': 'fa-gear',
+              'fa-sliders-h': 'fa-sliders',
+              'fa-info-circle': 'fa-circle-info',
+              'fa-calendar': 'fa-calendar-days',
+          };
+          const replacedPrefixes = new Set(['fa', 'fa-light', 'fa-duotone', 'fa-thin', 'fa-regular', 'fa-brands', 'fas', 'far', 'fal', 'fad', 'fat', 'fab']);
+          const tokens = trimmed.split(/\s+/).filter(Boolean);
+          const glyphTokens: string[] = [];
+          for (const token of tokens) {
+              if (token === 'fa-solid' || replacedPrefixes.has(token)) {
+                  continue;
+              }
+              glyphTokens.push(iconRenameMap[token] ?? token);
+          }
+          if (glyphTokens.length === 0) {
+              return 'fa-solid fa-circle-info';
+          }
+          return `fa-solid ${glyphTokens.join(' ')}`;
+      }
+
+      /**
+       * Maps category names to Font Awesome 6 Free Solid icon classes (`fa-solid fa-*`).
        * @param category The category name to map
-       * @returns Font Awesome icon class string
+       * @returns Font Awesome 6 Free Solid icon class string
        */
       protected getIconForCategory(category: string): string {
           const lowerCategory = category.toLowerCase();
 
           // Address/Location categories
           if (lowerCategory.includes('address') || lowerCategory.includes('location')) {
-              return 'fa fa-map-marker-alt';
+              return 'fa-solid fa-location-dot';
           }
           // Contact Information
           if (lowerCategory.includes('contact')) {
-              return 'fa fa-address-card';
+              return 'fa-solid fa-address-card';
           }
           // Financial/Pricing categories
           if (lowerCategory.includes('pric') || lowerCategory.includes('cost') ||
               lowerCategory.includes('payment') || lowerCategory.includes('financial') ||
               lowerCategory.includes('billing')) {
-              return 'fa fa-dollar-sign';
+              return 'fa-solid fa-dollar-sign';
           }
           // Date/Time categories
           if (lowerCategory.includes('date') || lowerCategory.includes('time') ||
               lowerCategory.includes('schedule')) {
-              return 'fa fa-calendar';
+              return 'fa-solid fa-calendar-days';
           }
           // Status/State categories
           if (lowerCategory.includes('status') || lowerCategory.includes('state')) {
-              return 'fa fa-flag';
+              return 'fa-solid fa-flag';
           }
           // Metadata/Technical categories
           if (lowerCategory.includes('metadata') || lowerCategory.includes('technical') ||
               lowerCategory.includes('system')) {
-              return 'fa fa-cog';
+              return 'fa-solid fa-gear';
           }
           // Description/Details categories
           if (lowerCategory.includes('description') || lowerCategory.includes('detail')) {
-              return 'fa fa-align-left';
+              return 'fa-solid fa-align-left';
           }
           // Settings/Configuration categories
           if (lowerCategory.includes('setting') || lowerCategory.includes('config') ||
               lowerCategory.includes('preference')) {
-              return 'fa fa-sliders-h';
+              return 'fa-solid fa-sliders';
           }
           // Shipping/Delivery categories
           if (lowerCategory.includes('ship') || lowerCategory.includes('delivery')) {
-              return 'fa fa-truck';
+              return 'fa-solid fa-truck';
           }
           // User/Person categories
           if (lowerCategory.includes('user') || lowerCategory.includes('person') ||
               lowerCategory.includes('customer') || lowerCategory.includes('employee')) {
-              return 'fa fa-user';
+              return 'fa-solid fa-user';
           }
           // Default icon for uncategorized sections
-          return 'fa fa-info-circle';
+          return 'fa-solid fa-circle-info';
       }
 
       /**
@@ -1294,7 +1410,7 @@ ${componentCodeWithIndent}
     (HistoryRequested)="OnHistoryRequested()"
     (ListManagementRequested)="OnListManagementRequested()">
     <!-- TODO: Evaluate restoring resizable splitter between top/bottom areas.
-         Previously used kendo-splitter (fixed 300px top), then as-split (percentage-based).
+         Previously a fixed 300px top pane, then as-split (percentage-based).
          as-split caused empty space on forms with few top-area fields (40% of nothing = blank).
          Using plain divs for now until a better sizing strategy is determined.
          See: angular-split (as-split) or CSS resize for future options. -->
@@ -1340,9 +1456,12 @@ ${this.innerCollapsiblePanelsHTML(additionalSections, relatedEntitySections)}
 
         // Slot markers — dynamic injection points for BaseFormPanel registrations.
         // See @memberjunction/ng-base-forms PANELS.md for the authoring guide.
-        // Every generated form gets all four slots so registered panels can target
-        // any position WITHOUT requiring CodeGen to know about the panel ahead of
-        // time. Empty slots have zero rendering cost (anchor only).
+        // Every generated form gets these three slots so registered panels can target a
+        // position WITHOUT requiring CodeGen to know about the panel ahead of time. Empty
+        // slots have zero rendering cost (anchor only). `after-everything` is not emitted
+        // here — the container always terminates the fallback chain with it — and
+        // `top-area` is not emitted at all, so a panel registered there falls through to
+        // the bottom of the form.
         const slot = (slotKey: string): string =>
             `    <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="${slotKey}" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>`;
 

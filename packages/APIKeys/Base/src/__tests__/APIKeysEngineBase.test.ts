@@ -11,7 +11,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('@memberjunction/core', () => {
   class FakeBaseEngine {
     _loaded = false;
-    async Load() { this._loaded = true; }
+    LoadCalls: Array<{ Configs: Array<Record<string, unknown>>; ForceRefresh?: boolean; ContextUser?: unknown }> = [];
+    async Load(configs: Array<Record<string, unknown>>, _provider?: unknown, forceRefresh?: boolean, contextUser?: unknown) {
+      this.LoadCalls.push({ Configs: configs, ForceRefresh: forceRefresh, ContextUser: contextUser });
+      this._loaded = true;
+    }
+    get Loaded() { return this._loaded; }
+    get ContextUser() { return { ID: 'system-user' }; }
+    // The real one re-reads the table, then rebuilds derived state through AdditionalLoading.
+    async RefreshItem(_propertyName: string) { await (this as unknown as { AdditionalLoading(u: unknown): Promise<void> }).AdditionalLoading(this.ContextUser); }
     TryThrowIfNotLoaded() {}
     static getInstance<T>(): T {
       return new (this as unknown as { new(): T })();
@@ -23,6 +31,7 @@ vi.mock('@memberjunction/core', () => {
     IMetadataProvider: class {},
     UserInfo: class { ID = 'user-1'; },
     RegisterForStartup: () => (target: unknown) => target,
+    LogError: vi.fn(),
   };
 });
 
@@ -38,7 +47,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 // Import after mocks
 // ---------------------------------------------------------------------------
 
-import { APIKeysEngineBase, parseAPIScopeUIConfig } from '../APIKeysEngineBase';
+import { APIKeysEngineBase, ParseAPIScopeUIConfig } from '../APIKeysEngineBase';
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -47,14 +56,14 @@ import { APIKeysEngineBase, parseAPIScopeUIConfig } from '../APIKeysEngineBase';
 describe('parseAPIScopeUIConfig', () => {
   it('should return defaults for null UIConfig', () => {
     const scope = { UIConfig: null } as { UIConfig: string | null };
-    const config = parseAPIScopeUIConfig(scope as Parameters<typeof parseAPIScopeUIConfig>[0]);
+    const config = ParseAPIScopeUIConfig(scope as Parameters<typeof ParseAPIScopeUIConfig>[0]);
     expect(config.icon).toBe('fa-solid fa-ellipsis');
     expect(config.color).toBe('#6b7280');
   });
 
   it('should return defaults for empty string UIConfig', () => {
     const scope = { UIConfig: '' } as { UIConfig: string };
-    const config = parseAPIScopeUIConfig(scope as Parameters<typeof parseAPIScopeUIConfig>[0]);
+    const config = ParseAPIScopeUIConfig(scope as Parameters<typeof ParseAPIScopeUIConfig>[0]);
     expect(config.icon).toBe('fa-solid fa-ellipsis');
     expect(config.color).toBe('#6b7280');
   });
@@ -63,21 +72,21 @@ describe('parseAPIScopeUIConfig', () => {
     const scope = {
       UIConfig: JSON.stringify({ icon: 'fa-solid fa-database', color: '#6366f1' }),
     };
-    const config = parseAPIScopeUIConfig(scope as Parameters<typeof parseAPIScopeUIConfig>[0]);
+    const config = ParseAPIScopeUIConfig(scope as Parameters<typeof ParseAPIScopeUIConfig>[0]);
     expect(config.icon).toBe('fa-solid fa-database');
     expect(config.color).toBe('#6366f1');
   });
 
   it('should return defaults for invalid JSON', () => {
     const scope = { UIConfig: 'not json' };
-    const config = parseAPIScopeUIConfig(scope as Parameters<typeof parseAPIScopeUIConfig>[0]);
+    const config = ParseAPIScopeUIConfig(scope as Parameters<typeof ParseAPIScopeUIConfig>[0]);
     expect(config.icon).toBe('fa-solid fa-ellipsis');
     expect(config.color).toBe('#6b7280');
   });
 
   it('should fill missing fields with defaults', () => {
     const scope = { UIConfig: JSON.stringify({ icon: 'fa-solid fa-key' }) };
-    const config = parseAPIScopeUIConfig(scope as Parameters<typeof parseAPIScopeUIConfig>[0]);
+    const config = ParseAPIScopeUIConfig(scope as Parameters<typeof ParseAPIScopeUIConfig>[0]);
     expect(config.icon).toBe('fa-solid fa-key');
     expect(config.color).toBe('#6b7280');
   });
@@ -258,5 +267,84 @@ describe('APIKeysEngineBase', () => {
       expect(engine.IsKeyAuthorizedForApplication('key-2', 'app-1')).toBe(true);
       expect(engine.IsKeyAuthorizedForApplication('key-2', 'app-2')).toBe(true);
     });
+  });
+});
+
+describe('APIKeysEngineBase refresh interval', () => {
+  type LoadCall = { Configs: Array<Record<string, unknown>>; ForceRefresh?: boolean; ContextUser?: unknown };
+  const loadCalls = (e: APIKeysEngineBase): LoadCall[] => (e as unknown as { LoadCalls: LoadCall[] }).LoadCalls;
+
+  it('loads every table with the local cache and no expiry when no interval is set (browser default)', async () => {
+    const engine = APIKeysEngineBase.Instance;
+    await engine.Config(false, undefined);
+
+    const configs = loadCalls(engine)[0].Configs;
+    expect(configs).toHaveLength(5);
+    for (const c of configs) {
+      expect(c.CacheLocal).toBe(true);
+      expect(c.Expiration).toBeUndefined();
+    }
+    expect(engine.RefreshIntervalMs).toBeUndefined();
+  });
+
+  it('gives every table an expiry equal to the interval and skips the local cache', async () => {
+    const engine = APIKeysEngineBase.Instance;
+    engine.SetRefreshInterval(15000);
+    await engine.Config(false, undefined);
+
+    const configs = loadCalls(engine)[0].Configs;
+    expect(configs.map(c => c.EntityName)).toEqual([
+      'MJ: API Scopes',
+      'MJ: API Applications',
+      'MJ: API Application Scopes',
+      'MJ: API Key Applications',
+      'MJ: API Key Scopes',
+    ]);
+    for (const c of configs) {
+      expect(c.Expiration).toBe(15000);
+      expect(c.CacheLocal).toBe(false);
+    }
+  });
+
+  it('treats 0 or a negative interval as no timed refresh', async () => {
+    const engine = APIKeysEngineBase.Instance;
+    engine.SetRefreshInterval(0);
+    expect(engine.RefreshIntervalMs).toBeUndefined();
+    engine.SetRefreshInterval(-5);
+    expect(engine.RefreshIntervalMs).toBeUndefined();
+  });
+
+  it('reloads once, as the engine context user, when the interval changes after load', async () => {
+    const engine = APIKeysEngineBase.Instance;
+    await engine.Config(false, undefined);
+    engine.SetRefreshInterval(30000);
+    await Promise.resolve();
+
+    const calls = loadCalls(engine);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].ForceRefresh).toBe(true);
+    expect(calls[1].ContextUser).toEqual({ ID: 'system-user' });
+    expect(calls[1].Configs[0].Expiration).toBe(30000);
+
+    // Same interval again: no further reload.
+    engine.SetRefreshInterval(30000);
+    await Promise.resolve();
+    expect(loadCalls(engine)).toHaveLength(2);
+  });
+});
+
+describe('APIKeysEngineBase timed refresh rebuilds the lookup maps', () => {
+  it('serves the re-read application row by ID and name after RefreshItem', async () => {
+    const engine = APIKeysEngineBase.Instance;
+    (engine as unknown as Record<string, unknown>)['_scopes'] = [];
+    (engine as unknown as Record<string, unknown>)['_applications'] = [{ ID: 'app-1', Name: 'WebApp', IsActive: true }];
+    await engine.RefreshItem('_applications');
+    expect(engine.GetApplicationById('app-1')).toMatchObject({ IsActive: true });
+
+    // Simulates the re-read returning the row after another process deactivated it.
+    (engine as unknown as Record<string, unknown>)['_applications'] = [{ ID: 'app-1', Name: 'WebApp', IsActive: false }];
+    await engine.RefreshItem('_applications');
+    expect(engine.GetApplicationById('app-1')).toMatchObject({ IsActive: false });
+    expect(engine.GetApplicationByName('webapp')).toMatchObject({ IsActive: false });
   });
 });

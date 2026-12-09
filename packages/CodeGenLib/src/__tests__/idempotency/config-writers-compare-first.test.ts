@@ -7,7 +7,7 @@ import { ManageMetadataBase } from '../../Database/manage-metadata';
 import { configInfo } from '../../Config/config';
 import { SQLLogging } from '../../Misc/sql_logging';
 import { CodeGenConnection, CodeGenQueryResult } from '../../Database/codeGenDatabaseProvider';
-import { canonicalJSONStringify } from '../../Misc/util';
+import { CanonicalJSONStringify } from '../../Misc/util';
 
 // Subclass exposing protected methods for testing
 class TestableManageMetadataForConfigWriters extends ManageMetadataBase {
@@ -100,7 +100,7 @@ describe('T20 — Every-Run Config Writers Compare-First & Captured (C9)', () =>
          const pool = createMockConnection();
 
          // Mock config
-         vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+         vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
             Tables: [
                {
                   SchemaName: 'dbo',
@@ -140,7 +140,7 @@ describe('T20 — Every-Run Config Writers Compare-First & Captured (C9)', () =>
          const mm = new TestableManageMetadataForConfigWriters();
          const pool = createMockConnection();
 
-         vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+         vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
             Tables: [
                {
                   SchemaName: 'dbo',
@@ -183,7 +183,7 @@ describe('T20 — Every-Run Config Writers Compare-First & Captured (C9)', () =>
          const mm = new TestableManageMetadataForConfigWriters();
          const pool = createMockConnection();
 
-         vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+         vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
             Tables: [
                {
                   SchemaName: 'dbo',
@@ -206,6 +206,10 @@ describe('T20 — Every-Run Config Writers Compare-First & Captured (C9)', () =>
             }
             if (sql.includes("FROM [__mj].[Entity]") && sql.includes("BaseTable = 'Customers'")) {
                return { recordset: [{ ID: 'E2000000-0000-0000-0000-000000000002' }] };
+            }
+            if (sql.includes("FROM [__mj].[EntityField]") && sql.includes("'E2000000-0000-0000-0000-000000000002'")) {
+               // The soft FK's target column on Customers
+               return { recordset: [{ Name: 'ID', IsPrimaryKey: true, IsUnique: true }] };
             }
             if (sql.includes("FROM [__mj].[EntityField]") && sql.includes("'CustomerID'")) {
                // Differing FK state: AutoUpdateRelatedEntityInfo is still true
@@ -240,7 +244,7 @@ describe('T20 — Every-Run Config Writers Compare-First & Captured (C9)', () =>
          const mm = new TestableManageMetadataForConfigWriters();
          const pool = createMockConnection();
 
-         vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+         vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
             Entities: [
                {
                   BaseTable: 'Organizations',
@@ -276,7 +280,7 @@ describe('T20 — Every-Run Config Writers Compare-First & Captured (C9)', () =>
          const mm = new TestableManageMetadataForConfigWriters();
          const pool = createMockConnection();
 
-         vi.spyOn(ManageMetadataBase, 'getSoftPKFKConfig').mockReturnValue({
+         vi.spyOn(ManageMetadataBase, 'GetSoftPKFKConfig').mockReturnValue({
             Entities: [
                {
                   BaseTable: 'Organizations',
@@ -329,7 +333,7 @@ describe('T20 — Every-Run Config Writers Compare-First & Captured (C9)', () =>
                   recordset: [
                      {
                         ID: 'SETTING-1',
-                        Value: canonicalJSONStringify(catInfo, 2),
+                        Value: CanonicalJSONStringify(catInfo, 2),
                      },
                   ],
                };
@@ -339,7 +343,7 @@ describe('T20 — Every-Run Config Writers Compare-First & Captured (C9)', () =>
                   recordset: [
                      {
                         ID: 'SETTING-2',
-                        Value: canonicalJSONStringify({ General: 'fa-info' }, 2),
+                        Value: CanonicalJSONStringify({ General: 'fa-info' }, 2),
                      },
                   ],
                };

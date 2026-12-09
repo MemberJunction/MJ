@@ -63,6 +63,8 @@ export interface RunFlags extends CommonFlags {
      * Can be specified multiple times for multiple variables
      */
     var?: string[];
+    /** `name|id` or `name|id@version`. Overrides the rubric for this run. */
+    rubric?: string;
 }
 
 /**
@@ -93,11 +95,39 @@ export interface SuiteFlags extends CommonFlags {
      * Recommended: 3 (statistical minimum), 5 (more reliable detection).
      */
     flakyCheck?: number;
+    /** `name|id` or `name|id@version`. Overrides the rubric for every test in the suite. */
+    rubric?: string;
+    /**
+     * Partition suite execution across multiple worker processes (`<index>/<total>`, 1-based,
+     * e.g. `1/3`, `2/3`, `3/3`) using duration-aware LPT load balancing while preserving
+     * suite sequence order within each shard.
+     */
+    shard?: string;
+    /**
+     * Filter tests in the suite by transport layer (`'server'` | `'client'` | `'all'`).
+     */
+    transport?: 'server' | 'client' | 'all';
+    /** Run only these suite tests, by exact name. */
+    test?: string[];
+    /** Exclude these suite tests from execution, by exact name. */
+    excludeTest?: string[];
 }
 
 /**
  * Flags for list command
  */
+/** Flags for `mj test scripts` — replay-script review and promotion. */
+export interface ScriptsFlags extends CommonFlags {
+    /** Narrow to one test by name or ID. */
+    test?: string;
+    /** Promote the pending script(s) into the slot replay uses. */
+    promote?: boolean;
+    /** Drop the pending script(s), leaving the promoted one in place. */
+    discard?: boolean;
+    /** Confirm a bulk --promote/--discard that was not narrowed to one test. */
+    yes?: boolean;
+}
+
 export interface ListFlags extends CommonFlags {
     type?: string;
     suites?: boolean;
@@ -159,4 +189,45 @@ export interface CompareFlags extends CommonFlags {
      * because `results.json` does not currently emit the Tags field.
      */
     tag?: string;
+}
+
+/**
+ * Flags for `mj test benchmark` — executes tests/suites through TestEngine with automatic
+ * machine capability fingerprinting and multi-profile baseline comparison.
+ */
+export interface BenchmarkFlags extends CommonFlags {
+    /** Test suite ID or name to benchmark. */
+    Suite?: string;
+    /** Single test ID or name to benchmark. */
+    Test?: string;
+    /** Compare run metrics against the matching `MachineProfileKey` baseline (default: true). */
+    Compare?: boolean;
+    /** Update `baselines.json` for the current `MachineProfileKey` after execution. */
+    UpdateBaseline?: boolean;
+    /** Path to multi-profile `baselines.json` (default: `./benchmark-logs/baselines.json`). */
+    BaselineFile?: string;
+    /** Path to append-only `history.jsonl` (default: `./benchmark-logs/history.jsonl`). */
+    HistoryFile?: string;
+    /** Optional directory to write `latest.json` and `latest.md` artifacts. */
+    ArtifactsDir?: string;
+    /** Promote WARN calibrated latency regressions to FAIL. */
+    StrictTiming?: boolean;
+    /** Optional git commit SHA override recorded in baseline/history entries. */
+    Commit?: string;
+    /** Explicit database engine override (`sqlserver` or `postgresql`). */
+    DbEngine?: 'sqlserver' | 'postgresql';
+    /** Explicit database host topology override. */
+    DbHostType?: 'local-docker' | 'ci-container' | 'local-native' | 'remote';
+    /** Skip the `SELECT 1` DB roundtrip calibration probe. */
+    SkipDbCalibration?: boolean;
+    /** Environment context (dev, staging, prod). */
+    Environment?: string;
+    /** Variable values to pass to the test/suite (format: name=value). */
+    Var?: string[];
+    /** Filter suite tests by transport layer (`server`, `client`, or `all`). */
+    Transport?: 'server' | 'client' | 'all';
+    /** Run only these suite tests, by exact name. */
+    FilterTests?: string[];
+    /** Exclude these suite tests from execution, by exact name. */
+    ExcludeTests?: string[];
 }

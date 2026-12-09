@@ -19,7 +19,7 @@ import { AuthServicesModule, RedirectComponent, MJAuthBase } from '@memberjuncti
 import { MJExplorerAppModule } from '@memberjunction/ng-explorer-app';
 
 // Lazy loading infrastructure
-import { LazyModuleRegistry, LAZY_FEATURE_CONFIG } from '@memberjunction/ng-explorer-core';
+import { LazyModuleRegistry, LAZY_FEATURE_CONFIG, LIVEKIT_LAZY_FEATURE_CONFIG } from '@memberjunction/ng-explorer-core';
 
 // Import lite class registrations manifest (excludes lazy-loaded dashboard and settings packages)
 import {CLASS_REGISTRATIONS} from '@memberjunction/ng-bootstrap-lite';
@@ -35,35 +35,29 @@ import {CLASS_REGISTRATIONS as LOCAL_CLASSES} from './generated/class-registrati
 const combinedClasses = [...CLASS_REGISTRATIONS, ...LOCAL_CLASSES];
 
 //***********************************************************
-//MSAL
-//***********************************************************
-import { MsalGuardConfiguration } from '@azure/msal-angular';
-import { InteractionType } from '@azure/msal-browser';
-
-//***********************************************************
 // Project stuff
 //***********************************************************
 import { AppComponent } from './app.component';
 import { GeneratedFormsModule } from './generated/generated-forms.module';
 import { environment } from '../environments/environment';
+import { RegisterSharedTabKernelWorker } from './shared-tab-kernel-bootstrap';
 
-/**
- * Set your default interaction type for MSALGuard here. If you have any
- * additional scopes you want the user to consent upon login, add them here as well.
- */
-export function MSALGuardConfigFactory(): MsalGuardConfiguration {
-  return {
-    interactionType: InteractionType.Redirect,
-  };
-}
+// Register browser SharedWorker factory before AuthServicesModule / WorkspaceInitializer
+// instantiate GraphQLDataProvider so Tab 1..N multiplex a single WebSocket, L1 cache, and IDB owner.
+RegisterSharedTabKernelWorker();
 
 /**
  * Initialize auth provider before Angular routing starts
  * This ensures MSAL can process OAuth redirect responses before Angular's router
  * consumes the URL hash
  */
-export function initializeAuth(authService: MJAuthBase): () => Promise<void> {
+export function InitializeAuth(authService: MJAuthBase): () => Promise<void> {
   return () => authService.initialize();
+}
+
+/** @deprecated Use {@link InitializeAuth}. */
+export function initializeAuth(authService: MJAuthBase): () => Promise<void> {
+  return InitializeAuth(authService);
 }
 
 @NgModule({
@@ -96,14 +90,14 @@ export function initializeAuth(authService: MJAuthBase): () => Promise<void> {
     provideHttpClient(withInterceptorsFromDi()),
     {
       provide: APP_INITIALIZER,
-      useFactory: initializeAuth,
+      useFactory: InitializeAuth,
       deps: [MJAuthBase],
       multi: true
     },
     {
       provide: APP_INITIALIZER,
       useFactory: (lazyRegistry: LazyModuleRegistry) => () => {
-        lazyRegistry.RegisterBulk(LAZY_FEATURE_CONFIG);
+        lazyRegistry.RegisterBulk({ ...LAZY_FEATURE_CONFIG, ...LIVEKIT_LAZY_FEATURE_CONFIG });
         lazyRegistry.WireToClassFactory();
       },
       deps: [LazyModuleRegistry],

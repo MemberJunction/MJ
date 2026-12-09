@@ -20,30 +20,61 @@ import {
   TypeInfo,
   FieldTypeInfo,
   StandardTypes,
-  mapSQLTypeToJSType,
-  areTypesCompatible,
-  describeType
+  MapSQLTypeToJSType,
+  AreTypesCompatible,
+  DescribeType,
+  CarriesRowType,
+  HaveSameRowTarget,
+  FunctionScopeName,
+  EnclosingScopePath,
+  WidenAssignedType
 } from './type-context';
+
+/** React hooks the engine understands when called as `React.useX(...)` as well as bare. */
+const REACT_HOOKS = new Set(['useState', 'useMemo', 'useCallback']);
+
+/**
+ * The name a call is made by: `fn(...)` gives `fn`, and `React.useMemo(...)` gives `useMemo`
+ * so a hook reads the same either way. Undefined for any other callee.
+ */
+function calledFunctionName(callee: t.Expression | t.V8IntrinsicIdentifier): string | undefined {
+  if (t.isIdentifier(callee)) return callee.name;
+  if (t.isMemberExpression(callee) && t.isIdentifier(callee.object) && callee.object.name === 'React' &&
+      t.isIdentifier(callee.property) && REACT_HOOKS.has(callee.property.name)) {
+    return callee.property.name;
+  }
+  return undefined;
+}
+
+/** Lodash collection functions that call their iteratee with each element: `_.fn(collection, iteratee)`. */
+const LODASH_ELEMENT_ITERATEES = new Set([
+  'map', 'filter', 'reject', 'find', 'findLast', 'some', 'every', 'forEach', 'each', 'flatMap',
+  'sumBy', 'meanBy', 'maxBy', 'minBy', 'groupBy', 'countBy', 'keyBy', 'sortBy', 'uniqBy', 'partition',
+]);
+/** Lodash functions that return a subset or reordering of their collection's elements. */
+const LODASH_SAME_ELEMENTS = new Set(['filter', 'reject', 'sortBy', 'orderBy', 'uniqBy', 'uniq', 'take', 'takeRight', 'drop', 'dropRight', 'slice', 'compact', 'shuffle']);
+/** Lodash functions that return one of their collection's elements. */
+const LODASH_ONE_ELEMENT = new Set(['find', 'findLast', 'maxBy', 'minBy', 'head', 'first', 'last', 'sample']);
 
 /**
  * Result of type inference analysis
  */
 export interface TypeInferenceResult {
   /** The type context with all inferred variable types */
-  typeContext: TypeContext;
+  TypeContext: TypeContext;
   /** Any type errors or warnings found during inference */
-  errors: TypeInferenceError[];
+  Errors: TypeInferenceError[];
 }
 
 /**
  * A type error or warning found during inference
  */
 export interface TypeInferenceError {
-  type: 'error' | 'warning';
-  message: string;
-  line: number;
-  column: number;
-  code?: string;
+  type: 'error' | 'warning';  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+  message: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+  line: number;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+  column: number;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+  code?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
 /**
@@ -67,7 +98,7 @@ export class TypeInferenceEngine {
   /**
    * Analyze an AST and build type context
    */
-  async analyze(ast: t.File): Promise<TypeInferenceResult> {
+  async Analyze(ast: t.File): Promise<TypeInferenceResult> {
     this.errors = [];
 
     // First pass: collect all variable declarations and their types
@@ -75,23 +106,38 @@ export class TypeInferenceEngine {
 
     // Return the result
     return {
-      typeContext: this.typeContext,
-      errors: this.errors
+      TypeContext: this.typeContext,
+      Errors: this.errors
     };
+  }
+
+  /** @deprecated Use {@link Analyze}. */
+  async analyze(ast: t.File): Promise<TypeInferenceResult> {
+    return this.Analyze(ast);
   }
 
   /**
    * Get the type context after analysis
    */
-  getTypeContext(): TypeContext {
+  GetTypeContext(): TypeContext {
     return this.typeContext;
+  }
+
+  /** @deprecated Use {@link GetTypeContext}. */
+  getTypeContext(): TypeContext {
+    return this.GetTypeContext();
   }
 
   /**
    * Get type inference errors found during analysis
    */
-  getErrors(): TypeInferenceError[] {
+  GetErrors(): TypeInferenceError[] {
     return this.errors;
+  }
+
+  /** @deprecated Use {@link GetErrors}. */
+  getErrors(): TypeInferenceError[] {
+    return this.GetErrors();
   }
 
   /**
@@ -99,7 +145,6 @@ export class TypeInferenceEngine {
    */
   private async collectVariableTypes(ast: t.File): Promise<void> {
     const self = this;
-    let functionCounter = 0; // Counter for anonymous functions
 
     traverse(ast, {
       // Track variable declarations
@@ -127,9 +172,12 @@ export class TypeInferenceEngine {
           const stateVarName = self.stateSetterMap.get(setterName);
           if (stateVarName && path.node.arguments.length > 0) {
             const argType = self.inferExpressionType(path.node.arguments[0], path);
-            // Only update if we inferred a meaningful type (not unknown)
-            if (argType.type !== 'unknown') {
-              self.typeContext.setVariableType(stateVarName, argType);
+            const current = self.typeContext.getVariableType(stateVarName);
+            // Only update if we inferred a meaningful type (not unknown), and never replace
+            // rows with something vaguer: a later setRows([]) must not erase what setRows(result.Results) established.
+            // A function argument is a functional updater (`setPage(p => p + 1)`), not the new state.
+            if (argType.type !== 'unknown' && argType.type !== 'function' && !(CarriesRowType(current) && !CarriesRowType(argType))) {
+              self.typeContext.UpdateVariableType(stateVarName, WidenAssignedType(current, argType));
             }
           }
         }
@@ -138,7 +186,7 @@ export class TypeInferenceEngine {
       // Track function parameters and return types with scoping
       FunctionDeclaration: {
         enter(path: NodePath<t.FunctionDeclaration>) {
-          const functionName = path.node.id?.name || `anon_func_${functionCounter++}`;
+          const functionName = FunctionScopeName(path.node, path.parent);
           self.typeContext.enterScope(functionName);
           self.inferFunctionParameterTypes(path);
 
@@ -155,14 +203,8 @@ export class TypeInferenceEngine {
       // Track arrow function scoping
       ArrowFunctionExpression: {
         enter(path: NodePath<t.ArrowFunctionExpression>) {
-          // Find the function name from parent if it's a variable declarator
-          let functionName = `anon_arrow_${functionCounter++}`;
-          const parent = path.parent;
-          if (t.isVariableDeclarator(parent) && t.isIdentifier(parent.id)) {
-            functionName = parent.id.name;
-          }
-
-          self.typeContext.enterScope(functionName);
+          // Named after the variable it is assigned to, or its position when anonymous
+          self.typeContext.enterScope(FunctionScopeName(path.node, path.parent));
           // Try to infer callback parameter types from array method context first
           const inferredFromCallback = self.inferCallbackParameterTypes(path);
           if (!inferredFromCallback) {
@@ -177,8 +219,7 @@ export class TypeInferenceEngine {
       // Track function expression scoping
       FunctionExpression: {
         enter(path: NodePath<t.FunctionExpression>) {
-          const functionName = path.node.id?.name || `anon_func_expr_${functionCounter++}`;
-          self.typeContext.enterScope(functionName);
+          self.typeContext.enterScope(FunctionScopeName(path.node, path.parent));
         },
         exit(path: NodePath<t.FunctionExpression>) {
           self.typeContext.exitScope();
@@ -198,8 +239,11 @@ export class TypeInferenceEngine {
       const varName = node.id.name;
 
       if (node.init) {
-        const type = this.inferExpressionType(node.init, path);
+        const type = this.InferExpressionType(node.init, path);
         this.typeContext.setVariableType(varName, type);
+      } else if (t.isForOfStatement(path.parentPath.parent) || t.isForInStatement(path.parentPath.parent)) {
+        // `for (const row of rows)`: no init, but the loop assigns it, so it is not undefined
+        this.typeContext.setVariableType(varName, StandardTypes.unknown);
       } else {
         // Declared but not initialized
         this.typeContext.setVariableType(varName, { type: 'undefined', nullable: true });
@@ -221,8 +265,13 @@ export class TypeInferenceEngine {
 
     if (t.isIdentifier(node.left)) {
       const varName = node.left.name;
-      const type = this.inferExpressionType(node.right, path);
-      this.typeContext.setVariableType(varName, type);
+      const type = this.InferExpressionType(node.right, path);
+      // Record the write in the scope that declared the variable, widened against the type it
+      // already has, and never trade rows for something vaguer (see the state setter above).
+      const current = this.typeContext.GetVariableType(varName);
+      if (!(CarriesRowType(current) && !CarriesRowType(type))) {
+        this.typeContext.UpdateVariableType(varName, WidenAssignedType(current, type));
+      }
     }
   }
 
@@ -241,6 +290,56 @@ export class TypeInferenceEngine {
         this.inferComponentPropsTypes(param);
       }
     }
+  }
+
+  /**
+   * `_.sumBy(rows, r => r.Amount)` and the other lodash collection functions call the
+   * iteratee (their second argument) with each element of the collection (their first).
+   * Returns true if this arrow function is such an iteratee and its first parameter was typed.
+   */
+  private inferLodashIterateeTypes(
+    path: NodePath<t.ArrowFunctionExpression>,
+    call: t.CallExpression | t.OptionalCallExpression,
+    callee: t.MemberExpression | t.OptionalMemberExpression
+  ): boolean {
+    if (!this.isLodashCall(callee) || call.arguments[1] !== path.node) return false;
+    const methodName = (callee.property as t.Identifier).name;
+    if (!LODASH_ELEMENT_ITERATEES.has(methodName)) return false;
+
+    const collection = call.arguments[0];
+    if (!collection || t.isArgumentPlaceholder(collection) || t.isJSXNamespacedName(collection)) return false;
+    const collectionType = this.InferExpressionType(collection, path.parentPath ?? undefined);
+    const firstParam = path.node.params[0];
+    if (collectionType.type !== 'array' || !collectionType.arrayElementType || !t.isIdentifier(firstParam)) return false;
+
+    this.typeContext.setVariableType(firstParam.name, collectionType.arrayElementType);
+    return true;
+  }
+
+  /** Whether `callee` is `_.something`, lodash's conventional global. */
+  private isLodashCall(callee: t.Expression | t.V8IntrinsicIdentifier): callee is t.MemberExpression | t.OptionalMemberExpression {
+    return (t.isMemberExpression(callee) || t.isOptionalMemberExpression(callee)) &&
+      t.isIdentifier(callee.object) && callee.object.name === '_' && t.isIdentifier(callee.property);
+  }
+
+  /**
+   * The type a lodash collection function returns, when it is made of the collection's own
+   * elements: a subset or reordering (`_.filter`, `_.sortBy`), one element (`_.maxBy`), or
+   * groups of them (`_.groupBy`). Undefined for anything else.
+   */
+  private inferLodashResultType(node: t.CallExpression | t.OptionalCallExpression, path?: NodePath): TypeInfo | undefined {
+    if (!this.isLodashCall(node.callee)) return undefined;
+    const methodName = (node.callee.property as t.Identifier).name;
+    const collection = node.arguments[0];
+    if (!collection || t.isArgumentPlaceholder(collection) || t.isJSXNamespacedName(collection)) return undefined;
+
+    const collectionType = this.InferExpressionType(collection, path);
+    if (collectionType.type !== 'array' || !collectionType.arrayElementType) return undefined;
+
+    if (LODASH_SAME_ELEMENTS.has(methodName)) return collectionType;
+    if (LODASH_ONE_ELEMENT.has(methodName)) return { ...collectionType.arrayElementType, nullable: true };
+    if (methodName === 'groupBy') return { type: 'object', objectValueType: collectionType };
+    return undefined;
   }
 
   /**
@@ -264,6 +363,8 @@ export class TypeInferenceEngine {
     const callee = parent.callee;
     if ((!t.isMemberExpression(callee) && !t.isOptionalMemberExpression(callee)) || !t.isIdentifier(callee.property)) return false;
 
+    if (this.inferLodashIterateeTypes(path, parent, callee)) return true;
+
     const methodName = callee.property.name;
     const arrayIterMethods = ['map', 'filter', 'forEach', 'find', 'some', 'every', 'flatMap', 'sort'];
     const isReduce = methodName === 'reduce';
@@ -271,7 +372,7 @@ export class TypeInferenceEngine {
     if (!arrayIterMethods.includes(methodName) && !isReduce) return false;
 
     // Infer the type of the array being iterated
-    const arrayType = this.inferExpressionType(callee.object, path.parentPath ?? undefined);
+    const arrayType = this.InferExpressionType(callee.object, path.parentPath ?? undefined);
     if (arrayType.type !== 'array' || !arrayType.arrayElementType) return false;
 
     const elementType = arrayType.arrayElementType;
@@ -404,7 +505,7 @@ export class TypeInferenceEngine {
 
     // Arrow function with expression body: () => ({...})
     if (t.isExpression(body)) {
-      const returnType = this.inferExpressionType(body);
+      const returnType = this.InferExpressionType(body);
       this.functionReturnTypes.set(functionName, returnType);
       return;
     }
@@ -421,7 +522,7 @@ export class TypeInferenceEngine {
       // Fallback: Find the first return statement
       for (const stmt of body.body) {
         if (t.isReturnStatement(stmt) && stmt.argument) {
-          const inferredType = this.inferExpressionType(stmt.argument);
+          const inferredType = this.InferExpressionType(stmt.argument);
           this.functionReturnTypes.set(functionName, inferredType);
           return;
         }
@@ -534,7 +635,7 @@ export class TypeInferenceEngine {
    * Infer types from object destructuring
    */
   private inferDestructuringTypes(pattern: t.ObjectPattern, init: t.Expression, path: NodePath): void {
-    const sourceType = this.inferExpressionType(init, path);
+    const sourceType = this.InferExpressionType(init, path);
 
     for (const prop of pattern.properties) {
       if (t.isObjectProperty(prop) && t.isIdentifier(prop.key)) {
@@ -559,11 +660,10 @@ export class TypeInferenceEngine {
    * Infer types from array destructuring
    */
   private inferArrayDestructuringTypes(pattern: t.ArrayPattern, init: t.Expression, path: NodePath): void {
-    const sourceType = this.inferExpressionType(init, path);
+    const sourceType = this.InferExpressionType(init, path);
 
     // Detect useState pattern: const [state, setState] = useState(initialValue)
-    const isUseState = t.isCallExpression(init) &&
-      t.isIdentifier(init.callee) && init.callee.name === 'useState';
+    const isUseState = t.isCallExpression(init) && calledFunctionName(init.callee) === 'useState';
 
     for (let i = 0; i < pattern.elements.length; i++) {
       const element = pattern.elements[i];
@@ -594,7 +694,7 @@ export class TypeInferenceEngine {
   /**
    * Infer the type of an expression
    */
-  inferExpressionType(node: t.Expression | t.SpreadElement | t.JSXNamespacedName | t.ArgumentPlaceholder, path?: NodePath): TypeInfo {
+  InferExpressionType(node: t.Expression | t.SpreadElement | t.JSXNamespacedName | t.ArgumentPlaceholder, path?: NodePath): TypeInfo {
     // Literals - now track actual values for constant analysis
     if (t.isStringLiteral(node)) {
       return { ...StandardTypes.string, literalValue: node.value };
@@ -619,9 +719,14 @@ export class TypeInferenceEngine {
       return this.inferObjectType(node, path);
     }
 
-    // Identifiers (variable references)
+    // Identifiers (variable references), resolved where `path` reads them when a path is given:
+    // by name alone, a variable took the type of any same-named variable in another function
+    // (`m - 1` in `for (let m = 1; ...)` read a helper's `const m = ... || {}` as an object).
     if (t.isIdentifier(node)) {
-      return this.typeContext.getVariableType(node.name) || StandardTypes.unknown;
+      const type = path
+        ? this.typeContext.GetVariableTypeInScope(node.name, EnclosingScopePath(path))
+        : this.typeContext.getVariableType(node.name);
+      return type || StandardTypes.unknown;
     }
 
     // Function expressions
@@ -657,10 +762,14 @@ export class TypeInferenceEngine {
     // Conditional (ternary) expressions
     if (t.isConditionalExpression(node)) {
       // Return the type of the consequent (or alternate if different, return unknown)
-      const consequentType = this.inferExpressionType(node.consequent, path);
-      const alternateType = this.inferExpressionType(node.alternate, path);
+      const consequentType = this.InferExpressionType(node.consequent, path);
+      const alternateType = this.InferExpressionType(node.alternate, path);
 
-      if (areTypesCompatible(consequentType, alternateType)) {
+      // Rows of two different entities or queries: the result could be either, so claim neither.
+      if ((CarriesRowType(consequentType) || CarriesRowType(alternateType)) && !HaveSameRowTarget(consequentType, alternateType)) {
+        return StandardTypes.unknown;
+      }
+      if (AreTypesCompatible(consequentType, alternateType)) {
         return consequentType;
       }
       return StandardTypes.unknown;
@@ -671,15 +780,25 @@ export class TypeInferenceEngine {
       // For ||, the result is the first truthy value
       // For &&, the result is the first falsy or last value
       // For ??, the result is the first non-nullish value
-      return this.inferExpressionType(node.right, path);
+      // A fallback such as `result.Results || []` holds the left side's rows whenever there are any.
+      if (node.operator !== '&&') {
+        const leftType = this.InferExpressionType(node.left, path);
+        if (CarriesRowType(leftType)) return leftType;
+      }
+      return this.InferExpressionType(node.right, path);
     }
 
     // Await expressions
     if (t.isAwaitExpression(node)) {
-      return this.inferExpressionType(node.argument, path);
+      return this.InferExpressionType(node.argument, path);
     }
 
     return StandardTypes.unknown;
+  }
+
+  /** @deprecated Use {@link InferExpressionType}. */
+  inferExpressionType(node: t.Expression | t.SpreadElement | t.JSXNamespacedName | t.ArgumentPlaceholder, path?: NodePath): TypeInfo {
+    return this.InferExpressionType(node, path);
   }
 
   /**
@@ -690,14 +809,34 @@ export class TypeInferenceEngine {
       return { type: 'array', arrayElementType: StandardTypes.unknown };
     }
 
+    // A copy made by spreading rows (`[...result.Results]`, often before sorting) holds the same rows
+    const spreadCopyType = this.inferSpreadCopyType(node, path);
+    if (spreadCopyType) return spreadCopyType;
+
     // Try to infer element type from first element
     const firstElement = node.elements[0];
     if (firstElement && !t.isSpreadElement(firstElement)) {
-      const elementType = this.inferExpressionType(firstElement, path);
+      const elementType = this.InferExpressionType(firstElement, path);
       return { type: 'array', arrayElementType: elementType };
     }
 
     return { type: 'array', arrayElementType: StandardTypes.unknown };
+  }
+
+  /**
+   * The row type of an array literal made only of spread rows of one entity or query, such
+   * as `[...rows]` or `[...a, ...b]`. Undefined for anything else.
+   */
+  private inferSpreadCopyType(node: t.ArrayExpression, path?: NodePath): TypeInfo | undefined {
+    let rowsType: TypeInfo | undefined;
+    for (const element of node.elements) {
+      if (!t.isSpreadElement(element)) return undefined;
+      const spreadType = this.InferExpressionType(element.argument, path);
+      if (!CarriesRowType(spreadType) || spreadType.type !== 'array') return undefined;
+      if (rowsType && !HaveSameRowTarget(rowsType, spreadType)) return undefined;
+      rowsType = rowsType ?? spreadType;
+    }
+    return rowsType;
   }
 
   /**
@@ -709,7 +848,7 @@ export class TypeInferenceEngine {
     for (const prop of node.properties) {
       // Handle spread elements: { ...otherObject, newProp: value }
       if (t.isSpreadElement(prop)) {
-        const spreadType = this.inferExpressionType(prop.argument, path);
+        const spreadType = this.InferExpressionType(prop.argument, path);
 
         // If spreading an object, merge its fields into our fields map
         if (spreadType.type === 'object' && spreadType.fields) {
@@ -724,7 +863,7 @@ export class TypeInferenceEngine {
       // Handle regular object properties
       else if (t.isObjectProperty(prop) && t.isIdentifier(prop.key)) {
         const propName = prop.key.name;
-        const propType = this.inferExpressionType(prop.value as t.Expression, path);
+        const propType = this.InferExpressionType(prop.value as t.Expression, path);
         fields.set(propName, {
           type: propType.type,
           fromMetadata: false,
@@ -740,9 +879,9 @@ export class TypeInferenceEngine {
    * Infer type for call expressions
    */
   private inferCallExpressionType(node: t.CallExpression | t.OptionalCallExpression, path?: NodePath): TypeInfo {
-    // Check for user-defined function calls
-    if (t.isIdentifier(node.callee)) {
-      const functionName = node.callee.name;
+    // Check for user-defined function calls, and hooks called bare or as React.useX
+    const functionName = calledFunctionName(node.callee);
+    if (functionName) {
 
       // Check if we've tracked this function's return type
       const returnType = this.functionReturnTypes.get(functionName);
@@ -761,7 +900,7 @@ export class TypeInferenceEngine {
 
           // Arrow function with expression body: useMemo(() => ({...}))
           if (t.isExpression(body)) {
-            return this.inferExpressionType(body, path);
+            return this.InferExpressionType(body, path);
           }
 
           // Arrow function with block body: useMemo(() => { return {...} })
@@ -769,7 +908,7 @@ export class TypeInferenceEngine {
             // Find return statement
             for (const stmt of body.body) {
               if (t.isReturnStatement(stmt) && stmt.argument) {
-                return this.inferExpressionType(stmt.argument, path);
+                return this.InferExpressionType(stmt.argument, path);
               }
             }
           }
@@ -785,7 +924,7 @@ export class TypeInferenceEngine {
       // array destructuring `const [state, setState] = useState(X)` propagates X's type to `state`
       if (functionName === 'useState') {
         if (node.arguments.length > 0) {
-          const initType = this.inferExpressionType(node.arguments[0], path);
+          const initType = this.InferExpressionType(node.arguments[0], path);
           // For null/undefined initializers, use unknown+nullable to avoid false positives
           // (the actual type will be set by setState calls later)
           if (initType.type === 'null' || initType.type === 'undefined') {
@@ -797,6 +936,9 @@ export class TypeInferenceEngine {
         return { type: 'array', arrayElementType: { ...StandardTypes.unknown, nullable: true } };
       }
     }
+
+    const lodashResult = this.inferLodashResultType(node, path);
+    if (lodashResult) return lodashResult;
 
     // Check for RunView/RunQuery calls
     if (t.isMemberExpression(node.callee) || t.isOptionalMemberExpression(node.callee)) {
@@ -829,7 +971,7 @@ export class TypeInferenceEngine {
         node.callee.property.name === 'values' &&
         node.arguments.length === 1) {
 
-      const objectType = this.inferExpressionType(node.arguments[0], path);
+      const objectType = this.InferExpressionType(node.arguments[0], path);
       if (objectType.type === 'object' && objectType.objectValueType) {
         // Return array of the object's value type
         return {
@@ -847,7 +989,7 @@ export class TypeInferenceEngine {
       const arrayMethods = ['filter', 'map', 'slice', 'concat', 'flat', 'flatMap', 'sort', 'reverse'];
 
       if (arrayMethods.includes(methodName)) {
-        const arrayType = this.inferExpressionType(node.callee.object, path);
+        const arrayType = this.InferExpressionType(node.callee.object, path);
         if (arrayType.type === 'array') {
           // For map, the element type might change
           if (methodName === 'map') {
@@ -859,7 +1001,7 @@ export class TypeInferenceEngine {
 
       // Array methods that return elements
       if (methodName === 'find') {
-        const arrayType = this.inferExpressionType(node.callee.object, path);
+        const arrayType = this.InferExpressionType(node.callee.object, path);
         if (arrayType.arrayElementType) {
           return { ...arrayType.arrayElementType, nullable: true };
         }
@@ -995,7 +1137,7 @@ export class TypeInferenceEngine {
       const extParam = param as { name: string; type?: string; isRequired?: boolean };
       if (extParam.type) {
         paramTypeMap.set(param.name.toLowerCase(), {
-          type: mapSQLTypeToJSType(extParam.type),
+          type: MapSQLTypeToJSType(extParam.type),
           sqlType: extParam.type,
           isRequired: extParam.isRequired === true
         });
@@ -1186,7 +1328,7 @@ export class TypeInferenceEngine {
    * Infer type for member expressions
    */
   private inferMemberExpressionType(node: t.MemberExpression | t.OptionalMemberExpression, path?: NodePath): TypeInfo {
-    const objectType = this.inferExpressionType(node.object, path);
+    const objectType = this.InferExpressionType(node.object, path);
 
     // Array index access
     if (node.computed && t.isNumericLiteral(node.property)) {
@@ -1266,8 +1408,8 @@ export class TypeInferenceEngine {
         return StandardTypes.unknown;
       }
 
-      const leftType = this.inferExpressionType(node.left, path);
-      const rightType = this.inferExpressionType(node.right, path);
+      const leftType = this.InferExpressionType(node.left, path);
+      const rightType = this.InferExpressionType(node.right, path);
 
       if (leftType.type === 'string' || rightType.type === 'string') {
         return StandardTypes.string;
@@ -1305,27 +1447,46 @@ export class TypeInferenceEngine {
   /**
    * Get inferred type for a variable by name
    */
-  getVariableType(name: string): TypeInfo | undefined {
+  GetVariableType(name: string): TypeInfo | undefined {
     return this.typeContext.getVariableType(name);
+  }
+
+  /** @deprecated Use {@link GetVariableType}. */
+  getVariableType(name: string): TypeInfo | undefined {
+    return this.GetVariableType(name);
   }
 
   /**
    * Check if an expression is a specific type
    */
-  isType(node: t.Expression, expectedType: string, path?: NodePath): boolean {
-    const actualType = this.inferExpressionType(node, path);
+  IsType(node: t.Expression, expectedType: string, path?: NodePath): boolean {
+    const actualType = this.InferExpressionType(node, path);
     return actualType.type === expectedType;
+  }
+
+  /** @deprecated Use {@link IsType}. */
+  isType(node: t.Expression, expectedType: string, path?: NodePath): boolean {
+    return this.IsType(node, expectedType, path);
   }
 }
 
 /**
  * Convenience function to analyze an AST and return type context
  */
-export async function analyzeTypes(
+export async function AnalyzeTypes(
   ast: t.File,
   componentSpec?: ComponentSpec,
   contextUser?: UserInfo
 ): Promise<TypeInferenceResult> {
   const engine = new TypeInferenceEngine(componentSpec, contextUser);
   return engine.analyze(ast);
+}
+
+/** @deprecated Use {@link AnalyzeTypes}. */
+export async function analyzeTypes(
+  ast: t.File,
+  componentSpec?: ComponentSpec,
+  contextUser?: UserInfo
+): Promise<TypeInferenceResult> {
+  return AnalyzeTypes(ast, componentSpec, contextUser);
 }

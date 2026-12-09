@@ -7,33 +7,38 @@
  * The selection depends on whether the target database is fresh or existing, because
  * Skyway only ever applies baselines to a fresh (no-history) database:
  *
- *   fresh install   →  [ highest `B` baseline ] + [ every `V` after it ] + [ all `R` repeatables ]
- *   existing upgrade →  [ every `V` after the DB's current version ]      + [ all `R` repeatables ]   (no baseline)
+ *   fresh install    →  [ highest `B` baseline ] + [ every `V` after it ]                         + [ all `R` repeatables ]
+ *   existing upgrade →  [ every `V` not yet applied and above the DB's baseline floor ] + [ all `R` repeatables ]   (no baseline)
  *
- * The existing-upgrade path is what makes incremental upgrades correct: a baseline floor
- * would skip the intermediate versioned migrations a behind-the-baseline DB still needs.
- * The git ref bounds the top of the range (only migrations at/below the target are in the
- * tree). Selection uses the numeric `<timestamp>` filename token — Skyway's version key —
- * via the shared {@link parseMigrationFilename}.
+ * The existing-upgrade path selects by set difference against the history table, not by
+ * "newer than the highest applied version". Release lines make that distinction matter: a
+ * database upgraded from a patch line has applied files that are newer than migrations it
+ * has never run, and a "newer than the max" filter would drop those older files silently.
+ * The floor is the highest baseline row in history; Skyway never runs a `V` file at or
+ * below it, so fetching one would only make the CLI and Skyway disagree about what is
+ * pending. The git ref bounds the top of the range (only migrations at/below the target
+ * are in the tree). Selection uses the numeric `<timestamp>` filename token — Skyway's
+ * version key — via the shared {@link ParseMigrationFilename}.
  */
 import { mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { SimpleGit } from 'simple-git';
-import { parseMigrationFilename } from '../baseline/util';
+import { ParseMigrationFilename } from '../baseline/util';
+import type { AppliedMigrationState } from './db-version';
 
 export type MigrationDialect = 'sqlserver' | 'postgresql';
 
 export interface MigrationFetchResult {
   /** Temp clone root to hand to Skyway as the migration location. */
-  dir: string;
+  Dir: string;
   /** Repo-relative migration paths checked out (empty when the full-history fallback was used). */
-  selected: string[];
+  Selected: string[];
   /** True when partial clone was unavailable and the full `migrations/` dir was fetched instead. */
-  usedFallback: boolean;
+  UsedFallback: boolean;
   /** Removes the temp clone. Callers MUST invoke this in a finally on every exit path. */
-  cleanup: () => Promise<void>;
+  Cleanup: () => Promise<void>;
 }
 
 /** Matches Flyway/Skyway repeatable migrations (`R__<desc>.sql`), which always run. */
@@ -44,37 +49,44 @@ const REPEATABLE_PATTERN = /^R__.+\.sql$/i;
  * A semantic version (`2.123.0` / `v2.123.0`) maps to the `vX.Y.Z` release tag;
  * anything else (e.g. `main`) is treated as a branch name unchanged.
  */
-export function resolveGitRef(tagOrBranch: string): string {
+export function ResolveGitRef(tagOrBranch: string): string {
   const isSemver = /^v?\d+\.\d+\.\d+$/.test(tagOrBranch);
   if (!isSemver) return tagOrBranch;
   return tagOrBranch.startsWith('v') ? tagOrBranch : `v${tagOrBranch}`;
+}
+
+/** @deprecated Use {@link ResolveGitRef}. */
+export function resolveGitRef(tagOrBranch: string): string {
+  return ResolveGitRef(tagOrBranch);
 }
 
 /**
  * Pure selector: given the repo-relative migration paths present at a ref, return
  * the minimal slice Skyway needs. Repeatable migrations are always included.
  *
- * Two modes, keyed on `currentVersion` (the highest migration already applied to the
- * target database, or `null` for a fresh one):
+ * Two modes, keyed on `applied` (what the target database's history says, or `null`
+ * for a fresh database):
  *
- * - **Fresh install** (`currentVersion == null`): `baseline + tail` — the highest `B`
+ * - **Fresh install** (`applied` null, or a history table with nothing successfully
+ *   applied yet — Skyway still baselines that database): `baseline + tail` — the highest `B`
  *   baseline plus every `V` after it. Skyway applies the baseline (consolidated schema)
  *   then the tail. This is the bandwidth-optimal path for a brand-new database.
- * - **Existing-DB upgrade** (`currentVersion` set): every `V` strictly after the current
- *   version, with **no baseline**. Skyway never applies a `B` file to a database that
- *   already has history, and the baseline floor would wrongly skip the intermediate
- *   versioned migrations the DB still needs (e.g. a v5.36 file below a v5.37 baseline
- *   when upgrading a v5.35 database).
+ * - **Existing-DB upgrade** (`applied` set): every `V` whose version is not in
+ *   `applied.AppliedVersions` and is strictly above `applied.BaselineFloor`, with **no
+ *   baseline**. Skyway never applies a `B` file to a database that already has history.
+ *   Files older than the highest applied version are still selected when they were never
+ *   run (a database coming from a release line); the caller decides whether Skyway may
+ *   apply them out of order.
  *
  * With no baseline present (e.g. legacy v2) the fresh path returns the full versioned history.
  */
-export function selectMigrationSlice(paths: readonly string[], currentVersion?: string | null): string[] {
+export function SelectMigrationSlice(paths: readonly string[], applied?: AppliedMigrationState | null): string[] {
   const sqlPaths = paths.filter((p) => p.toLowerCase().endsWith('.sql'));
   const repeatables = sqlPaths.filter((p) => REPEATABLE_PATTERN.test(path.basename(p)));
 
-  if (currentVersion != null) {
-    // Existing DB: upgrade with versioned migrations after the current version only.
-    const versioned = sqlPaths.filter((p) => isVersionedAfter(p, currentVersion));
+  if (applied != null && applied.AppliedVersions.size > 0) {
+    // Existing DB: every versioned migration it has not applied, above its baseline floor.
+    const versioned = sqlPaths.filter((p) => isUnappliedAboveFloor(p, applied));
     return Array.from(new Set([...versioned, ...repeatables]));
   }
 
@@ -84,30 +96,37 @@ export function selectMigrationSlice(paths: readonly string[], currentVersion?: 
   return Array.from(new Set([...versioned, ...repeatables]));
 }
 
-/** True if `filePath` is a versioned (`V`) migration whose timestamp is strictly after `currentVersion`. */
-function isVersionedAfter(filePath: string, currentVersion: string): boolean {
-  const parsed = parseMigrationFilename(path.basename(filePath));
-  return parsed?.kind === 'V' && parsed.timestamp > currentVersion;
+/** @deprecated Use {@link SelectMigrationSlice}. */
+export function selectMigrationSlice(paths: readonly string[], applied?: AppliedMigrationState | null): string[] {
+  return SelectMigrationSlice(paths, applied);
+}
+
+/** True if `filePath` is a versioned (`V`) migration the database has not applied and that lies above its baseline floor. */
+function isUnappliedAboveFloor(filePath: string, applied: AppliedMigrationState): boolean {
+  const parsed = ParseMigrationFilename(path.basename(filePath));
+  if (parsed?.Kind !== 'V') return false;
+  if (applied.AppliedVersions.has(parsed.Timestamp)) return false;
+  return applied.BaselineFloor === null || parsed.Timestamp > applied.BaselineFloor;
 }
 
 /** Returns the timestamp of the latest `B` baseline among the paths, or null if none. */
 function highestBaselineTimestamp(sqlPaths: readonly string[]): string | null {
   let floor: string | null = null;
   for (const p of sqlPaths) {
-    const parsed = parseMigrationFilename(path.basename(p));
-    if (!parsed || parsed.kind !== 'B') continue;
-    if (floor === null || parsed.timestamp > floor) floor = parsed.timestamp;
+    const parsed = ParseMigrationFilename(path.basename(p));
+    if (!parsed || parsed.Kind !== 'B') continue;
+    if (floor === null || parsed.Timestamp > floor) floor = parsed.Timestamp;
   }
   return floor;
 }
 
 /** True if a versioned/baseline path belongs in the slice given the baseline floor. */
 function isInVersionedSlice(filePath: string, floorTimestamp: string | null): boolean {
-  const parsed = parseMigrationFilename(path.basename(filePath));
+  const parsed = ParseMigrationFilename(path.basename(filePath));
   if (!parsed) return false; // repeatables and non-migration files handled elsewhere
-  if (floorTimestamp === null) return parsed.kind === 'V'; // no baseline → all versioned
-  if (parsed.kind === 'B') return parsed.timestamp === floorTimestamp; // only the floor baseline
-  return parsed.timestamp > floorTimestamp; // versioned migrations strictly after the baseline
+  if (floorTimestamp === null) return parsed.Kind === 'V'; // no baseline → all versioned
+  if (parsed.Kind === 'B') return parsed.Timestamp === floorTimestamp; // only the floor baseline
+  return parsed.Timestamp > floorTimestamp; // versioned migrations strictly after the baseline
 }
 
 /**
@@ -115,12 +134,12 @@ function isInVersionedSlice(filePath: string, floorTimestamp: string | null): bo
  * only the selected migration slice. Returns the temp dir plus a `cleanup` the caller
  * MUST run in a finally. On any internal failure the temp dir is removed before throwing.
  */
-export async function fetchMigrationSlice(opts: {
+export async function FetchMigrationSlice(opts: {
   repoUrl: string;
   ref: string;
   dialect: MigrationDialect;
-  /** Highest version already applied to the target DB; `null`/omitted = fresh install (baseline + tail). */
-  currentVersion?: string | null;
+  /** What the target DB has already applied; `null`/omitted = fresh install (baseline + tail). */
+  applied?: AppliedMigrationState | null;
 }): Promise<MigrationFetchResult> {
   const migrationsRoot = opts.dialect === 'postgresql' ? 'migrations-pg' : 'migrations';
   const dir = mkdtempSync(path.join(tmpdir(), 'mj-migrations-'));
@@ -136,18 +155,29 @@ export async function fetchMigrationSlice(opts: {
     const partialOk = await tryPartialClone(git, opts.repoUrl, opts.ref, dir);
     if (!partialOk) {
       await fullSparseClone(git, opts.repoUrl, opts.ref, dir, migrationsRoot);
-      return { dir, selected: [], usedFallback: true, cleanup };
+      return { Dir: dir, Selected: [], UsedFallback: true, Cleanup: cleanup };
     }
     const allPaths = await listTreePaths(git, migrationsRoot);
-    const selected = selectMigrationSlice(allPaths, opts.currentVersion);
+    const selected = SelectMigrationSlice(allPaths, opts.applied);
     const checkoutTargets = selected.length > 0 ? selected : [migrationsRoot];
     await git.raw(['sparse-checkout', 'set', '--no-cone', ...checkoutTargets]);
     await git.raw(['checkout']);
-    return { dir, selected, usedFallback: false, cleanup };
+    return { Dir: dir, Selected: selected, UsedFallback: false, Cleanup: cleanup };
   } catch (err) {
     await cleanup();
     throw err;
   }
+}
+
+/** @deprecated Use {@link FetchMigrationSlice}. */
+export async function fetchMigrationSlice(opts: {
+  repoUrl: string;
+  ref: string;
+  dialect: MigrationDialect;
+  /** What the target DB has already applied; `null`/omitted = fresh install (baseline + tail). */
+  applied?: AppliedMigrationState | null;
+}): Promise<MigrationFetchResult> {
+  return FetchMigrationSlice(opts);
 }
 
 /** Attempts a blobless, no-checkout shallow clone. Returns false if the server/git rejects the filter. */

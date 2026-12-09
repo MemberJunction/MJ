@@ -8,7 +8,7 @@
  * Uses MJ's DatabaseProviderBase for all SQL execution, ensuring
  * consistent logging, connection pooling, and provider abstraction.
  */
-import { DatabaseProviderBase } from '@memberjunction/core';
+import { DatabaseProviderBase, MarkInternalRLSSessionStampSkip } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 
 /**
@@ -75,7 +75,9 @@ const PG_RESERVED_PREFIX = 'pg_';
  * `__mj_udt` is here because MJ core creates it (migrations/v5/V202604292210) as the sandbox for
  * user-defined tables. It sits inside the `__mj_` app namespace opened up below, so without this
  * entry an app could adopt it and `mj app remove` would CASCADE-drop every user-defined table in
- * the database.
+ * the database. That migration creates the literal `__mj_UDT` whatever the core schema is named,
+ * so a configured core schema (see {@link ValidateSchemaNameOptions.CoreSchema}) reserves its own
+ * name only — not a `<core>_UDT` sibling, which no migration creates.
  */
 const MJ_SCHEMAS = new Set([
   '__mj',
@@ -86,11 +88,11 @@ const MJ_SCHEMAS = new Set([
  * Who owns `normalized`, or `undefined` if it is claimable. One decision in one place, so the
  * error message can name the real owner instead of asserting MJ owns `dbo`.
  */
-function ReservedOwnerOf(normalized: string): 'the database platform' | 'MemberJunction' | undefined {
+function ReservedOwnerOf(normalized: string, coreSchema: string | undefined): 'the database platform' | 'MemberJunction' | undefined {
   if (PLATFORM_SCHEMAS.has(normalized) || normalized.startsWith(PG_RESERVED_PREFIX)) {
     return 'the database platform';
   }
-  if (MJ_SCHEMAS.has(normalized)) {
+  if (MJ_SCHEMAS.has(normalized) || (coreSchema !== undefined && normalized === coreSchema.toLowerCase())) {
     return 'MemberJunction';
   }
   return undefined;
@@ -112,6 +114,11 @@ export interface SchemaOperationResult {
   Success: boolean;
   /** Error message if the operation failed */
   ErrorMessage?: string;
+  /**
+   * Non-fatal: the operation succeeded but not in the intended shape (e.g. the schema was
+   * created without the intended owner). Callers must surface it to the operator.
+   */
+  Warning?: string;
 }
 
 /**
@@ -123,8 +130,21 @@ export interface ValidateSchemaNameOptions {
    * (which needs no override). Exact-match reserved names (`__mj`, `__mj_UDT`, `dbo`, …)
    * remain blocked regardless of this flag. Dangerous; MJ-internal apps only.
    */
-  allowDoubleUnderscore?: boolean;
+  allowDoubleUnderscore?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /**
+   * The configured MJ core schema (`OrchestratorContext.MJCoreSchema`). When set, it is reserved
+   * for MemberJunction alongside `__mj` — a deployment running core under another name would
+   * otherwise let an app adopt that schema and `mj app remove` drop it. `undefined` reserves
+   * only the built-in names.
+   */
+  CoreSchema?: string;
 }
+
+/**
+ * Options for {@link CreateAppSchema}. `CoreSchema` is also the schema whose owner the new app
+ * schema shares (SQL Server only — see {@link CreateAppSchema}); that lookup defaults to `__mj`.
+ */
+export type CreateAppSchemaOptions = ValidateSchemaNameOptions;
 
 /**
  * Which of {@link ValidateSchemaName}'s rules refused a name. `Malformed` covers both the
@@ -188,7 +208,7 @@ export function ValidateSchemaName(
 
   const normalized = schemaName.toLowerCase();
 
-  const owner = ReservedOwnerOf(normalized);
+  const owner = ReservedOwnerOf(normalized, options.CoreSchema);
   if (owner) {
     return {
       Success: false,
@@ -229,7 +249,10 @@ export async function SchemaExists(
   // and PostgreSQL, so schema existence needs no dialect branch (sys.schemas is
   // SQL-Server-only and errors on PG).
   const results = await provider.ExecuteSQL<Record<string, unknown>>(
-    `SELECT 1 AS Exists_ FROM information_schema.schemata WHERE schema_name = '${EscapeSQLString(schemaName)}'`
+    `SELECT 1 AS Exists_ FROM information_schema.schemata WHERE schema_name = '${EscapeSQLString(schemaName)}'`,
+    undefined,
+    { description: 'OpenApp schema existence check' },
+    provider.CurrentUser
   );
   return results.length > 0;
 }
@@ -237,14 +260,30 @@ export async function SchemaExists(
 /**
  * Creates a new database schema for an Open App.
  *
+ * **SQL Server: the schema is created owned by the core schema's owner.** SQL Server's
+ * ownership chaining skips the permission check on an object a view references only when both
+ * have the same owner, and an object's owner is its schema's owner. A plain `CREATE SCHEMA`
+ * makes the INSTALLING login the owner, so an app view reading `__mj.Task` breaks the chain and
+ * the API login is asked for SELECT on `__mj.Task` itself (MJ#4756). Creating the schema
+ * `AUTHORIZATION <core owner>` (usually `dbo`) keeps the chain intact, so granting the app view
+ * is enough. If the installer may not assign that owner (or could not grant on the objects its
+ * migrations create once it no longer owns them), the schema is still created (install
+ * must not fail on it) and a {@link SchemaOperationResult.Warning} names the consequence and the
+ * remedy.
+ *
+ * **PostgreSQL is untouched**: it has no ownership chaining through schemas — a view checks its
+ * base tables' privileges as the VIEW's owner, not the schema's — so the owner of the schema
+ * changes nothing there.
+ *
  * @param schemaName - The schema name to create
  * @param provider - MJ database provider
- * @returns Operation result
+ * @param options - Validation overrides and the core schema; see {@link CreateAppSchemaOptions}
+ * @returns Operation result; `Warning` set when the SQL Server owner could not be assigned
  */
 export async function CreateAppSchema(
   schemaName: string,
   provider: DatabaseProviderBase,
-  options: ValidateSchemaNameOptions = {}
+  options: CreateAppSchemaOptions = {}
 ): Promise<SchemaOperationResult> {
   const validation = ValidateSchemaName(schemaName, options);
   if (!validation.Success) {
@@ -264,8 +303,29 @@ export async function CreateAppSchema(
     };
   }
 
+  const quotedSchema = provider.Dialect.QuoteIdentifier(canonical);
   try {
-    await provider.ExecuteSQL(`CREATE SCHEMA ${provider.Dialect.QuoteIdentifier(canonical)}`);
+    const createSchemaOpts = MarkInternalRLSSessionStampSkip({ description: `OpenApp CREATE SCHEMA ${canonical}` }, 'ddl-or-non-tx');
+    if (provider.Dialect.PlatformKey !== 'sqlserver') {
+      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`, undefined, createSchemaOpts, provider.CurrentUser);
+      return { Success: true };
+    }
+
+    const coreSchema = options.CoreSchema ?? '__mj';
+    const owner = await ResolveCoreSchemaOwner(coreSchema, provider);
+    if ('Reason' in owner) {
+      await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`, undefined, createSchemaOpts, provider.CurrentUser);
+      return { Success: true, Warning: BuildOwnerFallbackWarning(schemaName, coreSchema, owner) };
+    }
+
+    // The owner name comes from the catalog, not from us, so it may contain `]` — the SQL Server
+    // dialect's QuoteIdentifier doubles an embedded `]`, so pass the raw name.
+    await provider.ExecuteSQL(
+      `CREATE SCHEMA ${quotedSchema} AUTHORIZATION ${provider.Dialect.QuoteIdentifier(owner.OwnerName)}`,
+      undefined,
+      createSchemaOpts,
+      provider.CurrentUser
+    );
     return { Success: true };
   }
   catch (error: unknown) {
@@ -273,6 +333,167 @@ export async function CreateAppSchema(
     return {
       Success: false,
       ErrorMessage: `Failed to create schema '${schemaName}': ${message}`
+    };
+  }
+}
+
+/**
+ * Result of {@link ResolveCoreSchemaOwner}. When the owner cannot be assigned, `Reason` says why,
+ * because the two causes need different remedies: a missing/invisible core schema is a
+ * configuration or visibility problem, while a permission gap is fixed by installing as db_owner.
+ */
+type CoreSchemaOwner =
+  | { CanAssign: true; OwnerName: string }
+  | { CanAssign: false; Reason: 'CoreSchemaNotFound' }
+  | { CanAssign: false; Reason: 'MissingPermission'; OwnerName: string };
+
+/** The operator-facing Warning for {@link CreateAppSchema}'s installer-owned fallback, per cause. */
+function BuildOwnerFallbackWarning(
+  schemaName: string,
+  coreSchema: string,
+  owner: Extract<CoreSchemaOwner, { CanAssign: false }>
+): string {
+  const consequence =
+    `SQL Server ownership chaining to '${coreSchema}' will not apply, so app views reading core tables ` +
+    `need explicit SELECT grants on those tables for every role that reads the views. `;
+  if (owner.Reason === 'CoreSchemaNotFound') {
+    return (
+      `Schema '${schemaName}' was created owned by the installing login because core schema '${coreSchema}' ` +
+      `was not found or is not visible to the installing login, so its owner could not be determined. ` +
+      consequence +
+      `Remedy: check that the configured MJ core schema ('${coreSchema}') is correct and visible to the ` +
+      `installing login, then reinstall, or see the Open App README section "Schema ownership on SQL Server".`
+    );
+  }
+  return (
+    `Schema '${schemaName}' was created owned by the installing login, not '${owner.OwnerName}' ` +
+    `(the owner of core schema '${coreSchema}'), because the installing login cannot both assign that owner ` +
+    `and grant on the schema's objects afterwards (that needs IMPERSONATE on the owner and CONTROL on the database). ` +
+    consequence +
+    `Remedy: remove the app without --keep-data, which drops the schema and all of its data (with ` +
+    `--keep-data the next install reuses the schema as-is), and install it again as a member of db_owner, ` +
+    `which may both assign '${owner.OwnerName}' as owner and grant on the schema's objects afterwards. ` +
+    `To keep the data instead, run ` +
+    `ALTER AUTHORIZATION ON SCHEMA::[${schemaName.replace(/]/g, ']]')}] TO [${owner.OwnerName.replace(/]/g, ']]')}] ` +
+    `as db_owner after scripting out the schema's grants, because it drops them — see the Open App ` +
+    `README section "Schema ownership on SQL Server".`
+  );
+}
+
+/**
+ * SQL Server only. Reads who owns `coreSchema` and whether the executing principal may make
+ * that user the owner of a new schema AND still finish the install afterwards.
+ *
+ * Two permissions, both required:
+ * - `CREATE SCHEMA … AUTHORIZATION <user>` requires IMPERSONATE on that user (db_owner members and
+ *   dbo have it implicitly).
+ * - CONTROL on the database. Once the schema belongs to someone else, the installer is no longer
+ *   the owner of the objects its migrations create, and `GRANT … ON <app object>` needs CONTROL on
+ *   that object. Verified on SQL Server 2022: a db_ddladmin login granted only IMPERSONATE on dbo
+ *   created the schema and its views, then failed the migration's `GRANT SELECT` ("Cannot find the
+ *   object … or you do not have permission"). Keeping the installer as owner is the only shape in
+ *   which such a login's install can finish, so it takes the warned fallback instead.
+ * We ASK first with `HAS_PERMS_BY_NAME` rather than attempting the
+ * CREATE and catching Msg 15151: that error ("Cannot find the user … or you do not have
+ * permission") is the same one a genuinely missing user raises, so catching it would conflate a
+ * permission gap with a real fault. The probe was verified to predict the CREATE's outcome for
+ * db_owner, sysadmin and a db_ddladmin-only login. No row (core schema missing or invisible) or a
+ * NULL owner is `CoreSchemaNotFound` — the permissions were never measured, so it must not be
+ * reported as a permission gap.
+ */
+async function ResolveCoreSchemaOwner(
+  coreSchema: string,
+  provider: DatabaseProviderBase
+): Promise<CoreSchemaOwner> {
+  const rows = await provider.ExecuteSQL<{
+    OwnerName: string | null;
+    CurrentUser: string | null;
+    CanImpersonateOwner: number | null;
+    CanControlDatabase: number | null;
+  }>(
+    `SELECT USER_NAME(s.principal_id) AS OwnerName, USER_NAME() AS CurrentUser, ` +
+    // QUOTENAME (owner and database): HAS_PERMS_BY_NAME parses the securable as an identifier, so
+    // a raw name containing `.`, `[` or `]` returns 0/NULL even for db_owner (verified on SQL
+    // Server 2022, for an owner `john.smith` and a database `mj.review_4760`).
+    `HAS_PERMS_BY_NAME(QUOTENAME(USER_NAME(s.principal_id)), 'USER', 'IMPERSONATE') AS CanImpersonateOwner, ` +
+    `HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'CONTROL') AS CanControlDatabase ` +
+    `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(coreSchema)}'`,
+    undefined,
+    { description: 'OpenApp resolve core schema owner' },
+    provider.CurrentUser
+  );
+  const row = rows[0];
+  if (!row?.OwnerName) {
+    return { CanAssign: false, Reason: 'CoreSchemaNotFound' };
+  }
+  // The installer already owns the core schema (e.g. the least-privilege login that ran MJ's
+  // migrations): naming itself needs no IMPERSONATE, and its migrations keep owning their objects,
+  // so CONTROL on the database is not needed either (verified on SQL Server 2022, db_ddladmin).
+  if (row.OwnerName === row.CurrentUser) {
+    return { CanAssign: true, OwnerName: row.OwnerName };
+  }
+  if (row.CanImpersonateOwner === 1 && row.CanControlDatabase === 1) {
+    return { CanAssign: true, OwnerName: row.OwnerName };
+  }
+  return { CanAssign: false, Reason: 'MissingPermission', OwnerName: row.OwnerName };
+}
+
+/**
+ * SQL Server only. Checks, before an app's migrations run against an EXISTING schema, that the
+ * executing login may run them: migrations write the schema's Skyway history table and `GRANT`
+ * on the objects they create, and both need CONTROL on the schema. Its owner and db_owner members
+ * have that; a login that neither owns the schema nor was granted CONTROL does not. That is the
+ * state the README retrofit (MJ#4756) leaves a db_ddladmin installer in once `dbo` owns the
+ * schema. Verified on SQL Server 2022: its history INSERT is denied, its `GRANT` fails with
+ * Msg 15151, and `HAS_PERMS_BY_NAME(…, 'SCHEMA', 'CONTROL')` predicted both outcomes for owner,
+ * db_owner, db_ddladmin (with and without db_datawriter) and an explicit `GRANT CONTROL ON SCHEMA`.
+ *
+ * Install's create path does not need this: {@link CreateAppSchema} leaves the installer as owner
+ * unless it has CONTROL on the database.
+ *
+ * @param schemaName - The app schema the migrations will run in
+ * @param provider - MJ database provider
+ * @returns `Success: false` with the owner, the login and the remedies when the login lacks
+ *   CONTROL; `Success: true` when it has it, when the schema does not exist yet, or on PostgreSQL
+ */
+export async function CheckCanMigrateAppSchema(
+  schemaName: string,
+  provider: DatabaseProviderBase
+): Promise<SchemaOperationResult> {
+  if (provider.Dialect.PlatformKey !== 'sqlserver') {
+    return { Success: true };
+  }
+  try {
+    // Existence comes from the sys.schemas row, not the permission bit: HAS_PERMS_BY_NAME returns
+    // 0 (not NULL) for a schema that does not exist (verified on SQL Server 2022).
+    const rows = await provider.ExecuteSQL<{ OwnerName: string | null; CurrentUser: string | null; CanControlSchema: number | null }>(
+      `SELECT USER_NAME(s.principal_id) AS OwnerName, USER_NAME() AS CurrentUser, ` +
+      `HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'CONTROL') AS CanControlSchema ` +
+      `FROM sys.schemas s WHERE s.name = '${EscapeSQLString(schemaName)}'`,
+      undefined,
+      { description: 'OpenApp check schema migration permission' },
+      provider.CurrentUser
+    );
+    const row = rows[0];
+    if (!row || row.CanControlSchema === 1) {
+      return { Success: true };
+    }
+    const login = row.CurrentUser ?? 'the installing login';
+    return {
+      Success: false,
+      ErrorMessage:
+        `Cannot run migrations in schema '${schemaName}': it is owned by '${row.OwnerName}', not by '${login}', ` +
+        `and '${login}' lacks CONTROL on it, so the migrations could neither record their history in the schema ` +
+        `nor grant on its objects. Run the install or upgrade as a member of db_owner, or grant the login ` +
+        `CONTROL on the schema: GRANT CONTROL ON SCHEMA::[${schemaName.replace(/]/g, ']]')}] TO ` +
+        `[${login.replace(/]/g, ']]')}]; — see the Open App README section "Schema ownership on SQL Server".`
+    };
+  }
+  catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      Success: false,
+      ErrorMessage: `Could not check whether the installing login may run migrations in schema '${schemaName}': ${message}`
     };
   }
 }
@@ -310,10 +531,18 @@ export async function DropAppSchema(
       // schema (the legacy-split fragments). It will NOT touch an unrelated app's schema unless two
       // apps adopted names differing only by case — which canonicalization now prevents at install.
       const matches = await provider.ExecuteSQL<{ schema_name: string }>(
-        `SELECT schema_name FROM information_schema.schemata WHERE lower(schema_name) = lower('${EscapeSQLString(schemaName)}')`
+        `SELECT schema_name FROM information_schema.schemata WHERE lower(schema_name) = lower('${EscapeSQLString(schemaName)}')`,
+        undefined,
+        { description: 'OpenApp find schemas to drop' },
+        provider.CurrentUser
       );
       for (const m of matches) {
-        await provider.ExecuteSQL(`DROP SCHEMA ${provider.Dialect.QuoteIdentifier(m.schema_name)} CASCADE`);
+        await provider.ExecuteSQL(
+          `DROP SCHEMA ${provider.Dialect.QuoteIdentifier(m.schema_name)} CASCADE`,
+          undefined,
+          { description: `OpenApp DROP SCHEMA ${m.schema_name}` },
+          provider.CurrentUser
+        );
       }
     } else {
       // SQL Server is case-insensitive for identifiers (one schema) and has no CASCADE
@@ -322,7 +551,12 @@ export async function DropAppSchema(
         return { Success: true };
       }
       await DropAllSchemaObjects(schemaName, provider);
-      await provider.ExecuteSQL(`DROP SCHEMA ${provider.Dialect.QuoteIdentifier(schemaName)}`);
+      await provider.ExecuteSQL(
+        `DROP SCHEMA ${provider.Dialect.QuoteIdentifier(schemaName)}`,
+        undefined,
+        { description: `OpenApp DROP SCHEMA ${schemaName}` },
+        provider.CurrentUser
+      );
     }
     return { Success: true };
   }
@@ -355,6 +589,7 @@ async function DropAllSchemaObjects(
   provider: DatabaseProviderBase
 ): Promise<void> {
   const escaped = EscapeSQLString(schemaName);
+  const dropOpts = { description: `OpenApp drop schema objects in ${schemaName}` };
 
   // Drop foreign keys first to avoid dependency issues
   await provider.ExecuteSQL(`
@@ -363,7 +598,7 @@ async function DropAllSchemaObjects(
     FROM sys.foreign_keys
     WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop views
   await provider.ExecuteSQL(`
@@ -371,7 +606,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP VIEW ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.views WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop stored procedures
   await provider.ExecuteSQL(`
@@ -379,7 +614,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP PROCEDURE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.procedures WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop functions
   await provider.ExecuteSQL(`
@@ -387,7 +622,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP FUNCTION ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.objects WHERE type IN ('FN','IF','TF') AND SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop tables
   await provider.ExecuteSQL(`
@@ -395,7 +630,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP TABLE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.tables WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop user-defined types (must come after tables that may reference them)
   await provider.ExecuteSQL(`
@@ -403,7 +638,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP TYPE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.types WHERE SCHEMA_NAME(schema_id) = '${escaped}' AND is_user_defined = 1;
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 
   // Drop sequences
   await provider.ExecuteSQL(`
@@ -411,7 +646,7 @@ async function DropAllSchemaObjects(
     SELECT @sql = @sql + N'DROP SEQUENCE ' + QUOTENAME('${escaped}') + N'.' + QUOTENAME(name) + N';' + CHAR(10)
     FROM sys.sequences WHERE SCHEMA_NAME(schema_id) = '${escaped}';
     IF @sql <> N'' EXEC sp_executesql @sql;
-  `);
+  `, undefined, dropOpts, provider.CurrentUser);
 }
 
 /**

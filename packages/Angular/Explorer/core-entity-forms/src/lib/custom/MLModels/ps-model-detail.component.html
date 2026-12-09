@@ -1,0 +1,278 @@
+<div class="ps-model-detail" data-testid="ps-model-detail">
+  @if (Model) {
+    <!-- 1. Header Card -->
+    <div class="ps-card">
+      <div class="ps-card-body dh">
+        <div class="big-ico"><i class="fa-solid fa-cube"></i></div>
+        <div style="flex:1;min-width:0;">
+          <h2 data-testid="ps-registry-detail-name">
+            {{ ModelDisplayName }}
+            <span class="ps-tag ps-mono">v{{ Model.Version }}</span>
+          </h2>
+          <div class="ps-muted ps-small sub">
+            {{ Model.Algorithm || 'Model' }}{{ TargetSuffix }} &bull; immutable snapshot
+          </div>
+        </div>
+        <ps-lifecycle-chip [Status]="Model.Status" [StatusReason]="Model.StatusReason" [ServingWhileUnevaluated]="Model.ServingWhileUnevaluated"></ps-lifecycle-chip>
+      </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="ps-detail-tabs" role="tablist">
+      @for (tab of Tabs; track tab.Key) {
+        <button mjButton [variant]="ActiveTab === tab.Key ? 'primary' : 'flat'" size="sm" type="button" role="tab"
+          [attr.aria-selected]="ActiveTab === tab.Key" [attr.data-testid]="'ps-detail-tab-' + tab.Key" (click)="SelectTab(tab.Key)">
+          {{ tab.Label }}
+        </button>
+      }
+    </div>
+
+    @switch (ActiveTab) {
+      @case ('history') {
+        <div class="ps-card"><div class="ps-card-body">
+          <ps-publish-history [Model]="Model" [Provider]="Provider" (OpenRecord)="OnOpenRecord($event)"></ps-publish-history>
+        </div></div>
+      }
+      @case ('scoring') {
+        <div class="ps-card"><div class="ps-card-body">
+          <ps-scoring-runs [Model]="Model" [Provider]="Provider"></ps-scoring-runs>
+        </div></div>
+      }
+      @case ('monitoring') {
+        <div class="ps-card"><div class="ps-card-body">
+          <ps-model-monitoring [Model]="Model" [Provider]="Provider" (OpenPublishRecord)="OnOpenPublishRecord($event)"></ps-model-monitoring>
+        </div></div>
+      }
+      @case ('bindings') {
+        <div class="ps-card"><div class="ps-card-body">
+          <ps-output-bindings-editor [Model]="Model" [Provider]="Provider"></ps-output-bindings-editor>
+        </div></div>
+      }
+      @default {
+
+    <!-- 2. Lifecycle Stepper -->
+    <div class="ps-card">
+      <div class="ps-card-body">
+        <div class="ps-section-title">Lifecycle</div>
+        <div class="ps-stepper">
+          @for (step of LifecycleSteps; track step; let last = $last) {
+            <div class="ps-step" [class.done]="StepState(step) === 'done'" [class.curr]="StepState(step) === 'curr'">
+              <span class="pip">
+                @if (StepState(step) === 'done') {
+                  <i class="fa-solid fa-check"></i>
+                } @else {
+                  {{ $index + 1 }}
+                }
+              </span>
+              {{ step }}
+            </div>
+            @if (!last) {
+              <span class="ln"></span>
+            }
+          }
+        </div>
+        <div class="ps-small ps-muted" style="margin-top:10px">
+          Models are immutable once registered; promotion only changes lifecycle state, never weights.
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. Performance Metrics -->
+    <div class="ps-card">
+      <div class="ps-card-head">
+        <h3>Performance</h3>
+        <span class="ps-muted ps-small">Holdout = held-out test fold, never seen in training</span>
+      </div>
+      <div class="ps-card-body">
+        <div class="metric-pair">
+          <div class="mtile">
+            <div class="ps-section-title">Train {{ PrimaryScoreLabel }}</div>
+            <div class="v">{{ TrainPrimaryScore }}</div>
+            <div class="ps-muted ps-small" data-testid="ps-train-caption">{{ TrainScoreCaption }}</div>
+          </div>
+          <div class="mtile honest">
+            <div class="ps-section-title">Holdout {{ PrimaryScoreLabel }}</div>
+            <div class="v">{{ HoldoutPrimaryScore }}</div>
+            <div class="ps-muted ps-small">out-of-sample &bull; the honest number</div>
+          </div>
+        </div>
+
+        @if (SecondaryMetrics.length > 0) {
+          <div class="stat-bar">
+            @for (s of SecondaryMetrics; track s.key) {
+              <div class="b">
+                <span class="ps-muted ps-small">{{ s.label }}</span>
+                <strong>{{ s.value }}</strong>
+              </div>
+            }
+          </div>
+        } @else {
+          <div class="ps-small ps-muted" style="margin-top:6px">No secondary metrics recorded for this model.</div>
+        }
+
+        @if (GapText) {
+          <div class="ps-small ps-muted" style="margin-top:10px">
+            Train–holdout gap of <strong>{{ GapText }}</strong> {{ GapVerdict }}.
+          </div>
+        }
+      </div>
+    </div>
+
+    <!-- 4. Feature Importance -->
+    <div class="ps-card">
+      <div class="ps-card-head">
+        <h3>Feature Importance</h3>
+        @if (!ImportanceHidden) {
+          <span class="ps-muted ps-small" data-testid="ps-importance-caption">{{ ImportanceCaption }}</span>
+        }
+      </div>
+      <div class="ps-card-body">
+        @if (DisplayedImportance.length > 0) {
+          @for (f of DisplayedImportance; track f.name) {
+            <div class="ps-fbar">
+              <span class="name ps-small" [title]="f.name">{{ f.name }}</span>
+              <div class="track">
+                <span [class.warn]="f.warning" [style.width.%]="f.pct"></span>
+              </div>
+              <span class="ps-mono">{{ f.value }}</span>
+            </div>
+          }
+        } @else {
+          @if (ImportanceHidden) {
+            <div class="ps-small ps-muted" data-testid="ps-importance-hidden">{{ ImportanceHiddenNote }}</div>
+          } @else {
+            <div class="ps-small ps-muted">No feature-importance data was recorded for this model.</div>
+          }
+        }
+      </div>
+    </div>
+
+    <!-- 5. Leakage Sign-Off Gate -->
+    @if (Importance.length > 0) {
+      <div class="ps-callout gate" data-testid="ps-leakage-gate" [class.success]="!LeakageFlagged" [class.warn]="LeakageFlagged">
+        <i [class]="LeakageFlagged ? 'fa-solid fa-triangle-exclamation' : 'fa-solid fa-shield-halved'"></i>
+        <div>
+          @if (LeakageFlagged) {
+            @if (ImportanceHidden) {
+              <strong>Leakage flag raised.</strong> A single feature's split share is at or above the
+              <strong>{{ DominanceThreshold }}</strong> dominance threshold.
+            } @else {
+              <strong>Leakage flag raised.</strong> A single feature dominates — top importance is
+              <strong>{{ TopFeatureName }} at {{ TopFeatureValue }}</strong>, at/above the
+              <strong>{{ DominanceThreshold }}</strong> dominance threshold.
+            }
+            <div class="ps-small" style="margin-top:6px">
+              <i class="fa-solid fa-pen"></i> Sign-off with a reason is required to publish this model.
+            </div>
+          } @else {
+            @if (ImportanceHidden) {
+              <strong>Leakage gate clear.</strong> No single feature's split share is at or above the
+              <strong>{{ DominanceThreshold }}</strong> dominance threshold.
+            } @else {
+              <strong>Leakage gate clear.</strong> No single feature dominates — top importance is
+              <strong>{{ TopFeatureName }} at {{ TopFeatureValue }}</strong>, below the
+              <strong>{{ DominanceThreshold }}</strong> dominance threshold.
+            }
+          }
+        </div>
+      </div>
+    }
+
+    <!-- 6. Publish and sign-off on the stored evidence -->
+    @if (ShowsSignOff) {
+      <ps-sign-off-panel [Model]="Model" [Provider]="Provider" (Published)="OnPublished($event)"></ps-sign-off-panel>
+    }
+
+    <!-- 7. Lifecycle Actions -->
+    @if (ShowActions && AvailableTransitions.length > 0) {
+      <div class="ps-card">
+        <div class="ps-card-body ps-row" style="align-items:center;flex-wrap:wrap;gap:8px">
+          <span class="ps-muted ps-small" style="flex:1">{{ ActionHint }}</span>
+          @if (Offers('evaluate')) {
+            <button mjButton [variant]="Presentation('evaluate').Primary ? 'primary' : 'secondary'" size="sm"
+              [attr.data-testid]="Presentation('evaluate').TestID" data-action="evaluate" (click)="RequestTransition('evaluate')">
+              <i [class]="Presentation('evaluate').Icon"></i> {{ Presentation('evaluate').Label }}
+            </button>
+          }
+          @if (Offers('rollback')) {
+            <button mjButton [variant]="Presentation('rollback').Primary ? 'primary' : 'secondary'" size="sm"
+              [attr.data-testid]="Presentation('rollback').TestID" data-action="rollback" (click)="RequestTransition('rollback')">
+              <i [class]="Presentation('rollback').Icon"></i> {{ Presentation('rollback').Label }}
+            </button>
+          }
+          @if (Offers('archive')) {
+            <button mjButton [variant]="Presentation('archive').Primary ? 'primary' : 'secondary'" size="sm"
+              [attr.data-testid]="Presentation('archive').TestID" data-action="archive" (click)="RequestTransition('archive')">
+              <i [class]="Presentation('archive').Icon"></i> {{ Presentation('archive').Label }}
+            </button>
+          }
+        </div>
+      </div>
+    }
+
+    <!-- 7b. Scoring bindings: the pipeline's scoring bindings (D4-48), in the overview; needs a provider to read and write them through -->
+    @if (Provider) {
+      <div class="ps-card" data-testid="ps-model-bindings" id="ps-model-bindings">
+        <div class="ps-card-body">
+          <ps-scoring-binding-editor [Model]="Model" [Provider]="Provider"></ps-scoring-binding-editor>
+        </div>
+      </div>
+    }
+
+      }
+    }
+
+    <!-- 8. Confirm Transition Modal -->
+    @if (Pending && PendingPresentation; as presentation) {
+      <div class="ps-modal-backdrop" (click)="CancelTransition()">
+        <div class="ps-modal" (click)="$event.stopPropagation()" data-testid="ps-confirm-modal">
+          <div class="ps-modal-head" [class.warn]="PendingVariant === 'warn'" [class.danger]="PendingVariant === 'danger'">
+            <span class="ico"><i [class]="presentation.Icon"></i></span>
+            <h3>{{ presentation.Label }}</h3>
+          </div>
+          <div class="ps-modal-body">
+            <div [innerHTML]="PendingMessage"></div>
+            <div class="ps-field" style="margin-top:12px">
+              <label>
+                {{ presentation.ReasonRequired ? 'Reason *' : 'Reason (optional)' }}
+              </label>
+              <textarea
+                class="ps-input"
+                rows="3"
+                data-testid="ps-transition-reason"
+                [(ngModel)]="PendingReason"
+                [placeholder]="presentation.ReasonRequired ? 'Why this model is being ' + (Pending.Transition === 'archive' ? 'archived…' : 'rolled back to…') : 'Add an optional note for the record…'"
+                [disabled]="Busy"></textarea>
+            </div>
+          </div>
+          <div class="ps-modal-foot">
+            <button
+              mjButton
+              [variant]="PendingVariant === 'danger' ? 'danger' : 'primary'"
+              size="sm"
+              data-testid="ps-transition-confirm"
+              [disabled]="!CanConfirm"
+              (click)="ConfirmTransition(PendingReason.trim())">
+              @if (Busy) {
+                <i class="fa-solid fa-circle-notch fa-spin"></i>
+              } @else {
+                <i [class]="presentation.Icon"></i>
+              }
+              {{ presentation.Label }}
+            </button>
+            <span class="ps-spacer" style="flex:1"></span>
+            <button mjButton variant="secondary" size="sm" [disabled]="Busy" (click)="CancelTransition()">
+              Cancel
+            </button>
+          </div>
+        </div>
+      </div>
+    }
+  } @else {
+    <div class="ps-empty" style="padding: 32px; text-align: center;">
+      <span class="ps-empty-ico"><i class="fa-solid fa-cube"></i></span>
+      <h3>No Model Selected</h3>
+      <p class="ps-muted">Select an ML Model from the list to inspect its configuration and metrics.</p>
+    </div>
+  }
+</div>

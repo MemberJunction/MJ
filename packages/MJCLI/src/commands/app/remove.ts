@@ -1,10 +1,11 @@
 import { Args, Command, Flags } from '@oclif/core';
 import { RemoveApp } from '@memberjunction/open-app-engine';
 import { confirm } from '@inquirer/prompts';
-import { resolveOrPrompt, withNonInteractiveHandling } from '../../lib/interactive-guard.js';
+import { resolveOrPrompt, WithNonInteractiveHandling } from '../../lib/interactive-guard.js';
 import ora from 'ora-classic';
 import chalk from 'chalk';
-import { buildOrchestratorContext } from '../../utils/open-app-context.js';
+import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
+import { ClearSharedCacheAfterWrite } from '../../lib/shared-cache.js';
 
 /**
  * CLI command: `mj app remove <name>`.
@@ -13,7 +14,9 @@ import { buildOrchestratorContext } from '../../utils/open-app-context.js';
  * and data. Prompts for confirmation unless `--yes` is passed.
  */
 export default class AppRemove extends Command {
-  static description = 'Remove an installed MJ Open App';
+  static description = `Remove an installed MJ Open App.
+
+An app installed from a folder in this repository is removed with the migrations and teardown scripts in that folder, so the folder must be at the installed version, also with --keep-data. If the folder was deleted or changed, restore it from git first (for example: git checkout <commit> -- openapps/<name>), then run remove again. Nothing is changed until the folder is at the installed version.`;
 
   static examples = [
     '<%= config.bin %> app remove acme-crm',
@@ -42,11 +45,12 @@ export default class AppRemove extends Command {
   async run(): Promise<void> {
     const { args, flags } = await this.parse(AppRemove);
     const spinner = ora();
+    let failed = false;
 
     if (!flags.yes) {
       // Destructive: this drops a schema. A headless run must say --yes explicitly
       // rather than have consent inferred for it.
-      const confirmed = await withNonInteractiveHandling(this, () =>
+      const confirmed = await WithNonInteractiveHandling(this, () =>
         resolveOrPrompt<boolean>({
           flagValue: undefined,
           what: `Confirmation to remove '${args.name}'`,
@@ -66,7 +70,7 @@ export default class AppRemove extends Command {
     }
 
     try {
-      const context = await buildOrchestratorContext(this, flags.verbose);
+      const context = await BuildOrchestratorContext(this, flags.verbose);
 
       const result = await RemoveApp(
         {
@@ -81,17 +85,29 @@ export default class AppRemove extends Command {
 
       if (result.Success) {
         spinner.succeed(chalk.green(`Removed ${result.AppName}`));
+        const cacheReport = result.MutatedEntityNames && result.MutatedEntityNames.length > 0
+          ? await ClearSharedCacheAfterWrite('mj app remove', undefined, result.MutatedEntityNames)
+          : await ClearSharedCacheAfterWrite('mj app remove');
+        if (cacheReport) {
+          if (cacheReport.Ok) this.log(cacheReport.Message);
+          else this.warn(cacheReport.Message);
+        }
         if (result.Summary) {
           this.log(`\n${result.Summary}`);
         }
       } else {
         spinner.fail(chalk.red(`Remove failed: ${result.ErrorMessage}`));
-        this.exit(1);
+        failed = true;
       }
     } catch (error) {
       spinner.fail('Remove failed');
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
+    }
+    // Outside the try on purpose: oclif's exit() works by throwing, and the catch above would
+    // swallow it — printing a second failure line and exiting 2 with "EEXIT: 1".
+    if (failed) {
+      this.exit(1);
     }
   }
 }

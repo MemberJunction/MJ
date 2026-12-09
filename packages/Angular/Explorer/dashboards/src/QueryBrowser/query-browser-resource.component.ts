@@ -1,27 +1,36 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, ElementRef, NgZone, HostListener, ViewChild } from '@angular/core';
 import { CodeEditorComponent } from '@memberjunction/ng-code-editor';
 import { Subject } from 'rxjs';
-import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
-import { Metadata, CompositeKey, RunQuery, RunQueryResult } from '@memberjunction/core';
+import { GroupByUUID, IndexByUUID, RegisterClass , UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { Metadata, CompositeKey, EntityPermissionType, RunQuery, RunQueryResult } from '@memberjunction/core';
 import { TreeBranchConfig } from '@memberjunction/ng-trees';
-import { ResourceData, UserInfoEngine, MJQueryEntityExtended, MJQueryCategoryEntity, QueryEngine } from '@memberjunction/core-entities';
+import { ResourceData, UserInfoEngine, MJQueryEntityExtended, MJQueryCategoryEntity, QueryEngine, ParseQuerySaveMessage, UserCanApproveQueries } from '@memberjunction/core-entities';
+import type { QueryDiagnosticLine } from '@memberjunction/core-entities';
 import {
     QueryEntityLinkClickEvent,
     QueryRowClickEvent
 } from '@memberjunction/ng-query-viewer';
 import { CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
-import { validateStringParam, boundNameList } from '../shared/agent-tool-validation';
+import type { QueryRefreshScope } from '@memberjunction/ng-query-viewer';
+import { ValidateStringParam, BoundNameList } from '../shared/agent-tool-validation';
+import {
+    CreateLiveSheetHelperForProvider,
+    LiveSheetClientToolHelper,
+    type LiveSheetJsonObject,
+    type LiveSheetJsonValue,
+    type LiveSheetToolResult,
+} from '@memberjunction/ng-artifacts';
 import {
     DEFAULT_QUERY_MAX_ROWS,
     QUERY_MAX_ROWS_HARD_CAP,
     DEFAULT_QUERY_PAGE_SIZE,
-    normalizeMaxRows,
-    computePaging,
-    boundResultRows,
-    normalizeQueryParameters,
-    resolveTotalRowCount,
+    NormalizeMaxRows,
+    ComputePaging,
+    BoundResultRows,
+    NormalizeQueryParameters,
+    ResolveTotalRowCount,
 } from './query-execution-helpers';
 /**
  * Tree node for the query category hierarchy
@@ -96,18 +105,75 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     private static readonly DEFAULT_PANEL_WIDTH = 320;
     private static readonly MIN_PANEL_WIDTH = 200;
     private static readonly MAX_PANEL_WIDTH = 600;
+    private static treePanelCount = 0;
 
     public isLoading = true;
-    public categories: MJQueryCategoryEntity[] = [];
-    public categoryTree: CategoryNode[] = [];
+    public Categories: MJQueryCategoryEntity[] = [];
+
+    /** @deprecated Use {@link Categories}. */
+    public get categories(): MJQueryCategoryEntity[] {
+      return this.Categories;
+    }
+    /** @deprecated Use {@link Categories}. */
+    public set categories(value: MJQueryCategoryEntity[]) {
+      this.Categories = value;
+    }
+    public CategoryTree: CategoryNode[] = [];
+
+    /** @deprecated Use {@link CategoryTree}. */
+    public get categoryTree(): CategoryNode[] {
+      return this.CategoryTree;
+    }
+    /** @deprecated Use {@link CategoryTree}. */
+    public set categoryTree(value: CategoryNode[]) {
+      this.CategoryTree = value;
+    }
     /** All queries the user has permission to run */
-    public queries: MJQueryEntityExtended[] = [];
-    public filteredQueries: MJQueryEntityExtended[] = [];
+    public Queries: MJQueryEntityExtended[] = [];
+
+    /** @deprecated Use {@link Queries}. */
+    public get queries(): MJQueryEntityExtended[] {
+      return this.Queries;
+    }
+    /** @deprecated Use {@link Queries}. */
+    public set queries(value: MJQueryEntityExtended[]) {
+      this.Queries = value;
+    }
+    public FilteredQueries: MJQueryEntityExtended[] = [];
+
+    /** @deprecated Use {@link FilteredQueries}. */
+    public get filteredQueries(): MJQueryEntityExtended[] {
+      return this.FilteredQueries;
+    }
+    /** @deprecated Use {@link FilteredQueries}. */
+    public set filteredQueries(value: MJQueryEntityExtended[]) {
+      this.FilteredQueries = value;
+    }
     private filteredQueryIds = new Set<string>();
-    public selectedQuery: MJQueryEntityExtended | null = null;
-    public searchText = '';
+    public SelectedQuery: MJQueryEntityExtended | null = null;
+
+    /** @deprecated Use {@link SelectedQuery}. */
+    public get selectedQuery(): MJQueryEntityExtended | null {
+      return this.SelectedQuery;
+    }
+    /** @deprecated Use {@link SelectedQuery}. */
+    public set selectedQuery(value: MJQueryEntityExtended | null) {
+      this.SelectedQuery = value;
+    }
+    public SearchText = '';
+
+    /** @deprecated Use {@link SearchText}. */
+    public get searchText() {
+      return this.SearchText;
+    }
+    /** @deprecated Use {@link SearchText}. */
+    public set searchText(value) {
+      this.SearchText = value;
+    }
     public PanelWidth = QueryBrowserResourceComponent.DEFAULT_PANEL_WIDTH;
     public IsResizing = false;
+    /** Unique id of the query list panel, which the splitter names in aria-controls. */
+    public readonly TreePanelId = `query-tree-panel-${++QueryBrowserResourceComponent.treePanelCount}`;
 
     /** Status filter toggles — which statuses to show in the tree */
     public StatusFilters: Record<string, boolean> = {
@@ -173,10 +239,31 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     public IsSavingDrawer = false;
     public DrawerNameError = false;
     public DrawerSaveError: string | null = null;
+    /** Why the drawer's last save was refused, one finding per rule the SQL broke. */
+    public DrawerSaveDiagnostics: QueryDiagnosticLine[] = [];
 
-    /** Ordered status options for the drawer dropdown — all valid Query statuses */
-    public readonly DrawerStatuses: Array<'Pending' | 'Approved' | 'Rejected' | 'Expired'> =
+    /** Every Query status, in the order the drawer dropdown lists them. */
+    private static readonly allDrawerStatuses: Array<MJQueryEntityExtended['Status']> =
         ['Pending', 'Approved', 'Rejected', 'Expired'];
+
+    /**
+     * The statuses the drawer dropdown offers. `Approved` is left out for a user who can't approve
+     * queries (the server would refuse the save), unless the query was Approved when the drawer
+     * opened, so moving it to another status can be undone before saving.
+     */
+    public get DrawerStatuses(): Array<MJQueryEntityExtended['Status']> {
+        const all = QueryBrowserResourceComponent.allDrawerStatuses;
+        if (this.CanApproveQueries || this.drawerLoadedStatus === 'Approved') return all;
+        return all.filter(s => s !== 'Approved');
+    }
+
+    /** The status of the query the drawer opened on; null when it is creating one. */
+    private drawerLoadedStatus: MJQueryEntityExtended['Status'] | null = null;
+
+    /** Whether the current user may approve queries (the `Queries: Approve` authorization). */
+    public get CanApproveQueries(): boolean {
+        return UserCanApproveQueries(this.metadata.CurrentUser, this.metadata);
+    }
 
     private initialDrawerSnapshot = '';
 
@@ -278,26 +365,26 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
         // Bounded list of category names the user can navigate (excludes the
         // virtual Uncategorized bucket, which has no real category record).
-        const categoryNames = boundNameList(
-            this.categories.map(c => c.Name).filter((n): n is string => !!n)
+        const categoryNames = BoundNameList(
+            this.Categories.map(c => c.Name).filter((n): n is string => !!n)
         );
 
         // Bounded list of the query names currently visible (status + search
         // filters applied) — what the agent would see in the tree right now.
-        const visibleQueryNames = boundNameList(this.filteredQueries.map(q => q.Name));
+        const visibleQueryNames = BoundNameList(this.FilteredQueries.map(q => q.Name));
 
         // Whether the SELECTED query has actually executed in the embedded viewer
         // and, if so, its TRUE total row count. Only meaningful while a query is
         // selected; null/false otherwise. NO SQL, NO rows — just the count + flag.
-        const hasSelection = this.selectedQuery != null;
+        const hasSelection = this.SelectedQuery != null;
         const selectedQueryHasRun = hasSelection && this.selectedQueryHasRun;
         const selectedQueryRowCount = selectedQueryHasRun ? this.selectedQueryRowCount : null;
 
         this.navigationService.SetAgentContext(this, {
             // — Selection —
-            SelectedQueryId: this.selectedQuery?.ID ?? null,
-            SelectedQueryName: this.selectedQuery?.Name ?? null,
-            SelectedCategory: this.selectedQuery?.Category ?? null,
+            SelectedQueryId: this.SelectedQuery?.ID ?? null,
+            SelectedQueryName: this.SelectedQuery?.Name ?? null,
+            SelectedCategory: this.SelectedQuery?.Category ?? null,
             // — Selected query's executed row count (when run in the viewer) —
             // The agent can answer "how many rows?" from these WITHOUT re-running.
             // SelectedQueryHasRun=false means "select-only; run it to get the count"
@@ -305,12 +392,12 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
             SelectedQueryHasRun: selectedQueryHasRun,
             SelectedQueryRowCount: selectedQueryRowCount,
             // — Filter state —
-            SearchText: this.searchText,
+            SearchText: this.SearchText,
             ActiveStatusFilters: activeStatusFilters,
             // — Counts —
-            TotalQueryCount: this.queries.length,
-            FilteredQueryCount: this.filteredQueries.length,
-            CategoryCount: this.categories.length,
+            TotalQueryCount: this.Queries.length,
+            FilteredQueryCount: this.FilteredQueries.length,
+            CategoryCount: this.Categories.length,
             // — Bounded navigable name lists (NO SQL, NO results) —
             AvailableCategories: categoryNames,
             VisibleQueryNames: visibleQueryNames,
@@ -418,13 +505,53 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
                 },
                 Handler: async (params: Record<string, unknown>) => this.handlePageQueryResultsTool(params),
             },
+            {
+                Name: 'CreateLiveSheetFromQuery',
+                Description: 'Create a new collaborative Excel Spreadsheet artifact populated with a live-linked SavedQuery table backed by an Approved stored query (by NAME or ID). Returns ArtifactID, VersionID, SheetName, BoundingRange, and RowCount so it can be opened directly in the ArtifactWorkspace.',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        query: { type: 'string', description: 'Stored query name or ID' },
+                        title: { type: 'string', description: 'Optional spreadsheet artifact title' },
+                        sheetName: { type: 'string', description: 'Optional worksheet tab name (defaults to Query Data)' },
+                        tableTitle: { type: 'string', description: 'Optional live table title' },
+                        Parameters: { type: 'object', description: 'Optional query parameter values' },
+                        MaxRows: { type: 'number', description: 'Optional max rows cap' },
+                        anchorCell: { type: 'string', description: 'Optional top-left cell (defaults to A1)' },
+                        existingArtifactId: {
+                            type: 'string',
+                            description: 'Optional existing Excel Spreadsheet artifact ID to populate instead of creating a new artifact',
+                        },
+                    },
+                    required: ['query'],
+                },
+                Handler: async (params) => this.handleCreateLiveSheetFromQueryTool(params),
+            },
+            {
+                Name: 'AppendQueryToLiveSheet',
+                Description: 'Append a live-linked SavedQuery table backed by an Approved stored query onto an existing collaborative Excel Spreadsheet artifact (creating the target worksheet tab if it does not exist yet). Returns updated VersionID, VersionNumber, SheetName, BoundingRange, and RowCount.',
+                ParameterSchema: {
+                    type: 'object',
+                    properties: {
+                        artifactId: { type: 'string', description: 'Target Excel Spreadsheet artifact ID' },
+                        query: { type: 'string', description: 'Stored query name or ID' },
+                        sheetName: { type: 'string', description: 'Target worksheet tab name (created if missing)' },
+                        tableTitle: { type: 'string', description: 'Optional live table title' },
+                        Parameters: { type: 'object', description: 'Optional query parameter values' },
+                        MaxRows: { type: 'number', description: 'Optional max rows cap' },
+                        anchorCell: { type: 'string', description: 'Optional top-left cell (defaults to A1)' },
+                    },
+                    required: ['artifactId', 'query'],
+                },
+                Handler: async (params) => this.handleAppendQueryToLiveSheetTool(params),
+            },
         ]);
     }
 
     private handleSearchTool(params: Record<string, unknown>): { Success: boolean; ErrorMessage?: string } {
-        const v = validateStringParam(params?.['searchText'], 'searchText');
+        const v = ValidateStringParam(params?.['searchText'], 'searchText');
         if (!v.ok) return v.result;
-        this.onSearchChange(v.value);
+        this.OnSearchChange(v.value);
         this.publishAgentContext();
         return { Success: true };
     }
@@ -457,8 +584,8 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         if (!trimmed) return null;
         const lowered = trimmed.toLowerCase();
         return (
-            this.queries.find(q => UUIDsEqual(q.ID, trimmed)) ??
-            this.queries.find(q => q.Name.toLowerCase() === lowered) ??
+            this.Queries.find(q => UUIDsEqual(q.ID, trimmed)) ??
+            this.Queries.find(q => q.Name.toLowerCase() === lowered) ??
             null
         );
     }
@@ -472,7 +599,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         if (!query) {
             return { Success: false, ErrorMessage: `No query named or identified by "${raw}" (or you lack permission to view it).` };
         }
-        this.selectQuery(query);
+        this.SelectQuery(query);
         this.publishAgentContext();
         return { Success: true };
     }
@@ -487,32 +614,32 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
             return { Success: false, ErrorMessage: `No query named or identified by "${raw}" (or you lack permission to view it).` };
         }
         // Opens the full Query entity record for viewing — does NOT execute it.
-        this.onOpenQueryRecord({ queryId: query.ID, queryName: query.Name });
+        this.OnOpenQueryRecord({ queryId: query.ID, queryName: query.Name });
         return { Success: true };
     }
 
     private handleFilterByCategoryTool(params: Record<string, unknown>): { Success: boolean; ErrorMessage?: string } {
-        const v = validateStringParam(params?.['category'], 'category');
+        const v = ValidateStringParam(params?.['category'], 'category');
         if (!v.ok) return v.result;
         const raw = v.value.trim();
         if (!raw) {
             return { Success: false, ErrorMessage: 'A category name is required.' };
         }
         const lowered = raw.toLowerCase();
-        const category = this.categories.find(c => (c.Name ?? '').toLowerCase() === lowered);
+        const category = this.Categories.find(c => (c.Name ?? '').toLowerCase() === lowered);
         if (!category) {
-            const available = boundNameList(this.categories.map(c => c.Name).filter((n): n is string => !!n)).join(', ') || '(none)';
+            const available = BoundNameList(this.Categories.map(c => c.Name).filter((n): n is string => !!n)).join(', ') || '(none)';
             return { Success: false, ErrorMessage: `No category named "${raw}". Available categories: ${available}.` };
         }
         // The search filter already matches on category name (applyFilters), so
         // scoping the visible tree to a category reuses that read-only path.
-        this.onSearchChange(category.Name);
+        this.OnSearchChange(category.Name);
         return { Success: true };
     }
 
     private handleClearFiltersTool(): { Success: boolean; ErrorMessage?: string } {
         // Clear search text and reset status filters to the default (Approved only).
-        this.searchText = '';
+        this.SearchText = '';
         for (const s of this.AllStatuses) {
             this.StatusFilters[s] = s === 'Approved';
         }
@@ -525,12 +652,12 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     }
 
     private handleExpandAllTool(): { Success: boolean; ErrorMessage?: string } {
-        this.expandAll();
+        this.ExpandAll();
         return { Success: true };
     }
 
     private handleCollapseAllTool(): { Success: boolean; ErrorMessage?: string } {
-        this.collapseAll();
+        this.CollapseAll();
         return { Success: true };
     }
 
@@ -614,10 +741,10 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
             // Defensive second bound: a provider that ignored MaxRows can never
             // leak more than the cap to the agent.
-            const bounded = boundResultRows(result.Results, maxRows);
+            const bounded = BoundResultRows(result.Results, maxRows);
             // The TRUE total available, independent of the MaxRows/page cap —
             // this is what answers "how many rows does this query return?".
-            const totalRowCount = resolveTotalRowCount(result.TotalRowCount, bounded.length);
+            const totalRowCount = ResolveTotalRowCount(result.TotalRowCount, bounded.length);
             return { Success: true, Results: bounded, RowCount: bounded.length, TotalRowCount: totalRowCount };
         } catch (e) {
             return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ErrorMessage: e instanceof Error ? e.message : 'Query execution failed.' };
@@ -629,8 +756,8 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         const resolved = this.resolveRunnableQuery(raw);
         if (!resolved.ok) return resolved.result;
 
-        const maxRows = normalizeMaxRows(params?.['MaxRows'], DEFAULT_QUERY_MAX_ROWS);
-        const parameters = normalizeQueryParameters(params?.['Parameters']);
+        const maxRows = NormalizeMaxRows(params?.['MaxRows'], DEFAULT_QUERY_MAX_ROWS);
+        const parameters = NormalizeQueryParameters(params?.['Parameters']);
 
         const exec = await this.executeStoredQuery(resolved.query, maxRows, parameters);
         if (exec.Success) {
@@ -644,14 +771,162 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         const resolved = this.resolveRunnableQuery(raw);
         if (!resolved.ok) return resolved.result;
 
-        const { startRow, pageNumber, pageSize } = computePaging(params?.['PageNumber'], params?.['PageSize']);
-        const parameters = normalizeQueryParameters(params?.['Parameters']);
+        const { startRow, pageNumber, pageSize } = ComputePaging(params?.['PageNumber'], params?.['PageSize']);
+        const parameters = NormalizeQueryParameters(params?.['Parameters']);
 
         const exec = await this.executeStoredQuery(resolved.query, pageSize, parameters, startRow);
         if (exec.Success) {
             this.publishAgentContext();
         }
         return { ...exec, PageNumber: pageNumber, PageSize: pageSize };
+    }
+
+    private toLiveSheetJsonValue(
+        value: Parameters<Parameters<NavigationService['SetAgentClientTools']>[1][number]['Handler']>[0][string],
+    ): LiveSheetJsonValue {
+        if (
+            value === null ||
+            value === undefined ||
+            typeof value === 'string' ||
+            typeof value === 'number' ||
+            typeof value === 'boolean'
+        ) {
+            return value;
+        }
+        if (Array.isArray(value)) {
+            return value.map((item) => this.toLiveSheetJsonValue(item));
+        }
+        if (typeof value === 'object') {
+            const out: LiveSheetJsonObject = {};
+            for (const [k, v] of Object.entries(value)) {
+                out[k] = this.toLiveSheetJsonValue(v);
+            }
+            return out;
+        }
+        return String(value);
+    }
+
+    private toLiveSheetParameters(
+        raw: ReturnType<typeof NormalizeQueryParameters>,
+    ): LiveSheetJsonObject | undefined {
+        if (!raw) {
+            return undefined;
+        }
+        const out: LiveSheetJsonObject = {};
+        for (const [k, v] of Object.entries(raw)) {
+            out[k] = this.toLiveSheetJsonValue(v);
+        }
+        return out;
+    }
+
+    private prepareApprovedQuerySheetContext(
+        params: Parameters<Parameters<NavigationService['SetAgentClientTools']>[1][number]['Handler']>[0],
+    ):
+        | {
+            ok: true;
+            query: MJQueryEntityExtended;
+            helper: LiveSheetClientToolHelper;
+            title?: string;
+            sheetName?: string;
+            tableTitle?: string;
+            anchorCell?: string;
+            existingArtifactId?: string;
+            maxRows?: number;
+            parameters?: LiveSheetJsonObject;
+          }
+        | { ok: false; result: LiveSheetToolResult } {
+        const raw = String(params?.['query'] ?? params?.['queryId'] ?? params?.['QueryId'] ?? '');
+        const resolved = this.resolveRunnableQuery(raw);
+        if (!resolved.ok) {
+            return { ok: false, result: { Success: false, ErrorMessage: resolved.result.ErrorMessage } };
+        }
+        if (resolved.query.Status !== 'Approved') {
+            return {
+                ok: false,
+                result: {
+                    Success: false,
+                    ErrorMessage: `Query "${resolved.query.Name}" has Status="${resolved.query.Status}". Only Approved queries can populate a live sheet.`,
+                },
+            };
+        }
+        const helper = CreateLiveSheetHelperForProvider(this.ProviderToUse, this.metadata.CurrentUser);
+        if (!helper) {
+            return {
+                ok: false,
+                result: { Success: false, ErrorMessage: 'GraphQL provider or signed-in user context is unavailable.' },
+            };
+        }
+        const opt = (key: string): string | undefined => {
+            const v = params?.[key];
+            return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
+        };
+        return {
+            ok: true,
+            query: resolved.query,
+            helper,
+            title: opt('title'),
+            sheetName: opt('sheetName'),
+            tableTitle: opt('tableTitle'),
+            anchorCell: opt('anchorCell'),
+            existingArtifactId: opt('existingArtifactId'),
+            maxRows: typeof params?.['MaxRows'] === 'number'
+                ? NormalizeMaxRows(params['MaxRows'], DEFAULT_QUERY_MAX_ROWS)
+                : undefined,
+            parameters: this.toLiveSheetParameters(NormalizeQueryParameters(params?.['Parameters'])),
+        };
+    }
+
+    private async handleCreateLiveSheetFromQueryTool(
+        params: Parameters<Parameters<NavigationService['SetAgentClientTools']>[1][number]['Handler']>[0],
+    ): Promise<LiveSheetToolResult> {
+        const ctx = this.prepareApprovedQuerySheetContext(params);
+        if (!ctx.ok) return ctx.result;
+
+        const res = await ctx.helper.CreateLiveSheetFromQuery({
+            QueryID: ctx.query.ID,
+            QueryName: ctx.query.Name,
+            Title: ctx.title,
+            SheetName: ctx.sheetName,
+            TableTitle: ctx.tableTitle,
+            Parameters: ctx.parameters,
+            MaxRows: ctx.maxRows,
+            AnchorCell: ctx.anchorCell,
+            ExistingArtifactID: ctx.existingArtifactId,
+        });
+        if (res.Success) {
+            this.lastExecutedQueryId = ctx.query.ID;
+            this.lastExecutedQueryName = ctx.query.Name;
+            this.publishAgentContext();
+        }
+        return res;
+    }
+
+    private async handleAppendQueryToLiveSheetTool(
+        params: Parameters<Parameters<NavigationService['SetAgentClientTools']>[1][number]['Handler']>[0],
+    ): Promise<LiveSheetToolResult> {
+        const artifactVal = ValidateStringParam(params?.['artifactId'], 'artifactId');
+        if (!artifactVal.ok) {
+            return { Success: false, ErrorMessage: artifactVal.result.ErrorMessage };
+        }
+        const ctx = this.prepareApprovedQuerySheetContext(params);
+        if (!ctx.ok) return ctx.result;
+
+        const res = await ctx.helper.AppendQueryToLiveSheet({
+            ArtifactID: artifactVal.value,
+            QueryID: ctx.query.ID,
+            QueryName: ctx.query.Name,
+            SheetName: ctx.sheetName,
+            TableTitle: ctx.tableTitle,
+            Parameters: ctx.parameters,
+            MaxRows: ctx.maxRows,
+            AnchorCell: ctx.anchorCell,
+        });
+        if (res.Success) {
+            this.lastExecutedQueryId = ctx.query.ID;
+            this.lastExecutedQueryName = ctx.query.Name;
+            this.publishAgentContext();
+        }
+        return res;
     }
 
     /**
@@ -718,8 +993,8 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
             // Load all queries from QueryEngine (event-driven cache, returns MJQueryEntityExtended[])
             const qe = QueryEngine.Instance;
-            this.categories = qe.Categories || [];
-            this.queries = (qe.Queries || []).filter(q =>
+            this.Categories = qe.Categories || [];
+            this.Queries = (qe.Queries || []).filter(q =>
                 q.UserCanRun(this.metadata.CurrentUser).canRun
             );
 
@@ -749,11 +1024,12 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         const categoryMap = new Map<string, CategoryNode>();
 
         // Use filtered queries (status + search filters applied)
-        const visibleQueries = this.filteredQueries;
+        const visibleQueries = this.FilteredQueries;
+        const queriesByCategory = GroupByUUID(visibleQueries, q => q.CategoryID);
 
         // Create nodes for all categories, restoring expanded state
-        for (const category of this.categories) {
-            const queriesInCategory = visibleQueries.filter(q => UUIDsEqual(q.CategoryID, category.ID));
+        for (const category of this.Categories) {
+            const queriesInCategory = queriesByCategory.Get(category.ID) ?? [];
             categoryMap.set(category.ID, {
                 category,
                 children: [],
@@ -765,7 +1041,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
         // Build tree structure
         const roots: CategoryNode[] = [];
-        for (const category of this.categories) {
+        for (const category of this.Categories) {
             const node = categoryMap.get(category.ID)!;
             if (category.ParentID) {
                 const parent = categoryMap.get(category.ParentID);
@@ -807,32 +1083,42 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         };
         sortNodes(roots);
 
-        this.categoryTree = roots;
+        this.CategoryTree = roots;
     }
 
     // ========================================
     // Search
     // ========================================
 
-    public onSearchChange(value: string): void {
-        this.searchText = value;
+    public OnSearchChange(value: string): void {
+        this.SearchText = value;
         this.applyFilters();
         this.buildCategoryTree();
 
         // Expand all categories when searching so results are visible
         if (value) {
-            this.expandAll();
+            this.ExpandAll();
         }
 
         this.cdr.markForCheck();
         this.publishAgentContext();
     }
 
-    public clearSearch(): void {
-        this.searchText = '';
+    /** @deprecated Use {@link OnSearchChange}. */
+    public onSearchChange(value: string): void {
+      return this.OnSearchChange(value);
+    }
+
+    public ClearSearch(): void {
+        this.SearchText = '';
         this.applyFilters();
         this.buildCategoryTree();
         this.cdr.markForCheck();
+    }
+
+    /** @deprecated Use {@link ClearSearch}. */
+    public clearSearch(): void {
+      return this.ClearSearch();
     }
 
     // ========================================
@@ -840,7 +1126,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     // ========================================
 
     /** Toggle a status filter on/off and rebuild the tree */
-    public toggleStatusFilter(status: string): void {
+    public ToggleStatusFilter(status: string): void {
         this.StatusFilters[status] = !this.StatusFilters[status];
         this.applyFilters();
         this.buildCategoryTree();
@@ -848,13 +1134,23 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         this.cdr.markForCheck();
     }
 
+    /** @deprecated Use {@link ToggleStatusFilter}. */
+    public toggleStatusFilter(status: string): void {
+      return this.ToggleStatusFilter(status);
+    }
+
     /** Get the count of queries with a given status */
+    public GetStatusCount(status: string): number {
+        return this.Queries.filter(q => q.Status === status).length;
+    }
+
+    /** @deprecated Use {@link GetStatusCount}. */
     public getStatusCount(status: string): number {
-        return this.queries.filter(q => q.Status === status).length;
+      return this.GetStatusCount(status);
     }
 
     /** Get the CSS color for a query status */
-    public getStatusColor(status: string): string {
+    public GetStatusColor(status: string): string {
         switch (status) {
             case 'Approved':  return 'var(--mj-status-success)';
             case 'Pending':   return 'var(--mj-status-warning)';
@@ -864,8 +1160,13 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         }
     }
 
+    /** @deprecated Use {@link GetStatusColor}. */
+    public getStatusColor(status: string): string {
+      return this.GetStatusColor(status);
+    }
+
     /** Get the Font Awesome icon for a query status */
-    public getStatusIcon(status: string): string {
+    public GetStatusIcon(status: string): string {
         switch (status) {
             case 'Approved':  return 'fa-check-circle';
             case 'Pending':   return 'fa-clock';
@@ -875,14 +1176,19 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         }
     }
 
+    /** @deprecated Use {@link GetStatusIcon}. */
+    public getStatusIcon(status: string): string {
+      return this.GetStatusIcon(status);
+    }
+
     /** Apply both status and search filters to produce filteredQueries */
     private applyFilters(): void {
         // First filter by status
-        let result = this.queries.filter(q => this.StatusFilters[q.Status] === true);
+        let result = this.Queries.filter(q => this.StatusFilters[q.Status] === true);
 
         // Then filter by search text
-        if (this.searchText.trim()) {
-            const searchLower = this.searchText.toLowerCase();
+        if (this.SearchText.trim()) {
+            const searchLower = this.SearchText.toLowerCase();
             result = result.filter(q =>
                 q.Name.toLowerCase().includes(searchLower) ||
                 q.Description?.toLowerCase().includes(searchLower) ||
@@ -890,7 +1196,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
             );
         }
 
-        this.filteredQueries = result;
+        this.FilteredQueries = result;
         this.filteredQueryIds = new Set(result.map(q => q.ID.toLowerCase()));
     }
 
@@ -953,7 +1259,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     // Tree Navigation
     // ========================================
 
-    public toggleExpand(node: CategoryNode, event?: Event): void {
+    public ToggleExpand(node: CategoryNode, event?: Event): void {
         if (event) {
             event.stopPropagation();
         }
@@ -967,7 +1273,12 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         this.cdr.markForCheck();
     }
 
-    public expandAll(): void {
+    /** @deprecated Use {@link ToggleExpand}. */
+    public toggleExpand(node: CategoryNode, event?: Event): void {
+      return this.ToggleExpand(node, event);
+    }
+
+    public ExpandAll(): void {
         const expand = (nodes: CategoryNode[]): void => {
             for (const node of nodes) {
                 node.expanded = true;
@@ -975,12 +1286,17 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
                 expand(node.children);
             }
         };
-        expand(this.categoryTree);
+        expand(this.CategoryTree);
         this.saveExpandedState();
         this.cdr.markForCheck();
     }
 
-    public collapseAll(): void {
+    /** @deprecated Use {@link ExpandAll}. */
+    public expandAll(): void {
+      return this.ExpandAll();
+    }
+
+    public CollapseAll(): void {
         const collapse = (nodes: CategoryNode[]): void => {
             for (const node of nodes) {
                 node.expanded = false;
@@ -988,17 +1304,22 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
                 collapse(node.children);
             }
         };
-        collapse(this.categoryTree);
+        collapse(this.CategoryTree);
         this.saveExpandedState();
         this.cdr.markForCheck();
     }
 
-    public selectQuery(query: MJQueryEntityExtended, event?: Event): void {
+    /** @deprecated Use {@link CollapseAll}. */
+    public collapseAll(): void {
+      return this.CollapseAll();
+    }
+
+    public SelectQuery(query: MJQueryEntityExtended, event?: Event): void {
         if (event) {
             event.stopPropagation();
         }
-        const changed = !UUIDsEqual(this.selectedQuery?.ID, query.ID);
-        this.selectedQuery = query;
+        const changed = !UUIDsEqual(this.SelectedQuery?.ID, query.ID);
+        this.SelectedQuery = query;
         if (changed) {
             // New selection — the viewer will re-run; clear any prior run state.
             this.resetSelectedQueryRunState();
@@ -1012,28 +1333,43 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         this.publishAgentContext();
     }
 
-    public isQueryVisible(query: MJQueryEntityExtended): boolean {
-        if (!this.searchText) return true;
+    /** @deprecated Use {@link SelectQuery}. */
+    public selectQuery(query: MJQueryEntityExtended, event?: Event): void {
+      return this.SelectQuery(query, event);
+    }
+
+    public IsQueryVisible(query: MJQueryEntityExtended): boolean {
+        if (!this.SearchText) return true;
         return this.filteredQueryIds.has(query.ID.toLowerCase());
     }
 
-    public hasVisibleContent(node: CategoryNode): boolean {
-        if (!this.searchText) return true;
+    /** @deprecated Use {@link IsQueryVisible}. */
+    public isQueryVisible(query: MJQueryEntityExtended): boolean {
+      return this.IsQueryVisible(query);
+    }
+
+    public HasVisibleContent(node: CategoryNode): boolean {
+        if (!this.SearchText) return true;
 
         // Check if any queries in this category match
-        if (node.queries.some(q => this.isQueryVisible(q))) {
+        if (node.queries.some(q => this.IsQueryVisible(q))) {
             return true;
         }
 
         // Check if any child categories have visible content
-        return node.children.some(child => this.hasVisibleContent(child));
+        return node.children.some(child => this.HasVisibleContent(child));
+    }
+
+    /** @deprecated Use {@link HasVisibleContent}. */
+    public hasVisibleContent(node: CategoryNode): boolean {
+      return this.HasVisibleContent(node);
     }
 
     // ========================================
     // Query Viewer Events
     // ========================================
 
-    public onEntityLinkClick(event: QueryEntityLinkClickEvent): void {
+    public OnEntityLinkClick(event: QueryEntityLinkClickEvent): void {
         // Look up the entity's actual primary key field name from metadata
         const entity = this.metadata.Entities.find(e => e.Name === event.entityName);
         // Bare value or "F1|v1||F2|v2" segment — resolved against the entity's real key column(s)
@@ -1041,8 +1377,18 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         this.navigationService.OpenEntityRecord(event.entityName, compositeKey);
     }
 
-    public onRowDoubleClick(event: QueryRowClickEvent): void {
+    /** @deprecated Use {@link OnEntityLinkClick}. */
+    public onEntityLinkClick(event: QueryEntityLinkClickEvent): void {
+      return this.OnEntityLinkClick(event);
+    }
+
+    public OnRowDoubleClick(event: QueryRowClickEvent): void {
         // Could show record details or other action
+    }
+
+    /** @deprecated Use {@link OnRowDoubleClick}. */
+    public onRowDoubleClick(event: QueryRowClickEvent): void {
+      return this.OnRowDoubleClick(event);
     }
 
     /**
@@ -1054,10 +1400,15 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
      * 🚨 SAFETY: we store ONLY the count + a has-run flag here — never the SQL,
      * never the result rows. The published context honors the same boundary.
      */
-    public onViewerQueryComplete(result: RunQueryResult): void {
+    public OnViewerQueryComplete(result: RunQueryResult): void {
         this.selectedQueryHasRun = true;
-        this.selectedQueryRowCount = resolveTotalRowCount(result?.TotalRowCount, result?.RowCount ?? 0);
+        this.selectedQueryRowCount = ResolveTotalRowCount(result?.TotalRowCount, result?.RowCount ?? 0);
         this.publishAgentContext();
+    }
+
+    /** @deprecated Use {@link OnViewerQueryComplete}. */
+    public onViewerQueryComplete(result: RunQueryResult): void {
+      return this.OnViewerQueryComplete(result);
     }
 
     /**
@@ -1070,21 +1421,31 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         this.selectedQueryRowCount = null;
     }
 
-    public onOpenQueryRecord(event: { queryId: string; queryName: string }): void {
+    public OnOpenQueryRecord(event: { queryId: string; queryName: string }): void {
         // Open the Query entity record using navigation service
         this.navigationService.OpenEntityRecord('MJ: Queries', CompositeKey.FromID(event.queryId));
     }
 
-    public onCompositionTokenClick(event: CompositionTokenClickEvent): void {
+    /** @deprecated Use {@link OnOpenQueryRecord}. */
+    public onOpenQueryRecord(event: { queryId: string; queryName: string }): void {
+      return this.OnOpenQueryRecord(event);
+    }
+
+    public OnCompositionTokenClick(event: CompositionTokenClickEvent): void {
         // Find the referenced query by matching name and category path
         const targetQuery = this.findQueryByCompositionPath(event.FullPath);
         if (targetQuery) {
             this.expandTreeToQuery(targetQuery);
-            this.selectQuery(targetQuery);
+            this.SelectQuery(targetQuery);
         } else {
             // Query not in the current list — could be filtered out or in a different status
             console.warn(`Composition target query not found: "${event.FullPath}"`);
         }
+    }
+
+    /** @deprecated Use {@link OnCompositionTokenClick}. */
+    public onCompositionTokenClick(event: CompositionTokenClickEvent): void {
+      return this.OnCompositionTokenClick(event);
     }
 
     /**
@@ -1099,7 +1460,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         const categorySegments = segments.slice(0, -1);
 
         // First try: exact match on Name + CategoryPath
-        let result = this.queries.find(q => {
+        let result = this.Queries.find(q => {
             if (q.Name !== queryName) return false;
             if (categorySegments.length === 0) return true;
             const expectedPath = '/' + categorySegments.join('/') + '/';
@@ -1108,7 +1469,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
 
         // Fallback: match on Name alone if category path didn't match
         if (!result) {
-            result = this.queries.find(q => q.Name === queryName);
+            result = this.Queries.find(q => q.Name === queryName);
         }
 
         return result ?? null;
@@ -1134,13 +1495,13 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
             return false;
         };
 
-        expandInNodes(this.categoryTree);
+        expandInNodes(this.CategoryTree);
         this.cdr.markForCheck();
     }
 
     /** No-results message for the query list (echoes the search term). */
     public get NoQueryResultsMessage(): string {
-        return `No queries match "${this.searchText}".`;
+        return `No queries match "${this.SearchText}".`;
     }
 
     /** True when the current user has permission to create new queries. */
@@ -1150,11 +1511,141 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         return entity.GetUserPermisions(this.metadata.CurrentUser).CanCreate;
     }
 
-    /** True when the current user has permission to edit queries. */
-    public get CanEditQuery(): boolean {
+    // ========================================
+    // Refresh metadata (the selected query, a category, or all)
+    // ========================================
+
+    public ShowRefreshDialog = false;
+    public RefreshScope: QueryRefreshScope | null = null;
+    public RefreshScopeLabel = '';
+
+    /** Refreshes the metadata of one query (the selected one). */
+    public OpenRefreshForQuery(query: MJQueryEntityExtended): void {
+        this.openRefresh({ Kind: 'Queries', QueryIDs: [query.ID] }, `Query “${query.Name}”`);
+    }
+
+    /** Refreshes the metadata of every query in a category and the categories below it. */
+    public OpenRefreshForCategory(node: CategoryNode, event?: Event): void {
+        event?.stopPropagation();
+        const path = this.categoryPathOf(node.category);
+        if (!path) return;
+        this.openRefresh({ Kind: 'Category', CategoryPath: path }, `Category “${path}” and its subcategories`);
+    }
+
+    /** Refreshes the metadata of every query the user can read. */
+    public OpenRefreshForAll(): void {
+        this.openRefresh({ Kind: 'All' }, 'All queries');
+    }
+
+    public OnRefreshDialogClosed(): void {
+        this.ShowRefreshDialog = false;
+        this.cdr.markForCheck();
+    }
+
+    /** A refresh was applied: reload the list, keeping the selected query selected. */
+    public async OnRefreshApplied(): Promise<void> {
+        const selectedID = this.SelectedQuery?.ID ?? null;
+        await this.loadData(true);
+        if (selectedID) {
+            const refreshed = this.Queries.find(q => UUIDsEqual(q.ID, selectedID));
+            if (refreshed) this.SelectedQuery = refreshed;
+        }
+        this.cdr.markForCheck();
+    }
+
+    /** A query named in the refresh report: close the dialog and select it. */
+    public OnRefreshOpenQuery(queryID: string): void {
+        const query = this.Queries.find(q => UUIDsEqual(q.ID, queryID));
+        this.ShowRefreshDialog = false;
+        if (query) {
+            this.expandCategoryForQuery(query);
+            this.SelectQuery(query);
+        }
+        this.cdr.markForCheck();
+    }
+
+    private openRefresh(scope: QueryRefreshScope, label: string): void {
+        this.RefreshScope = scope;
+        this.RefreshScopeLabel = label;
+        this.ShowRefreshDialog = true;
+        this.cdr.markForCheck();
+    }
+
+    /** A category's full path (`Parent/Child`), as the refresh operation selects categories. */
+    private categoryPathOf(category: MJQueryCategoryEntity): string {
+        const byID = IndexByUUID(this.Categories);
+        const segments: string[] = [];
+        const seen = new UUIDSet();
+        let current: MJQueryCategoryEntity | undefined = category;
+        while (current && !seen.Has(current.ID)) {
+            seen.Add(current.ID);
+            segments.unshift(current.Name);
+            current = current.ParentID ? byID.Get(current.ParentID) : undefined;
+        }
+        return segments.join('/');
+    }
+
+    /**
+     * Shows why a drawer save failed: the server's findings (rule code, line, column, fix) when the
+     * query's rules refused it, otherwise the server's message.
+     */
+    private showDrawerSaveFailure(message: string | null | undefined): void {
+        const parsed = ParseQuerySaveMessage(message);
+        const isRuleRefusal = parsed.Diagnostics.some(d => d.Code !== null);
+        this.DrawerSaveDiagnostics = isRuleRefusal ? [...parsed.Diagnostics] : [];
+        this.DrawerSaveError = isRuleRefusal
+            ? (parsed.Headline ?? 'The query was not saved:')
+            : (message?.trim() || 'Save failed. Please check your inputs and try again.');
+    }
+
+    /**
+     * True when the current user may edit every query: Update on `MJ: Queries` that no row filter
+     * narrows. The bulk refreshes, which write every query they cover, need this.
+     */
+    public get CanEditAllQueries(): boolean {
         const entity = this.metadata.EntityByName('MJ: Queries');
-        if (!entity || !this.metadata.CurrentUser) return false;
-        return entity.GetUserPermisions(this.metadata.CurrentUser).CanUpdate;
+        const user = this.metadata.CurrentUser;
+        if (!entity || !user) return false;
+        return entity.GetUserPermisions(user).CanUpdate && entity.UserExemptFromRowLevelSecurity(user, EntityPermissionType.Update);
+    }
+
+    /**
+     * True when the current user may edit this query: every query, or, when a row filter narrows
+     * their Update (the UI role's "UI: Own Queries"), the ones they own. The server checks the
+     * filter on every save; this only decides which edit buttons to show.
+     */
+    public CanEditQuery(query: MJQueryEntityExtended): boolean {
+        if (this.CanEditAllQueries) return true;
+        const entity = this.metadata.EntityByName('MJ: Queries');
+        const user = this.metadata.CurrentUser;
+        if (!entity || !user || !entity.GetUserPermisions(user).CanUpdate) return false;
+        return UUIDsEqual(query.OwnerUserID, user.ID);
+    }
+
+    /**
+     * The child entities a metadata refresh rewrites. The server refuses a refresh unless the user
+     * has Create, Update and Delete on each (`UserCanRefreshQueries`), so the buttons ask the same.
+     */
+    private static readonly REFRESH_CHILD_ENTITIES = ['MJ: Query Fields', 'MJ: Query Parameters', 'MJ: Query Entities', 'MJ: Query Dependencies'];
+
+    /** Whether the current user may write every row a metadata refresh rewrites. */
+    private get canWriteRefreshRows(): boolean {
+        const user = this.metadata.CurrentUser;
+        if (!user) return false;
+        return QueryBrowserResourceComponent.REFRESH_CHILD_ENTITIES.every(name => {
+            const permissions = this.metadata.EntityByName(name)?.GetUserPermisions(user);
+            return !!permissions && permissions.CanCreate && permissions.CanUpdate && permissions.CanDelete;
+        });
+    }
+
+    /** True when the current user may refresh the metadata of every query (the bulk refreshes). */
+    public get CanRefreshAllQueries(): boolean {
+        return this.CanEditAllQueries && this.canWriteRefreshRows;
+    }
+
+    /** True when the current user may refresh this query's metadata. */
+    public CanRefreshQuery(query: MJQueryEntityExtended): boolean {
+        return this.CanEditQuery(query) && this.canWriteRefreshRows;
     }
 
     // ========================================
@@ -1179,9 +1670,11 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         // Default to the explicit category, or the most recently active category
         this.DrawerCategoryID = categoryID ?? this.activeCategoryID ?? '';
         this.DrawerStatus = 'Pending';
+        this.drawerLoadedStatus = null;
         this.DrawerReusable = false;
         this.DrawerNameError = false;
         this.DrawerSaveError = null;
+        this.DrawerSaveDiagnostics = [];
         this.captureDrawerSnapshot();
         this.ShowQueryDrawer = true;
         this.cdr.markForCheck();
@@ -1201,9 +1694,11 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         this.DrawerDescription = query.Description ?? '';
         this.DrawerCategoryID = query.CategoryID ?? '';
         this.DrawerStatus = query.Status ?? 'Pending';
+        this.drawerLoadedStatus = query.Status ?? null;
         this.DrawerReusable = query.Reusable ?? false;
         this.DrawerNameError = false;
         this.DrawerSaveError = null;
+        this.DrawerSaveDiagnostics = [];
         this.captureDrawerSnapshot();
         this.ShowQueryDrawer = true;
         this.cdr.markForCheck();
@@ -1271,6 +1766,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     public async SaveDrawer(): Promise<void> {
         this.DrawerNameError = !this.DrawerName.trim();
         this.DrawerSaveError = null;
+        this.DrawerSaveDiagnostics = [];
         if (this.DrawerNameError) {
             this.cdr.markForCheck();
             return;
@@ -1302,14 +1798,14 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
                 const savedId = entity.ID;
                 this.ShowQueryDrawer = false;
                 await this.loadData(true);
-                const refreshed = this.queries.find(q => UUIDsEqual(q.ID, savedId));
+                const refreshed = this.Queries.find(q => UUIDsEqual(q.ID, savedId));
                 if (refreshed) {
-                    this.selectedQuery = refreshed;
+                    this.SelectedQuery = refreshed;
                     this.expandCategoryForQuery(refreshed);
                     this.UpdateQueryParams({ queryId: refreshed.ID });
                 }
             } else {
-                this.DrawerSaveError = 'Save failed. Please check your inputs and try again.';
+                this.showDrawerSaveFailure(entity.LatestResult?.Message || entity.LatestResult?.CompleteMessage);
             }
         } catch (e) {
             console.error('Error saving query:', e);
@@ -1338,32 +1834,57 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     // Utilities
     // ========================================
 
-    public getTotalQueryCount(): number {
-        return this.queries.length;
+    public GetTotalQueryCount(): number {
+        return this.Queries.length;
     }
 
-    public getNodeQueryCount(node: CategoryNode): number {
+    /** @deprecated Use {@link GetTotalQueryCount}. */
+    public getTotalQueryCount(): number {
+      return this.GetTotalQueryCount();
+    }
+
+    public GetNodeQueryCount(node: CategoryNode): number {
         let count = node.queries.length;
         for (const child of node.children) {
-            count += this.getNodeQueryCount(child);
+            count += this.GetNodeQueryCount(child);
         }
         return count;
     }
 
-    public refresh(): void {
-        this.selectedQuery = null;
+    /** @deprecated Use {@link GetNodeQueryCount}. */
+    public getNodeQueryCount(node: CategoryNode): number {
+      return this.GetNodeQueryCount(node);
+    }
+
+    public Refresh(): void {
+        this.SelectedQuery = null;
         this.resetSelectedQueryRunState();
         this.UpdateQueryParams({ queryId: null });
         this.NotifyDisplayNameChanged('Queries');
         this.loadData(true);
     }
 
-    public trackByCategory(index: number, node: CategoryNode): string {
+    /** @deprecated Use {@link Refresh}. */
+    public refresh(): void {
+      return this.Refresh();
+    }
+
+    public TrackByCategory(index: number, node: CategoryNode): string {
         return node.category.ID;
     }
 
-    public trackByQuery(index: number, query: MJQueryEntityExtended): string {
+    /** @deprecated Use {@link TrackByCategory}. */
+    public trackByCategory(index: number, node: CategoryNode): string {
+      return this.TrackByCategory(index, node);
+    }
+
+    public TrackByQuery(index: number, query: MJQueryEntityExtended): string {
         return query.ID;
+    }
+
+    /** @deprecated Use {@link TrackByQuery}. */
+    public trackByQuery(index: number, query: MJQueryEntityExtended): string {
+      return this.TrackByQuery(index, query);
     }
 
     // ========================================
@@ -1375,16 +1896,16 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
      * Clears selection if no matching query is found.
      */
     private selectQueryById(queryId: string): void {
-        const query = this.queries.find(q => UUIDsEqual(q.ID, queryId));
+        const query = this.Queries.find(q => UUIDsEqual(q.ID, queryId));
         if (query) {
-            if (!UUIDsEqual(this.selectedQuery?.ID, query.ID)) {
-                this.selectedQuery = query;
+            if (!UUIDsEqual(this.SelectedQuery?.ID, query.ID)) {
+                this.SelectedQuery = query;
                 this.resetSelectedQueryRunState();
                 this.expandCategoryForQuery(query);
                 this.NotifyDisplayNameChanged(query.Name || 'Query');
             }
         } else {
-            this.selectedQuery = null;
+            this.SelectedQuery = null;
             this.resetSelectedQueryRunState();
             this.NotifyDisplayNameChanged('Queries');
         }
@@ -1400,7 +1921,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         if (params['queryId']) {
             this.selectQueryById(params['queryId']);
         } else {
-            this.selectedQuery = null;
+            this.SelectedQuery = null;
             this.resetSelectedQueryRunState();
             this.NotifyDisplayNameChanged('Queries');
             this.cdr.markForCheck();
@@ -1429,7 +1950,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
             return false;
         };
 
-        if (expandToTarget(this.categoryTree, query.CategoryID)) {
+        if (expandToTarget(this.CategoryTree, query.CategoryID)) {
             this.saveExpandedState();
         }
     }
@@ -1454,7 +1975,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     /**
      * Start resizing the left panel via drag handle
      */
-    public onResizeStart(event: MouseEvent): void {
+    public OnResizeStart(event: MouseEvent): void {
         event.preventDefault();
         this.IsResizing = true;
         this.cdr.markForCheck();
@@ -1466,20 +1987,54 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         });
     }
 
+    /** Arrow keys nudge the splitter; Home/End jump to the bounds. */
+    public OnResizeKeydown(event: KeyboardEvent): void {
+        const step = event.shiftKey ? 40 : 8;
+        switch (event.key) {
+            case 'ArrowLeft':  this.setPanelWidth(this.PanelWidth - step); break;
+            case 'ArrowRight': this.setPanelWidth(this.PanelWidth + step); break;
+            case 'Home':       this.setPanelWidth(this.MinPanelWidth); break;
+            case 'End':        this.setPanelWidth(this.MaxPanelWidth); break;
+            default: return;
+        }
+        event.preventDefault();
+        this.persistPanelWidth();
+    }
+
+    /** Exposed for the splitter's aria-valuemin/max. */
+    public get MinPanelWidth(): number {
+        return QueryBrowserResourceComponent.MIN_PANEL_WIDTH;
+    }
+
+    public get MaxPanelWidth(): number {
+        return QueryBrowserResourceComponent.MAX_PANEL_WIDTH;
+    }
+
+    /** Single clamp+assign for both the drag and keyboard paths. */
+    private setPanelWidth(width: number): void {
+        this.PanelWidth = Math.max(this.MinPanelWidth, Math.min(this.MaxPanelWidth, width));
+        this.cdr.markForCheck();
+    }
+
+    private persistPanelWidth(): void {
+        UserInfoEngine.Instance.SetSettingDebounced(
+            QueryBrowserResourceComponent.SETTINGS_KEY,
+            this.PanelWidth.toString()
+        );
+    }
+
+    /** @deprecated Use {@link OnResizeStart}. */
+    public onResizeStart(event: MouseEvent): void {
+      return this.OnResizeStart(event);
+    }
+
     private onResizeMove(event: MouseEvent): void {
         if (!this.IsResizing) return;
 
         const containerRect = this.elementRef.nativeElement.querySelector('.query-browser-container')?.getBoundingClientRect();
         if (!containerRect) return;
 
-        const newWidth = event.clientX - containerRect.left;
-        const clamped = Math.max(
-            QueryBrowserResourceComponent.MIN_PANEL_WIDTH,
-            Math.min(QueryBrowserResourceComponent.MAX_PANEL_WIDTH, newWidth)
-        );
-
-        this.PanelWidth = clamped;
-        this.zone.run(() => this.cdr.markForCheck());
+        this.zone.run(() => this.setPanelWidth(event.clientX - containerRect.left));
     }
 
     private onResizeEnd(): void {
@@ -1489,17 +2044,12 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         document.removeEventListener('mousemove', this.boundOnResizeMove);
         document.removeEventListener('mouseup', this.boundOnResizeEnd);
 
-        // Persist width with debouncing
-        UserInfoEngine.Instance.SetSettingDebounced(
-            QueryBrowserResourceComponent.SETTINGS_KEY,
-            this.PanelWidth.toString()
-        );
-
+        this.persistPanelWidth();
         this.zone.run(() => this.cdr.markForCheck());
     }
 
     /** Case-insensitive UUID check whether a query is the currently selected query. */
     public IsQuerySelected(query: MJQueryEntityExtended): boolean {
-        return UUIDsEqual(this.selectedQuery?.ID, query.ID);
+        return UUIDsEqual(this.SelectedQuery?.ID, query.ID);
     }
 }

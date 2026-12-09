@@ -1,16 +1,23 @@
 import { Component, ViewEncapsulation, OnDestroy, ViewChild, ChangeDetectorRef, HostListener } from '@angular/core';
-import { Metadata, CompositeKey } from '@memberjunction/core';
-import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
+import { BaseEntity, BaseEntityEvent, Metadata, CompositeKey, UserInfo } from '@memberjunction/core';
+import { MJEvent, MJEventType, MJGlobal, RegisterClass, UUIDsEqual, IsValidUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
 import { ResourceData, MJEnvironmentEntityExtended, MJConversationEntity, MJUserSettingEntity, UserInfoEngine, ConversationEngine } from '@memberjunction/core-entities';
-import { resolveDeepLinkParam } from './chat-deeplink-params.js';
-import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService } from '@memberjunction/ng-conversations';
+import { ResolveDeepLinkParam } from './chat-deeplink-params.js';
+import { ResolveChatSearchRoute } from './chat-search-routing.js';
+import { BuildExportArtifactLink } from './chat-export-artifact-link.js';
+import { ResolveComposeEmailDraft, BuildComposeEmailFallbackNotice } from './compose-email-fallback.js';
+import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget } from '@memberjunction/ng-conversations';
+import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { PendingAttachment } from '@memberjunction/ng-composer';
 import { MentionAutocompleteService } from '@memberjunction/ng-conversations';
-import { ActionableCommand, OpenResourceCommand } from '@memberjunction/ai-core-plus';
+import { ComposeEmailCommand, MJAIAgentEntityExtended, OpenResourceCommand } from '@memberjunction/ai-core-plus';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationRequest } from '@memberjunction/ng-artifacts';
+import type { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { Subject, takeUntil } from 'rxjs';
+import { firstValueFrom, Subject, takeUntil } from 'rxjs';
+import { debounceTime, filter } from 'rxjs/operators';
 /**
  * Chat Conversations Resource - wraps the conversation chat area for tab-based display
  * Extends BaseResourceComponent to work with the resource type system
@@ -53,7 +60,8 @@ import { Subject, takeUntil } from 'rxjs';
                 (newConversationRequested)="onNewConversationRequested()"
                 (pinSidebarRequested)="pinSidebar()"
                 (unpinSidebarRequested)="unpinSidebar()"
-                (refreshRequested)="onRefreshRequested()">
+                (refreshRequested)="onRefreshRequested()"
+                (SearchEscalated)="OpenSearch($event)">
               </mj-conversation-list>
               <!-- Routines — pinned at the very bottom of the sidebar. Gated inside the
                    section component by Read permission on 'MJ: User Routines'. -->
@@ -78,19 +86,19 @@ import { Subject, takeUntil } from 'rxjs';
               [currentUser]="currentUser"
               [conversationId]="selectedConversationId"
               [conversation]="selectedConversation"
-              [threadId]="selectedThreadId"
+              [DefaultAgentId]="DefaultChatAgentId"
+              [AccessDeniedMessage]="ConversationAccessDeniedMessage"
               [isNewConversation]="isNewUnsavedConversation"
               [pendingMessage]="pendingMessageToSend"
               [pendingAttachments]="pendingAttachmentsToSend"
               [pendingArtifactId]="pendingArtifactId"
               [pendingArtifactConversationId]="pendingArtifactConversationId"
               [pendingArtifactVersionNumber]="pendingArtifactVersionNumber"
+              [ExportArtifactLink]="ExportArtifactLink"
               [showSidebarToggle]="isSidebarCollapsed && isSidebarSettingsLoaded"
               (sidebarToggleClicked)="expandSidebar()"
               (conversationRenamed)="onConversationRenamed($event)"
               (conversationCreated)="onConversationCreated($event)"
-              (threadOpened)="onThreadOpened($event)"
-              (threadClosed)="onThreadClosed()"
               (pendingArtifactConsumed)="onPendingArtifactConsumed()"
               (pendingMessageConsumed)="onPendingMessageConsumed()"
               (pendingMessageRequested)="onPendingMessageRequested($event)"
@@ -109,6 +117,18 @@ import { Subject, takeUntil } from 'rxjs';
       </div>
     }
     
+    <!-- Cross-entity search panel (conversations / messages / artifacts / collections / tasks) -->
+    @if (CurrentUser) {
+      <mj-search-panel
+        [InitialQuery]="SearchSeedQuery"
+        [IsOpen]="IsSearchPanelOpen"
+        [EnvironmentId]="EnvironmentId"
+        [CurrentUser]="CurrentUser"
+        (close)="CloseSearch()"
+        (ResultSelected)="OnSearchResultSelected($event)">
+      </mj-search-panel>
+    }
+
     <!-- Toast notifications container -->
     <mj-toast></mj-toast>
     `,
@@ -260,29 +280,156 @@ import { Subject, takeUntil } from 'rxjs';
   encapsulation: ViewEncapsulation.None
 })
 export class ChatConversationsResource extends BaseResourceComponent implements OnDestroy {
-  @ViewChild('conversationList') conversationList?: ConversationListComponent;
-  @ViewChild('chatArea') chatArea?: ConversationChatAreaComponent;
+  @ViewChild('conversationList') ConversationList?: ConversationListComponent;
 
-  public currentUser: any = null;
+  /** @deprecated Use {@link ConversationList}. */
+  get conversationList(): ConversationListComponent | undefined {
+    return this.ConversationList;
+  }
+  /** @deprecated Use {@link ConversationList}. */
+  set conversationList(value: ConversationListComponent | undefined) {
+    this.ConversationList = value;
+  }
+  @ViewChild('chatArea') ChatArea?: ConversationChatAreaComponent;
+
+  /** @deprecated Use {@link ChatArea}. */
+  get chatArea(): ConversationChatAreaComponent | undefined {
+    return this.ChatArea;
+  }
+  /** @deprecated Use {@link ChatArea}. */
+  set chatArea(value: ConversationChatAreaComponent | undefined) {
+    this.ChatArea = value;
+  }
+
+  public CurrentUser: UserInfo | null = null;
+
+  /** @deprecated Use {@link CurrentUser}. */
+  public get currentUser(): UserInfo | null {
+    return this.CurrentUser;
+  }
+  /** @deprecated Use {@link CurrentUser}. */
+  public set currentUser(value: UserInfo | null) {
+    this.CurrentUser = value;
+  }
   private skipUrlUpdate = true; // Skip URL updates during initialization
 
   // Ready flag - blocks child rendering until AIEngine is initialized
-  public isReady: boolean = false;
+  public IsReady: boolean = false;
+
+  /** @deprecated Use {@link IsReady}. */
+  public get isReady(): boolean {
+    return this.IsReady;
+  }
+  /** @deprecated Use {@link IsReady}. */
+  public set isReady(value: boolean) {
+    this.IsReady = value;
+  }
 
   // LOCAL SELECTION STATE - each wrapper instance manages its own selection
-  public selectedConversationId: string | null = null;
-  public selectedConversation: MJConversationEntity | null = null;
-  public selectedThreadId: string | null = null;
-  public isNewUnsavedConversation: boolean = false;
-  public renamedConversationId: string | null = null;
-  public isSidebarCollapsed: boolean = false;
-  public isSidebarPinned: boolean = true; // Whether sidebar stays open after selection
-  public isMobileView: boolean = false;
-  public sidebarTransitionsEnabled: boolean = false; // Disabled during initial load to prevent jarring animation
-  public isSidebarSettingsLoaded: boolean = false; // Prevents UI flash while loading settings
+  public SelectedConversationId: string | null = null;
+
+  /** @deprecated Use {@link SelectedConversationId}. */
+  public get selectedConversationId(): string | null {
+    return this.SelectedConversationId;
+  }
+  /** @deprecated Use {@link SelectedConversationId}. */
+  public set selectedConversationId(value: string | null) {
+    this.SelectedConversationId = value;
+  }
+  public SelectedConversation: MJConversationEntity | null = null;
+  /** Non-null when a conversation deep link is denied (for example after owner revocation). */
+  public ConversationAccessDeniedMessage: string | null = null;
+
+  /** @deprecated Use {@link SelectedConversation}. */
+  public get selectedConversation(): MJConversationEntity | null {
+    return this.SelectedConversation;
+  }
+  /** @deprecated Use {@link SelectedConversation}. */
+  public set selectedConversation(value: MJConversationEntity | null) {
+    this.SelectedConversation = value;
+  }
+  public IsNewUnsavedConversation: boolean = false;
+
+  /** @deprecated Use {@link IsNewUnsavedConversation}. */
+  public get isNewUnsavedConversation(): boolean {
+    return this.IsNewUnsavedConversation;
+  }
+  /** @deprecated Use {@link IsNewUnsavedConversation}. */
+  public set isNewUnsavedConversation(value: boolean) {
+    this.IsNewUnsavedConversation = value;
+  }
+  public RenamedConversationId: string | null = null;
+
+  /** @deprecated Use {@link RenamedConversationId}. */
+  public get renamedConversationId(): string | null {
+    return this.RenamedConversationId;
+  }
+  /** @deprecated Use {@link RenamedConversationId}. */
+  public set renamedConversationId(value: string | null) {
+    this.RenamedConversationId = value;
+  }
+  public IsSidebarCollapsed: boolean = false;
+
+  /** @deprecated Use {@link IsSidebarCollapsed}. */
+  public get isSidebarCollapsed(): boolean {
+    return this.IsSidebarCollapsed;
+  }
+  /** @deprecated Use {@link IsSidebarCollapsed}. */
+  public set isSidebarCollapsed(value: boolean) {
+    this.IsSidebarCollapsed = value;
+  }
+  public IsSidebarPinned: boolean = true;
+
+  /** @deprecated Use {@link IsSidebarPinned}. */
+  public get isSidebarPinned(): boolean {
+    return this.IsSidebarPinned;
+  }
+  /** @deprecated Use {@link IsSidebarPinned}. */
+  public set isSidebarPinned(value: boolean) {
+    this.IsSidebarPinned = value;
+  } // Whether sidebar stays open after selection
+  public IsMobileView: boolean = false;
+
+  /** @deprecated Use {@link IsMobileView}. */
+  public get isMobileView(): boolean {
+    return this.IsMobileView;
+  }
+  /** @deprecated Use {@link IsMobileView}. */
+  public set isMobileView(value: boolean) {
+    this.IsMobileView = value;
+  }
+  public SidebarTransitionsEnabled: boolean = false;
+
+  /** @deprecated Use {@link SidebarTransitionsEnabled}. */
+  public get sidebarTransitionsEnabled(): boolean {
+    return this.SidebarTransitionsEnabled;
+  }
+  /** @deprecated Use {@link SidebarTransitionsEnabled}. */
+  public set sidebarTransitionsEnabled(value: boolean) {
+    this.SidebarTransitionsEnabled = value;
+  } // Disabled during initial load to prevent jarring animation
+  public IsSidebarSettingsLoaded: boolean = false;
+
+  /** @deprecated Use {@link IsSidebarSettingsLoaded}. */
+  public get isSidebarSettingsLoaded(): boolean {
+    return this.IsSidebarSettingsLoaded;
+  }
+  /** @deprecated Use {@link IsSidebarSettingsLoaded}. */
+  public set isSidebarSettingsLoaded(value: boolean) {
+    this.IsSidebarSettingsLoaded = value;
+  } // Prevents UI flash while loading settings
 
   // Sidebar resize state
-  public sidebarWidth: number = 300; // Default width in pixels
+  public SidebarWidth: number = 300;
+
+  /** @deprecated Use {@link SidebarWidth}. */
+  public get sidebarWidth(): number {
+    return this.SidebarWidth;
+  }
+  /** @deprecated Use {@link SidebarWidth}. */
+  public set sidebarWidth(value: number) {
+    this.SidebarWidth = value;
+  } // Default width in pixels
   private isSidebarResizing: boolean = false;
   private sidebarResizeStartX: number = 0;
   private sidebarResizeStartWidth: number = 0;
@@ -290,8 +437,26 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   private readonly SIDEBAR_MAX_WIDTH = 500;
 
   // Pending navigation state
-  public pendingArtifactId: string | null = null;
-  public pendingArtifactConversationId: string | null = null;
+  public PendingArtifactId: string | null = null;
+
+  /** @deprecated Use {@link PendingArtifactId}. */
+  public get pendingArtifactId(): string | null {
+    return this.PendingArtifactId;
+  }
+  /** @deprecated Use {@link PendingArtifactId}. */
+  public set pendingArtifactId(value: string | null) {
+    this.PendingArtifactId = value;
+  }
+  public PendingArtifactConversationId: string | null = null;
+
+  /** @deprecated Use {@link PendingArtifactConversationId}. */
+  public get pendingArtifactConversationId(): string | null {
+    return this.PendingArtifactConversationId;
+  }
+  /** @deprecated Use {@link PendingArtifactConversationId}. */
+  public set pendingArtifactConversationId(value: string | null) {
+    this.PendingArtifactConversationId = value;
+  }
   /**
    * A pending request to open the REALTIME SESSION REVIEW overlay (deep link /
    * cross-resource nav with `realtimeSessionId`, e.g. the AI Agent Session form's
@@ -300,16 +465,61 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    * `await chatArea.OpenRealtimeSessionReview(agentSessionId)` (a NEW session starts
    * through the composer's phone button / `RealtimeSessionService.StartRealtimeSession`).
    */
-  public pendingRealtimeSessionId: string | null = null;
-  public pendingArtifactVersionNumber: number | null = null;
-  public pendingMessageToSend: string | null = null;
-  public pendingAttachmentsToSend: PendingAttachment[] | null = null;
+  public PendingRealtimeSessionId: string | null = null;
+
+  /** @deprecated Use {@link PendingRealtimeSessionId}. */
+  public get pendingRealtimeSessionId(): string | null {
+    return this.PendingRealtimeSessionId;
+  }
+  /** @deprecated Use {@link PendingRealtimeSessionId}. */
+  public set pendingRealtimeSessionId(value: string | null) {
+    this.PendingRealtimeSessionId = value;
+  }
+  public PendingArtifactVersionNumber: number | null = null;
+
+  /** @deprecated Use {@link PendingArtifactVersionNumber}. */
+  public get pendingArtifactVersionNumber(): number | null {
+    return this.PendingArtifactVersionNumber;
+  }
+  /** @deprecated Use {@link PendingArtifactVersionNumber}. */
+  public set pendingArtifactVersionNumber(value: number | null) {
+    this.PendingArtifactVersionNumber = value;
+  }
+  public PendingMessageToSend: string | null = null;
+
+  /** @deprecated Use {@link PendingMessageToSend}. */
+  public get pendingMessageToSend(): string | null {
+    return this.PendingMessageToSend;
+  }
+  /** @deprecated Use {@link PendingMessageToSend}. */
+  public set pendingMessageToSend(value: string | null) {
+    this.PendingMessageToSend = value;
+  }
+  public PendingAttachmentsToSend: PendingAttachment[] | null = null;
+
+  /** @deprecated Use {@link PendingAttachmentsToSend}. */
+  public get pendingAttachmentsToSend(): PendingAttachment[] | null {
+    return this.PendingAttachmentsToSend;
+  }
+  /** @deprecated Use {@link PendingAttachmentsToSend}. */
+  public set pendingAttachmentsToSend(value: PendingAttachment[] | null) {
+    this.PendingAttachmentsToSend = value;
+  }
 
   // User Settings persistence
   private readonly USER_SETTING_SIDEBAR_KEY = 'Conversations.SidebarState';
+  private readonly USER_SETTING_DEFAULT_CHAT_AGENT_KEY = DefaultAgentResolver.SETTING_NAME;
+  private readonly LEGACY_USER_SETTING_DEFAULT_CHAT_AGENT_KEY = DefaultAgentResolver.LEGACY_USER_SETTING_NAME;
   private saveSettingsTimeout: ReturnType<typeof setTimeout> | null = null;
 
+  /** Per-user preferred default chat agent ID from `UserInfoEngine` (`Conversations.DefaultAgentID`), or null for org default. */
+  public DefaultChatAgentId: string | null = null;
+
   private engine = ConversationEngine.Instance;
+
+  /** Deep link written into conversation exports for each artifact; opens it in this resource. */
+  public readonly ExportArtifactLink = (target: ExportArtifactLinkTarget): string | null =>
+    typeof window === 'undefined' ? null : BuildExportArtifactLink(window.location.href, target);
 
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocompleteService = MentionAutocompleteService.Instance;
@@ -319,7 +529,9 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     private streamingService: ConversationStreamingService,
     private activeTasksService: ActiveTasksService,
     private uiCommandHandler: UICommandHandlerService,
-    private bridge: ConversationBridgeService
+    private bridge: ConversationBridgeService,
+    private agentService: ConversationAgentService,
+    private homeConversationService?: HomeConversationService
   ) {
     super();
   }
@@ -327,16 +539,19 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   async ngOnInit() {
     super.ngOnInit();
     const md = this.ProviderToUse;
-    this.currentUser = md.CurrentUser;
+    this.CurrentUser = md.CurrentUser;
+    if (this.CurrentUser) {
+      void this.homeConversationService?.LoadUserHomeConversations(this.CurrentUser);
+    }
 
     // Check initial mobile state and set default collapsed
     this.checkMobileView();
-    if (this.isMobileView) {
-      this.isSidebarCollapsed = true;
-      this.isSidebarSettingsLoaded = true; // Mobile uses defaults, no need to load from server
+    if (this.IsMobileView) {
+      this.IsSidebarCollapsed = true;
+      this.IsSidebarSettingsLoaded = true; // Mobile uses defaults, no need to load from server
       // Enable transitions after a brief delay to ensure initial state is applied
       setTimeout(() => {
-        this.sidebarTransitionsEnabled = true;
+        this.SidebarTransitionsEnabled = true;
       }, 50);
     } else {
       // Load sidebar state from User Settings (non-blocking)
@@ -344,7 +559,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
         this.cdr.detectChanges();
         // Enable transitions after state is loaded and applied
         setTimeout(() => {
-          this.sidebarTransitionsEnabled = true;
+          this.SidebarTransitionsEnabled = true;
         }, 50);
       });
     }
@@ -362,9 +577,9 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
     // Subscribe to actionable commands (open:resource) from the UI command handler service.
     // open:url commands are handled directly by the service; open:resource needs NavigationService.
-    this.uiCommandHandler.actionableCommandRequested
+    this.uiCommandHandler.ActionableCommandRequested
       .pipe(takeUntil(this.destroy$))
-      .subscribe(request => this.handleActionableCommand(request.command));
+      .subscribe(request => this.handleActionableCommand(request));
 
     // Subscribe to bridge switch events so the overlay can hand off a conversation to this workspace
     this.bridge.SwitchEvent$
@@ -380,6 +595,9 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     // Notify the bridge that the workspace is active
     this.bridge.NotifyWorkspaceActive(true);
 
+    // React live when user changes their Default Chat Agent in My Agents (or archives an agent)
+    this.subscribeToDefaultChatAgentChanges();
+
     // Enable URL updates after initialization
     this.skipUrlUpdate = false;
 
@@ -392,6 +610,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     }, 100);
   }
 
+  private renameAnimationTimeout: ReturnType<typeof setTimeout> | null = null;
+
   ngOnDestroy() {
     super.ngOnDestroy();
     this.bridge.NotifyWorkspaceActive(false);
@@ -399,6 +619,10 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     // Clear any pending save timeout
     if (this.saveSettingsTimeout) {
       clearTimeout(this.saveSettingsTimeout);
+    }
+    if (this.renameAnimationTimeout) {
+      clearTimeout(this.renameAnimationTimeout);
+      this.renameAnimationTimeout = null;
     }
 
     // Clean up resize event listeners
@@ -413,25 +637,124 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    */
   private async initializeEngines(): Promise<void> {
     try {
-      // Initialize AIEngine, conversations, and mention service in parallel
+      const currentUser = this.CurrentUser;
+      // Initialize AIEngine, UserInfoEngine, conversations, and mention service in parallel
       await Promise.all([
         AIEngineBase.Instance.Config(false),
-        this.engine.LoadConversations(this.environmentId, this.currentUser, false),
-        this.mentionAutocompleteService.initialize(this.currentUser)
+        UserInfoEngine.Instance.Config(false),
+        ...(currentUser ? [
+          this.engine.LoadConversations(this.EnvironmentId, currentUser, false),
+          this.mentionAutocompleteService.initialize(currentUser)
+        ] : [])
       ]);
 
+      // Resolve user's preferred Default Chat Agent (falls back to null -> Sage)
+      this.refreshDefaultChatAgentId();
+
       // Restore active tasks AFTER conversations are cached (uses in-memory lookup)
-      await this.activeTasksService.restoreFromDatabase(this.currentUser);
+      if (currentUser) {
+        await this.activeTasksService.restoreFromDatabase(currentUser);
+      }
 
       // Mark as ready - child components can now render
-      this.isReady = true;
+      this.IsReady = true;
       this.cdr.detectChanges();
     } catch (error) {
       console.error('Failed to initialize AI engines:', error);
       // Still mark as ready so UI isn't blocked forever
-      this.isReady = true;
+      this.IsReady = true;
       this.cdr.detectChanges();
     }
+  }
+
+  /**
+   * Resolves the user's preferred Default Chat Agent ID from `UserInfoEngine`
+   * (`Conversations.DefaultAgentID`, with read-only fallback to legacy `chat.defaultAgentId`),
+   * validating that it points to an active, runnable top-level agent in `AIEngineBase`.
+   * Returns `null` when unset or invalid so `DefaultAgentResolver` falls back to primary instance / org default.
+   */
+  private resolveDefaultChatAgentId(explicitRawValue?: string | null): string | null {
+    const raw = (
+      explicitRawValue !== undefined
+        ? explicitRawValue
+        : (UserInfoEngine.Instance.GetSetting(this.USER_SETTING_DEFAULT_CHAT_AGENT_KEY) ||
+            UserInfoEngine.Instance.GetSetting(this.LEGACY_USER_SETTING_DEFAULT_CHAT_AGENT_KEY))
+    )?.trim() ?? '';
+    if (!raw || !IsValidUUID(raw)) {
+      return null;
+    }
+    const aiEngine = AIEngineBase.GetProviderInstance<AIEngineBase>(this.ProviderToUse, AIEngineBase) as AIEngineBase;
+    const agent = aiEngine.GetAgentByID(raw);
+    if (!agent || agent.Status !== 'Active' || agent.ParentID != null || agent.InstantiationMode === 'Required') {
+      return null;
+    }
+    const user = this.CurrentUser ?? this.ProviderToUse.CurrentUser;
+    if (user && !aiEngine.CanUserRunAgentSync(agent, user)) {
+      return null;
+    }
+    return agent.ID;
+  }
+
+  private refreshDefaultChatAgentId(explicitRawValue?: string | null): void {
+    const nextId = this.resolveDefaultChatAgentId(explicitRawValue);
+    if (nextId !== this.DefaultChatAgentId) {
+      this.DefaultChatAgentId = nextId;
+      this.agentService.ClearConversationManagerCache();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Listens for BaseEntity save/delete/remote-invalidate events on `MJ: User Settings`
+   * (`Conversations.DefaultAgentID` / legacy `chat.defaultAgentId`) and `MJ: AI Agents` /
+   * `MJ: AI Agent Permissions` so updating Default Chat Agent in My Agents or Chat updates open tabs live.
+   */
+  private subscribeToDefaultChatAgentChanges(): void {
+    MJGlobal.Instance.GetEventListener(false)
+      .pipe(
+        filter((event: MJEvent) => {
+          if (
+            event.event !== MJEventType.ComponentEvent ||
+            event.eventCode !== BaseEntity.BaseEventCode ||
+            !event.args
+          ) {
+            return false;
+          }
+          const args = event.args as BaseEntityEvent;
+          const entityName =
+            args.type === 'remote-invalidate'
+              ? args.entityName
+              : args.baseEntity?.EntityInfo?.Name;
+          const norm = entityName?.trim().toLowerCase() ?? '';
+          if (norm === 'mj: user settings') {
+            if (args.type === 'remote-invalidate') {
+              return true;
+            }
+            const settingEntity = args.baseEntity as MJUserSettingEntity | null | undefined;
+            return (
+              settingEntity?.Setting === this.USER_SETTING_DEFAULT_CHAT_AGENT_KEY ||
+              settingEntity?.Setting === this.LEGACY_USER_SETTING_DEFAULT_CHAT_AGENT_KEY
+            );
+          }
+          return norm === 'mj: ai agents' || norm === 'mj: ai agent permissions';
+        }),
+        debounceTime(75),
+        takeUntil(this.destroy$)
+      )
+      .subscribe((event: MJEvent) => {
+        const args = event.args as BaseEntityEvent;
+        if (args.type === 'save' || args.type === 'delete') {
+          const entityName = args.baseEntity?.EntityInfo?.Name?.trim().toLowerCase() ?? '';
+          if (entityName === 'mj: user settings') {
+            const settingEntity = args.baseEntity as MJUserSettingEntity;
+            if (settingEntity.Setting === this.USER_SETTING_DEFAULT_CHAT_AGENT_KEY) {
+              this.refreshDefaultChatAgentId(args.type === 'delete' ? null : (settingEntity.Value ?? null));
+              return;
+            }
+          }
+        }
+        this.refreshDefaultChatAgentId();
+      });
   }
 
   /**
@@ -441,13 +764,19 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   private async loadConversationEntity(conversationId: string | undefined): Promise<void> {
     if (!conversationId) return;
 
-    // Try to get from cache first
-    const conversation = this.engine.GetConversation(conversationId);
-    if (conversation) {
-      this.selectedConversation = conversation;
+    this.ConversationAccessDeniedMessage = null;
+    const cached = this.engine.GetConversation(conversationId);
+    const isOwnedCached = Boolean(
+      cached?.UserID && this.CurrentUser?.ID && UUIDsEqual(cached.UserID, this.CurrentUser.ID),
+    );
+    if (cached && isOwnedCached) {
+      this.SelectedConversation = cached;
       this.updateTabTitle();
+      this.cdr.detectChanges();
+      return;
     }
-    // If not in cache, the chat area component will handle loading it
+
+    await this.loadUnlistedConversation(conversationId, true);
   }
 
   /**
@@ -483,20 +812,29 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     }
     console.log(`[Omnibar→Chat] wrapper: agent param '${agentName}' (req=${requestNonce ?? 'none'}) received — staging composer pre-address`);
     this.lastAppliedAgentParamKey = requestKey;
-    this.isNewUnsavedConversation = true;
-    this.selectedConversationId = null;
-    this.selectedConversation = null;
+    this.IsNewUnsavedConversation = true;
+    this.SelectedConversationId = null;
+    this.SelectedConversation = null;
     // Resolved mention PILL (composerAgentMention) — matching the UX of typing
     // '@agent' and picking from the dropdown; pendingMessage would AUTO-SEND.
-    this.pendingComposerAgentMention = agentName;
+    this.PendingComposerAgentMention = agentName;
     this.cdr.detectChanges();
   }
 
-  public pendingComposerAgentMention: string | null = null;
+  public PendingComposerAgentMention: string | null = null;
+
+  /** @deprecated Use {@link PendingComposerAgentMention}. */
+  public get pendingComposerAgentMention(): string | null {
+    return this.PendingComposerAgentMention;
+  }
+  /** @deprecated Use {@link PendingComposerAgentMention}. */
+  public set pendingComposerAgentMention(value: string | null) {
+    this.PendingComposerAgentMention = value;
+  }
   private lastAppliedAgentParamKey: string | null = null;
 
-  public onComposerAgentMentionConsumed(): void {
-    this.pendingComposerAgentMention = null;
+  public OnComposerAgentMentionConsumed(): void {
+    this.PendingComposerAgentMention = null;
     // Consume-and-clear: drop the agent params from the tab/URL so boots and
     // back/forward can't re-stage the pill. lastAppliedAgentParamKey is
     // intentionally NOT reset — a fresh omnibar re-tag (even of the same agent)
@@ -504,6 +842,11 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     // the OLD key is by definition a stale echo.
     console.log(`[Omnibar→Chat] wrapper: pill applied — clearing agent param from URL`);
     this.clearAgentParamDeferred();
+  }
+
+  /** @deprecated Use {@link OnComposerAgentMentionConsumed}. */
+  public onComposerAgentMentionConsumed(): void {
+    return this.OnComposerAgentMentionConsumed();
   }
 
   /**
@@ -524,49 +867,49 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.applyAgentParam(qp?.['agent'], qp?.['agentReq']);
 
     const search = typeof window !== 'undefined' ? window.location.search : '';
-    const conversationId = resolveDeepLinkParam('conversationId', search, qp, config.conversationId as string);
-    const artifactId = resolveDeepLinkParam('artifactId', search, qp, config.artifactId as string);
+    const conversationId = ResolveDeepLinkParam('conversationId', search, qp, config.conversationId as string);
+    const artifactId = ResolveDeepLinkParam('artifactId', search, qp, config.artifactId as string);
     // Resolved the same URL-first way as artifactId above: pairing a URL artifact with the
     // previous visit's version number would open the wrong version of the right artifact.
-    const rawVersion = resolveDeepLinkParam(
+    const rawVersion = ResolveDeepLinkParam(
       'versionNumber', search, qp, config.versionNumber != null ? String(config.versionNumber) : undefined);
     const versionNumber = rawVersion ? parseInt(rawVersion, 10) : null;
 
     // Set pending artifact if provided
     if (artifactId) {
-      this.pendingArtifactId = artifactId;
-      this.pendingArtifactConversationId = conversationId || null;
-      this.pendingArtifactVersionNumber = versionNumber;
+      this.PendingArtifactId = artifactId;
+      this.PendingArtifactConversationId = conversationId || null;
+      this.PendingArtifactVersionNumber = versionNumber;
     }
 
     // Set conversationId synchronously so child components see it immediately
     if (conversationId) {
-      this.selectedConversationId = conversationId;
+      this.SelectedConversationId = conversationId;
       this.bridge.SetActiveFromWorkspace(conversationId);
-      this.isNewUnsavedConversation = false;
+      this.IsNewUnsavedConversation = false;
       // Load entity asynchronously
       this.loadConversationEntity(conversationId);
     }
 
     const realtimeSessionId = qp?.['realtimeSessionId'] || (config['realtimeSessionId'] as string);
     if (realtimeSessionId) {
-      this.pendingRealtimeSessionId = realtimeSessionId;
+      this.PendingRealtimeSessionId = realtimeSessionId;
       this.applyPendingRealtimeSessionReview();
     }
   }
 
   /** Opens the pending realtime session review once the chat area exists (retries next tick while it renders). */
   private applyPendingRealtimeSessionReview(): void {
-    const sessionId = this.pendingRealtimeSessionId;
+    const sessionId = this.PendingRealtimeSessionId;
     if (!sessionId) {
       return;
     }
-    if (!this.chatArea) {
+    if (!this.ChatArea) {
       setTimeout(() => this.applyPendingRealtimeSessionReview(), 50);
       return;
     }
-    this.pendingRealtimeSessionId = null;
-    void this.chatArea.OpenRealtimeSessionReview(sessionId).then((opened) => {
+    this.PendingRealtimeSessionId = null;
+    void this.ChatArea.OpenRealtimeSessionReview(sessionId).then((opened) => {
       if (!opened) {
         console.warn(`Chat: could not open realtime session review for '${sessionId}'`);
       }
@@ -584,7 +927,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.applyAgentParam(params['agent'], params['agentReq']);
     const realtimeSessionId = params['realtimeSessionId'] || null;
     if (realtimeSessionId) {
-      this.pendingRealtimeSessionId = realtimeSessionId;
+      this.PendingRealtimeSessionId = realtimeSessionId;
       this.applyPendingRealtimeSessionReview();
     }
     const conversationId = params['conversationId'] || null;
@@ -592,17 +935,18 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     const versionNumber = params['versionNumber'] ? parseInt(params['versionNumber'], 10) : null;
 
     // Reflect any artifact intent so the chat area can open it.
-    this.pendingArtifactId = artifactId;
-    this.pendingArtifactConversationId = artifactId ? conversationId : null;
-    this.pendingArtifactVersionNumber = versionNumber;
+    this.PendingArtifactId = artifactId;
+    this.PendingArtifactConversationId = artifactId ? conversationId : null;
+    this.PendingArtifactVersionNumber = versionNumber;
 
-    if (conversationId && conversationId !== this.selectedConversationId) {
+    this.ConversationAccessDeniedMessage = null;
+    if (conversationId && (conversationId !== this.SelectedConversationId || _source === 'deeplink')) {
       // The URL is already the source of truth here — suppress the echo back to it.
       // selectConversation()'s body is synchronous up to its URL-update check, so
       // toggling the flag around the call reliably gates that check.
       const prevSkip = this.skipUrlUpdate;
       this.skipUrlUpdate = true;
-      void this.selectConversation(conversationId);
+      void this.selectConversation(conversationId, true);
       this.skipUrlUpdate = prevSkip;
       this.cdr.detectChanges();
     }
@@ -615,27 +959,74 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   /**
    * Select a conversation by ID - loads the entity and updates local state
    */
-  private async selectConversation(conversationId: string): Promise<void> {
-    this.selectedConversationId = conversationId;
-    this.isNewUnsavedConversation = false;
+  private async selectConversation(conversationId: string, verifyRemote = false): Promise<void> {
+    this.ConversationAccessDeniedMessage = null;
+    this.SelectedConversationId = conversationId;
+    this.IsNewUnsavedConversation = false;
 
     // Keep bridge in sync so other consumers (toast suppression, overlay) know
     // which conversation the workspace is viewing
     this.bridge.SetActiveFromWorkspace(conversationId);
 
-    // Load the conversation entity from data service
+    // Load the conversation entity from the engine's list; non-owned or unlisted deep-linked
+    // conversations must remain unbound until VerifyConversationAccess resolves (fail closed).
     const conversation = this.engine.GetConversation(conversationId);
-    if (conversation) {
-      this.selectedConversation = conversation;
-    } else {
-      // Conversation might not be loaded yet - the chat area will handle loading
-      this.selectedConversation = null;
-    }
+    const isOwnedCached = Boolean(
+      conversation?.UserID && this.CurrentUser?.ID && UUIDsEqual(conversation.UserID, this.CurrentUser.ID),
+    );
+    const hasOtherOwner = Boolean(
+      conversation?.UserID && (!this.CurrentUser?.ID || !UUIDsEqual(conversation.UserID, this.CurrentUser.ID)),
+    );
+    const needsRemoteCheck = !conversation || (verifyRemote && !isOwnedCached) || hasOtherOwner;
+    this.SelectedConversation = needsRemoteCheck ? null : (conversation ?? null);
 
     // Update URL if not skipping
     if (!this.skipUrlUpdate) {
       this.updateUrl();
     }
+
+    if (needsRemoteCheck) {
+      await this.loadUnlistedConversation(conversationId, verifyRemote || hasOtherOwner);
+    }
+  }
+
+  /**
+   * Loads a selected conversation the engine's list does not hold (for example, an explicitly
+   * shared `ParentID` side thread or app-scoped deep link) and verifies access on the server.
+   * If access has been revoked or denied, clears selection and sets {@link ConversationAccessDeniedMessage}.
+   */
+  private async loadUnlistedConversation(conversationId: string, forceVerify = false): Promise<void> {
+    let loaded: MJConversationEntity | null = null;
+    try {
+      const currentUser = this.CurrentUser;
+      if (currentUser && forceVerify && typeof this.engine.VerifyConversationAccess === 'function') {
+        loaded = await this.engine.VerifyConversationAccess(conversationId, currentUser);
+      } else if (currentUser && typeof this.engine.EnsureConversationLoaded === 'function') {
+        loaded = await this.engine.EnsureConversationLoaded(conversationId, currentUser);
+      }
+    } catch {
+      loaded = null;
+    }
+
+    if (!loaded) {
+      if (UUIDsEqual(this.SelectedConversationId, conversationId)) {
+        this.SelectedConversationId = null;
+        this.SelectedConversation = null;
+        this.ConversationAccessDeniedMessage =
+          'You do not have permission to access this conversation. Access may have been revoked by the owner.';
+        this.updateTabTitle();
+        this.cdr.detectChanges();
+      }
+      return;
+    }
+
+    if (!UUIDsEqual(this.SelectedConversationId, conversationId)) {
+      return;
+    }
+    this.ConversationAccessDeniedMessage = null;
+    this.SelectedConversation = loaded;
+    this.updateTabTitle();
+    this.cdr.detectChanges();
   }
 
   /**
@@ -646,17 +1037,17 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     const queryParams: Record<string, string | null> = {};
 
     // Add conversation ID
-    if (this.selectedConversationId) {
-      queryParams['conversationId'] = this.selectedConversationId;
+    if (this.SelectedConversationId) {
+      queryParams['conversationId'] = this.SelectedConversationId;
     } else {
       queryParams['conversationId'] = null;
     }
 
     // Add artifact ID if we have a pending artifact (will be cleared once opened)
-    if (this.pendingArtifactId) {
-      queryParams['artifactId'] = this.pendingArtifactId;
-      if (this.pendingArtifactVersionNumber) {
-        queryParams['versionNumber'] = this.pendingArtifactVersionNumber.toString();
+    if (this.PendingArtifactId) {
+      queryParams['artifactId'] = this.PendingArtifactId;
+      if (this.PendingArtifactVersionNumber) {
+        queryParams['versionNumber'] = this.PendingArtifactVersionNumber.toString();
       }
     } else {
       queryParams['artifactId'] = null;
@@ -678,11 +1069,11 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    * Update the tab/browser title based on the currently selected conversation.
    */
   private updateTabTitle(): void {
-    if (this.isNewUnsavedConversation || !this.selectedConversation) {
+    if (this.IsNewUnsavedConversation || !this.SelectedConversation) {
       this.NotifyDisplayNameChanged('Conversations');
       return;
     }
-    const name = this.selectedConversation.Name;
+    const name = this.SelectedConversation.Name;
     if (name) {
       this.NotifyDisplayNameChanged(name);
     }
@@ -692,8 +1083,13 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   /**
    * Get the environment ID from configuration or use default
    */
-  get environmentId(): string {
+  get EnvironmentId(): string {
     return this.Data?.Configuration?.environmentId || MJEnvironmentEntityExtended.DefaultEnvironmentID;
+  }
+
+  /** @deprecated Use {@link EnvironmentId}. */
+  get environmentId(): string {
+    return this.EnvironmentId;
   }
 
   /**
@@ -724,44 +1120,57 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    * After the list refreshes, also reload messages in the active chat area so any
    * new agent responses are visible without a full page reload.
    */
+  OnRefreshRequested(): void {
+    void this.ChatArea?.reloadMessages();
+  }
+
+  /** @deprecated Use {@link OnRefreshRequested}. */
   onRefreshRequested(): void {
-    void this.chatArea?.reloadMessages();
+    return this.OnRefreshRequested();
   }
 
   /**
    * Handle conversation deletion from the list.
    * If the deleted conversation was selected, navigate to the first remaining conversation.
    */
-  onConversationDeleted(deletedId: string): void {
-    if (this.selectedConversationId === deletedId) {
+  OnConversationDeleted(deletedId: string): void {
+    if (this.SelectedConversationId === deletedId) {
       const remaining = this.engine.Conversations.filter(c => !UUIDsEqual(c.ID, deletedId));
       if (remaining.length > 0) {
         void this.selectConversation(remaining[0].ID);
         this.updateUrl();
       } else {
-        this.selectedConversationId = null;
-        this.selectedConversation = null;
-        this.selectedThreadId = null;
-        this.isNewUnsavedConversation = true;
+        this.SelectedConversationId = null;
+        this.SelectedConversation = null;
+        this.IsNewUnsavedConversation = true;
         this.updateUrl();
       }
     }
   }
 
+  /** @deprecated Use {@link OnConversationDeleted}. */
+  onConversationDeleted(deletedId: string): void {
+    return this.OnConversationDeleted(deletedId);
+  }
+
   /**
    * Handle conversation selection from the list
    */
-  async onConversationSelected(conversationId: string): Promise<void> {
+  async OnConversationSelected(conversationId: string): Promise<void> {
     await this.selectConversation(conversationId);
-    this.selectedThreadId = null; // Clear thread when switching conversations
-    this.isNewUnsavedConversation = false;
+    this.IsNewUnsavedConversation = false;
     this.updateUrl();
     this.updateTabTitle();
 
     // Auto-collapse if mobile OR if sidebar is not pinned
-    if (this.isMobileView || !this.isSidebarPinned) {
-      this.collapseSidebar();
+    if (this.IsMobileView || !this.IsSidebarPinned) {
+      this.CollapseSidebar();
     }
+  }
+
+  /** @deprecated Use {@link OnConversationSelected}. */
+  async onConversationSelected(conversationId: string): Promise<void> {
+    return this.OnConversationSelected(conversationId);
   }
 
   @HostListener('window:resize')
@@ -775,7 +1184,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   @HostListener('document:click', ['$event'])
   onDocumentClick(event: MouseEvent): void {
     // Only handle when sidebar is expanded but unpinned
-    if (this.isSidebarCollapsed || this.isSidebarPinned) {
+    if (this.IsSidebarCollapsed || this.IsSidebarPinned) {
       return;
     }
 
@@ -786,7 +1195,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
     // If click is outside sidebar and expand handle, collapse it
     if (!sidebarElement && !expandHandle) {
-      this.collapseSidebar();
+      this.CollapseSidebar();
     }
   }
 
@@ -794,46 +1203,61 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    * Check if we're in mobile view and handle state accordingly
    */
   private checkMobileView(): void {
-    const wasMobile = this.isMobileView;
-    this.isMobileView = window.innerWidth < 768;
+    const wasMobile = this.IsMobileView;
+    this.IsMobileView = window.innerWidth < 768;
 
-    if (this.isMobileView && !wasMobile) {
+    if (this.IsMobileView && !wasMobile) {
       // Switched to mobile - default to collapsed
-      this.isSidebarCollapsed = true;
+      this.IsSidebarCollapsed = true;
     }
   }
 
   /**
    * Collapse sidebar
    */
+  CollapseSidebar(): void {
+    this.IsSidebarCollapsed = true;
+  }
+
+  /** @deprecated Use {@link CollapseSidebar}. */
   collapseSidebar(): void {
-    this.isSidebarCollapsed = true;
+    return this.CollapseSidebar();
   }
 
   /**
    * Expand sidebar (pinned - stays open until unpinned)
    */
-  expandSidebar(): void {
-    this.isSidebarCollapsed = false;
-    this.isSidebarPinned = true; // Pin it so it stays open
+  ExpandSidebar(): void {
+    this.IsSidebarCollapsed = false;
+    this.IsSidebarPinned = true; // Pin it so it stays open
     this.saveSidebarState();
+  }
+
+  /** @deprecated Use {@link ExpandSidebar}. */
+  expandSidebar(): void {
+    return this.ExpandSidebar();
   }
 
   /**
    * Handle sidebar resize start
    */
-  onSidebarResizeStart(event: MouseEvent): void {
+  OnSidebarResizeStart(event: MouseEvent): void {
     event.preventDefault();
     this.isSidebarResizing = true;
     this.sidebarResizeStartX = event.clientX;
-    this.sidebarResizeStartWidth = this.sidebarWidth;
+    this.sidebarResizeStartWidth = this.SidebarWidth;
 
     // Disable transitions during resize for immediate feedback
-    this.sidebarTransitionsEnabled = false;
+    this.SidebarTransitionsEnabled = false;
 
     // Add event listeners for mousemove and mouseup
     document.addEventListener('mousemove', this.onSidebarResizeMove);
     document.addEventListener('mouseup', this.onSidebarResizeEnd);
+  }
+
+  /** @deprecated Use {@link OnSidebarResizeStart}. */
+  onSidebarResizeStart(event: MouseEvent): void {
+    return this.OnSidebarResizeStart(event);
   }
 
   /**
@@ -846,7 +1270,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     const newWidth = this.sidebarResizeStartWidth + delta;
 
     // Clamp to min/max bounds
-    this.sidebarWidth = Math.max(this.SIDEBAR_MIN_WIDTH, Math.min(this.SIDEBAR_MAX_WIDTH, newWidth));
+    this.SidebarWidth = Math.max(this.SIDEBAR_MIN_WIDTH, Math.min(this.SIDEBAR_MAX_WIDTH, newWidth));
     this.cdr.detectChanges();
   };
 
@@ -859,7 +1283,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     this.isSidebarResizing = false;
 
     // Re-enable transitions for collapse/expand animations
-    this.sidebarTransitionsEnabled = true;
+    this.SidebarTransitionsEnabled = true;
 
     // Remove event listeners
     document.removeEventListener('mousemove', this.onSidebarResizeMove);
@@ -872,18 +1296,28 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   /**
    * Pin sidebar - keep it open after selection
    */
-  pinSidebar(): void {
-    this.isSidebarPinned = true;
+  PinSidebar(): void {
+    this.IsSidebarPinned = true;
     this.saveSidebarState();
+  }
+
+  /** @deprecated Use {@link PinSidebar}. */
+  pinSidebar(): void {
+    return this.PinSidebar();
   }
 
   /**
    * Unpin sidebar - will auto-collapse on next selection
    */
-  unpinSidebar(): void {
-    this.isSidebarPinned = false;
-    this.collapseSidebar();
+  UnpinSidebar(): void {
+    this.IsSidebarPinned = false;
+    this.CollapseSidebar();
     this.saveSidebarState();
+  }
+
+  /** @deprecated Use {@link UnpinSidebar}. */
+  unpinSidebar(): void {
+    return this.UnpinSidebar();
   }
 
   /**
@@ -905,15 +1339,15 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    */
   private async saveSidebarStateToServer(): Promise<void> {
     try {
-      const userId = this.currentUser?.ID;
+      const userId = this.CurrentUser?.ID;
       if (!userId) {
         return;
       }
 
       const stateToSave = {
-        collapsed: this.isSidebarCollapsed,
-        pinned: this.isSidebarPinned,
-        width: this.sidebarWidth
+        collapsed: this.IsSidebarCollapsed,
+        pinned: this.IsSidebarPinned,
+        width: this.SidebarWidth
       };
 
       const engine = UserInfoEngine.Instance;
@@ -942,7 +1376,7 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    */
   private async loadSidebarState(): Promise<void> {
     try {
-      const userId = this.currentUser?.ID;
+      const userId = this.CurrentUser?.ID;
       if (userId) {
         // Load from cached User Settings
         const engine = UserInfoEngine.Instance;
@@ -950,119 +1384,265 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
         if (setting?.Value) {
           const state = JSON.parse(setting.Value);
-          this.isSidebarCollapsed = state.collapsed ?? true;
-          this.isSidebarPinned = state.pinned ?? false;
-          this.sidebarWidth = state.width ?? 300;
+          this.IsSidebarCollapsed = state.collapsed ?? true;
+          this.IsSidebarPinned = state.pinned ?? false;
+          this.SidebarWidth = state.width ?? 300;
           // Clamp width to valid range
-          this.sidebarWidth = Math.max(this.SIDEBAR_MIN_WIDTH, Math.min(this.SIDEBAR_MAX_WIDTH, this.sidebarWidth));
-          this.isSidebarSettingsLoaded = true;
+          this.SidebarWidth = Math.max(this.SIDEBAR_MIN_WIDTH, Math.min(this.SIDEBAR_MAX_WIDTH, this.SidebarWidth));
+          this.IsSidebarSettingsLoaded = true;
           return;
         }
       }
 
       // No saved state found - NEW USER DEFAULT:
       // Start with sidebar collapsed and show new conversation screen
-      this.isSidebarCollapsed = true;
-      this.isSidebarPinned = false;
-      this.sidebarWidth = 300;
-      this.isNewUnsavedConversation = true;
-      this.isSidebarSettingsLoaded = true;
+      this.IsSidebarCollapsed = true;
+      this.IsSidebarPinned = false;
+      this.SidebarWidth = 300;
+      this.IsNewUnsavedConversation = true;
+      this.IsSidebarSettingsLoaded = true;
     } catch (error) {
       console.warn('Failed to load sidebar state:', error);
       // Default to collapsed for new users on error
-      this.isSidebarCollapsed = true;
-      this.isSidebarPinned = false;
-      this.sidebarWidth = 300;
-      this.isSidebarSettingsLoaded = true;
+      this.IsSidebarCollapsed = true;
+      this.IsSidebarPinned = false;
+      this.SidebarWidth = 300;
+      this.IsSidebarSettingsLoaded = true;
     }
   }
 
   /**
    * Handle new conversation request from the list
    */
-  onNewConversationRequested(): void {
-    this.selectedConversationId = null;
-    this.selectedConversation = null;
-    this.selectedThreadId = null;
-    this.isNewUnsavedConversation = true;
+  OnNewConversationRequested(): void {
+    this.SelectedConversationId = null;
+    this.SelectedConversation = null;
+    this.IsNewUnsavedConversation = true;
     this.updateUrl();
     this.NotifyDisplayNameChanged('New Conversation');
 
     // Auto-collapse if mobile OR if sidebar is not pinned
-    if (this.isMobileView || !this.isSidebarPinned) {
-      this.collapseSidebar();
+    if (this.IsMobileView || !this.IsSidebarPinned) {
+      this.CollapseSidebar();
     }
+    this.cdr.detectChanges();
+  }
+
+  /** @deprecated Use {@link OnNewConversationRequested}. */
+  onNewConversationRequested(): void {
+    return this.OnNewConversationRequested();
+  }
+
+  /**
+   * Opens (or lazily creates on the server) the user's durable home conversation for this
+   * agent via `ResolveOrCreateHomeConversation` (Master Plan §6.2 & §6.5), replacing the
+   * legacy client-side guess.
+   */
+  async OnStartChatWithAgent(agent: MJAIAgentEntityExtended): Promise<void> {
+    if (!this.CurrentUser || !this.EnvironmentId) {
+      return;
+    }
+
+    if (this.homeConversationService) {
+      const resolved = await this.homeConversationService.ResolveOrCreateHomeConversation(
+        agent.ID,
+        this.EnvironmentId
+      );
+      if (resolved.Success && resolved.ConversationID) {
+        await this.engine.EnsureConversationLoaded(resolved.ConversationID, this.CurrentUser);
+        await this.OnConversationSelected(resolved.ConversationID);
+        return;
+      }
+    }
+
+    // Fallback when running without GraphQLDataProvider (e.g., offline unit harness)
+    const existing = this.engine.Conversations
+      .filter(
+        (c) =>
+          !c.IsArchived &&
+          c.DefaultAgentID != null &&
+          UUIDsEqual(c.DefaultAgentID, agent.ID)
+      )
+      .sort((a, b) => {
+        const tA = new Date(a.__mj_UpdatedAt ?? a.__mj_CreatedAt ?? 0).getTime();
+        const tB = new Date(b.__mj_UpdatedAt ?? b.__mj_CreatedAt ?? 0).getTime();
+        return tB - tA;
+      })[0];
+
+    if (existing) {
+      await this.OnConversationSelected(existing.ID);
+      return;
+    }
+
+    await this.OnStartNewChatWithAgent(agent);
+  }
+
+  /**
+   * Explicitly creates a brand-new conversation pinned to a personal agent instance
+   * (triggered by the hover '+' action in My Agents or when no existing thread exists).
+   */
+  async OnStartNewChatWithAgent(agent: MJAIAgentEntityExtended): Promise<void> {
+    if (!this.CurrentUser || !this.EnvironmentId) {
+      return;
+    }
+    const conversation = await this.engine.CreateConversation(
+      `Chat with ${agent.Name}`,
+      this.EnvironmentId,
+      this.CurrentUser,
+      undefined,
+      undefined,
+      { defaultAgentId: agent.ID }
+    );
+    if (!conversation) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `Could not start a conversation with ${agent.Name}.`,
+        'error',
+        4000
+      );
+      return;
+    }
+    this.PendingMessageToSend = null;
+    this.PendingAttachmentsToSend = null;
+    this.SelectedConversationId = conversation.ID;
+    this.SelectedConversation = conversation;
+    this.IsNewUnsavedConversation = false;
+    this.bridge.SetActiveFromWorkspace(conversation.ID);
+    this.updateUrl();
+    this.NotifyDisplayNameChanged(conversation.Name || `Chat with ${agent.Name}`);
+    if (this.IsMobileView || !this.IsSidebarPinned) {
+      this.CollapseSidebar();
+    }
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Starts a guided conversational onboarding chat pinned to an instantiable template agent
+   * (e.g., Chief of Staff) so the agent walks the user through minting their personal instance.
+   */
+  async OnStartOnboardingWithTemplate(template: MJAIAgentEntityExtended): Promise<void> {
+    if (!this.CurrentUser || !this.EnvironmentId) {
+      return;
+    }
+    const conversation = await this.engine.CreateConversation(
+      `Set up My ${template.Name}`,
+      this.EnvironmentId,
+      this.CurrentUser,
+      undefined,
+      undefined,
+      { defaultAgentId: template.ID }
+    );
+    if (!conversation) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `Could not start onboarding with ${template.Name}.`,
+        'error',
+        4000
+      );
+      return;
+    }
+    this.PendingMessageToSend = `Hi! Help me personalize and set up my own ${template.Name}.`;
+    this.PendingAttachmentsToSend = null;
+    this.SelectedConversationId = conversation.ID;
+    this.SelectedConversation = conversation;
+    this.IsNewUnsavedConversation = false;
+    this.bridge.SetActiveFromWorkspace(conversation.ID);
+    this.updateUrl();
+    this.NotifyDisplayNameChanged(conversation.Name || `Set up My ${template.Name}`);
+    if (this.IsMobileView || !this.IsSidebarPinned) {
+      this.CollapseSidebar();
+    }
+    this.cdr.detectChanges();
   }
 
   /**
    * Handle conversation created from chat area (after first message in new conversation).
    * The event now includes pending message and attachments for atomic state update.
    */
-  async onConversationCreated(event: {
+  async OnConversationCreated(event: {
     conversation: MJConversationEntity;
     pendingMessage?: string;
     pendingAttachments?: PendingAttachment[];
   }): Promise<void> {
     // Set ALL state atomically before Angular change detection runs
-    this.pendingMessageToSend = event.pendingMessage || null;
-    this.pendingAttachmentsToSend = event.pendingAttachments || null;
-    this.selectedConversationId = event.conversation.ID;
-    this.selectedConversation = event.conversation;
-    this.isNewUnsavedConversation = false;
+    this.PendingMessageToSend = event.pendingMessage || null;
+    this.PendingAttachmentsToSend = event.pendingAttachments || null;
+    this.SelectedConversationId = event.conversation.ID;
+    this.SelectedConversation = event.conversation;
+    this.IsNewUnsavedConversation = false;
     this.bridge.SetActiveFromWorkspace(event.conversation.ID);
     this.updateUrl();
     this.updateTabTitle();
+    this.cdr.detectChanges();
+  }
+
+  /** @deprecated Use {@link OnConversationCreated}. */
+  async onConversationCreated(event: {
+    conversation: MJConversationEntity;
+    pendingMessage?: string;
+    pendingAttachments?: PendingAttachment[];
+  }): Promise<void> {
+    return this.OnConversationCreated(event);
   }
 
   /**
    * Handle conversation rename event
    */
-  onConversationRenamed(event: { conversationId: string; name: string; description: string }): void {
+  OnConversationRenamed(event: { conversationId: string; name: string; description: string }): void {
     // Trigger rename animation in the list
-    this.renamedConversationId = event.conversationId;
+    this.RenamedConversationId = event.conversationId;
 
     // Update tab title with the new name
     if (event.name) {
       this.NotifyDisplayNameChanged(event.name);
     }
 
+    this.cdr.detectChanges();
+
+    if (this.renameAnimationTimeout) {
+      clearTimeout(this.renameAnimationTimeout);
+    }
+
     // Clear the animation trigger after it completes
-    setTimeout(() => {
-      this.renamedConversationId = null;
+    this.renameAnimationTimeout = setTimeout(() => {
+      this.renameAnimationTimeout = null;
+      this.RenamedConversationId = null;
+      this.cdr.detectChanges();
     }, 1500);
   }
 
-  /**
-   * Handle thread opened event
-   */
-  onThreadOpened(threadId: string): void {
-    this.selectedThreadId = threadId;
-  }
-
-  /**
-   * Handle thread closed event
-   */
-  onThreadClosed(): void {
-    this.selectedThreadId = null;
+  /** @deprecated Use {@link OnConversationRenamed}. */
+  onConversationRenamed(event: { conversationId: string; name: string; description: string }): void {
+    return this.OnConversationRenamed(event);
   }
 
   /**
    * Handle pending artifact consumed event
    */
-  onPendingArtifactConsumed(): void {
-    this.pendingArtifactId = null;
-    this.pendingArtifactConversationId = null;
-    this.pendingArtifactVersionNumber = null;
+  OnPendingArtifactConsumed(): void {
+    this.PendingArtifactId = null;
+    this.PendingArtifactConversationId = null;
+    this.PendingArtifactVersionNumber = null;
     // Update URL to remove artifact params
     this.updateUrl();
+    this.cdr.detectChanges();
+  }
+
+  /** @deprecated Use {@link OnPendingArtifactConsumed}. */
+  onPendingArtifactConsumed(): void {
+    return this.OnPendingArtifactConsumed();
   }
 
   /**
    * Handle pending message consumed event
    */
+  OnPendingMessageConsumed(): void {
+    this.PendingMessageToSend = null;
+    this.PendingAttachmentsToSend = null;
+    this.cdr.detectChanges();
+  }
+
+  /** @deprecated Use {@link OnPendingMessageConsumed}. */
   onPendingMessageConsumed(): void {
-    this.pendingMessageToSend = null;
-    this.pendingAttachmentsToSend = null;
+    return this.OnPendingMessageConsumed();
   }
 
   /**
@@ -1070,89 +1650,529 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    * @deprecated Use onConversationCreated with pendingMessage instead - this is kept for backwards compatibility.
    */
   onPendingMessageRequested(event: {text: string; attachments: PendingAttachment[]}): void {
-    this.pendingMessageToSend = event.text;
-    this.pendingAttachmentsToSend = event.attachments || null;
+    this.PendingMessageToSend = event.text;
+    this.PendingAttachmentsToSend = event.attachments || null;
   }
 
   /**
    * Handle navigation request from artifact viewer panel within the chat area.
    * Converts the link event to a generic navigation request and uses NavigationService.
    */
+  OnArtifactLinkClicked(event: {
+    type: 'conversation' | 'collection';
+    id: string;
+    artifactId?: string;
+    versionNumber?: number;
+  }): void {
+    if (event.type === 'collection') {
+      const queryParams: Record<string, string> = { collectionId: event.id };
+      if (event.artifactId) {
+        queryParams['artifactId'] = event.artifactId;
+        if (event.versionNumber) {
+          queryParams['version'] = String(event.versionNumber);
+        }
+      }
+      void this.navigateToDriverClassOrFallback(
+        ['LibraryResource', 'ChatCollectionsResource'],
+        'Library',
+        queryParams,
+        'Collections',
+      );
+      return;
+    }
+
+    // Build configuration params to pass to the Conversations resource
+    const params: Record<string, string | number> = { conversationId: event.id };
+    const queryParams: Record<string, string> = { conversationId: event.id };
+    if (event.artifactId) {
+      params['artifactId'] = event.artifactId;
+      queryParams['artifactId'] = event.artifactId;
+      if (event.versionNumber) {
+        params['versionNumber'] = event.versionNumber;
+        queryParams['version'] = String(event.versionNumber);
+      }
+    }
+
+    void this.navigationService.OpenNavItemByName('Conversations', params, undefined, { queryParams });
+  }
+
+  /** @deprecated Use {@link OnArtifactLinkClicked}. */
   onArtifactLinkClicked(event: {
     type: 'conversation' | 'collection';
     id: string;
     artifactId?: string;
     versionNumber?: number;
   }): void {
-    // Map the link type to the nav item name
-    const navItemName = event.type === 'conversation' ? 'Conversations' : 'Collections';
-
-    // Build configuration params to pass to the target resource
-    const params: Record<string, unknown> = {};
-    if (event.type === 'conversation') {
-      params['conversationId'] = event.id;
-    } else {
-      params['collectionId'] = event.id;
-    }
-
-    // Include artifact info so destination can open it
-    if (event.artifactId) {
-      params['artifactId'] = event.artifactId;
-      if (event.versionNumber) {
-        params['versionNumber'] = event.versionNumber;
-      }
-    }
-
-    // Navigate using the generic nav item method
-    this.navigationService.OpenNavItemByName(navItemName, params);
+    return this.OnArtifactLinkClicked(event);
   }
 
   /**
    * Handle entity record open request from chat area (from React component grids).
    * Uses NavigationService to open the record in a new tab.
    */
-  onOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
+  OnOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
     this.navigationService.OpenEntityRecord(event.entityName, event.compositeKey);
   }
 
+  // ========================================
+  // CROSS-ENTITY SEARCH PANEL
+  // ========================================
+
+  /** Whether the cross-entity search panel is open. */
+  public IsSearchPanelOpen = false;
+
+  /** Term the panel opens with, handed over from the conversation list's own filter. */
+  public SearchSeedQuery = '';
+
   /**
-   * Handle navigation request from artifact viewer plugins.
-   * Opens the target nav item (switching apps if needed) then applies query params to the URL.
+   * Open the cross-entity search panel, carrying over the term the user had already typed
+   * into the conversation list's filter so they do not retype it.
    */
-  async onNavigationRequest(event: NavigationRequest): Promise<void> {
-    const appId = event.appName ? this.resolveAppId(event.appName) : undefined;
-    await this.navigationService.OpenNavItemByName(event.navItemName, undefined, appId, {
-      queryParams: event.queryParams
-    });
+  OpenSearch(query: string = ''): void {
+    this.SearchSeedQuery = query;
+    this.IsSearchPanelOpen = true;
+  }
+
+  /** Close the cross-entity search panel. */
+  CloseSearch(): void {
+    this.IsSearchPanelOpen = false;
   }
 
   /**
-   * Resolve an application name to its ID.
+   * Route a search result to the right Explorer surface.
+   *
+   * Explorer renders each chat surface as a separate resource, so results for another
+   * surface go through NavigationService. Conversations and messages resolve to a
+   * conversation, which this component owns, so they are selected in place; a message then
+   * opens on its branch at its sequence.
    */
-  private resolveAppId(appName: string): string | undefined {
+  OnSearchResultSelected(result: SearchResult): void {
+    this.CloseSearch();
+
+    const route = ResolveChatSearchRoute(result);
+    switch (route?.Kind) {
+      case 'conversation':
+        void this.OnConversationSelected(route.ConversationId);
+        break;
+      case 'message':
+        this.openMessageResult(route.ConversationId, route.BranchId, route.Sequence)
+          .catch((error: Error | string) => console.error('Failed to open the message from search:', error));
+        break;
+      case 'artifact':
+        this.navigationService.OpenArtifact(route.ArtifactId, route.Title);
+        break;
+      case 'nav-item':
+        if (route.NavItemName === 'Library' || route.NavItemName === 'Collections') {
+          void this.navigateToDriverClassOrFallback(
+            ['LibraryResource', 'ChatCollectionsResource'],
+            'Library',
+            route.Configuration,
+            'Collections',
+          );
+        } else if (route.NavItemName === 'Agent Activity') {
+          void this.navigateToDriverClassOrFallback(
+            ['ChatTasksResource'],
+            'Agent Activity',
+            route.Configuration,
+            'Tasks',
+          );
+        } else {
+          void this.navigationService.OpenNavItemByName(route.NavItemName, route.Configuration);
+        }
+        break;
+    }
+  }
+
+  /**
+   * Resolves a destination application and nav item across `appManager.Applications` (falling back
+   * to `ProviderToUse.Applications`) by `DriverClass` so `Library`, `Collections`, and
+   * `Agent Activity` navigation never depends on hardcoded application names.
+   */
+  private async navigateToDriverClassOrFallback(
+    driverClasses: readonly string[],
+    fallbackNavItemName: string,
+    queryParams: Record<string, string>,
+    legacyFallbackNavItemName?: string,
+  ): Promise<void> {
+    const resolved = await this.resolveNavTargetByDriverClass(driverClasses);
+    if (resolved) {
+      await this.navigationService.SwitchToApp(resolved.AppId, resolved.NavLabel, queryParams);
+      return;
+    }
+
+    const tabId = await this.navigationService.OpenNavItemByName(
+      fallbackNavItemName,
+      queryParams,
+      undefined,
+      { queryParams },
+    );
+    if (!tabId && legacyFallbackNavItemName) {
+      await this.navigationService.OpenNavItemByName(
+        legacyFallbackNavItemName,
+        queryParams,
+        undefined,
+        { queryParams },
+      );
+    }
+  }
+
+  private async resolveNavTargetByDriverClass(
+    driverClasses: readonly string[],
+  ): Promise<{ AppId: string; NavLabel: string } | null> {
+    const manager = this.navigationService?.AppManager;
+
+    if (manager) {
+      const activeApps: BaseApplication[] =
+        typeof manager.GetAllApps === 'function' && manager.GetAllApps().length > 0
+          ? manager.GetAllApps()
+          : manager.Applications
+            ? await firstValueFrom(manager.Applications).catch(() => [])
+            : [];
+
+      if (activeApps.length > 0) {
+        const navLists = await Promise.all(
+          activeApps.map(async (app) => ({
+            app,
+            items: await app.GetNavItems().catch(() => []),
+          })),
+        );
+
+        for (const driverClass of driverClasses) {
+          for (const entry of navLists) {
+            const match = entry.items.find(
+              (item) =>
+                item.DriverClass === driverClass && (item.Status ?? 'Active') === 'Active',
+            );
+            if (match?.Label) {
+              return { AppId: entry.app.ID, NavLabel: match.Label };
+            }
+          }
+        }
+        return null;
+      }
+    }
+
+    // Fallback when appManager is not attached in isolated harnesses
+    const apps = this.ProviderToUse?.Applications ?? [];
+    for (const driverClass of driverClasses) {
+      for (const app of apps) {
+        if ((app.Status ?? 'Active') !== 'Active' || !app.DefaultNavItems) {
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(app.DefaultNavItems) as Array<{
+            Label?: string;
+            DriverClass?: string;
+            Status?: string;
+          }>;
+          const match = parsed.find(
+            (item) =>
+              item.DriverClass === driverClass && (item.Status ?? 'Active') === 'Active',
+          );
+          if (match?.Label) {
+            return { AppId: app.ID, NavLabel: match.Label };
+          }
+        } catch {
+          // Ignore malformed DefaultNavItems JSON
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Selects the message's conversation, renders it into the chat area, then has the chat area
+   * switch to the message's branch and scroll to it.
+   */
+  private async openMessageResult(conversationId: string, branchId: string | null, sequence: number): Promise<void> {
+    await this.OnConversationSelected(conversationId);
+    this.cdr.detectChanges();
+    await this.ChatArea?.OpenMessage(conversationId, branchId, sequence);
+  }
+
+  /** @deprecated Use {@link OnOpenEntityRecord}. */
+  onOpenEntityRecord(event: {entityName: string; compositeKey: CompositeKey}): void {
+    return this.OnOpenEntityRecord(event);
+  }
+
+  /**
+   * Handle navigation request from artifact viewer plugins or actionable commands.
+   * Opens the requested artifact in its own tab, or the target nav item or application (switching apps
+   * if needed) then applies query params to the URL.
+   */
+  async OnNavigationRequest(event: NavigationRequest): Promise<void> {
+    if (event.ArtifactID) {
+      this.navigationService.OpenArtifact(event.ArtifactID, event.ArtifactName);
+      return;
+    }
+    const appId = event.appName ? this.resolveAppId(event.appName) : undefined;
+    if (appId && (!event.navItemName || this.normalizeNavToken(event.navItemName) === this.normalizeNavToken(event.appName))) {
+      await this.navigationService.SwitchToApp(appId, undefined, event.queryParams);
+      return;
+    }
+    const resolvedNavName = appId && event.navItemName
+      ? (this.resolveNavItemLabelInApp(appId, event.navItemName) ?? event.navItemName)
+      : event.navItemName;
+    const tabId = await this.navigationService.OpenNavItemByName(resolvedNavName, undefined, appId, {
+      queryParams: event.queryParams
+    });
+    if (!tabId && appId) {
+      await this.navigationService.SwitchToApp(appId, resolvedNavName || undefined, event.queryParams);
+    }
+  }
+
+  /** @deprecated Use {@link OnNavigationRequest}. */
+  async onNavigationRequest(event: NavigationRequest): Promise<void> {
+    return this.OnNavigationRequest(event);
+  }
+
+  private normalizeNavToken(value: string | null | undefined): string {
+    return String(value ?? '')
+      .toLowerCase()
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private stripActionVerbPrefix(label: string | null | undefined): string {
+    return String(label ?? '')
+      .replace(/^(open|view|go\s+to|launch|show|explore)\s+/i, '')
+      .trim();
+  }
+
+  /**
+   * Resolve an application name, URL slug/path, or UUID to its ID.
+   */
+  private resolveAppId(appNameOrId: string): string | undefined {
+    const raw = String(appNameOrId ?? '').trim();
+    if (!raw) {
+      return undefined;
+    }
     const md = this.ProviderToUse;
-    const apps = md.Applications;
-    const app = apps.find(a => a.Name.toLowerCase() === appName.toLowerCase());
+    const apps = md.Applications || [];
+    const lower = raw.toLowerCase();
+    const normalized = this.normalizeNavToken(raw);
+    const app = apps.find(a =>
+      UUIDsEqual(a.ID, raw) ||
+      a.Name?.toLowerCase() === lower ||
+      a.Path?.toLowerCase() === lower ||
+      this.normalizeNavToken(a.Name) === normalized ||
+      this.normalizeNavToken(a.Path) === normalized
+    );
     return app?.ID;
   }
 
   /**
-   * Handle actionable commands that require app-specific navigation (open:resource).
-   * open:url commands are already handled directly by UICommandHandlerService.
+   * Resolves a nav item label inside a specific application's DefaultNavItems by case/slug-insensitive match.
    */
-  private handleActionableCommand(command: ActionableCommand): void {
+  private resolveNavItemLabelInApp(appId: string, navItemTarget: string): string | undefined {
+    const raw = String(navItemTarget ?? '').trim();
+    if (!raw) {
+      return undefined;
+    }
+    const app = (this.ProviderToUse.Applications || []).find(a => UUIDsEqual(a.ID, appId));
+    if (!app?.DefaultNavItems) {
+      return undefined;
+    }
+    try {
+      const items = JSON.parse(app.DefaultNavItems) as Array<{ Label?: string; Route?: string }>;
+      const normalized = this.normalizeNavToken(raw);
+      const matched = items.find(item =>
+        this.normalizeNavToken(item.Label) === normalized ||
+        this.normalizeNavToken(item.Route) === normalized
+      );
+      return matched?.Label;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private toQueryParamsRecord(params?: OpenResourceCommand['parameters']): Record<string, string> | undefined {
+    if (!params || Object.keys(params).length === 0) {
+      return undefined;
+    }
+    const result: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params)) {
+      if (v != null) {
+        result[k] = String(v);
+      }
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+  }
+
+  /**
+   * Navigates to an Application or NavItem referenced by an `open:resource` command,
+   * matching by ID, Name, URL Path slug (e.g. `"data-explorer"` -> `"Data Explorer"`),
+   * or NavItem label across applications.
+   */
+  private async handleAppOrNavItemCommand(command: OpenResourceCommand): Promise<void> {
+    const queryParams = this.toQueryParamsRecord(command.parameters);
+    const rt = (command.resourceType ?? '').trim().toLowerCase();
+    const strippedLabel = this.stripActionVerbPrefix(command.label);
+
+    // 1. Try resolving as an Application directly
+    const appCandidates = rt === 'navitem'
+      ? [command.entityName, command.resourceId, strippedLabel]
+      : [command.resourceId, command.entityName, strippedLabel];
+
+    for (const candidate of appCandidates) {
+      if (!candidate) continue;
+      const appId = this.resolveAppId(candidate);
+      if (appId) {
+        const navHint = rt === 'navitem' ? command.resourceId : command.entityName;
+        const resolvedNavLabel = navHint ? this.resolveNavItemLabelInApp(appId, navHint) : undefined;
+        await this.navigationService.SwitchToApp(appId, resolvedNavLabel, queryParams);
+        return;
+      }
+    }
+
+    // 2. Search across all applications' DefaultNavItems for a matching NavItem label or route slug
+    const navCandidates = [command.resourceId, command.entityName, strippedLabel].filter(
+      (c): c is string => !!c && c.trim().length > 0
+    );
+    for (const candidate of navCandidates) {
+      for (const app of this.ProviderToUse.Applications || []) {
+        const matchedLabel = this.resolveNavItemLabelInApp(app.ID, candidate);
+        if (matchedLabel) {
+          await this.navigationService.SwitchToApp(app.ID, matchedLabel, queryParams);
+          return;
+        }
+      }
+    }
+
+    // 3. Fallback to OpenNavItemByName in the active app
+    for (const candidate of navCandidates) {
+      const tabId = await this.navigationService.OpenNavItemByName(
+        candidate,
+        command.parameters,
+        undefined,
+        queryParams ? { queryParams } : undefined
+      );
+      if (tabId) {
+        return;
+      }
+    }
+
+    MJNotificationService.Instance?.CreateSimpleNotification(
+      `Unable to open "${command.label || command.resourceId}": destination was not found.`,
+      'info',
+      4000
+    );
+  }
+
+  /**
+   * Handle actionable commands that require app-specific navigation (open:resource, and the
+   * compose:email over-length fallback). open:url commands are already handled directly by
+   * UICommandHandlerService.
+   */
+  private handleActionableCommand(request: ActionableCommandRequest): void {
+    const command = request.command;
     if (command.type === 'open:resource') {
       const resourceCommand = command as OpenResourceCommand;
-      if (resourceCommand.resourceType === 'Record') {
+      const rt = (resourceCommand.resourceType ?? '').trim().toLowerCase();
+      if (rt === 'record') {
         // Record opens are emitted as openEntityRecord from mj-conversation-chat-area
         // (composite-key aware). Handling them here too would open the record twice.
         return;
-      } else if (resourceCommand.resourceType === 'Report' || resourceCommand.resourceType === 'Dashboard') {
-        // Reports and dashboards from agents are stored as conversation artifacts.
-        // Find the most recent artifact in the active conversation and open it.
-        this.openMostRecentArtifact();
       }
+      const resourceId = resourceCommand.resourceId;
+      if (rt === 'artifact' || rt === 'file') {
+        if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
+          return;
+        }
+        if (resourceId && IsValidUUID(resourceId)) {
+          this.navigationService.OpenArtifact(resourceId, resourceCommand.label);
+          return;
+        }
+        this.openMostRecentArtifact();
+        return;
+      }
+      if (rt === 'report' || rt === 'dashboard') {
+        if (this.ChatArea?.OpenConversationArtifactForCommand(resourceCommand)) {
+          return;
+        }
+        if (rt === 'dashboard' && resourceId && IsValidUUID(resourceId)) {
+          this.navigationService.OpenDashboard(resourceId, resourceCommand.label || 'Dashboard');
+          return;
+        }
+        this.openMostRecentArtifact();
+        return;
+      }
+      if (rt === 'app' || rt === 'navitem') {
+        void this.handleAppOrNavItemCommand(resourceCommand);
+        return;
+      }
+      if (rt === 'view') {
+        if (resourceId && IsValidUUID(resourceId)) {
+          this.navigationService.OpenView(resourceId, resourceCommand.label || 'View');
+        } else if (resourceCommand.entityName) {
+          const extraFilter = typeof resourceCommand.parameters?.['ExtraFilter'] === 'string'
+            ? resourceCommand.parameters['ExtraFilter']
+            : undefined;
+          this.navigationService.OpenDynamicView(resourceCommand.entityName, extraFilter);
+        } else {
+          void this.handleAppOrNavItemCommand(resourceCommand);
+        }
+        return;
+      }
+      if (rt === 'query') {
+        if (resourceId && IsValidUUID(resourceId)) {
+          this.navigationService.OpenQuery(resourceId, resourceCommand.label || 'Query');
+        } else {
+          void this.handleAppOrNavItemCommand(resourceCommand);
+        }
+        return;
+      }
+      if (rt === 'search') {
+        const query = String(
+          resourceCommand.resourceId ||
+          resourceCommand.parameters?.['query'] ||
+          this.stripActionVerbPrefix(resourceCommand.label) ||
+          ''
+        ).trim();
+        if (query) {
+          this.navigationService.OpenSearch(query);
+        }
+        return;
+      }
+      if (rt === 'form') {
+        if (resourceCommand.entityName) {
+          this.navigationService.OpenNewEntityRecord(resourceCommand.entityName, {
+            newRecordValues: resourceCommand.parameters
+          });
+        } else {
+          void this.handleAppOrNavItemCommand(resourceCommand);
+        }
+        return;
+      }
+      // Fallback for any unrecognized open:resource type
+      void this.handleAppOrNavItemCommand(resourceCommand);
+    } else if (command.type === 'compose:email') {
+      // The service handles compose:email directly whenever the draft fits in a mailto: URL, so
+      // reaching here means it did NOT fit. Opening the mail client would hand the user a draft
+      // with the body silently truncated, so the service declined and handed it to us instead —
+      // our job is to show the full draft, which lives in the artifact.
+      this.openComposeEmailDraft(command, request.DraftCopiedToClipboard === true);
     }
+  }
+
+  /**
+   * The compose:email over-length fallback: open the draft artifact and tell the user why their
+   * mail client did not open.
+   *
+   * With no artifactId (it is optional) the conversation's latest artifact opens, since for a
+   * single-artifact turn that IS the draft. A stated artifactId that is not loaded opens nothing:
+   * a different artifact would be passed off as the draft. Every outcome, including "nothing to
+   * open", ends in one notification, so the button never does nothing visible.
+   */
+  private openComposeEmailDraft(command: ComposeEmailCommand, copiedToClipboard: boolean): void {
+    const target = ResolveComposeEmailDraft(this.ChatArea?.ArtifactsByDetailId.values() ?? [], command.artifactId);
+    if (this.ChatArea && (target.Kind === 'stated' || target.Kind === 'most-recent')) {
+      void this.ChatArea.OnArtifactClicked({ artifactId: target.Artifact.ArtifactId, versionId: target.Artifact.ArtifactVersionId });
+    }
+    const notice = BuildComposeEmailFallbackNotice(target, copiedToClipboard);
+    // Longer than the default: the notice is two sentences and explains a changed clipboard.
+    MJNotificationService.Instance?.CreateSimpleNotification(notice.Message, notice.Style, 7000);
   }
 
   /**
@@ -1161,10 +2181,10 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
    * the resourceId is an agent-internal ID, not a database artifact ID.
    */
   private openMostRecentArtifact(): void {
-    if (!this.chatArea) return;
+    if (!this.ChatArea) return;
 
     // Find the last artifact across all messages
-    const artifactMap = this.chatArea.artifactsByDetailId;
+    const artifactMap = this.ChatArea.artifactsByDetailId;
     let latestArtifact: { artifactId: string; versionId?: string } | null = null;
     for (const artifacts of artifactMap.values()) {
       if (artifacts.length > 0) {
@@ -1177,9 +2197,14 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     }
 
     if (latestArtifact) {
-      this.chatArea.onArtifactClicked(latestArtifact);
+      this.ChatArea.onArtifactClicked(latestArtifact);
     } else {
       console.warn('No artifacts found in conversation to open for Report/Dashboard command');
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        'No artifact found in this conversation to open.',
+        'info',
+        3500
+      );
     }
   }
 }

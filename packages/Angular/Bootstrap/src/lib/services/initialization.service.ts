@@ -8,13 +8,22 @@
  * - System validation
  */
 
-import { Injectable, Inject } from '@angular/core';
+import { Injectable, Inject, NgZone, Optional } from '@angular/core';
 import { Router } from '@angular/router';
 import { Metadata } from '@memberjunction/core';
-import { setupGraphQLClient, GraphQLProviderConfigData, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { GraphQLProviderConfigData, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import { SetupAngularGraphQLClient } from '@memberjunction/ng-shared-generic';
 import { MJAuthBase, StandardUserInfo, AuthErrorType } from '@memberjunction/ng-auth-services';
 import { SharedService } from '@memberjunction/ng-shared';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT, MJStartupValidationService, MJ_STARTUP_VALIDATION } from '../bootstrap.types';
+
+/**
+ * The server's permission error for a user who cannot read their own roles. The entity is named
+ * `MJ: User Roles` since v5 (older servers say `User Roles`). SetupGraphQLClient appends it to its
+ * own message when the boot's metadata download fails for that reason (#4887). Intentionally
+ * duplicated in the Explorer WorkspaceInitializerService, which classifies the same boot error.
+ */
+const NO_USER_ROLES_PERMISSION_TEXT = /does not have read permissions on (MJ: )?User Roles/;
 
 export interface InitializationResult {
   success: boolean;
@@ -32,13 +41,14 @@ export class MJInitializationService {
   constructor(
     private router: Router,
     private authBase: MJAuthBase,
-    @Inject(MJ_STARTUP_VALIDATION) private startupValidationService: MJStartupValidationService | null
+    @Inject(MJ_STARTUP_VALIDATION) private startupValidationService: MJStartupValidationService | null,
+    @Optional() private ngZone?: NgZone
   ) {}
 
   /**
    * Initialize GraphQL client with authentication token and refresh callback
    */
-  async initializeGraphQL(token: string, environment: MJEnvironmentConfig): Promise<void> {
+  async InitializeGraphQL(token: string, environment: MJEnvironmentConfig): Promise<void> {
     const url: string = environment.GRAPHQL_URI;
     const wsurl: string = environment.GRAPHQL_WS_URI;
 
@@ -55,7 +65,7 @@ export class MJInitializationService {
       environment.MJ_CORE_SCHEMA_NAME
     );
 
-    await setupGraphQLClient(config);
+    await SetupAngularGraphQLClient(config, this.ngZone);
     const end = Date.now();
     console.log(`✓ GraphQL Client Setup Complete: ${end - start}ms`);
 
@@ -66,10 +76,15 @@ export class MJInitializationService {
     }
   }
 
+  /** @deprecated Use {@link InitializeGraphQL}. */
+  async initializeGraphQL(token: string, environment: MJEnvironmentConfig): Promise<void> {
+    return this.InitializeGraphQL(token, environment);
+  }
+
   /**
    * Refresh shared data and validate user access
    */
-  async validateUserAccess(): Promise<InitializationResult> {
+  async ValidateUserAccess(): Promise<InitializationResult> {
     await SharedService.RefreshData(true);
 
     const md = new Metadata(); // global-provider-ok: app bootstrap — runs once during initialization to validate the default provider's CurrentUser
@@ -87,10 +102,15 @@ export class MJInitializationService {
     return { success: true };
   }
 
+  /** @deprecated Use {@link ValidateUserAccess}. */
+  async validateUserAccess(): Promise<InitializationResult> {
+    return this.ValidateUserAccess();
+  }
+
   /**
    * Run startup validation checks (if validation service is provided)
    */
-  runValidationChecks(): void {
+  RunValidationChecks(): void {
     if (!this.startupValidationService) {
       return; // No validation service provided
     }
@@ -101,28 +121,35 @@ export class MJInitializationService {
     }, 500);
   }
 
+  /** @deprecated Use {@link RunValidationChecks}. */
+  runValidationChecks(): void {
+    return this.RunValidationChecks();
+  }
+
   /**
-   * Navigate to initial route after successful login
+   * Navigate to the initial route after a successful login. A deep link is replayed
+   * through the router; a bare `/` is left to the router's default route (the Home app).
+   *
+   * @param _document No longer used; kept so existing callers (`AuthShellComponent`) and
+   *                  the deprecated alias keep compiling.
    */
-  navigateToInitialRoute(initialPath: string, document: Document): void {
+  NavigateToInitialRoute(initialPath: string, _document: Document): void {
     localStorage.removeItem('jwt-retry-ts');
 
-    if (initialPath === '/') {
-      // Use first nav item instead
-      setTimeout(() => {
-        // Find the KendoDrawer element and simulate a click for the first item
-        const drawerElement = document.querySelector('li.k-drawer-item.k-level-0') as any;
-        if (drawerElement) drawerElement.click();
-      }, 10); // Wait for the drawer to finish render
-    } else {
+    if (initialPath !== '/') {
       this.router.navigateByUrl(initialPath, { replaceUrl: true });
     }
+  }
+
+  /** @deprecated Use {@link NavigateToInitialRoute}. */
+  navigateToInitialRoute(initialPath: string, document: Document): void {
+    return this.NavigateToInitialRoute(initialPath, document);
   }
 
   /**
    * Check if error is related to missing user roles
    */
-  isNoUserRolesError(err: any): boolean {
+  IsNoUserRolesError(err: any): boolean {
     try {
       if (!err || typeof err !== 'object') return false;
 
@@ -130,7 +157,7 @@ export class MJInitializationService {
       if (err.response && Array.isArray(err.response.errors)) {
         return err.response.errors.some((e: any) =>
           e && e.message && typeof e.message === 'string' &&
-          e.message.includes('does not have read permissions on User Roles')
+          NO_USER_ROLES_PERMISSION_TEXT.test(e.message)
         );
       }
 
@@ -145,13 +172,13 @@ export class MJInitializationService {
       // Check for error message directly on the error object
       if (err.message && typeof err.message === 'string') {
         const message = err.message;
-        return message.includes('does not have read permissions on User Roles') ||
+        return NO_USER_ROLES_PERMISSION_TEXT.test(message) ||
                message.includes("Cannot read properties of undefined (reading 'ResourceTypes')");
       }
 
       // Check for nested error object
       if (err.error && typeof err.error === 'object') {
-        return this.isNoUserRolesError(err.error);
+        return this.IsNoUserRolesError(err.error);
       }
 
       return false;
@@ -161,10 +188,15 @@ export class MJInitializationService {
     }
   }
 
+  /** @deprecated Use {@link IsNoUserRolesError}. */
+  isNoUserRolesError(err: any): boolean {
+    return this.IsNoUserRolesError(err);
+  }
+
   /**
    * Handle no roles error by showing validation banner (if validation service is provided)
    */
-  handleNoRolesError(): InitializationResult {
+  HandleNoRolesError(): InitializationResult {
     this.startupValidationService?.addNoRolesValidationIssue();
 
     return {
@@ -177,10 +209,15 @@ export class MJInitializationService {
     };
   }
 
+  /** @deprecated Use {@link HandleNoRolesError}. */
+  handleNoRolesError(): InitializationResult {
+    return this.HandleNoRolesError();
+  }
+
   /**
    * Handle authentication retry logic
    */
-  async handleAuthRetry(err: any): Promise<boolean> {
+  async HandleAuthRetry(err: any): Promise<boolean> {
     const retryKey = 'auth-retry-dt';
     const lastRetryDateTime = localStorage.getItem(retryKey);
     const yesterday = +new Date(Date.now() - 1 * 24 * 60 * 60 * 1000);
@@ -199,10 +236,15 @@ export class MJInitializationService {
     return false;
   }
 
+  /** @deprecated Use {@link HandleAuthRetry}. */
+  async handleAuthRetry(err: any): Promise<boolean> {
+    return this.HandleAuthRetry(err);
+  }
+
   /**
    * Get auth error message for display
    */
-  getAuthErrorMessage(err: unknown): string {
+  GetAuthErrorMessage(err: unknown): string {
     const authError = this.authBase.classifyError(err);
 
     switch (authError.type) {
@@ -214,5 +256,10 @@ export class MJInitializationService {
       default:
         return authError.userMessage || "Welcome back! Please log in to your account.";
     }
+  }
+
+  /** @deprecated Use {@link GetAuthErrorMessage}. */
+  getAuthErrorMessage(err: unknown): string {
+    return this.GetAuthErrorMessage(err);
   }
 }

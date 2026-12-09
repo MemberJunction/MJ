@@ -1,6 +1,8 @@
 import { Injectable } from '@angular/core';
 import { IMetadataProvider, Metadata, RunView, UserInfo } from '@memberjunction/core';
-import { MJListEntity, MJListDetailEntity, MJListCategoryEntity } from '@memberjunction/core-entities';
+import { MJListEntity, MJListCategoryEntity } from '@memberjunction/core-entities';
+import type { ApplyResult } from '@memberjunction/lists-base';
+import { MJLruCache } from '@memberjunction/global';
 import { BehaviorSubject, Observable } from 'rxjs';
 import {
   ListItemViewModel,
@@ -8,6 +10,7 @@ import {
   RecordMembershipInfo,
   CreateListConfig
 } from '../models/list-management.models';
+import { CreateListsClient } from '../utils/list-member-changes';
 
 interface CacheEntry<T> {
   data: T;
@@ -30,11 +33,21 @@ export class ListManagementService {
   // Cache storage
   private listCache = new Map<string, CacheEntry<MJListEntity[]>>();
   private categoryCache: CacheEntry<MJListCategoryEntity[]> | null = null;
-  private membershipCache = new Map<string, CacheEntry<Map<string, string[]>>>();
+  /** Bounded: keyed by entity + record-ID set, so unbounded browsing would otherwise grow it all session. */
+  private membershipCache = new MJLruCache<string, CacheEntry<Map<string, string[]>>>({ maxSize: 50, ttlMs: this.CACHE_TTL_MS });
 
   // Loading state subjects
   private loadingSubject = new BehaviorSubject<boolean>(false);
-  public loading$: Observable<boolean> = this.loadingSubject.asObservable();
+  public Loading$: Observable<boolean> = this.loadingSubject.asObservable();
+
+  /** @deprecated Use {@link Loading$}. */
+  public get loading$(): Observable<boolean> {
+    return this.Loading$;
+  }
+  /** @deprecated Use {@link Loading$}. */
+  public set loading$(value: Observable<boolean>) {
+    this.Loading$ = value;
+  }
 
   private _provider: IMetadataProvider | null = null;
 
@@ -50,7 +63,7 @@ export class ListManagementService {
   /**
    * Get lists for a specific entity, with optional caching
    */
-  async getListsForEntity(
+  async GetListsForEntity(
     entityId: string,
     userId?: string,
     forceRefresh: boolean = false
@@ -98,10 +111,19 @@ export class ListManagementService {
     }
   }
 
+  /** @deprecated Use {@link GetListsForEntity}. */
+  async getListsForEntity(
+    entityId: string,
+    userId?: string,
+    forceRefresh: boolean = false
+  ): Promise<MJListEntity[]> {
+    return this.GetListsForEntity(entityId, userId, forceRefresh);
+  }
+
   /**
    * Get all list categories
    */
-  async getListCategories(forceRefresh: boolean = false): Promise<MJListCategoryEntity[]> {
+  async GetListCategories(forceRefresh: boolean = false): Promise<MJListCategoryEntity[]> {
     if (!forceRefresh && this.categoryCache && this.isCacheValid(this.categoryCache)) {
       return this.categoryCache.data;
     }
@@ -124,11 +146,16 @@ export class ListManagementService {
     return [];
   }
 
+  /** @deprecated Use {@link GetListCategories}. */
+  async getListCategories(forceRefresh: boolean = false): Promise<MJListCategoryEntity[]> {
+    return this.GetListCategories(forceRefresh);
+  }
+
   /**
    * Get membership information for a set of records
    * Returns a Map where key is listId and value is array of recordIds that are members
    */
-  async getRecordMembership(
+  async GetRecordMembership(
     entityId: string,
     recordIds: string[]
   ): Promise<Map<string, string[]>> {
@@ -139,7 +166,7 @@ export class ListManagementService {
     const cacheKey = `${entityId}_${recordIds.sort().join(',')}`;
 
     // Check cache
-    const cached = this.membershipCache.get(cacheKey);
+    const cached = this.membershipCache.Get(cacheKey);
     if (cached && this.isCacheValid(cached)) {
       return cached.data;
     }
@@ -171,7 +198,7 @@ export class ListManagementService {
         }
       }
 
-      this.membershipCache.set(cacheKey, {
+      this.membershipCache.Set(cacheKey, {
         data: membership,
         timestamp: new Date()
       });
@@ -182,10 +209,18 @@ export class ListManagementService {
     }
   }
 
+  /** @deprecated Use {@link GetRecordMembership}. */
+  async getRecordMembership(
+    entityId: string,
+    recordIds: string[]
+  ): Promise<Map<string, string[]>> {
+    return this.GetRecordMembership(entityId, recordIds);
+  }
+
   /**
    * Get lists that contain a specific record
    */
-  async getListsForRecord(
+  async GetListsForRecord(
     entityId: string,
     recordId: string
   ): Promise<MJListEntity[]> {
@@ -216,10 +251,18 @@ export class ListManagementService {
     return listsResult.Success ? (listsResult.Results || []) : [];
   }
 
+  /** @deprecated Use {@link GetListsForRecord}. */
+  async getListsForRecord(
+    entityId: string,
+    recordId: string
+  ): Promise<MJListEntity[]> {
+    return this.GetListsForRecord(entityId, recordId);
+  }
+
   /**
    * Get item count for a list
    */
-  async getListItemCount(listId: string): Promise<number> {
+  async GetListItemCount(listId: string): Promise<number> {
     const rv = RunView.FromMetadataProvider(this.Provider);
     const result = await rv.RunView({
       EntityName: 'MJ: List Details',
@@ -227,13 +270,18 @@ export class ListManagementService {
       ResultType: 'count_only'
     });
 
-    return result.Success ? result.TotalRowCount : 0;
+    return result.Success ? result.TotalRowCount ?? 0 : 0;
+  }
+
+  /** @deprecated Use {@link GetListItemCount}. */
+  async getListItemCount(listId: string): Promise<number> {
+    return this.GetListItemCount(listId);
   }
 
   /**
    * Build view models for lists with membership information
    */
-  async buildListViewModels(
+  async BuildListViewModels(
     lists: MJListEntity[],
     recordIds: string[],
     membership: Map<string, string[]>
@@ -252,7 +300,7 @@ export class ListManagementService {
         ResultType: 'count_only' as const
       })));
       countResults.forEach((res, idx) => {
-        countMap.set(lists[idx].ID, res.Success ? res.TotalRowCount : 0);
+        countMap.set(lists[idx].ID, res.Success ? res.TotalRowCount ?? 0 : 0);
       });
     }
 
@@ -279,183 +327,78 @@ export class ListManagementService {
     return viewModels;
   }
 
+  /** @deprecated Use {@link BuildListViewModels}. */
+  async buildListViewModels(
+    lists: MJListEntity[],
+    recordIds: string[],
+    membership: Map<string, string[]>
+  ): Promise<ListItemViewModel[]> {
+    return this.BuildListViewModels(lists, recordIds, membership);
+  }
+
   /**
-   * Add records to one or more lists
+   * Adds records to one or more lists with one server call per list. Records a list already
+   * holds are skipped by the server and counted in `skipped`. `skipDuplicates` is kept for
+   * callers; the server never adds a record twice.
    */
+  async AddRecordsToLists(
+    listIds: string[],
+    recordIds: string[],
+    skipDuplicates: boolean = true
+  ): Promise<BatchOperationResult> {
+    const result = this.emptyBatchResult();
+    if (recordIds.length === 0) return result;
+    const client = CreateListsClient(this.Provider);
+    for (const listId of listIds) {
+      const applied = await this.callListsClient(() => client.AddRecordsToList(listId, recordIds));
+      const added = applied.Counts?.Added ?? 0;
+      this.mergeApplyResult(result, applied, added, recordIds.length);
+      result.skipped += Math.max(0, recordIds.length - added - this.failedCount(applied, recordIds.length));
+    }
+    this.membershipCache.Clear();
+    return result;
+  }
+
+  /** @deprecated Use {@link AddRecordsToLists}. */
   async addRecordsToLists(
     listIds: string[],
     recordIds: string[],
     skipDuplicates: boolean = true
   ): Promise<BatchOperationResult> {
-    const result: BatchOperationResult = {
-      success: 0,
-      failed: 0,
-      skipped: 0,
-      errors: []
-    };
-
-    const md = this.Provider;
-
-    // Get existing membership to skip duplicates
-    let existingMembership = new Map<string, Set<string>>();
-    if (skipDuplicates) {
-      const rv = RunView.FromMetadataProvider(this.Provider);
-      const listIdFilter = listIds.map(id => `'${id}'`).join(',');
-      const recordIdFilter = recordIds.map(id => `'${id}'`).join(',');
-
-      const existing = await rv.RunView<{ ListID: string; RecordID: string }>({
-        EntityName: 'MJ: List Details',
-        ExtraFilter: `ListID IN (${listIdFilter}) AND RecordID IN (${recordIdFilter})`,
-        Fields: ['ListID', 'RecordID'],
-        ResultType: 'simple'
-      }, md.CurrentUser);
-
-      if (existing.Success && existing.Results) {
-        for (const detail of existing.Results) {
-          const recordSet = existingMembership.get(detail.ListID) || new Set();
-          recordSet.add(detail.RecordID);
-          existingMembership.set(detail.ListID, recordSet);
-        }
-      }
-    }
-
-    // Build list of records to add (excluding duplicates)
-    const recordsToAdd: Array<{listId: string, recordId: string}> = [];
-    for (const listId of listIds) {
-      const existingRecords = existingMembership.get(listId) || new Set();
-      for (const recordId of recordIds) {
-        if (skipDuplicates && existingRecords.has(recordId)) {
-          result.skipped++;
-        } else {
-          recordsToAdd.push({ listId, recordId });
-        }
-      }
-    }
-
-    if (recordsToAdd.length === 0) {
-      return result;
-    }
-
-    // Use transaction group for bulk insert
-    const tg = await md.CreateTransactionGroup();
-
-    for (const { listId, recordId } of recordsToAdd) {
-      try {
-        const listDetail = await md.GetEntityObject<MJListDetailEntity>('MJ: List Details', md.CurrentUser);
-        listDetail.ListID = listId;
-        listDetail.RecordID = recordId;
-        listDetail.TransactionGroup = tg;
-        const saveResult = await listDetail.Save();
-        if (!saveResult) {
-          console.error(`[ListManagementService] Failed to queue record ${recordId} for list ${listId}:`, listDetail.LatestResult?.Message);
-          result.errors.push(`Failed to add record ${recordId} to list ${listId}: ${listDetail.LatestResult?.Message || 'Unknown error'}`);
-        }
-      } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        console.error(`[ListManagementService] Exception adding record:`, error);
-        result.errors.push(`Error adding record ${recordId} to list ${listId}: ${errorMessage}`);
-      }
-    }
-
-    // Submit the transaction
-    const success = await tg.Submit();
-
-    if (success) {
-      result.success = recordsToAdd.length - result.errors.length;
-      result.failed = result.errors.length;
-    } else {
-      result.failed = recordsToAdd.length;
-      result.success = 0;
-      result.errors.push('Transaction failed to submit');
-    }
-
-    // Invalidate membership cache
-    this.membershipCache.clear();
-
-    return result;
+    return this.AddRecordsToLists(listIds, recordIds, skipDuplicates);
   }
 
   /**
-   * Remove records from one or more lists
+   * Removes records from one or more lists with one server call per list. `recordIds` are the
+   * members' `RecordID` values; records a list does not hold are ignored.
    */
+  async RemoveRecordsFromLists(
+    listIds: string[],
+    recordIds: string[]
+  ): Promise<BatchOperationResult> {
+    const result = this.emptyBatchResult();
+    if (recordIds.length === 0) return result;
+    const client = CreateListsClient(this.Provider);
+    for (const listId of listIds) {
+      const applied = await this.callListsClient(() => client.RemoveRecordsFromList(listId, recordIds));
+      this.mergeApplyResult(result, applied, applied.Counts?.Removed ?? 0, recordIds.length);
+    }
+    this.membershipCache.Clear();
+    return result;
+  }
+
+  /** @deprecated Use {@link RemoveRecordsFromLists}. */
   async removeRecordsFromLists(
     listIds: string[],
     recordIds: string[]
   ): Promise<BatchOperationResult> {
-    const result: BatchOperationResult = {
-      success: 0,
-      failed: 0,
-      skipped: 0,
-      errors: []
-    };
-
-    const md = this.Provider;
-    const rv = RunView.FromMetadataProvider(this.Provider);
-
-    // Find existing list details to delete
-    const listIdFilter = listIds.map(id => `'${id}'`).join(',');
-    const recordIdFilter = recordIds.map(id => `'${id}'`).join(',');
-
-    const existingResult = await rv.RunView<MJListDetailEntity>({
-      EntityName: 'MJ: List Details',
-      ExtraFilter: `ListID IN (${listIdFilter}) AND RecordID IN (${recordIdFilter})`,
-      ResultType: 'entity_object'
-    });
-
-    if (!existingResult.Success) {
-      result.errors.push('Failed to query existing list details');
-      return result;
-    }
-
-    const toDelete = existingResult.Results || [];
-    if (toDelete.length === 0) {
-      return result;
-    }
-
-    // Queue all deletes in one TransactionGroup — a single round trip
-    // instead of one per removed membership row. Deliberately atomic (unlike
-    // the server-side bulk paths, which trade atomicity for per-record error
-    // isolation): if Submit() fails, the transaction rolled back and no rows
-    // were removed.
-    const tg = await md.CreateTransactionGroup();
-    let queued = 0;
-    for (const detail of toDelete) {
-      try {
-        detail.TransactionGroup = tg;
-        // With a TransactionGroup set, Delete() returns true once enqueued;
-        // false means a pre-enqueue failure (validation/permission) and the
-        // row never joined the transaction.
-        if (await detail.Delete()) {
-          queued++;
-        } else {
-          result.failed++;
-          result.errors.push(`Failed to queue removal of record ${detail.RecordID} from list ${detail.ListID}: ${detail.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        }
-      } catch (error) {
-        result.failed++;
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        result.errors.push(`Error removing record: ${errorMessage}`);
-      }
-    }
-
-    const submitted = queued === 0 || await tg.Submit();
-    if (submitted) {
-      result.success = queued;
-    } else {
-      result.failed += queued;
-      result.errors.push('Transaction failed to submit');
-    }
-
-    // Invalidate caches
-    this.membershipCache.clear();
-
-    return result;
+    return this.RemoveRecordsFromLists(listIds, recordIds);
   }
 
   /**
    * Create a new list
    */
-  async createList(config: CreateListConfig): Promise<MJListEntity | null> {
+  async CreateList(config: CreateListConfig): Promise<MJListEntity | null> {
     const md = this.Provider;
 
     try {
@@ -484,6 +427,41 @@ export class ListManagementService {
     }
   }
 
+  /** @deprecated Use {@link CreateList}. */
+  async createList(config: CreateListConfig): Promise<MJListEntity | null> {
+    return this.CreateList(config);
+  }
+
+  private emptyBatchResult(): BatchOperationResult {
+    return { success: 0, failed: 0, skipped: 0, errors: [] };
+  }
+
+  /** Runs a client call and turns a thrown error into a failed result. */
+  private async callListsClient(call: () => Promise<ApplyResult>): Promise<ApplyResult> {
+    try {
+      return await call();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { Success: false, ResultCode: 'UNEXPECTED_ERROR', Message: message };
+    }
+  }
+
+  /** Records that failed; all of them when the server gave no counts. */
+  private failedCount(applied: ApplyResult, requested: number): number {
+    if (applied.Counts) return applied.Counts.Failed;
+    return applied.Success ? 0 : requested;
+  }
+
+  private mergeApplyResult(result: BatchOperationResult, applied: ApplyResult, succeeded: number, requested: number): void {
+    result.success += succeeded;
+    result.failed += this.failedCount(applied, requested);
+    if (applied.Errors?.length) {
+      result.errors.push(...applied.Errors);
+    } else if (!applied.Success) {
+      result.errors.push(applied.Message || 'The server could not change the list');
+    }
+  }
+
   /**
    * Check if a cache entry is still valid
    */
@@ -496,14 +474,19 @@ export class ListManagementService {
   /**
    * Invalidate cache for a specific entity or all caches
    */
-  invalidateCache(entityId?: string): void {
+  InvalidateCache(entityId?: string): void {
     if (entityId) {
       this.invalidateListCache(entityId);
     } else {
       this.listCache.clear();
       this.categoryCache = null;
-      this.membershipCache.clear();
+      this.membershipCache.Clear();
     }
+  }
+
+  /** @deprecated Use {@link InvalidateCache}. */
+  invalidateCache(entityId?: string): void {
+    return this.InvalidateCache(entityId);
   }
 
   /**

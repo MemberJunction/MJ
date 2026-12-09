@@ -12,13 +12,17 @@ export class AuditFormatter {
   /**
    * Format list of agent runs
    */
-  formatRunList(runs: MJAIAgentRunEntity[], format: AuditOutputFormat): string {
+  FormatRunList(runs: MJAIAgentRunEntity[], format: AuditOutputFormat): string {
     if (runs.length === 0) {
       return chalk.yellow('No runs found matching the specified criteria.');
     }
 
     if (format === 'json') {
-      return JSON.stringify(runs.map(r => r.GetAll()), null, 2);
+      return JSON.stringify(
+        runs.map(r => (typeof (r as { GetAll?: unknown }).GetAll === 'function' ? r.GetAll() : r)),
+        null,
+        2
+      );
     }
 
     if (format === 'table') {
@@ -27,6 +31,11 @@ export class AuditFormatter {
 
     // Compact format (default)
     return this.formatRunListCompact(runs);
+  }
+
+  /** @deprecated Use {@link FormatRunList}. */
+  formatRunList(runs: MJAIAgentRunEntity[], format: AuditOutputFormat): string {
+    return this.FormatRunList(runs, format);
   }
 
   /**
@@ -79,7 +88,7 @@ export class AuditFormatter {
   /**
    * Format run summary
    */
-  formatRunSummary(summary: RunSummary, format: AuditOutputFormat): string {
+  FormatRunSummary(summary: RunSummary, format: AuditOutputFormat): string {
     if (format === 'json') {
       return JSON.stringify(summary, null, 2);
     }
@@ -94,6 +103,11 @@ export class AuditFormatter {
 
     // Compact format (default)
     return this.formatRunSummaryCompact(summary);
+  }
+
+  /** @deprecated Use {@link FormatRunSummary}. */
+  formatRunSummary(summary: RunSummary, format: AuditOutputFormat): string {
+    return this.FormatRunSummary(summary, format);
   }
 
   /**
@@ -122,7 +136,12 @@ export class AuditFormatter {
     output += chalk.bold('Performance Metrics:\n');
     output += `  Total Steps:    ${summary.stepCount}\n`;
     output += `  Total Tokens:   ${summary.totalTokens.toLocaleString()}\n`;
-    output += `  Estimated Cost: $${summary.estimatedCost.toFixed(4)}\n\n`;
+    const costLabel = summary.totalCost != null ? 'Actual Cost:   ' : 'Estimated Cost:';
+    output += `  ${costLabel} $${summary.estimatedCost.toFixed(4)}\n`;
+    if (summary.actionsUsed.length > 0) {
+      output += `  Actions Used:   ${summary.actionsUsed.join(', ')}\n`;
+    }
+    output += '\n';
 
     // Error Summary
     if (summary.hasErrors) {
@@ -186,7 +205,8 @@ export class AuditFormatter {
       ['Duration', `${(summary.duration / 1000).toFixed(2)}s`],
       ['Total Steps', summary.stepCount.toString()],
       ['Total Tokens', summary.totalTokens.toLocaleString()],
-      ['Est. Cost', `$${summary.estimatedCost.toFixed(4)}`],
+      [summary.totalCost != null ? 'Actual Cost' : 'Est. Cost', `$${summary.estimatedCost.toFixed(4)}`],
+      ...(summary.actionsUsed.length > 0 ? [['Actions Used', summary.actionsUsed.join(', ')]] : []),
     ];
 
     output += table([metadataHeaders, ...metadataRows]);
@@ -235,7 +255,11 @@ export class AuditFormatter {
     md += `## Performance Metrics\n`;
     md += `- **Total Steps**: ${summary.stepCount}\n`;
     md += `- **Total Tokens**: ${summary.totalTokens.toLocaleString()}\n`;
-    md += `- **Estimated Cost**: $${summary.estimatedCost.toFixed(4)}\n\n`;
+    md += `- **${summary.totalCost != null ? 'Actual Cost' : 'Estimated Cost'}**: $${summary.estimatedCost.toFixed(4)}\n`;
+    if (summary.actionsUsed.length > 0) {
+      md += `- **Actions Used**: ${summary.actionsUsed.join(', ')}\n`;
+    }
+    md += '\n';
 
     if (summary.hasErrors) {
       md += `## ⚠️ Errors Detected\n`;
@@ -270,7 +294,7 @@ export class AuditFormatter {
   /**
    * Format step detail
    */
-  formatStepDetail(detail: StepDetail, format: AuditOutputFormat): string {
+  FormatStepDetail(detail: StepDetail, format: AuditOutputFormat): string {
     if (format === 'json') {
       return JSON.stringify(detail, null, 2);
     }
@@ -281,6 +305,11 @@ export class AuditFormatter {
 
     // Compact format (default)
     return this.formatStepDetailCompact(detail);
+  }
+
+  /** @deprecated Use {@link FormatStepDetail}. */
+  formatStepDetail(detail: StepDetail, format: AuditOutputFormat): string {
+    return this.FormatStepDetail(detail, format);
   }
 
   /**
@@ -341,6 +370,25 @@ export class AuditFormatter {
     output += this.formatJson(detail.output.raw);
     output += chalk.dim('─'.repeat(47)) + '\n\n';
 
+    if (detail.promptRun) {
+      output += chalk.bold('Prompt Run Details:\n');
+      if (detail.promptRun.model) output += `  Model:       ${detail.promptRun.model}\n`;
+      if (detail.promptRun.vendor) output += `  Vendor:      ${detail.promptRun.vendor}\n`;
+      if (detail.promptRun.systemPrompt) {
+        output += chalk.bold('\nSystem Prompt:\n');
+        output += chalk.dim('─'.repeat(47)) + '\n';
+        output += detail.promptRun.systemPrompt + '\n';
+        output += chalk.dim('─'.repeat(47)) + '\n';
+      }
+      if (detail.promptRun.messages) {
+        output += chalk.bold('\nMessages Sent to Provider:\n');
+        output += chalk.dim('─'.repeat(47)) + '\n';
+        output += this.formatJson(detail.promptRun.messages) + '\n';
+        output += chalk.dim('─'.repeat(47)) + '\n';
+      }
+      output += '\n';
+    }
+
     return output;
   }
 
@@ -391,13 +439,26 @@ export class AuditFormatter {
     }
     md += `\`\`\`json\n${detail.output.raw}\n\`\`\`\n\n`;
 
+    if (detail.promptRun) {
+      md += `## Prompt Run Details\n`;
+      if (detail.promptRun.model) md += `- **Model**: ${detail.promptRun.model}\n`;
+      if (detail.promptRun.vendor) md += `- **Vendor**: ${detail.promptRun.vendor}\n`;
+      if (detail.promptRun.systemPrompt) {
+        md += `\n### System Prompt\n\`\`\`\n${detail.promptRun.systemPrompt}\n\`\`\`\n`;
+      }
+      if (detail.promptRun.messages) {
+        md += `\n### Messages\n\`\`\`json\n${detail.promptRun.messages}\n\`\`\`\n`;
+      }
+      md += '\n';
+    }
+
     return md;
   }
 
   /**
    * Format error analysis
    */
-  formatErrorAnalysis(analysis: ErrorAnalysis, format: AuditOutputFormat): string {
+  FormatErrorAnalysis(analysis: ErrorAnalysis, format: AuditOutputFormat): string {
     if (format === 'json') {
       return JSON.stringify(analysis, null, 2);
     }
@@ -408,6 +469,11 @@ export class AuditFormatter {
 
     // Compact format (default)
     return this.formatErrorAnalysisCompact(analysis);
+  }
+
+  /** @deprecated Use {@link FormatErrorAnalysis}. */
+  formatErrorAnalysis(analysis: ErrorAnalysis, format: AuditOutputFormat): string {
+    return this.FormatErrorAnalysis(analysis, format);
   }
 
   /**

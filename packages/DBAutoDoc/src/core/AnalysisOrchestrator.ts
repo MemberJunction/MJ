@@ -11,6 +11,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 import { DatabaseConnection, Introspector, DataSampler } from '../database/Database.js';
 import { AutoDocConnectionConfig } from '../types/driver.js';
+import type { BaseAutoDocDriver } from '../drivers/BaseAutoDocDriver.js';
+import { PrepareIndexesForRun } from '../utils/index-hints.js';
 import { TopologicalSorter } from '../database/TopologicalSorter.js';
 import { StateManager } from '../state/StateManager.js';
 import { IterationTracker } from '../state/IterationTracker.js';
@@ -20,21 +22,44 @@ import { SQLGenerator } from '../generators/SQLGenerator.js';
 import { MarkdownGenerator } from '../generators/MarkdownGenerator.js';
 import { AdditionalSchemaInfoGenerator } from '../generators/AdditionalSchemaInfoGenerator.js';
 import { SampleQueryGenerator } from '../generators/SampleQueryGenerator.js';
+import { DataQualityReportGenerator } from '../generators/DataQualityReportGenerator.js';
+import { DataQualityRunner } from '../quality/DataQualityRunner.js';
 import { DBAutoDocConfig } from '../types/config.js';
-import { DatabaseDocumentation, AnalysisRun } from '../types/state.js';
+import { DatabaseDocumentation, AnalysisRun, DataSamplingPhase, TableDefinition } from '../types/state.js';
+import type { SampleQuery } from '../types/sample-queries.js';
 import { DiscoveryTriggerAnalyzer } from '../discovery/DiscoveryTriggerAnalyzer.js';
 import { DiscoveryEngine } from '../discovery/DiscoveryEngine.js';
 import { OrganicKeyDetector } from '../discovery/OrganicKeyDetector.js';
+import { KeyVerifier } from '../discovery/JoinProbe.js';
 import { DetectedOrganicKeysOutput } from '../discovery/OrganicKeyTranslator.js';
+import { PluginManager } from '../plugins/PluginManager.js';
+import type { AutoDocPluginHook } from '../plugins/types.js';
+import { IncrementalDiscoveryScope, IncrementalPhaseReport, SchemaDiffSummary } from '../types/incremental.js';
+import { DiffSchemas } from '../incremental/SchemaDiffer.js';
+import { MergeIncrementalState } from '../incremental/IncrementalStateMerger.js';
+import { IncrementalAnalysisTracker } from '../incremental/IncrementalAnalysisTracker.js';
+
+/** Tables sampled between state saves; an interrupted run resumes from the last multiple. */
+const SAMPLING_CHECKPOINT_INTERVAL = 25;
 
 export interface AnalysisOptions {
   config: DBAutoDocConfig;
   resumeFromState?: string; // Path to existing state file to resume from
+  /** Path to a prior completed state.json for incremental schema-change analysis. */
+  incrementalFromState?: string;
+  /** Optional pre-loaded baseline state (via `StateManager.Load`), avoiding reading `incrementalFromState` twice. */
+  incrementalBaselineState?: DatabaseDocumentation; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
   onProgress?: (message: string, data?: any) => void;
   /** Only re-analyze tables with confidence below this threshold (used with resume) */
   reanalyzeBelowConfidence?: number;
   /** Override max iterations from config for this run */
   maxIterations?: number;
+  /** Skip table data sampling pass */
+  skipSampling?: boolean;
+  /** Skip the data quality phase for this run: no new probes and no data quality report. Measurements already in a resumed state still inform FK pruning. */
+  skipDataQuality?: boolean; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
+  /** Skip new SQL probes while keeping stored data quality measurements active for pruning and re-derivation */
+  pruningOnly?: boolean; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
 }
 
 export interface OrchestratorResult {
@@ -48,27 +73,40 @@ export interface OrchestratorResult {
 export class AnalysisOrchestrator {
   private config: DBAutoDocConfig;
   private resumeFromState?: string;
+  private incrementalFromState?: string;
+  private incrementalBaselineState?: DatabaseDocumentation;
   private onProgress: (message: string, data?: any) => void;
   private reanalyzeBelowConfidence?: number;
   private maxIterationsOverride?: number;
+  private skipSampling?: boolean;
+  private skipDataQuality?: boolean;
+  private pruningOnly?: boolean;
 
   constructor(options: AnalysisOptions) {
     this.config = options.config;
     this.resumeFromState = options.resumeFromState;
+    this.incrementalFromState = options.incrementalFromState;
+    this.incrementalBaselineState = options.incrementalBaselineState;
     this.onProgress = options.onProgress || (() => {});
     this.reanalyzeBelowConfidence = options.reanalyzeBelowConfidence;
     this.maxIterationsOverride = options.maxIterations;
+    this.skipSampling = options.skipSampling;
+    this.skipDataQuality = options.skipDataQuality;
+    this.pruningOnly = options.pruningOnly;
   }
 
   /**
    * Execute the full analysis workflow
    */
-  public async execute(): Promise<OrchestratorResult> {
+  public async Execute(): Promise<OrchestratorResult> {
     let db: DatabaseConnection | undefined;
     try {
       // Create run folder
       if (!this.config.output.outputDir) {
         throw new Error('output.outputDir must be specified in config');
+      }
+      if (this.resumeFromState && this.incrementalFromState) {
+        throw new Error('Cannot specify both resumeFromState and incrementalFromState');
       }
       const runFolder = await this.createRunFolder(this.config.output.outputDir);
       const stateFilePath = path.join(runFolder, 'state.json');
@@ -78,9 +116,18 @@ export class AnalysisOrchestrator {
       // Initialize state manager
       const stateManager = new StateManager(stateFilePath);
       let state: DatabaseDocumentation;
+      let previousIncrementalState: DatabaseDocumentation | undefined;
+      let incrementalDiff: SchemaDiffSummary | undefined;
+      let incrementalScope: IncrementalDiscoveryScope | undefined;
+      let incrementalReport: IncrementalPhaseReport | undefined;
 
-      // Load state (either resume or create new)
-      if (this.resumeFromState) {
+      // Load state (incremental baseline, checkpoint resume, or fresh)
+      if (this.incrementalFromState) {
+        this.onProgress('Loading baseline state for incremental analysis', { path: this.incrementalFromState });
+        previousIncrementalState = this.incrementalBaselineState ?? await this.loadBaselineState(this.incrementalFromState);
+        state = stateManager.createInitialState(this.config.database.database, this.config.database.server);
+        state.incrementalFromFile = this.incrementalFromState;
+      } else if (this.resumeFromState) {
         this.onProgress('Resuming from existing state', { path: this.resumeFromState });
         state = await this.loadAndMergeState(this.resumeFromState, stateManager);
       } else {
@@ -106,6 +153,13 @@ export class AnalysisOrchestrator {
       // Save initial state immediately so there's always a file on disk
       stateManager.updateSummary(state);
       await stateManager.save(state);
+
+      // Load plugins (built-ins + config entries). An unknown plugin name fails the run here.
+      const plugins = new PluginManager();
+      await plugins.Load(this.config.plugins);
+      const runHook = (hook: AutoDocPluginHook): Promise<void> =>
+        this.runPluginHook(plugins, hook, state, stateManager, runFolder, db);
+      await runHook('PreRun');
 
       // Connect to database
       this.onProgress('Connecting to database');
@@ -133,66 +187,79 @@ export class AnalysisOrchestrator {
         throw new Error(`Database connection failed: ${testResult.message}`);
       }
       this.onProgress('Connected to database', { database: this.config.database.database });
+      state.database.provider = driverConfig.provider;
 
-      // Introspect database (unless resuming with existing schema data)
-      if (!this.resumeFromState || state.schemas.length === 0) {
-        this.onProgress('Introspecting database schema');
-        const driver = db.getDriver();
-        const introspector = new Introspector(driver);
-        const schemas = await introspector.getSchemas(this.config.schemas, this.config.tables);
-        state.schemas = schemas;
-        this.onProgress('Schema introspection complete', {
-          schemas: schemas.length,
-          tables: schemas.reduce((sum, s) => sum + s.tables.length, 0)
-        });
+      if (previousIncrementalState && this.incrementalFromState) {
+        const prepared = await this.prepareIncrementalState(
+          previousIncrementalState,
+          this.incrementalFromState,
+          db.getDriver(),
+          stateManager
+        );
+        state = prepared.State;
+        state.database.provider = driverConfig.provider;
+        incrementalDiff = prepared.Diff;
+        incrementalScope = prepared.Scope;
+        incrementalReport = prepared.Report;
+      } else {
+        // Introspect database (unless resuming with existing schema data)
+        if (!this.resumeFromState || state.schemas.length === 0) {
+          this.onProgress('Introspecting database schema');
+          const driver = db.getDriver();
+          const introspector = new Introspector(driver);
+          const schemas = await introspector.getSchemas(this.config.schemas, this.config.tables);
+          state.schemas = schemas;
+          this.onProgress('Schema introspection complete', {
+            schemas: schemas.length,
+            tables: schemas.reduce((sum, s) => sum + s.tables.length, 0)
+          });
 
-        // Load existing descriptions from database metadata (MS_Description, etc.)
-        this.onProgress('Loading existing database descriptions');
-        await this.loadExistingDescriptions(state, db.getDriver(), stateManager);
+          // Load existing descriptions from database metadata (MS_Description, etc.)
+          this.onProgress('Loading existing database descriptions');
+          await this.loadExistingDescriptions(state, db.getDriver(), stateManager);
 
-        // Save state after introspection + existing descriptions
-        stateManager.updateSummary(state);
-        await stateManager.save(state);
+          // Save state after introspection + existing descriptions
+          stateManager.updateSummary(state);
+          await stateManager.save(state);
 
-        // Analyze data
-        this.onProgress('Analyzing table data');
-        const sampler = new DataSampler(driver, this.config.analysis);
-        let samplingErrors = 0;
-        for (const schema of schemas) {
-          for (const table of schema.tables) {
-            try {
-              await sampler.analyzeTable(schema.name, table.name, table.columns);
-            } catch (error) {
-              samplingErrors++;
-              const errorMsg = `Warning: Failed to analyze data for ${schema.name}.${table.name}: ${(error as Error).message}`;
-              console.error(errorMsg);
-              this.onProgress(errorMsg, { schema: schema.name, table: table.name, error: (error as Error).message });
-              // Continue with next table - partial data better than no data
-            }
-          }
         }
-        this.onProgress('Data analysis complete', {
-          tablesAnalyzed: schemas.reduce((sum, s) => sum + s.tables.length, 0) - samplingErrors,
-          errors: samplingErrors
-        });
+        await this.loadExistingIndexes(state, db.getDriver(), stateManager);
+      }
+      await runHook('AfterIntrospection');
 
-        // Save state after sampling
-        stateManager.updateSummary(state);
-        await stateManager.save(state);
-
+      if (incrementalReport && incrementalDiff) {
+        incrementalReport.SampledColumnsCount = await this.sampleIncrementalTableData(
+          state,
+          previousIncrementalState!,
+          incrementalDiff,
+          db.getDriver(),
+          stateManager
+        );
+      } else {
+        await this.sampleTableData(state, db.getDriver(), stateManager);
       }
 
       // Relationship Discovery Phase (if enabled)
-      // Runs on both fresh and resumed runs; resumes from partial progress if interrupted
-      const discoveryComplete = state.phases?.keyDetection?.completedAt != null;
+      if (incrementalScope && incrementalDiff && incrementalReport) {
+        await this.runIncrementalDiscovery(
+          state,
+          db.getDriver(),
+          stateManager,
+          incrementalDiff,
+          incrementalScope,
+          incrementalReport
+        );
+      } else {
+        // Runs on both fresh and resumed runs; resumes from partial progress if interrupted
+        const discoveryComplete = state.phases?.keyDetection?.completedAt != null;
 
-      if (this.config.analysis.relationshipDiscovery?.enabled && !discoveryComplete) {
+        if (this.config.analysis.relationshipDiscovery?.enabled && !discoveryComplete) {
         this.onProgress('Checking if relationship discovery should run');
         const driver = db.getDriver();
 
         const triggerAnalysis = DiscoveryTriggerAnalyzer.analyzeSchemas(state.schemas);
 
-        if (triggerAnalysis.shouldRun) {
+        if (triggerAnalysis.ShouldRun) {
           const isResume = state.phases?.keyDetection?.progress != null;
           if (isResume) {
             this.onProgress('Resuming incomplete relationship discovery', {
@@ -204,19 +271,20 @@ export class AnalysisOrchestrator {
           } else {
             this.onProgress('Relationship discovery triggered', {
               reason: triggerAnalysis.reason,
-              tablesWithoutPK: triggerAnalysis.details.tablesWithoutPK,
-              actualFKs: triggerAnalysis.details.totalFKs,
-              expectedMinFKs: triggerAnalysis.details.expectedMinFKs
+              tablesWithoutPK: triggerAnalysis.Details.tablesWithoutPK,
+              actualFKs: triggerAnalysis.Details.totalFKs,
+              expectedMinFKs: triggerAnalysis.Details.expectedMinFKs
             });
           }
 
           const discoveryEngine = new DiscoveryEngine({
-            driver,
-            config: this.config.analysis.relationshipDiscovery,
-            aiConfig: this.config.ai,
+            Driver: driver,
+            Config: this.config.analysis.relationshipDiscovery,
+            AiConfig: this.config.ai,
             schemas: state.schemas,
-            onProgress: this.onProgress,
-            onCheckpoint: async (phase) => {
+            SeedContext: state.seedContext ?? this.config.seedContext,
+            OnProgress: this.onProgress,
+            OnCheckpoint: async (phase) => {
               state.phases.keyDetection = phase;
               discoveryEngine.applyDiscoveriesToState(state, phase);
               stateManager.updateSummary(state);
@@ -239,18 +307,18 @@ export class AnalysisOrchestrator {
           );
 
           // Save to new phases structure
-          state.phases.keyDetection = discoveryResult.phase;
+          state.phases.keyDetection = discoveryResult.Phase;
 
           // Apply discovered relationships to schema
-          discoveryEngine.applyDiscoveriesToState(state, discoveryResult.phase);
+          discoveryEngine.applyDiscoveriesToState(state, discoveryResult.Phase);
 
           // Merge column statistics into schema columns
-          discoveryResult.statsCache.mergeIntoSchemas(state.schemas);
+          discoveryResult.StatsCache.mergeIntoSchemas(state.schemas);
 
           this.onProgress('Relationship discovery complete', {
-            primaryKeysDiscovered: discoveryResult.phase.discovered.primaryKeys.length,
-            foreignKeysDiscovered: discoveryResult.phase.discovered.foreignKeys.length,
-            tokensUsed: discoveryResult.phase.tokenBudget.used,
+            primaryKeysDiscovered: discoveryResult.Phase.discovered.primaryKeys.length,
+            foreignKeysDiscovered: discoveryResult.Phase.discovered.foreignKeys.length,
+            tokensUsed: discoveryResult.Phase.tokenBudget.used,
             guardrailsReached: discoveryResult.guardrailsReached,
             totalSchemas: state.schemas.length
           });
@@ -266,11 +334,33 @@ export class AnalysisOrchestrator {
       } else if (discoveryComplete) {
         this.onProgress('Relationship discovery: using completed results from prior run');
       }
+      }
+      // Data quality, pass 1: exact row counts, one probe per table, orphan probes for the
+      // relationships known so far. Before the AfterDiscovery hook so plugins see the measurements.
+      const dataQuality = new DataQualityRunner(this.config.analysis.dataQuality, {
+        Driver: db.getDriver(),
+        OnProgress: (message, data) => this.onProgress(message, data),
+        SkipRequested: this.skipDataQuality === true,
+        SkipProbes: this.pruningOnly === true,
+        Save: async () => {
+          stateManager.updateSummary(state);
+          await stateManager.save(state);
+        }
+      });
+      try {
+        await dataQuality.RunMeasurementPass(state);
+      } catch (err) {
+        // Non-fatal, like organic-key detection: the documentation does not depend on it.
+        this.onProgress(`Data quality measurement failed (continuing): ${(err as Error).message}`);
+      }
+      stateManager.updateSummary(state);
+      await stateManager.save(state);
+      await runHook('AfterDiscovery');
 
       // Topological sort
       this.onProgress('Computing dependency graph');
       const sorter = new TopologicalSorter();
-      const { levels } = sorter.buildAndSort(state.schemas);
+      const { nodes, levels } = sorter.buildAndSort(state.schemas);
       this.onProgress('Dependency graph computed', { levels: levels.length });
 
       // Initialize analysis components
@@ -279,7 +369,38 @@ export class AnalysisOrchestrator {
       await promptEngine.initialize();
 
       const iterationTracker = new IterationTracker();
-      const analysisEngine = new AnalysisEngine(this.config, promptEngine, stateManager, iterationTracker, this.onProgress);
+      const analysisEngine = new AnalysisEngine(this.config, promptEngine, stateManager, iterationTracker, this.onProgress, db.getDriver());
+
+      // ONE verifier for the whole run, shared by the LLM-FK path and the organic-key
+      // path. Deliberately shared rather than one each: the probe cap is the cost bound,
+      // and two verifiers would mean two full allowances against a live customer
+      // database. A single instance also means a candidate probed by one path is not
+      // re-probed by the other.
+      const keyVerifier = new KeyVerifier(
+        db ? db.getDriver() : null,
+        this.config.analysis.keyVerification ?? {}
+      );
+      analysisEngine.SetKeyVerifier(keyVerifier);
+      analysisEngine.SetDataQuality(dataQuality, state);
+
+      let incrementalTracker: IncrementalAnalysisTracker | undefined;
+      if (previousIncrementalState && incrementalDiff) {
+        incrementalTracker = new IncrementalAnalysisTracker({
+          PreviousState: previousIncrementalState,
+          CurrentState: state,
+          Diff: incrementalDiff,
+          Nodes: nodes,
+          ConfidenceThreshold: this.config.analysis.convergence.confidenceThreshold,
+          IncrementalConfig: this.config.analysis.incremental,
+          ReanalyzeBelowConfidence: this.reanalyzeBelowConfidence,
+          NewOrChangedTargetTables: incrementalScope?.NewOrChangedTargetTables,
+        });
+        analysisEngine.SetIncrementalTracker(incrementalTracker, nodes);
+        this.onProgress('Incremental subgraph computed', {
+          initialDirtyTables: incrementalTracker.InitialDirtyCount,
+          unchangedTables: incrementalDiff.UnchangedTables.length,
+        });
+      }
 
       // Create analysis run
       const run = stateManager.createAnalysisRun(
@@ -304,6 +425,11 @@ export class AnalysisOrchestrator {
       const maxIterations = this.maxIterationsOverride ?? this.config.analysis.convergence.maxIterations;
       let converged = false;
       let guardrailExceeded = false;
+      if (incrementalTracker && !incrementalTracker.HasWorkInCurrentIteration()) {
+        converged = true;
+        iterationTracker.completeRun(run, true, 'No schema or relationship changes requiring re-analysis');
+        this.onProgress('Incremental analysis: 0 dirty tables — reusing existing descriptions');
+      }
       while (!converged && !guardrailExceeded && run.iterationsPerformed < maxIterations) {
         iterationTracker.incrementIteration(state, run);
         this.onProgress('Starting iteration', { iteration: run.iterationsPerformed });
@@ -338,11 +464,27 @@ export class AnalysisOrchestrator {
 
         if (guardrailExceeded) break;
 
+        if (incrementalTracker && !incrementalTracker.AdvanceToNextIteration()) {
+          converged = true;
+          iterationTracker.completeRun(run, true, 'Incremental analysis converged on affected subgraph');
+          this.onProgress('Incremental analysis converged');
+          break;
+        }
+
         // Check convergence
         converged = analysisEngine.checkConvergence(state, run);
         if (converged) {
           this.onProgress('Analysis converged');
         }
+      }
+      await runHook('AfterDescriptions');
+
+      // Data quality, pass 2: orphan probes for relationships the model proposed during the
+      // description loop, so pruning sees their orphan rates.
+      try {
+        await dataQuality.RunRelationshipPass(state);
+      } catch (err) {
+        this.onProgress(`Data quality relationship probes failed (continuing): ${(err as Error).message}`);
       }
 
       // Sanity checks
@@ -360,11 +502,18 @@ export class AnalysisOrchestrator {
       // await analysisEngine.performCrossSchemaSanityCheck(state, run);
       // }
 
+      const scopedPKTables = incrementalScope && incrementalTracker
+        ? new Set([...incrementalScope.DirtyPKPruningTables, ...incrementalTracker.AdditionalDirtyPKTables])
+        : undefined;
+      const scopedFKTables = incrementalScope && incrementalTracker
+        ? new Set([...incrementalScope.DirtyFKPruningTables, ...incrementalTracker.AdditionalDirtyFKTables])
+        : undefined;
+
       // PK pruning: lock high-confidence PKs as interim ground truth, then prune the rest
       if (state.phases.keyDetection && this.config.ai.modelOverrides?.['fkPruning']) {
         const { locked: pkLocked, unlocked: pkUnlocked } = analysisEngine.lockInterimPKGroundTruth(state);
-        if (pkUnlocked > 0) {
-          const { removed: pkRemoved, kept: pkKept } = await analysisEngine.prunePrimaryKeys(state, run);
+        if (pkUnlocked > 0 && (!scopedPKTables || scopedPKTables.size > 0)) {
+          const { removed: pkRemoved, kept: pkKept } = await analysisEngine.prunePrimaryKeys(state, run, scopedPKTables);
           this.onProgress('PK pruning results', { locked: pkLocked, removed: pkRemoved, kept: pkKept });
         }
         stateManager.updateSummary(state);
@@ -374,13 +523,25 @@ export class AnalysisOrchestrator {
       // FK pruning: lock high-confidence FKs as interim ground truth, then prune the rest
       if (state.phases.keyDetection && this.config.ai.modelOverrides?.['fkPruning']) {
         const { locked, unlocked } = analysisEngine.lockInterimGroundTruth(state);
-        if (unlocked > 0) {
-          const { removed, kept } = await analysisEngine.pruneForeignKeys(state, run);
+        if (unlocked > 0 && (!scopedFKTables || scopedFKTables.size > 0)) {
+          const { removed, kept } = await analysisEngine.pruneForeignKeys(state, run, scopedFKTables);
           this.onProgress('FK pruning results', { locked, removed, kept });
         }
         stateManager.updateSummary(state);
         await stateManager.save(state);
       }
+      if (incrementalTracker) {
+        sorter.buildAndSort(state.schemas);
+      }
+      // Final data quality findings: derived after pruning, so no finding describes a removed key.
+      try {
+        dataQuality.DeriveAndStore(state);
+      } catch (err) {
+        this.onProgress(`Data quality findings failed (continuing): ${(err as Error).message}`);
+      }
+      stateManager.updateSummary(state);
+      await stateManager.save(state);
+      await runHook('AfterPruning');
 
       // Complete run
       if (!converged) {
@@ -392,10 +553,13 @@ export class AnalysisOrchestrator {
 
       // Sample Query Generation (if enabled)
       if (this.config.analysis.sampleQueryGeneration?.enabled) {
-        this.onProgress('Generating sample queries');
-        await this.generateSampleQueries(state, promptEngine, db.getDriver(), stateManager);
-        stateManager.updateSummary(state);
-        await stateManager.save(state);
+        const skipQueries = incrementalDiff && !incrementalDiff.HasChanges && state.sampleQueries?.status === 'completed';
+        if (!skipQueries) {
+          this.onProgress('Generating sample queries');
+          await this.generateSampleQueries(state, promptEngine, db.getDriver(), stateManager, incrementalDiff);
+          stateManager.updateSummary(state);
+          await stateManager.save(state);
+        }
       }
 
       // ── Organic Key Detection Phase (OPTIONAL) ─────────────────────────────
@@ -406,30 +570,59 @@ export class AnalysisOrchestrator {
       // fed to the additionalSchemaInfo generator so CodeGen writes the
       // EntityOrganicKey / EntityOrganicKeyRelatedEntity metadata.
       let organicKeyOutput: DetectedOrganicKeysOutput | undefined;
-      if (this.config.analysis.organicKeyDetection?.enabled) {
+      const hasStatistics = state.schemas.some(schema => schema.tables.some(table => this.tableHasStatistics(table)));
+      if (this.config.analysis.organicKeyDetection?.enabled && !hasStatistics) {
+        // The semantic prefilter's cardinality gate only applies to columns that carry statistics;
+        // without any, every column would become a candidate and the normalizer fan-out is unbounded.
+        const warning = 'Organic-key detection skipped: it needs column statistics and no table has been sampled';
+        console.warn(warning);
+        this.onProgress(warning);
+      } else if (this.config.analysis.organicKeyDetection?.enabled) {
         this.onProgress('Running organic-key detection');
         try {
           const detector = new OrganicKeyDetector(
             this.config.analysis.organicKeyDetection,
             this.config.ai,
             this.config.database.provider,
+            keyVerifier,
+            { AutoCreateRelatedViewOnForm: this.config.analysis.organicKeyDetection.autoCreateRelatedViewOnForm },
           );
           const okResult = await detector.detect(state, {
-            onProgress: (msg) => this.onProgress(msg),
+            OnProgress: (msg) => this.onProgress(msg),
           });
           state.organicKeyClusters = okResult.clusters;
-          state.phases.organicKeyDetection = okResult.phase;
+          state.phases.organicKeyDetection = okResult.Phase;
           organicKeyOutput = okResult.output;
+          if (incrementalReport) {
+            incrementalReport.OrganicKeysNormalizedTablesCount = okResult.Summary.tablesNormalizedCount;
+            incrementalReport.OrganicKeysCachedTablesCount = okResult.Summary.tablesCachedCount;
+          }
           this.onProgress('Organic-key detection complete', {
-            clustersFound: okResult.summary.clustersFound,
-            clustersEmitted: okResult.summary.clustersEmitted,
-            outputKeys: okResult.summary.outputKeys,
+            clustersFound: okResult.Summary.clustersFound,
+            clustersEmitted: okResult.Summary.clustersEmitted,
+            outputKeys: okResult.Summary.outputKeys,
+            clustersDroppedUnverified: okResult.Summary.clustersDroppedUnverified,
+            membersDroppedUnverified: okResult.Summary.membersDroppedUnverified,
+            conceptsSkippedUnanchored: okResult.Summary.conceptsSkippedUnanchored,
+            probesUsed: okResult.Summary.probesUsed,
+            probesAllowed: okResult.Summary.probesAllowed,
           });
         } catch (err) {
           // Non-fatal — organic-key detection is optional enrichment. Log and continue.
           this.onProgress(`Organic-key detection failed (continuing): ${(err as Error).message}`);
         }
       }
+
+      if (incrementalReport && incrementalTracker) {
+        incrementalReport.TablesAnalyzedCount = incrementalTracker.TablesAnalyzedCount;
+        incrementalReport.TablesSkippedUnchangedCount = incrementalTracker.TablesSkippedCount;
+        incrementalReport.PropagatedTablesCount = incrementalTracker.PropagatedTablesCount;
+        incrementalReport.CompletedAt = new Date().toISOString();
+        state.phases.incremental = incrementalReport;
+      }
+
+      // Last plugin hook, while the database connection is still open
+      await runHook('PostRun');
 
       // Final state update
       stateManager.updateSummary(state);
@@ -449,9 +642,18 @@ export class AnalysisOrchestrator {
 
       // Generate additionalSchemaInfo.json for CodeGen soft FK/PK + organic key support
       const schemaInfoGen = new AdditionalSchemaInfoGenerator();
-      const schemaInfo = schemaInfoGen.generate(state, { organicKeys: organicKeyOutput });
+      const schemaInfo = schemaInfoGen.generate(state, {
+        OrganicKeys: organicKeyOutput,
+        FoldSpellingVariants: dataQuality.IsActive(state) && dataQuality.Config.Checks.CaseWhitespaceVariants,
+      });
       const schemaInfoPath = path.join(runFolder, 'additionalSchemaInfo.json');
       await fs.writeFile(schemaInfoPath, schemaInfo, 'utf-8');
+
+      const qualityGen = new DataQualityReportGenerator();
+      if (dataQuality.IsActive(state) && qualityGen.HasReport(state)) {
+        await fs.writeFile(path.join(runFolder, 'data-quality.md'), qualityGen.GenerateMarkdown(state), 'utf-8');
+        await fs.writeFile(path.join(runFolder, 'data-quality.json'), qualityGen.GenerateJson(state), 'utf-8');
+      }
 
       // Close database
       await db.close();
@@ -483,20 +685,485 @@ export class AnalysisOrchestrator {
     }
   }
 
+  /** @deprecated Use {@link Execute}. */
+  public async execute(): Promise<OrchestratorResult> {
+    return this.Execute();
+  }
+
   /**
-   * Load existing state and prepare for resumption
+   * Runs one plugin hook and persists whatever the plugins recorded. A no-op when no plugins
+   * are loaded, so runs without plugins write exactly the state files they did before.
    */
-  private async loadAndMergeState(
-    resumePath: string,
+  private async runPluginHook(
+    plugins: PluginManager,
+    hook: AutoDocPluginHook,
+    state: DatabaseDocumentation,
+    stateManager: StateManager,
+    runFolder: string,
+    db: DatabaseConnection | undefined
+  ): Promise<void> {
+    if (plugins.Plugins.length === 0) {
+      return;
+    }
+    this.onProgress(`Running plugins: ${hook}`);
+    await plugins.RunHook(hook, {
+      State: state,
+      Config: this.config,
+      Driver: db?.getDriver(),
+      RunFolder: runFolder,
+      Log: (message: string) => this.onProgress(message)
+    });
+    stateManager.updateSummary(state);
+    await stateManager.save(state);
+  }
+
+  /**
+   * Stores each table's existing indexes in the state so the LLM passes can use them as key
+   * evidence. Runs on resumed runs too, for tables whose indexes were never read.
+   */
+  private async loadExistingIndexes(
+    state: DatabaseDocumentation,
+    driver: BaseAutoDocDriver,
     stateManager: StateManager
+  ): Promise<void> {
+    const schemas = PrepareIndexesForRun(state.schemas, this.config.analysis.useExistingIndexes);
+    if (schemas.length === 0) {
+      return;
+    }
+    this.onProgress('Reading existing indexes');
+    const failed = await new Introspector(driver).LoadIndexes(schemas);
+    for (const f of failed) {
+      this.onProgress(`Warning: could not read indexes for schema ${f.SchemaName}: ${f.Error}`, f);
+    }
+    // Totals cover every table in the state, so a resumed run also counts tables loaded earlier.
+    const allTables = state.schemas.flatMap((s) => s.tables);
+    this.onProgress('Existing indexes loaded', {
+      tables: allTables.filter((t) => t.indexes !== undefined).length,
+      indexes: allTables.reduce((sum, t) => sum + (t.indexes?.length ?? 0), 0),
+      newlyLoadedTables: schemas.flatMap((s) => s.tables).filter((t) => t.indexes !== undefined).length
+    });
+    stateManager.updateSummary(state);
+    await stateManager.save(state);
+  }
+
+  /**
+   * Load existing state and prepare for resumption (running StateManager legacy upgrades).
+   */
+  protected async loadAndMergeState(
+    resumePath: string,
+    _stateManager: StateManager
   ): Promise<DatabaseDocumentation> {
-    const existingStateJson = await fs.readFile(resumePath, 'utf-8');
-    const existingState = JSON.parse(existingStateJson) as DatabaseDocumentation;
-
-    // Mark that this is a resumed analysis
+    const existingState = await new StateManager(resumePath).Load();
+    if (!existingState) {
+      throw new Error(`State file not found: ${resumePath}`);
+    }
     existingState.resumedFromFile = resumePath;
-
     return existingState;
+  }
+
+  /** Load a completed state file as the baseline for an incremental schema-evolution run (with legacy upgrades). */
+  protected async loadBaselineState(incrementalPath: string): Promise<DatabaseDocumentation> {
+    const baseline = await new StateManager(incrementalPath).Load();
+    if (!baseline) {
+      throw new Error(`Baseline state file not found: ${incrementalPath}`);
+    }
+    return baseline;
+  }
+
+  private async prepareIncrementalState(
+    previousState: DatabaseDocumentation,
+    baseStateFile: string,
+    driver: BaseAutoDocDriver,
+    stateManager: StateManager
+  ): Promise<{
+    State: DatabaseDocumentation;
+    Diff: SchemaDiffSummary;
+    Scope: IncrementalDiscoveryScope;
+    Report: IncrementalPhaseReport;
+  }> {
+    const startedAt = new Date().toISOString();
+    const liveSchemas = await this.introspectLiveSchemasForDiff(driver);
+    const diff = DiffSchemas(previousState, liveSchemas, this.config.analysis.incremental);
+    this.onProgress('Computed incremental schema diff', {
+      addedTables: diff.AddedTables.length,
+      removedTables: diff.RemovedTables.length,
+      modifiedTables: diff.ModifiedTables.length,
+      unchangedTables: diff.UnchangedTables.length,
+    });
+
+    const merged = MergeIncrementalState(previousState, liveSchemas, diff, {
+      BaseStateFile: baseStateFile,
+      PrimaryKeyMinConfidence: this.config.analysis.relationshipDiscovery?.confidence?.primaryKeyMinimum,
+      ForeignKeyMinConfidence: this.config.analysis.relationshipDiscovery?.confidence?.foreignKeyMinimum,
+    });
+    await this.enrichMergedIncrementalState(merged.State, diff, driver, stateManager);
+    const report = this.buildInitialIncrementalReport(baseStateFile, startedAt, diff, merged.DiscoveryScope);
+    return { State: merged.State, Diff: diff, Scope: merged.DiscoveryScope, Report: report };
+  }
+
+  private async introspectLiveSchemasForDiff(driver: BaseAutoDocDriver): Promise<DatabaseDocumentation['schemas']> {
+    this.onProgress('Introspecting live database schema for incremental diff');
+    const introspector = new Introspector(driver);
+    const liveSchemas = await introspector.getSchemas(this.config.schemas, this.config.tables);
+    const indexSchemas = PrepareIndexesForRun(liveSchemas, this.config.analysis.useExistingIndexes);
+    if (indexSchemas.length > 0) {
+      await introspector.LoadIndexes(indexSchemas);
+    }
+    return liveSchemas;
+  }
+
+  private async enrichMergedIncrementalState(
+    state: DatabaseDocumentation,
+    diff: SchemaDiffSummary,
+    driver: BaseAutoDocDriver,
+    stateManager: StateManager
+  ): Promise<void> {
+    if (this.config.seedContext) {
+      state.seedContext = this.config.seedContext;
+    }
+    if (diff.AddedTables.length > 0 || diff.ModifiedTables.some(t => t.AddedColumns.length > 0)) {
+      const targetTableKeys = new Set([
+        ...diff.AddedTables.map(t => t.toLowerCase()),
+        ...diff.ModifiedTables.filter(t => t.AddedColumns.length > 0).map(t => t.TableKey.toLowerCase()),
+      ]);
+      await this.loadExistingDescriptionsForTables(state, driver, stateManager, targetTableKeys);
+    }
+    this.applyGroundTruth(state, stateManager);
+    if (this.reanalyzeBelowConfidence != null) {
+      this.markLowConfidenceForReanalysis(state, this.reanalyzeBelowConfidence);
+    }
+    stateManager.updateSummary(state);
+    await stateManager.save(state);
+  }
+
+  private buildInitialIncrementalReport(
+    baseStateFile: string,
+    startedAt: string,
+    diff: SchemaDiffSummary,
+    scope: IncrementalDiscoveryScope
+  ): IncrementalPhaseReport {
+    return {
+      BaseStateFile: baseStateFile,
+      StartedAt: startedAt,
+      Diff: diff,
+      ReusedTablesCount: diff.UnchangedTables.length,
+      SampledColumnsCount: 0,
+      PKDetectionTablesRun: 0,
+      FKDetectionFullTablesRun: 0,
+      FKDetectionTargetedTablesRun: 0,
+      StalePKsRemoved: scope.StalePKsRemoved,
+      StaleFKsRemoved: scope.StaleFKsRemoved,
+      TablesAnalyzedCount: 0,
+      TablesSkippedUnchangedCount: 0,
+      PropagatedTablesCount: 0,
+    };
+  }
+
+  private async loadExistingDescriptionsForTables(
+    state: DatabaseDocumentation,
+    driver: BaseAutoDocDriver,
+    stateManager: StateManager,
+    lowerTableKeys: Set<string>
+  ): Promise<void> {
+    for (const schema of state.schemas) {
+      for (const table of schema.tables) {
+        if (!lowerTableKeys.has(`${schema.name}.${table.name}`.toLowerCase())) continue;
+        await this.loadTableCatalogDescriptions(schema.name, table, driver, stateManager);
+      }
+    }
+  }
+
+  private async loadTableCatalogDescriptions(
+    schemaName: string,
+    table: TableDefinition,
+    driver: BaseAutoDocDriver,
+    stateManager: StateManager
+  ): Promise<void> {
+    try {
+      const descriptions = await driver.getExistingDescriptions(schemaName, table.name);
+      for (const desc of descriptions) {
+        if (!desc.description || desc.description.trim().length === 0) continue;
+        if (desc.target === 'table' && !table.description) {
+          stateManager.updateTableDescription(table, desc.description, 'Loaded from existing database metadata', 0.5, 'existing_db', 'existing_db_description');
+        } else if (desc.target === 'column' && desc.targetName) {
+          const col = table.columns.find(c => c.name === desc.targetName);
+          if (col && !col.description) {
+            stateManager.updateColumnDescription(col, desc.description, 'Loaded from existing database metadata', 'existing_db');
+          }
+        }
+      }
+    } catch (error) {
+      console.warn(`Warning: Could not load existing descriptions for ${schemaName}.${table.name}: ${(error as Error).message}`);
+    }
+  }
+
+  private async sampleIncrementalTableData(
+    state: DatabaseDocumentation,
+    previousState: DatabaseDocumentation,
+    diff: SchemaDiffSummary,
+    driver: BaseAutoDocDriver,
+    stateManager: StateManager
+  ): Promise<number> {
+    const totalTables = state.schemas.reduce((sum, s) => sum + s.tables.length, 0);
+    const skipRequested = this.skipSampling === true || this.config.analysis.skipSampling === true;
+    const skipInherited = this.skipSampling === undefined && previousState.phases?.dataSampling?.status === 'skipped';
+    if (skipRequested || skipInherited) {
+      state.phases.dataSampling = {
+        status: 'skipped',
+        startedAt: new Date().toISOString(),
+        sampledTables: previousState.phases?.dataSampling?.sampledTables ?? 0,
+        totalTables,
+      };
+      this.onProgress('Table data sampling skipped');
+      return 0;
+    }
+
+    const pending = this.collectIncrementalSamplingTargets(state, diff);
+    if (pending.length === 0) {
+      state.phases.dataSampling = {
+        status: 'completed',
+        startedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        sampledTables: totalTables,
+        totalTables,
+      };
+      this.onProgress('Incremental sampling: 0 modified/added columns need statistics');
+      return 0;
+    }
+
+    return this.executeIncrementalSamplingBatches(state, pending, totalTables, driver, stateManager);
+  }
+
+  /**
+   * Collect only added tables, newly populated tables, and added/resampled columns on modified tables.
+   * Unchanged tables are skipped even if they carry unsamplable columns (`binary`/`xml`) with `statistics === undefined`.
+   */
+  private collectIncrementalSamplingTargets(
+    state: DatabaseDocumentation,
+    diff: SchemaDiffSummary
+  ): Array<{ schema: DatabaseDocumentation['schemas'][number]; table: TableDefinition; columnsToSample: TableDefinition['columns'] }> {
+    const addedLower = new Set(diff.AddedTables.map(t => t.toLowerCase()));
+    const modByLower = new Map(diff.ModifiedTables.map(m => [m.TableKey.toLowerCase(), m]));
+    const pending: Array<{ schema: DatabaseDocumentation['schemas'][number]; table: TableDefinition; columnsToSample: TableDefinition['columns'] }> = [];
+
+    for (const schema of state.schemas) {
+      for (const table of schema.tables) {
+        const lowerKey = `${schema.name}.${table.name}`.toLowerCase();
+        if (addedLower.has(lowerKey)) {
+          const cols = table.columns.filter(c => c.statistics === undefined);
+          if (cols.length > 0) pending.push({ schema, table, columnsToSample: cols });
+          continue;
+        }
+        const mod = modByLower.get(lowerKey);
+        if (!mod) continue;
+        if (mod.PopulatedFromEmpty) {
+          const cols = table.columns.filter(c => c.statistics === undefined);
+          if (cols.length > 0) pending.push({ schema, table, columnsToSample: cols });
+          continue;
+        }
+        const deltaCols = new Set([
+          ...mod.AddedColumns.map(c => c.toLowerCase()),
+          ...mod.ModifiedColumns.filter(m => m.RequiresResampling).map(m => m.ColumnName.toLowerCase()),
+        ]);
+        const cols = table.columns.filter(c => deltaCols.has(c.name.toLowerCase()) && c.statistics === undefined);
+        if (cols.length > 0) pending.push({ schema, table, columnsToSample: cols });
+      }
+    }
+    return pending;
+  }
+
+  private async executeIncrementalSamplingBatches(
+    state: DatabaseDocumentation,
+    pending: Array<{ schema: DatabaseDocumentation['schemas'][number]; table: TableDefinition; columnsToSample: TableDefinition['columns'] }>,
+    totalTables: number,
+    driver: BaseAutoDocDriver,
+    stateManager: StateManager
+  ): Promise<number> {
+    this.onProgress('Sampling delta columns for incremental run', { tablesWithNewOrChangedColumns: pending.length });
+    const sampler = new DataSampler(driver, this.config.analysis);
+    let sampledColumns = 0;
+    let samplingErrors = 0;
+
+    for (let i = 0; i < pending.length; i++) {
+      const { schema, table, columnsToSample } = pending[i];
+      try {
+        await sampler.analyzeTable(schema.name, table.name, columnsToSample);
+        sampledColumns += columnsToSample.filter(c => c.statistics !== undefined).length;
+      } catch (error) {
+        samplingErrors++;
+        this.onProgress(`Warning: Failed to sample delta columns for ${schema.name}.${table.name}: ${(error as Error).message}`);
+      }
+      if ((i + 1) % SAMPLING_CHECKPOINT_INTERVAL === 0) {
+        stateManager.updateSummary(state);
+        await stateManager.save(state);
+      }
+    }
+
+    state.phases.dataSampling = {
+      status: samplingErrors === 0 ? 'completed' : 'partial',
+      startedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      sampledTables: totalTables - samplingErrors,
+      totalTables,
+    };
+    stateManager.updateSummary(state);
+    await stateManager.save(state);
+    return sampledColumns;
+  }
+
+  private async runIncrementalDiscovery(
+    state: DatabaseDocumentation,
+    driver: BaseAutoDocDriver,
+    stateManager: StateManager,
+    diff: SchemaDiffSummary,
+    scope: IncrementalDiscoveryScope,
+    report: IncrementalPhaseReport
+  ): Promise<void> {
+    if (!this.config.analysis.relationshipDiscovery?.enabled) return;
+
+    const hasDiscoveryDelta =
+      scope.PKTablesToAnalyze.size > 0 ||
+      scope.FullFKScanTables.size > 0 ||
+      scope.FullFKSourceColumnsByTable.size > 0 ||
+      scope.NewOrChangedTargetTables.size > 0;
+    if (!hasDiscoveryDelta) {
+      this.onProgress('Incremental relationship discovery: no key-affecting schema changes');
+      return;
+    }
+
+    const triggerAnalysis = DiscoveryTriggerAnalyzer.analyzeSchemas(state.schemas);
+    const shouldRun = diff.HasChanges || triggerAnalysis.ShouldRun;
+    if (!shouldRun) return;
+
+    const discoveryEngine = new DiscoveryEngine({
+      Driver: driver,
+      Config: this.config.analysis.relationshipDiscovery,
+      AiConfig: this.config.ai,
+      schemas: state.schemas,
+      SeedContext: state.seedContext ?? this.config.seedContext,
+      OnProgress: this.onProgress,
+      OnCheckpoint: async (phase) => {
+        state.phases.keyDetection = phase;
+        discoveryEngine.applyDiscoveriesToState(state, phase);
+        stateManager.updateSummary(state);
+        await stateManager.save(state);
+      }
+    });
+
+    const totalBudget = this.config.analysis.guardrails?.maxTokensPerRun;
+    const ratio = this.config.analysis.relationshipDiscovery.tokenBudget?.ratioOfTotal || 0.25;
+    const budget = totalBudget
+      ? Math.floor(totalBudget * ratio)
+      : this.config.analysis.relationshipDiscovery.tokenBudget?.maxTokens || 50000;
+
+    const res = await discoveryEngine.DiscoverIncremental(budget, triggerAnalysis, scope);
+    state.phases.keyDetection = res.Phase;
+    discoveryEngine.applyDiscoveriesToState(state, res.Phase);
+    res.StatsCache.mergeIntoSchemas(state.schemas);
+
+    report.PKDetectionTablesRun = res.PKTablesRun;
+    report.FKDetectionFullTablesRun = res.FKFullTablesRun;
+    report.FKDetectionTargetedTablesRun = res.FKTargetedTablesRun;
+
+    stateManager.updateSummary(state);
+    await stateManager.save(state);
+  }
+
+  /**
+   * Sample table data (row counts, distinct counts, sample values) into the state.
+   *
+   * A fresh run samples every table. A resume samples only the tables whose columns carry no
+   * statistics, so an interrupted pass continues from its last checkpoint — unless the state records
+   * that its run skipped sampling, in which case the resume honours that choice.
+   */
+  private async sampleTableData(state: DatabaseDocumentation, driver: BaseAutoDocDriver, stateManager: StateManager): Promise<void> {
+    const totalTables = state.schemas.reduce((sum, s) => sum + s.tables.length, 0);
+    const previous = state.phases.dataSampling;
+    const skipRequested = this.skipSampling === true || this.config.analysis.skipSampling === true;
+    const skipInherited = this.resumeFromState != null && previous?.status === 'skipped';
+
+    if (skipRequested || skipInherited) {
+      this.onProgress(skipInherited && !skipRequested
+        ? 'Table data sampling skipped (the resumed run skipped it; pass no --resume, or run analyze without --skip-sampling on a fresh run, to sample)'
+        : 'Table data sampling skipped');
+      state.phases.dataSampling = {
+        status: 'skipped',
+        startedAt: previous?.startedAt ?? new Date().toISOString(),
+        sampledTables: previous?.sampledTables ?? 0,
+        totalTables,
+      };
+      return;
+    }
+
+    const pending = state.schemas
+      .flatMap(schema => schema.tables.map(table => ({ schema, table })))
+      .filter(({ table }) => !this.resumeFromState || !this.tableHasStatistics(table));
+
+    if (pending.length === 0) {
+      this.onProgress('Table data already sampled', { tables: totalTables });
+      state.phases.dataSampling = {
+        status: 'completed',
+        startedAt: previous?.startedAt ?? new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        sampledTables: totalTables,
+        totalTables,
+      };
+      return;
+    }
+    if (this.resumeFromState && pending.length < totalTables) {
+      this.onProgress(`Resuming table data sampling: ${pending.length} of ${totalTables} tables have no statistics yet`, {
+        pending: pending.length, total: totalTables
+      });
+    }
+
+    const phase: DataSamplingPhase = {
+      status: 'partial',
+      startedAt: previous?.startedAt ?? new Date().toISOString(),
+      sampledTables: totalTables - pending.length,
+      totalTables,
+    };
+    state.phases.dataSampling = phase;
+
+    this.onProgress('Analyzing table data');
+    const sampler = new DataSampler(driver, this.config.analysis);
+    let samplingErrors = 0;
+    let tableIndex = 0;
+    for (const { schema, table } of pending) {
+      tableIndex++;
+      this.onProgress(`Sampling table data [${tableIndex}/${pending.length}]: ${schema.name}.${table.name}`);
+      try {
+        await sampler.analyzeTable(schema.name, table.name, table.columns);
+        phase.sampledTables++;
+      } catch (error) {
+        samplingErrors++;
+        const errorMsg = `Warning: Failed to analyze data for ${schema.name}.${table.name}: ${(error as Error).message}`;
+        console.error(errorMsg);
+        this.onProgress(errorMsg, { schema: schema.name, table: table.name, error: (error as Error).message });
+        // Continue with next table - partial data better than no data
+      }
+
+      // Checkpoint so an interrupted run resumes from here instead of from the start
+      if (tableIndex % SAMPLING_CHECKPOINT_INTERVAL === 0) {
+        stateManager.updateSummary(state);
+        await stateManager.save(state);
+      }
+    }
+    this.onProgress('Data analysis complete', {
+      tablesAnalyzed: pending.length - samplingErrors,
+      errors: samplingErrors
+    });
+
+    // A table whose sampling failed carries no statistics, so a later --resume picks it up again;
+    // the phase stays 'partial' so the state file says so instead of claiming a full pass.
+    phase.status = samplingErrors === 0 ? 'completed' : 'partial';
+    phase.completedAt = new Date().toISOString();
+    stateManager.updateSummary(state);
+    await stateManager.save(state);
+  }
+
+  /** A table counts as sampled once any of its columns carries statistics. */
+  private tableHasStatistics(table: TableDefinition): boolean {
+    return table.columns.some(column => column.statistics !== undefined);
   }
 
   /**
@@ -697,13 +1364,19 @@ export class AnalysisOrchestrator {
   private async generateSampleQueries(
     state: DatabaseDocumentation,
     promptEngine: PromptEngine,
-    driver: any,
-    stateManager: StateManager
+    driver: BaseAutoDocDriver,
+    stateManager: StateManager,
+    incrementalDiff?: SchemaDiffSummary
   ): Promise<void> {
     const config = this.config.analysis.sampleQueryGeneration;
     if (!config) return;
 
-    // Use main AI config model, effortLevel, and maxTokens
+    const targetSchemas = incrementalDiff
+      ? this.filterSchemasForIncrementalQueries(state.schemas, incrementalDiff)
+      : state.schemas;
+    if (targetSchemas.length === 0) return;
+
+    const retainedQueries = incrementalDiff ? [...(state.sampleQueries?.queries ?? [])] : [];
     const model = this.config.ai.model;
     const effortLevel = this.config.ai.effortLevel || 75;
     const maxTokens = this.config.ai.maxTokens || 16000;
@@ -711,20 +1384,37 @@ export class AnalysisOrchestrator {
     const generator = new SampleQueryGenerator(config, promptEngine, driver, model, stateManager, effortLevel, maxTokens, this.config.ai.pricing);
 
     try {
-      const result = await generator.generateQueries(state.schemas);
+      const result = await generator.generateQueries(targetSchemas);
+      const savedByGenerator = await stateManager.load();
+      if (savedByGenerator?.phases?.queryGeneration) {
+        state.phases.queryGeneration = savedByGenerator.phases.queryGeneration;
+      }
 
-      if (result.success) {
-        // Phase already updated in state by generator - just report progress
+      if (result.Success) {
+        const mergedQueries = AnalysisOrchestrator.MergeSampleQueries(retainedQueries, result.Queries);
+        state.sampleQueries = {
+          generatedAt: savedByGenerator?.sampleQueries?.generatedAt ?? new Date().toISOString(),
+          status: savedByGenerator?.sampleQueries?.status ?? 'completed',
+          queries: mergedQueries,
+          summary: {
+            ...result.Summary,
+            totalQueriesGenerated: mergedQueries.length,
+          },
+          modelUsed: model,
+        };
         this.onProgress('Sample queries generated', {
-          total: result.summary.totalQueriesGenerated,
-          validated: result.summary.queriesValidated,
-          tokens: result.summary.tokensUsed,
-          cost: result.summary.estimatedCost
+          total: mergedQueries.length,
+          validated: result.Summary.queriesValidated,
+          tokens: result.Summary.tokensUsed,
+          cost: result.Summary.estimatedCost
         });
       } else {
+        if (savedByGenerator?.sampleQueries && retainedQueries.length === 0) {
+          state.sampleQueries = savedByGenerator.sampleQueries;
+        }
         // Phase already marked as failed in state by generator
         this.onProgress('Sample query generation failed', {
-          error: result.errorMessage
+          error: result.ErrorMessage
         });
       }
     } catch (error) {
@@ -749,5 +1439,47 @@ export class AnalysisOrchestrator {
         error: (error as Error).message
       });
     }
+  }
+
+  /**
+   * Combine retained sample queries (for unchanged tables) with newly generated queries
+   * (for changed tables). Model-authored IDs can collide across runs, so colliding new
+   * queries are re-ID'd rather than dropped.
+   */
+  public static MergeSampleQueries(retained: SampleQuery[], generated: SampleQuery[]): SampleQuery[] {
+    const merged: SampleQuery[] = [...retained];
+    const usedIds = new Set(retained.map(q => q.id));
+    for (const q of generated) {
+      if (!usedIds.has(q.id)) {
+        usedIds.add(q.id);
+        merged.push(q);
+        continue;
+      }
+      let suffix = 2;
+      let candidateId = `${q.id}-${suffix}`;
+      while (usedIds.has(candidateId)) {
+        suffix++;
+        candidateId = `${q.id}-${suffix}`;
+      }
+      usedIds.add(candidateId);
+      merged.push({ ...q, id: candidateId });
+    }
+    return merged;
+  }
+
+  private filterSchemasForIncrementalQueries(
+    schemas: DatabaseDocumentation['schemas'],
+    diff: SchemaDiffSummary
+  ): DatabaseDocumentation['schemas'] {
+    const dirtySet = new Set([
+      ...diff.AddedTables.map(t => t.toLowerCase()),
+      ...diff.ModifiedTables.map(t => t.TableKey.toLowerCase()),
+    ]);
+    return schemas
+      .map(s => ({
+        ...s,
+        tables: s.tables.filter(t => dirtySet.has(`${s.name}.${t.name}`.toLowerCase())),
+      }))
+      .filter(s => s.tables.length > 0);
   }
 }

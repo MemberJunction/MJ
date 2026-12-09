@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { IMetadataProvider, UserInfo, LogError, LogStatus, EntityInfo, ExternalDataSourceReadRouter, RunView } from '@memberjunction/core';
-import { MJMaterializedResultEntity, MJQueryEntity } from '@memberjunction/core-entities';
-import { MJGlobal, ResolveSingleEntityResourceTarget, UUIDsEqual } from '@memberjunction/global';
-import { SQLParser } from '@memberjunction/sql-parser';
+import { MJMaterializedResultEntity, MJQueryEntity, QueryEngine } from '@memberjunction/core-entities';
+import { MJGlobal, ResolveSingleEntityResourceTarget } from '@memberjunction/global';
+import { HoistCTEs, SQLParser, SqlDocument, StripOrderBy } from '@memberjunction/sql-parser';
 import { GetDialect, DatabasePlatform } from '@memberjunction/sql-dialect';
 
 /**
@@ -74,8 +74,13 @@ export class MaterializationRefresher {
      * {@link FULL_REBUILD_EVERY_N_INCREMENTAL_REFRESHES}. Pure (no IO) so the cadence boundary is
      * unit-testable without a provider/DB. Null-safe: an unset counter is treated as 0.
      */
-    public static shouldForceFullRebuild(refreshesSinceFullRebuild: number | null | undefined): boolean {
+    public static ShouldForceFullRebuild(refreshesSinceFullRebuild: number | null | undefined): boolean {
         return (refreshesSinceFullRebuild ?? 0) >= FULL_REBUILD_EVERY_N_INCREMENTAL_REFRESHES;
+    }
+
+    /** @deprecated Use {@link ShouldForceFullRebuild}. */
+    public static shouldForceFullRebuild(refreshesSinceFullRebuild: number | null | undefined): boolean {
+        return this.ShouldForceFullRebuild(refreshesSinceFullRebuild);
     }
 
     /**
@@ -83,8 +88,13 @@ export class MaterializationRefresher {
      * 0 on any full rebuild — so the counter measures how many refreshes we've gone WITHOUT a full reconcile.
      * Pure (no IO) so the increment/reset semantics are unit-testable. Null-safe: an unset counter is 0.
      */
-    public static nextRefreshesSinceFullRebuild(current: number | null | undefined, ranIncremental: boolean): number {
+    public static NextRefreshesSinceFullRebuild(current: number | null | undefined, ranIncremental: boolean): number {
         return ranIncremental ? (current ?? 0) + 1 : 0;
+    }
+
+    /** @deprecated Use {@link NextRefreshesSinceFullRebuild}. */
+    public static nextRefreshesSinceFullRebuild(current: number | null | undefined, ranIncremental: boolean): number {
+        return this.NextRefreshesSinceFullRebuild(current, ranIncremental);
     }
 
     /** A plain, unquoted SQL identifier: leading letter/underscore, then letters/digits/underscores. */
@@ -119,30 +129,45 @@ export class MaterializationRefresher {
      * decline quietly rather than re-enter (or bypass) the assertion that already rejected the value.
      * @internal exposed for unit testing; not part of the supported surface.
      */
-    public static isSafeObjectName(value: string): boolean {
+    public static IsSafeObjectName(value: string): boolean {
         return typeof value === 'string' && MaterializationRefresher.SAFE_SQL_IDENTIFIER.test(value);
+    }
+
+    /** @deprecated Use {@link IsSafeObjectName}. */
+    public static isSafeObjectName(value: string): boolean {
+        return this.IsSafeObjectName(value);
     }
 
     /**
      * Resolves the SQL that the READ path would execute for `queryId` on the engine we are refreshing against,
      * so the snapshot is built from the same statement live serves. Mirrors the read path's
-     * `QueryInfo.GetPlatformSQL(PlatformKey)`, whose precedence is: `MJ: Query SQLs` child row for the platform
-     * → legacy PlatformVariants → base SQL.
+     * `GetPlatformSQL(PlatformKey)` on the cached query, whose precedence is: `MJ: Query SQLs` child row for
+     * the platform → base SQL.
      *
-     * `GetPlatformSQL` lives on the metadata `QueryInfo`, not on the generated `MJQueryEntity`, so the variant
-     * is resolved through the provider's query metadata. Falls back to the entity's own SQL when the query
-     * isn't present in that metadata (e.g. a provider whose cache hasn't loaded it), which reproduces exactly
-     * the previous behavior rather than failing the refresh.
+     * The query is looked up in the `QueryEngine` bound to `provider`, which the caller must have loaded (see
+     * {@link resolveQuerySnapshotSQL}). Falls back to the entity's own SQL when the query isn't present in that
+     * cache, which reproduces exactly the previous behavior rather than failing the refresh.
      *
+     * @param provider The provider of the database being refreshed; its connection's `QueryEngine` is read.
      * @returns the platform-resolved SQL, or null when neither source yields a non-empty statement.
      * @internal exposed for unit testing; not part of the supported surface.
      */
-    public static resolvePlatformQuerySQL(provider: IMetadataProvider, queryId: string, entitySql: string | null, isPostgres: boolean): string | null {
+    public static ResolvePlatformQuerySQL(provider: IMetadataProvider, queryId: string, entitySql: string | null, isPostgres: boolean): string | null {
         const platform: DatabasePlatform = isPostgres ? 'postgresql' : 'sqlserver';
-        const info = provider.Queries?.find((q) => UUIDsEqual(q.ID, queryId));
-        const resolved = info ? info.GetPlatformSQL(platform) : null;
+        const query = MaterializationRefresher.queryEngineFor(provider).FindQueryByID(queryId);
+        const resolved = query ? query.GetPlatformSQL(platform) : null;
         const chosen = resolved && resolved.trim().length > 0 ? resolved : entitySql;
         return chosen && chosen.trim().length > 0 ? chosen : null;
+    }
+
+    /** The `QueryEngine` bound to `provider`'s connection. */
+    private static queryEngineFor(provider: IMetadataProvider): QueryEngine {
+        return QueryEngine.GetProviderInstance(provider, QueryEngine) as QueryEngine;
+    }
+
+    /** @deprecated Use {@link ResolvePlatformQuerySQL}. */
+    public static resolvePlatformQuerySQL(provider: IMetadataProvider, queryId: string, entitySql: string | null, isPostgres: boolean): string | null {
+        return this.ResolvePlatformQuerySQL(provider, queryId, entitySql, isPostgres);
     }
 
     /**
@@ -153,7 +178,7 @@ export class MaterializationRefresher {
      *   `SELECT IDENTITY(int,1,1) AS <surrogate>, src.* INTO <shadow>`;
      * - base-view case (no surrogate): `SELECT * INTO <shadow>` copies the source shape (incl. its PK column).
      */
-    public static buildFullRebuildStatementsSQLServer(opts: {
+    public static BuildFullRebuildStatementsSQLServer(opts: {
         schema: string;
         tableName: string;
         viewName: string;
@@ -173,9 +198,10 @@ export class MaterializationRefresher {
         const surrogateExpr = hashKeyColumns && hashKeyColumns.length
             ? MaterializationRefresher.buildHashKeyExpression(hashKeyColumns, false)
             : 'IDENTITY(int, 1, 1)';
+        const source = MaterializationRefresher.SplitSourceForDerivedTable(sourceSelect, false);
         const selectInto = surrogateColumn
-            ? `SELECT ${surrogateExpr} AS [${surrogateColumn}], src.* INTO ${obj(shadow)} FROM (${sourceSelect}) AS src`
-            : `SELECT * INTO ${obj(shadow)} FROM (${sourceSelect}) AS src`;
+            ? `${source.With}SELECT ${surrogateExpr} AS [${surrogateColumn}], src.* INTO ${obj(shadow)} FROM (${source.Query}) AS src`
+            : `${source.With}SELECT * INTO ${obj(shadow)} FROM (${source.Query}) AS src`;
         // The shadow (built by SELECT…INTO) carries no constraints, so restore the surrogate's UNIQUE index
         // the query case relies on: it IS the minted entity's PK and the match key the Incremental MERGE
         // upserts onto. Created INSIDE the swap transaction so no window exposes an un-indexed table.
@@ -216,6 +242,21 @@ export class MaterializationRefresher {
         ];
     }
 
+    /** @deprecated Use {@link BuildFullRebuildStatementsSQLServer}. */
+    public static buildFullRebuildStatementsSQLServer(opts: {
+        schema: string;
+        tableName: string;
+        viewName: string;
+        sourceSelect: string;
+        surrogateColumn?: string;
+        hashKeyColumns?: { name: string; type: string }[];
+        /** Run-unique shadow table name (see {@link makeShadowTableName}) so two concurrent refreshes of the
+         *  same materialization never share a shadow. Defaults to the legacy fixed name when omitted. */
+        shadowName?: string;
+    }): string[] {
+        return this.BuildFullRebuildStatementsSQLServer(opts);
+    }
+
     /**
      * Builds the ordered SQL statements for a PostgreSQL full rebuild with atomic swap (plan §11.2) —
      * the PG counterpart to {@link buildFullRebuildStatementsSQLServer}. Pure (no IO), unit-testable.
@@ -232,7 +273,7 @@ export class MaterializationRefresher {
      *   CASCADE clears a transient wrapper-view dependency from a partially-failed prior run — the view is
      *   recreated within this sequence, so the stable contract is restored before the method returns).
      */
-    public static buildFullRebuildStatementsPostgreSQL(opts: {
+    public static BuildFullRebuildStatementsPostgreSQL(opts: {
         schema: string;
         tableName: string;
         viewName: string;
@@ -253,9 +294,10 @@ export class MaterializationRefresher {
         const surrogateExpr = hashKeyColumns && hashKeyColumns.length
             ? MaterializationRefresher.buildHashKeyExpression(hashKeyColumns, true)
             : 'ROW_NUMBER() OVER ()';
+        const source = MaterializationRefresher.SplitSourceForDerivedTable(sourceSelect, true);
         const createShadow = surrogateColumn
-            ? `CREATE TABLE ${obj(shadow)} AS SELECT ${surrogateExpr} AS "${surrogateColumn}", src.* FROM (${sourceSelect}) AS src`
-            : `CREATE TABLE ${obj(shadow)} AS SELECT * FROM (${sourceSelect}) AS src`;
+            ? `CREATE TABLE ${obj(shadow)} AS ${source.With}SELECT ${surrogateExpr} AS "${surrogateColumn}", src.* FROM (${source.Query}) AS src`
+            : `CREATE TABLE ${obj(shadow)} AS ${source.With}SELECT * FROM (${source.Query}) AS src`;
         // CREATE TABLE AS carries no constraints, so restore the surrogate's UNIQUE index the query case relies
         // on: PG's `INSERT … ON CONFLICT (surrogate)` (the Incremental upsert) REQUIRES a unique index on the
         // conflict target — without it every rebuild would break the next incremental pass. Unnamed → PG
@@ -290,13 +332,33 @@ export class MaterializationRefresher {
         ];
     }
 
+    /** @deprecated Use {@link BuildFullRebuildStatementsPostgreSQL}. */
+    public static buildFullRebuildStatementsPostgreSQL(opts: {
+        schema: string;
+        tableName: string;
+        viewName: string;
+        sourceSelect: string;
+        surrogateColumn?: string;
+        hashKeyColumns?: { name: string; type: string }[];
+        /** Run-unique shadow table name (see {@link makeShadowTableName}) so two concurrent refreshes of the
+         *  same materialization never share a shadow. Defaults to the legacy fixed name when omitted. */
+        shadowName?: string;
+    }): string[] {
+        return this.BuildFullRebuildStatementsPostgreSQL(opts);
+    }
+
     /**
      * Selects the materializations due for refresh: those with no `NextRefreshAt` (never run) or whose
      * `NextRefreshAt` is at/before `now`. Pure (unit-testable); the caller supplies the candidate rows
      * (e.g. all non-disabled, scheduled materializations).
      */
-    public static filterDue<T extends { NextRefreshAt?: Date | null }>(rows: T[], now: Date): T[] {
+    public static FilterDue<T extends { NextRefreshAt?: Date | null }>(rows: T[], now: Date): T[] {
         return rows.filter((r) => !r.NextRefreshAt || new Date(r.NextRefreshAt) <= now);
+    }
+
+    /** @deprecated Use {@link FilterDue}. */
+    public static filterDue<T extends { NextRefreshAt?: Date | null }>(rows: T[], now: Date): T[] {
+        return this.FilterDue(rows, now);
     }
 
     /**
@@ -797,8 +859,13 @@ export class MaterializationRefresher {
     }
 
     /** A SQL datetime literal (ISO-8601 UTC) parsed by both SQL Server and PostgreSQL. */
-    public static sqlDateTimeLiteral(date: Date): string {
+    public static SqlDateTimeLiteral(date: Date): string {
         return `'${date.toISOString()}'`;
+    }
+
+    /** @deprecated Use {@link SqlDateTimeLiteral}. */
+    public static sqlDateTimeLiteral(date: Date): string {
+        return this.SqlDateTimeLiteral(date);
     }
 
     /**
@@ -811,8 +878,13 @@ export class MaterializationRefresher {
      * residue), and dropped by RefreshOne's failure cleanup on a caught error; only a hard process crash between
      * shadow creation and swap can leak one — a harmless orphan table with no dependents.
      */
-    public static makeShadowTableName(): string {
+    public static MakeShadowTableName(): string {
         return `mj_mat_shd_${randomUUID().replace(/-/g, '')}`;
+    }
+
+    /** @deprecated Use {@link MakeShadowTableName}. */
+    public static makeShadowTableName(): string {
+        return this.MakeShadowTableName();
     }
 
     /**
@@ -822,8 +894,13 @@ export class MaterializationRefresher {
      * predates the probed MAX — is re-processed (idempotent MERGE) instead of being skipped forever. Pure and
      * unit-testable; extracted from probeSourceFingerprint so the skew-safety math is verifiable in isolation.
      */
-    public static applyWatermarkSafetyOverlap(rawMax: Date | null): Date | null {
+    public static ApplyWatermarkSafetyOverlap(rawMax: Date | null): Date | null {
         return rawMax == null ? null : new Date(rawMax.getTime() - WATERMARK_SAFETY_OVERLAP_MS);
+    }
+
+    /** @deprecated Use {@link ApplyWatermarkSafetyOverlap}. */
+    public static applyWatermarkSafetyOverlap(rawMax: Date | null): Date | null {
+        return this.ApplyWatermarkSafetyOverlap(rawMax);
     }
 
     /**
@@ -834,8 +911,13 @@ export class MaterializationRefresher {
      * gate. Used to refuse refreshing a local mirror of an EXTERNAL RLS-protected entity — a mirror can't
      * reproduce remote RLS.
      */
-    public static entityHasReadRLS(entity: EntityInfo): boolean {
+    public static EntityHasReadRLS(entity: EntityInfo): boolean {
         return entity.Permissions.some((p) => !!p.ReadRLSFilterID && p.ReadRLSFilterID.trim().length > 0);
+    }
+
+    /** @deprecated Use {@link EntityHasReadRLS}. */
+    public static entityHasReadRLS(entity: EntityInfo): boolean {
+        return this.EntityHasReadRLS(entity);
     }
 
     /**
@@ -850,10 +932,15 @@ export class MaterializationRefresher {
      *        when that layer could not be enumerated — in which case every entity is treated as restricted,
      *        because refusing to refresh is recoverable and mirroring restricted rows is not.
      */
-    public static entityHasRowLevelRestriction(entity: EntityInfo, apiKeyRowFilterTargets: ReadonlySet<string> | 'unknown'): boolean {
+    public static EntityHasRowLevelRestriction(entity: EntityInfo, apiKeyRowFilterTargets: ReadonlySet<string> | 'unknown'): boolean {
         if (MaterializationRefresher.entityHasReadRLS(entity)) return true;
         if (apiKeyRowFilterTargets === 'unknown') return true;
         return apiKeyRowFilterTargets.has((entity.Name ?? '').trim().toLowerCase());
+    }
+
+    /** @deprecated Use {@link EntityHasRowLevelRestriction}. */
+    public static entityHasRowLevelRestriction(entity: EntityInfo, apiKeyRowFilterTargets: ReadonlySet<string> | 'unknown'): boolean {
+        return this.EntityHasRowLevelRestriction(entity, apiKeyRowFilterTargets);
     }
 
     /**
@@ -940,13 +1027,13 @@ export class MaterializationRefresher {
                 await query.Load(sourceQueryId);
             }
             // Snapshot the SAME statement the READ path executes. Reads resolve SQL via
-            // QueryInfo.GetPlatformSQL(PlatformKey) (GenericDatabaseProvider's ORDER BY gate and its query
+            // the cached query's GetPlatformSQL(PlatformKey) (GenericDatabaseProvider's ORDER BY gate and its query
             // execution both do), which prefers a per-platform `MJ: Query SQLs` variant over the base SQL.
             // Snapshotting the base `SQL` instead means a query carrying a variant for THIS engine is
             // materialized from a different statement than the one live serves — either a hard refresh
             // failure every cycle, or (worse) a snapshot whose contents silently disagree with live, which
             // is precisely the invariant materialization exists to preserve.
-            rawSql = MaterializationRefresher.resolvePlatformQuerySQL(provider, sourceQueryId, query.SQL, isPostgres);
+            rawSql = await this.resolveQuerySnapshotSQL(provider, contextUser, sourceQueryId, query.SQL, isPostgres);
         }
         // Strip a top-level ORDER BY before this SELECT is wrapped in a derived table by the rebuild
         // (SELECT … INTO shadow FROM (<sql>) AS src): SQL Server rejects ORDER BY inside a derived table /
@@ -957,43 +1044,68 @@ export class MaterializationRefresher {
     }
 
     /**
+     * Loads `QueryEngine` (a no-op once loaded) and resolves the platform SQL a query-sourced snapshot is built
+     * from (see {@link ResolvePlatformQuerySQL}). A load failure propagates and fails this refresh, rather than
+     * snapshotting a statement that may differ from the one live serves.
+     */
+    private async resolveQuerySnapshotSQL(provider: IMetadataProvider, contextUser: UserInfo, queryId: string, entitySql: string | null, isPostgres: boolean): Promise<string | null> {
+        await MaterializationRefresher.queryEngineFor(provider).Config(false, contextUser, provider);
+        return MaterializationRefresher.ResolvePlatformQuerySQL(provider, queryId, entitySql, isPostgres);
+    }
+
+    /**
      * Remove a TOP-LEVEL ORDER BY from a source SELECT so it can be wrapped in a derived table for the rebuild.
      * See resolveSourceSelect for why (SQL Server error 1033) and why it's safe (a snapshot is unordered).
      *
      * Two guards keep this from corrupting results:
-     *  - **PostgreSQL is a no-op** — PG permits ORDER BY inside a derived table, so there's nothing to fix and
-     *    we skip the parser round-trip entirely.
+     *  - **PostgreSQL is a no-op** — PG permits ORDER BY inside a derived table, so there's nothing to fix.
      *  - **A query with a row-LIMITING clause (SQL Server TOP or OFFSET/FETCH) is left UNCHANGED** — there the
      *    ORDER BY is both (a) LEGAL in a derived table and (b) SEMANTICALLY REQUIRED: it decides WHICH rows
      *    TOP/FETCH keep, so stripping it would materialize an arbitrary subset (a silent wrong-data bug). Only a
      *    BARE top-level ORDER BY (pure presentation sort, no limiting) is both illegal-in-derived-table and safe
      *    to drop.
      *
-     * Uses the SQL parser; on any parse/shape surprise, or no top-level ORDER BY, returns the SQL unchanged
-     * (an ORDER BY nested inside a subquery is legal and left intact).
+     * The ORDER BY clause's span (and the whitespace before it) is removed from the author's text; everything
+     * else is kept as written, including clauses after it such as `OPTION (…)`. When the SQL cannot be read
+     * completely, or has no top-level ORDER BY, it is returned unchanged (an ORDER BY nested inside a subquery
+     * or CTE is legal and left intact).
      */
-    public static stripTopLevelOrderBy(sql: string, isPostgres: boolean): string {
+    public static StripTopLevelOrderBy(sql: string, isPostgres: boolean): string {
         if (isPostgres) return sql; // PG allows ORDER BY in a derived table → nothing to strip
-        try {
-            const dialect = GetDialect('sqlserver');
-            const parsed = SQLParser.Astify(sql, dialect);
-            if (!parsed.astParsed || parsed.ast == null) return sql;
-            // Walk the AST opaquely (it's a discriminated union of many node shapes) via an unknown-typed
-            // intermediate + guarded property access — the standard generic-AST-walk pattern.
-            const stmtNode: unknown = Array.isArray(parsed.ast) ? (parsed.ast.length === 1 ? parsed.ast[0] : null) : parsed.ast;
-            if (stmtNode == null || typeof stmtNode !== 'object') return sql;
-            const s = stmtNode as Record<string, unknown>;
-            if (s.type !== 'select' || s.orderby == null) return sql; // no top-level ORDER BY → nothing to strip
-            // Keep the ORDER BY when a row-limiting clause is present (legal in a derived table + required to
-            // pick the right rows): SQL Server `TOP` (s.top set) or `OFFSET…/FETCH…` (s.limit.offset/fetch set).
-            const limit = s.limit as { offset?: unknown; fetch?: unknown } | null;
-            const hasRowLimit = s.top != null || (limit != null && (limit.offset != null || limit.fetch != null));
-            if (hasRowLimit) return sql;
-            s.orderby = null;
-            return SQLParser.SqlifyAST(parsed.ast as Parameters<typeof SQLParser.SqlifyAST>[0], dialect);
-        } catch {
-            return sql; // unparseable → leave as-is (no worse than before; a residual ORDER BY still errors → failRefresh)
-        }
+        const doc = SqlDocument.Parse(sql, GetDialect('sqlserver'));
+        const body = doc.IsComplete ? doc.TopLevelQuery() : null;
+        if (body === null || body.Kind === 'Unknown' || body.OrderBy === null) return sql;
+        const hasRowLimit = (body.Kind === 'Select' && body.Top !== null) || body.Offset !== null || body.Fetch !== null || body.Limit !== null;
+        if (hasRowLimit) return sql;
+        const stripped = StripOrderBy(doc);
+        return stripped.Applied ? stripped.Text : sql;
+    }
+
+    /**
+     * Splits a source SELECT for wrapping as a derived table (`… FROM (<query>) AS src`): its leading WITH
+     * clause, which neither SQL Server nor a derived table body accepts inside the parentheses, is returned
+     * separately so the caller can put it in front of the wrapping statement. `With` is the clause as written
+     * plus a line break, or `''` when there is none; `Query` is the rest, without a trailing semicolon.
+     * SQL the parser cannot read completely is returned whole as `Query`, minus trailing semicolons.
+     */
+    public static SplitSourceForDerivedTable(sql: string, isPostgres: boolean): { With: string; Query: string } {
+        const doc = SqlDocument.Parse(sql, GetDialect(isPostgres ? 'postgresql' : 'sqlserver'));
+        const hoisted = HoistCTEs(doc);
+        if (hoisted === null || hoisted.With === null) return { With: '', Query: MaterializationRefresher.trimTrailingSemicolons(sql) };
+        return { With: `${doc.Text(hoisted.With)}\n`, Query: hoisted.Body.trimEnd() };
+    }
+
+    /** `sql` without trailing semicolons and the whitespace around them; unchanged when it does not end in one. */
+    private static trimTrailingSemicolons(sql: string): string {
+        if (!sql.trimEnd().endsWith(';')) return sql;
+        let end = sql.length;
+        while (end > 0 && (sql[end - 1] === ';' || /\s/.test(sql[end - 1]))) end--;
+        return sql.substring(0, end);
+    }
+
+    /** @deprecated Use {@link StripTopLevelOrderBy}. */
+    public static stripTopLevelOrderBy(sql: string, isPostgres: boolean): string {
+        return this.StripTopLevelOrderBy(sql, isPostgres);
     }
 
     /**
@@ -1013,7 +1125,7 @@ export class MaterializationRefresher {
      * hash-key column list, or undefined when it isn't keyed. A null/empty/malformed value yields undefined
      * — the caller then uses the synthetic IDENTITY/ROW_NUMBER surrogate (Phase 1/2 behavior).
      */
-    public static parseKeyColumns(raw: string | null | undefined): { name: string; type: string }[] | undefined {
+    public static ParseKeyColumns(raw: string | null | undefined): { name: string; type: string }[] | undefined {
         if (!raw || raw.trim().length === 0) return undefined;
         try {
             const parsed = JSON.parse(raw) as unknown;
@@ -1026,6 +1138,11 @@ export class MaterializationRefresher {
             // failing the refresh; a bad KeyColumns value is a config error, not a reason to block rebuilds.
         }
         return undefined;
+    }
+
+    /** @deprecated Use {@link ParseKeyColumns}. */
+    public static parseKeyColumns(raw: string | null | undefined): { name: string; type: string }[] | undefined {
+        return this.ParseKeyColumns(raw);
     }
 
     /**
@@ -1120,6 +1237,7 @@ export class MaterializationRefresher {
                 Fields: ['QueryID'],
                 ResultType: 'simple',
                 MaxRows: 1,
+                SkipTotalRowCount: true,
             },
             contextUser,
         );
@@ -1232,7 +1350,7 @@ export class MaterializationRefresher {
      * ordering, so ORDER BY / `> 'YYYY-MM-DD…'` filters stay correct. Only genuine Date objects, whose bind is
      * well-defined, are typed as datetime2/timestamptz.
      */
-    public static inferSqlType(values: unknown[], isPostgres: boolean): string {
+    public static InferSqlType(values: unknown[], isPostgres: boolean): string {
         const text = isPostgres ? 'text' : 'nvarchar(max)';
         const present = values.filter((v) => v !== null && v !== undefined);
         if (present.length === 0) return text;
@@ -1254,6 +1372,11 @@ export class MaterializationRefresher {
         if (present.every((v) => typeof v === 'boolean')) return isPostgres ? 'boolean' : 'bit';
         if (present.every((v) => v instanceof Date && !Number.isNaN(v.getTime()))) return isPostgres ? 'timestamptz' : 'datetime2';
         return text;
+    }
+
+    /** @deprecated Use {@link InferSqlType}. */
+    public static inferSqlType(values: unknown[], isPostgres: boolean): string {
+        return this.InferSqlType(values, isPostgres);
     }
 
     /**
@@ -1278,7 +1401,7 @@ export class MaterializationRefresher {
      * RunQueryExternal return the complete result set), so this fixes the SQL-text/packet half of the scale
      * problem; true end-to-end streaming would require a streaming read API on the EDS router (future work).
      */
-    public static buildExternalRebuildPlan(opts: {
+    public static BuildExternalRebuildPlan(opts: {
         schema: string; tableName: string; viewName: string;
         columns: { name: string; sqlType: string }[];
         rows: Record<string, unknown>[];
@@ -1365,22 +1488,53 @@ export class MaterializationRefresher {
         return { preStatements, insertBatches, postStatements };
     }
 
+    /** @deprecated Use {@link BuildExternalRebuildPlan}. */
+    public static buildExternalRebuildPlan(opts: {
+        schema: string; tableName: string; viewName: string;
+        columns: { name: string; sqlType: string }[];
+        rows: Record<string, unknown>[];
+        isPostgres: boolean;
+        /** Query case: the synthetic surrogate column to restore a UNIQUE index on post-swap (the minted
+         *  entity's PK). Omit for the base-view case (the source PK column carries its own identity). */
+        surrogateColumn?: string;
+        /** Run-unique shadow table name (see {@link makeShadowTableName}) so two concurrent refreshes of the
+         *  same materialization never share a shadow. Defaults to the legacy fixed name when omitted. */
+        shadowName?: string;
+    }): { preStatements: string[]; insertBatches: { sql: string; params: unknown[] }[]; postStatements: string[] } {
+        return this.BuildExternalRebuildPlan(opts);
+    }
+
     /**
      * Coerce a JS value fetched from an external source into a driver-bindable parameter value:
      * null/undefined → null (the caller emits a literal `NULL` for these); non-finite numbers → null;
      * plain objects → JSON text (matches the `inferSqlType` text mapping for object columns); Date and
      * primitives (boolean/number/string) pass through — the driver binds them to the shadow column type.
      */
-    public static coerceExternalParamValue(value: unknown): unknown {
+    public static CoerceExternalParamValue(value: unknown): unknown {
         if (value === null || value === undefined) return null;
         if (typeof value === 'number') return Number.isFinite(value) ? value : null;
         if (typeof value === 'object' && !(value instanceof Date)) return JSON.stringify(value);
         return value; // boolean, Date, string
     }
 
+    /** @deprecated Use {@link CoerceExternalParamValue}. */
+    public static coerceExternalParamValue(value: unknown): unknown {
+        return this.CoerceExternalParamValue(value);
+    }
+
+    /**
+     * The lower-cased type name without its argument list: `NVARCHAR(255)` → `nvarchar`, `int` → `int`.
+     * Index arithmetic rather than a regex, so a type string full of `(` costs linear time.
+     */
+    public static BaseTypeName(sqlFullType: string): string {
+        const type = sqlFullType.trim().toLowerCase();
+        const open = type.indexOf('(');
+        return open >= 0 && type.endsWith(')') ? type.slice(0, open) : type;
+    }
+
     /** Map a SQL-Server-style `SQLFullType` (e.g. `nvarchar(255)`, `int`, `bit`) to a PostgreSQL column type. */
-    public static mapSqlTypeToPostgres(sqlFullType: string): string {
-        const base = sqlFullType.trim().toLowerCase().replace(/\(.*\)$/, '');
+    public static MapSqlTypeToPostgres(sqlFullType: string): string {
+        const base = MaterializationRefresher.BaseTypeName(sqlFullType);
         switch (base) {
             case 'bit': return 'boolean';
             case 'tinyint': case 'smallint': return 'smallint';
@@ -1411,14 +1565,24 @@ export class MaterializationRefresher {
         }
     }
 
+    /** @deprecated Use {@link MapSqlTypeToPostgres}. */
+    public static mapSqlTypeToPostgres(sqlFullType: string): string {
+        return this.MapSqlTypeToPostgres(sqlFullType);
+    }
+
     /**
      * Quote a SQL identifier for the engine, ESCAPING the closing delimiter so a column name that contains
      * it can't break out of the quotes: `]`→`]]` (SQL Server), `"`→`""` (PostgreSQL). Column names in the
      * keyed/incremental builders are CodeGen-derived (entity field / KeyColumns names), so this is a
      * consistency + robustness guard (matching buildExternalRebuildPlan's escId), not a live-injection fix.
      */
-    public static quoteIdent(name: string, isPostgres: boolean): string {
+    public static QuoteIdent(name: string, isPostgres: boolean): string {
         return isPostgres ? `"${name.replace(/"/g, '""')}"` : `[${name.replace(/]/g, ']]')}]`;
+    }
+
+    /** @deprecated Use {@link QuoteIdent}. */
+    public static quoteIdent(name: string, isPostgres: boolean): string {
+        return this.QuoteIdent(name, isPostgres);
     }
 
     /**
@@ -1427,8 +1591,8 @@ export class MaterializationRefresher {
      * sentinel (CHAR(30)) so it can't collide with a literal value. `type` is the column's SQL-Server-style
      * type (EntityFieldInfo.SQLFullType); the base type drives the canonical cast.
      */
-    public static canonicalKeyColumnSql(name: string, type: string, isPostgres: boolean): string {
-        const base = type.trim().toLowerCase().replace(/\(.*\)$/, '');
+    public static CanonicalKeyColumnSql(name: string, type: string, isPostgres: boolean): string {
+        const base = MaterializationRefresher.BaseTypeName(type);
         const col = MaterializationRefresher.quoteIdent(name, isPostgres);
         const nullSentinel = isPostgres ? `chr(30) || 'NULL' || chr(30)` : `CHAR(30) + 'NULL' + CHAR(30)`;
         let canonical: string;
@@ -1471,6 +1635,11 @@ export class MaterializationRefresher {
         return `COALESCE(${canonical}, ${nullSentinel})`;
     }
 
+    /** @deprecated Use {@link CanonicalKeyColumnSql}. */
+    public static canonicalKeyColumnSql(name: string, type: string, isPostgres: boolean): string {
+        return this.CanonicalKeyColumnSql(name, type, isPostgres);
+    }
+
     /**
      * Phase 3: SQL expression computing the combined-key surrogate — `SHA2_256` (lowercase hex) over the
      * canonical key columns in declared key order (§17.1). Deterministic WITHIN an engine (the
@@ -1489,7 +1658,7 @@ export class MaterializationRefresher {
      * a deployment that dropped that baseline step would see refreshes fail with a clear `function digest(...)
      * does not exist` — provision pgcrypto to resolve.
      */
-    public static buildHashKeyExpression(keyColumns: { name: string; type: string }[], isPostgres: boolean): string {
+    public static BuildHashKeyExpression(keyColumns: { name: string; type: string }[], isPostgres: boolean): string {
         if (keyColumns.length === 0) {
             throw new Error('buildHashKeyExpression requires at least one key column.');
         }
@@ -1504,6 +1673,11 @@ export class MaterializationRefresher {
         return `LOWER(CONVERT(varchar(64), HASHBYTES('SHA2_256', ${joined}), 2))`;
     }
 
+    /** @deprecated Use {@link BuildHashKeyExpression}. */
+    public static buildHashKeyExpression(keyColumns: { name: string; type: string }[], isPostgres: boolean): string {
+        return this.BuildHashKeyExpression(keyColumns, isPostgres);
+    }
+
     /**
      * Phase 3 (DirtyGroupRecompute): a NULL-safe equality predicate matching the key columns of two
      * aliases (`(a.[k] = b.[k] OR (a.[k] IS NULL AND b.[k] IS NULL)) AND ...`). Two NULL keys are treated
@@ -1511,7 +1685,7 @@ export class MaterializationRefresher {
      * Portable across SQL Server and PostgreSQL (the `OR ... IS NULL` form works on both; we avoid
      * `IS NOT DISTINCT FROM`, which SQL Server lacks pre-2022). Pure/unit-testable.
      */
-    public static buildKeyMatchPredicate(aliasA: string, aliasB: string, keyColumns: { name: string }[], isPostgres: boolean): string {
+    public static BuildKeyMatchPredicate(aliasA: string, aliasB: string, keyColumns: { name: string }[], isPostgres: boolean): string {
         const q = (n: string) => MaterializationRefresher.quoteIdent(n, isPostgres);
         return keyColumns
             .map((c) => {
@@ -1520,6 +1694,11 @@ export class MaterializationRefresher {
                 return `(${a} = ${b} OR (${a} IS NULL AND ${b} IS NULL))`;
             })
             .join(' AND ');
+    }
+
+    /** @deprecated Use {@link BuildKeyMatchPredicate}. */
+    public static buildKeyMatchPredicate(aliasA: string, aliasB: string, keyColumns: { name: string }[], isPostgres: boolean): string {
+        return this.BuildKeyMatchPredicate(aliasA, aliasB, keyColumns, isPostgres);
     }
 
     /**
@@ -1567,7 +1746,7 @@ export class MaterializationRefresher {
     }
 
     /** SQL Server dirty-group recompute (see {@link buildDirtyGroupRecomputeCore}). */
-    public static buildDirtyGroupRecomputeStatementsSQLServer(opts: {
+    public static BuildDirtyGroupRecomputeStatementsSQLServer(opts: {
         schema: string; tableName: string;
         sourceSchema: string; sourceTable: string;
         keyColumns: { name: string; type: string }[];
@@ -1585,8 +1764,19 @@ export class MaterializationRefresher {
         });
     }
 
+    /** @deprecated Use {@link BuildDirtyGroupRecomputeStatementsSQLServer}. */
+    public static buildDirtyGroupRecomputeStatementsSQLServer(opts: {
+        schema: string; tableName: string;
+        sourceSchema: string; sourceTable: string;
+        keyColumns: { name: string; type: string }[];
+        aggregationSelect: string; surrogateColumn: string; dataColumns: string[];
+        updatedAtColumn: string; watermarkSql: string;
+    }): string[] {
+        return this.BuildDirtyGroupRecomputeStatementsSQLServer(opts);
+    }
+
     /** PostgreSQL dirty-group recompute (see {@link buildDirtyGroupRecomputeCore}). */
-    public static buildDirtyGroupRecomputeStatementsPostgreSQL(opts: {
+    public static BuildDirtyGroupRecomputeStatementsPostgreSQL(opts: {
         schema: string; tableName: string;
         sourceSchema: string; sourceTable: string;
         keyColumns: { name: string; type: string }[];
@@ -1604,6 +1794,17 @@ export class MaterializationRefresher {
         });
     }
 
+    /** @deprecated Use {@link BuildDirtyGroupRecomputeStatementsPostgreSQL}. */
+    public static buildDirtyGroupRecomputeStatementsPostgreSQL(opts: {
+        schema: string; tableName: string;
+        sourceSchema: string; sourceTable: string;
+        keyColumns: { name: string; type: string }[];
+        aggregationSelect: string; surrogateColumn: string; dataColumns: string[];
+        updatedAtColumn: string; watermarkSql: string;
+    }): string[] {
+        return this.BuildDirtyGroupRecomputeStatementsPostgreSQL(opts);
+    }
+
     /**
      * Phase 4 (RefreshStrategy = 'Incremental'): incrementally refresh a keyed ADDITIVE aggregation by
      * recomputing only the changed groups and UPSERTING them onto the surrogate key — an in-place MERGE
@@ -1614,7 +1815,7 @@ export class MaterializationRefresher {
      * (deletes) still falls back to full rebuild via the RefreshOne guard. Requires the surrogate to be
      * unique (it is the materialized table's PK). Pure (no IO) / unit-testable.
      */
-    public static buildIncrementalMergeStatementsSQLServer(opts: {
+    public static BuildIncrementalMergeStatementsSQLServer(opts: {
         schema: string; tableName: string;
         sourceSchema: string; sourceTable: string;
         keyColumns: { name: string; type: string }[];
@@ -1644,8 +1845,19 @@ export class MaterializationRefresher {
         ];
     }
 
+    /** @deprecated Use {@link BuildIncrementalMergeStatementsSQLServer}. */
+    public static buildIncrementalMergeStatementsSQLServer(opts: {
+        schema: string; tableName: string;
+        sourceSchema: string; sourceTable: string;
+        keyColumns: { name: string; type: string }[];
+        aggregationSelect: string; surrogateColumn: string; dataColumns: string[];
+        updatedAtColumn: string; watermarkSql: string;
+    }): string[] {
+        return this.BuildIncrementalMergeStatementsSQLServer(opts);
+    }
+
     /** PostgreSQL incremental upsert — the INSERT…ON CONFLICT counterpart of the SQL Server MERGE above. */
-    public static buildIncrementalMergeStatementsPostgreSQL(opts: {
+    public static BuildIncrementalMergeStatementsPostgreSQL(opts: {
         schema: string; tableName: string;
         sourceSchema: string; sourceTable: string;
         keyColumns: { name: string; type: string }[];
@@ -1667,5 +1879,16 @@ export class MaterializationRefresher {
                 `WHERE EXISTS (SELECT 1 FROM ${sourceTable} AS s WHERE ${changedSince} AND ${match}) ` +
                 `ON CONFLICT (${q(opts.surrogateColumn)}) DO UPDATE SET ${setList};`,
         ];
+    }
+
+    /** @deprecated Use {@link BuildIncrementalMergeStatementsPostgreSQL}. */
+    public static buildIncrementalMergeStatementsPostgreSQL(opts: {
+        schema: string; tableName: string;
+        sourceSchema: string; sourceTable: string;
+        keyColumns: { name: string; type: string }[];
+        aggregationSelect: string; surrogateColumn: string; dataColumns: string[];
+        updatedAtColumn: string; watermarkSql: string;
+    }): string[] {
+        return this.BuildIncrementalMergeStatementsPostgreSQL(opts);
     }
 }

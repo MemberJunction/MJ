@@ -1,19 +1,27 @@
 import { RegisterClass, UUIDsEqual, NormalizeUUID } from "@memberjunction/global";
 import { AutotagBase, AutotagProgressCallback } from "../../Core";
 import { AutotagBaseEngine, ContentSourceParams } from "../../Engine";
-import { IMetadataProvider, UserInfo, Metadata, RunView, LogStatus, LogError, EntityInfo, CompositeKey } from "@memberjunction/core";
+import { IMetadataProvider, UserInfo, Metadata, RunView, LogStatus, LogError, EntityInfo, CompositeKey, BaseEntity, GetIndexRestrictedFieldNames } from "@memberjunction/core";
 import {
     MJContentSourceEntity, MJContentItemEntity, MJContentItemTagEntity,
     MJEntityDocumentEntity, MJEntityRecordDocumentEntity,
-    MJTemplateEntityExtended, MJContentSourceEntity_IContentSourceConfiguration
+    MJTemplateEntityExtended, MJContentSourceEntity_IContentSourceConfiguration, KnowledgeHubMetadataEngine
 } from "@memberjunction/core-entities";
+import {
+    ConfidenceScale,
+    DiscoverRequest,
+    DiscoveredItem,
+    LocatorFetchRequest,
+    LocatorFetchResponse,
+} from "@memberjunction/content-pipeline-base";
 
 /**
  * Re-export the CodeGen-generated type for convenience within this file.
  * This replaces the manual interface that was needed before CodeGen emitted the typed accessor.
  */
 type IContentSourceConfiguration = MJContentSourceEntity_IContentSourceConfiguration;
-import { EntityDocumentTemplateParser } from "@memberjunction/ai-vector-sync";
+import { EntityDocumentTemplateParser } from "@memberjunction/entity-documents";
+import { OmitRestrictedValues, WarnOnTemplateRestrictedFieldReferences } from "@memberjunction/ai-vector-sync";
 import { TemplateEngineServer } from "@memberjunction/templates";
 import { TagEngine, TaxonomyMode } from "@memberjunction/tag-engine";
 import { TagScopeContext } from "@memberjunction/tag-engine-base";
@@ -30,6 +38,8 @@ import { RunBudget } from "../../Engine/generic/RunBudget";
  */
 @RegisterClass(AutotagBase, 'AutotagEntity')
 export class AutotagEntity extends AutotagBase {
+    public override readonly SupportsExhaustiveWalk = true;
+
     private contextUser!: UserInfo;
     private engine!: AutotagBaseEngine;
     protected contentSourceTypeID!: string;
@@ -42,6 +52,8 @@ export class AutotagEntity extends AutotagBase {
     private sourceScopeContextMap = new Map<string, TagScopeContext | null>();
     /** Per-source budget tracker, keyed by normalized source ID */
     private sourceBudgetMap = new Map<string, RunBudget>();
+    /** Rows per page when the pipeline walks an entity. */
+    private static readonly DISCOVER_PAGE_SIZE = 500;
 
     public async Autotag(contextUser: UserInfo, onProgress?: AutotagProgressCallback, contentSourceIDs?: string[], provider?: IMetadataProvider): Promise<number> {
         if (provider) this._provider = provider;
@@ -59,13 +71,13 @@ export class AutotagEntity extends AutotagBase {
         }
 
         // Cache content source configs and set up taxonomy
-        await this.SetupTaxonomyAndBridge(contentSources, contextUser);
+        await this.setupTaxonomyAndBridge(contentSources, contextUser);
 
         const contentItemsToProcess = await this.SetContentItemsToProcess(contentSources);
 
         // Also pick up previously failed items — ContentItems that exist but have
         // no tags (LLM call failed due to rate limits, network errors, etc.)
-        const retryItems = await this.GetUntaggedContentItems(contentSources);
+        const retryItems = await this.getUntaggedContentItems(contentSources);
         if (retryItems.length > 0) {
             LogStatus(`AutotagEntity: found ${retryItems.length} previously failed items to retry`);
         }
@@ -96,7 +108,7 @@ export class AutotagEntity extends AutotagBase {
      * Initialize the TagEngine, inject taxonomy into the prompt, and set up the
      * bridge callback that links ContentItemTags to formal Tag + TaggedItem records.
      */
-    private async SetupTaxonomyAndBridge(
+    private async setupTaxonomyAndBridge(
         contentSources: MJContentSourceEntity[],
         contextUser: UserInfo
     ): Promise<void> {
@@ -163,7 +175,7 @@ export class AutotagEntity extends AutotagBase {
             parentTagName: string | null,
             ctxUser: UserInfo
         ) => {
-            await this.BridgeContentItemTagToTaxonomy(contentItemTag, parentTagName, ctxUser);
+            await this.bridgeContentItemTagToTaxonomy(contentItemTag, parentTagName, ctxUser);
         };
 
         // Per-batch budget gate — pause the run when any source's budget is exceeded.
@@ -193,7 +205,7 @@ export class AutotagEntity extends AutotagBase {
      * Uses TagEngine.ResolveTag() for semantic matching with mode/threshold from source config.
      * Creates a TaggedItem linking the resolved Tag to the source entity record.
      */
-    private async BridgeContentItemTagToTaxonomy(
+    private async bridgeContentItemTagToTaxonomy(
         contentItemTag: MJContentItemTagEntity,
         parentTagName: string | null,
         contextUser: UserInfo
@@ -205,7 +217,8 @@ export class AutotagEntity extends AutotagBase {
             ExtraFilter: `ID='${contentItemTag.ItemID}'`,
             Fields: ['ID', 'ContentSourceID', 'EntityRecordDocumentID'],
             ResultType: 'simple',
-            MaxRows: 1
+            MaxRows: 1,
+            SkipTotalRowCount: true
         }, contextUser);
 
         if (!ciResult.Success || ciResult.Results.length === 0) return;
@@ -289,7 +302,11 @@ export class AutotagEntity extends AutotagBase {
             ExtraFilter: `ID='${erdID}'`,
             Fields: ['ID', 'EntityID', 'RecordID'],
             ResultType: 'simple',
-            MaxRows: 1
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            // A one-off lookup by ID. A cached RunView reads every column (DocumentText, VectorJSON) and
+            // keeps a single-use slot, so bypass the cache and let Fields apply.
+            BypassCache: true,
         }, contextUser);
 
         if (!erdResult.Success || erdResult.Results.length === 0) return;
@@ -344,7 +361,7 @@ export class AutotagEntity extends AutotagBase {
      * Find ContentItems that exist for these sources but have no ContentItemTag records.
      * These are items where the LLM tagging failed on a previous run (rate limits, network errors, etc.).
      */
-    private async GetUntaggedContentItems(contentSources: MJContentSourceEntity[]): Promise<MJContentItemEntity[]> {
+    private async getUntaggedContentItems(contentSources: MJContentSourceEntity[]): Promise<MJContentItemEntity[]> {
         if (contentSources.length === 0) return [];
 
         const sourceIDs = contentSources.map(s => `'${s.ID}'`).join(',');
@@ -366,7 +383,7 @@ export class AutotagEntity extends AutotagBase {
 
         for (const contentSource of contentSources) {
             try {
-                const items = await this.ProcessContentSource(contentSource);
+                const items = await this.processContentSource(contentSource);
                 contentItemsToProcess.push(...items);
             } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
@@ -381,7 +398,7 @@ export class AutotagEntity extends AutotagBase {
      * Process a single entity-type ContentSource: load entity records modified since last run,
      * render via EntityDocument template, create/update ERD and ContentItem records.
      */
-    private async ProcessContentSource(contentSource: MJContentSourceEntity): Promise<MJContentItemEntity[]> {
+    private async processContentSource(contentSource: MJContentSourceEntity): Promise<MJContentItemEntity[]> {
         const entityID = contentSource.EntityID;
         const entityDocumentID = contentSource.EntityDocumentID;
 
@@ -390,18 +407,12 @@ export class AutotagEntity extends AutotagBase {
             return [];
         }
 
-        // Load the EntityDocument
-        const entityDocument = await this.LoadEntityDocument(entityDocumentID);
-        if (!entityDocument) {
-            LogError(`AutotagEntity: EntityDocument ${entityDocumentID} not found for source "${contentSource.Name}"`);
+        const loaded = await this.loadTemplate(entityDocumentID, this.contextUser, this.ProviderToUse);
+        if (!loaded) {
+            LogError(`AutotagEntity: EntityDocument ${entityDocumentID} for source "${contentSource.Name}" is missing or has no template content`);
             return [];
         }
-
-        const templateText = await this.GetTemplateText(entityDocument);
-        if (!templateText) {
-            LogError(`AutotagEntity: no template content found for EntityDocument "${entityDocument.Name}"`);
-            return [];
-        }
+        const { Document: entityDocument, TemplateText: templateText } = loaded;
 
         // Resolve the entity name from metadata
         const md = this.ProviderToUse;
@@ -413,7 +424,7 @@ export class AutotagEntity extends AutotagBase {
 
         // Get records modified since last run
         const lastRunDate = await this.engine.getContentSourceLastRunDate(contentSource.ID, this.contextUser);
-        const modifiedRecords = await this.GetModifiedRecords(entityInfo.Name, lastRunDate);
+        const modifiedRecords = await this.getModifiedRecords(entityInfo.Name, lastRunDate);
 
         if (modifiedRecords.length === 0) {
             LogStatus(`AutotagEntity: no modified records for entity "${entityInfo.Name}" since ${lastRunDate.toISOString()}`);
@@ -423,22 +434,24 @@ export class AutotagEntity extends AutotagBase {
         LogStatus(`AutotagEntity: processing ${modifiedRecords.length} modified records for entity "${entityInfo.Name}"`);
 
         // Load existing ERD records for this entity document to enable upsert
-        const existingERDs = await this.LoadExistingERDs(entityDocumentID, entityID);
+        const existingERDs = await this.loadExistingERDs(entityDocumentID, entityID);
 
         // Load existing ContentItems for this source to enable upsert
-        const existingContentItems = await this.LoadExistingContentItems(contentSource.ID);
+        const existingContentItems = await this.loadExistingContentItems(contentSource.ID);
 
         // Process each record: render template → create/update ERD → create/update ContentItem
         const contentItems: MJContentItemEntity[] = [];
         const parser = EntityDocumentTemplateParser.CreateInstance();
+        const restricted = this.indexRestrictedFields(entityInfo, entityDocument, templateText);
 
-        for (const record of modifiedRecords) {
+        for (const sourceRecord of modifiedRecords) {
             // RecordID identifies the record for ANY key shape: the bare value for a single-column key
             // (unchanged), 'F1|v1||F2|v2' for a composite key — never just the first column.
-            const recordID = CompositeKey.FromEntityRecord(entityInfo, record).ToCompactURLSegment();
+            const recordID = CompositeKey.FromEntityRecord(entityInfo, sourceRecord).ToCompactURLSegment();
+            const record = OmitRestrictedValues(sourceRecord, restricted);
             try {
                 const recordName = this.buildContentItemName(entityInfo, record);
-                const contentItem = await this.ProcessSingleRecord(
+                const contentItem = await this.processSingleRecord(
                     record, recordID, recordName, contentSource, entityDocument,
                     templateText, parser, existingERDs, existingContentItems
                 );
@@ -452,6 +465,20 @@ export class AutotagEntity extends AutotagBase {
         }
 
         return contentItems;
+    }
+
+    /**
+     * The fields of `entityInfo` that field-level security restricts for any role (lowercased).
+     *
+     * The rendered text becomes a shared Entity Record Document, a Content Item's `Text` and name,
+     * and the prompt the tagging LLM sees — none of which is projected per reader — so these
+     * fields are removed from each record before anything is rendered from it. A template that
+     * references one renders it empty, with a warning logged once.
+     */
+    private indexRestrictedFields(entityInfo: EntityInfo, entityDocument: MJEntityDocumentEntity, templateText: string): Set<string> {
+        const restricted = GetIndexRestrictedFieldNames(entityInfo);
+        WarnOnTemplateRestrictedFieldReferences(entityDocument.Name, templateText, entityInfo.Name, restricted);
+        return restricted;
     }
 
     /**
@@ -483,47 +510,128 @@ export class AutotagEntity extends AutotagBase {
         return val('Name');
     }
 
-    /**
-     * Load an EntityDocument by ID using RunView.
-     */
-    private async LoadEntityDocument(entityDocumentID: string): Promise<MJEntityDocumentEntity | null> {
-        const rv = new RunView();
-        const result = await rv.RunView<MJEntityDocumentEntity>({
-            EntityName: 'MJ: Entity Documents',
-            ExtraFilter: `ID='${entityDocumentID}'`,
-            ResultType: 'entity_object',
-            MaxRows: 1
-        }, this.contextUser);
-
-        if (result.Success && result.Results.length > 0) {
-            return result.Results[0];
+    /** An Entity Document and its template text, from the cached metadata; null when either is missing. */
+    private async loadTemplate(
+        entityDocumentID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<{ Document: MJEntityDocumentEntity; TemplateText: string } | null> {
+        await KnowledgeHubMetadataEngine.Instance.Config(false, contextUser, provider);
+        let document = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentByID(entityDocumentID);
+        if (!document) {
+            await KnowledgeHubMetadataEngine.Instance.Config(true, contextUser, provider);
+            document = KnowledgeHubMetadataEngine.Instance.GetEntityDocumentByID(entityDocumentID);
         }
-        return null;
+        if (!document?.TemplateID) return null;
+        await TemplateEngineServer.Instance.Config(false, contextUser, provider);
+        const template = TemplateEngineServer.Instance.Templates.find(
+            (t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, document.TemplateID)
+        );
+        const templateText = template?.Content[0]?.TemplateText;
+        return templateText ? { Document: document, TemplateText: templateText } : null;
     }
 
     /**
-     * Retrieves the template text from the EntityDocument's linked Template.
-     * Ensures TemplateEngineServer is configured before accessing Templates.
+     * Walk the source's entity for the pipeline, keyset-paged (or ordered `StartRow` for composite keys),
+     * filtering by `__mj_UpdatedAt > request.Since` when incremental discovery is requested and the entity
+     * has an `__mj_UpdatedAt` column.
      */
-    private async GetTemplateText(entityDocument: MJEntityDocumentEntity): Promise<string | null> {
-        if (!entityDocument.TemplateID) return null;
-
-        // Ensure engine is loaded (no-op if already configured)
-        await TemplateEngineServer.Instance.Config(false, this.contextUser);
-
-        const template = TemplateEngineServer.Instance.Templates.find(
-            (t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, entityDocument.TemplateID)
-        );
-        if (!template || template.Content.length === 0) {
-            return null;
+    public async *Discover(request: DiscoverRequest): AsyncIterable<DiscoveredItem> {
+        const { EntityInfo: entityInfo } = await this.pipelineTarget(request);
+        const rv = RunView.FromMetadataProvider(request.Provider);
+        // AfterKey needs a single-column key; a composite key falls back to StartRow with a deterministic OrderBy.
+        const keyset = entityInfo.PrimaryKeys.length === 1;
+        const orderBy = !keyset ? entityInfo.PrimaryKeys.map((pk) => `[${pk.Name}] ASC`).join(', ') : undefined;
+        const hasUpdatedAt = entityInfo.Fields.some((f) => f.Name === '__mj_UpdatedAt');
+        const extraFilter = request.Since && hasUpdatedAt ? `__mj_UpdatedAt > '${request.Since.toISOString()}'` : undefined;
+        const confidence = request.Confidence ?? ConfidenceScale;
+        let afterKey: CompositeKey | undefined;
+        for (let read = 0; ; ) {
+            const result = await rv.RunView<Record<string, unknown>>({
+                EntityName: entityInfo.Name,
+                ResultType: 'simple',
+                ...(extraFilter ? { ExtraFilter: extraFilter } : {}),
+                ...(keyset ? { AfterKey: afterKey } : { StartRow: read, OrderBy: orderBy }),
+                MaxRows: AutotagEntity.DISCOVER_PAGE_SIZE,
+            }, request.ContextUser);
+            if (!result.Success) {
+                throw new Error(`Could not read '${entityInfo.Name}': ${result.ErrorMessage ?? 'unknown error'}`);
+            }
+            for (const record of result.Results) {
+                if (request.Signal.aborted) return;
+                afterKey = CompositeKey.FromEntityRecord(entityInfo, record);
+                yield this.toDiscoveredItem(entityInfo, record, afterKey, confidence);
+            }
+            read += result.Results.length;
+            if (result.Results.length < AutotagEntity.DISCOVER_PAGE_SIZE) return;
+            request.ReportProgress(`read ${read} record(s)`);
         }
-        return template.Content[0].TemplateText;
+    }
+
+    /** One row as a discovered item, titled the way the autotagger names its Content Item. */
+    private toDiscoveredItem(
+        entityInfo: EntityInfo,
+        record: Record<string, unknown>,
+        key: CompositeKey,
+        confidence: { DiscoveredTitle: number; DiscoveredDate: number },
+    ): DiscoveredItem {
+        const rawUpdatedAt = record.__mj_UpdatedAt;
+        const updatedAt = rawUpdatedAt instanceof Date
+            ? rawUpdatedAt
+            : typeof rawUpdatedAt === 'string' && rawUpdatedAt.length > 0
+              ? new Date(rawUpdatedAt)
+              : null;
+        const validDate = updatedAt && !Number.isNaN(updatedAt.getTime()) ? updatedAt : null;
+        const title = this.buildContentItemName(entityInfo, record);
+        return {
+            URL: key.ToCompactURLSegment(),
+            Fields: [
+                ...(title ? [{ Field: 'Title' as const, Value: title, Confidence: confidence.DiscoveredTitle }] : []),
+                ...(validDate ? [{ Field: 'Date' as const, Value: validDate, Confidence: confidence.DiscoveredDate }] : []),
+            ],
+        };
+    }
+
+    /** Render one record through the source's Entity Document — the same text the autotagger embeds. */
+    public async Fetch(request: LocatorFetchRequest): Promise<LocatorFetchResponse> {
+        const { EntityInfo: entityInfo, EntityDocumentID: documentID } = await this.pipelineTarget(request);
+        const loaded = documentID ? await this.loadTemplate(documentID, request.ContextUser, request.Provider) : null;
+        if (!loaded) {
+            throw new Error(`Entity Document '${documentID ?? ''}' is missing or has no template content`);
+        }
+        const record = await request.Provider.GetEntityObject<BaseEntity>(entityInfo.Name, request.ContextUser);
+        if (!(await record.InnerLoad(CompositeKey.FromURLSegment(entityInfo, request.URL)))) {
+            throw new Error(`${entityInfo.Name} record '${request.URL}' was not found`);
+        }
+        const text = await EntityDocumentTemplateParser.CreateInstance().Parse(
+            loaded.TemplateText, entityInfo.ID, record.GetAll(), request.ContextUser,
+        );
+        return { Content: new TextEncoder().encode(text ?? ''), ContentType: 'text/plain', ResolvedURL: `${request.URL}.txt` };
+    }
+
+    /** The source's entity and Entity Document: its type-specific settings, else its columns. */
+    private async pipelineTarget(request: DiscoverRequest | LocatorFetchRequest): Promise<{ EntityInfo: EntityInfo; EntityDocumentID: string | null }> {
+        await KnowledgeHubMetadataEngine.Instance.Config(false, request.ContextUser, request.Provider);
+        let source = KnowledgeHubMetadataEngine.Instance.GetContentSourceByID(request.ContentSourceID);
+        if (!source && (!request.Parameters.EntityID || !request.Parameters.EntityDocumentID)) {
+            await KnowledgeHubMetadataEngine.Instance.Config(true, request.ContextUser, request.Provider);
+            source = KnowledgeHubMetadataEngine.Instance.GetContentSourceByID(request.ContentSourceID);
+        }
+        const entityID = request.Parameters.EntityID || source?.EntityID;
+        if (!entityID) {
+            throw new Error('This Entity source names no entity. Set EntityID on the Content Source.');
+        }
+        const entityInfo = request.Provider.EntityByID(entityID);
+        if (!entityInfo) {
+            throw new Error(`Entity '${entityID}' is not in metadata`);
+        }
+        return { EntityInfo: entityInfo, EntityDocumentID: request.Parameters.EntityDocumentID || source?.EntityDocumentID || null };
     }
 
     /**
      * Query entity records modified since lastRunDate using __mj_UpdatedAt.
      */
-    private async GetModifiedRecords(entityName: string, lastRunDate: Date): Promise<Record<string, unknown>[]> {
+    private async getModifiedRecords(entityName: string, lastRunDate: Date): Promise<Record<string, unknown>[]> {
         const rv = new RunView();
         const result = await rv.RunView<Record<string, unknown>>({
             EntityName: entityName,
@@ -541,7 +649,7 @@ export class AutotagEntity extends AutotagBase {
      * Load existing EntityRecordDocument records for this entity document,
      * keyed by normalized RecordID for fast lookup.
      */
-    private async LoadExistingERDs(
+    private async loadExistingERDs(
         entityDocumentID: string,
         entityID: string
     ): Promise<Map<string, MJEntityRecordDocumentEntity>> {
@@ -549,7 +657,10 @@ export class AutotagEntity extends AutotagBase {
         const result = await rv.RunView<MJEntityRecordDocumentEntity>({
             EntityName: 'MJ: Entity Record Documents',
             ExtraFilter: `EntityDocumentID='${entityDocumentID}' AND EntityID='${entityID}'`,
-            ResultType: 'entity_object'
+            ResultType: 'entity_object',
+            // A find-or-create read: it must see the database, and the saves that follow drop a cached
+            // copy anyway. Caching it would hold every DocumentText and VectorJSON for the document.
+            BypassCache: true,
         }, this.contextUser);
 
         const map = new Map<string, MJEntityRecordDocumentEntity>();
@@ -565,7 +676,7 @@ export class AutotagEntity extends AutotagBase {
      * Load existing ContentItems for this content source, keyed by normalized
      * EntityRecordDocumentID for fast lookup during upsert.
      */
-    private async LoadExistingContentItems(
+    private async loadExistingContentItems(
         contentSourceID: string
     ): Promise<Map<string, MJContentItemEntity>> {
         const rv = new RunView();
@@ -589,7 +700,7 @@ export class AutotagEntity extends AutotagBase {
     /**
      * Process a single entity record: render template, create/update ERD, create/update ContentItem.
      */
-    private async ProcessSingleRecord(
+    private async processSingleRecord(
         record: Record<string, unknown>,
         recordID: string,
         recordName: string,
@@ -611,7 +722,7 @@ export class AutotagEntity extends AutotagBase {
         }
 
         // 2. Create or update EntityRecordDocument
-        const erd = await this.UpsertEntityRecordDocument(
+        const erd = await this.upsertEntityRecordDocument(
             entityID, recordID, entityDocument, renderedText, existingERDs
         );
 
@@ -619,7 +730,7 @@ export class AutotagEntity extends AutotagBase {
         const checksum = await this.engine.getChecksumFromText(renderedText);
 
         // 4. Create or update ContentItem linked to ERD
-        const contentItem = await this.UpsertContentItem(
+        const contentItem = await this.upsertContentItem(
             contentSource, erd, renderedText, checksum, record, recordName, existingContentItems
         );
 
@@ -629,7 +740,7 @@ export class AutotagEntity extends AutotagBase {
     /**
      * Create or update an EntityRecordDocument snapshot.
      */
-    private async UpsertEntityRecordDocument(
+    private async upsertEntityRecordDocument(
         entityID: string,
         recordID: string,
         entityDocument: MJEntityDocumentEntity,
@@ -670,7 +781,7 @@ export class AutotagEntity extends AutotagBase {
      * Only creates a new ContentItem if the checksum changed (content actually changed)
      * or if no ContentItem exists yet for this ERD.
      */
-    private async UpsertContentItem(
+    private async upsertContentItem(
         contentSource: MJContentSourceEntity,
         erd: MJEntityRecordDocumentEntity,
         text: string,

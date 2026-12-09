@@ -1,30 +1,149 @@
-import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, GetAIAPIKey, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText } from '@memberjunction/ai';
-import { GetToolCallingDecision, GetToolCallingMode, NativeToolCallingDecision, RecordToolCallingDecision, RecordToolCallingMode, ResolveNativeToolCalling } from './nativeToolCallingGate';
+import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, type AICredentialScope } from '@memberjunction/ai';
+import {
+  BaseModelRunner,
+  type ExecutionBound,
+  type ModelVendorCandidate,
+  type FailoverConfiguration,
+  type FailoverAttempt,
+} from './BaseModelRunner';
+import { GetToolCallingDecision, GetToolCallingMode, NativeToolCallingDecision, RecordToolCallingDecision, RecordToolCallingMode, RecoveredToolCallingDecision, ResolveNativeToolCalling, ResolveToolChoiceForRequest } from './nativeToolCallingGate';
 import { AIModelRunner } from './AIModelRunner';
-import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo } from '@memberjunction/ai-core-plus';
-import { BaseEntitySaveQueue, LogErrorEx, LogStatus, LogStatusEx, IsVerboseLoggingEnabled, Metadata, UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { RecordSentPrefixFingerprint, ReplayedReasoningPrefixFingerprint, WithoutReplayedReasoning } from './replayedReasoningPrefix';
+import { ValidationAttempt, AIPromptRunResult, AIModelSelectionInfo, PickPromptExecutionScope, type StrippedMediaAttachment } from '@memberjunction/ai-core-plus';
+import { LogError, LogStatus, IsVerboseLoggingEnabled, Metadata, UserInfo, TelemetryManager } from '@memberjunction/core';
 import { CleanJSON, RepairJSONEscaping, MJGlobal, JSONValidator, ValidationResult, ValidationErrorInfo, ValidationErrorType, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
-import { MJAIPromptModelEntity, MJAIModelVendorEntity, MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended, MJAICredentialBindingEntity, MJCredentialEntity } from '@memberjunction/core-entities';
+import { MJAIConfigurationEntity, MJAIVendorEntity, MJTemplateEntityExtended } from '@memberjunction/core-entities';
 import { MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
-import { CredentialEngine } from '@memberjunction/credentials';
-import { TemplateEngineServer } from '@memberjunction/templates';
-import { TemplateRenderResult } from '@memberjunction/templates-base-types';
+import { TemplateEngineServer, type ReferencedVariablesResult } from '@memberjunction/templates';
+import { TemplateRenderResult, type TemplateRenderOptions } from '@memberjunction/templates-base-types';
 import { ExecutionPlanner } from './ExecutionPlanner';
 import { AIPromptTimeoutError } from './AIPromptTimeoutError';
-import { ResultSelectionConfig, type IParallelExecutionCoordinator } from './ParallelExecution';
+import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
+import { ContainsPlaceholderPhrase, ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
+import { ResultSelectionConfig, type ExecutionTask, type IParallelExecutionCoordinator } from './ParallelExecution';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SystemPlaceholderManager } from '@memberjunction/ai-core-plus';
 import {
     TemplateMessageRole,
     ChildPromptParam,
-    AIPromptParams
+    AIPromptParams,
+    ResolvePromptRunUserID,
+    type StoredParallelExecutionInfo,
+    type TemplateDataCaptureMode,
 } from '@memberjunction/ai-core-plus';
+import {
+  BuildCaptureFailedPromptRunMessages,
+  BuildStoredPromptRunMessages,
+  ReadServerTemplateDataCaptureDefault,
+  ResolveTemplateDataCaptureMode,
+} from './PromptRunDataCapture';
 // json5 is a CJS module: under this package's ESM output its import namespace has no
 // `parse` — only the default export does. `import * as JSON5` made JSON5.parse
 // undefined at runtime ("JSON5.parse is not a function"), silently disabling the
 // local JSON-repair tier and forcing every malformed payload onto the AI-repair path.
 import JSON5 from 'json5';
+import { ExtractLeadingJSONValue } from './jsonRecovery';
+
+const BASE64_BYTES_PER_GROUP = 3; // 3 raw bytes decoded from every 4 base64 characters
+const BASE64_CHARS_PER_GROUP = 4; // 4 base64 characters encode every 3 raw bytes
+const OMITTED_MEDIA_PREFIX = '[omitted media payload:';
+const MIN_RAW_BASE64_CHARS = 4; // Shortest valid standard base64 group is 4 characters (1-3 raw bytes)
+
+const EXPLICIT_PROVIDER_URI_SCHEMES: readonly string[] = [
+  'http://',
+  'https://',
+  'gs://',
+  's3://',
+  'file://',
+  'gemini://',
+  'openai://',
+];
+
+/**
+ * True when `value` is an explicit remote/provider URI (`http://`, `https://`, `gs://`, `s3://`,
+ * `file://`, `gemini://`, `openai://`) or provider file handle (`files/`, `file-`, `file_`).
+ * Never treats a bare leading `/` as a file reference because raw JPEG base64 starts with `/9j/` (Finding 167).
+ */
+function isProviderFileReference(value: string): boolean {
+  const lower = value.toLowerCase();
+  if (EXPLICIT_PROVIDER_URI_SCHEMES.some((scheme) => lower.startsWith(scheme))) {
+    return true;
+  }
+  return (
+    lower.startsWith('files/') ||
+    lower.startsWith('file-') ||
+    lower.startsWith('file_')
+  );
+}
+
+/** Linear-time check for raw standard base64 content (no regex backtracking). */
+function isRawBase64Payload(value: string): boolean {
+  let nonWhitespaceChars = 0;
+  let seenPadding = false;
+  let paddingCount = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 32 || code === 10 || code === 13 || code === 9) {
+      continue;
+    }
+    if (code === 61) { // '='
+      seenPadding = true;
+      paddingCount++;
+      if (paddingCount > 2) {
+        return false;
+      }
+      nonWhitespaceChars++;
+      continue;
+    }
+    if (seenPadding) {
+      return false;
+    }
+    const isBase64Char =
+      (code >= 65 && code <= 90) || // A-Z
+      (code >= 97 && code <= 122) || // a-z
+      (code >= 48 && code <= 57) || // 0-9
+      code === 43 || // '+'
+      code === 47; // '/'
+    if (!isBase64Char) {
+      return false;
+    }
+    nonWhitespaceChars++;
+  }
+  return nonWhitespaceChars >= MIN_RAW_BASE64_CHARS && nonWhitespaceChars % BASE64_CHARS_PER_GROUP === 0;
+}
+
+/** Estimates decoded byte length from a base64 payload without decoding it into memory. */
+function estimateBase64PayloadBytes(base64Body: string): number {
+  let nonWhitespaceChars = 0;
+  let trailingPadding = 0;
+  for (let i = 0; i < base64Body.length; i++) {
+    const code = base64Body.charCodeAt(i);
+    if (code === 32 || code === 10 || code === 13 || code === 9) {
+      continue;
+    }
+    nonWhitespaceChars++;
+    if (code === 61) {
+      trailingPadding++;
+    } else {
+      trailingPadding = 0;
+    }
+  }
+  const pad = Math.min(2, trailingPadding);
+  return Math.max(0, Math.floor((nonWhitespaceChars * BASE64_BYTES_PER_GROUP) / BASE64_CHARS_PER_GROUP) - pad);
+}
+
+/**
+ * Snapshot of an LLM driver's native file/media capabilities resolved via `BaseLLM.GetFileCapabilities()`.
+ */
+export interface DriverFileCapabilitiesSnapshot {
+  readonly DriverResolved: boolean;
+  readonly SupportsFiles: boolean;
+  readonly SupportedMimeTypes: readonly string[];
+  readonly MaxFileSize: number;
+  readonly MaxFilesPerRequest: number;
+  readonly HasFileAPI: boolean;
+}
 
 /**
  * Best-guess MIME family for a ChatMessage content block type when the block
@@ -41,26 +160,8 @@ function mimeFromBlockType(type: string): string {
     }
 }
 
-/**
- * The composed bound applied to a single model call: the caller's cancellation token (if any) merged
- * with the prompt's configured `AIPrompt.TimeoutMS` (if any).
- *
- * Produced by `AIPromptRunner.createExecutionBound` and consumed by the bounded ChatCompletion race.
- * `Dispose()` MUST be called when the call settles so the timeout timer and abort listener are
- * released.
- */
-export interface ExecutionBound {
-    /** Merged abort signal; `undefined` when there is neither a caller token nor a prompt timeout. */
-    Signal?: AbortSignal;
-    /** The prompt-configured timeout in ms, when one applies. */
-    TimeoutMS?: number;
-    /** True once the TIMEOUT (not the caller's token) fired — used to build the right error. */
-    TimedOut: () => boolean;
-    /** Releases the timer and the caller-token listener. Safe to call multiple times. */
-    Dispose: () => void;
-}
-
-
+// Both were exported from this module before they moved to BaseModelRunner; keep that import path working.
+export type { ExecutionBound, FailoverConfiguration } from './BaseModelRunner';
 
 /**
  * Advanced AI Prompt execution engine with comprehensive template support, hierarchical template composition,
@@ -120,7 +221,7 @@ export interface ExecutionBound {
  * ExecutePrompt → executeSinglePrompt / executePromptInParallel without
  * discarding vendor-resolution data that would need to be re-derived.
  */
-interface ModelSelectionResult {
+export interface ModelSelectionResult {
   model: MJAIModelEntityExtended | null;
   vendorDriverClass?: string;
   vendorApiName?: string;
@@ -135,7 +236,7 @@ interface ModelSelectionResult {
    * {@link AIPromptRunner.selectModelWithAPIKeyTracked} during selection, keyed by
    * `driverClass:modelID:vendorId` (the same key {@link AIPromptRunner.executeModelWithFailover}
    * uses for its own cache). Lets failover REUSE selection's credential probes instead of
-   * recomputing `hasCredentialsAvailable` for the prefix it already walked.
+   * recomputing `HasCredentialsAvailable` for the prefix it already walked.
    *
    * Because selection short-circuits once the highest-priority credentialed candidate is found
    * (see the DECISION note in {@link AIPromptRunner.selectModelWithAPIKeyTracked}), this map
@@ -144,57 +245,6 @@ interface ModelSelectionResult {
    * there during an actual failover.
    */
   credentialAvailability?: Map<string, boolean>;
-}
-
-/**
- * Represents a model-vendor pair candidate for execution
- */
-interface ModelVendorCandidate {
-  model: MJAIModelEntityExtended;
-  vendorId?: string;
-  vendorName?: string;
-  driverClass: string;
-  apiName?: string;
-  supportsEffortLevel?: boolean;
-  effortLevel?: number;
-  /**
-   * The `PromptConfiguration` bag of the `AIPromptModel` row this candidate came from, when it came
-   * from one. Threaded like `effortLevel` rather than looked up later, because a candidate sourced
-   * from power-rank or model-type has NO prompt-model row and must contribute no override.
-   */
-  promptModelConfiguration?: AIPromptConfiguration | null;
-  isPreferredVendor: boolean;
-  priority: number; // Higher is better
-  source: 'explicit' | 'prompt-model' | 'model-type' | 'power-rank' | 'power-match-fallback';
-}
-
-
-/**
- * Configuration for failover behavior when primary model fails.
- *
- * Exported because it is the return type of `AIPromptRunner.getFailoverConfiguration`, a
- * `protected` method documented as an override point — a subclass cannot name its own return type
- * otherwise, which made the documented extension point unusable from outside this package.
- */
-export interface FailoverConfiguration {
-  strategy: 'SameModelDifferentVendor' | 'NextBestModel' | 'PowerRank' | 'None';
-  maxAttempts: number;
-  delaySeconds: number;
-  modelStrategy?: 'PreferSameModel' | 'PreferDifferentModel' | 'RequireSameModel';
-  errorScope?: 'All' | 'NetworkOnly' | 'RateLimitOnly' | 'ServiceErrorOnly';
-}
-
-/**
- * Tracks information about a failover attempt
- */
-interface FailoverAttempt {
-  attemptNumber: number;
-  modelId: string;
-  vendorId?: string;
-  error: Error;
-  errorType: string;
-  duration: number;
-  timestamp: Date;
 }
 
 /**
@@ -216,25 +266,48 @@ interface ResolvedScalarInferenceParams {
   topLogProbs?: number;
 }
 
-export class AIPromptRunner {
-  private _metadata: Metadata;
+export class AIPromptRunner extends BaseModelRunner {
+  /** The render options a prompt asks for: the prompt caller as the render user, and a raw render when `templateAutoescape` is false. */
+  public static RenderOptions(params: AIPromptParams): TemplateRenderOptions {
+    return params.templateAutoescape === false
+      ? { autoescape: false, ContextUser: params.contextUser }
+      : { ContextUser: params.contextUser };
+  }
+
+  /**
+   * The model type this runner requires. Returns 'LLM' for AIPromptRunner.
+   */
+  public override get RequiredModelType(): string {
+    return 'LLM';
+  }
+
+  /** Keeps this runner's uncategorized errors logged under `AIPromptRunner`, as before the base class existed. */
+  protected override get DefaultLogCategory(): string {
+    return 'AIPromptRunner';
+  }
+
   private _templateEngine: TemplateEngineServer;
+  /**
+   * Per request: renders its template again with other template data (see `rerenderForNativeDecision`).
+   * Shared across runner instances, because the parallel coordinator runs each task on its own
+   * runner with a copy of the params (see {@link ShareNativeRerender}).
+   */
+  private static readonly _nativeRerenderers = new WeakMap<AIPromptParams, (data: Record<string, unknown>) => Promise<string>>();
+  /** Tracks prompt runs whose input messages and output results must be redacted in `MJ: AI Prompt Runs` (Finding 772). */
+  private static readonly _redactedRunLogs = new WeakSet<MJAIPromptRunEntityExtended>();
+  protected static readonly REDACTED_BLIND_LOG_MARKER = '[redacted: blind calibration sample]';
+
+  protected override isPromptRunRedacted(promptRun: MJAIPromptRunEntityExtended): boolean {
+    return AIPromptRunner._redactedRunLogs.has(promptRun);
+  }
+  /** Per result: the prompt run's `Messages`, when the attempt sent a prompt rendered again for its own path. */
+  private static readonly _rerenderedMessages = new WeakMap<ChatResult, string>();
+  /** Per result: media attachments stripped because the executed driver did not support their MIME type. */
+  private static readonly _strippedMediaAttachments = new WeakMap<ChatResult, ReadonlyArray<StrippedMediaAttachment>>();
   private _executionPlanner: ExecutionPlanner;
   private _parallelCoordinator?: IParallelExecutionCoordinator;
   private _jsonValidator: JSONValidator;
   private _modelRunner: AIModelRunner;
-  private _provider: IMetadataProvider | null = null;
-
-  /**
-   * Fire-and-forget AIPromptRun persistence. Prompt-run logging never blocks the execution path on a
-   * DB round-trip; the shared {@link BaseEntitySaveQueue} sequences saves for the SAME entity (the
-   * initial 'Running' INSERT always completes before the finalize UPDATE, and the finalize mutation
-   * runs INSIDE the post-INSERT task so a slow INSERT can never clobber the finalized row). Failures
-   * stay in this runner's structured log stream via the queue's `onError` hook.
-   */
-  private _promptRunQueue = new BaseEntitySaveQueue({
-    onError: (message) => this.logError(message, { category: 'PromptRunSave' }),
-  });
 
   /**
    * Process-wide cache of parsed `OutputExample` JSON, keyed by the raw example string.
@@ -251,22 +324,16 @@ export class AIPromptRunner {
    * that were intentionally NOT credential-checked because a higher-priority candidate had
    * already been selected. See the DECISION note in {@link selectModelWithAPIKeyTracked}.
    */
-  private static readonly NOT_EVALUATED_REASON = 'Not evaluated (a higher-priority candidate was already selected; set AIPromptParams.forceFullModelEvaluation to probe all)';
+  private static readonly NOT_EVALUATED_REASON = NOT_EVALUATED_REASON;
 
-  /**
-   * Optional metadata provider override. Callers should set
-   * `instance.Provider = providerToUse` before invoking run methods
-   * in multi-provider contexts. Falls back to the global default provider when unset.
-   */
-  public get Provider(): IMetadataProvider {
-    return this._provider ?? (this._metadata as unknown as IMetadataProvider);
-  }
-  public set Provider(value: IMetadataProvider | null) {
-    this._provider = value;
-  }
+  /** Server default capture mode, read from mj.config once per process. */
+  private static serverTemplateDataCaptureDefault: TemplateDataCaptureMode | undefined;
 
   constructor() {
-    this._metadata = (this._provider as unknown as Metadata) ?? new Metadata();
+    super();
+    this._metadata =
+      (this._provider as unknown as Metadata) ??
+      (typeof Metadata === 'function' ? new Metadata() : ({} as Metadata)); // global-provider-ok: the same no-provider fallback as `provider ?? new Metadata()`; the typeof guard keeps core mocks without Metadata working
     this._templateEngine = TemplateEngineServer.Instance;
     this._executionPlanner = new ExecutionPlanner();
     this._jsonValidator = new JSONValidator();
@@ -315,403 +382,6 @@ export class AIPromptRunner {
     return this._modelRunner;
   }
 
-  /**
-   * Performs robust validation of an API key
-   * @returns true if the API key is valid (not null, undefined, or empty/whitespace)
-   */
-  private isValidAPIKey(apiKey: string | undefined | null): boolean {
-    if (apiKey === undefined || apiKey === null) {
-      return false;
-    }
-    
-    // Check if it's just whitespace
-    const trimmed = apiKey.trim();
-    return trimmed.length > 0;
-  }
-
-  /**
-   * Internal logging helper that wraps LogStatusEx with verbose control
-   * @param message The message to log
-   * @param verboseOnly Whether this is a verbose-only message
-   * @param params Optional prompt parameters for custom verbose check
-   */
-  protected logStatus(message: string, verboseOnly: boolean = false, params?: AIPromptParams): void {
-    if (verboseOnly) {
-      LogStatusEx({
-        message,
-        verboseOnly: true,
-        isVerboseEnabled: () => params?.verbose === true || IsVerboseLoggingEnabled()
-      });
-    } else {
-      LogStatus(message);
-    }
-  }
-
-  /**
-   * Helper method for enhanced error logging with metadata
-   */
-  protected logError(error: Error | string, options?: {
-    category?: string;
-    metadata?: Record<string, any>;
-    prompt?: MJAIPromptEntityExtended;
-    model?: MJAIModelEntityExtended;
-    severity?: 'warning' | 'error' | 'critical';
-    maxErrorLength?: number;
-  }): void {
-    let errorMessage = error instanceof Error ? error.message : error;
-    const errorObj = error instanceof Error ? error : undefined;
-
-    // Truncate extremely long error messages (like Groq's failed_generation JSON dumps)
-    // Only truncate if maxErrorLength is explicitly set
-    if (options?.maxErrorLength !== undefined && errorMessage.length > options.maxErrorLength) {
-      errorMessage = errorMessage.substring(0, options.maxErrorLength) + '... [truncated]';
-    }
-
-    const metadata: Record<string, any> = {
-      ...options?.metadata
-    };
-
-    // Add prompt information if available
-    if (options?.prompt) {
-      metadata.promptId = options.prompt.ID;
-      metadata.promptName = options.prompt.Name;
-    }
-
-    // Add model information if available
-    if (options?.model) {
-      metadata.modelId = options.model.ID;
-      metadata.modelName = options.model.Name;
-    }
-
-    LogErrorEx({
-      message: errorMessage,
-      error: errorObj,
-      category: options?.category || 'AIPromptRunner',
-      severity: options?.severity || 'error',
-      metadata: Object.keys(metadata).length > 0 ? metadata : undefined
-    });
-  }
-
-  /**
-   * Checks if a model vendor is configured as an inference provider.
-   * Delegates to the memoized {@link AIEngine.IsInferenceProvider} helper so the
-   * "Inference Provider" vendor-type lookup happens once per engine load rather than on
-   * every candidate in every selection pass.
-   * @param modelVendor The model vendor to check
-   * @returns true if the vendor is an inference provider
-   */
-  private isInferenceProvider(modelVendor: MJAIModelVendorEntity): boolean {
-    return AIEngine.Instance.IsInferenceProvider(modelVendor);
-  }
-
-  /**
-   * Resolves credentials for AI model execution using a hierarchical resolution system.
-   *
-   * Resolution priority (highest to lowest):
-   * 1. Per-request override: params.credentialId
-   * 2. Prompt-Model specific: AIPromptModel.CredentialID
-   * 3. Model-Vendor specific: AIModelVendor.CredentialID
-   * 4. Vendor default: AIVendor.CredentialID
-   * 5. Legacy: params.apiKeys[] array
-   * 6. Legacy: AI_VENDOR_API_KEY__<DRIVER> environment variables
-   *
-   * IMPORTANT: When ANY credential ID is found (priorities 1-4), the system uses
-   * the Credentials path and ignores legacy methods (priorities 5-6).
-   *
-   * @param driverClass - The driver class name (e.g., 'OpenAILLM')
-   * @param promptId - The prompt ID for looking up AIPromptModel credentials
-   * @param modelId - The model ID for looking up AIPromptModel and AIModelVendor credentials
-   * @param vendorId - The vendor ID for looking up AIModelVendor and AIVendor credentials
-   * @param params - The prompt execution parameters containing contextUser and optional credentialId
-   * @returns The API key/configuration string to pass to the LLM constructor
-   */
-  private async resolveCredentialForExecution(
-    driverClass: string,
-    promptId: string | undefined,
-    modelId: string | undefined,
-    vendorId: string | undefined,
-    params: AIPromptParams
-  ): Promise<string> {
-    const verbose = params.verbose === true || IsVerboseLoggingEnabled();
-
-    // Priority 1: Per-request override - no failover, explicit choice
-    if (params.credentialId) {
-      return await this.resolveCredentialById(params.credentialId, 'per-request override', params, verbose);
-    }
-
-    // Ensure CredentialEngine is configured for binding lookups
-    await CredentialEngine.Instance.Config(false, params.contextUser);
-
-    // Priority 2: PromptModel bindings (most specific) - with failover
-    if (promptId && modelId) {
-      const promptModel = AIEngine.Instance.PromptModels.find(
-        pm => UUIDsEqual(pm.PromptID, promptId) && UUIDsEqual(pm.ModelID, modelId)
-      );
-      if (promptModel) {
-        const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('PromptModel', promptModel.ID);
-        const result = await this.tryCredentialBindingsWithFailover(bindings, 'AICredentialBinding(PromptModel)', params, verbose);
-        if (result) return result;
-      }
-    }
-
-    // Priority 3: ModelVendor bindings - with failover
-    if (modelId && vendorId) {
-      const modelVendor = AIEngine.Instance.ModelVendorsByModelID.get(NormalizeUUID(modelId))
-        ?.find(mv => UUIDsEqual(mv.VendorID, vendorId) && mv.Status === 'Active');
-      if (modelVendor) {
-        const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('ModelVendor', modelVendor.ID);
-        const result = await this.tryCredentialBindingsWithFailover(bindings, 'AICredentialBinding(ModelVendor)', params, verbose);
-        if (result) return result;
-      }
-    }
-
-    // Priority 4: Vendor bindings - with failover
-    if (vendorId) {
-      const bindings = AIEngine.Instance.GetCredentialBindingsForTarget('Vendor', vendorId);
-      const result = await this.tryCredentialBindingsWithFailover(bindings, 'AICredentialBinding(Vendor)', params, verbose);
-      if (result) return result;
-    }
-
-    // Priority 5: Type-based default credential
-    // If the vendor declares a CredentialTypeID, try to find a default credential of that type
-    if (vendorId) {
-      const vendor = AIEngine.Instance.VendorsByID.get(NormalizeUUID(vendorId));
-      if (vendor?.CredentialTypeID) {
-        const defaultCredential = this.findDefaultCredentialByType(vendor.CredentialTypeID);
-        if (defaultCredential) {
-          const result = await this.tryResolveCredential(defaultCredential, 'type-based default', params, verbose);
-          if (result) return result;
-        }
-      }
-    }
-
-    // No credential bindings found - fall back to legacy methods
-    if (verbose) {
-      this.logStatus(`   Using legacy API key resolution for driver ${driverClass}`, true, params);
-    }
-
-    // Priority 6 & 7: Legacy apiKeys array and environment variables
-    return GetAIAPIKey(driverClass, params.apiKeys, verbose);
-  }
-
-  /**
-   * Attempts to resolve credentials from bindings with priority-based failover.
-   * Tries each binding in priority order until one succeeds.
-   */
-  private async tryCredentialBindingsWithFailover(
-    bindings: MJAICredentialBindingEntity[],
-    source: string,
-    params: AIPromptParams,
-    verbose: boolean
-  ): Promise<string | null> {
-    if (bindings.length === 0) return null;
-
-    for (let i = 0; i < bindings.length; i++) {
-      const binding = bindings[i];
-      const credential = CredentialEngine.Instance.getCredentialById(binding.CredentialID);
-
-      if (!credential) {
-        if (verbose) {
-          this.logStatus(`   ⚠️ Credential ${binding.CredentialID} not found (priority ${binding.Priority}), trying next...`, true, params);
-        }
-        continue;
-      }
-
-      const result = await this.tryResolveCredential(
-        credential,
-        `${source} priority ${binding.Priority}`,
-        params,
-        verbose,
-        i < bindings.length - 1  // hasMoreBindings
-      );
-
-      if (result) return result;
-    }
-
-    return null;
-  }
-
-  /**
-   * Attempts to resolve a single credential, returning null on failure for failover support.
-   */
-  private async tryResolveCredential(
-    credential: MJCredentialEntity,
-    source: string,
-    params: AIPromptParams,
-    verbose: boolean,
-    hasMoreBindings: boolean = false
-  ): Promise<string | null> {
-    try {
-      // Check if credential is active and not expired
-      if (!credential.IsActive) {
-        if (verbose) {
-          this.logStatus(`   ⚠️ Credential "${credential.Name}" is inactive, trying next...`, true, params);
-        }
-        return null;
-      }
-
-      if (credential.ExpiresAt && new Date(credential.ExpiresAt) < new Date()) {
-        if (verbose) {
-          this.logStatus(`   ⚠️ Credential "${credential.Name}" has expired, trying next...`, true, params);
-        }
-        return null;
-      }
-
-      // Resolve the credential values
-      const resolved = await CredentialEngine.Instance.getCredential(credential.Name, {
-        credentialId: credential.ID,
-        contextUser: params.contextUser,
-        subsystem: 'AIPromptRunner'
-      });
-
-      if (verbose) {
-        this.logStatus(`   🔐 Using credential from ${source}: "${credential.Name}"`, true, params);
-      }
-
-      return JSON.stringify(resolved.values);
-
-    } catch (error) {
-      if (hasMoreBindings) {
-        // More bindings to try - log warning and continue
-        if (verbose) {
-          this.logStatus(`   ⚠️ Failed to resolve credential "${credential.Name}" from ${source}: ${error instanceof Error ? error.message : String(error)}, trying next...`, true, params);
-        }
-        return null;
-      } else {
-        // No more bindings - log error but still return null for legacy fallback
-        this.logError(error instanceof Error ? error : new Error(String(error)), {
-          category: 'CredentialResolution',
-          severity: 'warning',
-          metadata: {
-            credentialId: credential.ID,
-            credentialName: credential.Name,
-            source
-          },
-          maxErrorLength: params.maxErrorLength
-        });
-        return null;
-      }
-    }
-  }
-
-  /**
-   * Resolves a credential by its explicit ID (used for per-request override).
-   * This does not support failover since it's an explicit choice.
-   */
-  private async resolveCredentialById(
-    credentialId: string,
-    source: string,
-    params: AIPromptParams,
-    verbose: boolean
-  ): Promise<string> {
-    await CredentialEngine.Instance.Config(false, params.contextUser);
-
-    const credential = CredentialEngine.Instance.getCredentialById(credentialId);
-    if (!credential) {
-      throw new Error(`Credential with ID ${credentialId} not found`);
-    }
-
-    const resolved = await CredentialEngine.Instance.getCredential(credential.Name, {
-      credentialId,
-      contextUser: params.contextUser,
-      subsystem: 'AIPromptRunner'
-    });
-
-    if (verbose) {
-      this.logStatus(`   🔐 Using credential from ${source}: "${credential.Name}"`, true, params);
-    }
-
-    return JSON.stringify(resolved.values);
-  }
-
-  /**
-   * Finds a default credential matching a specific credential type.
-   */
-  private findDefaultCredentialByType(credentialTypeId: string): MJCredentialEntity | null {
-    const credentials = CredentialEngine.Instance.Credentials;
-    return credentials.find(c =>
-      UUIDsEqual(c.CredentialTypeID, credentialTypeId) &&
-      c.IsDefault === true &&
-      c.IsActive === true &&
-      (!c.ExpiresAt || new Date(c.ExpiresAt) > new Date())
-    ) || null;
-  }
-
-  /**
-   * Checks if credentials are available for a given model-vendor combination.
-   * This is a pre-flight check used during model selection to determine which
-   * candidates have valid authentication configured.
-   *
-   * Checks the credential hierarchy:
-   * 1. Per-request override: params.credentialId
-   * 2. PromptModel bindings: AICredentialBinding WHERE BindingType='PromptModel'
-   * 3. ModelVendor bindings: AICredentialBinding WHERE BindingType='ModelVendor'
-   * 4. Vendor bindings: AICredentialBinding WHERE BindingType='Vendor'
-   * 5. Type-based default: Credential.IsDefault=1 matching AIVendor.CredentialTypeID
-   * 6. Legacy: params.apiKeys[] array
-   * 7. Legacy: AI_VENDOR_API_KEY__<DRIVER> environment variables
-   *
-   * @param driverClass - The driver class name (e.g., 'OpenAILLM')
-   * @param promptId - The prompt ID for looking up AIPromptModel bindings
-   * @param modelId - The model ID for looking up AIPromptModel and AIModelVendor bindings
-   * @param vendorId - The vendor ID for looking up AIModelVendor and AIVendor bindings
-   * @param params - The prompt execution parameters
-   * @returns true if credentials are available, false otherwise
-   */
-  private hasCredentialsAvailable(
-    driverClass: string,
-    promptId: string | undefined,
-    modelId: string | undefined,
-    vendorId: string | undefined,
-    params?: AIPromptParams
-  ): boolean {
-    // Priority 1: Per-request override
-    if (params?.credentialId) {
-      // Assume valid if credential ID is provided - will be validated at execution time
-      return true;
-    }
-
-    // Priority 2: PromptModel bindings
-    if (promptId && modelId) {
-      const promptModel = AIEngine.Instance.PromptModels.find(
-        pm => UUIDsEqual(pm.PromptID, promptId) && UUIDsEqual(pm.ModelID, modelId)
-      );
-      if (promptModel && AIEngine.Instance.HasCredentialBindings('PromptModel', promptModel.ID)) {
-        return true;
-      }
-    }
-
-    // Priority 3: ModelVendor bindings
-    if (modelId && vendorId) {
-      const modelVendor = AIEngine.Instance.ModelVendorsByModelID.get(NormalizeUUID(modelId))
-        ?.find(mv => UUIDsEqual(mv.VendorID, vendorId) && mv.Status === 'Active');
-      if (modelVendor && AIEngine.Instance.HasCredentialBindings('ModelVendor', modelVendor.ID)) {
-        return true;
-      }
-    }
-
-    // Priority 4: Vendor bindings
-    if (vendorId) {
-      if (AIEngine.Instance.HasCredentialBindings('Vendor', vendorId)) {
-        return true;
-      }
-    }
-
-    // Priority 5: Type-based default credential
-    if (vendorId) {
-      const vendor = AIEngine.Instance.VendorsByID.get(NormalizeUUID(vendorId));
-      if (vendor?.CredentialTypeID) {
-        const defaultCredential = this.findDefaultCredentialByType(vendor.CredentialTypeID);
-        if (defaultCredential) {
-          return true;
-        }
-      }
-    }
-
-    // Priority 6 & 7: Legacy methods - check if API key is available
-    const apiKey = GetAIAPIKey(driverClass, params?.apiKeys, params?.verbose);
-    return this.isValidAPIKey(apiKey);
-  }
 
   /**
    * Executes an AI prompt with full support for templates, model selection, and validation.
@@ -742,6 +412,7 @@ export class AIPromptRunner {
   public async ExecutePrompt<T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> {
     const startTime = new Date();
     const promptRun: MJAIPromptRunEntityExtended | null = null;
+    let telemetryEventId: string | null = null;
 
     // AIEngineBase is registered as deferred — its initial load runs in the background
     // after server boot. Make sure the cached metadata (Models, Vendors, ModelVendors,
@@ -776,6 +447,13 @@ export class AIPromptRunner {
         throw new Error(`Prompt ${prompt.Name} is not active (Status: ${prompt.Status})`);
       }
 
+      telemetryEventId = TelemetryManager.Instance.StartEvent('AI', `ExecutePrompt:${prompt.Name}`, {
+        promptID: prompt.ID,
+        promptName: prompt.Name,
+        modelID: params.override?.modelId,
+        operationType: 'chat',
+      });
+
       let renderedPromptText: string = '';
 
       // For hierarchical prompts, we need to create the parent prompt run first to get its ID
@@ -796,7 +474,7 @@ export class AIPromptRunner {
         // Select model using the appropriate prompt — capture the FULL result
         selection = await this.selectModel(modelSelectionPrompt, params.override?.modelId, params.contextUser, params.configurationId, params.override?.vendorId, params);
         if (!selection.model) {
-          throw new Error(this.buildNoModelFoundMessage(modelSelectionPrompt.Name, selection.selectionInfo));
+          throw new Error(this.buildNoModelFoundMessage(modelSelectionPrompt.Name, selection.selectionInfo, params.CredentialScope));
         }
 
         // Tell the template which path this run is actually taking, BEFORE it renders. The loop
@@ -804,27 +482,21 @@ export class AIPromptRunner {
         // (plan §8.4), and that is only safe if the flag is the gate's real answer rather than the
         // caller's intent — a prompt that suppressed its catalog while the model received no tools
         // would leave the agent unable to act at all.
-        // Caveat: failover re-resolves the gate per attempt, so a failover onto a model without
-        // the capability keeps the already-rendered native wording. The request still degrades
-        // correctly (no tools are sent); the prompt is merely quieter than it should be.
+        // Failover re-resolves the gate per attempt; an attempt whose decision differs from this one
+        // renders the template again for its own path (see `rerenderForNativeDecision`).
         //
         // This must resolve from the SAME inputs the request-time call uses (see
         // `applyNativeToolCalling`), or the template can render for the opposite path: the vendor
         // actually selected — not merely the caller's override, which is usually absent — and the
         // selected candidate's AIPromptModel bag. Resolving without those skips the two layers the
         // capability is normally declared on and silently inverts the decision.
-        if (params.tools?.length) {
-          const nativeDecision = this.resolveNativeToolCallingDecision(
-            prompt, params, selection.model,
-            selection.selectionInfo?.vendorSelected?.ID ?? params.override?.vendorId ?? null,
-            selection.promptModelConfiguration);
-          params.data = {
-            ...(params.data ?? {}),
-            _NATIVE_TOOL_CALLING: nativeDecision.useNativeTools,
-            // The template renders the implicit-mode section only when this is the gate's REAL answer.
-            _NATIVE_CONTROL_FLOW: nativeDecision.controlFlow
-          };
-        }
+        const nativeDecision = params.tools?.length
+          ? this.ResolveNativeToolCallingDecision(
+              prompt, params, selection.model,
+              selection.selectionInfo?.vendorSelected?.ID ?? params.override?.vendorId ?? null,
+              selection.promptModelConfiguration)
+          : null;
+        await this.finalizeTemplateData(params, nativeDecision);
 
         // Check if we have a system prompt override
         if (params.systemPromptOverride) {
@@ -832,10 +504,21 @@ export class AIPromptRunner {
           renderedPromptText = params.systemPromptOverride;
           this.logStatus(`   Using system prompt override for prompt "${prompt.Name}" (bypassing hierarchical template rendering)`, true, params);
         } else {
-          // Render all child prompt templates recursively
-          childTemplateRenderingResult = await this.renderChildPromptTemplates(params.childPrompts, params, params.cancellationToken);
+          // Render all child prompt templates recursively (or reuse pre-rendered templates)
+          childTemplateRenderingResult = params.PreRenderedChildTemplates
+            ? { renderedTemplates: params.PreRenderedChildTemplates }
+            : await this.renderChildPromptTemplates(params.childPrompts, params, params.cancellationToken);
           // Render the parent prompt with child templates embedded
           renderedPromptText = await this.renderPromptWithChildTemplates(prompt, params, childTemplateRenderingResult.renderedTemplates);
+          // Child templates read the native flags too, so a re-render renders them again — unless the
+          // caller supplied them already rendered, in which case they are all there is.
+          const preRendered = params.PreRenderedChildTemplates;
+          this.registerNativeRerender(params, async (data) => {
+            const rerenderParams = this.withPromptData(params, data);
+            const children = preRendered
+              ?? (await this.renderChildPromptTemplates(params.childPrompts, rerenderParams, params.cancellationToken)).renderedTemplates;
+            return this.renderPromptWithChildTemplates(prompt, rerenderParams, children);
+          });
         }
 
         // Create parent prompt run for the final composed prompt execution
@@ -864,6 +547,13 @@ export class AIPromptRunner {
           }
 
           renderedPromptText = renderedPrompt.Output;
+          this.registerNativeRerender(params, async (data) => {
+            const rerendered = await this.renderPromptTemplate(template, this.withPromptData(params, data));
+            if (!rerendered.Success) {
+              throw new Error(`Failed to re-render template for prompt ${prompt.Name}: ${rerendered.Message}`);
+            }
+            return rerendered.Output;
+          });
         }
       }
 
@@ -882,7 +572,7 @@ export class AIPromptRunner {
 
         selection = await this.selectModel(modelSelectionPrompt, params.override?.modelId, params.contextUser, params.configurationId, params.override?.vendorId, params);
         if (!selection.model) {
-          throw new Error(this.buildNoModelFoundMessage(modelSelectionPrompt.Name, selection.selectionInfo));
+          throw new Error(this.buildNoModelFoundMessage(modelSelectionPrompt.Name, selection.selectionInfo, params.CredentialScope));
         }
       }
 
@@ -901,27 +591,51 @@ export class AIPromptRunner {
       // Note: With template composition, we only execute once so no rollup calculations needed
       // The final composed prompt is executed as a single operation
 
+      if (telemetryEventId) {
+        const inputTokens = result.promptRun?.TokensPrompt ?? result.chatResult?.data?.usage?.promptTokens ?? 0;
+        const outputTokens = result.promptRun?.TokensCompletion ?? result.chatResult?.data?.usage?.completionTokens ?? 0;
+        TelemetryManager.Instance.EndEvent(telemetryEventId, {
+          inputTokens,
+          outputTokens,
+          modelID: selection?.model?.ID,
+          modelName: selection?.model?.Name,
+          success: result.success,
+          errorMessage: result.errorMessage,
+        });
+      }
+
       // Model selection info is now included in the result from both execution methods
       return result;
     } catch (error) {
-      this.logError(error, {
-        prompt: params.prompt,
-        metadata: {
-          executionPhase: 'main-execution',
-          hasChildPrompts: !!params.childPrompts?.length
-        },
-        maxErrorLength: params.maxErrorLength
-      });
+      if (telemetryEventId) {
+        TelemetryManager.Instance.EndEvent(telemetryEventId, {
+          success: false,
+          errorMessage: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (this.isCancellation(error, params)) {
+        this.logStatus(`⏹️ Prompt "${params.prompt?.Name}" was cancelled: ${error.message}`, false, params);
+      } else {
+        this.logError(error, {
+          prompt: params.prompt,
+          metadata: {
+            executionPhase: 'main-execution',
+            hasChildPrompts: !!params.childPrompts?.length
+          },
+          maxErrorLength: params.maxErrorLength
+        });
+      }
 
       const endTime = new Date();
       const executionTimeMS = endTime.getTime() - startTime.getTime();
 
       // Update prompt run with error if it was created
       if (promptRun) {
+        const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
         promptRun.CompletedAt = endTime;
         promptRun.ExecutionTimeMS = executionTimeMS;
         promptRun.Success = false;
-        promptRun.Result = `ERROR: ${error.message}`;
+        promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${error.message}`;
         
         // Set Status and Cancelled based on error type
         if (error.message.includes('cancelled')) {
@@ -930,10 +644,10 @@ export class AIPromptRunner {
           promptRun.CancellationReason = 'user_requested';
         } else {
           promptRun.Status = 'Failed';
-          promptRun.ErrorDetails = error.message;
+          promptRun.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : error.message;
         }
         
-        const saveResult = await promptRun.Save();
+        const saveResult = await promptRun.Save({ SaveReturnMode: 'datestamps_only' });
         if (!saveResult) {
           this.logError(`Failed to save error to AIPromptRun: ${promptRun.LatestResult?.CompleteMessage || 'Unknown error'}`, {
             category: 'PromptRunSave',
@@ -998,7 +712,7 @@ export class AIPromptRunner {
     let promptModelConfiguration = existingSelection?.promptModelConfiguration;
     let allCandidates: ModelVendorCandidate[] = existingSelection?.allCandidates ?? [];
     // Credential probes already done during selection — reused by failover so it doesn't
-    // recompute hasCredentialsAvailable for the prefix it walks before the selected candidate.
+    // recompute HasCredentialsAvailable for the prefix it walks before the selected candidate.
     let credentialAvailability = existingSelection?.credentialAvailability;
 
     if (!selectedModel) {
@@ -1020,7 +734,7 @@ export class AIPromptRunner {
       allCandidates = modelResult.allCandidates || [];
       credentialAvailability = modelResult.credentialAvailability;
       if (!selectedModel) {
-        throw new Error(this.buildNoModelFoundMessage(modelSelectionPrompt.Name, modelSelectionInfo));
+        throw new Error(this.buildNoModelFoundMessage(modelSelectionPrompt.Name, modelSelectionInfo, params.CredentialScope));
       }
     }
 
@@ -1030,7 +744,7 @@ export class AIPromptRunner {
     }
 
     // Use existing prompt run if provided (hierarchical case) or create new one
-    const promptRun = existingPromptRun || await this.createPromptRun(prompt, selectedModel, params, renderedPromptText, startTime, params.override?.vendorId, modelSelectionInfo);
+    const promptRun = existingPromptRun || await this.createPromptRun(prompt, selectedModel, params, renderedPromptText, startTime, params.override?.vendorId, modelSelectionInfo, params.RunType);
 
     // Check for cancellation before model execution
     if (params.cancellationToken?.aborted) {
@@ -1057,10 +771,6 @@ export class AIPromptRunner {
     const endTime = new Date();
     const executionTimeMS = endTime.getTime() - startTime.getTime();
 
-    // Layer 4 instrumentation: attribute this run to the path it actually took, before the update
-    // persists it. Left NULL when no model call happened, which is the honest value.
-    promptRun.ToolCallingMode = GetToolCallingMode(modelResult) ?? null;
-
     // Update the prompt run with results including validation attempts and cumulative tokens
     await this.updatePromptRun(promptRun, prompt, modelResult, parsedResult, endTime, executionTimeMS, validationAttempts, cumulativeTokens);
 
@@ -1078,10 +788,16 @@ export class AIPromptRunner {
       errorMessage = `Validation failed: ${parsedResult.validationResult.Errors?.map(e => e.Message).join('; ')}`;
     }
 
+    const cancelled = !chatResult.success && this.IsCallerCancellation(chatResult.errorInfo);
+    const strippedMediaAttachments = AIPromptRunner._strippedMediaAttachments.get(chatResult);
+
     return {
       success: chatResult.success,
+      ...(cancelled ? { status: 'Cancelled' as const, cancelled: true, cancellationReason: 'user_requested' as const } : {}),
       rawResult: chatResult.data?.choices?.[0]?.message?.content,
-      result: parsedResult?.result ? parsedResult.result as T : parsedResult as T,
+      result: !chatResult.success
+        ? (undefined as T)
+        : (parsedResult?.result ? parsedResult.result as T : parsedResult as T),
       errorMessage, // Include error message for proper error propagation
       chatResult,
       promptRun,
@@ -1106,7 +822,8 @@ export class AIPromptRunner {
             vendorName: selectedModel.Vendor
           }
         : undefined,
-      modelSelectionInfo // Include model selection info if available
+      modelSelectionInfo, // Include model selection info if available
+      ...(strippedMediaAttachments && strippedMediaAttachments.length > 0 ? { StrippedMediaAttachments: strippedMediaAttachments } : {}),
     };
   }
 
@@ -1135,7 +852,8 @@ export class AIPromptRunner {
     // Load AI Engine to get models and prompt models
     await AIEngine.Instance.Config(false, params.contextUser);
 
-    let executionTasks: any[];
+    // Finding 949: strongly type executionTasks so field-name drift is caught at compile time.
+    let executionTasks: ExecutionTask[];
 
     // If a model is already selected (from hierarchical template composition),
     // create a single task with that model instead of using the planner
@@ -1143,11 +861,14 @@ export class AIPromptRunner {
       // Create a single execution task with the pre-selected model
       executionTasks = [{
         taskId: 'pre-selected',
+        prompt,
         model: existingSelection.model,
+        executionGroup: 0,
+        priority: 1,
         vendorDriverClass: existingSelection.vendorDriverClass,
         vendorApiName: existingSelection.vendorApiName,
-        messages: params.conversationMessages || [],
-        promptText: renderedPromptText,
+        conversationMessages: params.conversationMessages || [],
+        renderedPrompt: renderedPromptText,
         templateMessageRole: params.templateMessageRole || 'system',
         contextUser: params.contextUser
       }];
@@ -1161,19 +882,29 @@ export class AIPromptRunner {
         this.logStatus(`   Using prompt "${modelSelectionPrompt.Name}" for model selection in parallel execution`, true, params);
       }
 
+      // Apply this runner's model-type floor to everything the planner may choose from: a prompt
+      // typed differently fails here, and neither the model pool nor the prompt's bindings can admit
+      // a model of another type (the planner's own filters treat an empty AIModelTypeID as "any").
+      this.AssertPromptMatchesRequiredType(prompt);
+      if (modelSelectionPrompt !== prompt) {
+        this.AssertPromptMatchesRequiredType(modelSelectionPrompt);
+      }
+      const requiredTypeId = this.RequiredModelTypeID();
+      const typedModels = AIEngine.Instance.Models.filter(m => UUIDsEqual(m.AIModelTypeID, requiredTypeId));
+
       // Get prompt-specific model associations using the model selection prompt
-      const promptModels = AIEngine.Instance.PromptModels.filter(
+      const promptModels = this.getPromptModelsForPromptId(modelSelectionPrompt.ID).filter(
         (pm) =>
-          UUIDsEqual(pm.PromptID, modelSelectionPrompt.ID) &&
           (pm.Status === 'Active' || pm.Status === 'Preview') &&
-          (!params.configurationId || !pm.ConfigurationID || UUIDsEqual(pm.ConfigurationID, params.configurationId)),
+          (!params.configurationId || !pm.ConfigurationID || UUIDsEqual(pm.ConfigurationID, params.configurationId)) &&
+          UUIDsEqual(AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID))?.AIModelTypeID, requiredTypeId),
       );
 
       // Create execution plan using the modelSelectionPrompt for model configurations
       executionTasks = this._executionPlanner.createExecutionPlan(
         modelSelectionPrompt,
         promptModels,
-        AIEngine.Instance.Models,
+        typedModels,
         renderedPromptText,
         params.contextUser,
         params.configurationId,
@@ -1186,13 +917,41 @@ export class AIPromptRunner {
       throw new Error(`No execution tasks created for parallel execution of prompt ${prompt.Name}`);
     }
 
+    const parallelUserId = ResolvePromptRunUserID({ UserID: params.UserID, ContextUser: params.contextUser }) ?? undefined;
+    for (const task of executionTasks) {
+      task.AgentID = params.agentId;
+      task.UserID = parallelUserId;
+    }
+
     // Check for cancellation before executing tasks
     if (params.cancellationToken?.aborted) {
       throw new Error('Parallel execution was cancelled before task execution');
     }
 
-    // Execute tasks in parallel
-    const parallelResult = await this.ParallelCoordinator.executeTasksInParallel(params, executionTasks, undefined, undefined, params.cancellationToken);
+    // 1. Create (or reuse existingPromptRun) the consolidated parent BEFORE parallel tasks run (§5.1).
+    // Use the first task's model for the initial ModelID; after selection, set ModelID/VendorID to the selected arm's.
+    const initialModel = existingSelection?.model || executionTasks[0].model;
+    const consolidatedPromptRun = existingPromptRun || await this.createPromptRun(
+      prompt,
+      initialModel,
+      params,
+      renderedPromptText,
+      startTime,
+      params.override?.vendorId,
+      existingSelection?.selectionInfo,
+      'ParallelParent',
+    );
+    consolidatedPromptRun.RunType = 'ParallelParent';
+    consolidatedPromptRun.WasSelectedResult = false;
+
+    // Execute tasks in parallel - pass consolidatedPromptRun.ID as parentPromptRunId
+    const parallelResult = await this.ParallelCoordinator.executeTasksInParallel(
+      params,
+      executionTasks,
+      undefined,
+      consolidatedPromptRun.ID,
+      params.cancellationToken,
+    );
 
     if (!parallelResult.success) {
       throw new Error(`Parallel execution failed: ${parallelResult.errors.join(', ')}`);
@@ -1206,17 +965,42 @@ export class AIPromptRunner {
 
     let selectedResult = successfulResults[0]; // Default to first
 
-    // Use result selector if configured
+    // Use result selector if configured - pass consolidatedPromptRun.ID and contextUser
     if (successfulResults.length > 1 && prompt.ResultSelectorPromptID) {
       const selectionConfig: ResultSelectionConfig = {
         method: 'PromptSelector',
         selectorPromptId: prompt.ResultSelectorPromptID,
       };
 
-      const aiSelectedResult = await this.ParallelCoordinator.selectBestResult(successfulResults, selectionConfig, undefined, params.cancellationToken);
+      const aiSelectedResult = await this.ParallelCoordinator.selectBestResult(
+        successfulResults,
+        selectionConfig,
+        consolidatedPromptRun.ID,
+        params.cancellationToken,
+        params.contextUser,
+        PickPromptExecutionScope(params),
+      );
       if (aiSelectedResult) {
         selectedResult = aiSelectedResult;
       }
+    }
+
+    // Update parent with selected arm's model and vendor (also re-applied inside applyConsolidatedFields
+    // so an in-flight INSERT reload on consolidatedPromptRun can never revert them).
+    const selectedModelId = selectedResult.task.model.ID;
+    const selectedVendorId = selectedResult.task.vendorId ?? selectedResult.task.promptModel?.VendorID;
+    consolidatedPromptRun.ModelID = selectedModelId;
+    if (selectedVendorId) {
+      consolidatedPromptRun.VendorID = selectedVendorId;
+    }
+
+    // Ensure selectedResult child is marked WasSelectedResult = true via the fire-and-forget prompt run queue
+    if (selectedResult.promptRun) {
+      const selectedRun = selectedResult.promptRun;
+      selectedRun.WasSelectedResult = true;
+      this._promptRunQueue.Update(selectedRun, () => {
+        selectedRun.WasSelectedResult = true;
+      });
     }
 
     // Calculate total tokens and costs from all parallel executions
@@ -1243,78 +1027,83 @@ export class AIPromptRunner {
       }
     }
 
-    // Use existing prompt run if provided (hierarchical case) or create new one
-    // Use the model selection info if provided (from hierarchical execution)
-    const consolidatedPromptRun = existingPromptRun || await this.createPromptRun(prompt, selectedResult.task.model, params, renderedPromptText, startTime, params.override?.vendorId, existingSelection?.selectionInfo);
-
-    // Update with parallel execution metadata
+    // Update with parallel execution metadata (applied immediately in memory and re-applied inside the
+    // queued Update callback so an in-flight INSERT reload can never clobber the consolidated fields).
     const endTime = new Date();
-    consolidatedPromptRun.CompletedAt = endTime;
-    consolidatedPromptRun.ExecutionTimeMS = parallelResult.totalExecutionTimeMS;
-    consolidatedPromptRun.Result = selectedResult.rawResult || '';
-    consolidatedPromptRun.TokensUsed = parallelResult.totalTokensUsed;
-
-    // Layer 4 instrumentation, same as the single-model path. This path reaches the same
-    // `executeModel` and therefore declares tools, so leaving the column NULL here would tell the
-    // agent loop a NativeImplicit turn was not implicit — every control-flow call would then be
-    // rejected as an undeclared tool and the loop would retry on tools it declared itself.
-    consolidatedPromptRun.ToolCallingMode = GetToolCallingMode(selectedResult.modelResult) ?? null;
-    
-    // Extract token and cost info from selected result
-    const selectedResultUsage = selectedResult.modelResult?.data?.usage;
-    if (selectedResultUsage) {
-      consolidatedPromptRun.TokensPrompt = selectedResultUsage.promptTokens;
-      consolidatedPromptRun.TokensCompletion = selectedResultUsage.completionTokens;
-      // Persist the selected result's cache token counts so (a) they are recorded and (b) any
-      // downstream cost recompute (MJAIPromptRunEntityServer, when no provider cost is present)
-      // prices the full input including cached tokens rather than dropping them.
-      consolidatedPromptRun.TokensCacheRead = selectedResultUsage.cacheReadTokens ?? 0;
-      consolidatedPromptRun.TokensCacheWrite = selectedResultUsage.cacheWriteTokens ?? 0;
-      if (selectedResultUsage.cost !== undefined) {
-        consolidatedPromptRun.Cost = selectedResultUsage.cost;
-      }
-      if (selectedResultUsage.costCurrency !== undefined) {
-        consolidatedPromptRun.CostCurrency = selectedResultUsage.costCurrency;
-      }
-    }
-
-    // Add parallel execution metadata to Messages field
-    const parallelMetadata = {
+    const storedMessagesJSON = this.buildStoredMessagesJSON(prompt, params, params.conversationMessages || [], {
       parallelizationMode: prompt.ParallelizationMode,
       totalTasks: executionTasks.length,
       successfulTasks: parallelResult.successCount,
       failedTasks: parallelResult.failureCount,
       selectedTaskId: selectedResult.task.taskId,
       executionGroups: Array.from(parallelResult.groupResults.keys()),
+    });
+    const selectedToolCallingMode = GetToolCallingMode(selectedResult.modelResult) ?? null;
+    const selectedResultUsage = selectedResult.modelResult?.data?.usage;
+    const consolidatedStatus: MJAIPromptRunEntityExtended['Status'] =
+      parallelResult.successCount > 0 ? 'Completed' : 'Failed';
+
+    const isConsolidatedRedacted =
+      params.OmitResultAndMessagesInRunLog === true || AIPromptRunner._redactedRunLogs.has(consolidatedPromptRun);
+
+    const applyConsolidatedFields = (): void => {
+      consolidatedPromptRun.ModelID = selectedModelId;
+      if (selectedVendorId) {
+        consolidatedPromptRun.VendorID = selectedVendorId;
+      }
+      consolidatedPromptRun.CompletedAt = endTime;
+      consolidatedPromptRun.ExecutionTimeMS = parallelResult.totalExecutionTimeMS;
+      // Finding 802: preserve blind-sample redaction on parallel parent consolidated runs.
+      consolidatedPromptRun.Result = isConsolidatedRedacted
+        ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER
+        : (selectedResult.rawResult || '');
+      consolidatedPromptRun.TokensUsed = parallelResult.totalTokensUsed;
+
+      // Layer 4 instrumentation, same as the single-model path. This path reaches the same
+      // `executeModel` and therefore declares tools, so leaving the column NULL here would tell the
+      // agent loop a NativeImplicit turn was not implicit — every control-flow call would then be
+      // rejected as an undeclared tool and the loop would retry on tools it declared itself.
+      consolidatedPromptRun.ToolCallingMode = selectedToolCallingMode;
+
+      // Extract token and cost info from selected result
+      if (selectedResultUsage) {
+        consolidatedPromptRun.TokensPrompt = selectedResultUsage.promptTokens;
+        consolidatedPromptRun.TokensCompletion = selectedResultUsage.completionTokens;
+        // Persist the selected result's cache token counts so (a) they are recorded and (b) any
+        // downstream cost recompute (MJAIPromptRunEntityServer, when no provider cost is present)
+        // prices the full input including cached tokens rather than dropping them.
+        consolidatedPromptRun.TokensCacheRead = selectedResultUsage.cacheReadTokens ?? 0;
+        consolidatedPromptRun.TokensCacheWrite = selectedResultUsage.cacheWriteTokens ?? 0;
+        // NOTE (§5.1): On the parent, do NOT assign Cost from the selected arm. Leave Cost = null.
+        // TotalCost is maintained by server-side TriggerParentCostRollup.
+        if (selectedResultUsage.costCurrency !== undefined) {
+          consolidatedPromptRun.CostCurrency = selectedResultUsage.costCurrency;
+        }
+      }
+
+      // Store the parallel execution summary in the Messages field (redacted for blind samples, Finding 802).
+      consolidatedPromptRun.Messages = isConsolidatedRedacted
+        ? JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }])
+        : storedMessagesJSON;
+
+      // For parallel execution, set rollup fields to match totals
+      consolidatedPromptRun.TokensPromptRollup = totalPromptTokens;
+      consolidatedPromptRun.TokensCompletionRollup = totalCompletionTokens;
+      consolidatedPromptRun.TokensUsedRollup = totalPromptTokens + totalCompletionTokens;
+      consolidatedPromptRun.TokensCacheReadRollup = totalCacheReadTokens;
+      consolidatedPromptRun.TokensCacheWriteRollup = totalCacheWriteTokens;
+      if (hasCost) {
+        consolidatedPromptRun.DescendantCost = totalCost;
+        consolidatedPromptRun.TotalCost = totalCost;
+      }
+
+      // Set Status and WasSelectedResult for parallel execution
+      consolidatedPromptRun.Status = consolidatedStatus;
+      consolidatedPromptRun.WasSelectedResult = false; // WasSelectedResult stays on the selected child, not the parent
     };
 
-    if (params.data || params.templateData || parallelMetadata) {
-      consolidatedPromptRun.Messages = JSON.stringify({
-        data: params.data,
-        templateData: params.templateData,
-        parallelExecution: parallelMetadata,
-        messages: params.conversationMessages || [],
-      });
-    }
-
-    // For parallel execution, set rollup fields to match totals (no child execution to roll up)
-    consolidatedPromptRun.TokensPromptRollup = totalPromptTokens;
-    consolidatedPromptRun.TokensCompletionRollup = totalCompletionTokens;
-    consolidatedPromptRun.TokensUsedRollup = totalPromptTokens + totalCompletionTokens;
-    consolidatedPromptRun.TokensCacheReadRollup = totalCacheReadTokens;
-    consolidatedPromptRun.TokensCacheWriteRollup = totalCacheWriteTokens;
-    if (hasCost) {
-      consolidatedPromptRun.TotalCost = totalCost;
-    }
-    
-    // Set Status and WasSelectedResult for parallel execution
-    consolidatedPromptRun.Status = parallelResult.successCount > 0 ? 'Completed' : 'Failed';
-    consolidatedPromptRun.WasSelectedResult = true; // This is the consolidated result chosen by judge
-
-    // Persist the consolidated run fire-and-forget; the finalize UPDATE chains after its INSERT via
-    // the save queue. These fields are set after all the awaited parallel work, so the INSERT has long
-    // landed — a plain Update (no post-INSERT callback) is race-safe here.
-    this._promptRunQueue.Update(consolidatedPromptRun);
+    applyConsolidatedFields();
+    this._promptRunQueue.Update(consolidatedPromptRun, () => applyConsolidatedFields());
 
     // Create additional results from all other successful results (excluding the best one)
     const additionalResults: AIPromptRunResult<T>[] = [];
@@ -1334,6 +1123,7 @@ export class AIPromptRunner {
         const parsedResult = { result: parsedResultData, validationResult };
 
         const resultUsage = result.modelResult?.data?.usage;
+        const armStripped = result.modelResult ? AIPromptRunner._strippedMediaAttachments.get(result.modelResult) : undefined;
         additionalResults.push({
           success: result.success,
           rawResult: result.rawResult,
@@ -1354,7 +1144,8 @@ export class AIPromptRunner {
             vendorId: undefined, // VendorID not directly available on AIModel
             vendorName: result.task.model.Vendor,
           },
-          combinedTokensUsed: (resultUsage?.promptTokens || 0) + (resultUsage?.completionTokens || 0)
+          combinedTokensUsed: (resultUsage?.promptTokens || 0) + (resultUsage?.completionTokens || 0),
+          ...(armStripped && armStripped.length > 0 ? { StrippedMediaAttachments: armStripped } : {}),
         });
       }
     }
@@ -1363,6 +1154,7 @@ export class AIPromptRunner {
     const { result: selectedResultData, validationResult: selectedValidationResult } = await this.parseAndValidateResultEnhanced(selectedResult.modelResult!, prompt, params.skipValidation, params.cleanValidationSyntax, consolidatedPromptRun, params);
     const selectedParsedResult = { result: selectedResultData, validationResult: selectedValidationResult };
     const selectedUsage = selectedResult.modelResult?.data?.usage;
+    const selectedStripped = selectedResult.modelResult ? AIPromptRunner._strippedMediaAttachments.get(selectedResult.modelResult) : undefined;
 
     return {
       success: true,
@@ -1393,6 +1185,7 @@ export class AIPromptRunner {
       },
       judgeMetadata: selectedResult.judgeMetadata,
       modelSelectionInfo: existingSelection?.selectionInfo, // Include model selection info if provided
+      ...(selectedStripped && selectedStripped.length > 0 ? { StrippedMediaAttachments: selectedStripped } : {}),
     };
   }
 
@@ -1402,7 +1195,9 @@ export class AIPromptRunner {
   private async loadTemplate(templateId: string, _contextUser?: UserInfo): Promise<MJTemplateEntityExtended | null> {
     try {
       // Use the template engine to find the template
-      const template = this._templateEngine.Templates.find((t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, templateId));
+      const template = typeof this._templateEngine.FindTemplateByID === 'function'
+        ? this._templateEngine.FindTemplateByID(templateId)
+        : this._templateEngine.Templates.find((t: MJTemplateEntityExtended) => UUIDsEqual(t.ID, templateId));
       return template || null;
     } catch (error) {
       this.logError(error, {
@@ -1454,6 +1249,29 @@ export class AIPromptRunner {
    * @param cancellationToken - Cancellation token for aborting rendering
    * @returns Promise with rendered templates map
    */
+  /**
+   * Render a set of child prompt templates WITHOUT executing anything, returning the rendered text
+   * keyed by each child's parent placeholder — exactly what the hierarchical execution path embeds
+   * into the parent template.
+   *
+   * Exposed for callers that need a child's rendered text before the run: the loop agent uses it to
+   * relocate a volatile specialization into the trailing runtime-state message (see
+   * `ResolveSpecializationPlacement` in `@memberjunction/ai-agents`) while the system prompt renders a
+   * stub in its place. Rendering is deterministic for the same inputs, so a subsequent execution of
+   * the same params reproduces the same text.
+   *
+   * @param childPrompts The child prompt params, as they would be passed in `AIPromptParams.childPrompts`.
+   * @param params The parent params (context user, data, template data) the children render against.
+   * @param cancellationToken Optional abort signal.
+   */
+  public async RenderChildPromptTemplates(
+    childPrompts: ChildPromptParam[],
+    params: AIPromptParams,
+    cancellationToken?: AbortSignal
+  ): Promise<{ renderedTemplates: Record<string, string> }> {
+    return this.renderChildPromptTemplates(childPrompts, params, cancellationToken);
+  }
+
   private async renderChildPromptTemplates(
     childPrompts: ChildPromptParam[],
     params: AIPromptParams,
@@ -1692,11 +1510,14 @@ export class AIPromptRunner {
       }
 
       // Render the template with the full params context
-      // We already have system placeholders resolved, so we'll render directly
+      // We already have system placeholders resolved, so we'll render directly.
       const renderedPrompt = await this._templateEngine.RenderTemplate(
-        template, 
-        template.GetHighestPriorityContent()!, 
-        mergedData
+        template,
+        template.GetHighestPriorityContent()!,
+        mergedData,
+        undefined,
+        undefined,
+        AIPromptRunner.RenderOptions(params)
       );
       
       if (!renderedPrompt.Success) {
@@ -1721,10 +1542,10 @@ export class AIPromptRunner {
 
   /**
    * Selects the appropriate AI model based on prompt configuration and parameters.
-   * Uses the unified buildModelVendorCandidates method to create an ordered list of candidates,
+   * Uses the unified BuildModelVendorCandidates method to create an ordered list of candidates,
    * then selects the first one with an available API key.
    */
-  private async selectModel(
+  protected async selectModel(
     prompt: MJAIPromptEntityExtended,
     explicitModelId?: string,
     contextUser?: UserInfo,
@@ -1757,18 +1578,20 @@ export class AIPromptRunner {
       }
 
       // Build unified list of model-vendor candidates
-      const candidates = this.buildModelVendorCandidates(
+      const candidates = this.BuildModelVendorCandidates(
         prompt,
         explicitModelId,
         configurationId,
         vendorId,
-        params.verbose
+        params?.verbose
       );
 
       // Track all models considered for selection info
       const modelsConsidered: Array<{
         model: MJAIModelEntityExtended;
         vendor?: MJAIVendorEntity;
+        /** The provider implementation, e.g. `OpenRouterLLM`. See SummarizeDriverClasses. */
+        driverClass?: string;
         priority: number;
         available: boolean;
         unavailableReason?: string;
@@ -1853,7 +1676,8 @@ export class AIPromptRunner {
       }
 
       // Check if fallback was used (not the first candidate)
-      const fallbackUsed = candidates.indexOf(selected) > 0;
+      // A fallback: the top-ranked candidate had no credentials (not the row vendor serving the model it picked).
+      const fallbackUsed = credentialAvailability.get(this.CandidateKey(candidates[0])) === false;
 
       // Get selected vendor entity
       let selectedVendor: MJAIVendorEntity | undefined;
@@ -1906,720 +1730,6 @@ export class AIPromptRunner {
   }
 
   /**
-   * Builds a unified, ordered list of model-vendor candidates based on all selection criteria.
-   * Uses a 3-phase approach to properly handle SelectionStrategy='Specific' with AIPromptModel priorities.
-   * 
-   * Phase 1: Handle explicit model ID (highest priority)
-   * Phase 2: Check if SelectionStrategy='Specific' with AIPromptModel entries - use ONLY those with AIPromptModel priorities
-   * Phase 3: Use general selection strategy (fallback) - blended priorities from legacy behavior
-   * 
-   * @param prompt - The AI prompt with selection criteria
-   * @param explicitModelId - Explicitly specified model ID (highest priority)
-   * @param configurationId - Configuration ID for filtering
-   * @param preferredVendorId - Preferred vendor ID
-   * @returns Ordered array of model-vendor candidates (highest priority first)
-   */
-  private buildModelVendorCandidates(
-    prompt: MJAIPromptEntityExtended,
-    explicitModelId?: string,
-    configurationId?: string,
-    preferredVendorId?: string,
-    verbose?: boolean
-  ): ModelVendorCandidate[] {
-    // PHASE 1: Handle explicit model ID (highest priority)
-    if (explicitModelId) {
-      return this.buildCandidatesForExplicitModel(explicitModelId, prompt, preferredVendorId);
-    }
-
-    // PHASE 2: SelectionStrategy='Specific' - Use explicit AIPromptModel configuration
-    if (prompt.SelectionStrategy === 'Specific') {
-      return this.buildCandidatesForSpecificStrategy(prompt, configurationId, verbose);
-    }
-
-    // PHASE 3: Build candidates with configuration-aware fallback hierarchy
-    // (SelectionStrategy='Default' or 'ByPower')
-    return this.buildCandidatesForGeneralSelection(prompt, configurationId, preferredVendorId, verbose);
-  }
-
-  /**
-   * PHASE 1: Build candidates for explicitly specified model ID.
-   * Returns candidates for the single model if it's active and compatible.
-   */
-  private buildCandidatesForExplicitModel(
-    explicitModelId: string,
-    prompt: MJAIPromptEntityExtended,
-    preferredVendorId?: string
-  ): ModelVendorCandidate[] {
-    const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(explicitModelId));
-    if (!model || !model.IsActive) {
-      return [];
-    }
-
-    // Check model type compatibility
-    if (prompt.AIModelTypeID && !UUIDsEqual(model.AIModelTypeID, prompt.AIModelTypeID)) {
-      return [];
-    }
-
-    const candidates = this.createCandidatesForModel(model, 20000, 'explicit', preferredVendorId);
-    candidates.sort((a, b) => b.priority - a.priority);
-    return candidates;
-  }
-
-  /**
-   * PHASE 2: Build candidates for 'Specific' selection strategy.
-   * Uses AIPromptModel configuration with clean ranking:
-   * 1. Config-matching models first (by priority DESC)
-   * 2. Then universal (null config) models (by priority DESC)
-   */
-  private buildCandidatesForSpecificStrategy(
-    prompt: MJAIPromptEntityExtended,
-    configurationId?: string,
-    verbose?: boolean
-  ): ModelVendorCandidate[] {
-    // Get all active AIPromptModel records for this prompt
-    const allPromptModels = AIEngine.Instance.PromptModels.filter(
-      pm => UUIDsEqual(pm.PromptID, prompt.ID) && (pm.Status === 'Active' || pm.Status === 'Preview')
-    );
-
-    // Filter by configuration matching rules
-    const promptModels = this.filterPromptModelsByConfiguration(allPromptModels, configurationId);
-
-    // Sort: config-specific before universal, then by priority DESC within each group
-    const sortedPromptModels = this.sortPromptModelsForSpecificStrategy(promptModels, configurationId);
-
-    // Build candidates maintaining order
-    const candidates = this.buildCandidatesFromPromptModels(sortedPromptModels);
-
-    // If RequireSpecificModels is true (or no candidates at all), enforce strict behavior
-    if (candidates.length === 0 && prompt.RequireSpecificModels) {
-      const configInfo = configurationId ? ` with configuration "${configurationId}"` : '';
-      throw new Error(
-        `SelectionStrategy is 'Specific' but no valid AIPromptModel candidates found for prompt "${prompt.Name}"${configInfo}. ` +
-        `Please configure AIPromptModel records for this prompt.`
-      );
-    }
-
-    // When RequireSpecificModels is false, append power-matched fallback candidates
-    // so that if none of the specific models have valid credentials, the system
-    // gracefully falls back to other available models at a similar power level.
-    if (!prompt.RequireSpecificModels) {
-      this.appendPowerMatchedFallbackCandidates(candidates, prompt, sortedPromptModels, verbose);
-    }
-
-    if (candidates.length === 0) {
-      const configInfo = configurationId ? ` with configuration "${configurationId}"` : '';
-      throw new Error(
-        `SelectionStrategy is 'Specific' but no valid AIPromptModel candidates found for prompt "${prompt.Name}"${configInfo}. ` +
-        `Please configure AIPromptModel records for this prompt.`
-      );
-    }
-
-    if (verbose) {
-      LogStatus(`Using SelectionStrategy='Specific' with ${sortedPromptModels.length} AIPromptModel entries, generated ${candidates.length} candidates`);
-    }
-
-    return candidates;
-  }
-
-  /**
-   * Appends fallback candidates from the global model pool, sorted by proximity to the
-   * average power rank of the originally configured models. This ensures that when
-   * specific models lack credentials, the fallback uses models of similar capability
-   * rather than defaulting to the most or least powerful available model.
-   *
-   * Fallback candidates are given lower priority than any specific candidate so
-   * configured models are always preferred when their credentials are available.
-   */
-  private appendPowerMatchedFallbackCandidates(
-    candidates: ModelVendorCandidate[],
-    prompt: MJAIPromptEntityExtended,
-    configuredPromptModels: MJAIPromptModelEntity[],
-    verbose?: boolean
-  ): void {
-    // Compute target power rank from the configured models
-    const targetPowerRank = this.computeTargetPowerRank(configuredPromptModels);
-
-    // Get all active models matching the prompt's model type, excluding already-present models
-    const existingModelIds = new Set(candidates.map(c => c.model.ID));
-    const fallbackPool = AIEngine.Instance.Models.filter(
-      m => m.IsActive &&
-           !existingModelIds.has(m.ID) &&
-           (!prompt.AIModelTypeID || UUIDsEqual(m.AIModelTypeID, prompt.AIModelTypeID))
-    );
-
-    if (fallbackPool.length === 0) return;
-
-    // Sort by proximity to the target power rank
-    const sorted = this.sortByPowerProximity(fallbackPool, targetPowerRank);
-
-    // Assign priorities below the lowest specific candidate
-    const lowestSpecificPriority = candidates.length > 0
-      ? Math.min(...candidates.map(c => c.priority))
-      : 1000;
-    const fallbackBasePriority = lowestSpecificPriority - 100;
-
-    sorted.forEach((model, index) => {
-      const modelCandidates = this.createCandidatesForModel(
-        model,
-        fallbackBasePriority - index * 10,
-        'power-match-fallback'
-      );
-      candidates.push(...modelCandidates);
-    });
-
-    if (verbose && sorted.length > 0) {
-      LogStatus(
-        `Appended ${sorted.length} power-matched fallback models (target PowerRank: ${targetPowerRank}) ` +
-        `for prompt "${prompt.Name}" since RequireSpecificModels is false`
-      );
-    }
-  }
-
-  /**
-   * Computes the target power rank from configured AIPromptModel records.
-   * Uses the weighted average (by priority) of the configured models' power ranks,
-   * so higher-priority models have more influence on the target.
-   * Falls back to simple average if priorities are all zero.
-   */
-  private computeTargetPowerRank(promptModels: MJAIPromptModelEntity[]): number {
-    if (promptModels.length === 0) return 0;
-
-    const modelsWithPower = promptModels
-      .map(pm => {
-        const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
-        return { powerRank: model?.PowerRank ?? 0, priority: pm.Priority || 1 };
-      });
-
-    const totalWeight = modelsWithPower.reduce((sum, m) => sum + m.priority, 0);
-    if (totalWeight === 0) {
-      // All priorities are 0, use simple average
-      return Math.round(modelsWithPower.reduce((sum, m) => sum + m.powerRank, 0) / modelsWithPower.length);
-    }
-
-    const weightedSum = modelsWithPower.reduce((sum, m) => sum + m.powerRank * m.priority, 0);
-    return Math.round(weightedSum / totalWeight);
-  }
-
-  /**
-   * Sorts models by proximity to a target power rank (closest first).
-   * When two models are equidistant, the higher-powered one is preferred.
-   */
-  private sortByPowerProximity(
-    models: MJAIModelEntityExtended[],
-    targetPowerRank: number
-  ): MJAIModelEntityExtended[] {
-    return [...models].sort((a, b) => {
-      const distA = Math.abs((a.PowerRank ?? 0) - targetPowerRank);
-      const distB = Math.abs((b.PowerRank ?? 0) - targetPowerRank);
-      if (distA !== distB) return distA - distB; // Closer to target first
-      return (b.PowerRank ?? 0) - (a.PowerRank ?? 0); // Tie-break: higher power first
-    });
-  }
-
-  /**
-   * PHASE 3: Build candidates for general selection strategies ('Default' or 'ByPower').
-   * Uses configuration-aware fallback hierarchy with legacy blended priority calculation.
-   */
-  private buildCandidatesForGeneralSelection(
-    prompt: MJAIPromptEntityExtended,
-    configurationId?: string,
-    preferredVendorId?: string,
-    verbose?: boolean
-  ): ModelVendorCandidate[] {
-    const preferredVendorName = preferredVendorId ?
-      AIEngine.Instance.VendorsByID.get(NormalizeUUID(preferredVendorId))?.Name : undefined;
-
-    // Get prompt models for configuration
-    const promptModels = this.getPromptModelsForConfiguration(prompt, configurationId);
-
-    const candidates: ModelVendorCandidate[] = [];
-
-    if (promptModels.length > 0) {
-      // Use prompt-specific models with blended priorities
-      this.addPromptSpecificCandidates(candidates, promptModels, preferredVendorId);
-
-      // Add configuration fallback candidates if needed
-      if (configurationId) {
-        this.addConfigurationFallbackCandidates(candidates, prompt, configurationId, preferredVendorId, verbose);
-      }
-    } else if (this.hasAnyPromptModelBindings(prompt)) {
-      // Bindings exist for this prompt but none are Active/Preview (e.g. deliberately deactivated) —
-      // do NOT silently fall back to the global model pool, which would mask an intentional
-      // "no model available for this prompt" state. Leave candidates empty so the caller surfaces
-      // a "no suitable model found" failure instead of succeeding against an unrelated model.
-    } else {
-      // No prompt-specific bindings were ever configured, use the general selection strategy
-      this.addStrategyBasedCandidates(candidates, prompt, preferredVendorName);
-    }
-
-    // Sort all candidates by priority (highest first)
-    candidates.sort((a, b) => b.priority - a.priority);
-
-    return candidates;
-  }
-
-  /**
-   * Helper: Filter prompt models by configuration matching rules.
-   * Supports configuration inheritance - includes models from the entire inheritance chain.
-   */
-  private filterPromptModelsByConfiguration(
-    allPromptModels: MJAIPromptModelEntity[],
-    configurationId?: string
-  ): MJAIPromptModelEntity[] {
-    if (configurationId) {
-      // Get the configuration inheritance chain
-      const chain = AIEngine.Instance.GetConfigurationChain(configurationId);
-      const chainIds = new Set(chain.map(c => NormalizeUUID(c.ID)));
-
-      // Include models matching any config in the chain, plus null-config (universal fallback)
-      return allPromptModels.filter(
-        pm => (pm.ConfigurationID && chainIds.has(NormalizeUUID(pm.ConfigurationID))) ||
-              pm.ConfigurationID === null
-      );
-    } else {
-      // No config specified - only include null-config models
-      return allPromptModels.filter(pm => pm.ConfigurationID === null);
-    }
-  }
-
-  /**
-   * Helper: Sort prompt models for 'Specific' strategy.
-   * Respects configuration inheritance chain - child configs first, then parents, then null-config.
-   * Within each config level, sorts by priority DESC.
-   */
-  private sortPromptModelsForSpecificStrategy(
-    promptModels: MJAIPromptModelEntity[],
-    configurationId?: string
-  ): MJAIPromptModelEntity[] {
-    if (!configurationId) {
-      // No config specified - just sort by priority
-      return promptModels.sort((a, b) => (b.Priority || 0) - (a.Priority || 0));
-    }
-
-    // Get the configuration inheritance chain and create position map
-    const chain = AIEngine.Instance.GetConfigurationChain(configurationId);
-    const chainOrder = new Map(chain.map((c, index) => [c.ID, index]));
-
-    return promptModels.sort((a, b) => {
-      // Primary: Chain position (lower index = higher priority, null config = last)
-      const aChainPos = a.ConfigurationID ? (chainOrder.get(a.ConfigurationID) ?? 999) : 1000;
-      const bChainPos = b.ConfigurationID ? (chainOrder.get(b.ConfigurationID) ?? 999) : 1000;
-
-      if (aChainPos !== bChainPos) {
-        return aChainPos - bChainPos; // Lower chain position first (child before parent)
-      }
-
-      // Secondary: Higher priority first within same config level
-      return (b.Priority || 0) - (a.Priority || 0);
-    });
-  }
-
-  /**
-   * Helper: Build candidates from sorted AIPromptModel records.
-   * Expands VendorID=null to all vendors for that model.
-   */
-  private buildCandidatesFromPromptModels(
-    promptModels: MJAIPromptModelEntity[]
-  ): ModelVendorCandidate[] {
-    const candidates: ModelVendorCandidate[] = [];
-
-    for (let i = 0; i < promptModels.length; i++) {
-      const pm = promptModels[i];
-      // Compute priority as inverse of array position so highest-priority (first) gets the largest number
-      const computedPriority = promptModels.length - i;
-      const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
-      if (!model || !model.IsActive) continue;
-
-      if (pm.VendorID) {
-        // Specific vendor specified - create single candidate
-        const candidate = this.createCandidateForSpecificVendor(model, pm, computedPriority);
-        if (candidate) {
-          candidates.push(candidate);
-        }
-      } else {
-        // No vendor specified - create candidates for all vendors
-        const vendorCandidates = this.createCandidatesForAllVendors(model, computedPriority);
-        candidates.push(...vendorCandidates);
-      }
-    }
-
-    return candidates;
-  }
-
-  /**
-   * Helper: Create candidate for specific vendor from AIPromptModel.
-   */
-  private createCandidateForSpecificVendor(
-    model: MJAIModelEntityExtended,
-    promptModel: MJAIPromptModelEntity,
-    computedPriority: number = 0
-  ): ModelVendorCandidate | null {
-    // Use the model's precomputed ModelVendors (grouped at engine load) instead of scanning
-    // the global ModelVendors array — model.ID === promptModel.ModelID here.
-    const modelVendor = model.ModelVendors.find(
-      mv => UUIDsEqual(mv.VendorID, promptModel.VendorID) &&
-            mv.Status === 'Active' &&
-            this.isInferenceProvider(mv)
-    );
-
-    if (!modelVendor) return null;
-
-    return {
-      model,
-      vendorId: modelVendor.VendorID,
-      vendorName: modelVendor.Vendor,
-      driverClass: modelVendor.DriverClass || model.DriverClass,
-      apiName: modelVendor.APIName || model.APIName,
-      supportsEffortLevel: modelVendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
-      effortLevel: promptModel.EffortLevel ?? undefined, // Model-specific effort level override
-      promptModelConfiguration: promptModel.PromptConfigurationObject,
-      isPreferredVendor: false,
-      priority: computedPriority,
-      source: 'prompt-model'
-    };
-  }
-
-  /**
-   * Helper: Create candidates for all vendors of a model, sorted by vendor priority.
-   */
-  private createCandidatesForAllVendors(
-    model: MJAIModelEntityExtended,
-    computedPriority: number = 0
-  ): ModelVendorCandidate[] {
-    const vendors = model.ModelVendors
-      .filter(mv =>
-        mv.Status === 'Active' &&
-        this.isInferenceProvider(mv)
-      )
-      .sort((a, b) => (b.Priority || 0) - (a.Priority || 0));
-
-    const candidates: ModelVendorCandidate[] = [];
-
-    for (const vendor of vendors) {
-      candidates.push({
-        model,
-        vendorId: vendor.VendorID,
-        vendorName: vendor.Vendor,
-        driverClass: vendor.DriverClass || model.DriverClass,
-        apiName: vendor.APIName || model.APIName,
-        supportsEffortLevel: vendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
-        isPreferredVendor: false,
-        priority: computedPriority,
-        source: 'prompt-model'
-      });
-    }
-
-    // If no vendors found, use model defaults
-    if (candidates.length === 0 && model.DriverClass) {
-      candidates.push({
-        model,
-        driverClass: model.DriverClass,
-        apiName: model.APIName,
-        supportsEffortLevel: model.SupportsEffortLevel ?? false,
-        isPreferredVendor: false,
-        priority: computedPriority,
-        source: 'prompt-model'
-      });
-    }
-
-    return candidates;
-  }
-
-  /**
-   * Helper: true if this prompt has any AIPromptModel bindings at all, regardless of Status or
-   * ConfigurationID. Distinguishes "no bindings were ever configured" (general selection strategy
-   * should apply) from "bindings exist but are all Inactive" (no model should be selected).
-   */
-  private hasAnyPromptModelBindings(prompt: MJAIPromptEntityExtended): boolean {
-    return AIEngine.Instance.PromptModels.some(pm => UUIDsEqual(pm.PromptID, prompt.ID));
-  }
-
-  /**
-   * Helper: Get prompt models for configuration with inheritance chain fallback.
-   * Walks the configuration inheritance chain looking for prompt models.
-   * Returns models from the first config in the chain that has any, or falls back to null-config.
-   */
-  private getPromptModelsForConfiguration(
-    prompt: MJAIPromptEntityExtended,
-    configurationId?: string
-  ): MJAIPromptModelEntity[] {
-    if (configurationId) {
-      // Get the configuration inheritance chain (child -> parent -> grandparent -> ...)
-      const chain = AIEngine.Instance.GetConfigurationChain(configurationId);
-
-      // Walk the chain looking for prompt models
-      for (const config of chain) {
-        const promptModels = AIEngine.Instance.PromptModels.filter(
-          pm => UUIDsEqual(pm.PromptID, prompt.ID) &&
-                (pm.Status === 'Active' || pm.Status === 'Preview') &&
-                UUIDsEqual(pm.ConfigurationID, config.ID)
-        );
-
-        if (promptModels.length > 0) {
-          return promptModels;
-        }
-      }
-
-      // No match in chain, fall back to NULL config models
-      LogStatus(`No models found in configuration chain for "${configurationId}", falling back to default models`);
-    }
-
-    // Return null-config (universal) models
-    return AIEngine.Instance.PromptModels.filter(
-      pm => UUIDsEqual(pm.PromptID, prompt.ID) &&
-            (pm.Status === 'Active' || pm.Status === 'Preview') &&
-            !pm.ConfigurationID
-    );
-  }
-
-  /**
-   * Helper: Add prompt-specific candidates with blended priorities (legacy behavior).
-   */
-  private addPromptSpecificCandidates(
-    candidates: ModelVendorCandidate[],
-    promptModels: MJAIPromptModelEntity[],
-    preferredVendorId?: string
-  ): void {
-    for (const pm of promptModels) {
-      const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
-      if (model && model.IsActive) {
-        const modelCandidates = this.createCandidatesForModel(
-          model,
-          5000,
-          'prompt-model',
-          preferredVendorId,
-          pm.Priority
-        );
-        candidates.push(...modelCandidates);
-      }
-    }
-  }
-
-  /**
-   * Helper: Add configuration fallback candidates from the inheritance chain.
-   * Adds models from parent configs (with decreasing priority) and null-config models as final fallback.
-   */
-  private addConfigurationFallbackCandidates(
-    candidates: ModelVendorCandidate[],
-    prompt: MJAIPromptEntityExtended,
-    configurationId: string,
-    preferredVendorId?: string,
-    verbose?: boolean
-  ): void {
-    const chain = AIEngine.Instance.GetConfigurationChain(configurationId);
-
-    // Add models from parent configs (skip index 0 which is the direct config, already handled)
-    for (let i = 1; i < chain.length; i++) {
-      const parentConfig = chain[i];
-      const parentModels = AIEngine.Instance.PromptModels.filter(
-        pm => UUIDsEqual(pm.PromptID, prompt.ID) &&
-              (pm.Status === 'Active' || pm.Status === 'Preview') &&
-              UUIDsEqual(pm.ConfigurationID, parentConfig.ID)
-      );
-
-      if (parentModels.length > 0 && verbose) {
-        LogStatus(`Adding ${parentModels.length} models from parent config "${parentConfig.Name}" as fallback`);
-      }
-
-      for (const pm of parentModels) {
-        const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
-        if (model && model.IsActive) {
-          // Decrease base priority for each level up the chain (3000, 2500, 2000, etc.)
-          const basePriority = 3000 - (i * 500);
-          const modelCandidates = this.createCandidatesForModel(
-            model,
-            basePriority,
-            'prompt-model',
-            preferredVendorId,
-            pm.Priority
-          );
-          candidates.push(...modelCandidates);
-        }
-      }
-    }
-
-    // Finally add NULL config models (universal fallback) with lowest priority
-    const nullConfigModels = AIEngine.Instance.PromptModels.filter(
-      pm => UUIDsEqual(pm.PromptID, prompt.ID) &&
-            (pm.Status === 'Active' || pm.Status === 'Preview') &&
-            !pm.ConfigurationID
-    );
-
-    if (nullConfigModels.length > 0 && verbose) {
-      LogStatus(`Adding ${nullConfigModels.length} NULL configuration models as universal fallback`);
-    }
-
-    for (const pm of nullConfigModels) {
-      const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
-      if (model && model.IsActive) {
-        const modelCandidates = this.createCandidatesForModel(
-          model,
-          1000, // Lowest priority tier
-          'prompt-model',
-          preferredVendorId,
-          pm.Priority
-        );
-        candidates.push(...modelCandidates);
-      }
-    }
-  }
-
-  /**
-   * Helper: Add strategy-based candidates when no prompt models exist.
-   */
-  private addStrategyBasedCandidates(
-    candidates: ModelVendorCandidate[],
-    prompt: MJAIPromptEntityExtended,
-    preferredVendorName?: string
-  ): void {
-    let modelPool = this.getModelPoolForStrategy(prompt, preferredVendorName);
-    modelPool = this.sortModelPoolByStrategy(modelPool, prompt);
-
-    // Create candidates for each model in the pool
-    modelPool.forEach((model, index) => {
-      const basePriority = 1000 - index * 10; // Decrease priority by position
-      const source = prompt.SelectionStrategy === 'ByPower' ? 'power-rank' : 'model-type';
-      candidates.push(...this.createCandidatesForModel(model, basePriority, source));
-    });
-  }
-
-  /**
-   * Helper: Get model pool filtered for strategy.
-   */
-  private getModelPoolForStrategy(
-    prompt: MJAIPromptEntityExtended,
-    preferredVendorName?: string
-  ): MJAIModelEntityExtended[] {
-    return AIEngine.Instance.Models.filter(
-      m => m.IsActive &&
-           (!prompt.AIModelTypeID || UUIDsEqual(m.AIModelTypeID, prompt.AIModelTypeID)) &&
-           (!preferredVendorName ||
-            m.ModelVendors.some(mv =>
-              mv.Status === 'Active' &&
-              mv.Vendor === preferredVendorName &&
-              this.isInferenceProvider(mv)
-            ))
-    );
-  }
-
-  /**
-   * Helper: Sort model pool by selection strategy.
-   */
-  private sortModelPoolByStrategy(
-    modelPool: MJAIModelEntityExtended[],
-    prompt: MJAIPromptEntityExtended
-  ): MJAIModelEntityExtended[] {
-    if (prompt.SelectionStrategy === 'ByPower') {
-      return this.sortByPowerPreference(modelPool, prompt.PowerPreference);
-    } else {
-      // Default strategy
-      const minPowerRank = prompt.MinPowerRank || 0;
-      return modelPool
-        .filter(m => m.PowerRank >= minPowerRank)
-        .sort((a, b) => b.PowerRank - a.PowerRank);
-    }
-  }
-
-  /**
-   * Helper: Sort models by power preference.
-   */
-  private sortByPowerPreference(
-    modelPool: MJAIModelEntityExtended[],
-    powerPreference?: 'Highest' | 'Lowest' | 'Balanced'
-  ): MJAIModelEntityExtended[] {
-    const pool = [...modelPool];
-
-    switch (powerPreference) {
-      case 'Highest':
-        return pool.sort((a, b) => b.PowerRank - a.PowerRank);
-      case 'Lowest':
-        return pool.sort((a, b) => a.PowerRank - b.PowerRank);
-      case 'Balanced':
-        const avgPower = pool.reduce((sum, m) => sum + m.PowerRank, 0) / pool.length;
-        return pool.sort((a, b) =>
-          Math.abs(a.PowerRank - avgPower) - Math.abs(b.PowerRank - avgPower)
-        );
-      default:
-        return pool.sort((a, b) => b.PowerRank - a.PowerRank);
-    }
-  }
-
-  /**
-   * Helper: Create candidates for a model with AIModelVendor priorities (legacy behavior).
-   */
-  private createCandidatesForModel(
-    model: MJAIModelEntityExtended,
-    basePriority: number,
-    source: ModelVendorCandidate['source'],
-    preferredVendorId?: string,
-    promptModelPriority?: number
-  ): ModelVendorCandidate[] {
-    const modelCandidates: ModelVendorCandidate[] = [];
-
-    // Get all vendors for this model - filter for inference providers only.
-    // Uses the model's precomputed ModelVendors (grouped at engine load) rather than scanning
-    // the global ModelVendors array.
-    const modelVendors = model.ModelVendors
-      .filter(mv => mv.Status === 'Active' && this.isInferenceProvider(mv))
-      .sort((a, b) => b.Priority - a.Priority);
-
-    // First, add preferred vendor if it exists
-    if (preferredVendorId) {
-      const preferredVendor = modelVendors.find(mv => UUIDsEqual(mv.VendorID, preferredVendorId));
-      if (preferredVendor) {
-        modelCandidates.push({
-          model,
-          vendorId: preferredVendor.VendorID,
-          vendorName: preferredVendor.Vendor,
-          driverClass: preferredVendor.DriverClass || model.DriverClass,
-          apiName: preferredVendor.APIName || model.APIName,
-          supportsEffortLevel: preferredVendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
-          isPreferredVendor: true,
-          priority: basePriority + 1000, // Boost priority for preferred vendor
-          source
-        });
-      }
-    }
-
-    // Then add other vendors in priority order
-    for (const vendor of modelVendors) {
-      if (!UUIDsEqual(vendor.VendorID, preferredVendorId)) {
-        modelCandidates.push({
-          model,
-          vendorId: vendor.VendorID,
-          vendorName: vendor.Vendor,
-          driverClass: vendor.DriverClass || model.DriverClass,
-          apiName: vendor.APIName || model.APIName,
-          supportsEffortLevel: vendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
-          isPreferredVendor: false,
-          priority: basePriority + (vendor.Priority || 0),
-          source
-        });
-      }
-    }
-
-    // If no vendors found, add model with its default driver
-    if (modelCandidates.length === 0 && model.DriverClass) {
-      modelCandidates.push({
-        model,
-        driverClass: model.DriverClass,
-        apiName: model.APIName,
-        supportsEffortLevel: model.SupportsEffortLevel ?? false,
-        isPreferredVendor: false,
-        priority: basePriority,
-        source
-      });
-    }
-
-    // Apply prompt model priority if provided (legacy blended approach)
-    if (promptModelPriority !== undefined) {
-      modelCandidates.forEach(c => c.priority += promptModelPriority * 10);
-    }
-
-    return modelCandidates;
-  }
-
-  /**
    * Creates a properly typed AIModelSelectionInfo instance.
    * TypeScript requires instantiating the class to get the getValidCandidates() method.
    */
@@ -2628,6 +1738,8 @@ export class AIPromptRunner {
     modelsConsidered: Array<{
       model: MJAIModelEntityExtended;
       vendor?: MJAIVendorEntity;
+      /** The provider implementation, e.g. `OpenRouterLLM`. See SummarizeDriverClasses. */
+      driverClass?: string;
       priority: number;
       available: boolean;
       unavailableReason?: string;
@@ -2662,6 +1774,8 @@ export class AIPromptRunner {
     consideredModels: Array<{
       model: MJAIModelEntityExtended;
       vendor?: MJAIVendorEntity;
+      /** The provider implementation, e.g. `OpenRouterLLM`. See SummarizeDriverClasses. */
+      driverClass?: string;
       priority: number;
       available: boolean;
       unavailableReason?: string;
@@ -2674,21 +1788,10 @@ export class AIPromptRunner {
      */
     credentialAvailability: Map<string, boolean>;
   }> {
-    // Cache for credential availability checks
-    // Key format: "driverClass:modelId:vendorId" to properly cache credential hierarchy
-    const credentialCache = new Map<string, boolean>();
-    const consideredModels: Array<{
-      model: MJAIModelEntityExtended;
-      vendor?: MJAIVendorEntity;
-      priority: number;
-      available: boolean;
-      unavailableReason?: string;
-    }> = [];
-
     // DECISION (performance): candidates are ordered by priority, and we only need the
     // highest-priority candidate that has working credentials. So once we find that first
     // hit, we STOP credential-probing the remaining candidates and record them as
-    // "not-evaluated" rather than running a `hasCredentialsAvailable` check (which does
+    // "not-evaluated" rather than running a `HasCredentialsAvailable` check (which does
     // env-var lookups + binding scans) for every configured model on every prompt run.
     // The remaining candidates are still kept in `consideredModels` (and in the returned
     // `allCandidates` from selectModel, which is the FULL ordered list) so failover and the
@@ -2696,64 +1799,24 @@ export class AIPromptRunner {
     // is skipped. Callers that need a complete availability report (e.g. an admin diagnostic)
     // can set `AIPromptParams.forceFullModelEvaluation = true` to probe every candidate.
     const forceFullEval = params?.forceFullModelEvaluation === true;
-    let selected: typeof consideredModels[number] | undefined;
-
-    for (const candidate of candidates) {
-      const vendorEntity = candidate.vendorId
-        ? AIEngine.Instance.VendorsByID.get(NormalizeUUID(candidate.vendorId))
-        : undefined;
-
-      // Short-circuit: a usable candidate is already selected and full evaluation wasn't requested.
-      if (selected && !forceFullEval) {
-        consideredModels.push({
-          model: candidate.model,
-          vendor: vendorEntity,
-          priority: candidate.priority,
-          available: false,
-          unavailableReason: AIPromptRunner.NOT_EVALUATED_REASON
-        });
-        continue;
-      }
-
-      // Build cache key including model and vendor for proper credential resolution
-      const cacheKey = `${candidate.driverClass}:${candidate.model.ID}:${candidate.vendorId || 'default'}`;
-
-      // Check cache first
-      let hasCredentials: boolean;
-      if (credentialCache.has(cacheKey)) {
-        hasCredentials = credentialCache.get(cacheKey)!;
-      } else {
-        // Check for credentials using hierarchical resolution
-        hasCredentials = this.hasCredentialsAvailable(
-          candidate.driverClass,
-          promptId,
-          candidate.model.ID,
-          candidate.vendorId,
-          params
-        );
-        credentialCache.set(cacheKey, hasCredentials);
-      }
-
-      // Track this model as considered with availability status
-      const considered = {
+    const { Candidate: selectedCandidate, CredentialAvailability: credentialCache } = this.SelectCandidate(
+      candidates,
+      c => this.HasCredentialsAvailable(c.driverClass, promptId, c.model.ID, c.vendorId, params),
+      forceFullEval
+    );
+    const consideredModels = candidates.map(candidate => {
+      const available = credentialCache.get(this.CandidateKey(candidate));
+      return {
         model: candidate.model,
-        vendor: vendorEntity,
+        vendor: candidate.vendorId ? AIEngine.Instance.VendorsByID.get(NormalizeUUID(candidate.vendorId)) : undefined,
+        driverClass: candidate.driverClass,
         priority: candidate.priority,
-        available: hasCredentials,
-        unavailableReason: hasCredentials ? undefined : `No credentials configured for driver ${candidate.driverClass}`
+        available: available === true,
+        unavailableReason: available === undefined
+          ? AIPromptRunner.NOT_EVALUATED_REASON
+          : available ? undefined : `No credentials configured for driver ${candidate.driverClass}`
       };
-      consideredModels.push(considered);
-
-      // Record the first available candidate as the selection (highest priority with credentials)
-      if (hasCredentials && !selected) {
-        selected = considered;
-      }
-    }
-
-    const selectedCandidate = selected ? candidates.find(c =>
-      UUIDsEqual(c.model.ID, selected!.model.ID) &&
-      UUIDsEqual(c.vendorId, selected!.vendor?.ID)
-    ) : null;
+    });
 
     if (selectedCandidate) {
       const validCount = consideredModels.filter(m => m.available).length;
@@ -2784,292 +1847,18 @@ export class AIPromptRunner {
 
   /**
    * Builds a descriptive error message when no model could be selected for a prompt.
-   * Includes details about which models were considered and why they were unavailable
-   * so the error message is actionable for end users (e.g., missing API credentials).
+   *
+   * The body lives in `no-model-found-message.ts` so it can be tested directly — as a private
+   * method its only coverage was a re-implementation of it in the test file, which asserted
+   * against its own copy rather than this code.
    */
-  private buildNoModelFoundMessage(promptName: string, selectionInfo?: AIModelSelectionInfo): string {
-    const base = `No suitable model found for prompt ${promptName}`;
-
-    if (!selectionInfo?.modelsConsidered || selectionInfo.modelsConsidered.length === 0) {
-      return `${base}. No model-vendor candidates were available. Please ensure AI models are configured for this prompt.`;
-    }
-
-    // Check if all models were unavailable due to missing credentials
-    const unavailableModels = selectionInfo.modelsConsidered.filter(m => !m.available);
-    if (unavailableModels.length === selectionInfo.modelsConsidered.length) {
-      const triedSummary = unavailableModels.slice(0, 5).map(m => {
-        const vendorName = m.vendor?.Name || 'default';
-        return `${m.model.Name}/${vendorName}`;
-      }).join(', ');
-
-      const suffix = unavailableModels.length > 5 ? ` (${unavailableModels.length} total)` : '';
-      return `${base}. No valid API credentials/keys are configured for any of the candidate model-vendor combinations. ` +
-        `Tried: ${triedSummary}${suffix}. ` +
-        `Please configure API credentials in your environment or AI Credential settings.`;
-    }
-
-    return `${base}. ${selectionInfo.selectionReason || 'Unknown reason'}`;
-  }
-
-  /**
-   * Creates an AIPromptRun entity for execution tracking
-   */
-  /**
-   * Resolves the scalar inference parameters for a run: each value is the per-request override
-   * from `additionalParameters` when supplied, otherwise the prompt's configured default. This
-   * is the single source of truth for parameter precedence so {@link executeModel} (ChatParams)
-   * and {@link createPromptRun} (the persisted record) stay in lockstep. Stop sequences and
-   * assistant prefill are intentionally excluded — their representations differ per target.
-   */
-  private resolveScalarInferenceParams(
-    prompt: MJAIPromptEntityExtended,
-    additionalParameters?: Record<string, unknown>
-  ): ResolvedScalarInferenceParams {
-    const pick = <T>(override: unknown, promptDefault: T | null | undefined): T | undefined =>
-      override !== undefined ? (override as T) : (promptDefault != null ? promptDefault : undefined);
-    const ap = additionalParameters;
-    return {
-      temperature: pick<number>(ap?.temperature, prompt.Temperature),
-      topP: pick<number>(ap?.topP, prompt.TopP),
-      topK: pick<number>(ap?.topK, prompt.TopK),
-      minP: pick<number>(ap?.minP, prompt.MinP),
-      frequencyPenalty: pick<number>(ap?.frequencyPenalty, prompt.FrequencyPenalty),
-      presencePenalty: pick<number>(ap?.presencePenalty, prompt.PresencePenalty),
-      seed: pick<number>(ap?.seed, prompt.Seed),
-      includeLogProbs: pick<boolean>(ap?.includeLogProbs, prompt.IncludeLogProbs),
-      topLogProbs: pick<number>(ap?.topLogProbs, prompt.TopLogProbs),
-    };
-  }
-
-  /**
-   * Awaits all in-flight prompt-run saves queued by this runner instance. The normal execution path
-   * does NOT call this — prompt-run persistence is intentionally fire-and-forget. Exposed for tests
-   * and for callers that need the AIPromptRun rows durably written before proceeding.
-   */
-  public async WaitForPendingPromptRunSaves(): Promise<void> {
-    await this._promptRunQueue.Flush();
-  }
-
-  private async createPromptRun(
-    prompt: MJAIPromptEntityExtended,
-    model: MJAIModelEntityExtended,
-    params: AIPromptParams,
-    systemPromptText: string,
-    startTime: Date,
-    vendorId?: string,
-    modelSelectionInfo?: any
-  ): Promise<MJAIPromptRunEntityExtended> {
-    const provider: IMetadataProvider = params.provider ?? Metadata.Provider;
-    const promptRun = await provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', params.contextUser);
-    try {
-      promptRun.NewRecord();
-
-      promptRun.PromptID = prompt.ID;
-      promptRun.ModelID = model.ID;
-      // Attribute the run to the agent that caused it, when there is one. PromptID alone cannot do
-      // this: agents share agent-type-level prompts, so a parent and its sub-agent produce runs of
-      // the SAME prompt. See AIPromptParams.agentId for why this was previously always null.
-      if (params.agentId) {
-        promptRun.AgentID = params.agentId;
-      }
-
-      // Set ChildPromptID if this is a hierarchical execution with child prompts
-      if (params.childPrompts && params.childPrompts.length > 0) {
-        promptRun.ChildPromptID = params.childPrompts[0].childPrompt.prompt.ID;
-      }
-      
-      // Set initial status and tracking fields
-      promptRun.Status = 'Running';
-      promptRun.Cancelled = false;
-      promptRun.CacheHit = false;
-      promptRun.StreamingEnabled = !!params.onStreaming;
-      promptRun.WasSelectedResult = false;
-      
-      // Set model selection tracking fields
-      if (modelSelectionInfo) {
-        // Convert the rich entity objects to simple IDs/names for database storage
-        const dbSelectionInfo = {
-          configurationId: modelSelectionInfo.aiConfiguration?.ID,
-          configurationName: modelSelectionInfo.aiConfiguration?.Name,
-          modelsConsidered: modelSelectionInfo.modelsConsidered.map(mc => ({
-            modelId: mc.model.ID,
-            modelName: mc.model.Name,
-            vendorId: mc.vendor?.ID,
-            vendorName: mc.vendor?.Name || 'default',
-            priority: mc.priority,
-            available: mc.available,
-            unavailableReason: mc.unavailableReason
-          })),
-          modelSelected: modelSelectionInfo.modelSelected?.ID,
-          vendorSelected: modelSelectionInfo.vendorSelected?.ID,
-          selectionReason: modelSelectionInfo.selectionReason,
-          fallbackUsed: modelSelectionInfo.fallbackUsed,
-          selectionStrategy: modelSelectionInfo.selectionStrategy
-        };
-        
-        promptRun.ModelSelection = JSON.stringify(dbSelectionInfo);
-        promptRun.SelectionStrategy = modelSelectionInfo.selectionStrategy || 'Default';
-        
-        // Set ModelPowerRank if available
-        if (model.PowerRank != null) {
-          promptRun.ModelPowerRank = model.PowerRank;
-        }
-      }
-      
-      // Set original model tracking for failover
-      promptRun.OriginalModelID = model.ID;
-      promptRun.OriginalRequestStartTime = startTime;
-
-      // Initialize failover tracking fields
-      promptRun.FailoverAttempts = 0;
-      promptRun.FailoverErrors = null;
-      promptRun.FailoverDurations = null;
-      promptRun.TotalFailoverDuration = 0;
-      
-      // Check if model has pre-selected vendor info from selectModel
-      const modelWithVendor = model as MJAIModelEntityExtended & { 
-        _selectedVendorId?: string;
-      };
-      
-      if (modelSelectionInfo) {
-        promptRun.VendorID = modelSelectionInfo.vendorSelected?.ID || vendorId || modelWithVendor._selectedVendorId;
-      } 
-      else if (vendorId) {
-        // Explicit vendor ID provided
-        promptRun.VendorID = vendorId;
-      } else if (modelWithVendor._selectedVendorId) {
-        // Use vendor selected during model selection (with API key verification)
-        promptRun.VendorID = modelWithVendor._selectedVendorId;
-      } else {
-        // Fallback: grab the highest priority AI Model Vendor record for this model (inference providers only)
-        const modelVendors = model.ModelVendors
-          .filter((mv) => mv.Status === 'Active' && this.isInferenceProvider(mv))
-          .sort((a, b) => b.Priority - a.Priority);
-        
-        if (modelVendors.length > 0) {
-          promptRun.VendorID = modelVendors[0].VendorID;
-        }
-      }
-      promptRun.ConfigurationID = params.configurationId;
-      promptRun.RunAt = startTime;
-      
-      // Resolve and save the effort level used (same precedence as ChatParams resolution).
-      // EffortLevel is a numeric column with a CHECK (1-100), so a provider-named level such as
-      // 'xhigh' is deliberately not persisted here — it still reaches the driver via ChatParams.
-      if (typeof params.effortLevel === 'number') {
-        promptRun.EffortLevel = params.effortLevel;
-      } else if (prompt.EffortLevel !== undefined && prompt.EffortLevel !== null) {
-        promptRun.EffortLevel = prompt.EffortLevel;
-      }
-      // If neither is set, EffortLevel remains null (provider default was used)
-
-      // Set ParentID for hierarchical prompt execution tracking
-      if (params.parentPromptRunId) {
-        promptRun.ParentID = params.parentPromptRunId;
-      }
-
-      // Set RerunFromPromptRunID if this is a rerun
-      if (params.rerunFromPromptRunID) {
-        promptRun.RerunFromPromptRunID = params.rerunFromPromptRunID;
-      }
-
-      // Always save the response format from the prompt if it exists
-      if (prompt.ResponseFormat && prompt.ResponseFormat !== 'Any') {
-        promptRun.ResponseFormat = prompt.ResponseFormat;
-      }
-
-      // Save the actual values that will be used (prompt defaults overridden by additionalParameters).
-      // Uses the shared resolver so the persisted record matches what executeModel sends to the model.
-      const resolvedParams = this.resolveScalarInferenceParams(prompt, params.additionalParameters);
-      if (resolvedParams.temperature !== undefined) promptRun.Temperature = resolvedParams.temperature;
-      if (resolvedParams.topP !== undefined) promptRun.TopP = resolvedParams.topP;
-      if (resolvedParams.topK !== undefined) promptRun.TopK = resolvedParams.topK;
-      if (resolvedParams.minP !== undefined) promptRun.MinP = resolvedParams.minP;
-      if (resolvedParams.frequencyPenalty !== undefined) promptRun.FrequencyPenalty = resolvedParams.frequencyPenalty;
-      if (resolvedParams.presencePenalty !== undefined) promptRun.PresencePenalty = resolvedParams.presencePenalty;
-      if (resolvedParams.seed !== undefined) promptRun.Seed = resolvedParams.seed;
-      if (resolvedParams.includeLogProbs !== undefined) promptRun.LogProbs = resolvedParams.includeLogProbs;
-      if (resolvedParams.topLogProbs !== undefined) promptRun.TopLogProbs = resolvedParams.topLogProbs;
-
-      // Stop sequences + assistant prefill: stored from the prompt, with the additionalParameters
-      // array (JSON-encoded) taking precedence when supplied.
-      if (prompt.StopSequences) promptRun.StopSequences = prompt.StopSequences;
-      if (prompt.AssistantPrefill) promptRun.AssistantPrefill = prompt.AssistantPrefill;
-      if (params.additionalParameters?.stopSequences !== undefined && params.additionalParameters.stopSequences.length > 0) {
-        promptRun.StopSequences = JSON.stringify(params.additionalParameters.stopSequences);
-      }
-
-      // Store the input data/context as JSON in Messages field.
-      // Also capture callers that supply conversationMessages directly (e.g. templateMessageRole='none',
-      // no rendered system prompt) — otherwise their assembled prompt would never be persisted.
-      if (params.data || params.templateData || systemPromptText || (params.conversationMessages?.length ?? 0) > 0) {
-        const messages: ChatMessage[] = [];
-        if (systemPromptText) {
-          // Build the system prompt content, including prefill fallback if applicable
-          let systemContent = systemPromptText;
-          if (prompt.AssistantPrefill && prompt.PrefillFallbackMode === 'SystemInstruction') {
-            const fallbackTemplate = this.resolvePrefillFallbackText(model, vendorId);
-            // Function replacement: prefill text is authored content that routinely
-            // contains `$` (LaTeX `$$`, currency, JSON fragments), and a string
-            // replacement would expand it. See issue #3171.
-            const prefill = prompt.AssistantPrefill;
-            const fallbackInstruction = fallbackTemplate.replace(/\{\{prefill\}\}/g, () => prefill);
-            systemContent += '\n\n' + fallbackInstruction;
-          }
-          messages.push({
-            role: 'system',
-            content: systemContent
-          });
-        }
-        // Always include any caller-supplied conversation messages (previously only recorded when a
-        // template system prompt was present, which dropped them for the pure-conversationMessages path).
-        messages.push(...(params.conversationMessages || []));
-        promptRun.Messages = JSON.stringify({
-          data: params.data,
-          templateData: params.templateData,
-          messages: messages || [],
-        });
-      }
-
-      // Populate new retry tracking columns with initial values
-      promptRun.ValidationBehavior = prompt.ValidationBehavior || 'Warn';
-      promptRun.RetryStrategy = prompt.RetryStrategy || 'Fixed';
-      promptRun.MaxRetriesConfigured = prompt.MaxRetries || 0;
-      promptRun.FirstAttemptAt = startTime;
-      promptRun.ValidationAttemptCount = 0; // Will be updated during execution
-      promptRun.SuccessfulValidationCount = 0;
-      promptRun.FinalValidationPassed = false; // Will be updated after execution
-
-      // Persist the initial 'Running' record fire-and-forget. The ID was already assigned by
-      // NewRecord() above, so callers (and the onPromptRunCreated callback) have it immediately —
-      // we don't block the model call on the INSERT. The finalize UPDATE chains after this INSERT
-      // via the instance-keyed save queue, so ordering is guaranteed.
-      this._promptRunQueue.Insert(promptRun);
-
-      // Invoke callback if provided. The ID is available without awaiting the save (client-generated
-      // by NewRecord()), so agent-run/step linking that depends on it works immediately.
-      if (params.onPromptRunCreated) {
-        try {
-          await params.onPromptRunCreated(promptRun.ID);
-        } catch (callbackError) {
-          LogStatus(`Error in onPromptRunCreated callback: ${callbackError.message}`);
-          // Don't fail the execution if callback fails
-        }
-      }
-      
-      return promptRun;
-    } catch (error) {
-      const msg = `Error creating prompt run record: ${error.message} - ${promptRun?.LatestResult?.CompleteMessage} - ${promptRun?.LatestResult?.Errors[0]?.Message}`;
-      this.logError(msg, {
-        category: 'PromptRunSave',
-        metadata: {
-          promptRunId: promptRun.ID,
-          saveError: promptRun.LatestResult?.CompleteMessage
-        },
-        maxErrorLength: params.maxErrorLength
-      });
-      throw new Error(msg);
-    }
+  private buildNoModelFoundMessage(promptName: string, selectionInfo?: AIModelSelectionInfo, credentialScope?: AICredentialScope): string {
+    const platformAllowed = CredentialScopeAllows(credentialScope, 'Environment') || CredentialScopeAllows(credentialScope, 'PlatformCredential');
+    return BuildNoModelFoundMessage(
+      promptName,
+      selectionInfo,
+      credentialScope ? { Name: credentialScope, PlatformAllowed: platformAllowed } : undefined
+    );
   }
 
   /**
@@ -3114,7 +1903,7 @@ export class AIPromptRunner {
       // almost always what the author meant. If real param validation is
       // needed (e.g., catching typos at template-author time), it should
       // live in the authoring tools, not in the runtime render path.
-      return await this._templateEngine.RenderTemplate(template, templateContent, mergedData, true, false);
+      return await this._templateEngine.RenderTemplate(template, templateContent, mergedData, true, false, AIPromptRunner.RenderOptions(params));
     } catch (error) {
       this.logError(error, {
         category: 'TemplateRendering',
@@ -3137,12 +1926,12 @@ export class AIPromptRunner {
    * capabilities. It will attempt to execute with different models/vendors according
    * to the configured failover strategy when errors occur.
    * 
-   * The method calls several smaller, focused helper methods:
-   * - buildFailoverCandidates: Creates candidate models based on type restrictions
-   * - createCandidatesFromModels: Converts models to vendor-specific candidates
-   * - updatePromptRunWithFailoverSuccess: Records successful failover metadata
-   * - updatePromptRunWithFailoverFailure: Records failed failover metadata
-   * - createFailoverErrorResult: Creates standardized error response
+   * Candidates come from model selection (`allCandidates`), already filtered to the prompt's
+   * model type by ID. When failover applies, the loop itself is
+   * {@link BaseModelRunner.ExecuteWithFailover}: this method supplies the chat call on each candidate
+   * (`executeModel` with that candidate's model, vendor, driver, effort level and prompt-model
+   * configuration) and the final error result (`createFailoverErrorResult`). The base records
+   * failover success or failure on the prompt run.
    */
   protected async executeModelWithFailover(
     model: MJAIModelEntityExtended,
@@ -3165,7 +1954,9 @@ export class AIPromptRunner {
     // Get failover configuration (used for errorScope filtering)
     const failoverConfig = this.getFailoverConfiguration(prompt);
 
-    // If no candidates provided or failover disabled, execute normally with first model
+    // If no candidates provided or failover disabled, execute normally with first model. A returned
+    // result carries its own tool-calling decision; a thrown error carries the one executeModel
+    // tagged it with.
     if (!allCandidates || allCandidates.length === 0 || failoverConfig.strategy === 'None') {
       return this.executeModel(
         model, renderedPrompt, prompt, params, vendorId,
@@ -3175,298 +1966,49 @@ export class AIPromptRunner {
       );
     }
 
-    // Track failover attempts
-    const failoverAttempts: FailoverAttempt[] = [];
-    let lastError: Error | null = null;
-
-    // Cache credential availability per driver:model:vendor for the duration of this failover
-    // scan so we don't repeat env-var / binding lookups while walking the candidate list.
-    //
-    // PERF: seed it with the probes model SELECTION already performed (same key format). Selection
-    // walks the priority list until it finds the first credentialed candidate, so this map holds
-    // the prefix it rejected (known false) PLUS the selected candidate (known true) — which is
-    // exactly the segment failover re-walks on the happy path. Reusing those results means the
-    // common case (and any caller looping failover) does ZERO redundant hasCredentialsAvailable
-    // calls. The not-evaluated tail is intentionally absent, so failover still lazily probes it
-    // only if a real failure forces it to walk down there.
-    const failoverCredentialCache = credentialAvailability
-      ? new Map<string, boolean>(credentialAvailability)
-      : new Map<string, boolean>();
-    const candidateHasCredentials = (c: ModelVendorCandidate): boolean => {
-      const key = `${c.driverClass}:${c.model.ID}:${c.vendorId || 'default'}`;
-      let has = failoverCredentialCache.get(key);
-      if (has === undefined) {
-        has = this.hasCredentialsAvailable(c.driverClass, prompt.ID, c.model.ID, c.vendorId, params);
-        failoverCredentialCache.set(key, has);
-      }
-      return has;
-    };
-    let skippedForCredentials = 0;
-
-    // Iterate through all candidates in priority order with instant failover
-    for (let i = 0; i < allCandidates.length; i++) {
-      const candidate = allCandidates[i];
-      const attemptStartTime = Date.now();
-
-      // Skip candidates with no credentials configured. `allCandidates` is intentionally the
-      // FULL priority-ordered list (see the DECISION note in selectModelWithAPIKeyTracked),
-      // so it can include vendors that have no API key in this environment. Firing a live
-      // request at one of those produces a misleading "401 invalid API key" — and because an
-      // Authentication error is treated as fatal, it would halt failover before any
-      // credentialed candidate is ever reached. Skipping here makes failover land on the
-      // first candidate that can actually authenticate (mirroring model selection's own
-      // highest-priority-with-credentials rule).
-      if (!candidateHasCredentials(candidate)) {
-        skippedForCredentials++;
-        continue;
-      }
-
-      try {
-        // Log the attempt if not the first one
-        if (i > 0) {
-          const vendorName = candidate.vendorName || 'default';
-          LogStatusEx({
-            message: `🔄 Trying candidate ${i + 1}/${allCandidates.length}: ${candidate.model.Name} via ${vendorName}`,
-            category: 'AI',
-            additionalArgs: [{
-              promptId: prompt.ID,
-              modelId: candidate.model.ID,
-              model: candidate.model.Name,
-              vendorId: candidate.vendorId,
-              vendor: candidate.vendorName,
-              attemptNumber: i + 1
-            }]
-          });
-        }
-
-        // Execute the model with this candidate
-        const result = await this.executeModel(
-          candidate.model,
-          renderedPrompt,
-          prompt,
-          params,
-          candidate.vendorId || null,
-          conversationMessages,
-          templateMessageRole,
-          cancellationToken,
-          candidate.driverClass,
-          candidate.apiName,
-          candidate.supportsEffortLevel,
-          candidate.effortLevel,
-          candidate.promptModelConfiguration
-        );
-
-        // CRITICAL FIX: Check if result failed but is retriable (network errors, rate limits, etc.)
-        // Provider drivers (GeminiLLM, OpenAILLM, etc.) catch errors internally and return ChatResult{success: false}
-        // instead of throwing, so we must check result.success here.
-        if (!result.success && result.errorInfo?.canFailover) {
-          lastError = result.exception || new Error(result.errorMessage || 'Model execution failed');
-
-          // Use shared failover error handling logic
-          const decision = await this.processFailoverError(
-            lastError,
-            result.errorInfo,
-            candidate,
-            attemptStartTime,
-            i,
-            allCandidates,
-            failoverAttempts,
+    // The tool-calling decision of the latest attempt. The error result built after the last
+    // candidate fails is a new object, so without this it would record no ToolCallingMode.
+    let lastDecision: NativeToolCallingDecision | undefined;
+    return this.ExecuteWithFailover(
+      prompt,
+      params,
+      allCandidates,
+      failoverConfig,
+      async (candidate) => {
+        lastDecision = undefined;
+        try {
+          const result = await this.executeModel(
+            candidate.model,
+            renderedPrompt,
             prompt,
-            failoverConfig
+            params,
+            candidate.vendorId || null,
+            conversationMessages,
+            templateMessageRole,
+            cancellationToken,
+            candidate.driverClass,
+            candidate.apiName,
+            candidate.supportsEffortLevel,
+            candidate.effortLevel,
+            candidate.promptModelConfiguration
           );
-
-          // Update candidates list (may have been filtered)
-          allCandidates = decision.updatedCandidates;
-
-          if (decision.shouldRetry) {
-            i--; // Retry same model/vendor
-            continue;
-          }
-
-          if (decision.shouldContinue) {
-            continue; // Try next candidate
-          }
-
-          // Otherwise break (fatal error or last candidate)
-          break;
+          lastDecision = GetToolCallingDecision(result);
+          return result;
+        } catch (error) {
+          lastDecision = error instanceof Error ? GetToolCallingDecision(error) : undefined;
+          throw error;
         }
-
-        // If we reach here, the result was successful
-        // Update promptRun with failover information if we had prior failures
-        if (failoverAttempts.length > 0 && promptRun) {
-          this.updatePromptRunWithFailoverSuccess(promptRun, failoverAttempts, candidate.model, candidate.vendorId || null);
+      },
+      (lastError, failoverAttempts) => {
+        const errorResult = this.createFailoverErrorResult(lastError, failoverAttempts);
+        if (lastDecision) {
+          RecordToolCallingDecision(errorResult, lastDecision);
         }
-
-        return result;
-
-      } catch (error) {
-        lastError = error as Error;
-
-        // Analyze error to get error info
-        const errorInfo = ErrorAnalyzer.analyzeError(lastError);
-
-        // Use shared failover error handling logic
-        const decision = await this.processFailoverError(
-          lastError,
-          errorInfo,
-          candidate,
-          attemptStartTime,
-          i,
-          allCandidates,
-          failoverAttempts,
-          prompt,
-          failoverConfig
-        );
-
-        // Update candidates list (may have been filtered)
-        allCandidates = decision.updatedCandidates;
-
-        if (decision.shouldRetry) {
-          i--; // Retry same model/vendor
-          continue;
-        }
-
-        if (decision.shouldContinue) {
-          continue; // Try next candidate
-        }
-
-        // Otherwise break (fatal error or last candidate)
-        break;
-      }
-    }
-
-    // All candidates failed
-    if (promptRun && failoverAttempts.length > 0) {
-      this.updatePromptRunWithFailoverFailure(promptRun, failoverAttempts);
-    }
-
-    // If every candidate was skipped for missing credentials we never attempted a call and
-    // have no underlying error to report — surface an actionable message instead of null.
-    if (!lastError && failoverAttempts.length === 0 && skippedForCredentials > 0) {
-      lastError = new Error(
-        `No API credentials configured for any of the ${skippedForCredentials} candidate model-vendor combination(s) for prompt "${prompt.Name}".`
-      );
-    }
-
-    return this.createFailoverErrorResult(lastError, failoverAttempts);
-  }
-
-  /**
-   * Builds failover candidates for a prompt based on available models and type restrictions
-   */
-  protected async buildFailoverCandidates(prompt: MJAIPromptEntityExtended): Promise<ModelVendorCandidate[]> {
-    const aiEngine = AIEngine.Instance;
-    
-    // Get all models, filtered by type if specified
-    let allModels: MJAIModelEntityExtended[];
-    if (prompt.AIModelTypeID) {
-      // Find the model type from the prompt
-      const modelType = aiEngine.ModelTypes.find(mt => UUIDsEqual(mt.ID, prompt.AIModelTypeID));
-      if (!modelType) {
-        throw new Error(`Model type ${prompt.AIModelTypeID} not found`);
-      }
-      
-      // Get all models of this specific type
-      const targetTypeName = modelType.Name.trim().toLowerCase();
-      allModels = aiEngine.Models.filter(m => {
-        // Guard against AIModelType being non-string (defensive coding for data issues)
-        const mType = typeof m.AIModelType === 'string' ? m.AIModelType.trim().toLowerCase() : '';
-        return mType === targetTypeName;
-      });
-    } else {
-      // No type restriction - get all models
-      allModels = aiEngine.Models;
-    }
-    
-    return this.createCandidatesFromModels(allModels);
-  }
-
-  /**
-   * Creates model-vendor candidates from a list of models
-   */
-  protected createCandidatesFromModels(models: MJAIModelEntityExtended[]): ModelVendorCandidate[] {
-    const candidates: ModelVendorCandidate[] = [];
-
-    for (const model of models) {
-      const vendors = model.ModelVendors || [];
-      if (vendors.length === 0) {
-        // Model without specific vendors
-        candidates.push({
-          model: model,
-          vendorId: undefined,
-          vendorName: undefined,
-          driverClass: model.DriverClass,
-          apiName: model.APIName,
-          supportsEffortLevel: model.SupportsEffortLevel ?? false,
-          isPreferredVendor: false,
-          priority: model.PowerRank || 0,
-          source: 'power-rank'
-        });
-      } else {
-        // Add each vendor as a separate candidate
-        for (const vendor of vendors) {
-          candidates.push({
-            model: model,
-            vendorId: vendor.VendorID,
-            vendorName: vendor.Vendor,
-            driverClass: vendor.DriverClass || model.DriverClass,
-            apiName: vendor.APIName || model.APIName,
-            supportsEffortLevel: vendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
-            isPreferredVendor: vendor.Priority > 0,
-            priority: (model.PowerRank || 0) + (vendor.Priority || 0),
-            source: 'power-rank'
-          });
-        }
-      }
-    }
-
-    return candidates;
-  }
-
-  /**
-   * Updates prompt run with successful failover tracking data
-   */
-  protected updatePromptRunWithFailoverSuccess(
-    promptRun: MJAIPromptRunEntityExtended,
-    failoverAttempts: FailoverAttempt[],
-    currentModel: MJAIModelEntityExtended,
-    currentVendorId: string | null
-  ): void {
-    promptRun.FailoverAttempts = failoverAttempts.length;
-    promptRun.FailoverErrors = JSON.stringify(failoverAttempts.map(a => ({
-      model: a.modelId,
-      vendor: a.vendorId,
-      error: a.error.message,
-      errorType: a.errorType
-    })));
-    promptRun.FailoverDurations = JSON.stringify(failoverAttempts.map(a => a.duration));
-    promptRun.TotalFailoverDuration = failoverAttempts.reduce((sum, a) => sum + a.duration, 0);
-
-    // Update ModelID if we ended up using a different model
-    if (!UUIDsEqual(currentModel.ID, promptRun.OriginalModelID)) {
-      promptRun.ModelID = currentModel.ID;
-    }
-    if (currentVendorId && !UUIDsEqual(currentVendorId, promptRun.VendorID)) {
-      promptRun.VendorID = currentVendorId;
-    }
-  }
-
-  /**
-   * Updates prompt run with failover failure tracking data
-   */
-  private updatePromptRunWithFailoverFailure(
-    promptRun: MJAIPromptRunEntityExtended,
-    failoverAttempts: FailoverAttempt[]
-  ): void {
-    promptRun.FailoverAttempts = failoverAttempts.length;
-    promptRun.FailoverErrors = JSON.stringify(failoverAttempts.map(a => ({
-      model: a.modelId,
-      vendor: a.vendorId,
-      error: a.error.message,
-      errorType: a.errorType
-    })));
-    promptRun.FailoverDurations = JSON.stringify(failoverAttempts.map(a => a.duration));
-    promptRun.TotalFailoverDuration = failoverAttempts.reduce((sum, a) => sum + a.duration, 0);
+        return errorResult;
+      },
+      promptRun,
+      credentialAvailability
+    );
   }
 
   /**
@@ -3499,7 +2041,7 @@ export class AIPromptRunner {
       errorMessage: lastError?.message || 'Unknown error',
       exception: lastError,
       errorInfo: errorInfo,
-      statusText: `Failover failed after ${failoverAttempts.length} attempts`,
+      statusText: this.IsCallerCancellation(errorInfo) ? 'Cancelled' : `Failover failed after ${failoverAttempts.length} attempts`,
       timeElapsed: endTime.getTime() - startTime.getTime(),
       data: null
     };
@@ -3537,7 +2079,7 @@ export class AIPromptRunner {
    * Never throws: the gate is an opt-in enhancement and must not be able to fail a run that would
    * otherwise succeed, so any configuration problem resolves to the path that has always worked.
    */
-  public resolveNativeToolCallingDecision(
+  public ResolveNativeToolCallingDecision(
     prompt: MJAIPromptEntityExtended,
     params: AIPromptParams,
     model: MJAIModelEntityExtended,
@@ -3546,18 +2088,8 @@ export class AIPromptRunner {
   ): NativeToolCallingDecision {
     try {
       return ResolveNativeToolCalling({
-        catalogConfiguration: AIEngine.Instance.GetEffectiveModelConfiguration(
-          model.ID,
-          vendorId
-            // Must be the INFERENCE PROVIDER row, not the Model Developer row: most models carry
-            // two AIModelVendor rows for the same VendorID, and ModelVendors has no guaranteed
-            // order. Picking the developer row merges an empty config layer and silently drops any
-            // per-serving-path LLM.* knob (notably the SupportsNativeToolCalling kill switch).
-            ? model.ModelVendors?.find(mv => UUIDsEqual(mv.VendorID, vendorId)
-                && mv.Status === 'Active' && this.isInferenceProvider(mv))?.ID
-            : undefined
-        ),
-        promptConfiguration: prompt.PromptConfigurationObject,
+        catalogConfiguration: this.catalogConfigurationFor(model, vendorId),
+        promptConfiguration: this.ResolveEffectivePromptConfiguration(prompt, params),
         promptModelConfiguration,
         // Action tools and control-flow tools are counted separately: under the hybrid the control
         // tools are stripped, so on their own they must not open the gate (spec §5).
@@ -3574,6 +2106,195 @@ export class AIPromptRunner {
     }
   }
 
+
+  /**
+   * The prompt layer of the native tool-calling cascade, with a hierarchical run's child prompt
+   * merged over its parent.
+   *
+   * An agent runs its agent type's system prompt as `prompt` and its own prompt as the first
+   * child, so the parent's bag alone describes the agent TYPE, not the agent. Native tool calling
+   * is a property of the agent's own prompt, so the child's bag sits between the parent and the
+   * selected `AIPromptModel` row: parent → child → row. The merge is per key, so an explicit value
+   * in the child (including `false`) overrides the parent, and an absent key inherits.
+   *
+   * @param prompt The prompt being run (the parent on a hierarchical run)
+   * @param params The caller's params — supplies the child prompts, if any
+   * @returns The merged prompt configuration, or null when neither layer sets one
+   */
+  protected ResolveEffectivePromptConfiguration(
+    prompt: MJAIPromptEntityExtended,
+    params: AIPromptParams
+  ): AIPromptConfiguration | null {
+    const childPrompt = params.childPrompts?.[0]?.childPrompt?.prompt;
+    return ResolveEffectiveModelConfiguration(
+      prompt.PromptConfigurationObject ?? null,
+      childPrompt?.PromptConfigurationObject ?? null
+    );
+  }
+
+  /**
+   * Returns the template data with `_NATIVE_TOOL_CALLING` and `_NATIVE_CONTROL_FLOW` set.
+   *
+   * With a decision, both carry the gate's real answer. Without one (a run that declares no tools),
+   * they are set to the envelope path's values unless the caller already supplied them. The Loop
+   * system prompt reads both unconditionally, so template parameter extraction marks them required,
+   * and a run that left them unset failed to render.
+   *
+   * @param data The caller's template data, if any
+   * @param decision The resolved native tool-calling decision, or null when no tools were declared
+   */
+  protected ApplyNativeTemplateFlags(
+    data: Record<string, unknown> | undefined,
+    decision: NativeToolCallingDecision | null
+  ): Record<string, unknown> {
+    const current = data ?? {};
+    if (decision) {
+      return {
+        ...current,
+        _NATIVE_TOOL_CALLING: decision.useNativeTools,
+        // The template renders the implicit-mode section only when this is the gate's REAL answer.
+        _NATIVE_CONTROL_FLOW: decision.controlFlow
+      };
+    }
+    return {
+      ...current,
+      _NATIVE_TOOL_CALLING: current._NATIVE_TOOL_CALLING ?? false,
+      _NATIVE_CONTROL_FLOW: current._NATIVE_CONTROL_FLOW ?? 'envelope'
+    };
+  }
+
+  /**
+   * Sets the native tool-calling flags from this attempt's decision, then lets the caller re-render
+   * anything it rendered from the data before a model was selected ({@link AIPromptParams.OnTemplateDataFinalized}).
+   */
+  private async finalizeTemplateData(params: AIPromptParams, nativeDecision: NativeToolCallingDecision | null): Promise<void> {
+    params.data = this.ApplyNativeTemplateFlags(params.data, nativeDecision);
+    if (params.OnTemplateDataFinalized) {
+      await params.OnTemplateDataFinalized(params);
+    }
+  }
+
+  /**
+   * Remembers how to render this request's template again with different template data, so a
+   * failover attempt whose native decision differs from the one the template was rendered for can
+   * get a prompt that matches what it actually sends (see {@link rerenderForNativeDecision}).
+   */
+  private registerNativeRerender(params: AIPromptParams, render: (data: Record<string, unknown>) => Promise<string>): void {
+    AIPromptRunner._nativeRerenderers.set(params, render);
+  }
+
+  /** Lets a copy of the params re-render the template the original registered — for the parallel path's per-task copies. */
+  protected ShareNativeRerender(original: AIPromptParams, copy: AIPromptParams): void {
+    const render = AIPromptRunner._nativeRerenderers.get(original);
+    if (render) {
+      AIPromptRunner._nativeRerenderers.set(copy, render);
+    }
+  }
+
+  /** A copy of the params with other template data — the original is shared with parallel attempts and must not change. */
+  private withPromptData(params: AIPromptParams, data: Record<string, unknown>): AIPromptParams {
+    return Object.assign(Object.create(Object.getPrototypeOf(params)) as AIPromptParams, params, { data });
+  }
+
+  /**
+   * The prompt text for this attempt's native decision.
+   *
+   * The template's native wording is set once, from the first candidate's decision. Failover
+   * re-resolves the decision per attempt, so an attempt can land on a model on another path —
+   * envelope after native, or hybrid after implicit — and would otherwise be taught a protocol it
+   * is not being asked to use. When the decision differs from the one the template was rendered
+   * for, the template is rendered again for this attempt; otherwise the text is returned as is.
+   */
+  private async rerenderForNativeDecision(renderedPrompt: string, chatParams: ChatParams, params: AIPromptParams, model: MJAIModelEntityExtended): Promise<string> {
+    const decision = GetToolCallingDecision(chatParams);
+    // A prompt rendered without the native flags (no agent-type system prompt) has no native
+    // wording to correct, whatever the decision.
+    if (!decision || params.data?._NATIVE_TOOL_CALLING === undefined) {
+      return renderedPrompt;
+    }
+    const renderedNative = params.data?._NATIVE_TOOL_CALLING === true;
+    const renderedFlow = params.data?._NATIVE_CONTROL_FLOW ?? 'envelope';
+    if (renderedNative === decision.useNativeTools && (!decision.useNativeTools || renderedFlow === decision.controlFlow)) {
+      return renderedPrompt;
+    }
+    this.logStatus(`   Re-rendering the prompt for ${model.Name}: its tool-calling path (${decision.mode}) differs from the one the prompt was rendered for`, true, params);
+    return this.rerenderOrKeep(renderedPrompt, params, this.ApplyNativeTemplateFlags(params.data, decision));
+  }
+
+  /**
+   * The template rendered again with `data`, or `renderedPrompt` unchanged when the request
+   * registered no renderer or the render fails. A failed re-render is the template's problem, not
+   * the model's: the attempt goes ahead with the text it already had, and the error is logged.
+   */
+  private async rerenderOrKeep(renderedPrompt: string, params: AIPromptParams, data: Record<string, unknown>): Promise<string> {
+    const render = AIPromptRunner._nativeRerenderers.get(params);
+    if (!render) {
+      return renderedPrompt;
+    }
+    try {
+      return await render(data);
+    } catch (error) {
+      LogError(`AIPromptRunner: re-rendering the prompt failed; sending the prompt as first rendered`, null, error);
+      return renderedPrompt;
+    }
+  }
+
+  /**
+   * Swaps the rendered prompt inside an already-built message array, keeping anything appended to
+   * it (the prefill fallback instruction). Returns the messages unchanged when the prompt is not found.
+   */
+  private replaceRenderedPrompt(messages: ChatMessage[], from: string, to: string): ChatMessage[] {
+    const at = messages.findIndex((m) => typeof m.content === 'string' && m.content.startsWith(from));
+    if (at < 0 || from === to) {
+      return messages;
+    }
+    const copy = [...messages];
+    copy[at] = { ...copy[at], content: to + (copy[at].content as string).slice(from.length) };
+    return copy;
+  }
+
+  /** The prompt run's `Messages` for a result whose attempt sent a re-rendered prompt, or undefined. */
+  protected RerenderedMessagesFor(result: ChatResult): string | undefined {
+    return AIPromptRunner._rerenderedMessages.get(result);
+  }
+
+  /** Records, for the prompt run, the messages an attempt sent when its prompt was rendered again. */
+  private recordRerenderedMessages(result: ChatResult, prompt: MJAIPromptEntityExtended, params: AIPromptParams, model: MJAIModelEntityExtended, vendorId: string | null, renderedPrompt: string): void {
+    const json = this.storedMessagesJSON(prompt, params, model, renderedPrompt, vendorId ?? undefined);
+    if (json) {
+      AIPromptRunner._rerenderedMessages.set(result, json);
+    }
+  }
+
+  /** @deprecated Use {@link ResolveNativeToolCallingDecision}. */
+  public resolveNativeToolCallingDecision(
+    prompt: MJAIPromptEntityExtended,
+    params: AIPromptParams,
+    model: MJAIModelEntityExtended,
+    vendorId: string | null,
+    promptModelConfiguration?: AIPromptConfiguration | null
+  ): NativeToolCallingDecision {
+    return this.ResolveNativeToolCallingDecision(prompt, params, model, vendorId, promptModelConfiguration);
+  }
+
+  /**
+   * The merged catalog configuration for the selected model on the selected vendor.
+   *
+   * Must resolve the INFERENCE PROVIDER row, not the Model Developer row: most models carry two
+   * AIModelVendor rows for the same VendorID, and ModelVendors has no guaranteed order. Picking the
+   * developer row merges an empty config layer and silently drops any per-serving-path LLM.* knob
+   * (notably the SupportsNativeToolCalling kill switch).
+   */
+  private catalogConfigurationFor(model: MJAIModelEntityExtended, vendorId: string | null): AIModelConfiguration | null {
+    return AIEngine.Instance.GetEffectiveModelConfiguration(
+      model.ID,
+      vendorId
+        ? model.ModelVendors?.find(mv => UUIDsEqual(mv.VendorID, vendorId)
+            && mv.Status === 'Active' && this.IsInferenceProvider(mv))?.ID
+        : undefined
+    );
+  }
+
   private applyNativeToolCalling(
     chatParams: ChatParams,
     prompt: MJAIPromptEntityExtended,
@@ -3583,7 +2304,7 @@ export class AIPromptRunner {
     promptModelConfiguration?: AIPromptConfiguration | null
   ): void {
     const decision: NativeToolCallingDecision =
-      this.resolveNativeToolCallingDecision(prompt, params, model, vendorId, promptModelConfiguration);
+      this.ResolveNativeToolCallingDecision(prompt, params, model, vendorId, promptModelConfiguration);
 
     if (decision.warning) {
       console.warn(
@@ -3599,13 +2320,32 @@ export class AIPromptRunner {
       chatParams.tools = decision.controlFlow === 'implicit'
         ? params.tools
         : params.tools?.filter((t) => !control.has(t.name));
-      chatParams.toolChoice = params.toolChoice;
+      const catalogConfiguration = this.catalogConfigurationFor(model, vendorId);
+      chatParams.toolChoice = ResolveToolChoiceForRequest(params.toolChoice, chatParams.tools, catalogConfiguration);
       chatParams.parallelToolCalls = params.parallelToolCalls;
+      if (catalogConfiguration?.LLM?.ChatCompletionsToolsRequireNoReasoning === true) {
+        chatParams.toolsRequireNoReasoning = true;
+      }
+      // Under NativeImplicit control flow, the model answers directly in natural-language prose or
+      // invokes native tools rather than returning a JSON envelope. Clear any JSON responseFormat
+      // (including one inherited from modelSelectionPrompt) so providers do not force JSON output
+      // or reject combining tools with JSON mode.
+      if (decision.controlFlow === 'implicit' && chatParams.responseFormat === 'JSON') {
+        chatParams.responseFormat = undefined;
+      }
     }
 
     // Recorded even on the envelope path, so a run is always attributable to a path. The whole
     // decision travels so the agent loop can read `toolResults` off the result later.
     RecordToolCallingDecision(chatParams, decision);
+  }
+
+  /**
+   * Whether an error ended a prompt run because the caller cancelled it: the caller's token is aborted,
+   * or the error is classified as a cancellation.
+   */
+  private isCancellation(error: Error, params: AIPromptParams): boolean {
+    return params.cancellationToken?.aborted === true || this.IsCallerCancellation(ErrorAnalyzer.analyzeError(error));
   }
 
   /**
@@ -3624,10 +2364,31 @@ export class AIPromptRunner {
       return false;
     }
     // A cancellation is the caller's decision, never a tool problem.
-    if (result.errorInfo?.canFailover === false && result.errorInfo?.providerErrorCode === 'request_cancelled') {
+    if (this.IsCallerCancellation(result.errorInfo)) {
       return false;
     }
-    return this.isToolSpecificFailureText(`${result.errorMessage ?? ''} ${result.statusText ?? ''}`);
+    return this.isToolEligibleError(result.errorInfo)
+      && this.isToolSpecificFailureText(`${result.errorMessage ?? ''} ${result.statusText ?? ''}`);
+  }
+
+  /**
+   * Whether the provider's error could be a rejected tools payload.
+   *
+   * A 400 or 422 is a request error whatever the classifier made of its text: the classifier reads
+   * keywords such as "balance" or "timeout" before the status, and a schema rejection quoting a
+   * `Get_Account_Balance` tool or a `TimeoutMS` property would otherwise pass as a credit or network
+   * failure. Without one of those statuses, only the classifications that are never about the
+   * tools payload — a rate limit, an authentication failure, a cancellation, a context-length
+   * error — are ruled out. An error with no classification is judged by its text alone.
+   */
+  private isToolEligibleError(errorInfo: AIErrorInfo | undefined): boolean {
+    if (!errorInfo) {
+      return true;
+    }
+    if (errorInfo.httpStatusCode === 400 || errorInfo.httpStatusCode === 422) {
+      return true;
+    }
+    return !AIPromptRunner.TOOL_INELIGIBLE_ERROR_TYPES.includes(errorInfo.errorType);
   }
 
   /**
@@ -3648,7 +2409,10 @@ export class AIPromptRunner {
     model: MJAIModelEntityExtended,
     vendorId: string | null,
     prompt: MJAIPromptEntityExtended,
-    reason: string
+    reason: string,
+    params: AIPromptParams,
+    renderedPrompt: string,
+    firstRenderedPrompt: string
   ): Promise<ChatResult> {
     console.warn(
       `AIPromptRunner: native tool calling failed on ${model.Name}${vendorId ? ` (vendor ${vendorId})` : ''} ` +
@@ -3658,15 +2422,54 @@ export class AIPromptRunner {
     chatParams.tools = undefined;
     chatParams.toolChoice = undefined;
     chatParams.parallelToolCalls = undefined;
+    // Restore the envelope responseFormat if NativeImplicit cleared it when tools were attached.
+    const fallbackResponseFormat = this.resolveEffectiveResponseFormat(
+      prompt.ResponseFormat,
+      params.additionalParameters,
+      params.modelSelectionPrompt?.ResponseFormat,
+    );
+    if (fallbackResponseFormat) {
+      chatParams.responseFormat = fallbackResponseFormat as typeof prompt.ResponseFormat;
+    }
     // A history that already holds native turns — the assistant's call turn, the tool-result turn —
     // is refused once the declarations are gone (Gemini also polices their order), so the retry
     // would fail for a second, different reason and the loop would burn its remaining attempts on
     // the same request. Show the retry what the envelope path has always
     // shown: the calls' prose, and each result as an "[Action Result]" user message.
     chatParams.messages = EncodeToolTurnsAsText(chatParams.messages);
+    // The prompt was rendered for native tools — no action catalog, "call the tool" wording. With
+    // the tools gone, render it for the envelope, so the model can still act.
+    const envelopePrompt = await this.rerenderOrKeep(renderedPrompt, params,
+      { ...(params.data ?? {}), _NATIVE_TOOL_CALLING: false, _NATIVE_CONTROL_FLOW: 'envelope' });
+    chatParams.messages = this.replaceRenderedPrompt(chatParams.messages, renderedPrompt, envelopePrompt);
+    const sentPrefix = this.guardReplayedReasoningPrefix(chatParams, params, model);
+    // The request is now the fallback, so a throw from it is recorded as one.
+    RecordToolCallingMode(chatParams, 'NativeFallback');
     const fallbackResult = await this.runChatCompletionBounded(llm, chatParams, executionBound);
     RecordToolCallingMode(fallbackResult, 'NativeFallback');
+    RecordSentPrefixFingerprint(fallbackResult, sentPrefix);
+    // The prompt run holds the first-rendered prompt; record what this retry sent whenever it differs.
+    if (envelopePrompt !== firstRenderedPrompt) {
+      this.recordRerenderedMessages(fallbackResult, prompt, params, model, vendorId, envelopePrompt);
+    }
     return fallbackResult;
+  }
+
+  /**
+   * Sends a request without replayed reasoning when its system prompt or tools differ from the
+   * previous request's (`params.ReplayedReasoningPrefix`): a provider that binds reasoning to an
+   * unchanged prefix rejects it then — a skill that activated mid-run, a failover re-render.
+   *
+   * @returns This request's fingerprint, recorded on its result for the caller's next request
+   */
+  private guardReplayedReasoningPrefix(chatParams: ChatParams, params: AIPromptParams, model: MJAIModelEntityExtended): string {
+    const fingerprint = ReplayedReasoningPrefixFingerprint(chatParams);
+    const previous = params.ReplayedReasoningPrefix;
+    if (previous !== undefined && previous !== fingerprint && chatParams.messages.some((m) => m.reasoning)) {
+      this.logStatus(`   The system prompt or tools changed since the previous request to ${model.Name}; sending it without replayed reasoning`, true, params);
+      chatParams.messages = WithoutReplayedReasoning(chatParams.messages);
+    }
+    return fingerprint;
   }
 
   /** Scans provider prose for a tools marker. Shared by the thrown-error and failed-result paths. */
@@ -3694,7 +2497,7 @@ export class AIPromptRunner {
     let driverClass: string;
     let apiName: string | undefined;
     let llm: BaseLLM;
-    let chatParams: ChatParams;
+    let chatParams: ChatParams | undefined;
 
     // Compose the caller's cancellation token (if any) with the resolved model-call timeout (if any)
     // into a SINGLE signal that bounds this model call. Both bounds always apply — whichever fires
@@ -3727,7 +2530,7 @@ export class AIPromptRunner {
         if (vendorId) {
           // Find the AIModelVendor record for this specific vendor - must be an inference provider
           const modelVendor = model.ModelVendors.find(
-            (mv) => UUIDsEqual(mv.VendorID, vendorId) && mv.Status === 'Active' && this.isInferenceProvider(mv)
+            (mv) => UUIDsEqual(mv.VendorID, vendorId) && mv.Status === 'Active' && this.IsInferenceProvider(mv)
           );
 
           if (modelVendor) {
@@ -3743,13 +2546,23 @@ export class AIPromptRunner {
       }
 
       // Resolve credentials using hierarchical resolution (Credentials system with legacy fallback)
-      const apiKey = await this.resolveCredentialForExecution(
+      const apiKey = await this.ResolveCredentialForExecution(
         driverClass,
         prompt.ID,
         model.ID,
         vendorId ?? undefined,
         params
       );
+
+      // No key under a scope that rules out the environment must not reach a driver: the OpenAI and
+      // Anthropic SDKs read OPENAI_API_KEY / ANTHROPIC_API_KEY themselves when handed none. Selection
+      // and failover already skip unkeyed candidates; parallel tasks are planned without the scope.
+      if (!apiKey?.trim() && !CredentialScopeAllows(params.CredentialScope, 'Environment')) {
+        throw new Error(
+          `No credentials found for driver class '${driverClass}': the credential scope is ${params.CredentialScope}, ` +
+          `and this run carries no API key for it.`
+        );
+      }
 
       // Create LLM instance with vendor-specific driver class
       llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey);
@@ -3781,7 +2594,7 @@ export class AIPromptRunner {
       // Stop sequences are handled separately: the prompt value is comma-delimited and gated by
       // driver support; additionalParameters supplies a ready-made array that overrides it.
       if (prompt.StopSequences && this.shouldApplyStopSequences(prompt, model, vendorId, llm)) {
-        chatParams.stopSequences = prompt.StopSequences.split(',').map((s: string) => s.replace(AIPromptRunner.STOP_SEQUENCE_TRIM_REGEX, '')).filter((s: string) => s.length > 0);
+        chatParams.stopSequences = prompt.StopSequences.split(',').map((s: string) => TrimSpacesAndTabs(s)).filter((s: string) => s.length > 0);
       }
       if (params.additionalParameters?.stopSequences !== undefined) {
         chatParams.stopSequences = params.additionalParameters.stopSequences;
@@ -3815,22 +2628,26 @@ export class AIPromptRunner {
       }
       // If none are set, effortLevel remains undefined and providers use their defaults
 
-      // Apply response format. A scope-level override (additionalParameters.responseFormat, populated
-      // by ApplyScopedPromptConfig from a ScopedPromptConfig row) takes precedence over the prompt
-      // default; 'Any' from either source stays silent so providers use their own default.
-      const effectiveResponseFormat = this.resolveEffectiveResponseFormat(prompt.ResponseFormat, params.additionalParameters);
+      // Apply response format. Precedence:
+      // 1. Scope-level override (additionalParameters.responseFormat from ScopedPromptConfig)
+      // 2. Executing prompt's ResponseFormat (when set to a concrete value other than 'Any')
+      // 3. modelSelectionPrompt's ResponseFormat (when BaseAgent executes a shared system prompt
+      //    like "Loop Agent Type: System Prompt" with ResponseFormat='Any' and ModelSelectionMode='Agent')
+      // An explicit 'Any' override stays silent so providers use their own default.
+      const effectiveResponseFormat = this.resolveEffectiveResponseFormat(
+        prompt.ResponseFormat,
+        params.additionalParameters,
+        params.modelSelectionPrompt?.ResponseFormat,
+      );
       if (effectiveResponseFormat) {
         chatParams.responseFormat = effectiveResponseFormat as typeof prompt.ResponseFormat;
 
-        if (prompt.ModelSpecificResponseFormat) {
-          try {
-            chatParams.modelSpecificResponseFormat = JSON.parse(prompt.ModelSpecificResponseFormat);
-          } catch (e) {
-            console.warn(`AIPromptRunner: failed to parse ModelSpecificResponseFormat on prompt ${prompt.Name}; ignoring`, e);
-          }
+        const effectiveModelSpecificFormat = this.resolveModelSpecificResponseFormat(prompt, params.modelSelectionPrompt);
+        if (effectiveModelSpecificFormat !== undefined) {
+          chatParams.modelSpecificResponseFormat = effectiveModelSpecificFormat;
         }
       } else {
-        // if response format is not set or set to Any (prompt or override), stay silent
+        // if response format is not set or set to Any across all layers, stay silent
         chatParams.responseFormat = undefined;
       }
 
@@ -3838,6 +2655,8 @@ export class AIPromptRunner {
       // Resolved HERE rather than once per run because failover may land on a different
       // (model, vendor) that does not support tools.
       this.applyNativeToolCalling(chatParams, prompt, params, model, vendorId, promptModelConfiguration);
+      const firstRenderedPrompt = renderedPrompt;
+      renderedPrompt = await this.rerenderForNativeDecision(renderedPrompt, chatParams, params, model);
 
       // Build message array with rendered prompt and conversation messages
       chatParams.messages = this.buildMessageArray(renderedPrompt, conversationMessages, templateMessageRole);
@@ -3863,7 +2682,13 @@ export class AIPromptRunner {
       // are turned into visible text markers so the agent knows the file is
       // attached but can't process it with the current model. See
       // plans/artifact-attachment-unification.md §4 (modality enforcement).
-      this.stripUnsupportedMediaBlocks(llm, chatParams, model, verbose, params);
+      const strippedMediaAttachments = this.stripUnsupportedMediaBlocks(llm, chatParams, model, verbose, params) ?? [];
+      const recordStrippedMedia = (res: ChatResult): ChatResult => {
+        if (strippedMediaAttachments.length > 0) {
+          AIPromptRunner._strippedMediaAttachments.set(res, strippedMediaAttachments);
+        }
+        return res;
+      };
 
       // Apply assistant prefill (native or fallback) based on prompt config and provider support
       this.applyAssistantPrefill(chatParams, prompt, model, vendorId, llm);
@@ -3872,14 +2697,73 @@ export class AIPromptRunner {
       // place streaming is configured for prompt execution, so the single-model path and the parallel
       // path (which bridges its per-task callbacks into params.onStreaming) stream through identical
       // code — no second streaming implementation that can drift.
+      // Coalesce rapid token chunks within a 35ms window (~28 fps) to avoid flooding WebSocket/PubSub
+      // while emitting the first chunk immediately and flushing synchronously on completion.
+      let flushStreamingBuffer: (() => void) | undefined;
       if (params.onStreaming) {
         const onStreaming = params.onStreaming;
+        const coalesceIntervalMs = 35;
+        let bufferedContent = '';
+        let lastEmitMs = 0;
+        let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const clearTimer = (): void => {
+          if (flushTimer !== null) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+        };
+
+        const emitNow = (content: string, isComplete: boolean): void => {
+          clearTimer();
+          lastEmitMs = Date.now();
+          onStreaming({ content, isComplete, modelName: model.Name });
+        };
+
+        flushStreamingBuffer = (): void => {
+          clearTimer();
+          if (bufferedContent.length > 0) {
+            const pending = bufferedContent;
+            bufferedContent = '';
+            lastEmitMs = Date.now();
+            onStreaming({ content: pending, isComplete: false, modelName: model.Name });
+          }
+        };
+
         chatParams.streaming = true;
         chatParams.streamingCallbacks = {
-          OnContent: (chunk: string, isComplete: boolean) =>
-            onStreaming({ content: chunk, isComplete, modelName: model.Name }),
+          OnContent: (chunk: string, isComplete: boolean) => {
+            if (isComplete) {
+              const combined = bufferedContent + chunk;
+              bufferedContent = '';
+              emitNow(combined, true);
+              return;
+            }
+            const now = Date.now();
+            if (lastEmitMs === 0 || now - lastEmitMs >= coalesceIntervalMs) {
+              const combined = bufferedContent + chunk;
+              bufferedContent = '';
+              emitNow(combined, false);
+              return;
+            }
+            bufferedContent += chunk;
+            if (flushTimer === null) {
+              const delay = Math.max(1, coalesceIntervalMs - (now - lastEmitMs));
+              flushTimer = setTimeout(() => {
+                flushTimer = null;
+                if (bufferedContent.length > 0) {
+                  const pending = bufferedContent;
+                  bufferedContent = '';
+                  lastEmitMs = Date.now();
+                  onStreaming({ content: pending, isComplete: false, modelName: model.Name });
+                }
+              }, delay);
+            }
+          },
         };
       }
+
+      const sentPrefix = this.guardReplayedReasoningPrefix(chatParams, params, model);
 
       // Execute the model bounded by the composed abort signal (caller cancellation + prompt TimeoutMS)
       //
@@ -3890,37 +2774,70 @@ export class AIPromptRunner {
       // for gpt-5.6-luna in /v1/chat/completions`. Both shapes get the same one-shot retry.
       let chatResult: ChatResult;
       try {
-        chatResult = await this.runChatCompletionBounded(llm, chatParams, executionBound);
+        try {
+          chatResult = await this.runChatCompletionBounded(llm, chatParams, executionBound);
+        } finally {
+          flushStreamingBuffer?.();
+        }
       } catch (error) {
-        if (!chatParams.tools?.length || !this.isToolSpecificFailureText(error instanceof Error ? error.message : String(error ?? ''))) {
+        const thrownText = error instanceof Error ? error.message : String(error ?? '');
+        if (!chatParams.tools?.length
+          || !this.isToolEligibleError(ErrorAnalyzer.analyzeError(error, driverClass))
+          || !this.isToolSpecificFailureText(thrownText)) {
           throw error;
         }
-        return await this.retryWithToolsStripped(
+        return recordStrippedMedia(await this.retryWithToolsStripped(
           llm, chatParams, executionBound, model, vendorId, prompt,
-          error instanceof Error ? error.message : String(error));
+          error instanceof Error ? error.message : String(error), params, renderedPrompt, firstRenderedPrompt));
       }
       // Carry the gate's WHOLE decision from the request onto the result, which is what flows back up
       // to the prompt run (mode) and to the agent loop (`toolResults` — the loop answers native
       // calls as tool turns only when the result says so). Copying the mode alone resets `toolResults`
       // to false on the fresh result object, which leaves native tool results inert.
-      // A fallback below overwrites the mode with 'NativeFallback'.
+      // A fallback below overwrites the mode with 'NativeFallback'; a tool call the driver read back
+      // out of a provider rejection records 'NativeRecovered' (#5847).
       const gatedDecision = GetToolCallingDecision(chatParams);
       if (gatedDecision) {
-        RecordToolCallingDecision(chatResult, gatedDecision);
+        RecordToolCallingDecision(chatResult, RecoveredToolCallingDecision(gatedDecision, chatResult));
       }
 
       // Layer 4 fallback, part two: a native-mode call that came back as a failed result for a
       // TOOLS-specific reason retries the same way. Non-tool failures fall through to the existing
       // retry/failover machinery untouched.
       if (chatParams.tools?.length && this.isToolSpecificFailure(chatResult)) {
-        return await this.retryWithToolsStripped(
+        return recordStrippedMedia(await this.retryWithToolsStripped(
           llm, chatParams, executionBound, model, vendorId, prompt,
-          chatResult.errorMessage || chatResult.statusText || 'unspecified');
+          chatResult.errorMessage || chatResult.statusText || 'unspecified', params, renderedPrompt, firstRenderedPrompt));
       }
 
-      return chatResult;
+      if (renderedPrompt !== firstRenderedPrompt) {
+        this.recordRerenderedMessages(chatResult, prompt, params, model, vendorId, renderedPrompt);
+      }
+      // An empty completion (zero visible text, zero tool calls, and not a rejected tool call) is a
+      // failed LLM completion rather than a soft schema mismatch. Marking it failed here lets
+      // ExecuteWithFailover immediately try the next candidate before falling back to retries.
+      if (chatResult.success && this.isEmptyModelOutput(chatResult)) {
+        const emptyError = new Error('No output received from model');
+        chatResult.success = false;
+        chatResult.statusText = 'No output received';
+        chatResult.errorMessage = emptyError.message;
+        chatResult.exception = emptyError;
+        chatResult.errorInfo = ErrorAnalyzer.analyzeError(emptyError, driverClass);
+      }
+      RecordSentPrefixFingerprint(chatResult, sentPrefix);
+      return recordStrippedMedia(chatResult);
     } catch (error) {
+      // The failover loop builds its own error result from what was thrown; tagging the error with
+      // the gate's decision is what lets that result record which tool-calling path this call took.
+      const thrownDecision = GetToolCallingDecision(chatParams);
+      if (thrownDecision && error instanceof Error) {
+        RecordToolCallingDecision(error, thrownDecision);
+      }
       const errorInfo = ErrorAnalyzer.analyzeError(error, driverClass)
+      // A caller cancellation is not a model failure. Whoever handles it logs it once, at info level.
+      if (this.IsCallerCancellation(errorInfo)) {
+        throw error;
+      }
       this.logError(error, {
         category: 'ModelExecution',
         model: model,
@@ -3938,99 +2855,15 @@ export class AIPromptRunner {
     }
   }
 
-  /**
-   * Engine-level default model-call timeout, in milliseconds, applied when the caller supplies no
-   * `AIPromptParams.timeoutMS`. `undefined` (the default) means NO implicit bound — a prompt run
-   * with neither a timeout nor a cancellation token stays unbounded, exactly as before, so this
-   * change is behavior-preserving for existing callers.
-   *
-   * Subclasses (or a host application's runner subclass) can override this to impose a global
-   * safety ceiling on every prompt call.
-   */
-  protected get DefaultPromptTimeoutMS(): number | undefined {
-    return undefined;
-  }
-
-  /**
-   * Resolves the per-model-call timeout: the caller's `AIPromptParams.timeoutMS`, else the runner's
-   * {@link DefaultPromptTimeoutMS}. Non-positive / non-numeric values mean "no timeout".
-   *
-   * The bound is applied PER MODEL CALL (not per prompt execution), which mirrors the parallel
-   * path's existing `taskTimeoutMS` semantics: each failover candidate / validation retry gets a
-   * fresh budget rather than sharing one wall-clock window.
-   *
-   * NOTE (issue #3064): there is deliberately NO prompt-entity source here yet — the `AIPrompt`
-   * table has no `TimeoutMS` column today. Once a migration adds one and CodeGen regenerates the
-   * entity, this becomes `prompt.TimeoutMS ?? params.timeoutMS ?? this.DefaultPromptTimeoutMS`
-   * and every bound below starts honoring the per-prompt configuration with no other change.
-   */
-  protected getEffectiveTimeoutMS(params: AIPromptParams): number | undefined {
-    const timeoutMS = params.timeoutMS ?? this.DefaultPromptTimeoutMS;
-    return typeof timeoutMS === 'number' && timeoutMS > 0 ? timeoutMS : undefined;
-  }
-
-  /**
-   * Composes the caller-supplied cancellation token with the resolved model-call timeout into a
-   * single {@link AbortSignal} that bounds one model call. NEITHER bound is discarded:
-   *
-   * - caller token only  → the caller's signal is used directly (behavior unchanged)
-   * - timeout only       → an internal controller aborts after the timeout elapses
-   * - both               → an internal controller relays the caller's abort AND fires on timeout;
-   *                        whichever happens first wins
-   * - neither            → `Signal` is undefined and the call runs unbounded (legacy behavior)
-   *
-   * Implemented with an AbortController + relay listener rather than `AbortSignal.any()` so it works
-   * on Node 18 (where `AbortSignal.any` does not exist — it landed in Node 20.3).
-   */
-  protected createExecutionBound(prompt: MJAIPromptEntityExtended, params: AIPromptParams, cancellationToken?: AbortSignal): ExecutionBound {
-    const timeoutMS = this.getEffectiveTimeoutMS(params);
-    if (timeoutMS === undefined) {
-      // No prompt timeout: use the caller's token as-is (or nothing at all).
-      return { Signal: cancellationToken, TimeoutMS: undefined, TimedOut: () => false, Dispose: () => { /* nothing to release */ } };
-    }
-
-    const controller = new AbortController();
-    let timedOut = false;
-
-    const relayCallerAbort = () => {
-      if (!controller.signal.aborted) {
-        controller.abort(cancellationToken?.reason ?? 'Chat completion was cancelled');
-      }
-    };
-    if (cancellationToken) {
-      if (cancellationToken.aborted) {
-        relayCallerAbort();
-      } else {
-        cancellationToken.addEventListener('abort', relayCallerAbort, { once: true });
-      }
-    }
-
-    const timer = setTimeout(() => {
-      if (!controller.signal.aborted) {
-        timedOut = true;
-        controller.abort(new AIPromptTimeoutError(prompt.Name, timeoutMS));
-      }
-    }, timeoutMS);
-
-    return {
-      Signal: controller.signal,
-      TimeoutMS: timeoutMS,
-      TimedOut: () => timedOut,
-      Dispose: () => {
-        clearTimeout(timer);
-        cancellationToken?.removeEventListener('abort', relayCallerAbort);
-      },
-    };
-  }
 
   /**
    * Runs the model call, racing it against the composed execution bound so a hung provider surfaces
    * as a rejected promise the caller's failover/retry logic can act on.
    *
    * A timeout rejects with a typed {@link AIPromptTimeoutError} (classified by ErrorAnalyzer as a
-   * retriable NetworkError); a caller cancellation rejects with the same
-   * `'Chat completion was cancelled'` error the previous implementation produced, so cancellation
-   * semantics are unchanged.
+   * retriable NetworkError); a caller cancellation rejects with a `'Chat completion was cancelled'`
+   * error classified as a cancellation (see {@link BaseModelRunner.BuildCancellationError}), so
+   * failover stops instead of trying the next candidate.
    *
    * NOTE: `Promise.race` ignores the losing `ChatCompletion()` promise's eventual result, but the
    * underlying request IS torn down — the composed signal is on `ChatParams.cancellationToken`, and
@@ -4045,29 +2878,36 @@ export class AIPromptRunner {
       return await llm.ChatCompletion(chatParams);
     }
 
-    return await Promise.race([
-      llm.ChatCompletion(chatParams),
-      new Promise<never>((_, reject) => {
-        const fail = () => reject(this.buildAbortError(signal, bound));
-        if (signal.aborted) {
-          fail();
-        } else {
-          signal.addEventListener('abort', fail, { once: true });
-        }
-      }),
-    ]);
+    let fail: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      fail = () => reject(this.buildAbortError(signal, bound));
+      if (signal.aborted) {
+        fail();
+      } else {
+        signal.addEventListener('abort', fail, { once: true });
+      }
+    });
+    try {
+      return await Promise.race([llm.ChatCompletion(chatParams), aborted]);
+    } finally {
+      // With no prompt timeout the signal is the caller's own token, which outlives this call: a
+      // listener left on it would pile up across every prompt the caller runs.
+      if (fail) {
+        signal.removeEventListener('abort', fail);
+      }
+    }
   }
 
   /**
    * Builds the rejection error for an aborted model call — a typed {@link AIPromptTimeoutError} when
-   * the prompt's TimeoutMS fired, otherwise the legacy cancellation error.
+   * the prompt's TimeoutMS fired, otherwise a caller cancellation that is not eligible for failover.
    */
   private buildAbortError(signal: AbortSignal, bound: ExecutionBound): Error {
     if (bound.TimedOut()) {
       const reason = signal.reason;
       return reason instanceof AIPromptTimeoutError ? reason : new Error('Chat completion timed out');
     }
-    return new Error('Chat completion was cancelled');
+    return this.BuildCancellationError();
   }
 
   /**
@@ -4082,24 +2922,204 @@ export class AIPromptRunner {
    * No-op when the driver's GetFileCapabilities() returns non-null AND the
    * block's MIME matches the supported list. The driver baseclass returns
    * null by default; only providers that declare vision/file support override
-   * it (currently: OpenAI). For everyone else, every media block falls back
+   * it (currently Anthropic, OpenAI and Gemini; drivers built on the OpenAI
+   * driver inherit its list). For everyone else, every media block falls back
    * to text — exactly what you want when running a text-only model.
+   *
+   * A changed message is replaced by a new object in chatParams.messages; the
+   * caller's message objects stay as they were.
    */
+  /**
+   * Resolves a registered `BaseLLM` driver class via `MJGlobal.Instance.ClassFactory` and inspects
+   * its `GetFileCapabilities()` declaration without making any network call. Fails closed when the
+   * driver class cannot be resolved or returns `null`.
+   */
+  public static InspectDriverFileCapabilities(driverClass: string): DriverFileCapabilitiesSnapshot {
+    const empty: DriverFileCapabilitiesSnapshot = {
+      DriverResolved: false,
+      SupportsFiles: false,
+      SupportedMimeTypes: [],
+      MaxFileSize: 0,
+      MaxFilesPerRequest: 0,
+      HasFileAPI: false,
+    };
+    const key = typeof driverClass === 'string' ? driverClass.trim() : '';
+    if (!key) {
+      return empty;
+    }
+    try {
+      const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseLLM, key);
+      if (!reg || !reg.SubClass) {
+        return empty;
+      }
+      const proto = reg.SubClass.prototype as Partial<BaseLLM> | undefined;
+      if (!proto || typeof proto.GetFileCapabilities !== 'function') {
+        return empty;
+      }
+      // Fast, side-effect-free path: drivers that do not override BaseLLM.GetFileCapabilities
+      // always return null; avoid invoking constructors (e.g. LMStudioLLM opens a background
+      // WebSocket in its constructor).
+      if (proto.GetFileCapabilities === BaseLLM.prototype.GetFileCapabilities) {
+        return {
+          ...empty,
+          DriverResolved: true,
+        };
+      }
+      // Finding 183: When a subclass (e.g. VertexLLM extends GeminiLLM, OpenRouterLLM extends OpenAILLM)
+      // inherits GetFileCapabilities() from a registered superclass without overriding it, probe that
+      // declaring superclass instead of running the subclass constructor (VertexLLM parses JSON
+      // credentials in its constructor and throws on a dummy probe string).
+      let probeKey = key;
+      let declaringProto: object | null = proto;
+      while (declaringProto && !Object.prototype.hasOwnProperty.call(declaringProto, 'GetFileCapabilities')) {
+        declaringProto = Object.getPrototypeOf(declaringProto) as object | null;
+      }
+      if (declaringProto && declaringProto !== proto) {
+        const declaringCtor = (declaringProto as { constructor?: unknown }).constructor;
+        if (declaringCtor) {
+          const allRegs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseLLM);
+          const ownerReg = allRegs.find(
+            (r) => r.SubClass === declaringCtor && typeof r.Key === 'string' && r.Key.trim().length > 0,
+          );
+          if (ownerReg?.Key) {
+            probeKey = ownerReg.Key;
+          }
+        }
+      }
+      // Finding 195: prefer a static `GetFileCapabilities()` descriptor when present so probing avoids
+      // constructing a driver with a dummy key; fall back to `TryCreateInstance` for existing BaseLLM drivers.
+      const declaringCtorObj = (declaringProto as { constructor?: { GetFileCapabilities?: () => ReturnType<BaseLLM['GetFileCapabilities']> } } | null)?.constructor;
+      let caps: ReturnType<BaseLLM['GetFileCapabilities']> = null;
+      if (typeof declaringCtorObj?.GetFileCapabilities === 'function') {
+        caps = declaringCtorObj.GetFileCapabilities();
+      } else {
+        const resolved = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, probeKey, 'capability-probe');
+        if (!resolved.Resolved || !resolved.Instance || typeof resolved.Instance.GetFileCapabilities !== 'function') {
+          return empty;
+        }
+        caps = resolved.Instance.GetFileCapabilities();
+      }
+      if (!caps) {
+        return {
+          ...empty,
+          DriverResolved: true,
+        };
+      }
+      return {
+        DriverResolved: true,
+        SupportsFiles: true,
+        SupportedMimeTypes: [...caps.SupportedMimeTypes],
+        MaxFileSize: caps.MaxFileSize,
+        MaxFilesPerRequest: caps.MaxFilesPerRequest,
+        HasFileAPI: caps.HasFileAPI,
+      };
+    } catch (error) {
+      LogError(`AIPromptRunner.InspectDriverFileCapabilities failed while probing driver "${key}"`, null, error);
+      return empty;
+    }
+  }
+
+  /**
+   * Returns true when `supportedMimeTypes` contains an exact or wildcard match (`image/*`) for `mimeType`.
+   */
+  public static DriverCapabilitiesSupportMime(supportedMimeTypes: readonly string[], mimeType: string): boolean {
+    const lower = mimeType.trim().toLowerCase().split(';')[0].trim();
+    if (!lower) {
+      return false;
+    }
+    return supportedMimeTypes.some((pattern) => {
+      const p = pattern.trim().toLowerCase();
+      if (p.endsWith('/*')) return lower.startsWith(p.slice(0, -1));
+      if (lower.endsWith('/*')) return p.startsWith(lower.slice(0, -1));
+      return lower === p;
+    });
+  }
+
+  /**
+   * Returns a shallow copy of `messages` with inline media payloads (`data:...` URLs or raw base64
+   * in `image_url`/`audio_url`/`video_url`/`file_url` blocks) redacted to a compact placeholder
+   * (`[omitted media payload: <mimeType>, <byteLength> bytes]`) for `AIPromptRun.Messages`
+   * persistence without mutating the caller's messages or the bytes sent to the LLM (Findings 138, 151).
+   * Preserves URL and provider file references (`http://`, `https://`, `gs://`, `s3://`, `files/...`,
+   * `file-...`, `file_...`) intact in the audit log.
+   */
+  public static RedactMediaPayloadsInMessages(messages: readonly ChatMessage[]): ChatMessage[] {
+    return messages.map((msg): ChatMessage => {
+      if (!Array.isArray(msg.content)) {
+        return msg;
+      }
+      let changed = false;
+      const sanitizedBlocks = msg.content.map((block): ChatMessageContentBlock => {
+        if (
+          block.type !== 'image_url' &&
+          block.type !== 'audio_url' &&
+          block.type !== 'video_url' &&
+          block.type !== 'file_url'
+        ) {
+          return block;
+        }
+        const raw = typeof block.content === 'string' ? block.content.trim() : '';
+        if (
+          raw.length === 0 ||
+          raw.startsWith(OMITTED_MEDIA_PREFIX) ||
+          isProviderFileReference(raw)
+        ) {
+          return block;
+        }
+        const isDataUrl = raw.toLowerCase().startsWith('data:');
+        if (!isDataUrl && !isRawBase64Payload(raw)) {
+          return block;
+        }
+        let mimeType = block.mimeType ?? mimeFromBlockType(block.type);
+        let byteLength: number;
+        if (isDataUrl) {
+          const commaIdx = raw.indexOf(',');
+          const header = commaIdx > 5 ? raw.slice(5, commaIdx) : '';
+          const payload = commaIdx >= 0 ? raw.slice(commaIdx + 1) : '';
+          const headerMime = header.split(';')[0].trim();
+          if (headerMime.length > 0) {
+            mimeType = headerMime;
+          }
+          const isBase64DataUrl = header.toLowerCase().includes(';base64');
+          byteLength =
+            typeof block.fileSize === 'number' && Number.isFinite(block.fileSize) && block.fileSize >= 0
+              ? block.fileSize
+              : isBase64DataUrl
+                ? estimateBase64PayloadBytes(payload)
+                : Buffer.byteLength(payload, 'utf8');
+        } else {
+          byteLength =
+            typeof block.fileSize === 'number' && Number.isFinite(block.fileSize) && block.fileSize >= 0
+              ? block.fileSize
+              : estimateBase64PayloadBytes(raw);
+        }
+        changed = true;
+        return {
+          ...block,
+          content: `[omitted media payload: ${mimeType}, ${byteLength} bytes]`,
+        };
+      });
+      return changed ? { ...msg, content: sanitizedBlocks } : msg;
+    });
+  }
+
   private stripUnsupportedMediaBlocks(
     llm: BaseLLM,
     chatParams: ChatParams,
     model: { Name?: string } | null | undefined,
     verbose: boolean,
     params: AIPromptParams,
-  ): void {
+  ): StrippedMediaAttachment[] {
     const caps = llm.GetFileCapabilities();
     const modelName = model?.Name ?? '<unknown model>';
-    let stripped = 0;
+    const strippedEntries: StrippedMediaAttachment[] = [];
+    let manifestAnnotatedCount = 0;
 
-    for (const msg of chatParams.messages) {
+    chatParams.messages = chatParams.messages.map((msg): ChatMessage => {
       // Path 1: replace unsupported media content BLOCKS in array-content messages.
       if (Array.isArray(msg.content)) {
-        msg.content = msg.content.map((block) => {
+        const blocks = msg.content;
+        const content = blocks.map((block) => {
           const blockType = (block as { type?: string }).type;
           if (blockType !== 'image_url' && blockType !== 'audio_url' && blockType !== 'video_url' && blockType !== 'file_url') {
             return block;
@@ -4109,7 +3129,11 @@ export class AIPromptRunner {
             return block;
           }
           const fileName = (block as { fileName?: string }).fileName ?? '(unnamed file)';
-          stripped++;
+          strippedEntries.push({
+            FileName: fileName,
+            MimeType: blockMime,
+            ModelName: modelName,
+          });
           return {
             type: 'text' as const,
             content:
@@ -4117,7 +3141,7 @@ export class AIPromptRunner {
               `Tell the user the active model cannot process ${blockMime.split('/')[0]} content rather than guessing what the file contains.]`,
           };
         });
-        continue;
+        return content.some((b, i) => b !== blocks[i]) ? { ...msg, content } : msg;
       }
 
       // Path 2: artifacts that went through the tool-dispatch path appear in
@@ -4128,19 +3152,24 @@ export class AIPromptRunner {
       // examples and pretends. Annotate the manifest inline so the model
       // knows it can't actually view the artifact.
       if (typeof msg.content === 'string' && msg.role === ChatMessageRole.system) {
-        const before = msg.content;
-        msg.content = this.annotateManifestForUnsupportedMedia(before, caps, modelName);
-        if (msg.content !== before) stripped++;
+        const annotated = this.annotateManifestForUnsupportedMedia(msg.content, caps, modelName);
+        if (annotated !== msg.content) {
+          manifestAnnotatedCount++;
+          return { ...msg, content: annotated };
+        }
       }
-    }
+      return msg;
+    });
 
-    if (stripped > 0) {
+    const totalAnnotated = strippedEntries.length + manifestAnnotatedCount;
+    if (totalAnnotated > 0) {
       this.logStatus(
-        `[ModalityCheck] Annotated ${stripped} unsupported media artifact reference(s) for model "${modelName}". Driver capabilities: ${caps ? caps.SupportedMimeTypes.join(', ') : 'none (driver declares no file support)'}.`,
+        `[ModalityCheck] Annotated ${totalAnnotated} unsupported media artifact reference(s) for model "${modelName}". Driver capabilities: ${caps ? caps.SupportedMimeTypes.join(', ') : 'none (driver declares no file support)'}.`,
         verbose,
         params,
       );
     }
+    return strippedEntries;
   }
 
   /**
@@ -4161,7 +3190,6 @@ export class AIPromptRunner {
     const result: string[] = [];
     let inManifest = false;
     let mutated = false;
-    const entryRegex = /^\*\*[A-Z]+\*\* — .+? \[(?<mime>[^\]]+)\]/;
 
     for (const line of lines) {
       if (line.startsWith('## Available Artifacts')) {
@@ -4175,9 +3203,10 @@ export class AIPromptRunner {
       result.push(line);
 
       if (!inManifest) continue;
-      const match = entryRegex.exec(line);
-      if (!match) continue;
-      const mime = (match.groups?.mime ?? '').toLowerCase();
+      // `**A** — name [mime]`; parsed linearly (CodeQL js/polynomial-redos flagged the regex form).
+      const entryMime = ParseManifestEntryMime(line);
+      if (entryMime === null) continue;
+      const mime = entryMime.toLowerCase();
       const modality = mime.split('/')[0];
       if (modality !== 'image' && modality !== 'audio' && modality !== 'video') continue;
       if (this.driverSupportsModality(caps, mime)) continue;
@@ -4199,16 +3228,7 @@ export class AIPromptRunner {
    */
   private driverSupportsModality(caps: import('@memberjunction/ai').FileCapabilities | null, mimeType: string): boolean {
     if (!caps) return false;
-    const lower = mimeType.toLowerCase();
-    return caps.SupportedMimeTypes.some((pattern) => {
-      const p = pattern.toLowerCase();
-      // Wildcard on EITHER side must match (the requested mime is often a modality
-      // probe like 'image/*' — e.g. an image_url block with no explicit mimeType —
-      // and must match a driver that declares any concrete 'image/<x>' type).
-      if (p.endsWith('/*')) return lower.startsWith(p.slice(0, -1));
-      if (lower.endsWith('/*')) return p.startsWith(lower.slice(0, -1));
-      return lower === p;
-    });
+    return AIPromptRunner.DriverCapabilitiesSupportMime(caps.SupportedMimeTypes, mimeType);
   }
 
   /**
@@ -4247,16 +3267,16 @@ export class AIPromptRunner {
 
     if (fileBlocks.length === 0 && textFallbackBlocks.length === 0) return;
 
-    // Find the last user message and convert its content to content blocks
+    // Find the last user message and put the file blocks ahead of its content, keeping any blocks it already has.
+    // A block the message already carries is not added again, so injecting the same files twice adds them once.
     for (let i = chatParams.messages.length - 1; i >= 0; i--) {
       const msg = chatParams.messages[i];
       if (msg.role === 'user') {
-        const textContent = typeof msg.content === 'string' ? msg.content : '';
-        msg.content = [
-          ...fileBlocks,
-          ...textFallbackBlocks,
-          { type: 'text', content: textContent },
-        ];
+        const existing: ChatMessageContentBlock[] = typeof msg.content === 'string'
+          ? [{ type: 'text', content: msg.content }]
+          : [...msg.content];
+        const isNew = (block: ChatMessageContentBlock) => !existing.some((e) => e.type === block.type && e.content === block.content);
+        msg.content = [...fileBlocks.filter(isNew), ...textFallbackBlocks.filter(isNew), ...existing];
         break;
       }
     }
@@ -4299,24 +3319,8 @@ export class AIPromptRunner {
     return messages;
   }
 
-  /**
-   * Default fallback instruction text used when no PrefillFallbackText is configured
-   * at any level of the AIModelType → AIModel → AIModelVendor cascade.
-   */
-  private static readonly DEFAULT_PREFILL_FALLBACK = '# **CRITICAL**\nYour response must start with exactly: {{prefill}}\nDo not add quotes, markdown formatting, or any other characters before it.';
-
-  /**
-   * Regex used to trim only horizontal whitespace (spaces and tabs) from the start and end
-   * of each stop sequence token after comma-splitting.
-   *
-   * We intentionally do NOT use String.trim() here because stop sequences can legitimately
-   * begin or end with newline characters. For example, the sequence "\n```" is designed to
-   * match only a closing code fence (preceded by a newline), distinguishing it from an
-   * opening "```json" fence that does not start with a newline. Using trim() would strip
-   * that leading "\n", turning "\n```" into "```" and causing the stop to fire on the
-   * opening fence instead — producing an empty response for non-native prefill providers.
-   */
-  private static readonly STOP_SEQUENCE_TRIM_REGEX = /^[ \t]+|[ \t]+$/g;
+  /** Classified error types a rejected tools payload never arrives as. */
+  private static readonly TOOL_INELIGIBLE_ERROR_TYPES: readonly AIErrorInfo['errorType'][] = ['RateLimit', 'Authentication', 'NoCredentials', 'Cancelled', 'ContextLengthExceeded'];
 
   /**
    * Substrings that mark a provider failure as TOOLS-specific, so the native call is worth one
@@ -4327,16 +3331,33 @@ export class AIPromptRunner {
    * Substring matching over provider prose is inherently approximate. It is deliberately biased
    * toward MISSING a tool failure rather than catching an unrelated one: a missed match just means
    * the existing retry/failover logic handles the error as it does today, whereas a false positive
-   * would silently strip tools from a run that should have kept them.
+   * would silently strip tools from a run that should have kept them. So the markers name the
+   * request's tool fields and the providers' own phrasing — never the bare words "tools" or
+   * "tool call", which appear in errors that have nothing to do with the tools payload — and only
+   * an error classified as a request error is matched at all (see `isToolEligibleError`).
    */
   private static readonly TOOL_FAILURE_MARKERS: readonly string[] = [
     'tool_use',
     'tool use',
     'tool_call',
-    'tool call',
+    'tool call validation',
+    'invalid tool call',
+    'tool calling',
+    'tools is not supported',
+    'tools param',
+    'param: tools',
     'tool_choice',
     'tool choice',
-    'tools',
+    'tools:',
+    '"tools"',
+    '`tools`',
+    "'tools'",
+    'argument supplied: tools',
+    'tools.',
+    'tools[',
+    'function tools',
+    'support tools',
+    'tools are not supported',
     'function_call',
     'function call',
     'function_declaration',
@@ -4363,18 +3384,55 @@ export class AIPromptRunner {
    * - `false` means "force disable" (overrides code default, even if the driver says yes)
    */
   /**
-   * Resolves the effective response format for a run. A scope-level override — `additionalParameters.
-   * responseFormat`, set by `ApplyScopedPromptConfig` from a `ScopedPromptConfig` row — takes precedence
-   * over the prompt's own `ResponseFormat`. `'Any'` (or absent) from either source resolves to
-   * `undefined`, i.e. stay silent so the provider uses its own default.
+   * Resolves the effective response format for a run. Precedence:
+   *   1. `additionalParameters.responseFormat` (ScopedPromptConfig override; explicit `'Any'` stays silent)
+   *   2. `promptResponseFormat` (when concrete, i.e. not `'Any'` / absent)
+   *   3. `modelSelectionPromptResponseFormat` (inherits an agent's own prompt format — e.g. `'JSON'` —
+   *      when `BaseAgent` executes a shared agent-type system prompt whose `ResponseFormat` is `'Any'`)
    */
   private resolveEffectiveResponseFormat(
     promptResponseFormat: string | null | undefined,
     additionalParameters: Record<string, unknown> | undefined,
+    modelSelectionPromptResponseFormat?: string | null,
   ): string | undefined {
     const override = additionalParameters?.responseFormat as string | undefined;
-    const effective = override ?? promptResponseFormat ?? undefined;
-    return effective && effective !== 'Any' ? effective : undefined;
+    if (override !== undefined) {
+      return override !== 'Any' ? override : undefined;
+    }
+    if (promptResponseFormat && promptResponseFormat !== 'Any') {
+      return promptResponseFormat;
+    }
+    if (modelSelectionPromptResponseFormat && modelSelectionPromptResponseFormat !== 'Any') {
+      return modelSelectionPromptResponseFormat;
+    }
+    return undefined;
+  }
+
+  /**
+   * Parses `ModelSpecificResponseFormat` from the executing prompt, falling back to
+   * `modelSelectionPrompt.ModelSpecificResponseFormat` when the main prompt leaves it unset.
+   * Called only when `effectiveResponseFormat` is active (e.g. `JSON` or `ModelSpecific` on the
+   * executing prompt or via a scoped override). This preserves provider-specific parameters
+   * (such as Gemini `thinkingConfig`) authored on an agent's own prompt when `BaseAgent` executes
+   * a shared system prompt with `ModelSelectionMode === 'Agent'`. Note: for providers that read
+   * `modelSpecificResponseFormat` as a `response_format` schema under `ModelSpecific` (e.g. Azure,
+   * Groq, Fireworks), the selection prompt's value also applies when the executing prompt omits it.
+   */
+  private resolveModelSpecificResponseFormat(
+    prompt: MJAIPromptEntityExtended,
+    modelSelectionPrompt?: MJAIPromptEntityExtended
+  ): unknown {
+    const rawFormat = prompt.ModelSpecificResponseFormat || modelSelectionPrompt?.ModelSpecificResponseFormat;
+    if (!rawFormat) {
+      return undefined;
+    }
+    try {
+      return JSON.parse(rawFormat);
+    } catch (e) {
+      const sourceName = prompt.ModelSpecificResponseFormat ? prompt.Name : (modelSelectionPrompt?.Name ?? prompt.Name);
+      console.warn(`AIPromptRunner: failed to parse ModelSpecificResponseFormat on prompt ${sourceName}; ignoring`, e);
+      return undefined;
+    }
   }
 
   /**
@@ -4436,36 +3494,6 @@ export class AIPromptRunner {
     return supportsPrefill;
   }
 
-  /**
-   * Resolves the prefill fallback instruction text using the cascade:
-   * AIModelType → AIModel → AIModelVendor (most specific non-null wins).
-   * Falls back to DEFAULT_PREFILL_FALLBACK if none are configured.
-   */
-  private resolvePrefillFallbackText(
-    model: MJAIModelEntityExtended,
-    vendorId: string | null
-  ): string {
-    // Start with model type default
-    const modelType = AIEngine.Instance.ModelTypesByID.get(NormalizeUUID(model.AIModelTypeID));
-    let fallbackText: string | null = modelType?.PrefillFallbackText ?? null;
-
-    // Model-level override
-    if (model.PrefillFallbackText != null) {
-      fallbackText = model.PrefillFallbackText;
-    }
-
-    // Vendor-level override
-    if (vendorId) {
-      const modelVendor = model.ModelVendors.find(
-        mv => UUIDsEqual(mv.VendorID, vendorId) && mv.Status === 'Active'
-      );
-      if (modelVendor?.PrefillFallbackText != null) {
-        fallbackText = modelVendor.PrefillFallbackText;
-      }
-    }
-
-    return fallbackText ?? AIPromptRunner.DEFAULT_PREFILL_FALLBACK;
-  }
 
   /**
    * Applies assistant prefill to ChatParams based on prompt configuration and provider support.
@@ -4518,6 +3546,43 @@ export class AIPromptRunner {
   }
 
   /**
+   * Default fallback instruction text used when no PrefillFallbackText is configured
+   * at any level of the AIModelType → AIModel → AIModelVendor cascade.
+   */
+  private static readonly DEFAULT_PREFILL_FALLBACK = '# **CRITICAL**\nYour response must start with exactly: {{prefill}}\nDo not add quotes, markdown formatting, or any other characters before it.';
+
+  /**
+   * Resolves the prefill fallback instruction text using the cascade:
+   * AIModelType → AIModel → AIModelVendor (most specific non-null wins).
+   * Falls back to DEFAULT_PREFILL_FALLBACK if none are configured.
+   */
+  private resolvePrefillFallbackText(
+    model: MJAIModelEntityExtended,
+    vendorId: string | null
+  ): string {
+    // Start with model type default
+    const modelType = AIEngine.Instance.ModelTypesByID.get(NormalizeUUID(model.AIModelTypeID));
+    let fallbackText: string | null = modelType?.PrefillFallbackText ?? null;
+
+    // Model-level override
+    if (model.PrefillFallbackText != null) {
+      fallbackText = model.PrefillFallbackText;
+    }
+
+    // Vendor-level override
+    if (vendorId) {
+      const modelVendor = model.ModelVendors.find(
+        mv => UUIDsEqual(mv.VendorID, vendorId) && mv.Status === 'Active'
+      );
+      if (modelVendor?.PrefillFallbackText != null) {
+        fallbackText = modelVendor.PrefillFallbackText;
+      }
+    }
+
+    return fallbackText ?? AIPromptRunner.DEFAULT_PREFILL_FALLBACK;
+  }
+
+  /**
    * Executes the model with retry logic for validation failures
    */
   private async executeWithValidationRetries(
@@ -4561,7 +3626,7 @@ export class AIPromptRunner {
 
         if (attempt > 0) {
           LogStatus(`   🔄 Retrying execution due to validation failure, attempt ${attempt + 1}/${maxRetries + 1}`);
-          await this.applyRetryDelay(prompt, attempt);
+          await this.ApplyRetryDelay(prompt, attempt);
         }
 
         // Execute the AI model with failover support
@@ -4620,6 +3685,47 @@ export class AIPromptRunner {
           cumulativeCost += modelResult.data.usage.cost || 0;
         }
 
+        // Empty model output (zero visible text and zero tool calls) is a failed LLM completion,
+        // not a soft schema warning. Retry across ALL validation modes (including Warn and None)
+        // up to maxRetries instead of returning an empty/invalid payload on attempt 1.
+        if (this.isEmptyOutputFailure(modelResult)) {
+          const emptyMessage = modelResult.errorMessage || 'No output received from model';
+          const emptyValidationError = new ValidationErrorInfo('general', emptyMessage, undefined, ValidationErrorType.Failure);
+          validationAttempts.push({
+            attemptNumber: attempt + 1,
+            success: false,
+            errorMessage: emptyMessage,
+            validationErrors: [emptyValidationError],
+            rawOutput: '',
+            timestamp: new Date(),
+          });
+
+          if (attempt < maxRetries) {
+            lastError = new Error(emptyMessage);
+            LogStatus(`   ⚠️ Empty model output on attempt ${attempt + 1}, will retry (failed completion)`);
+            continue;
+          }
+
+          LogStatus(`   ⚠️ Empty model output on attempt ${attempt + 1}, stopping retries (max retries exceeded)`);
+          modelResult.success = false;
+          if (!modelResult.errorMessage) {
+            modelResult.errorMessage = emptyMessage;
+          }
+          const emptyValidationResult = new ValidationResult();
+          emptyValidationResult.Success = false;
+          emptyValidationResult.Errors = [emptyValidationError];
+          return {
+            modelResult,
+            parsedResult: { result: undefined, validationResult: emptyValidationResult },
+            validationAttempts,
+            cumulativeTokens: {
+              promptTokens: cumulativePromptTokens,
+              completionTokens: cumulativeCompletionTokens,
+              totalCost: cumulativeCost,
+            },
+          };
+        }
+
         // Parse and validate the result
         const { result, validationResult, validationErrors } = await this.parseAndValidateResultEnhanced(
           modelResult,
@@ -4658,15 +3764,19 @@ export class AIPromptRunner {
 
         // Validation failed, check if we should retry
         // BUG FIX: Only retry in Strict mode, not in Warn or None modes
-        if (prompt.ValidationBehavior === 'Strict' && attempt < maxRetries) {
+        const effectiveValidationBehavior = params?.validationBehavior || prompt.ValidationBehavior;
+        // A turn that called tools is answered by its calls; only its narration failed. Retrying
+        // would ask again and throw the calls away, so the turn is kept as it is.
+        const calledTools = (modelResult.data?.choices?.[0]?.message?.toolCalls?.length ?? 0) > 0;
+        if (effectiveValidationBehavior === 'Strict' && attempt < maxRetries && !calledTools) {
           lastError = new Error(`Validation failed: ${validationErrors?.map(e => e.Message).join('; ')}`);
           LogStatus(`   ⚠️ Validation failed on attempt ${attempt + 1}, will retry (Strict mode)`);
           continue; // Retry
         } else {
           // Either not strict mode or no more retries, return what we have
-          const reason = prompt.ValidationBehavior !== 'Strict' 
-            ? `${prompt.ValidationBehavior || 'None'} mode - continuing with invalid output (no retry)`
-            : 'max retries exceeded';
+          const reason = effectiveValidationBehavior !== 'Strict'
+            ? `${effectiveValidationBehavior || 'None'} mode - continuing with invalid output (no retry)`
+            : calledTools ? 'the turn called tools — its calls are kept' : 'max retries exceeded';
           LogStatus(`   ⚠️ Validation failed on attempt ${attempt + 1}, stopping retries (${reason})`);
           return {
             modelResult,
@@ -4680,6 +3790,10 @@ export class AIPromptRunner {
           };
         }
       } catch (error) {
+        // A cancellation ends the retries; the caller logs it and records the run as cancelled.
+        if (this.isCancellation(error, params)) {
+          throw error;
+        }
         lastError = error;
         this.logError(error, {
           category: 'ExecutionRetry',
@@ -4713,327 +3827,35 @@ export class AIPromptRunner {
   }
 
   /**
-   * Applies retry delay based on the prompt's retry strategy
+   * True when a provider returned neither visible text nor native tool calls (and not a
+   * provider-rejected tool call that the tool loop is meant to correct).
    */
-  /**
-   * Calculates retry delay for rate limit and other retriable errors.
-   * Uses the prompt's RetryStrategy and can respect suggested delays from provider.
-   */
-  private calculateRetryDelay(
-    prompt: MJAIPromptEntityExtended,
-    attemptNumber: number,
-    suggestedDelaySeconds?: number
-  ): number {
-    // Use provider's suggested delay if available
-    if (suggestedDelaySeconds && suggestedDelaySeconds > 0) {
-      return suggestedDelaySeconds * 1000; // Convert to milliseconds
-    }
-
-    const baseDelay = prompt.RetryDelayMS || 1000; // Default 1 second
-    let delay = baseDelay;
-
-    switch (prompt.RetryStrategy) {
-      case 'Fixed':
-        delay = baseDelay;
-        break;
-      case 'Linear':
-        delay = baseDelay * attemptNumber;
-        break;
-      case 'Exponential':
-        delay = baseDelay * Math.pow(2, attemptNumber - 1);
-        break;
-      default:
-        delay = baseDelay;
-    }
-
-    return delay;
-  }
-
-  private async applyRetryDelay(prompt: MJAIPromptEntityExtended, attemptNumber: number, suggestedDelaySeconds?: number): Promise<void> {
-    const delay = this.calculateRetryDelay(prompt, attemptNumber, suggestedDelaySeconds);
-    const delaySeconds = (delay / 1000).toFixed(1);
-    LogStatus(`   Waiting ${delaySeconds}s before retry (strategy: ${prompt.RetryStrategy || 'Fixed'})...`);
-    await new Promise(resolve => setTimeout(resolve, delay));
+  private isEmptyModelOutput(modelResult: ChatResult): boolean {
+    const choice = modelResult.data?.choices?.[0];
+    const message = choice?.message;
+    const rawContent = message?.content;
+    const hasVisibleText = typeof rawContent === 'string'
+      ? rawContent.trim().length > 0
+      : Boolean(rawContent);
+    const hasToolCalls = (message?.toolCalls?.length ?? 0) > 0;
+    const isRejectedToolCall =
+      choice?.finish_reason === CHAT_FINISH_REASON_MALFORMED_TOOL_CALL ||
+      choice?.finish_reason === CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL;
+    return !hasVisibleText && !hasToolCalls && !isRejectedToolCall;
   }
 
   /**
-   * Filters out all candidates from a vendor when a vendor-level error occurs.
-   * Vendor-level errors affect all models from that vendor:
-   * - Authentication: Invalid API key
-   * - VendorValidationError: API schema/validation requirements
+   * True when a model call produced an empty-output failure that should be retried regardless
+   * of whether the prompt's `ValidationBehavior` is `'Strict'`, `'Warn'`, or `'None'`.
    */
-  private filterVendorCandidates(
-    errorType: string,
-    currentVendorId: string | undefined,
-    allCandidates: ModelVendorCandidate[]
-  ): ModelVendorCandidate[] {
-    if (errorType !== 'Authentication' && errorType !== 'VendorValidationError') {
-      return allCandidates; // No filtering needed for non-vendor-level errors
+  private isEmptyOutputFailure(modelResult: ChatResult): boolean {
+    if (modelResult.success) {
+      return this.isEmptyModelOutput(modelResult);
     }
-
-    const failedVendorId = currentVendorId || 'default';
-    const beforeCount = allCandidates.length;
-
-    // Filter out ALL candidates from this vendor
-    const filteredCandidates = allCandidates.filter(c =>
-      (c.vendorId || 'default') !== failedVendorId
-    );
-
-    const removedCount = beforeCount - filteredCandidates.length;
-    if (removedCount > 0) {
-      const vendorName = AIEngine.Instance.VendorsByID.get(NormalizeUUID(failedVendorId))?.Name || failedVendorId;
-      const remainingCount = filteredCandidates.length;
-
-      // Log appropriate message based on error type
-      let reason: string;
-      let icon: string;
-      if (errorType === 'Authentication') {
-        reason = 'Invalid API key';
-        icon = '🔒';
-      } else if (errorType === 'VendorValidationError') {
-        reason = 'API schema incompatibility';
-        icon = '⚠️';
-      } else {
-        reason = 'Vendor-level error';
-        icon = '❌';
-      }
-
-      this.logStatus(
-        `   ${icon} ${reason} for ${vendorName} - excluding ${removedCount} model${removedCount === 1 ? '' : 's'} from this vendor (${remainingCount} remaining)`,
-        true
-      );
+    if (modelResult.errorInfo?.severity === 'Fatal' || this.IsCallerCancellation(modelResult.errorInfo)) {
+      return false;
     }
-
-    return filteredCandidates;
-  }
-
-  /**
-   * Handles rate limit errors by retrying the same model/vendor with backoff.
-   * Returns true if the caller should continue (retry), false if should proceed to failover.
-   */
-  private async handleRateLimitRetry(
-    errorAnalysis: { errorType: string; suggestedRetryDelaySeconds?: number },
-    currentModel: MJAIModelEntityExtended,
-    currentVendorId: string | undefined,
-    failoverAttempts: FailoverAttempt[],
-    prompt: MJAIPromptEntityExtended,
-    attemptNumber: number,
-    maxAttempts: number,
-    failoverAttempt: FailoverAttempt
-  ): Promise<boolean> {
-    const isRateLimit = errorAnalysis.errorType === 'RateLimit';
-    if (!isRateLimit) {
-      return false; // Not a rate limit error
-    }
-
-    // Count how many times we've retried this specific model/vendor for rate limits
-    const rateLimitRetryCount = failoverAttempts.filter(a =>
-      UUIDsEqual(a.modelId, currentModel.ID) &&
-      UUIDsEqual(a.vendorId, currentVendorId) &&
-      a.errorType === 'RateLimit'
-    ).length;
-
-    // Use MaxRetries from prompt configuration, default to 3 if not set
-    const maxRetries = prompt.MaxRetries ?? 3;
-
-    // Retry up to MaxRetries times before giving up and failing over
-    const shouldRetry = rateLimitRetryCount <= maxRetries;
-
-    if (shouldRetry) {
-      const modelName = currentModel.Name;
-      const vendorName = currentVendorId
-        ? AIEngine.Instance.VendorsByID.get(NormalizeUUID(currentVendorId))?.Name || 'default'
-        : 'default';
-
-      this.logStatus(
-        `   ⏳ Rate limit hit - retrying ${modelName} (${vendorName}) with backoff (attempt ${rateLimitRetryCount}/${maxRetries})`,
-        true
-      );
-      this.logFailoverAttempt(prompt.ID, failoverAttempt, true);
-
-      // Apply backoff delay before retry
-      if (attemptNumber < maxAttempts) {
-        await this.applyRetryDelay(prompt, rateLimitRetryCount, errorAnalysis.suggestedRetryDelaySeconds);
-      }
-
-      return true; // Signal to continue with same model/vendor
-    }
-
-    return false; // Too many retries, proceed to failover
-  }
-
-  /**
-   * Processes a failover error (either from catch block or from failed ChatResult).
-   * Handles vendor filtering, rate limit retries, fatal error detection, and failover logic.
-   *
-   * @returns Decision object indicating whether to retry same model, continue to next candidate, or stop
-   */
-  private async processFailoverError(
-    error: Error,
-    errorInfo: AIErrorInfo,
-    candidate: ModelVendorCandidate,
-    attemptStartTime: number,
-    attemptIndex: number,
-    allCandidates: ModelVendorCandidate[],
-    failoverAttempts: FailoverAttempt[],
-    prompt: MJAIPromptEntityExtended,
-    failoverConfig: { strategy: string; errorScope?: 'All' | 'NetworkOnly' | 'RateLimitOnly' | 'ServiceErrorOnly'; delaySeconds?: number; maxAttempts: number }
-  ): Promise<{
-    shouldRetry: boolean;      // Retry same model/vendor (rate limit)
-    shouldContinue: boolean;   // Continue to next candidate
-    updatedCandidates: ModelVendorCandidate[];
-  }> {
-    const attemptDuration = Date.now() - attemptStartTime;
-
-    // Create failover attempt record
-    const failoverAttempt: FailoverAttempt = {
-      attemptNumber: attemptIndex + 1,
-      modelId: candidate.model.ID,
-      vendorId: candidate.vendorId,
-      error: error,
-      errorType: errorInfo.errorType,
-      duration: attemptDuration,
-      timestamp: new Date()
-    };
-    failoverAttempts.push(failoverAttempt);
-
-    // Vendor-level errors: filter out all candidates from this vendor
-    let updatedCandidates = allCandidates;
-    if (errorInfo.errorType === 'Authentication' || errorInfo.errorType === 'VendorValidationError') {
-      updatedCandidates = this.filterVendorCandidates(
-        errorInfo.errorType,
-        candidate.vendorId,
-        allCandidates
-      );
-    }
-
-    const isLastCandidate = attemptIndex === updatedCandidates.length - 1;
-
-    // Fatal errors: stop immediately
-    if (errorInfo.severity === 'Fatal') {
-      const errorMessage = error?.message || 'Unknown error';
-      LogErrorEx(`Stopping failover: Fatal error (${errorInfo.errorType}): ${errorMessage}`);
-      this.logFailoverAttempt(prompt.ID, failoverAttempt, false);
-      return { shouldRetry: false, shouldContinue: false, updatedCandidates };
-    }
-
-    // Check errorScope filter if configured
-    if (failoverConfig.errorScope && failoverConfig.errorScope !== 'All') {
-      const matchesScope = this.errorMatchesScope(errorInfo.errorType, failoverConfig.errorScope);
-      if (!matchesScope) {
-        this.logFailoverAttempt(prompt.ID, failoverAttempt, false);
-        return { shouldRetry: false, shouldContinue: false, updatedCandidates };
-      }
-    }
-
-    // Rate limit errors: check if we should retry the same model before failing over
-    if (errorInfo.errorType === 'RateLimit') {
-      const shouldRetry = await this.handleRateLimitRetry(
-        errorInfo,
-        candidate.model,
-        candidate.vendorId,
-        failoverAttempts,
-        prompt,
-        attemptIndex,
-        updatedCandidates.length,
-        failoverAttempt
-      );
-      if (shouldRetry) {
-        return { shouldRetry: true, shouldContinue: false, updatedCandidates };
-      }
-    }
-
-    // If this is the last candidate, we're done
-    if (isLastCandidate) {
-      this.logFailoverAttempt(prompt.ID, failoverAttempt, false);
-      return { shouldRetry: false, shouldContinue: false, updatedCandidates };
-    }
-
-    // Log and signal to continue to next candidate
-    this.logFailoverAttempt(prompt.ID, failoverAttempt, true);
-    return { shouldRetry: false, shouldContinue: true, updatedCandidates };
-  }
-
-  /**
-   * Transitions to the next failover candidate.
-   * Returns the next candidate info or null if no candidates are available.
-   */
-  private async transitionToNextCandidate(
-    currentModel: MJAIModelEntityExtended,
-    currentVendorId: string | undefined,
-    failoverConfig: FailoverConfiguration,
-    allCandidates: ModelVendorCandidate[],
-    failoverAttempts: FailoverAttempt[],
-    promptId: string,
-    failoverAttempt: FailoverAttempt,
-    attemptNumber: number
-  ): Promise<{
-    model: MJAIModelEntityExtended;
-    vendorId: string | undefined;
-    driverClass: string;
-    apiName: string | undefined;
-    supportsEffortLevel: boolean;
-  } | null> {
-    // Select next candidate using failover strategy
-    const nextCandidates = this.selectFailoverCandidates(
-      currentModel,
-      currentVendorId,
-      failoverConfig.strategy,
-      failoverConfig.modelStrategy,
-      allCandidates,
-      failoverAttempts
-    );
-
-    if (nextCandidates.length === 0) {
-      // No more candidates available
-      this.logFailoverAttempt(promptId, failoverAttempt, false);
-      return null;
-    }
-
-    const nextCandidate = nextCandidates[0];
-
-    // Log the successful transition
-    this.logFailoverAttempt(promptId, failoverAttempt, true);
-
-    // Apply delay before next attempt (if not the last attempt)
-    if (attemptNumber < failoverConfig.maxAttempts) {
-      const delay = this.calculateFailoverDelay(attemptNumber, failoverConfig.delaySeconds);
-      await new Promise(resolve => setTimeout(resolve, delay));
-    }
-
-    return {
-      model: nextCandidate.model,
-      vendorId: nextCandidate.vendorId,
-      driverClass: nextCandidate.driverClass,
-      apiName: nextCandidate.apiName,
-      supportsEffortLevel: nextCandidate.supportsEffortLevel || false
-    };
-  }
-
-  /**
-   * Provides a human-readable description of the validation decision
-   */
-  private getValidationDecisionDescription(
-    finalSuccess: boolean, 
-    totalAttempts: number, 
-    validationBehavior: string
-  ): string {
-    if (finalSuccess) {
-      return totalAttempts === 1 
-        ? 'Validation passed on first attempt'
-        : `Validation passed after ${totalAttempts} attempts`;
-    } else {
-      switch (validationBehavior) {
-        case 'Strict':
-          return `Validation failed after ${totalAttempts} attempts - execution marked as failed (Strict mode)`;
-        case 'Warn':
-          return `Validation failed after ${totalAttempts} attempts - warning logged, execution continued (Warn mode)`;
-        case 'None':
-          return `Validation skipped or ignored (None mode)`;
-        default:
-          return `Validation failed after ${totalAttempts} attempts - behavior: ${validationBehavior}`;
-      }
-    }
+    return /no output received from model/i.test(modelResult.errorMessage ?? '');
   }
 
   /**
@@ -5094,8 +3916,10 @@ export class AIPromptRunner {
 
     // Check if string value contains common placeholder text
     if (typeof value === 'string') {
-      const placeholderValuePatterns = /(goes here|placeholder|example|sample value|value\d+|UUID|your .* here|insert .* here)/i;
-      if (placeholderValuePatterns.test(value)) {
+      // "your … here" / "insert … here" are scanned linearly: as `.*` alternatives in this regex
+      // they were polynomial on long OutputExample strings (#4819).
+      const placeholderValuePatterns = /(goes here|placeholder|example|sample value|value\d+|UUID)/i;
+      if (placeholderValuePatterns.test(value) || ContainsPlaceholderPhrase(value)) {
         return true;
       }
     }
@@ -5175,6 +3999,15 @@ export class AIPromptRunner {
    * for "is this an envelope or plain prose?" under implicit control flow. Never throws.
    */
   private parsesAsJSON(text: string): boolean {
+    const trimmed = text.trimStart();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        JSON.parse(text);
+        return true;
+      } catch {
+        // Fall through to CleanJSON extraction
+      }
+    }
     try {
       JSON.parse(CleanJSON(text) ?? text);
       return true;
@@ -5314,7 +4147,8 @@ export class AIPromptRunner {
         new ValidationErrorInfo('general', error.message, undefined, ValidationErrorType.Failure)
       ];
 
-      switch (prompt.ValidationBehavior) {
+      const effectiveValidationBehavior = params?.validationBehavior || prompt.ValidationBehavior;
+      switch (effectiveValidationBehavior) {
         case 'Strict':
           return { result: undefined, validationResult, validationErrors: validationResult.Errors };
         case 'Warn':
@@ -5425,6 +4259,24 @@ export class AIPromptRunner {
   }
 
   /**
+   * Parses a reply that starts with `{` or `[` but failed a plain parse. For object output, a
+   * complete leading JSON value followed by stray text (#3065) is used and the dropped tail is
+   * logged; anything else goes through `CleanJSON` as before, and its parse error reaches the caller.
+   */
+  private parseWithTrailingFragment(rawOutput: string, prompt: MJAIPromptEntityExtended): unknown {
+    if (prompt.OutputType === 'object') {
+      const leading = ExtractLeadingJSONValue(rawOutput);
+      if (leading) {
+        const tail = leading.Tail.trim();
+        const shown = tail.length > 200 ? `${tail.slice(0, 200)}…` : tail;
+        console.warn(`AIPromptRunner: prompt "${prompt.Name}" returned a complete JSON value followed by ${tail.length} characters of stray text; using the value and dropping: ${shown}`);
+        return leading.Value;
+      }
+    }
+    return JSON.parse(CleanJSON(rawOutput));
+  }
+
+  /**
    * Parses an object (JSON) output value with optional repair capabilities.
    * 
    * @param rawOutput - The raw output from the model
@@ -5448,8 +4300,18 @@ export class AIPromptRunner {
     let parsedResult: unknown;
     
     try {
-      // First attempt: Use CleanJSON to handle common JSON issues
-      parsedResult = JSON.parse(CleanJSON(rawOutput));
+      // Fast path: when rawOutput already begins with '{' or '[', try native JSON.parse
+      // directly before running CleanJSON's multi-pass regex extraction.
+      const trimmed = rawOutput.trimStart();
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          parsedResult = JSON.parse(rawOutput);
+        } catch {
+          parsedResult = this.parseWithTrailingFragment(rawOutput, prompt);
+        }
+      } else {
+        parsedResult = JSON.parse(CleanJSON(rawOutput));
+      }
     } catch (jsonError) {
       // If attemptJSONRepair is enabled and we're dealing with object output
       if (params?.attemptJSONRepair && prompt.OutputType === 'object') {
@@ -5465,10 +4327,12 @@ export class AIPromptRunner {
       }
     }
     
-    // Clean validation syntax if needed
-    if (parsedResult && (cleanValidationSyntax || (!skipValidation && prompt.OutputExample))) {
-      const validator = new JSONValidator();
-      parsedResult = validator.cleanValidationSyntax<unknown>(parsedResult);
+    // Clean validation syntax if needed. An OutputExample alone does not ask for it under
+    // ValidationBehavior 'None': that prompt opted out of validation, and cleaning rewrites reply
+    // keys such as "Is it urgent?" (#4827). An explicit cleanValidationSyntax still cleans.
+    const validationOff = (params?.validationBehavior || prompt.ValidationBehavior) === 'None';
+    if (parsedResult && (cleanValidationSyntax || (!skipValidation && !validationOff && prompt.OutputExample))) {
+      parsedResult = this._jsonValidator.cleanValidationSyntax<unknown>(parsedResult);
     }
     
     return parsedResult;
@@ -5599,15 +4463,22 @@ export class AIPromptRunner {
         }
         
         // Run the repair prompt
+        // The repair runs inside the caller's run, so it runs on the caller's user, configuration and
+        // credentials — under RuntimeOnly it must not reach a key the caller's prompt could not.
         const repairResult = await this.ExecutePrompt({
+          ...PickPromptExecutionScope(params),
           parentPromptRunId: currentPromptRun.ID,
-          contextUser: params.contextUser,
           prompt: repairPrompt,
           data: {
             ERROR_MESSAGE: trueError,
             MALFORMED_JSON: rawOutput
           },
-          skipValidation: true // don't want to validate as this would cause recursive infinity scenario if the JSON is invalid. Just one shot, fix or no fix
+          skipValidation: true, // one shot, fix or no fix: no validation retries on the repair itself.
+          // attemptJSONRepair is deliberately NOT set, so a repair can never start a repair of its own.
+          // That keeps every run within two levels of an agent step's target, which is as far as
+          // vwAIUsageFacts looks for the agent run (pinned by the nesting-depth tests).
+          agentId: params.agentId,
+          UserID: ResolvePromptRunUserID({ UserID: params.UserID, ContextUser: params.contextUser }) ?? undefined,
         });
         
         if (!repairResult.success || !repairResult.result) {
@@ -5770,6 +4641,249 @@ export class AIPromptRunner {
     return validationErrors;
   }
 
+  // ==================== PROMPT RUN LIFECYCLE ====================
+
+  /**
+   * Creates an AIPromptRun entity for execution tracking
+   */
+  private async createPromptRun(
+    prompt: MJAIPromptEntityExtended,
+    model: MJAIModelEntityExtended,
+    params: AIPromptParams,
+    systemPromptText: string,
+    startTime: Date,
+    vendorId?: string,
+    modelSelectionInfo?: AIModelSelectionInfo,
+    runType?: 'ParallelChild' | 'ParallelParent' | 'ResultSelector' | 'Single'
+  ): Promise<MJAIPromptRunEntityExtended> {
+    return this.CreateRunRecord(
+      prompt,
+      model,
+      params,
+      startTime,
+      vendorId,
+      modelSelectionInfo,
+      (promptRun) => {
+        this.applyChatRequestFields(promptRun, prompt, model, params, systemPromptText, startTime, vendorId);
+        // An explicit run type (the consolidated parallel parent) wins over params.RunType.
+        if (runType) {
+          promptRun.RunType = runType;
+        }
+      }
+    );
+  }
+
+  /**
+   * Sets a prompt-run's chat-specific request fields: messages, prefill, sampling parameters,
+   * response format, streaming, effort level, child prompt and the validation/retry columns. Called by
+   * {@link BaseModelRunner.CreateRunRecord} just before the INSERT is queued.
+   */
+  private applyChatRequestFields(
+    promptRun: MJAIPromptRunEntityExtended,
+    prompt: MJAIPromptEntityExtended,
+    model: MJAIModelEntityExtended,
+    params: AIPromptParams,
+    systemPromptText: string,
+    startTime: Date,
+    vendorId?: string
+  ): void {
+    // Set ChildPromptID if this is a hierarchical execution with child prompts
+    if (params.childPrompts && params.childPrompts.length > 0) {
+      promptRun.ChildPromptID = params.childPrompts[0].childPrompt.prompt.ID;
+    }
+
+    promptRun.StreamingEnabled = !!params.onStreaming;
+
+    // Resolve and save the effort level used (same precedence as ChatParams resolution).
+    // EffortLevel is a numeric column with a CHECK (1-100), so a provider-named level such as
+    // 'xhigh' is deliberately not persisted here — it still reaches the driver via ChatParams.
+    if (typeof params.effortLevel === 'number') {
+      promptRun.EffortLevel = params.effortLevel;
+    } else if (prompt.EffortLevel !== undefined && prompt.EffortLevel !== null) {
+      promptRun.EffortLevel = prompt.EffortLevel;
+    }
+    // If neither is set, EffortLevel remains null (provider default was used)
+
+    // Save the effective response format using the same precedence as executeModel
+    const effectiveResponseFormat = this.resolveEffectiveResponseFormat(
+      prompt.ResponseFormat,
+      params.additionalParameters,
+      params.modelSelectionPrompt?.ResponseFormat,
+    );
+    if (effectiveResponseFormat) {
+      promptRun.ResponseFormat = effectiveResponseFormat as typeof prompt.ResponseFormat;
+    }
+
+    // Save the actual values that will be used (prompt defaults overridden by additionalParameters).
+    // Uses the shared resolver so the persisted record matches what executeModel sends to the model.
+    const resolvedParams = this.resolveScalarInferenceParams(prompt, params.additionalParameters);
+    if (resolvedParams.temperature !== undefined) promptRun.Temperature = resolvedParams.temperature;
+    if (resolvedParams.topP !== undefined) promptRun.TopP = resolvedParams.topP;
+    if (resolvedParams.topK !== undefined) promptRun.TopK = resolvedParams.topK;
+    if (resolvedParams.minP !== undefined) promptRun.MinP = resolvedParams.minP;
+    if (resolvedParams.frequencyPenalty !== undefined) promptRun.FrequencyPenalty = resolvedParams.frequencyPenalty;
+    if (resolvedParams.presencePenalty !== undefined) promptRun.PresencePenalty = resolvedParams.presencePenalty;
+    if (resolvedParams.seed !== undefined) promptRun.Seed = resolvedParams.seed;
+    if (resolvedParams.includeLogProbs !== undefined) promptRun.LogProbs = resolvedParams.includeLogProbs;
+    if (resolvedParams.topLogProbs !== undefined) promptRun.TopLogProbs = resolvedParams.topLogProbs;
+
+    // Stop sequences + assistant prefill: stored from the prompt, with the additionalParameters
+    // array (JSON-encoded) taking precedence when supplied.
+    if (prompt.StopSequences) promptRun.StopSequences = prompt.StopSequences;
+    if (prompt.AssistantPrefill) promptRun.AssistantPrefill = prompt.AssistantPrefill;
+    if (params.additionalParameters?.stopSequences !== undefined && params.additionalParameters.stopSequences.length > 0) {
+      promptRun.StopSequences = JSON.stringify(params.additionalParameters.stopSequences);
+    }
+
+    // Store the messages the model received in the Messages field, plus the template inputs
+    // (data, templateData) that the run's template-data capture mode allows.
+    // Also capture callers that supply conversationMessages directly (e.g. templateMessageRole='none',
+    // no rendered system prompt) — otherwise their assembled prompt would never be persisted.
+    // Finding 772: when OmitResultAndMessagesInRunLog is set (e.g., D41 blind-sampled Canon review),
+    // record this promptRun in _redactedRunLogs and store only a fixed redaction marker in Messages.
+    if (params.OmitResultAndMessagesInRunLog === true) {
+      AIPromptRunner._redactedRunLogs.add(promptRun);
+      promptRun.Messages = JSON.stringify([{ role: 'system', content: AIPromptRunner.REDACTED_BLIND_LOG_MARKER }]);
+    } else {
+      const storedMessages = this.storedMessagesJSON(prompt, params, model, systemPromptText, vendorId);
+      if (storedMessages) {
+        promptRun.Messages = storedMessages;
+      }
+    }
+
+    // Populate new retry tracking columns with initial values
+    promptRun.ValidationBehavior = params.validationBehavior || prompt.ValidationBehavior || 'Warn';
+    promptRun.RetryStrategy = prompt.RetryStrategy || 'Fixed';
+    promptRun.MaxRetriesConfigured = prompt.MaxRetries || 0;
+    promptRun.FirstAttemptAt = startTime;
+    promptRun.ValidationAttemptCount = 0; // Will be updated during execution
+    promptRun.SuccessfulValidationCount = 0;
+    promptRun.FinalValidationPassed = false; // Will be updated after execution
+  }
+
+  /** The server default template-data capture mode (`aiPromptRuns.templateDataCapture` in mj.config). */
+  protected GetServerTemplateDataCaptureDefault(): TemplateDataCaptureMode {
+    if (AIPromptRunner.serverTemplateDataCaptureDefault === undefined) {
+      AIPromptRunner.serverTemplateDataCaptureDefault = ReadServerTemplateDataCaptureDefault();
+    }
+    return AIPromptRunner.serverTemplateDataCaptureDefault;
+  }
+
+  /**
+   * The prompt run's `Messages`: the messages the model received, plus the template inputs (data,
+   * templateData) the run's template-data capture mode allows. Undefined when there is nothing to
+   * store. Also captures callers that supply conversationMessages directly (templateMessageRole
+   * 'none', no rendered system prompt), whose assembled prompt would otherwise never be persisted.
+   */
+  private storedMessagesJSON(
+    prompt: MJAIPromptEntityExtended,
+    params: AIPromptParams,
+    model: MJAIModelEntityExtended,
+    systemPromptText: string,
+    vendorId?: string
+  ): string | undefined {
+    if (!(params.data || params.templateData || systemPromptText || (params.conversationMessages?.length ?? 0) > 0)) {
+      return undefined;
+    }
+    const messages: ChatMessage[] = [];
+    if (systemPromptText) {
+      // Build the system prompt content, including prefill fallback if applicable
+      let systemContent = systemPromptText;
+      if (prompt.AssistantPrefill && prompt.PrefillFallbackMode === 'SystemInstruction') {
+        const fallbackTemplate = this.resolvePrefillFallbackText(model, vendorId);
+        // Function replacement: prefill text is authored content that routinely
+        // contains `$` (LaTeX `$$`, currency, JSON fragments), and a string
+        // replacement would expand it. See issue #3171.
+        const prefill = prompt.AssistantPrefill;
+        const fallbackInstruction = fallbackTemplate.replace(/\{\{prefill\}\}/g, () => prefill);
+        systemContent += '\n\n' + fallbackInstruction;
+      }
+      messages.push({
+        role: 'system',
+        content: systemContent
+      });
+    }
+    // Always include any caller-supplied conversation messages (previously only recorded when a
+    // template system prompt was present, which dropped them for the pure-conversationMessages path).
+    messages.push(...(params.conversationMessages || []));
+    return this.buildStoredMessagesJSON(prompt, params, messages);
+  }
+
+  /**
+   * Serializes what this run stores in `AIPromptRun.Messages`, applying the template-data capture mode.
+   * A capture error never fails the run: it is logged, and the run stores `None` with a fixed note and no template data.
+   */
+  private buildStoredMessagesJSON(
+    prompt: MJAIPromptEntityExtended,
+    params: AIPromptParams,
+    messages: ChatMessage[],
+    parallelExecution?: StoredParallelExecutionInfo,
+  ): string {
+    const storedMessages =
+      params?.OmitMediaPayloadsInRunLog === true
+        ? AIPromptRunner.RedactMediaPayloadsInMessages(messages)
+        : messages;
+    try {
+      const mode = ResolveTemplateDataCaptureMode(
+        params.TemplateDataCapture,
+        this.promptTemplateDataCaptureSettings(prompt, params),
+        this.GetServerTemplateDataCaptureDefault(),
+      );
+      return JSON.stringify(BuildStoredPromptRunMessages({
+        Mode: mode,
+        Data: params.data,
+        TemplateData: params.templateData,
+        Messages: storedMessages,
+        GetReferencedVariables: () => this.collectReferencedVariables(prompt, params),
+        ParallelExecution: parallelExecution,
+      }));
+    } catch (error) {
+      LogError(`Template data capture failed for prompt "${prompt.Name}"; the run stores no template data`, null, error);
+      return JSON.stringify(BuildCaptureFailedPromptRunMessages(storedMessages, parallelExecution));
+    }
+  }
+
+  /** The child prompts rendered in a run, depth first: each child prompt, then its own child prompts. */
+  private childPromptsDepthFirst(children: ChildPromptParam[] | undefined): MJAIPromptEntityExtended[] {
+    const prompts: MJAIPromptEntityExtended[] = [];
+    for (const child of children ?? []) {
+      prompts.push(child.childPrompt.prompt, ...this.childPromptsDepthFirst(child.childPrompt.childPrompts));
+    }
+    return prompts;
+  }
+
+  /**
+   * `TemplateDataCapture` of each prompt in the run, most specific first: the child prompts depth first, then the
+   * main prompt. For a Loop or Harness agent, the agent's own prompt is a child prompt of the agent-type system prompt.
+   */
+  private promptTemplateDataCaptureSettings(prompt: MJAIPromptEntityExtended, params: AIPromptParams): Array<MJAIPromptEntityExtended['TemplateDataCapture']> {
+    return [...this.childPromptsDepthFirst(params.childPrompts).map((child) => child.TemplateDataCapture), prompt.TemplateDataCapture];
+  }
+
+  /** Variables read by the prompt's template and by every child prompt template rendered in the same run. */
+  private collectReferencedVariables(prompt: MJAIPromptEntityExtended, params: AIPromptParams): ReferencedVariablesResult {
+    const names = new Set<string>();
+    const problems: string[] = [];
+    const addPromptTemplate = (templateId: string | null, promptName: string): void => {
+      if (!templateId) return;
+      const template = typeof this._templateEngine.FindTemplateByID === 'function'
+        ? this._templateEngine.FindTemplateByID(templateId)
+        : this._templateEngine.Templates.find((t) => UUIDsEqual(t.ID, templateId));
+      const text = template?.GetHighestPriorityContent()?.TemplateText;
+      if (!text) {
+        problems.push(`the template of prompt "${promptName}" was not found`);
+        return;
+      }
+      const result = this._templateEngine.GetReferencedVariables(text);
+      result.Names.forEach((name) => names.add(name));
+      if (!result.Complete) problems.push(`prompt "${promptName}": ${result.Reason ?? 'incomplete analysis'}`);
+    };
+    addPromptTemplate(prompt.TemplateID, prompt.Name);
+    for (const child of this.childPromptsDepthFirst(params.childPrompts)) {
+      addPromptTemplate(child.TemplateID, child.Name);
+    }
+    return problems.length === 0 ? { Names: names, Complete: true } : { Names: names, Complete: false, Reason: problems.join('; ') };
+  }
 
   /**
    * Updates the AIPromptRun entity with execution results
@@ -5786,23 +4900,42 @@ export class AIPromptRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
-    },
+    }
   ): Promise<void> {
-    // Fire-and-forget finalize UPDATE. The field mutations run INSIDE the post-INSERT task (after the
-    // 'Running' INSERT + its finalizeSave reload land), so the reload can never revert them and the
-    // chained UPDATE persists the finalized state — the "stuck at Running" race is structurally
-    // impossible. The execution flow does NOT await the save.
-    this._promptRunQueue.Update(promptRun, () =>
-      this.applyFinalizedPromptRunFields(promptRun, prompt, modelResult, parsedResult, endTime, executionTimeMS, validationAttempts, cumulativeTokens),
+    // A chat run succeeds only if the model call succeeded AND its output did not fail validation.
+    const success = modelResult.success && (parsedResult.validationResult?.Success !== false);
+    return this.FinalizeRunRecord(
+      promptRun,
+      success,
+      endTime,
+      executionTimeMS,
+      (run) => {
+        // Layer 4 instrumentation: attribute this run to the path it actually took. Set inside the
+        // finalize callback, like every result field: FinalizeRunRecord re-applies only what it saw
+        // change, after an in-flight INSERT's reload has reverted the record — a value set before it
+        // is lost on any call that returns faster than the INSERT. Left NULL when no model call
+        // happened, which is the honest value.
+        run.ToolCallingMode = GetToolCallingMode(modelResult) ?? null;
+        // The prompt this attempt actually sent, when it was rendered again for its own path.
+        if (!AIPromptRunner._redactedRunLogs.has(run)) {
+          const rerenderedMessages = AIPromptRunner._rerenderedMessages.get(modelResult);
+          if (rerenderedMessages) {
+            run.Messages = rerenderedMessages;
+          }
+        }
+        this.applyChatResultFields(run, prompt, modelResult, parsedResult, endTime, executionTimeMS, validationAttempts, cumulativeTokens);
+      }
     );
   }
 
   /**
-   * Populates a prompt-run's finalized fields (result, tokens, cost, timing, rollups) from the model
-   * result. Runs INSIDE the post-INSERT save task — see {@link updatePromptRun}. Errors here are
-   * logged (non-fatal): the AIPromptRun is observability, not part of the prompt's success contract.
+   * Populates a prompt-run's chat-specific finalized fields (result, tokens, cost, timing, validation)
+   * from the model result. Runs INSIDE the post-INSERT save task — see {@link BaseModelRunner.FinalizeRunRecord},
+   * which sets the completion timing, `Success` and `Status` before this runs and the rollups after it,
+   * and logs (non-fatal) any error thrown here: the AIPromptRun is observability, not part of the
+   * prompt's success contract.
    */
-  private applyFinalizedPromptRunFields(
+  private applyChatResultFields(
     promptRun: MJAIPromptRunEntityExtended,
     prompt: MJAIPromptEntityExtended,
     modelResult: ChatResult,
@@ -5814,24 +4947,26 @@ export class AIPromptRunner {
       promptTokens: number;
       completionTokens: number;
       totalCost: number;
-    },
+    }
   ): void {
-    try {
-      promptRun.CompletedAt = endTime;
-      promptRun.ExecutionTimeMS = executionTimeMS;
-
-      // Determine what to save as the result
-      let resultToSave: string;
-      const rawResult = modelResult.data?.choices?.[0]?.message?.content || '';
+    // Determine what to save as the result
+    let resultToSave: string;
+    const rawResult = modelResult.data?.choices?.[0]?.message?.content || '';
+    
+    if (parsedResult.result === undefined || 
+        parsedResult.result === null || 
+        (typeof parsedResult.result === 'string' && parsedResult.result.trim().length === 0)) {
+      // Use raw result as fallback when parsed result is undefined, null, or empty string
+      resultToSave = rawResult;
       
-      if (parsedResult.result === undefined || 
-          parsedResult.result === null || 
-          (typeof parsedResult.result === 'string' && parsedResult.result.trim().length === 0)) {
-        // Use raw result as fallback when parsed result is undefined, null, or empty string
-        resultToSave = rawResult;
-        
-        // Also set error message when we have to fall back to raw result
-        if (!promptRun.ErrorMessage) {
+      // Also set error message when we have to fall back to raw result. A turn that answered with tool calls has
+      // nothing else to parse: its empty text is the expected result, not a parse failure. Likewise, when the model
+      // call itself failed or was cancelled, preserve the model error instead of misreporting it as a parse error.
+      const answeredWithToolCalls = (modelResult.data?.choices?.[0]?.message?.toolCalls?.length ?? 0) > 0;
+      if (!promptRun.ErrorMessage && !answeredWithToolCalls) {
+        if (!modelResult.success) {
+          promptRun.ErrorMessage = modelResult.errorMessage || 'Model execution failed';
+        } else {
           const validationErrors = parsedResult.validationResult?.Errors;
           if (validationErrors && validationErrors.length > 0) {
             promptRun.ErrorMessage = `JSON parsing/validation failed: ${validationErrors.map(e => e.Message).join('; ')}`;
@@ -5839,528 +4974,256 @@ export class AIPromptRunner {
             promptRun.ErrorMessage = 'Failed to parse result into expected format; raw output saved instead';
           }
         }
-      } else if (typeof parsedResult.result === 'string') {
-        resultToSave = parsedResult.result;
-      } else {
-        resultToSave = JSON.stringify(parsedResult.result);
       }
-      
-      promptRun.Result = resultToSave;
-
-      // Extract token usage and cost - use cumulative if retries occurred
-      if (cumulativeTokens && validationAttempts && validationAttempts.length > 1) {
-        // Multiple attempts occurred, use cumulative totals. cumulativeTokens.promptTokens is the
-        // UNCACHED ("net-new") input summed across attempts; cache reads/writes are NOT summed (the
-        // re-sent prefix would over-count) and are persisted from the final model result below.
-        // TokensUsed must equal TokensPrompt + TokensCompletion (AIPromptRun invariant), so it does
-        // NOT include the cache buckets — those live in TokensCacheRead/TokensCacheWrite.
-        promptRun.TokensPrompt = cumulativeTokens.promptTokens;
-        promptRun.TokensCompletion = cumulativeTokens.completionTokens;
-        promptRun.TokensUsed = cumulativeTokens.promptTokens + cumulativeTokens.completionTokens;
-        promptRun.Cost = cumulativeTokens.totalCost;
-        
-        // Cost currency from the last model result
-        if (modelResult.data?.usage?.costCurrency !== undefined) {
-          promptRun.CostCurrency = modelResult.data.usage.costCurrency;
-        }
-      } else if (modelResult.data?.usage) {
-        // Single attempt, use standard token tracking
-        promptRun.TokensUsed = modelResult.data.usage.totalTokens;
-        promptRun.TokensPrompt = modelResult.data.usage.promptTokens;
-        promptRun.TokensCompletion = modelResult.data.usage.completionTokens;
-        
-        // Save cost information if available
-        if (modelResult.data.usage.cost !== undefined) {
-          promptRun.Cost = modelResult.data.usage.cost;
-        }
-        if (modelResult.data.usage.costCurrency !== undefined) {
-          promptRun.CostCurrency = modelResult.data.usage.costCurrency;
-        }
-        
-        // Save timing information if available
-        if (modelResult.data.usage.queueTime !== undefined) {
-          promptRun.QueueTime = modelResult.data.usage.queueTime;
-        }
-        if (modelResult.data.usage.promptTime !== undefined) {
-          promptRun.PromptTime = modelResult.data.usage.promptTime;
-        }
-        if (modelResult.data.usage.completionTime !== undefined) {
-          promptRun.CompletionTime = modelResult.data.usage.completionTime;
-        }
-      }
-
-      // Provider prompt-cache token counts (informational; no cost is derived here). Taken from the
-      // final model result in both the single-attempt and retry paths — cache reads are best
-      // represented by the final call rather than summed across retries (which would over-count the
-      // re-sent prefix). 0 means "no cache activity reported", consistent with ModelUsage defaults.
-      if (modelResult.data?.usage) {
-        promptRun.TokensCacheRead = modelResult.data.usage.cacheReadTokens ?? 0;
-        promptRun.TokensCacheWrite = modelResult.data.usage.cacheWriteTokens ?? 0;
-      }
-
-      // Save model-specific response details if available
-      if (modelResult.modelSpecificResponseDetails) {
-        promptRun.ModelSpecificResponseDetails = JSON.stringify(modelResult.modelSpecificResponseDetails);
-      }
-
-      // Populate retry tracking columns
-      if (validationAttempts && validationAttempts.length > 0) {
-        // Update retry tracking columns
-        promptRun.ValidationAttemptCount = validationAttempts.length;
-        promptRun.SuccessfulValidationCount = validationAttempts.filter(a => a.success).length;
-        promptRun.FinalValidationPassed = parsedResult.validationResult?.Success === true;
-        promptRun.LastAttemptAt = endTime;
-        
-        // Calculate total retry duration (excluding first attempt)
-        if (validationAttempts.length > 1) {
-          const firstAttemptTime = validationAttempts[0].timestamp;
-          const lastAttemptTime = validationAttempts[validationAttempts.length - 1].timestamp;
-          promptRun.TotalRetryDurationMS = lastAttemptTime.getTime() - firstAttemptTime.getTime();
-        } else {
-          promptRun.TotalRetryDurationMS = 0;
-        }
-        
-        // Get final validation error if any
-        const finalAttempt = validationAttempts[validationAttempts.length - 1];
-        if (!finalAttempt.success && finalAttempt.errorMessage) {
-          promptRun.FinalValidationError = finalAttempt.errorMessage.substring(0, 500); // Truncate to fit column
-          promptRun.ValidationErrorCount = finalAttempt.validationErrors?.length || 0;
-        }
-        
-        // Find most common validation error
-        if (validationAttempts.some(a => !a.success)) {
-          const errorCounts = new Map<string, number>();
-          validationAttempts.forEach(attempt => {
-            if (!attempt.success && attempt.errorMessage) {
-              const count = errorCounts.get(attempt.errorMessage) || 0;
-              errorCounts.set(attempt.errorMessage, count + 1);
-            }
-          });
-          
-          if (errorCounts.size > 0) {
-            const [commonError] = [...errorCounts.entries()].sort((a, b) => b[1] - a[1])[0];
-            promptRun.CommonValidationError = commonError.substring(0, 255); // Truncate to fit column
-          }
-        }
-        
-        // Store detailed attempts in JSON columns
-        promptRun.ValidationAttempts = JSON.stringify(validationAttempts.map(a => ({
-          attemptNumber: a.attemptNumber,
-          success: a.success,
-          errorMessage: a.errorMessage,
-          validationErrorCount: a.validationErrors?.length || 0,
-          timestamp: a.timestamp.toISOString(),
-          outputLength: a.rawOutput?.length || 0
-        })));
-        
-        promptRun.ValidationSummary = JSON.stringify({
-          totalAttempts: validationAttempts.length,
-          successfulAttempts: validationAttempts.filter(a => a.success).length,
-          finalSuccess: parsedResult.validationResult?.Success || false,
-          validationBehavior: promptRun.ValidationBehavior,
-          retryStrategy: promptRun.RetryStrategy,
-          maxRetriesConfigured: promptRun.MaxRetriesConfigured,
-          actualRetriesUsed: validationAttempts.length - 1,
-          totalDurationMS: executionTimeMS,
-          retryDurationMS: promptRun.TotalRetryDurationMS || 0,
-          outputType: prompt.OutputType || 'unknown',
-          hasOutputExample: !!(prompt.OutputExample),
-          schemaValidationUsed: !!(prompt.OutputExample && prompt.OutputType === 'object'),
-          finalValidationErrors: parsedResult.validationResult?.Errors?.map(e => ({
-            source: e.Source,
-            message: e.Message,
-            type: e.Type,
-            value: e.Value
-          })) || [],
-          validationDecision: this.getValidationDecisionDescription(
-            parsedResult.validationResult?.Success || false,
-            validationAttempts.length,
-            promptRun.ValidationBehavior || 'Warn'
-          ),
-          jsonRepairInfo: promptRun._jsonRepairInfo || null
-        });
-      } else {
-        // No validation attempts (possibly skipped validation)
-        promptRun.ValidationAttemptCount = 1; // At least one attempt was made
-        promptRun.SuccessfulValidationCount = parsedResult.validationResult?.Success !== false ? 1 : 0;
-        promptRun.FinalValidationPassed = parsedResult.validationResult?.Success !== false;
-        promptRun.LastAttemptAt = endTime;
-        promptRun.TotalRetryDurationMS = 0;
-
-        // Even without validation, persist JSON repair info if a repair occurred
-        if (promptRun._jsonRepairInfo) {
-          promptRun.ValidationSummary = JSON.stringify({
-            jsonRepairInfo: promptRun._jsonRepairInfo
-          });
-        }
-      }
-
-      // Set Success flag based on validation result
-      promptRun.Success = modelResult.success && (parsedResult.validationResult?.Success !== false);
-      
-      // Set final Status based on success
-      promptRun.Status = promptRun.Success ? 'Completed' : 'Failed';
-      
-      // Set ErrorDetails if failed
-      if (!promptRun.Success) {
-        if (!modelResult.success && modelResult.errorMessage) {
-          promptRun.ErrorDetails = modelResult.errorMessage;
-        } else if (parsedResult.validationResult?.Success === false) {
-          promptRun.ErrorDetails = `Validation failed: ${parsedResult.validationResult.Errors?.map(e => e.Message).join(', ')}`;
-        }
-      }
-
-      // Note: Failover tracking fields are now updated directly in executeModelWithFailover
-      // The promptRun entity already has the failover information set
-
-      // With template composition, we only execute once so rollup equals regular fields
-      promptRun.TokensPromptRollup = promptRun.TokensPrompt;
-      promptRun.TokensCompletionRollup = promptRun.TokensCompletion;
-      promptRun.TokensUsedRollup = promptRun.TokensUsed;
-      promptRun.TokensCacheReadRollup = promptRun.TokensCacheRead;
-      promptRun.TokensCacheWriteRollup = promptRun.TokensCacheWrite;
-      if (promptRun.Cost !== undefined) {
-        promptRun.TotalCost = promptRun.Cost;
-      }
-
-    } catch (error) {
-      this.logError(error, {
-        category: 'PromptRunUpdate',
-        metadata: {
-          promptRunId: promptRun.ID
-        }
-      });
-    }
-  }
-
-  // ==================== CONTEXT LENGTH METHODS ====================
-
-  /**
-   * Estimates the number of tokens in a rendered prompt and conversation messages.
-   * This is a rough estimation based on character count and typical token ratios.
-   * 
-   * @param renderedPrompt - The rendered prompt text
-   * @param conversationMessages - Optional conversation messages
-   * @returns Estimated token count
-   */
-
-  // ==================== FAILOVER METHODS ====================
-
-  /**
-   * Retrieves failover configuration from the prompt entity.
-   *
-   * @param prompt - The AI prompt entity containing failover settings
-   * @returns FailoverConfiguration object with strategy and settings
-   *
-   * @remarks
-   * This method extracts failover configuration from the prompt entity and provides
-   * default values when configuration is not specified. Override this method to
-   * implement custom failover configuration logic.
-   */
-  protected getFailoverConfiguration(prompt: MJAIPromptEntityExtended): FailoverConfiguration {
-    return {
-      strategy: prompt.FailoverStrategy || 'None',
-      maxAttempts: prompt.FailoverMaxAttempts || 3,
-      delaySeconds: prompt.FailoverDelaySeconds || 1,
-      modelStrategy: prompt.FailoverModelStrategy || 'PreferSameModel',
-      errorScope: prompt.FailoverErrorScope || 'All'
-    };
-  }
-
-  /**
-   * Determines whether a failover attempt should be made based on the error and configuration.
-   *
-   * @param error - The error that occurred during execution
-   * @param config - The failover configuration
-   * @param attemptNumber - The current attempt number (1-based)
-   * @returns True if failover should be attempted, false otherwise
-   *
-   * @remarks
-   * This method uses the ErrorAnalyzer to classify errors and determine if they are
-   * eligible for failover based on the configured error scope. Override this method
-   * to implement custom failover decision logic.
-   */
-  protected shouldAttemptFailover(
-    error: Error,
-    config: FailoverConfiguration,
-    attemptNumber: number
-  ): boolean {
-    // Don't failover if strategy is None or we've exceeded max attempts
-    if (config.strategy === 'None' || attemptNumber > config.maxAttempts) {
-      return false;
-    }
-
-    // Analyze the error to determine if it's eligible for failover
-    const errorAnalysis = ErrorAnalyzer.analyzeError(error);
-    
-    // Check if error analysis allows failover
-    if (!errorAnalysis.canFailover) {
-      return false;
-    }
-
-    // Check error scope configuration
-    switch (config.errorScope) {
-      case 'NetworkOnly':
-        return errorAnalysis.errorType === 'NetworkError';
-      case 'RateLimitOnly':
-        return errorAnalysis.errorType === 'RateLimit';
-      case 'ServiceErrorOnly':
-        return errorAnalysis.errorType === 'ServiceUnavailable' || 
-               errorAnalysis.errorType === 'InternalServerError';
-      case 'All':
-      default:
-        return true;
-    }
-  }
-
-  /**
-   * Checks if an error type matches the configured error scope
-   *
-   * @param errorType - The error type from ErrorAnalyzer
-   * @param scope - The configured error scope
-   * @returns True if the error matches the scope
-   */
-  private errorMatchesScope(errorType: string, scope: 'All' | 'NetworkOnly' | 'RateLimitOnly' | 'ServiceErrorOnly'): boolean {
-    switch (scope) {
-      case 'NetworkOnly':
-        return errorType === 'NetworkError';
-      case 'RateLimitOnly':
-        return errorType === 'RateLimit';
-      case 'ServiceErrorOnly':
-        return errorType === 'ServiceUnavailable' || errorType === 'InternalServerError';
-      case 'All':
-      default:
-        return true;
-    }
-  }
-
-  /**
-   * Calculates the delay before the next failover attempt.
-   *
-   * @param attemptNumber - The current attempt number (1-based)
-   * @param baseDelaySeconds - The base delay in seconds from configuration
-   * @param previousError - The error from the previous attempt
-   * @returns Delay in milliseconds before the next attempt
-   *
-   * @remarks
-   * Implements exponential backoff with jitter by default. The delay increases
-   * exponentially with each attempt and includes random jitter to prevent
-   * thundering herd problems. Override this method to implement custom delay logic.
-   */
-  protected calculateFailoverDelay(
-    attemptNumber: number,
-    baseDelaySeconds: number
-  ): number {
-    // Exponential backoff: delay = base * 2^(attempt-1)
-    const exponentialDelay = baseDelaySeconds * Math.pow(2, attemptNumber - 1);
-    
-    // Add jitter (0-25% of delay) to prevent thundering herd
-    const jitter = exponentialDelay * 0.25 * Math.random();
-    
-    // Cap at 30 seconds to prevent excessive delays
-    const totalDelay = Math.min(exponentialDelay + jitter, 30);
-    
-    return totalDelay * 1000; // Convert to milliseconds
-  }
-
-  /**
-   * Selects candidate models for failover based on the strategy and current failure.
-   *
-   * @param currentModel - The model that just failed
-   * @param currentVendorId - The vendor ID that just failed
-   * @param strategy - The failover strategy to use
-   * @param modelStrategy - The model selection preference
-   * @param allCandidates - All available model-vendor candidates
-   * @param attemptHistory - History of previous failover attempts
-   * @returns Array of candidates sorted by priority (highest first)
-   *
-   * @remarks
-   * This method implements different strategies for selecting failover candidates:
-   * - SameModelDifferentVendor: Try the same model with different vendors
-   * - NextBestModel: Try different models in order of preference
-   * - PowerRank: Use the global power ranking of models
-   *
-   * Override this method to implement custom candidate selection logic.
-   */
-  protected selectFailoverCandidates(
-    currentModel: MJAIModelEntityExtended,
-    currentVendorId: string | undefined,
-    strategy: FailoverConfiguration['strategy'],
-    modelStrategy: FailoverConfiguration['modelStrategy'],
-    allCandidates: ModelVendorCandidate[],
-    attemptHistory: FailoverAttempt[]
-  ): ModelVendorCandidate[] {
-    // Filter out candidates that have already failed
-    // Note: Authentication errors are already filtered from allCandidates upstream,
-    // so we only need to filter out specific model/vendor pairs that have failed
-    const failedPairs = new Set(
-      attemptHistory.map(a => `${a.modelId}:${a.vendorId || 'default'}`)
-    );
-
-    const availableCandidates = allCandidates.filter(c => {
-      const key = `${c.model.ID}:${c.vendorId || 'default'}`;
-      return !failedPairs.has(key);
-    });
-
-    // Check if we have context length exceeded errors in the attempt history
-    const hasContextLengthError = attemptHistory.some(a => 
-      a.errorType === 'ContextLengthExceeded' || 
-      ErrorAnalyzer.analyzeError(a.error).errorType === 'ContextLengthExceeded'
-    );
-
-    // Apply strategy-specific filtering and sorting
-    let candidates: ModelVendorCandidate[];
-    
-    switch (strategy) {
-      case 'SameModelDifferentVendor':
-        // Only consider same model with different vendors
-        candidates = availableCandidates.filter(c =>
-          UUIDsEqual(c.model.ID, currentModel.ID) && !UUIDsEqual(c.vendorId, currentVendorId)
-        );
-        break;
-        
-      case 'NextBestModel':
-        // Consider all models, apply model strategy preference
-        candidates = availableCandidates;
-        if (modelStrategy === 'RequireSameModel') {
-          candidates = candidates.filter(c => UUIDsEqual(c.model.ID, currentModel.ID));
-        } else if (modelStrategy === 'PreferSameModel') {
-          // Sort to put same model first
-          candidates.sort((a, b) => {
-            const aSameModel = UUIDsEqual(a.model.ID, currentModel.ID) ? 1 : 0;
-            const bSameModel = UUIDsEqual(b.model.ID, currentModel.ID) ? 1 : 0;
-            return bSameModel - aSameModel;
-          });
-        } else if (modelStrategy === 'PreferDifferentModel') {
-          // Sort to put different models first
-          candidates.sort((a, b) => {
-            const aDiffModel = !UUIDsEqual(a.model.ID, currentModel.ID) ? 1 : 0;
-            const bDiffModel = !UUIDsEqual(b.model.ID, currentModel.ID) ? 1 : 0;
-            return bDiffModel - aDiffModel;
-          });
-        }
-        break;
-        
-      case 'PowerRank':
-        // Use all candidates, they're already sorted by power rank
-        candidates = availableCandidates;
-        break;
-        
-      default:
-        candidates = [];
-    }
-
-    // If we have context length errors, prioritize models with larger context windows
-    if (hasContextLengthError) {
-      const currentMaxTokens = currentModel.ModelVendors?.length > 0 ?
-        Math.max(...currentModel.ModelVendors.map(mv => mv.MaxInputTokens || 0)) : 0;
-
-      // Filter out models with same or smaller context windows
-      candidates = candidates.filter(c => {
-        const candidateMaxTokens = c.model.ModelVendors?.length > 0 ?
-          Math.max(...c.model.ModelVendors.map(mv => mv.MaxInputTokens || 0)) : 0;
-        return candidateMaxTokens > currentMaxTokens;
-      });
-
-      // If no larger models exist, this is a fatal error - return empty to stop retrying
-      if (candidates.length === 0) {
-        LogStatusEx({
-          message: `❌ Context length exceeded and no models with larger context windows available. Current model: ${currentModel.Name} (${currentMaxTokens} max tokens). This is a fatal error.`,
-          category: 'AI',
-          additionalArgs: [{
-            currentModel: currentModel.Name,
-            currentMaxTokens,
-            availableModels: allCandidates.map(c => c.model.Name).join(', '),
-            reason: 'No models with larger context windows available for failover'
-          }]
-        });
-        // Return empty array - caller will see no candidates and stop retrying
-        return [];
-      }
-
-      // Sort by priority first (existing algorithm), then by context window size as tiebreaker
-      candidates.sort((a, b) => {
-        // Primary sort: priority (higher is better) - maintains existing algorithm
-        if (a.priority !== b.priority) {
-          return b.priority - a.priority;
-        }
-
-        // Secondary sort: context window size (largest first) - only as tiebreaker
-        const aMaxTokens = a.model.ModelVendors?.length > 0 ?
-          Math.max(...a.model.ModelVendors.map((mv: MJAIModelVendorEntity) => mv.MaxInputTokens || 0)) : 0;
-        const bMaxTokens = b.model.ModelVendors?.length > 0 ?
-          Math.max(...b.model.ModelVendors.map((mv: MJAIModelVendorEntity) => mv.MaxInputTokens || 0)) : 0;
-
-        return bMaxTokens - aMaxTokens;
-      });
-
-      // Log context-aware failover selection
-      const bestCandidate = candidates[0];
-      const bestCandidateMaxTokens = bestCandidate.model.ModelVendors?.length > 0 ?
-        Math.max(...bestCandidate.model.ModelVendors.map((mv: MJAIModelVendorEntity) => mv.MaxInputTokens || 0)) : 0;
-      LogStatusEx({
-        message: `🔄 Context-aware failover: Selected model ${bestCandidate.model.Name} with ${bestCandidateMaxTokens} max input tokens (vs ${currentMaxTokens} for failed model)`,
-        category: 'AI',
-        additionalArgs: [{
-          currentModel: currentModel.Name,
-          currentMaxTokens,
-          selectedModel: bestCandidate.model.Name,
-          selectedMaxTokens: bestCandidateMaxTokens,
-          candidateCount: candidates.length
-        }]
-      });
+    } else if (typeof parsedResult.result === 'string') {
+      resultToSave = parsedResult.result;
     } else {
-      // Final sort by priority (higher is better) for non-context-length errors
-      candidates.sort((a, b) => b.priority - a.priority);
+      resultToSave = JSON.stringify(parsedResult.result);
     }
     
-    return candidates;
+    const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
+    promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : resultToSave;
+    if (isRedactedLog && promptRun.ErrorMessage) {
+      promptRun.ErrorMessage = AIPromptRunner.REDACTED_BLIND_LOG_MARKER;
+    }
+
+    // Extract token usage and cost - use cumulative if retries occurred
+    if (cumulativeTokens && validationAttempts && validationAttempts.length > 1) {
+      // Multiple attempts occurred, use cumulative totals. cumulativeTokens.promptTokens is the
+      // UNCACHED ("net-new") input summed across attempts; cache reads/writes are NOT summed (the
+      // re-sent prefix would over-count) and are persisted from the final model result below.
+      // TokensUsed must equal TokensPrompt + TokensCompletion (AIPromptRun invariant), so it does
+      // NOT include the cache buckets — those live in TokensCacheRead/TokensCacheWrite.
+      promptRun.TokensPrompt = cumulativeTokens.promptTokens;
+      promptRun.TokensCompletion = cumulativeTokens.completionTokens;
+      promptRun.TokensUsed = cumulativeTokens.promptTokens + cumulativeTokens.completionTokens;
+      promptRun.Cost = cumulativeTokens.totalCost;
+      
+      // Cost currency from the last model result
+      if (modelResult.data?.usage?.costCurrency !== undefined) {
+        promptRun.CostCurrency = modelResult.data.usage.costCurrency;
+      }
+    } else if (modelResult.data?.usage) {
+      // Single attempt, use standard token tracking
+      promptRun.TokensUsed = modelResult.data.usage.totalTokens;
+      promptRun.TokensPrompt = modelResult.data.usage.promptTokens;
+      promptRun.TokensCompletion = modelResult.data.usage.completionTokens;
+      
+      // Save cost information if available
+      if (modelResult.data.usage.cost !== undefined) {
+        promptRun.Cost = modelResult.data.usage.cost;
+      }
+      if (modelResult.data.usage.costCurrency !== undefined) {
+        promptRun.CostCurrency = modelResult.data.usage.costCurrency;
+      }
+      
+      // Save timing information if available
+      if (modelResult.data.usage.queueTime !== undefined) {
+        promptRun.QueueTime = modelResult.data.usage.queueTime;
+      }
+      if (modelResult.data.usage.promptTime !== undefined) {
+        promptRun.PromptTime = modelResult.data.usage.promptTime;
+      }
+      if (modelResult.data.usage.completionTime !== undefined) {
+        promptRun.CompletionTime = modelResult.data.usage.completionTime;
+      }
+    }
+
+    // Provider prompt-cache token counts (informational; no cost is derived here). Taken from the
+    // final model result in both the single-attempt and retry paths — cache reads are best
+    // represented by the final call rather than summed across retries (which would over-count the
+    // re-sent prefix). 0 means "no cache activity reported", consistent with ModelUsage defaults.
+    if (modelResult.data?.usage) {
+      promptRun.TokensCacheRead = modelResult.data.usage.cacheReadTokens ?? 0;
+      promptRun.TokensCacheWrite = modelResult.data.usage.cacheWriteTokens ?? 0;
+    }
+
+    // Save model-specific response details if available (redacted for blind samples, Finding 802)
+    if (modelResult.modelSpecificResponseDetails) {
+      promptRun.ModelSpecificResponseDetails = isRedactedLog
+        ? JSON.stringify({ redacted: AIPromptRunner.REDACTED_BLIND_LOG_MARKER })
+        : JSON.stringify(modelResult.modelSpecificResponseDetails);
+    }
+
+    this.applyValidationTrackingFields(
+      promptRun,
+      prompt,
+      modelResult,
+      parsedResult,
+      endTime,
+      executionTimeMS,
+      isRedactedLog,
+      validationAttempts,
+    );
   }
 
   /**
-   * Logs a failover attempt for tracking and debugging.
-   * 
-   * @param promptId - The ID of the prompt being executed
-   * @param attempt - The failover attempt details
-   * @param willRetry - Whether another attempt will be made
-   * 
-   * @remarks
-   * This method logs detailed information about each failover attempt to help with
-   * debugging and monitoring. Override this method to implement custom logging or
-   * integrate with external monitoring systems.
+   * Populates validation-retry, cancellation, and error-detail fields on `promptRun`, enforcing
+   * complete blind-sample redaction across every error/validation column (Findings 802 & 832).
    */
-  protected logFailoverAttempt(
-    promptId: string,
-    attempt: FailoverAttempt,
-    willRetry: boolean
+  private applyValidationTrackingFields(
+    promptRun: MJAIPromptRunEntityExtended,
+    prompt: MJAIPromptEntityExtended,
+    modelResult: ChatResult,
+    parsedResult: { result: unknown; validationResult?: ValidationResult },
+    endTime: Date,
+    executionTimeMS: number,
+    isRedactedLog: boolean,
+    validationAttempts?: ValidationAttempt[],
   ): void {
-    const message = `Failover attempt ${attempt.attemptNumber} for prompt ${promptId}`;
-    const metadata = {
-      promptId,
-      attemptNumber: attempt.attemptNumber,
-      modelId: attempt.modelId,
-      vendorId: attempt.vendorId,
-      errorType: attempt.errorType,
-      duration: attempt.duration,
-      willRetry,
-      error: attempt.error.message
-    };
+    const marker = AIPromptRunner.REDACTED_BLIND_LOG_MARKER;
+    if (validationAttempts && validationAttempts.length > 0) {
+      promptRun.ValidationAttemptCount = validationAttempts.length;
+      promptRun.SuccessfulValidationCount = validationAttempts.filter(a => a.success).length;
+      promptRun.FinalValidationPassed = parsedResult.validationResult?.Success === true;
+      promptRun.LastAttemptAt = endTime;
 
-    if (willRetry) {
-      LogStatusEx({
-        message: `⚡ ${message}`,
-        category: 'AI',
-        additionalArgs: [metadata]
+      if (validationAttempts.length > 1) {
+        const firstAttemptTime = validationAttempts[0].timestamp;
+        const lastAttemptTime = validationAttempts[validationAttempts.length - 1].timestamp;
+        promptRun.TotalRetryDurationMS = lastAttemptTime.getTime() - firstAttemptTime.getTime();
+      } else {
+        promptRun.TotalRetryDurationMS = 0;
+      }
+
+      const finalAttempt = validationAttempts[validationAttempts.length - 1];
+      if (!finalAttempt.success && finalAttempt.errorMessage) {
+        promptRun.FinalValidationError = isRedactedLog ? marker : finalAttempt.errorMessage.substring(0, 500);
+        promptRun.ValidationErrorCount = finalAttempt.validationErrors?.length || 0;
+      }
+
+      if (validationAttempts.some(a => !a.success)) {
+        const errorCounts = new Map<string, number>();
+        validationAttempts.forEach(attempt => {
+          if (!attempt.success && attempt.errorMessage) {
+            const count = errorCounts.get(attempt.errorMessage) || 0;
+            errorCounts.set(attempt.errorMessage, count + 1);
+          }
+        });
+
+        if (errorCounts.size > 0) {
+          const [commonError] = [...errorCounts.entries()].sort((a, b) => b[1] - a[1])[0];
+          promptRun.CommonValidationError = isRedactedLog ? marker : commonError.substring(0, 255);
+        }
+      }
+
+      promptRun.ValidationAttempts = JSON.stringify(validationAttempts.map(a => ({
+        attemptNumber: a.attemptNumber,
+        success: a.success,
+        errorMessage: isRedactedLog ? marker : a.errorMessage,
+        validationErrorCount: a.validationErrors?.length || 0,
+        timestamp: a.timestamp.toISOString(),
+        outputLength: a.rawOutput?.length || 0
+      })));
+
+      promptRun.ValidationSummary = JSON.stringify({
+        totalAttempts: validationAttempts.length,
+        successfulAttempts: validationAttempts.filter(a => a.success).length,
+        finalSuccess: parsedResult.validationResult?.Success || false,
+        validationBehavior: promptRun.ValidationBehavior,
+        retryStrategy: promptRun.RetryStrategy,
+        maxRetriesConfigured: promptRun.MaxRetriesConfigured,
+        actualRetriesUsed: validationAttempts.length - 1,
+        totalDurationMS: executionTimeMS,
+        retryDurationMS: promptRun.TotalRetryDurationMS || 0,
+        outputType: prompt.OutputType || 'unknown',
+        hasOutputExample: !!(prompt.OutputExample),
+        schemaValidationUsed: !!(prompt.OutputExample && prompt.OutputType === 'object'),
+        finalValidationErrors: parsedResult.validationResult?.Errors?.map(e => ({
+          source: e.Source,
+          message: isRedactedLog ? marker : e.Message,
+          type: e.Type,
+          value: isRedactedLog ? marker : e.Value
+        })) || [],
+        validationDecision: this.getValidationDecisionDescription(
+          parsedResult.validationResult?.Success || false,
+          validationAttempts.length,
+          promptRun.ValidationBehavior || 'Warn'
+        ),
+        jsonRepairInfo: isRedactedLog ? (promptRun._jsonRepairInfo ? { redacted: marker } : null) : (promptRun._jsonRepairInfo || null)
       });
     } else {
-      LogErrorEx({
-        message: message,
-        error: attempt.error,
-        category: 'AI',
-        severity: 'error',
-        metadata: metadata
-      });
+      promptRun.ValidationAttemptCount = 1;
+      promptRun.SuccessfulValidationCount = parsedResult.validationResult?.Success !== false ? 1 : 0;
+      promptRun.FinalValidationPassed = parsedResult.validationResult?.Success !== false;
+      promptRun.LastAttemptAt = endTime;
+      promptRun.TotalRetryDurationMS = 0;
+
+      if (promptRun._jsonRepairInfo) {
+        promptRun.ValidationSummary = JSON.stringify({
+          jsonRepairInfo: isRedactedLog ? { redacted: marker } : promptRun._jsonRepairInfo
+        });
+      }
     }
+
+    if (!modelResult.success && this.IsCallerCancellation(modelResult.errorInfo)) {
+      promptRun.Status = 'Cancelled';
+      promptRun.Cancelled = true;
+      promptRun.CancellationReason = 'user_requested';
+    }
+
+    if (!promptRun.Success) {
+      if (isRedactedLog) {
+        promptRun.ErrorDetails = marker;
+      } else if (!modelResult.success && modelResult.errorMessage) {
+        promptRun.ErrorDetails = modelResult.errorMessage;
+      } else if (parsedResult.validationResult?.Success === false) {
+        promptRun.ErrorDetails = `Validation failed: ${parsedResult.validationResult.Errors?.map(e => e.Message).join(', ')}`;
+      }
+    }
+  }
+
+  /**
+   * Provides a human-readable description of the validation decision
+   */
+  private getValidationDecisionDescription(
+    finalSuccess: boolean, 
+    totalAttempts: number, 
+    validationBehavior: string
+  ): string {
+    if (finalSuccess) {
+      return totalAttempts === 1 
+        ? 'Validation passed on first attempt'
+        : `Validation passed after ${totalAttempts} attempts`;
+    } else {
+      switch (validationBehavior) {
+        case 'Strict':
+          return `Validation failed after ${totalAttempts} attempts - execution marked as failed (Strict mode)`;
+        case 'Warn':
+          return `Validation failed after ${totalAttempts} attempts - warning logged, execution continued (Warn mode)`;
+        case 'None':
+          return `Validation skipped or ignored (None mode)`;
+        default:
+          return `Validation failed after ${totalAttempts} attempts - behavior: ${validationBehavior}`;
+      }
+    }
+  }
+
+  /**
+   * Resolves the scalar inference parameters for a run: each value is the per-request override
+   * from `additionalParameters` when supplied, otherwise the prompt's configured default. This
+   * is the single source of truth for parameter precedence so {@link executeModel} (ChatParams)
+   * and {@link createPromptRun} (the persisted record) stay in lockstep. Stop sequences and
+   * assistant prefill are intentionally excluded — their representations differ per target.
+   */
+  private resolveScalarInferenceParams(
+    prompt: MJAIPromptEntityExtended,
+    additionalParameters?: Record<string, unknown>
+  ): ResolvedScalarInferenceParams {
+    const pick = <T>(override: unknown, promptDefault: T | null | undefined): T | undefined =>
+      override !== undefined ? (override as T) : (promptDefault != null ? promptDefault : undefined);
+    const ap = additionalParameters;
+    return {
+      temperature: pick<number>(ap?.temperature, prompt.Temperature),
+      topP: pick<number>(ap?.topP, prompt.TopP),
+      topK: pick<number>(ap?.topK, prompt.TopK),
+      minP: pick<number>(ap?.minP, prompt.MinP),
+      frequencyPenalty: pick<number>(ap?.frequencyPenalty, prompt.FrequencyPenalty),
+      presencePenalty: pick<number>(ap?.presencePenalty, prompt.PresencePenalty),
+      seed: pick<number>(ap?.seed, prompt.Seed),
+      includeLogProbs: pick<boolean>(ap?.includeLogProbs, prompt.IncludeLogProbs),
+      topLogProbs: pick<number>(ap?.topLogProbs, prompt.TopLogProbs),
+    };
   }
 }
 

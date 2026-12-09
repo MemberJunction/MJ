@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { mkdirSync } from 'fs';
+import { ComputeRemoteOperationContractFingerprint } from '@memberjunction/core';
 import { MJRemoteOperationEntity } from '@memberjunction/core-entities';
 import { ordinalCompare } from '@memberjunction/global';
 import { logError } from './status_logging';
@@ -11,7 +12,12 @@ import { logError } from './status_logging';
  * generation prompt (`remote-operation-generation.template.md`) advertises the same defaults, so the model
  * never declares them. All are exported by `@memberjunction/core`.
  */
-export const DEFAULT_REMOTE_OP_LIBRARY_ITEMS: ReadonlyArray<string> = ['RunView', 'Metadata', 'RunQuery'];
+export const DEFAULT_REMOTE_OP_LIBRARY_ITEMS: ReadonlyArray<string> = [
+    'RunView',
+    'Metadata',
+    'RunQuery',
+    'RemoteOperationError',
+];
 
 /**
  * Minimal entity descriptor shape needed to resolve a Remote Operation's schema.
@@ -32,7 +38,7 @@ export interface RemoteOperationEntityDescriptor {
  * 3. An OpenApp schema matching the OperationKey's namespace (anchored heuristic).
  * 4. Fallback to mjCoreSchema ('__mj').
  */
-export function resolveRemoteOperationSchema(
+export function ResolveRemoteOperationSchema(
     op: MJRemoteOperationEntity & { SchemaName?: string },
     entities: ReadonlyArray<RemoteOperationEntityDescriptor>,
     allSchemas: string[],
@@ -86,6 +92,16 @@ export function resolveRemoteOperationSchema(
     return mjCoreSchema;
 }
 
+/** @deprecated Use {@link ResolveRemoteOperationSchema}. */
+export function resolveRemoteOperationSchema(
+    op: MJRemoteOperationEntity & { SchemaName?: string },
+    entities: ReadonlyArray<RemoteOperationEntityDescriptor>,
+    allSchemas: string[],
+    mjCoreSchema: string = '__mj',
+): string {
+    return ResolveRemoteOperationSchema(op, entities, allSchemas, mjCoreSchema);
+}
+
 /**
  * Generates the strongly-typed base class for each `MJ: Remote Operations` row — the CodeGen half of the
  * Remote Operations primitive (the typed peer of generated entity subclasses). Each row becomes a subclass
@@ -106,13 +122,23 @@ export class RemoteOperationGeneratorBase {
     /**
      * Resolves the logical schema that an operation belongs to.
      */
+    public ResolveOperationSchema(
+        op: MJRemoteOperationEntity & { SchemaName?: string },
+        entities: ReadonlyArray<RemoteOperationEntityDescriptor>,
+        allSchemas: string[],
+        mjCoreSchema: string = '__mj',
+    ): string {
+        return ResolveRemoteOperationSchema(op, entities, allSchemas, mjCoreSchema);
+    }
+
+    /** @deprecated Use {@link ResolveOperationSchema}. */
     public resolveOperationSchema(
         op: MJRemoteOperationEntity & { SchemaName?: string },
         entities: ReadonlyArray<RemoteOperationEntityDescriptor>,
         allSchemas: string[],
         mjCoreSchema: string = '__mj',
     ): string {
-        return resolveRemoteOperationSchema(op, entities, allSchemas, mjCoreSchema);
+        return this.ResolveOperationSchema(op, entities, allSchemas, mjCoreSchema);
     }
 
     /**
@@ -120,7 +146,7 @@ export class RemoteOperationGeneratorBase {
      * @param remoteOps All `MJ: Remote Operations` rows (any status; non-Active rows are skipped).
      * @param directory The target output directory (resolved from the `RemoteOperations` output config).
      */
-    public async generateRemoteOperations(remoteOps: MJRemoteOperationEntity[], directory: string): Promise<boolean> {
+    public async GenerateRemoteOperations(remoteOps: MJRemoteOperationEntity[], directory: string): Promise<boolean> {
         try {
             const filePath = path.join(directory, 'remote_operations.ts');
 
@@ -132,7 +158,7 @@ export class RemoteOperationGeneratorBase {
             const anyBody = active.some((o) => this.hasGeneratedBody(o));
             const header = this.buildFileHeader(active, anyBody);
             const typeDefs = this.collectTypeDefinitions(active);
-            const operations = active.map((o) => this.generateSingleOperation(o)).join('\n');
+            const operations = active.map((o) => this.GenerateSingleOperation(o)).join('\n');
 
             mkdirSync(directory, { recursive: true });
             fs.writeFileSync(filePath, header + typeDefs + operations + '\n');
@@ -141,6 +167,11 @@ export class RemoteOperationGeneratorBase {
             logError('Error generating remote operations', e);
             return false;
         }
+    }
+
+    /** @deprecated Use {@link GenerateRemoteOperations}. */
+    public async generateRemoteOperations(remoteOps: MJRemoteOperationEntity[], directory: string): Promise<boolean> {
+        return this.GenerateRemoteOperations(remoteOps, directory);
     }
 
     /** True when the row carries an approved, generated body (so the emitted class is complete + registered). */
@@ -303,7 +334,7 @@ export class RemoteOperationGeneratorBase {
 
         add('@memberjunction/core', ['BaseRemotableOperation']);
         if (anyBody) {
-            add('@memberjunction/core', ['IMetadataProvider', 'UserInfo', ...DEFAULT_REMOTE_OP_LIBRARY_ITEMS]);
+            add('@memberjunction/core', ['IMetadataProvider', 'RemoteOpServerContext', 'UserInfo', ...DEFAULT_REMOTE_OP_LIBRARY_ITEMS]);
             add('@memberjunction/global', ['RegisterClass']);
             for (const op of ops) {
                 if (this.hasGeneratedBody(op)) {
@@ -337,7 +368,7 @@ ${importLines}
     }
 
     /** Emits one operation: its TInput/TOutput type definitions (verbatim) followed by the class. */
-    public generateSingleOperation(op: MJRemoteOperationEntity): string {
+    public GenerateSingleOperation(op: MJRemoteOperationEntity): string {
         const className = this.operationClassName(op.OperationKey);
         const inputName = op.InputTypeName || 'unknown';
         const outputName = op.OutputTypeName || 'unknown';
@@ -359,7 +390,7 @@ ${jsdoc}
 export class ${className} extends BaseRemotableOperation<${inputName}, ${outputName}> {
 ${members}
 
-    protected async InternalExecute(input: ${inputName}, provider: IMetadataProvider, user: UserInfo): Promise<${outputName}> {
+    protected async InternalExecute(input: ${inputName}, provider: IMetadataProvider, user: UserInfo, context: RemoteOpServerContext): Promise<${outputName}> {
         ${body}
     }
 }
@@ -379,14 +410,30 @@ ${members}
 `;
     }
 
+    /** @deprecated Use {@link GenerateSingleOperation}. */
+    public generateSingleOperation(op: MJRemoteOperationEntity): string {
+        return this.GenerateSingleOperation(op);
+    }
+
     /** The readonly members common to every operation class, derived from the metadata columns. */
     protected buildMembers(op: MJRemoteOperationEntity): string {
         const execMode = op.ExecutionMode === 'LongRunning' ? "'LongRunning'" : "'Sync'";
         const scopeLine = op.RequiredScope ? `\n    public readonly RequiredScope = ${JSON.stringify(op.RequiredScope)};` : '';
+        const fingerprint = ComputeRemoteOperationContractFingerprint({
+            OperationKey: op.OperationKey,
+            ExecutionMode: op.ExecutionMode,
+            InputTypeName: op.InputTypeName,
+            InputTypeDefinition: op.InputTypeDefinition,
+            InputTypeIsArray: op.InputTypeIsArray,
+            OutputTypeName: op.OutputTypeName,
+            OutputTypeDefinition: op.OutputTypeDefinition,
+            OutputTypeIsArray: op.OutputTypeIsArray,
+        });
         return (
             `    public readonly OperationKey = ${JSON.stringify(op.OperationKey)};\n` +
             `    public readonly ExecutionMode = ${execMode} as const;${scopeLine}\n` +
-            `    public readonly RequiresSystemUser = ${op.RequiresSystemUser ? 'true' : 'false'};`
+            `    public readonly RequiresSystemUser = ${op.RequiresSystemUser ? 'true' : 'false'};\n` +
+            `    public readonly ContractFingerprint = ${JSON.stringify(fingerprint)};`
         );
     }
 }

@@ -1,5 +1,6 @@
 import { BaseInfo } from './baseInfo'
 import { EntityInfo } from './entityInfo'
+import { MetadataProviderFor } from './infoProviderResolution'
 import { IMetadataProvider } from './interfaces';
 
 
@@ -42,8 +43,9 @@ export class ApplicationSettingInfo extends BaseInfo {
      */
     __mj_UpdatedAt: Date = null
 
-    constructor (initData: any = null) {
+    constructor (initData: any = null, md: IMetadataProvider = null) {
         super()
+        this.SetOwningProvider(md)
         this.copyInitData(initData)
     }
 }
@@ -107,22 +109,39 @@ export class ApplicationEntityInfo extends BaseInfo {
      */
     EntityBaseTableCodeName: string = null
 
-    private _EntityInfo: EntityInfo = null
+    private static readonly skipInitKeys: ReadonlySet<string> = new Set<string>(['EntityInfo', '_EntityInfo']);
+
+    // Named without a matching getter (`ExplicitEntityInfo`) so `BaseInfo.toJSON()`
+    // skips it automatically and never embeds full `EntityInfo` trees in `AllApplications`.
+    private _explicitEntityInfo: EntityInfo | null = null;
+
     /**
      * Gets the full entity metadata for the entity linked to this application.
+     * Resolves live from the owning metadata provider when available so serialized
+     * metadata snapshots stay compact and never pin stale `EntityInfo` instances across
+     * reloads, while honoring any entity explicitly passed to {@link SetEntity}.
      * @returns {EntityInfo} The entity information object
      */
     public get EntityInfo(): EntityInfo {
-        return this._EntityInfo
+        if (this._explicitEntityInfo) {
+            return this._explicitEntityInfo;
+        }
+        return (this.EntityID ? MetadataProviderFor(this)?.EntityByID(this.EntityID) : undefined) ?? null;
     }
 
-    _setEntity(entity: EntityInfo) {
-        this._EntityInfo = entity
+    SetEntity(entity: EntityInfo | null) {
+        this._explicitEntityInfo = entity
     }
 
-    constructor (initData: any = null) {
+    /** @deprecated Use {@link SetEntity}. */
+    _setEntity(entity: EntityInfo | null) {
+        return this.SetEntity(entity);
+    }
+
+    constructor (initData: any = null, md: IMetadataProvider = null) {
         super()
-        this.copyInitData(initData)
+        this.SetOwningProvider(md)
+        this.copyInitData(initData, ApplicationEntityInfo.skipInitKeys)
     }
 }
 
@@ -233,44 +252,40 @@ export class ApplicationInfo extends BaseInfo {
     AutoUpdatePath: boolean = true;
 
 
-    private _ApplicationEntities: ApplicationEntityInfo[] = []
+    private _applicationEntities: ApplicationEntityInfo[] = []
     /**
      * Gets the list of entities that belong to this application with their display sequence.
      * @returns {ApplicationEntityInfo[]} Array of application entity mappings
      */
     public get ApplicationEntities(): ApplicationEntityInfo[] {
-        return this._ApplicationEntities;
+        return this._applicationEntities;
     } 
 
-    private _ApplicationSettings: ApplicationSettingInfo[] = []
+    private _applicationSettings: ApplicationSettingInfo[] = []
     /**
      * Gets the configuration settings for this application.
      * @returns {ApplicationSettingInfo[]} Array of key-value settings
      */
     public get ApplicationSettings(): ApplicationSettingInfo[] {
-        return this._ApplicationSettings;
+        return this._applicationSettings;
     }
 
     constructor (initData: any = null, md: IMetadataProvider) {
         super()
+        this.SetOwningProvider(md)
         this.copyInitData(initData)
         if (initData) {
             let ae = initData.ApplicationEntities || initData._ApplicationEntities;
             if (ae) {
-                this._ApplicationEntities = [];
+                this._applicationEntities = [];
                 for (let i = 0; i < ae.length; i++) {
-                    const aei = new ApplicationEntityInfo(ae[i])
-                    this._ApplicationEntities.push(aei)
-
-                    const match = md.EntityByID(ae[i].EntityID);
-                    if (match)
-                        aei._setEntity(match)
+                    this._applicationEntities.push(new ApplicationEntityInfo(ae[i], md));
                 }
             }
 
             let as = initData.ApplicationSettings || initData._ApplicationSettings;
             if (as)
-                this._ApplicationSettings = as.map(s => new ApplicationSettingInfo(s));
+                this._applicationSettings = as.map(s => new ApplicationSettingInfo(s, md));
         }
     }
 }

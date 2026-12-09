@@ -22,7 +22,7 @@
  * type at the boundary, which is where the compiler can still check the shape.
  */
 import type { ChatMessage, ChatTool, ChatToolCall, ChatToolChoice } from './chat.types';
-import { getToolResultBlocks } from './chat.types';
+import { GetToolResultBlocks } from './chat.types';
 
 /** A tool declaration in the OpenAI-compatible request body. */
 export interface OpenAICompatibleToolDeclaration {
@@ -92,7 +92,7 @@ export interface RawOpenAICompatibleToolCall {
 }
 
 /** Maps MJ tool declarations onto the request's `tools` array. */
-export function buildOpenAICompatibleTools(tools: ChatTool[]): OpenAICompatibleToolDeclaration[] {
+export function BuildOpenAICompatibleTools(tools: ChatTool[]): OpenAICompatibleToolDeclaration[] {
     return tools.map((tool) => ({
         type: 'function' as const,
         function: {
@@ -103,11 +103,21 @@ export function buildOpenAICompatibleTools(tools: ChatTool[]): OpenAICompatibleT
     }));
 }
 
+/** @deprecated Use {@link BuildOpenAICompatibleTools}. */
+export function buildOpenAICompatibleTools(tools: ChatTool[]): OpenAICompatibleToolDeclaration[] {
+    return BuildOpenAICompatibleTools(tools);
+}
+
 /** Maps the neutral {@link ChatToolChoice} onto the provider's `tool_choice`. */
-export function buildOpenAICompatibleToolChoice(choice: ChatToolChoice): OpenAICompatibleToolChoice {
+export function BuildOpenAICompatibleToolChoice(choice: ChatToolChoice): OpenAICompatibleToolChoice {
     return typeof choice === 'string'
         ? choice
         : { type: 'function' as const, function: { name: choice.name } };
+}
+
+/** @deprecated Use {@link BuildOpenAICompatibleToolChoice}. */
+export function buildOpenAICompatibleToolChoice(choice: ChatToolChoice): OpenAICompatibleToolChoice {
+    return BuildOpenAICompatibleToolChoice(choice);
 }
 
 /**
@@ -116,7 +126,7 @@ export function buildOpenAICompatibleToolChoice(choice: ChatToolChoice): OpenAIC
  * Round-tripping matters: without the assistant's `tool_calls`, the `tool` messages answering them
  * are orphaned and the provider rejects the conversation.
  */
-export function buildOpenAICompatibleToolCalls(toolCalls: ChatToolCall[]): OpenAICompatibleToolCall[] {
+export function BuildOpenAICompatibleToolCalls(toolCalls: ChatToolCall[]): OpenAICompatibleToolCall[] {
     return toolCalls.map((call) => ({
         id: call.id,
         type: 'function' as const,
@@ -127,17 +137,22 @@ export function buildOpenAICompatibleToolCalls(toolCalls: ChatToolCall[]): OpenA
     }));
 }
 
+/** @deprecated Use {@link BuildOpenAICompatibleToolCalls}. */
+export function buildOpenAICompatibleToolCalls(toolCalls: ChatToolCall[]): OpenAICompatibleToolCall[] {
+    return BuildOpenAICompatibleToolCalls(toolCalls);
+}
+
 /**
  * Expands one MJ `tool`-role message into the provider's per-result `tool` messages.
  *
  * Returns an empty array — and warns — for a tool turn carrying no result blocks, rather than
  * emitting a malformed message the provider would reject with an opaque error.
  */
-export function buildOpenAICompatibleToolResults(
+export function BuildOpenAICompatibleToolResults(
     message: ChatMessage,
     providerName: string
 ): OpenAICompatibleToolResultMessage[] {
-    const blocks = getToolResultBlocks(message.content);
+    const blocks = GetToolResultBlocks(message.content);
     if (blocks.length === 0) {
         console.warn(`${providerName}: a tool-role message carried no tool_result blocks; skipping it.`);
         return [];
@@ -151,6 +166,14 @@ export function buildOpenAICompatibleToolResults(
     }));
 }
 
+/** @deprecated Use {@link BuildOpenAICompatibleToolResults}. */
+export function buildOpenAICompatibleToolResults(
+    message: ChatMessage,
+    providerName: string
+): OpenAICompatibleToolResultMessage[] {
+    return BuildOpenAICompatibleToolResults(message, providerName);
+}
+
 /**
  * Normalizes raw response tool calls into {@link ChatToolCall}s with PARSED arguments.
  *
@@ -162,7 +185,7 @@ export function buildOpenAICompatibleToolResults(
  * @param providerName Used only in the warning, so a log line names the provider
  * @returns Normalized calls, or `undefined` when the model called nothing
  */
-export function extractOpenAICompatibleToolCalls(
+export function ExtractOpenAICompatibleToolCalls(
     toolCalls: RawOpenAICompatibleToolCall[] | undefined | null,
     providerName: string
 ): ChatToolCall[] | undefined {
@@ -191,4 +214,73 @@ export function extractOpenAICompatibleToolCalls(
         calls.push({ id: call.id ?? '', name, arguments: parsedArguments });
     }
     return calls.length > 0 ? calls : undefined;
+}
+
+/** What {@link ReadOpenAICompatibleToolCalls} found on a response. */
+export interface OpenAICompatibleToolCallReadout {
+    /** The normalized calls, or undefined when the model called nothing or a call was unreadable. */
+    Calls?: ChatToolCall[];
+    /**
+     * Set when a call's arguments were not a JSON object: what the model sent, clipped, for the
+     * caller to show it. The turn is then a malformed tool call — no call runs, none with `{}`.
+     */
+    Malformed?: string;
+}
+
+/** The longest argument preview a malformed-call description carries. */
+const MALFORMED_ARGUMENT_PREVIEW = 200;
+
+/** A call's arguments as an object, or undefined when they are not a JSON object. */
+function parseArgumentObject(raw: string | undefined): Record<string, unknown> | undefined {
+    try {
+        const parsed: unknown = JSON.parse(raw || '{}');
+        // Some endpoints send `null` for a call with no parameters; that is an empty argument set.
+        if (parsed === null) {
+            return {};
+        }
+        return typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Normalizes raw response tool calls, reporting a call whose arguments do not parse instead of
+ * running it with empty arguments — a tool run with `{}` fails for a reason the model cannot see.
+ * A driver reports {@link OpenAICompatibleToolCallReadout.Malformed} as a
+ * `malformed_tool_call` finish, which the agent loop answers with a corrective retry.
+ *
+ * Custom (non-function) tool types are skipped: they are not part of the neutral surface.
+ *
+ * @param toolCalls Raw calls from the response, if any
+ * @param providerName Used in the warning, so a log line names the provider
+ */
+export function ReadOpenAICompatibleToolCalls(
+    toolCalls: RawOpenAICompatibleToolCall[] | undefined | null,
+    providerName: string
+): OpenAICompatibleToolCallReadout {
+    const calls: ChatToolCall[] = [];
+    for (const call of toolCalls ?? []) {
+        const name = call.function?.name;
+        if ((call.type !== undefined && call.type !== 'function') || !name) {
+            continue;
+        }
+        const args = parseArgumentObject(call.function?.arguments);
+        if (!args) {
+            const raw = call.function?.arguments ?? '';
+            console.warn(`${providerName}: the arguments of tool call '${name}' are not a JSON object; reporting a malformed tool call.`);
+            const preview = raw.length > MALFORMED_ARGUMENT_PREVIEW ? `${raw.slice(0, MALFORMED_ARGUMENT_PREVIEW)}…` : raw;
+            return { Malformed: `The arguments of ${name} were not a JSON object: ${preview}` };
+        }
+        calls.push({ id: call.id ?? '', name, arguments: args });
+    }
+    return calls.length > 0 ? { Calls: calls } : {};
+}
+
+/** @deprecated Use {@link ExtractOpenAICompatibleToolCalls}. */
+export function extractOpenAICompatibleToolCalls(
+    toolCalls: RawOpenAICompatibleToolCall[] | undefined | null,
+    providerName: string
+): ChatToolCall[] | undefined {
+    return ExtractOpenAICompatibleToolCalls(toolCalls, providerName);
 }
