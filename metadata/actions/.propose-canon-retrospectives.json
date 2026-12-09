@@ -1,0 +1,150 @@
+[
+  {
+    "fields": {
+      "Name": "Propose Canon Retrospectives",
+      "Description": "Runs the D36 retrospective usage-driven proposer (Wave 7 Slice 7.2) for a target graph: proposes rewrites for retrieved-but-never-cited concepts, revisions for cited-and-corrected concepts, and new concept candidates from clusters of unanswered gap alerts. Ships OFF by default (canon.retrospective.enabled = false) and writes only Proposed rows through the ledger.",
+      "DriverClass": "Propose Canon Retrospectives",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-rotate-left",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Name or ID of the target Canon graph (caller must hold Use permission).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E31"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WindowDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Trailing lookback window in days (default 30).",
+            "IsRequired": false,
+            "DefaultValue": "30"
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E32"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinRetrievedWithoutCitation",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum retrieved/injected exposures with zero citations before proposing a rewrite (default 3).",
+            "IsRequired": false,
+            "DefaultValue": "3"
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E33"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MinGapClusterSize",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Minimum recurring gap-alert occurrences for a normalized term before proposing a new concept (default 2).",
+            "IsRequired": false,
+            "DefaultValue": "2"
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E34"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, reports candidate retrospective proposals without writing to the ledger (default false).",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E35"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Enabled",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether canon.retrospective.enabled was enabled on the host.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E36"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of retrospective proposals written to the ledger.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E37"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkippedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of candidates skipped due to D68 suppression, existing open proposals, or dry run.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E38"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OutcomesJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of per-candidate retrospective proposal outcomes.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E39"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E38C6D92-9E33-4F4C-AD75-3F801B2C4E30"
+    }
+  }
+]

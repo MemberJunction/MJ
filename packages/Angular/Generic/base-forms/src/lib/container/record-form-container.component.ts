@@ -14,7 +14,8 @@ import { FormToolbarConfig, DEFAULT_TOOLBAR_CONFIG } from '../types/toolbar-conf
 import { FormToolbarItemConfig, FormToolbarItemClickEventArgs } from '../types/form-toolbar-item';
 import { ResolveFormShowToolbar, ResolveFormToolbarConfig } from '../types/entity-form-config';
 import { FormNavigationEvent } from '../types/navigation-events';
-import { FormWidthMode, FormModeSwitch } from '../types/form-types';
+import { FormWidthMode, FormModeSwitch, FormContext } from '../types/form-types';
+import { FormStateService } from '../form-state.service';
 import { MjCollapsiblePanelComponent } from '../panel/collapsible-panel.component';
 import { SectionManagerItem, ChromeMembershipChange } from '../section-manager/section-manager.component';
 import {
@@ -51,6 +52,11 @@ import {
   FormRecordCommentsCoordinatorService,
   type FormCommentAnchorNavigationRequest,
 } from '../comments/form-record-comments-coordinator.service';
+import {
+  FormRecordMetadataOverridesCoordinatorService,
+  type DirectEditOverrideResolution,
+  type DirtyOverriddenFieldItem,
+} from '../metadata-overrides/form-record-metadata-overrides-coordinator.service';
 
 // Ensure built-in toolbar actions are never tree-shaken before ClassFactory registration
 const _BUILTIN_TOOLBAR_ACTIONS = [RecordLinksToolbarAction, RecordCommentsToolbarAction];
@@ -58,7 +64,7 @@ void _BUILTIN_TOOLBAR_ACTIONS;
 import type { FormChromeSpec } from '../chrome/form-chrome';
 import { FormChromeCoordinator } from '../chrome/form-chrome-coordinator.service';
 import { IsPhoneViewport, WatchPhoneViewport } from '../chrome/phone-viewport';
-import { ResolveFormChrome, OrderChromeGroups, OrderMoreSectionKeys, MoveChromeGroupInSectionOrder, OverlayChromeSectionOrder } from '../chrome/resolve-form-chrome';
+import { ResolveFormChrome, ResolveInitialChromeActiveGroupKey, OrderChromeGroups, OrderMoreSectionKeys, MoveChromeGroupInSectionOrder, OverlayChromeSectionOrder } from '../chrome/resolve-form-chrome';
 import { LoadFormChromeRules } from '../chrome/load-form-chrome-rules';
 import { MORE_SECTION_KEY, HumanizeEntityTitle, IsAlwaysMoreSection, IsDetailsSectionKey, DetailsCardEdges, ReplacedSectionChromeGroup, RailGroupSectionKeys, DefaultContributionChromeGroup, SectionDrawingAnyField } from '../chrome/form-chrome';
 import type { FormChromeGroup, FormChromePanelSnapshot } from '../chrome/form-chrome';
@@ -188,6 +194,7 @@ export interface VariantPickerItem {
     FormSectionIndicatorCoordinator,
     FormFieldEditCoordinator,
     FormRecordCommentsCoordinatorService,
+    FormRecordMetadataOverridesCoordinatorService,
   ],
 })
 export class MjRecordFormContainerComponent extends BaseAngularComponent implements AfterContentInit, DoCheck, OnDestroy  {
@@ -199,10 +206,22 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private sectionIndicators = inject(FormSectionIndicatorCoordinator);
   private slots = inject(FormSlotCoordinator);
   public readonly CommentsCoordinator = inject(FormRecordCommentsCoordinatorService);
+  public readonly MetadataOverridesCoordinator = inject(FormRecordMetadataOverridesCoordinatorService);
+  public PendingDirectEditOverrides: DirtyOverriddenFieldItem[] = [];
+  public DirectEditOverrideError: string | null = null;
+  public IsResolvingDirectEditOverride = false;
+  private registeredInterceptorForm: BaseFormComponent | null = null;
+  private readonly beforeSaveInterceptor = (): boolean => this.interceptBeforeSave();
+  private removeDirectEditEscapeListener: (() => void) | null = null;
   private panelAdmin = inject(FormPanelAdminService);
   private recordRefresh = inject(FormRecordRefreshCoordinator);
   private fieldEdits = inject(FormFieldEditCoordinator);
+  private formStateService = inject(FormStateService);
   private host = inject(ElementRef<HTMLElement>);
+  /** True once the user explicitly clicks a rail tab in this container session. */
+  private userSelectedActiveGroup = false;
+  /** Persisted active group restored from UserInfoEngine for saved records. */
+  private persistedActiveGroupKey: string | null = null;
   /** The placement dialog's unsaved panel, when this form is the dialog's preview. */
   private placementPreview = inject(FORM_PLACEMENT_PREVIEW, { optional: true });
   private compositionRegistry = inject(FormCompositionRegistry);
@@ -334,7 +353,18 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    * When provided, the container derives toolbar state from this reference and
    * handles Save/Cancel/Edit internally by calling its methods.
    */
-  @Input() FormComponent: BaseFormComponent | null = null;
+  private formComponentInput: BaseFormComponent | null = null;
+  @Input()
+  public get FormComponent(): BaseFormComponent | null {
+    return this.formComponentInput;
+  }
+  public set FormComponent(value: BaseFormComponent | null) {
+    if (this.formComponentInput === value) {
+      return;
+    }
+    this.formComponentInput = value;
+    this.syncBeforeSaveInterceptor(value);
+  }
 
   // ---- Fallback Inputs (used when FormComponent is NOT provided) ----
 
@@ -352,7 +382,14 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   @Input() ToolbarConfig: FormToolbarConfig = DEFAULT_TOOLBAR_CONFIG;
   @Input() RegisteredToolbarItems: FormToolbarItemConfig[] = [];
   @Input() ToolbarItemOverrides: ReadonlyMap<string, Partial<FormToolbarItemConfig>> | null = null;
-  @Input() WidthMode: FormWidthMode = 'centered';
+  private widthModeInput: FormWidthMode | null = null;
+  @Input()
+  set WidthMode(value: FormWidthMode) {
+    this.widthModeInput = value;
+  }
+  get WidthMode(): FormWidthMode {
+    return this.widthModeInput ?? 'centered';
+  }
 
   /**
    * Variants available for this entity record. When more than one variant is
@@ -529,7 +566,18 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     if (this.Fc?.getFormWidthMode) {
       return this.Fc.getFormWidthMode();
     }
-    return this.WidthMode;
+    const entityName = this.EffectiveEntityInfo?.Name;
+    if (entityName && this.formStateService.HasExplicitWidthMode(entityName)) {
+      return this.formStateService.GetWidthMode(entityName);
+    }
+    return this.EffectiveEntityInfo?.ConfigurationObject?.UI?.Form?.DefaultWidthMode
+      ?? this.Fc?.DefaultWidthMode
+      ?? this.widthModeInput
+      ?? 'centered';
+  }
+
+  get EffectiveFormContext(): FormContext | undefined {
+    return this.Fc?.formContext;
   }
 
   /**
@@ -899,6 +947,13 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     });
 
     this.restoreChromePrefs();
+    const stateEntityName = this.EffectiveEntityInfo?.Name;
+    if (stateEntityName) {
+      this.formStateService.Provider = this.ProviderToUse;
+      this.formStateService.GetState$(stateEntityName)
+        .pipe(takeUntil(this.destroy$))
+        .subscribe(() => this.cdr.markForCheck());
+    }
     this.scheduleChromeResolve();
     this.stopWatchingPhoneViewport = WatchPhoneViewport(() => {
       this.SectionSheetOpen = false;
@@ -969,6 +1024,8 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   ngOnDestroy(): void {
     this.destroyed = true;
+    this.syncBeforeSaveInterceptor(null);
+    this.detachDirectEditEscapeListener();
     this.stopWatchingPhoneViewport?.();
     this.stopWatchingPhoneViewport = null;
     this.destroyToolbarActions();
@@ -1104,6 +1161,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     const before = new BeforeSectionActivateEventArgs(groupKey);
     this.BeforeSectionActivate.emit(before);
     if (before.Cancel) return;
+    this.userSelectedActiveGroup = true;
     const previous = this.chrome.ActiveGroupKey;
     this.chrome.SetActiveGroup(groupKey);
     this.expandActiveGroupSections(groupKey);
@@ -1561,14 +1619,21 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private ensureActiveGroupVisible(): void {
     const firstClass = this.ChromeFirstClassGroups;
     const moreItems = this.ChromeMoreItems;
-    const active = this.chrome.ActiveGroupKey;
-    if (active && moreItems.some((item) => item.Key === active)) {
+    const nextKey = ResolveInitialChromeActiveGroupKey({
+      Groups: firstClass,
+      MoreSectionKeys: moreItems.map((item) => item.Key),
+      IsSaved: this.EffectiveRecord?.IsSaved,
+      PersistedActiveGroupKey: this.persistedActiveGroupKey,
+      UnsavedLeadGroupKey: this.EffectiveRecord?.IsSaved ? null : this.unsavedLeadGroupKey(),
+      CurrentActiveGroupKey: this.chrome.ActiveGroupKey,
+      UserSelectedActiveGroup: this.userSelectedActiveGroup,
+    });
+    if (nextKey && moreItems.some((item) => item.Key === nextKey)) {
       this.chrome.MoreExpanded = true;
-      return;
     }
-    if (active && firstClass.some((g) => g.Key === active)) return;
-    const next = firstClass[0] ?? moreItems[0];
-    if (next) this.chrome.SetActiveGroup(next.Key);
+    if (nextKey && nextKey !== this.chrome.ActiveGroupKey) {
+      this.chrome.SetActiveGroup(nextKey);
+    }
   }
 
   private groupMatchesSearch(group: FormChromeGroup, filter: string): boolean {
@@ -1665,11 +1730,14 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     const detailsOrder = new Map<string, number>();
     // A bare strip that replaces blocks shows only on the tab it belongs to. It is hidden by
     // its own style because it lives in another component's view, out of this one's CSS.
+    // Header slot panels stay persistently visible above .mj-forms-layout-row across rail switches.
     host.querySelectorAll('[data-bare-section-key]').forEach((node: Element) => {
+      if (node.closest('[data-form-slot="header"]')) return;
       const key = node.getAttribute('data-bare-section-key') ?? '';
       (node as HTMLElement).style.display = !key || this.isChromeKeyVisible(key, 'default', claimed) ? '' : 'none';
     });
     host.querySelectorAll('mj-collapsible-panel').forEach((node: Element) => {
+      if (node.closest('[data-form-slot="header"]')) return;
       const key = node.getAttribute('data-section-key') ?? '';
       const variant = node.getAttribute('data-variant') ?? 'default';
       const visible = this.isChromeKeyVisible(key, variant, claimed);
@@ -1918,6 +1986,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     if (!host) return [];
     const out: FormChromePanelSnapshot[] = [];
     host.querySelectorAll('mj-collapsible-panel').forEach((node: Element) => {
+      if (node.closest('[data-form-slot="header"]')) return;
       const sectionKey = node.getAttribute('data-section-key') ?? '';
       if (!sectionKey) return;
       if (node.classList.contains('mj-panel-empty')) return;
@@ -1931,7 +2000,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     });
     // A bare strip that replaces blocks belongs to their tab. It draws no collapsible panel, so
     // it marks itself; counted here, it keeps a tab whose every block it replaced.
+    // Header slot panels are persistent above the layout row and never belong to a rail tab.
     host.querySelectorAll('[data-bare-section-key]').forEach((node: Element) => {
+      if (node.closest('[data-form-slot="header"]')) return;
       const sectionKey = node.getAttribute('data-bare-section-key') ?? '';
       if (!sectionKey) return;
       out.push({ SectionKey: sectionKey, SectionName: node.getAttribute('data-bare-title') || sectionKey, Variant: 'default' });
@@ -1996,11 +2067,15 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private restoreChromePrefs(): void {
     if (ShouldPersistChromeActiveGroup(this.EffectiveRecord?.IsSaved)) {
       const group = UserInfoEngine.Instance.GetSetting(this.chromePrefKey('activeGroup'));
-      if (group) this.chrome.ActiveGroupKey = group;
+      if (group) {
+        this.persistedActiveGroupKey = group;
+        this.chrome.ActiveGroupKey = group;
+      }
     } else {
       // A new record has no stored position to restore, so without this it opens on the lead
       // group -- which is usually a summary, and a summary of a record with no data is a page of
       // blanks. A contribution can opt out of that by declaring `leadsWhenUnsaved`.
+      this.persistedActiveGroupKey = null;
       const lead = this.unsavedLeadGroupKey();
       if (lead) this.chrome.ActiveGroupKey = lead;
     }
@@ -2211,6 +2286,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
   private async prewarmRecordComments(record: BaseEntity): Promise<void> {
     if (!record?.IsSaved || !record.EntityInfo) return;
+    void this.MetadataOverridesCoordinator.LoadForRecord(record, this.ProviderToUse);
     await this.CommentsCoordinator.LoadForRecord(record, this.ProviderToUse);
     if (this.destroyed) return;
     const actions = this.ensureToolbarActions();
@@ -2707,10 +2783,214 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     }
   }
 
+  /** True when the current user can update/layer all pending direct-edit overrides. */
+  public get CanDirectEditUpdateOverride(): boolean {
+    return this.MetadataOverridesCoordinator.CanResolveDirectEdit(
+      this.PendingDirectEditOverrides,
+      'update-override',
+    );
+  }
+
+  /** True when the current user can delete/disable all pending direct-edit overrides. */
+  public get CanDirectEditRemoveOverride(): boolean {
+    return this.MetadataOverridesCoordinator.CanResolveDirectEdit(
+      this.PendingDirectEditOverrides,
+      'remove-override',
+    );
+  }
+
   /**
-   * Save: delegate to FormComponent if available, otherwise re-emit.
+   * Save: validates first and enforces the Decision 3 direct-edit prompt when a user modifies
+   * a field governed by an active Metadata Override (both full-page and overlay forms).
    */
   async OnSaveRequested(): Promise<void> {
+    if (this.Fc?.SaveRecord) {
+      // BaseFormComponent.SaveRecord validates first, then invokes this.beforeSaveInterceptor
+      // before InternalSaveRecord — ensuring invalid records never prompt or mutate overrides.
+      await this.executeRecordSave();
+      return;
+    }
+
+    // Standalone container mode (no FormComponent): validate record before opening Decision 3 modal.
+    const record = this.EffectiveRecord;
+    if (record?.IsSaved && !this.MetadataOverridesCoordinator.IsApplyingOverrideSave) {
+      const validation = typeof record.ValidateAsync === 'function'
+        ? await record.ValidateAsync()
+        : typeof record.Validate === 'function'
+          ? record.Validate()
+          : { Success: true };
+      if (!validation.Success) {
+        this.SaveRequested.emit();
+        return;
+      }
+      if (this.interceptBeforeSave()) {
+        return;
+      }
+    }
+    await this.executeRecordSave();
+  }
+
+  /**
+   * Applies the admin's chosen Decision 3 resolution ('update-override' or 'remove-override')
+   * after validating the target record, then saves the record inside the anti-loop guard.
+   */
+  async OnResolveDirectEditOverride(resolution: DirectEditOverrideResolution): Promise<void> {
+    const record = this.EffectiveRecord;
+    if (!record || this.PendingDirectEditOverrides.length === 0 || this.IsResolvingDirectEditOverride) {
+      return;
+    }
+
+    this.IsResolvingDirectEditOverride = true;
+    this.DirectEditOverrideError = null;
+    this.cdr.markForCheck();
+    try {
+      // Validate the target record BEFORE mutating any Metadata Override rows so failed validation
+      // never leaves override state mutated while the target record remains unsaved.
+      const validation = this.Fc?.ValidateAsync
+        ? await this.Fc.ValidateAsync()
+        : typeof record.ValidateAsync === 'function'
+          ? await record.ValidateAsync()
+          : typeof record.Validate === 'function'
+            ? record.Validate()
+            : { Success: true, Errors: [] };
+      if (!validation.Success) {
+        const firstError = Array.isArray(validation.Errors) && validation.Errors.length > 0
+          ? validation.Errors[0].Message
+          : 'Please resolve record validation errors before updating Metadata Overrides.';
+        this.DirectEditOverrideError = firstError;
+        this.cdr.markForCheck();
+        return;
+      }
+
+      const result = await this.MetadataOverridesCoordinator.ApplyDirectEditResolution(
+        record,
+        this.PendingDirectEditOverrides,
+        resolution,
+      );
+      if (!result.Success) {
+        this.DirectEditOverrideError = result.Message;
+        this.cdr.markForCheck();
+        return;
+      }
+
+      const saved = await this.MetadataOverridesCoordinator.RunInsideOverrideApplyGuard(() =>
+        this.executeRecordSave(),
+      );
+      if (!saved) {
+        this.DirectEditOverrideError =
+          record.LatestResult?.CompleteMessage ||
+          record.LatestResult?.Message ||
+          'Failed saving the target record. Review validation errors and try again.';
+        this.cdr.markForCheck();
+        return;
+      }
+
+      this.clearDirectEditPrompt();
+    } finally {
+      this.IsResolvingDirectEditOverride = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Allows a user with target-record edit permission (but without Metadata Override management
+   * permission) to acknowledge the override notice and proceed with saving the record instead
+   * of being dead-ended by disabled buttons.
+   */
+  async OnSaveDirectEditWithoutOverrideChange(): Promise<void> {
+    const record = this.EffectiveRecord;
+    if (!record || this.PendingDirectEditOverrides.length === 0 || this.IsResolvingDirectEditOverride) {
+      return;
+    }
+
+    this.IsResolvingDirectEditOverride = true;
+    this.DirectEditOverrideError = null;
+    this.cdr.markForCheck();
+    try {
+      const saved = await this.MetadataOverridesCoordinator.RunInsideOverrideApplyGuard(() =>
+        this.executeRecordSave(),
+      );
+      if (!saved) {
+        this.DirectEditOverrideError =
+          record.LatestResult?.CompleteMessage ||
+          record.LatestResult?.Message ||
+          'Failed saving the target record.';
+        this.cdr.markForCheck();
+        return;
+      }
+      this.clearDirectEditPrompt();
+    } finally {
+      this.IsResolvingDirectEditOverride = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Dismisses the Decision 3 direct-edit override prompt without saving. */
+  OnCancelDirectEditOverride(): void {
+    if (this.IsResolvingDirectEditOverride) {
+      return;
+    }
+    this.clearDirectEditPrompt();
+  }
+
+  private interceptBeforeSave(): boolean {
+    if (this.MetadataOverridesCoordinator.IsApplyingOverrideSave || !this.EffectiveRecord?.IsSaved) {
+      return false;
+    }
+    const dirtyOverridden = this.MetadataOverridesCoordinator.FindDirtyOverriddenFields(this.EffectiveRecord);
+    if (dirtyOverridden.length === 0) {
+      return false;
+    }
+    this.PendingDirectEditOverrides = dirtyOverridden;
+    this.DirectEditOverrideError = null;
+    this.attachDirectEditEscapeListener();
+    this.cdr.markForCheck();
+    return true;
+  }
+
+  private clearDirectEditPrompt(): void {
+    this.PendingDirectEditOverrides = [];
+    this.DirectEditOverrideError = null;
+    this.detachDirectEditEscapeListener();
+    this.cdr.markForCheck();
+  }
+
+  private syncBeforeSaveInterceptor(form: BaseFormComponent | null): void {
+    if (this.registeredInterceptorForm && typeof this.registeredInterceptorForm.ClearBeforeSaveInterceptor === 'function') {
+      this.registeredInterceptorForm.ClearBeforeSaveInterceptor(this.beforeSaveInterceptor);
+    }
+    this.registeredInterceptorForm = form;
+    if (form && typeof form.RegisterBeforeSaveInterceptor === 'function') {
+      form.RegisterBeforeSaveInterceptor(this.beforeSaveInterceptor);
+    }
+  }
+
+  private attachDirectEditEscapeListener(): void {
+    this.detachDirectEditEscapeListener();
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const onKeydown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && this.PendingDirectEditOverrides.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.OnCancelDirectEditOverride();
+      }
+    };
+    window.addEventListener('keydown', onKeydown, true);
+    this.removeDirectEditEscapeListener = () => {
+      window.removeEventListener('keydown', onKeydown, true);
+    };
+  }
+
+  private detachDirectEditEscapeListener(): void {
+    if (this.removeDirectEditEscapeListener) {
+      this.removeDirectEditEscapeListener();
+      this.removeDirectEditEscapeListener = null;
+    }
+  }
+
+  private async executeRecordSave(): Promise<boolean> {
     if (this.Fc?.SaveRecord) {
       // Mark as saving to prevent double-click
       this.IsSaving = true;
@@ -2718,12 +2998,16 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
       try {
         this.lastLocalSaveAt = Date.now();
-        await this.Fc.SaveRecord(true);
+        const saved = await this.Fc.SaveRecord(true);
+        if (!saved) {
+          return false;
+        }
         this.lastLocalSaveAt = Date.now();
         this.recordRefresh.ClearAllConflicts();
 
         // After successful save, refresh version count badge and record changes drawer
         this.refreshAfterSave();
+        return true;
       } finally {
         this.lastLocalSaveAt = Date.now();
         // Use microtask timing to avoid ExpressionChangedAfterItHasBeenCheckedError
@@ -2735,6 +3019,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       }
     } else {
       this.SaveRequested.emit();
+      return true;
     }
   }
 
@@ -2745,6 +3030,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    */
   private refreshAfterSave(): void {
     const record = this.EffectiveRecord;
+    if (record?.IsSaved && this.MetadataOverridesCoordinator.IsLoaded) {
+      void this.MetadataOverridesCoordinator.LoadForRecord(record, this.ProviderToUse, true);
+    }
     if (record?.IsSaved && this.CommentsCoordinator.IsLoaded) {
       void this.CommentsCoordinator.LoadForRecord(record, this.ProviderToUse, true);
     }
@@ -3942,7 +4230,11 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       this.Fc.setFormWidthMode(mode);
       this.cdr.markForCheck();
     } else {
-      this.WidthMode = mode;
+      const entityName = this.EffectiveEntityInfo?.Name;
+      if (entityName) {
+        this.formStateService.SetWidthMode(entityName, mode);
+      }
+      this.widthModeInput = mode;
       this.cdr.markForCheck();
     }
   }

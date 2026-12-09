@@ -1,12 +1,18 @@
 import { describe, it, expect, vi } from 'vitest';
-import type {
-  MJAIPromptEntityExtended,
-  MJAIModelEntityExtended,
+import {
   MJAIPromptRunEntityExtended,
-  AIPromptParams,
-  AIModelSelectionInfo,
+  type MJAIPromptEntityExtended,
+  type MJAIModelEntityExtended,
+  type AIPromptParams,
+  type AIModelSelectionInfo,
 } from '@memberjunction/ai-core-plus';
-import type { IMetadataProvider } from '@memberjunction/core';
+import {
+  EntityInfo,
+  EntitySaveOptions,
+  UserInfo,
+  type IEntityDataProvider,
+  type IMetadataProvider,
+} from '@memberjunction/core';
 import { BaseModelRunner } from '../BaseModelRunner';
 
 class FakePromptRun {
@@ -51,6 +57,9 @@ class FakePromptRun {
   NewRecord(): boolean {
     this.ID = `fake-pr-${++FakePromptRun.seq}`;
     return true;
+  }
+  GetFieldByName(): null {
+    return null;
   }
   async Save(): Promise<boolean> {
     this.saveCount++;
@@ -464,14 +473,285 @@ describe('BaseModelRunner run record lifecycle', () => {
 
     expect(saveOrder).toEqual(['parent:start', 'parent:end', 'child:start', 'child:end']);
   });
+
+  it('removes prompt runs deterministically as soon as their INSERT settles (including failed INSERTs) without evicting concurrent in-flight runs', async () => {
+    const runner = new TestModelRunner();
+    const prompt = createMockPrompt();
+    const model = createMockModel();
+
+    // 1. Both succeeding and failing INSERTs clean themselves up to 0 once settled (even without FlushPendingSaves)
+    let callIdx = 0;
+    const settlingProvider: IMetadataProvider = {
+      GetEntityObject: vi.fn(async () => {
+        const idx = callIdx++;
+        const run = new FakePromptRun();
+        const baseSave = run.Save.bind(run);
+        run.Save = async () => {
+          if (idx % 2 === 1) {
+            return false; // failed INSERT (IsSaved remains false)
+          }
+          const ok = await baseSave();
+          (run as Record<string, unknown>)['IsSaved'] = ok;
+          return ok;
+        };
+        return run as unknown;
+      }),
+    } as unknown as IMetadataProvider;
+
+    for (let i = 0; i < 50; i++) {
+      await runner.invokeCreateRunRecord(prompt, model, { prompt, provider: settlingProvider }, new Date());
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    expect(runner.TrackedPromptRunCount).toBe(0);
+
+    // 2. Genuinely concurrent in-flight parent runs (>256) are all retained until settled, then drop to 0
+    const resolvers: Array<(ok: boolean) => void> = [];
+    const concurrentProvider: IMetadataProvider = {
+      GetEntityObject: vi.fn(async () => {
+        const run = new FakePromptRun();
+        run.Save = () => new Promise<boolean>((resolve) => resolvers.push(resolve));
+        return run as unknown;
+      }),
+    } as unknown as IMetadataProvider;
+
+    for (let i = 0; i < 300; i++) {
+      await runner.invokeCreateRunRecord(prompt, model, { prompt, provider: concurrentProvider }, new Date());
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(resolvers).toHaveLength(300);
+    expect(runner.TrackedPromptRunCount).toBe(300);
+
+    for (const resolve of resolvers) {
+      resolve(true);
+    }
+    await new Promise((r) => setTimeout(r, 10));
+    expect(runner.TrackedPromptRunCount).toBe(0);
+  });
+
+  describe('FinalizeRunRecord dirty baseline restoration with real MJAIPromptRunEntityExtended (P2)', () => {
+    const createPromptRunEntityInfo = (): EntityInfo =>
+      new EntityInfo({
+        ID: '7c1c98d0-3978-4ce8-8e3f-c90301e59767',
+        Name: 'MJ: AI Prompt Runs',
+        SchemaName: '__mj',
+        BaseTable: 'AIPromptRun',
+        BaseView: 'vwAIPromptRuns',
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
+        TrackRecordChanges: false,
+        EntityPermissions: [
+          {
+            ID: 'ep-1',
+            EntityID: '7c1c98d0-3978-4ce8-8e3f-c90301e59767',
+            RoleID: 'role-admin-1',
+            CanCreate: true,
+            CanRead: true,
+            CanUpdate: true,
+            CanDelete: true,
+          },
+        ],
+        EntityFields: [
+          { ID: 'f-1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, AllowsNull: false, AllowUpdateAPI: false, Sequence: 1 },
+          { ID: 'f-2', Name: 'PromptID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true, Sequence: 2 },
+          { ID: 'f-3', Name: 'ModelID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true, Sequence: 3 },
+          { ID: 'f-4', Name: 'VendorID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true, Sequence: 4 },
+          { ID: 'f-5', Name: 'AgentID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true, Sequence: 5 },
+          { ID: 'f-6', Name: 'Status', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, Sequence: 6 },
+          { ID: 'f-7', Name: 'Success', Type: 'bit', AllowsNull: true, AllowUpdateAPI: true, Sequence: 7 },
+          { ID: 'f-8', Name: 'Cancelled', Type: 'bit', AllowsNull: true, AllowUpdateAPI: true, Sequence: 8 },
+          { ID: 'f-9', Name: 'CacheHit', Type: 'bit', AllowsNull: true, AllowUpdateAPI: true, Sequence: 9 },
+          { ID: 'f-10', Name: 'WasSelectedResult', Type: 'bit', AllowsNull: true, AllowUpdateAPI: true, Sequence: 10 },
+          { ID: 'f-11', Name: 'RunAt', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: true, Sequence: 11 },
+          { ID: 'f-12', Name: 'CompletedAt', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: true, Sequence: 12 },
+          { ID: 'f-13', Name: 'ExecutionTimeMS', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 13 },
+          { ID: 'f-14', Name: 'OriginalModelID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true, Sequence: 14 },
+          { ID: 'f-15', Name: 'OriginalRequestStartTime', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: true, Sequence: 15 },
+          { ID: 'f-16', Name: 'FailoverAttempts', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 16 },
+          { ID: 'f-17', Name: 'FailoverErrors', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, Sequence: 17 },
+          { ID: 'f-18', Name: 'FailoverDurations', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, Sequence: 18 },
+          { ID: 'f-19', Name: 'TotalFailoverDuration', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 19 },
+          { ID: 'f-20', Name: 'ParentID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true, Sequence: 20 },
+          { ID: 'f-21', Name: 'RerunFromPromptRunID', Type: 'uniqueidentifier', AllowsNull: true, AllowUpdateAPI: true, Sequence: 21 },
+          { ID: 'f-22', Name: 'TokensPrompt', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 22 },
+          { ID: 'f-23', Name: 'TokensCompletion', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 23 },
+          { ID: 'f-24', Name: 'TokensUsed', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 24 },
+          { ID: 'f-25', Name: 'TokensCacheRead', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 25 },
+          { ID: 'f-26', Name: 'TokensCacheWrite', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 26 },
+          { ID: 'f-27', Name: 'TokensPromptRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 27 },
+          { ID: 'f-28', Name: 'TokensCompletionRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 28 },
+          { ID: 'f-29', Name: 'TokensUsedRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 29 },
+          { ID: 'f-30', Name: 'TokensCacheReadRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 30 },
+          { ID: 'f-31', Name: 'TokensCacheWriteRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 31 },
+          { ID: 'f-32', Name: 'Cost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 32 },
+          { ID: 'f-33', Name: 'DescendantCost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 33 },
+          { ID: 'f-34', Name: 'TotalCost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 34 },
+          { ID: 'f-35', Name: 'Result', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, Sequence: 35 },
+          { ID: 'f-36', Name: 'RunType', Type: 'nvarchar', AllowsNull: true, AllowUpdateAPI: true, Sequence: 36 },
+          { ID: 'f-37', Name: '__mj_CreatedAt', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: false, Sequence: 37 },
+          { ID: 'f-38', Name: '__mj_UpdatedAt', Type: 'datetimeoffset', AllowsNull: true, AllowUpdateAPI: false, Sequence: 38 },
+        ],
+      });
+
+    /**
+     * Real MJAIPromptRunEntityExtended subclass mirroring MJAIPromptRunEntityServer.Save's exact
+     * entry-time ShouldCalculateCost() guard (MJAIPromptRunEntityServer.server.ts:216,251-283).
+     */
+    class CostCalculatingPromptRunEntity extends MJAIPromptRunEntityExtended {
+      public readonly CostChecks: Array<{ SaveIndex: number; ShouldCalculate: boolean; CompletedAtDirty: boolean }> = [];
+      public SaveAttempts = 0;
+
+      public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const idx = ++this.SaveAttempts;
+        const completedAtField = this.GetFieldByName('CompletedAt');
+        const completedAtDirty = Boolean(completedAtField?.Dirty);
+        const shouldCalculate =
+          Boolean(this.CompletedAt) &&
+          (!this.IsSaved || completedAtDirty) &&
+          !(this.Cost != null && this.Cost > 0) &&
+          ((this.TokensUsed ?? 0) > 0 || (this.TokensPrompt ?? 0) > 0 || (this.TokensCompletion ?? 0) > 0) &&
+          Boolean(this.ModelID && this.VendorID);
+
+        this.CostChecks.push({ SaveIndex: idx, ShouldCalculate: shouldCalculate, CompletedAtDirty: completedAtDirty });
+        if (shouldCalculate) {
+          this.Cost = ((this.TokensPrompt ?? 0) * 0.000001) + ((this.TokensCompletion ?? 0) * 0.000002);
+          this.TotalCost = this.Cost + (this.DescendantCost ?? 0);
+        }
+        return super.Save(options);
+      }
+    }
+
+    const createRealPromptRunHarness = (insertPause?: Promise<void>) => {
+      const entityInfo = createPromptRunEntityInfo();
+      const savedRows: Array<Record<string, unknown>> = [];
+      let providerSaveCount = 0;
+      const fakeUser = new UserInfo(undefined, {
+        ID: '00000000-0000-4000-8000-000000000001',
+        Name: 'TestUser',
+        Type: 'Owner',
+        UserRoles: [{ RoleID: 'role-admin-1', Role: 'Administrator' }],
+      });
+
+      const dataProvider = {
+        Save: vi.fn(async (entity: CostCalculatingPromptRunEntity) => {
+          providerSaveCount++;
+          // Window (a): pause BEFORE reading fields for GenerateSaveSQL (simulating an async global PreSave hook).
+          if (providerSaveCount === 1 && insertPause) {
+            await insertPause;
+          }
+          const snapshot: Record<string, unknown> = {};
+          for (const field of entity.Fields) {
+            snapshot[field.Name] = field.Value;
+          }
+          const now = new Date('2026-12-03T12:00:01.000Z');
+          snapshot['__mj_CreatedAt'] = snapshot['__mj_CreatedAt'] ?? now;
+          snapshot['__mj_UpdatedAt'] = now;
+          savedRows.push({ ...snapshot });
+          // Mirrors DatabaseProviderBase.Save under saveReturnMode: 'datestamps_only' returning a __mj_preMerged row
+          return { ...snapshot, __mj_preMerged: true };
+        }),
+        Delete: vi.fn(async () => true),
+        Load: vi.fn(async () => ({})),
+      } as unknown as IEntityDataProvider;
+
+      const run = new CostCalculatingPromptRunEntity(entityInfo, dataProvider);
+      run.ContextCurrentUser = fakeUser;
+      const provider: IMetadataProvider = {
+        GetEntityObject: vi.fn(async () => run),
+      } as unknown as IMetadataProvider;
+
+      return { run, provider, savedRows };
+    };
+
+    it('window (a): restores CompletedAt dirty state after __mj_preMerged INSERT so UPDATE calculates Cost, while leaving unchanged fields clean', async () => {
+      let releasePreSavePause!: () => void;
+      const insertPause = new Promise<void>((resolve) => {
+        releasePreSavePause = resolve;
+      });
+      const { run, provider, savedRows } = createRealPromptRunHarness(insertPause);
+      const runner = new TestModelRunner();
+      const prompt = createMockPrompt({ ID: '11111111-1111-4111-8111-111111111111' });
+      const model = createMockModel({ ID: '22222222-2222-4222-8222-222222222222' });
+      const vendorId = '33333333-3333-4333-8333-333333333333';
+
+      await runner.invokeCreateRunRecord(prompt, model, { prompt, provider }, new Date('2026-12-03T12:00:00Z'), vendorId);
+      // Wait one microtask so INSERT has entered Save() (evaluating ShouldCalculateCost() === false) and paused at insertPause
+      await new Promise((r) => setTimeout(r, 0));
+      expect(run.CostChecks).toEqual([{ SaveIndex: 1, ShouldCalculate: false, CompletedAtDirty: false }]);
+
+      // Finalize in window (a) while INSERT is paused before field capture; PromptID/ModelID/VendorID stay unchanged
+      const endTime = new Date('2026-12-03T12:00:02Z');
+      await runner.invokeFinalizeRunRecord(run, true, endTime, 2000, (r) => {
+        r.TokensPrompt = 1000;
+        r.TokensCompletion = 500;
+        r.TokensUsed = 1500;
+        r.Result = 'window-a-result';
+      });
+
+      const promptIdField = run.GetFieldByName('PromptID')!;
+      const modelIdField = run.GetFieldByName('ModelID')!;
+      const promptIdRestoreSpy = vi.spyOn(promptIdField, 'RestoreOldValue');
+      const modelIdRestoreSpy = vi.spyOn(modelIdField, 'RestoreOldValue');
+
+      releasePreSavePause();
+      await runner.FlushPendingSaves();
+
+      // INSERT evaluated ShouldCalculateCost() = false (CompletedAt was null on entry), then __mj_preMerged settled it clean;
+      // UPDATE restored OldValue, saw CompletedAt.Dirty === true, and calculated Cost & TotalCost!
+      expect(run.SaveAttempts).toBe(2);
+      expect(run.CostChecks[1]).toEqual({ SaveIndex: 2, ShouldCalculate: true, CompletedAtDirty: true });
+      expect(savedRows[1]['Cost']).toBeCloseTo(0.002, 10);
+      expect(savedRows[1]['TotalCost']).toBeCloseTo(0.002, 10);
+      expect(run.Cost).toBeCloseTo(0.002, 10);
+      expect(run.TotalCost).toBeCloseTo(0.002, 10);
+
+      // Unchanged fields must never be dirtied or have RestoreOldValue invoked
+      expect(promptIdRestoreSpy).not.toHaveBeenCalled();
+      expect(modelIdRestoreSpy).not.toHaveBeenCalled();
+      expect(promptIdField.Dirty).toBe(false);
+      expect(modelIdField.Dirty).toBe(false);
+    });
+
+    it('negative case: when INSERT already settled before FinalizeRunRecord, RestoreOldValue is not called and cost still calculates on UPDATE', async () => {
+      const { run, provider, savedRows } = createRealPromptRunHarness();
+      const runner = new TestModelRunner();
+      const prompt = createMockPrompt({ ID: '11111111-1111-4111-8111-111111111112' });
+      const model = createMockModel({ ID: '22222222-2222-4222-8222-222222222223' });
+      const vendorId = '33333333-3333-4333-8333-333333333334';
+
+      await runner.invokeCreateRunRecord(prompt, model, { prompt, provider }, new Date('2026-12-03T12:00:00Z'), vendorId);
+      // Let the INSERT finish completely BEFORE FinalizeRunRecord runs
+      await runner.FlushPendingSaves();
+      expect(run.SaveAttempts).toBe(1);
+      expect(run.IsSaved).toBe(true);
+
+      const completedAtRestoreSpy = vi.spyOn(run.GetFieldByName('CompletedAt')!, 'RestoreOldValue');
+      const tokensRestoreSpy = vi.spyOn(run.GetFieldByName('TokensPrompt')!, 'RestoreOldValue');
+
+      await runner.invokeFinalizeRunRecord(run, true, new Date('2026-12-03T12:00:05Z'), 5000, (r) => {
+        r.TokensPrompt = 2000;
+        r.TokensCompletion = 1000;
+        r.TokensUsed = 3000;
+        r.Result = 'settled-before-finalize';
+      });
+      await runner.FlushPendingSaves();
+
+      expect(completedAtRestoreSpy).not.toHaveBeenCalled();
+      expect(tokensRestoreSpy).not.toHaveBeenCalled();
+      expect(run.SaveAttempts).toBe(2);
+      expect(run.CostChecks[1]).toEqual({ SaveIndex: 2, ShouldCalculate: true, CompletedAtDirty: true });
+      expect(savedRows[1]['Cost']).toBeCloseTo(0.004, 10);
+      expect(savedRows[1]['TotalCost']).toBeCloseTo(0.004, 10);
+    });
+  });
 });
 
 /** The prompt-run members FinalizeRunRecord's cost handling reads and writes, plus the save it queues. */
-type CostColumns = Pick<MJAIPromptRunEntityExtended, 'ID' | 'Cost' | 'DescendantCost' | 'TotalCost' | 'Save'>;
+type CostColumns = Pick<MJAIPromptRunEntityExtended, 'ID' | 'Cost' | 'DescendantCost' | 'TotalCost' | 'Save' | 'GetFieldByName'>;
 
 /** A run's cost columns as its INSERT's reload leaves them: NULL, because nothing has set them. */
 function reloadedCostColumns(id: string): CostColumns {
-  return { ID: id, Cost: null, DescendantCost: null, TotalCost: null, Save: async () => true };
+  return { ID: id, Cost: null, DescendantCost: null, TotalCost: null, Save: async () => true, GetFieldByName: () => null };
 }
 
 /** The seam onto the full prompt-run entity FinalizeRunRecord takes. */

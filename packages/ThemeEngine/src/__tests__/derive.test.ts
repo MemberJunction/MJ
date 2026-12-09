@@ -89,6 +89,25 @@ describe('derive() reproduces MJ defaults within tolerance', () => {
     expect(t.tokens.dark['--mj-status-error-text']).toBe('#fca5a5');
     expect(t.tokens.dark['--mj-status-info-text']).toBe('#93c5fd');
   });
+
+  it('on-colors and status hover fills match _tokens.scss in both modes (MJ#3372)', () => {
+    // _tokens.scss: on-colors are neutral-900 except light on-primary (white); status hover fills
+    // step lighter (400 light, 300 dark) so the dark label stays legible.
+    const neutral900 = t.primitives['--mj-color-neutral-900'];
+    expect(t.tokens.light['--mj-brand-on-primary']).toBe(t.primitives['--mj-color-neutral-0']);
+    expect(t.tokens.dark['--mj-brand-on-primary']).toBe(neutral900);
+    for (const mode of ['light', 'dark'] as const) {
+      for (const status of ['success', 'warning', 'error', 'info']) {
+        expect(t.tokens[mode][`--mj-status-on-${status}`], `${mode} on-${status}`).toBe(neutral900);
+      }
+    }
+    expect(t.tokens.light['--mj-status-success-hover']).toBe('#4ade80');
+    expect(t.tokens.light['--mj-status-warning-hover']).toBe('#fbbf24');
+    expect(t.tokens.light['--mj-status-error-hover']).toBe('#f87171');
+    expect(t.tokens.dark['--mj-status-success-hover']).toBe('#86efac');
+    expect(t.tokens.dark['--mj-status-warning-hover']).toBe('#fcd34d');
+    expect(t.tokens.dark['--mj-status-error-hover']).toBe('#fca5a5');
+  });
 });
 
 describe('derived extras', () => {
@@ -104,7 +123,30 @@ describe('derived extras', () => {
     expect(t.overlayVars['--mj-shadow-brand-sm']).toContain('rgba(');
     expect(t.overlayVars['--mj-radius-md']).toBe('8px');
     expect(t.overlayVars['--mj-radius-sm']).toBe('4px');
-    expect(t.overlayVars['--mj-font-family']).toContain('Inter');
+    expect(t.overlayVars['--mj-font-family']).toContain('Montserrat');
+    // Unset fontFamilyDisplay is omitted from overlayVars so container-scoped --mj-font-family
+    // overrides flow into headings, while resolved seeds still carry the body font fallback.
+    expect(t.overlayVars['--mj-font-family-display']).toBeUndefined();
+    expect(t.seeds.fontFamilyDisplay).toBe(t.overlayVars['--mj-font-family']);
+    expect(emitOverlayCss('default', t)).not.toContain('--mj-font-family-display:');
+  });
+
+  it('allows overriding fontFamilyDisplay independently of fontFamily', () => {
+    const custom = derive({
+      ...MJ_DEFAULT_SEEDS,
+      fontFamilyDisplay: "'Space Grotesk', 'Montserrat', sans-serif",
+    });
+    expect(custom.overlayVars['--mj-font-family']).toContain('Montserrat');
+    expect(custom.overlayVars['--mj-font-family-display']).toBe("'Space Grotesk', 'Montserrat', sans-serif");
+    expect(emitOverlayCss('custom', custom)).toContain("--mj-font-family-display: 'Space Grotesk', 'Montserrat', sans-serif;");
+  });
+
+  it('follows custom fontFamily for headings when fontFamilyDisplay is unset and merged with MJ_DEFAULT_SEEDS', () => {
+    const georgia = "'Georgia', 'Times New Roman', serif";
+    const derived = derive({ ...MJ_DEFAULT_SEEDS, fontFamily: georgia });
+    expect(derived.overlayVars['--mj-font-family']).toBe(georgia);
+    expect(derived.overlayVars['--mj-font-family-display']).toBeUndefined();
+    expect(derived.seeds.fontFamilyDisplay).toBe(georgia);
   });
 
   it('respects the shape (radius) seed', () => {
@@ -181,11 +223,34 @@ describe('contrast validation', () => {
     expect(report.light.every((c) => c.passes)).toBe(true);
   });
 
-  it("flags MJ's known dark primary-hover gap and suggests a working clamp", () => {
-    // Real finding: dark mode lightens the primary on hover to brand-300, and white
-    // (on-primary) over it is only ~2.63:1 — under the 3:1 UI bar. The validator must
-    // catch it and propose a clamp that actually clears the threshold.
-    const hover = report.dark.find((c) => c.name === 'text-on-primary (hover)');
+  it('passes every dark-mode pair for the MJ default theme', () => {
+    const failing = report.dark.filter((c) => !c.passes).map((c) => `${c.name} (${c.ratio}:1)`);
+    expect(failing).toEqual([]);
+  });
+
+  it('measures every filled-button label at the 4.5:1 normal-text bar, at rest, hover and active (MJ#3372)', () => {
+    // A 14px semibold button label is not WCAG "large text", so 3:1 is the wrong bar. The old
+    // 3:1 check let dark primary (white on brand-400, 3.23:1) pass and never looked at status fills.
+    const labelPairs = [
+      'text-on-primary', 'text-on-primary (hover)', 'text-on-primary (active)',
+      'text-on-success', 'text-on-success (hover)',
+      'text-on-warning', 'text-on-warning (hover)',
+      'text-on-error', 'text-on-error (hover)', 'text-on-info',
+    ];
+    for (const mode of ['light', 'dark'] as const) {
+      for (const name of labelPairs) {
+        const check = report[mode].find((c) => c.name === name);
+        expect(check, `${mode} ${name}`).toBeDefined();
+        expect(check?.required, `${mode} ${name}`).toBe(4.5);
+        expect(check?.passes, `${mode} ${name} (${check?.ratio}:1)`).toBe(true);
+      }
+    }
+  });
+
+  it('suggests a working clamp when an on-color pair fails', () => {
+    // White over a brand-300-like fill (the pre-MJ#3372 dark hover) is ~2.6:1.
+    const tokens = { ...derived.tokens.dark, '--mj-brand-on-primary': '#ffffff', '--mj-brand-primary-hover': '#4dabd5' };
+    const hover = CheckDerivedThemeContrast(tokens, tokens).dark.find((c) => c.name === 'text-on-primary (hover)');
     expect(hover?.passes).toBe(false);
     expect(hover?.suggestion?.hex).toMatch(/^#[0-9a-f]{6}$/);
     expect(contrastRatio(hover!.fg, hover!.suggestion!.hex)).toBeGreaterThanOrEqual(hover!.required);

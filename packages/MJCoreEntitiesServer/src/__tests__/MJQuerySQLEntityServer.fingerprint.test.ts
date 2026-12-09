@@ -20,6 +20,7 @@ const h = vi.hoisted(() => {
         public SQL = 'SELECT 1';
         public Name = 'Members';
         public static IsSaveInProgress(): boolean { return state.saveInProgress; }
+        public static async RecordMissingApprovedFingerprintIfNeededAsync(): Promise<void> {}
         public Load(id: string) { return state.load(id); }
         public RestampDefinitionFingerprintAsync() { return state.restamp(); }
         public RerunExtraction(...args: unknown[]) { return state.rerun(...args); }
@@ -36,6 +37,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         public async GetEntityObject(): Promise<unknown> {
             return new h.StubQuery();
         }
+        /** The parent's stored approval, read before a dialect edit (Finding 70): not Approved, so nothing to record. */
+        public async RunView(): Promise<unknown> {
+            return { Success: true, Results: [{ Status: 'Pending', ApprovedFingerprint: null }], ErrorMessage: '' };
+        }
     }
     return { ...actual, DatabaseProviderBase, LogError: vi.fn(), LogStatus: vi.fn() };
 });
@@ -50,6 +55,10 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         public SQL = 'SELECT 1';
         public ContextCurrentUser = { ID: 'user-1' };
         public ProviderToUse: unknown = null;
+        /** The stored row a delete reads its parent from (Finding 70). */
+        public get RunViewProviderToUse() {
+            return { RunView: async () => ({ Success: true, Results: [{ QueryID: this.QueryID, SQLDialectID: this.SQLDialectID, SQL: this.SQL }], ErrorMessage: '' }) };
+        }
         public async Save(): Promise<boolean> { return h.state.rowSaves; }
         public async Delete(): Promise<boolean> { return h.state.rowSaves; }
     }

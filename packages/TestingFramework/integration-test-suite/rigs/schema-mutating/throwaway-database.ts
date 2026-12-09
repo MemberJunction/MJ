@@ -226,14 +226,50 @@ export class ThrowawayDatabase {
         }
     }
 
-    /** `mj migrate`, `mj sync push --dir=metadata`, then one CodeGen run — the state CI tests against. */
+    /** `mj migrate`, provision bypass login, `mj sync push --dir=metadata`, then one CodeGen run — the state CI tests against. */
     public async Bootstrap(): Promise<void> {
         this.RequireSuccess(await this.RunCli('migrate', ['migrate']));
+        await this.ensureBypassCodeGenUser();
         const push = await this.RunCli('sync-push', ['sync', 'push', '--dir=metadata', '--ci']);
         // Restore before checking the push, so a failed push does not leave metadata/ dirty either.
         await this.restoreSyncWriteBack();
         this.RequireSuccess(push);
         this.RequireSuccess(await this.RunCodeGen('bootstrap'));
+    }
+
+    private cliUser: string | null = null;
+    private cliPassword: string | null = null;
+
+    /**
+     * With `rlsEnforcement.mode = 'sensitive'` enabled by default, `mj sync push` and `mj codegen`
+     * refuse to run as SQL Server's `sa`/`dbo` (which cannot join `[mj_rls_bypass]`). When the rig
+     * was given `sa`, provision a dedicated non-dbo `mj_rls_codegen` login/user in `db_owner` +
+     * `mj_rls_bypass` on this throwaway database and use it for subsequent CLI runs (while keeping
+     * `this.server.User` (`sa`) for `withMaster` `CREATE`/`DROP DATABASE`).
+     */
+    private async ensureBypassCodeGenUser(): Promise<void> {
+        if (this.server.CodeGenUser.toLowerCase() !== 'sa' && this.server.User.toLowerCase() !== 'sa') {
+            return;
+        }
+        const bypassUser = 'mj_rls_codegen';
+        const bypassPass = 'MjCodegen!RigP@ss1';
+        await this.withMaster(async master => {
+            await master.request().batch(
+                `IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'${bypassUser}')
+                     CREATE LOGIN [${bypassUser}] WITH PASSWORD = N'${bypassPass}', CHECK_POLICY = OFF;`
+            );
+        });
+        await this.Exec(
+            `IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'${bypassUser}')
+                 CREATE USER [${bypassUser}] FOR LOGIN [${bypassUser}];
+             ALTER ROLE [db_owner] ADD MEMBER [${bypassUser}];
+             IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
+                 ALTER ROLE [mj_rls_bypass] ADD MEMBER [${bypassUser}];`
+        );
+        this.cliUser = bypassUser;
+        this.cliPassword = bypassPass;
+        this.server.CodeGenUser = bypassUser;
+        this.server.CodeGenPassword = bypassPass;
     }
 
     /**
@@ -367,8 +403,8 @@ export class ThrowawayDatabase {
             DB_HOST: this.server.Host,
             DB_PORT: String(this.server.Port),
             DB_DATABASE: this.Name,
-            DB_USERNAME: this.server.User,
-            DB_PASSWORD: this.server.Password,
+            DB_USERNAME: this.cliUser ?? this.server.User,
+            DB_PASSWORD: this.cliPassword ?? this.server.Password,
             CODEGEN_DB_USERNAME: this.server.CodeGenUser,
             CODEGEN_DB_PASSWORD: this.server.CodeGenPassword,
             DB_TRUST_SERVER_CERTIFICATE: this.server.TrustServerCertificate ? 'true' : 'false',

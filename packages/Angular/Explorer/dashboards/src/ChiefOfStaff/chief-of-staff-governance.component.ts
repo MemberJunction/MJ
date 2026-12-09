@@ -1,12 +1,43 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
-import { CompositeKey } from '@memberjunction/core';
-import { MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, RunView } from '@memberjunction/core';
+import {
+    MJAIAgentEntity,
+    MJAIAgentPermissionEntity,
+    MJAIAgentPersonaEntity,
+    MJAIAgentPersonaEntity_IAIAgentPersonaStyleOverride,
+    MJAIAgentRequestEntity,
+    MJAIAgentUserPolicyCommunicationChannelEntity,
+    MJAIAgentUserPolicyEntity,
+    MJAIPersonaEntity,
+    MJUserRoutineEntity,
+} from '@memberjunction/core-entities';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import {
+    BuildUpdatedAgentUserPolicySettingsBag,
+    GroupAgentUserPolicySettings,
+    IsAgentUserPolicySettingCustomized,
+    ResolveEffectiveAgentUserPolicySettings,
+    ValidateAgentUserPolicySettingsUpdate,
+    type AgentUserPolicySettingDefinition,
+    type AgentUserPolicySettingsGroup,
+    type AgentUserPolicySettingsSchema,
+    type AgentUserPolicySettingValue,
+    type AgentUserPolicyStandardFieldKey,
+} from '@memberjunction/ai-core-plus';
+import {
+    AgentWorkspaceSubTab,
     BuildPolicyDraftFromEntity,
-    CHIEF_OF_STAFF_AGENT_NAME,
     ChiefOfStaffPage,
+    EvaluateInstructionsOverrideSize,
+    HasVisibleChannelPolicyFields,
+    HasVisibleGuardrailPolicyFields,
+    INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD,
+    InstructionsOverrideSizeReport,
+    IsApprovalRequest,
+    IsSpentOneShotRoutine,
+    IsStandardPolicyFieldVisible,
+    MyAgentsDashboardPreferences,
     PolicyCalendarChannelModeValue,
     PolicyCoordinationModeValue,
     PolicyDataAccessModeValue,
@@ -14,13 +45,47 @@ import {
     PolicyMessagingChannelModeValue,
     PolicyPhoneChannelModeValue,
     PolicyStatusValue,
+    SelectableGovernanceAgent,
 } from './chief-of-staff-agent-context';
+import {
+    BuildAllowInboxOrganizationFromChannelRows,
+    BuildUntrustedSendersDraftFromChannelRows,
+    INBOUND_UNTRUSTED_CHANNELS,
+    LoadPolicyChannelRowsForPolicy,
+    PersistUntrustedSenderChannelPolicies,
+    UNTRUSTED_SENDERS_POLICY_OPTIONS,
+    type UntrustedSendersPolicyDraft,
+} from './chief-of-staff-channel-policy';
 import { BaseChiefOfStaffPage } from './chief-of-staff-page-base';
 
+export type AgentDetailSubTab = AgentWorkspaceSubTab;
+
+export interface PolicySizeAuditRow {
+    PolicyID: string;
+    UserName: string;
+    Status: PolicyStatusValue;
+    Length: number;
+    ExceedsThreshold: boolean;
+}
+
+export interface ShareRoleOption {
+    ID: string;
+    Name: string;
+}
+
 /**
- * The Chief of Staff application's Governance page: edits the user's
- * `MJ: AI Agent User Policies` record (autonomy, channels, approval guardrails and standing
- * instructions) as a draft, saved explicitly.
+ * The My Agents application's "Agents" Master-Detail workspace (`ChiefOfStaffGovernance` driver
+ * class retained so saved tabs and deep links continue resolving cleanly).
+ *
+ * Left rail: searchable roster partitioned into `My Agents` (user-owned derived instances) and
+ * `Shared` (shared derived instances + runnable platform catalog agents).
+ *
+ * Right pane: agent hero card (`Make Default Chat Agent`, `Make Primary`, `Personalize` /
+ * `+ Create My Own Instance`) + 4 accessible sub-tabs:
+ * 1. Approvals & Wakes (scoped to SelectedAgentID)
+ * 2. Persona & Instructions (inline editor for owned instances, read-only summary for Shared)
+ * 3. Governance Policy (`MJ: AI Agent User Policies` editor with ancestor ceiling banner)
+ * 4. Sharing (2x2 RBAC visibility + `MJ: AI Agent Permissions` role grant management)
  */
 @RegisterClass(BaseResourceComponent, 'ChiefOfStaffGovernance')
 @Component({
@@ -33,8 +98,49 @@ import { BaseChiefOfStaffPage } from './chief-of-staff-page-base';
 export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
     protected readonly Page: ChiefOfStaffPage = 'governance';
 
+    // ── Master-Detail Roster & Sub-Tab State ─────────────────────────────────────────────
+    public RosterSearchText = '';
+    public ActiveSubTab: AgentDetailSubTab = 'activity';
+    public ShowFiredRoutines = false;
+    /** On mobile/tablet (<= 900px), toggles between the full-width Roster list and the Agent Detail pane. */
+    public MobileShowingDetail = false;
+
+    // ── Hero quick actions state ─────────────────────────────────────────────────────────
+    public IsUpdatingPrimary = false;
+
+    // ── Inline Persona & Instructions state (owned derived instances) ────────────────────
+    public ActivePersonas: MJAIPersonaEntity[] = [];
+    public DraftPersonaId: string | null = null;
+    public DraftTone = '';
+    public DraftSpeakingStyle = '';
+    public DraftAdditionalInstructions = '';
+    public PersonaDirty = false;
+    public IsSavingPersona = false;
+    public ConfirmArchiveOpen = false;
+    public IsArchivingAgent = false;
+
+    // ── Governance Policy state ──────────────────────────────────────────────────────────
     public IsSavingPolicy = false;
     public PolicyDirty = false;
+    public PolicySettingValidationErrors: Record<string, string> = {};
+    public PolicyChannelRows: MJAIAgentUserPolicyCommunicationChannelEntity[] = [];
+    public DraftUntrustedSenders: UntrustedSendersPolicyDraft = BuildUntrustedSendersDraftFromChannelRows([]);
+    public DraftAllowInboxOrganization = false;
+    public readonly InboundUntrustedChannels = INBOUND_UNTRUSTED_CHANNELS;
+    public readonly UntrustedSendersOptions = UNTRUSTED_SENDERS_POLICY_OPTIONS;
+    public readonly InstructionsWarningThreshold = INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD;
+    public AdminPolicySizeRows: PolicySizeAuditRow[] = [];
+    public IsLoadingPolicySizeAudit = false;
+
+    // ── Sharing (`MJ: AI Agent Permissions`) state ───────────────────────────────────────
+    public AgentPermissions: MJAIAgentPermissionEntity[] = [];
+    public IsLoadingPermissions = false;
+    public IsSavingPermission = false;
+    public BusyPermissionId: string | null = null;
+    public SelectedShareRoleId = '';
+    public ShareGrantCanView = true;
+    public ShareGrantCanRun = true;
+    public ShareGrantCanInstantiate = false;
 
     public readonly StatusOptions: readonly PolicyStatusValue[] = ['Active', 'Paused', 'Disabled'];
     public readonly CoordinationModeOptions: readonly {
@@ -104,21 +210,775 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         { Value: 'Enabled', Label: 'Enabled' },
     ];
 
-    /** A reload replaces the draft with the saved policy. */
+    // ── Roster Filtering & Persisted Left-Rail Preferences ───────────────────────────────
+
+    public get MyAgentsSectionExpanded(): boolean {
+        if (this.RosterSearchText?.trim()) {
+            return true;
+        }
+        return this.effectiveDashboardPrefs.myAgentsExpanded;
+    }
+
+    public get SharedSectionExpanded(): boolean {
+        if (this.RosterSearchText?.trim()) {
+            return true;
+        }
+        return this.effectiveDashboardPrefs.sharedExpanded;
+    }
+
+    public get ShowSystemAndDemo(): boolean {
+        return this.effectiveDashboardPrefs.showSystemAndDemo;
+    }
+
+    public get HiddenSystemAndDemoCount(): number {
+        return this.SharedCatalogAgents.filter((a) => Boolean(a.IsSystemOrDemo)).length;
+    }
+
+    public get FilteredMyOwnedAgents(): SelectableGovernanceAgent[] {
+        return this.filterRosterList(this.MyOwnedAgents);
+    }
+
+    /**
+     * Shared agents visible in the left rail: hides `IsSystemOrDemo` items by default unless the
+     * user toggled "Show System & Demo" ON (or unless that agent is currently selected or the
+     * user's Default Chat Agent).
+     */
+    public get VisibleSharedAgents(): SelectableGovernanceAgent[] {
+        const showAll = this.ShowSystemAndDemo;
+        return this.SharedCatalogAgents.filter((agent) => {
+            if (showAll || !agent.IsSystemOrDemo) {
+                return true;
+            }
+            return this.IsRosterAgentSelected(agent.ID) || this.IsDefaultChatAgent(agent.ID);
+        });
+    }
+
+    public get FilteredSharedAgents(): SelectableGovernanceAgent[] {
+        return this.filterRosterList(this.VisibleSharedAgents);
+    }
+
+    /**
+     * Shared agents that stay pinned and visible even while the `Shared` section is collapsed
+     * (when a shared agent is currently selected or set as the user's Default Chat Agent).
+     */
+    public get PinnedCollapsedSharedAgents(): SelectableGovernanceAgent[] {
+        if (this.SharedSectionExpanded) {
+            return [];
+        }
+        return this.SharedCatalogAgents.filter(
+            (a) => this.IsRosterAgentSelected(a.ID) || this.IsDefaultChatAgent(a.ID),
+        );
+    }
+
+    public ToggleMyAgentsSection(): void {
+        const next = !this.effectiveDashboardPrefs.myAgentsExpanded;
+        this.persistDashboardPreferences({ myAgentsExpanded: next });
+        this.cdr.markForCheck();
+    }
+
+    public ToggleSharedSection(): void {
+        const next = !this.effectiveDashboardPrefs.sharedExpanded;
+        this.persistDashboardPreferences({ sharedExpanded: next });
+        this.cdr.markForCheck();
+    }
+
+    public ToggleShowSystemAndDemo(event?: Event): void {
+        event?.stopPropagation();
+        const next = !this.effectiveDashboardPrefs.showSystemAndDemo;
+        this.persistDashboardPreferences({ showSystemAndDemo: next });
+        this.cdr.markForCheck();
+    }
+
+    public CanCreateInstanceFromSharedRosterItem(agent: SelectableGovernanceAgent): boolean {
+        if (agent.InstantiationMode !== 'Optional' && agent.InstantiationMode !== 'Required') {
+            return false;
+        }
+        const entity = this.GetAgentById(agent.ID);
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!entity || !user) {
+            return false;
+        }
+        return typeof this.aiEngine.CanUserInstantiateAgentSync === 'function'
+            ? this.aiEngine.CanUserInstantiateAgentSync(entity, user)
+            : true;
+    }
+
+    public OnRosterPersonalizeClick(agent: SelectableGovernanceAgent, event: Event): void {
+        event.stopPropagation();
+        const entity = this.GetAgentById(agent.ID);
+        if (entity) {
+            this.OpenEditInstanceModal(entity);
+        }
+    }
+
+    public OnRosterCreateFromTemplateClick(agent: SelectableGovernanceAgent, event: Event): void {
+        event.stopPropagation();
+        this.OpenCreateInstanceModal(agent.ID);
+    }
+
+    private filterRosterList(list: SelectableGovernanceAgent[]): SelectableGovernanceAgent[] {
+        const q = this.RosterSearchText?.trim().toLowerCase() ?? '';
+        if (!q) {
+            return list;
+        }
+        return list.filter(
+            (a) =>
+                a.Name.toLowerCase().includes(q) ||
+                (a.BaseAgentName ?? '').toLowerCase().includes(q) ||
+                (a.Category ?? '').toLowerCase().includes(q) ||
+                (a.Description ?? '').toLowerCase().includes(q),
+        );
+    }
+
+    protected override OnDashboardPreferencesLoaded(prefs: MyAgentsDashboardPreferences): void {
+        if (prefs.activeAgentSubTab && this.ActiveSubTab !== prefs.activeAgentSubTab) {
+            this.ActiveSubTab = prefs.activeAgentSubTab;
+            if (prefs.activeAgentSubTab === 'sharing' && this.SelectedAgentID) {
+                void this.LoadAgentPermissions();
+            }
+        }
+    }
+
+    public OnRosterSearchInput(event: Event): void {
+        if (event.target instanceof HTMLInputElement) {
+            this.RosterSearchText = event.target.value;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public IsRosterAgentSelected(agentId: string): boolean {
+        return Boolean(this.SelectedAgentID && UUIDsEqual(this.SelectedAgentID, agentId));
+    }
+
+    protected override OnPageInit(): void {
+        const params = this.GetQueryParams();
+        if (params['agent'] || params['agentId']) {
+            this.MobileShowingDetail = true;
+        }
+    }
+
+    protected override OnQueryParamsChanged(
+        params: Record<string, string>,
+        source: 'popstate' | 'deeplink',
+    ): void {
+        super.OnQueryParamsChanged(params, source);
+        if (params['agent'] || params['agentId']) {
+            this.MobileShowingDetail = true;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public SelectRosterAgent(agent: SelectableGovernanceAgent): void {
+        this.MobileShowingDetail = true;
+        this.OnSelectedAgentChange(agent.ID);
+        this.cdr.markForCheck();
+    }
+
+    public ShowMobileRoster(): void {
+        this.MobileShowingDetail = false;
+        this.cdr.markForCheck();
+    }
+
+    public override async OnInstanceSaved(
+        savedAgent: Parameters<BaseChiefOfStaffPage['OnInstanceSaved']>[0],
+    ): Promise<void> {
+        this.MobileShowingDetail = true;
+        await super.OnInstanceSaved(savedAgent);
+    }
+
+    public override async OnInstanceArchived(): Promise<void> {
+        this.MobileShowingDetail = false;
+        await super.OnInstanceArchived();
+    }
+
+    public SetActiveSubTab(tab: AgentDetailSubTab): void {
+        if (this.ActiveSubTab === tab) {
+            return;
+        }
+        this.ActiveSubTab = tab;
+        this.persistDashboardPreferences({ activeAgentSubTab: tab });
+        if (tab === 'sharing') {
+            void this.LoadAgentPermissions();
+        }
+        this.cdr.markForCheck();
+    }
+
+    // ── Selected Agent Identity & Capabilities ───────────────────────────────────────────
+
+    public get IsSelectedAgentOwnedDerived(): boolean {
+        return this.SelectedDerivedAgentEntity !== null;
+    }
+
+    public get CanDeriveSelectedSharedAgent(): boolean {
+        const entity = this.SelectedAgentEntity;
+        if (!entity || this.IsSelectedAgentOwnedDerived) {
+            return false;
+        }
+        if (entity.InstantiationMode !== 'Optional' && entity.InstantiationMode !== 'Required') {
+            return false;
+        }
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!user) {
+            return false;
+        }
+        return typeof this.aiEngine.CanUserInstantiateAgentSync === 'function'
+            ? this.aiEngine.CanUserInstantiateAgentSync(entity, user)
+            : true;
+    }
+
+    public get CanSetSelectedAsDefaultChatAgent(): boolean {
+        const entity = this.SelectedAgentEntity;
+        if (!this.SelectedAgentID || !entity) {
+            return false;
+        }
+        if (entity.Status !== 'Active' || entity.InstantiationMode === 'Required') {
+            return false;
+        }
+        return !this.IsDefaultChatAgent(this.SelectedAgentID);
+    }
+
+    public get SelectedAgentKindLabel(): string {
+        const baseName = this.GetAgentBaseLineageById(this.SelectedAgentID);
+        if (this.IsSelectedAgentOwnedDerived) {
+            return baseName ? `My Agent · Inherits ${baseName}` : 'My Agent · Personal Instance';
+        }
+        if (baseName) {
+            return `Shared · Inherits ${baseName}`;
+        }
+        return 'Shared · Platform Agent';
+    }
+
+    /** Root-to-leaf inheritance chain labels (e.g. "Chief of Staff -> Pepper") for derived agents. */
+    public get SelectedAgentInheritanceChainLabel(): string | null {
+        const entity = this.SelectedAgentEntity;
+        if (!entity?.BaseAgentID) {
+            return null;
+        }
+        try {
+            const chain = this.aiEngine.GetAgentInheritanceChain(entity.ID);
+            if (chain.length > 1) {
+                return chain.map((a) => a.Name).join(' → ');
+            }
+        } catch {
+            // Fall back to direct base name
+        }
+        const baseName = this.GetAgentBaseLineageById(entity.ID);
+        return baseName ? `${baseName} → ${entity.Name}` : null;
+    }
+
+    public get SelectedAgentResolvedPersonaName(): string {
+        if (!this.DraftPersonaId) {
+            return 'Inherited / Default Voice';
+        }
+        const match = this.ActivePersonas.find((p) => UUIDsEqual(p.ID, this.DraftPersonaId));
+        return match?.Name ?? 'Custom Voice';
+    }
+
+    public get SelectedAgentVisibilitySummary(): {
+        Variant: 'private' | 'shared' | 'catalog';
+        Title: string;
+        Description: string;
+    } {
+        const entity = this.SelectedAgentEntity;
+        if (!entity?.BaseAgentID) {
+            return {
+                Variant: 'catalog',
+                Title: 'Shared Platform Catalog',
+                Description:
+                    this.AgentPermissions.length > 0
+                        ? `Root platform agent scoped by ${this.AgentPermissions.length} explicit permission rule(s).`
+                        : 'Root platform catalog agent available to authenticated users across your workspace.',
+            };
+        }
+        if (this.AgentPermissions.length === 0) {
+            return {
+                Variant: 'private',
+                Title: 'Private — Only You',
+                Description:
+                    'Derived instances with zero permission rows are private to their owner. Grant a role below to share this instance into teammates’ Shared section.',
+            };
+        }
+        return {
+            Variant: 'shared',
+            Title: `Shared (${this.AgentPermissions.length} ${this.AgentPermissions.length === 1 ? 'grant' : 'grants'})`,
+            Description:
+                'Users matching the role or user grants below can see or run this derived instance (subject to ancestor CanRun permissions).',
+        };
+    }
+
+    public get AvailableRolesToShare(): ShareRoleOption[] {
+        const roles = this.ProviderToUse?.Roles ?? [];
+        const existingRoleIds = new Set(
+            this.AgentPermissions.map((p) => p.RoleID?.toLowerCase()).filter((id): id is string => Boolean(id)),
+        );
+        return roles
+            .filter((r) => Boolean(r.ID && r.Name) && !existingRoleIds.has(r.ID.toLowerCase()))
+            .map((r) => ({ ID: r.ID, Name: r.Name }))
+            .sort((a, b) => a.Name.localeCompare(b.Name));
+    }
+
+    public get RecentResolvedRequests(): MJAIAgentRequestEntity[] {
+        return this.Requests.filter((r) => r.Status !== 'Requested' && IsApprovalRequest(r)).slice(0, 8);
+    }
+
+    public get FiredRoutineCount(): number {
+        return this.Routines.filter((r) => IsSpentOneShotRoutine(r)).length;
+    }
+
+    public get VisibleAgentRoutines(): MJUserRoutineEntity[] {
+        return this.ShowFiredRoutines ? this.SortedRoutines : this.UpcomingRoutines;
+    }
+
+    public ToggleShowFiredRoutines(): void {
+        this.ShowFiredRoutines = !this.ShowFiredRoutines;
+        this.cdr.markForCheck();
+    }
+
+    // ── Hero Actions ─────────────────────────────────────────────────────────────────────
+
+    public async SetSelectedAsDefaultChatAgent(): Promise<void> {
+        if (!this.SelectedAgentID) {
+            return;
+        }
+        await this.SetDefaultChatAgent(this.SelectedAgentID);
+    }
+
+    public async ResetDefaultChatAgentToSage(): Promise<void> {
+        await this.SetDefaultChatAgent(null);
+    }
+
+    public async MakeSelectedAgentPrimary(): Promise<void> {
+        const derived = this.SelectedDerivedAgentEntity;
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!derived || !user || derived.IsPrimaryInstance || this.IsUpdatingPrimary) {
+            return;
+        }
+        this.IsUpdatingPrimary = true;
+        this.cdr.markForCheck();
+        try {
+            const entity = await this.ProviderToUse.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', user);
+            const loaded = await entity.InnerLoad(CompositeKey.FromID(derived.ID));
+            if (!loaded) {
+                throw new Error(`Could not load "${derived.Name}" to promote as primary.`);
+            }
+            entity.IsPrimaryInstance = true;
+            const saved = await entity.Save();
+            if (!saved) {
+                throw new Error(entity.LatestResult?.CompleteMessage || 'Failed to update primary instance.');
+            }
+            this.showBanner('success', `"${derived.Name}" is now your primary instance.`);
+            await this.LoadChiefOfStaffData();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', `Failed to set primary instance: ${msg}`);
+        } finally {
+            this.IsUpdatingPrimary = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    // ── Inline Persona & Instructions Actions ────────────────────────────────────────────
+
+    public MarkPersonaDirty(): void {
+        this.PersonaDirty = true;
+        this.cdr.markForCheck();
+    }
+
+    public OnPersonaToneInput(event: Event): void {
+        if (event.target instanceof HTMLInputElement) {
+            this.DraftTone = event.target.value;
+            this.PersonaDirty = true;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnPersonaStyleInput(event: Event): void {
+        if (event.target instanceof HTMLInputElement) {
+            this.DraftSpeakingStyle = event.target.value;
+            this.PersonaDirty = true;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnAdditionalInstructionsInput(event: Event): void {
+        if (event.target instanceof HTMLTextAreaElement) {
+            this.DraftAdditionalInstructions = event.target.value;
+            this.PersonaDirty = true;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public ResetPersonaDraft(): void {
+        this.syncPersonaDraftFromCache();
+        this.PersonaDirty = false;
+        this.cdr.markForCheck();
+    }
+
+    public async SavePersonaAndInstructions(): Promise<void> {
+        const derived = this.SelectedDerivedAgentEntity;
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!derived || !user || this.IsSavingPersona) {
+            return;
+        }
+        this.IsSavingPersona = true;
+        this.cdr.markForCheck();
+        try {
+            const md = this.ProviderToUse;
+            const entity = await md.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', user);
+            const loaded = await entity.InnerLoad(CompositeKey.FromID(derived.ID));
+            if (!loaded) {
+                throw new Error(`Could not load "${derived.Name}" for editing.`);
+            }
+            entity.AdditionalInstructions = this.DraftAdditionalInstructions.trim() || null;
+            const savedAgent = await entity.Save();
+            if (!savedAgent) {
+                throw new Error(entity.LatestResult?.CompleteMessage || 'Failed to save standing instructions.');
+            }
+
+            const hasStyle = this.DraftTone.trim().length > 0 || this.DraftSpeakingStyle.trim().length > 0;
+            const personaId =
+                this.DraftPersonaId ?? (hasStyle ? (this.ActivePersonas[0]?.ID ?? null) : null);
+            if (personaId) {
+                const rv = RunView.FromMetadataProvider(md);
+                const existingRes = await rv.RunView<MJAIAgentPersonaEntity>(
+                    {
+                        EntityName: 'MJ: AI Agent Personas',
+                        ExtraFilter: `AgentID='${EscapeSQLString(derived.ID)}' AND IsDefault=1`,
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    user,
+                );
+                let link: MJAIAgentPersonaEntity;
+                if (existingRes.Success && existingRes.Results.length > 0) {
+                    link = existingRes.Results[0];
+                } else {
+                    link = await md.GetEntityObject<MJAIAgentPersonaEntity>('MJ: AI Agent Personas', user);
+                    link.NewRecord();
+                    link.AgentID = derived.ID;
+                    link.IsDefault = true;
+                    link.IsAllowed = true;
+                    link.Sequence = 10;
+                }
+                link.PersonaID = personaId;
+                const styleObj: MJAIAgentPersonaEntity_IAIAgentPersonaStyleOverride = {
+                    ...(link.StyleOverrideObject ?? {}),
+                };
+                if (this.DraftTone.trim()) {
+                    styleObj.Tone = this.DraftTone.trim();
+                } else {
+                    delete styleObj.Tone;
+                }
+                if (this.DraftSpeakingStyle.trim()) {
+                    styleObj.SpeakingStyle = this.DraftSpeakingStyle.trim();
+                } else {
+                    delete styleObj.SpeakingStyle;
+                }
+                link.StyleOverrideObject =
+                    styleObj.Tone || styleObj.SpeakingStyle || styleObj.Visual ? styleObj : null;
+                const savedPersona = await link.Save();
+                if (!savedPersona) {
+                    throw new Error(link.LatestResult?.CompleteMessage || 'Failed to save persona configuration.');
+                }
+            }
+
+            this.PersonaDirty = false;
+            this.showBanner('success', `Saved persona and standing instructions for "${derived.Name}".`);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', `Failed to save persona settings: ${msg}`);
+        } finally {
+            this.IsSavingPersona = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public RequestArchiveSelectedAgent(): void {
+        this.ConfirmArchiveOpen = true;
+        this.cdr.markForCheck();
+    }
+
+    public CancelArchiveSelectedAgent(): void {
+        this.ConfirmArchiveOpen = false;
+        this.cdr.markForCheck();
+    }
+
+    public async ConfirmArchiveSelectedAgent(): Promise<void> {
+        const derived = this.SelectedDerivedAgentEntity;
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!derived || !user || this.IsArchivingAgent) {
+            return;
+        }
+        this.IsArchivingAgent = true;
+        this.cdr.markForCheck();
+        try {
+            const entity = await this.ProviderToUse.GetEntityObject<MJAIAgentEntity>('MJ: AI Agents', user);
+            const loaded = await entity.InnerLoad(CompositeKey.FromID(derived.ID));
+            if (!loaded) {
+                throw new Error(`Could not load "${derived.Name}" to archive.`);
+            }
+            entity.Status = 'Disabled';
+            entity.IsPrimaryInstance = false;
+            const saved = await entity.Save();
+            if (!saved) {
+                throw new Error(entity.LatestResult?.CompleteMessage || 'Failed to archive agent instance.');
+            }
+            this.ConfirmArchiveOpen = false;
+            this.PersonaDirty = false;
+            await this.OnInstanceArchived();
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', `Failed to archive agent: ${msg}`);
+        } finally {
+            this.IsArchivingAgent = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    // ── Sharing (`MJ: AI Agent Permissions`) Actions ─────────────────────────────────────
+
+    public async LoadAgentPermissions(): Promise<void> {
+        const targetAgentId = this.SelectedAgentID;
+        if (!targetAgentId || this.IsLoadingPermissions) {
+            return;
+        }
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        if (!rv || typeof rv.RunView !== 'function') {
+            return;
+        }
+        this.IsLoadingPermissions = true;
+        this.cdr.markForCheck();
+        try {
+            const res = await rv.RunView<MJAIAgentPermissionEntity>({
+                EntityName: 'MJ: AI Agent Permissions',
+                ExtraFilter: `AgentID='${EscapeSQLString(targetAgentId)}'`,
+                OrderBy: '__mj_CreatedAt DESC',
+                MaxRows: 100,
+                ResultType: 'entity_object',
+            });
+            this.AgentPermissions = res.Success ? res.Results : [];
+        } catch {
+            this.AgentPermissions = [];
+        } finally {
+            this.IsLoadingPermissions = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OnShareGrantCanInstantiateChange(): void {
+        if (this.ShareGrantCanInstantiate) {
+            this.ShareGrantCanRun = true;
+            this.ShareGrantCanView = true;
+        }
+    }
+
+    public OnShareGrantCanRunChange(): void {
+        if (this.ShareGrantCanRun) {
+            this.ShareGrantCanView = true;
+        } else {
+            this.ShareGrantCanInstantiate = false;
+        }
+    }
+
+    public async AddRoleSharePermission(): Promise<void> {
+        const derived = this.SelectedDerivedAgentEntity;
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!derived || !user || !this.SelectedShareRoleId || this.IsSavingPermission) {
+            return;
+        }
+        this.IsSavingPermission = true;
+        this.cdr.markForCheck();
+        try {
+            const perm = await this.ProviderToUse.GetEntityObject<MJAIAgentPermissionEntity>(
+                'MJ: AI Agent Permissions',
+                user,
+            );
+            perm.NewRecord();
+            perm.AgentID = derived.ID;
+            perm.RoleID = this.SelectedShareRoleId;
+            perm.UserID = null;
+            perm.CanView = this.ShareGrantCanView || this.ShareGrantCanRun || this.ShareGrantCanInstantiate;
+            perm.CanRun = this.ShareGrantCanRun || this.ShareGrantCanInstantiate;
+            perm.CanInstantiate = this.ShareGrantCanInstantiate;
+            perm.CanEdit = false;
+            perm.CanDelete = false;
+            const saved = await perm.Save();
+            if (!saved) {
+                throw new Error(perm.LatestResult?.CompleteMessage || 'Failed to add sharing permission.');
+            }
+            this.SelectedShareRoleId = '';
+            this.ShareGrantCanView = true;
+            this.ShareGrantCanRun = true;
+            this.ShareGrantCanInstantiate = false;
+            await this.LoadAgentPermissions();
+            this.showBanner('success', `Shared "${derived.Name}" with the selected role.`);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', `Failed to add permission: ${msg}`);
+        } finally {
+            this.IsSavingPermission = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public async RemoveSharePermission(permission: MJAIAgentPermissionEntity): Promise<void> {
+        if (!this.IsSelectedAgentOwnedDerived || this.BusyPermissionId) {
+            return;
+        }
+        this.BusyPermissionId = permission.ID;
+        this.cdr.markForCheck();
+        try {
+            const deleted = await permission.Delete();
+            if (!deleted) {
+                throw new Error(permission.LatestResult?.CompleteMessage || 'Failed to remove sharing permission.');
+            }
+            this.AgentPermissions = this.AgentPermissions.filter((p) => !UUIDsEqual(p.ID, permission.ID));
+            this.showBanner('success', 'Removed sharing permission.');
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.showBanner('error', `Failed to remove permission: ${msg}`);
+        } finally {
+            this.BusyPermissionId = null;
+            this.cdr.markForCheck();
+        }
+    }
+
+    // ── Governance Policy Editor ─────────────────────────────────────────────────────────
+
+    public get DraftInstructionsSize(): InstructionsOverrideSizeReport {
+        return EvaluateInstructionsOverrideSize(
+            this.DraftPolicy.InstructionsOverride,
+            this.InstructionsWarningThreshold,
+        );
+    }
+
+    public get IsAdminUser(): boolean {
+        const user = this.ProviderToUse?.CurrentUser;
+        if (!user) {
+            return false;
+        }
+        if (user.Type?.trim().toLowerCase() === 'owner') {
+            return true;
+        }
+        const roles = user.UserRoles ?? [];
+        return roles.some((ur) => {
+            const name = ur.Role?.trim().toLowerCase() ?? '';
+            return (
+                name === 'administrator' ||
+                name === 'system administrator' ||
+                name === 'admin' ||
+                name === 'administration'
+            );
+        });
+    }
+
+    public get OversizedPolicyCount(): number {
+        return this.AdminPolicySizeRows.filter((r) => r.ExceedsThreshold).length;
+    }
+
+    /** A reload replaces the draft with the saved policy and refreshes persona/sharing caches. */
     protected override OnDataLoaded(): void {
         this.PolicyDirty = false;
+        this.PersonaDirty = false;
+        this.PolicySettingValidationErrors = {};
+        this.ConfirmArchiveOpen = false;
+        this.syncPersonaDraftFromCache();
+        void this.LoadPolicyChannelRows();
+        void this.LoadAgentPermissions();
+        if (this.IsAdminUser) {
+            void this.LoadAdminPolicySizeAudit();
+        }
+    }
+
+    public async LoadPolicyChannelRows(): Promise<void> {
+        this.PolicyChannelRows = await LoadPolicyChannelRowsForPolicy(this.ProviderToUse, this.PolicyEntity?.ID);
+        this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+        this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
+        this.cdr.markForCheck();
+    }
+
+    private syncPersonaDraftFromCache(): void {
+        try {
+            const engine = this.aiEngine;
+            this.ActivePersonas = [...(engine.Personas ?? [])]
+                .filter((p) => p.IsActive !== false)
+                .sort((a, b) => a.Name.localeCompare(b.Name));
+            const derived = this.SelectedDerivedAgentEntity;
+            if (!derived) {
+                this.DraftPersonaId = null;
+                this.DraftTone = '';
+                this.DraftSpeakingStyle = '';
+                this.DraftAdditionalInstructions = '';
+                return;
+            }
+            const resolved = engine.ResolveAgentPersona(derived.ID);
+            this.DraftPersonaId = resolved?.Persona?.ID ?? null;
+            this.DraftTone = resolved?.Tone ?? '';
+            this.DraftSpeakingStyle = resolved?.SpeakingStyle ?? '';
+            this.DraftAdditionalInstructions = derived.AdditionalInstructions ?? '';
+        } catch {
+            // Safe no-op in minimal unit test harnesses
+        }
+    }
+
+    public async LoadAdminPolicySizeAudit(): Promise<void> {
+        const targetAgentId = this.SelectedAgentID ?? this.chiefOfStaffAgentId;
+        if (!targetAgentId || !this.IsAdminUser || this.IsLoadingPolicySizeAudit) {
+            return;
+        }
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        if (!rv || typeof rv.RunView !== 'function') {
+            return;
+        }
+        this.IsLoadingPolicySizeAudit = true;
+        this.cdr.markForCheck();
+        try {
+            const res = await rv.RunView<MJAIAgentUserPolicyEntity>({
+                EntityName: 'MJ: AI Agent User Policies',
+                ExtraFilter: `AgentID='${EscapeSQLString(targetAgentId)}'`,
+                OrderBy: '__mj_UpdatedAt DESC',
+                MaxRows: 200,
+                ResultType: 'entity_object',
+            });
+            if (res.Success) {
+                this.AdminPolicySizeRows = res.Results.map((p) => {
+                    const report = EvaluateInstructionsOverrideSize(
+                        p.InstructionsOverride,
+                        this.InstructionsWarningThreshold,
+                    );
+                    return {
+                        PolicyID: p.ID,
+                        UserName: p.User || p.UserID,
+                        Status: p.Status,
+                        Length: report.Length,
+                        ExceedsThreshold: report.ExceedsThreshold,
+                    };
+                }).sort((a, b) => b.Length - a.Length);
+            }
+        } finally {
+            this.IsLoadingPolicySizeAudit = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public OpenAuditPolicyRecord(policyId: string): void {
+        this.navigationService.OpenEntityRecord(
+            'MJ: AI Agent User Policies',
+            CompositeKey.FromID(policyId),
+        );
     }
 
     protected override HasUnsavedPageEdits(): boolean {
-        return this.PolicyDirty;
+        return this.PolicyDirty || this.PersonaDirty;
     }
 
     protected override IsPageSaveInFlight(): boolean {
-        return this.IsSavingPolicy;
+        return this.IsSavingPolicy || this.IsSavingPersona;
     }
 
     protected override ResetUnsavedPageEdits(): void {
         this.PolicyDirty = false;
+        this.PersonaDirty = false;
     }
 
     public OpenPolicyEntityRecord(): void {
@@ -142,6 +1002,11 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
 
     public SetPolicyStatus(status: PolicyStatusValue): void {
         this.DraftPolicy.Status = status;
+        this.MarkPolicyDirty();
+    }
+
+    public ToggleAllowInboxOrganization(): void {
+        this.DraftAllowInboxOrganization = !this.DraftAllowInboxOrganization;
         this.MarkPolicyDirty();
     }
 
@@ -189,8 +1054,148 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         this.MarkPolicyDirty();
     }
 
+    public get ActivePolicySettingsSchema(): AgentUserPolicySettingsSchema | null {
+        return this.SelectedAgentUserPolicySettingsSchema;
+    }
+
+    public get PolicySettingGroups(): AgentUserPolicySettingsGroup[] {
+        return GroupAgentUserPolicySettings(this.ActivePolicySettingsSchema);
+    }
+
+    public get HasAgentSpecificPolicySettings(): boolean {
+        return (this.ActivePolicySettingsSchema?.settings.length ?? 0) > 0;
+    }
+
+    public get CustomizedPolicySettingCount(): number {
+        const schema = this.ActivePolicySettingsSchema;
+        if (!schema || schema.settings.length === 0) {
+            return 0;
+        }
+        return schema.settings.filter((def) => this.IsAgentSettingCustomized(def)).length;
+    }
+
+    public get ShowChannelsSection(): boolean {
+        return HasVisibleChannelPolicyFields(this.ActivePolicySettingsSchema);
+    }
+
+    public get ShowGuardrailsSection(): boolean {
+        return HasVisibleGuardrailPolicyFields(this.ActivePolicySettingsSchema);
+    }
+
+    public IsStandardFieldVisible(field: AgentUserPolicyStandardFieldKey): boolean {
+        return IsStandardPolicyFieldVisible(this.ActivePolicySettingsSchema, field);
+    }
+
+    public GetAgentSettingValue(def: AgentUserPolicySettingDefinition): AgentUserPolicySettingValue {
+        const settingsMap = this.DraftPolicy.UserPolicySettings ?? {};
+        if (Object.prototype.hasOwnProperty.call(settingsMap, def.key)) {
+            return settingsMap[def.key];
+        }
+        const effective = ResolveEffectiveAgentUserPolicySettings({ settings: [def] }, null, { Strict: true });
+        return effective[def.key] ?? null;
+    }
+
+    public IsAgentSettingCustomized(def: AgentUserPolicySettingDefinition): boolean {
+        return IsAgentUserPolicySettingCustomized(def, this.GetAgentSettingValue(def));
+    }
+
+    public GetGroupCustomizedCount(group: AgentUserPolicySettingsGroup): number {
+        return group.Settings.filter((def) => this.IsAgentSettingCustomized(def)).length;
+    }
+
+    public GetAgentSettingError(key: string): string | null {
+        return this.PolicySettingValidationErrors[key] ?? null;
+    }
+
+    public ToggleAgentBooleanSetting(def: AgentUserPolicySettingDefinition): void {
+        const current = Boolean(this.GetAgentSettingValue(def));
+        this.setAgentSettingDraftValue(def.key, !current);
+    }
+
+    public SetAgentEnumSetting(def: AgentUserPolicySettingDefinition, value: unknown): void {
+        if (typeof value === 'string') {
+            this.setAgentSettingDraftValue(def.key, value);
+        }
+    }
+
+    public OnAgentNumberSettingInput(def: AgentUserPolicySettingDefinition, event: Event): void {
+        if (!(event.target instanceof HTMLInputElement)) {
+            return;
+        }
+        const trimmed = event.target.value.trim();
+        if (trimmed.length === 0) {
+            this.setAgentSettingDraftValue(def.key, null);
+            return;
+        }
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) {
+            this.setAgentSettingDraftValue(def.key, parsed);
+        }
+    }
+
+    public OnAgentStringSettingInput(def: AgentUserPolicySettingDefinition, event: Event): void {
+        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+            this.setAgentSettingDraftValue(def.key, event.target.value);
+        }
+    }
+
+    public ResetAgentSettingToDefault(def: AgentUserPolicySettingDefinition): void {
+        const effective = ResolveEffectiveAgentUserPolicySettings({ settings: [def] }, null, { Strict: true });
+        this.setAgentSettingDraftValue(def.key, effective[def.key] ?? null);
+    }
+
+    public ResetGroupSettingsToDefaults(group: AgentUserPolicySettingsGroup): void {
+        const defaults = ResolveEffectiveAgentUserPolicySettings({ settings: group.Settings }, null, { Strict: true });
+        const nextMap: Record<string, AgentUserPolicySettingValue> = {
+            ...(this.DraftPolicy.UserPolicySettings ?? {}),
+        };
+        const nextErrors = { ...this.PolicySettingValidationErrors };
+        for (const def of group.Settings) {
+            nextMap[def.key] = defaults[def.key] ?? null;
+            delete nextErrors[def.key];
+        }
+        this.DraftPolicy.UserPolicySettings = nextMap;
+        this.PolicySettingValidationErrors = nextErrors;
+        this.MarkPolicyDirty();
+    }
+
+    public ResetAllAgentSettingsToDefaults(): void {
+        const schema = this.ActivePolicySettingsSchema;
+        if (!schema || schema.settings.length === 0) {
+            return;
+        }
+        this.DraftPolicy.UserPolicySettings = ResolveEffectiveAgentUserPolicySettings(schema, null, { Strict: true });
+        this.PolicySettingValidationErrors = {};
+        this.MarkPolicyDirty();
+    }
+
+    public GetAgentSettingStringLength(def: AgentUserPolicySettingDefinition): number {
+        const val = this.GetAgentSettingValue(def);
+        return typeof val === 'string' ? val.length : 0;
+    }
+
+    private setAgentSettingDraftValue(key: string, value: AgentUserPolicySettingValue): void {
+        this.DraftPolicy.UserPolicySettings = {
+            ...(this.DraftPolicy.UserPolicySettings ?? {}),
+            [key]: value,
+        };
+        if (this.PolicySettingValidationErrors[key]) {
+            const nextErrors = { ...this.PolicySettingValidationErrors };
+            delete nextErrors[key];
+            this.PolicySettingValidationErrors = nextErrors;
+        }
+        this.MarkPolicyDirty();
+    }
+
     public ResetDraftPolicy(): void {
-        this.DraftPolicy = BuildPolicyDraftFromEntity(this.PolicyEntity, this.SelectedAgentName);
+        this.DraftPolicy = BuildPolicyDraftFromEntity(
+            this.PolicyEntity,
+            this.SelectedAgentName,
+            this.ActivePolicySettingsSchema,
+        );
+        this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+        this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
+        this.PolicySettingValidationErrors = {};
         this.PolicyDirty = false;
         this.cdr.markForCheck();
     }
@@ -199,6 +1204,29 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
         if (this.IsSavingPolicy) {
             return;
         }
+        const activeSchema = this.ActivePolicySettingsSchema;
+        let normalizedSettings: Record<string, AgentUserPolicySettingValue> | null = null;
+        if (activeSchema && activeSchema.settings.length > 0) {
+            const validation = ValidateAgentUserPolicySettingsUpdate(
+                activeSchema,
+                this.DraftPolicy.UserPolicySettings ?? {},
+            );
+            if (!validation.Valid) {
+                const errMap: Record<string, string> = {};
+                for (const err of validation.Errors) {
+                    if (err.Key) {
+                        errMap[err.Key] = err.Message;
+                    }
+                }
+                this.PolicySettingValidationErrors = errMap;
+                this.showBanner('error', validation.Errors[0]?.Message ?? 'Please fix invalid agent settings before saving.');
+                this.cdr.markForCheck();
+                return;
+            }
+            normalizedSettings = validation.NormalizedValues;
+        }
+
+        this.PolicySettingValidationErrors = {};
         this.IsSavingPolicy = true;
         this.cdr.markForCheck();
 
@@ -213,6 +1241,10 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     `Loaded policy record belongs to a different agent than "${this.SelectedAgentName}". Reload the page and try again.`,
                 );
             }
+            const isExistingPolicy = Boolean(entity && entity.ID);
+            const priorPolicyDraft = entity
+                ? BuildPolicyDraftFromEntity(entity, this.SelectedAgentName, activeSchema)
+                : null;
             if (!entity) {
                 entity = await this.ProviderToUse.GetEntityObject<MJAIAgentUserPolicyEntity>(
                     'MJ: AI Agent User Policies',
@@ -250,10 +1282,45 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
                     ? this.DraftPolicy.InstructionsOverride.trim()
                     : null;
 
+            if (normalizedSettings !== null) {
+                const updatedBag = BuildUpdatedAgentUserPolicySettingsBag(
+                    entity.Settings ?? entity.SettingsObject ?? null,
+                    normalizedSettings,
+                );
+                entity.Settings = updatedBag ? JSON.stringify(updatedBag) : null;
+            }
+
+            // For existing policies, persist channel policy rows BEFORE advancing the parent policy
+            // record so a partial channel-row save failure leaves the parent un-advanced for clean retry.
+            if (isExistingPolicy) {
+                this.PolicyChannelRows = await PersistUntrustedSenderChannelPolicies({
+                    provider: this.ProviderToUse,
+                    policyId: entity.ID,
+                    existingRows: this.PolicyChannelRows,
+                    desiredDraft: this.DraftUntrustedSenders,
+                    policyDraft: this.DraftPolicy,
+                    priorPolicyDraft,
+                    allowInboxOrganization: this.DraftAllowInboxOrganization,
+                });
+            }
+
             const saved = await entity.Save();
             if (saved) {
                 this.PolicyEntity = entity;
-                this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName);
+                if (!isExistingPolicy) {
+                    this.PolicyChannelRows = await PersistUntrustedSenderChannelPolicies({
+                        provider: this.ProviderToUse,
+                        policyId: entity.ID,
+                        existingRows: this.PolicyChannelRows,
+                        desiredDraft: this.DraftUntrustedSenders,
+                        policyDraft: this.DraftPolicy,
+                        priorPolicyDraft,
+                        allowInboxOrganization: this.DraftAllowInboxOrganization,
+                    });
+                }
+                this.DraftUntrustedSenders = BuildUntrustedSendersDraftFromChannelRows(this.PolicyChannelRows);
+                this.DraftAllowInboxOrganization = BuildAllowInboxOrganizationFromChannelRows(this.PolicyChannelRows);
+                this.DraftPolicy = BuildPolicyDraftFromEntity(entity, this.SelectedAgentName, activeSchema);
                 this.PolicyDirty = false;
                 this.showBanner('success', `${this.SelectedAgentName} governance policy saved.`);
                 this.publishAgentContext();
@@ -269,6 +1336,13 @@ export class ChiefOfStaffGovernanceComponent extends BaseChiefOfStaffPage {
             this.IsSavingPolicy = false;
             this.cdr.markForCheck();
         }
+    }
+
+    public OpenMyConnectedAccountsApp(): void {
+        const app = this.ProviderToUse.Applications.find(
+            (a) => a.Name.trim().toLowerCase() === 'my connected accounts'
+        );
+        void this.navigationService.OpenNavItemByName('Connected Accounts', undefined, app?.ID);
     }
 }
 

@@ -1,0 +1,12 @@
+:host {
+  display: block;
+  height: 100%;
+  min-height: 0;
+}
+
+.notetaker-resource-host {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}

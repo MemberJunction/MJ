@@ -145,7 +145,9 @@ describe('SQLServerCodeGenProvider — composite primary keys are never truncate
             const createSQL = provider.generateCRUDCreate(entity);
             const updateSQL = provider.generateCRUDUpdate(entity);
 
-            expect(createSQL).toContain('SELECT [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [dbo].[TestEntity] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)');
+            expect(createSQL).toContain('DECLARE @__mj_InsertedID UNIQUEIDENTIFIER = (SELECT TOP (1) [ID] FROM @InsertedRow);');
+            expect(createSQL).toContain('SELECT [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [dbo].[TestEntity] WHERE [ID] = @__mj_InsertedID');
+            expect(createSQL).not.toContain('WHERE [ID] = (SELECT [ID] FROM @InsertedRow)');
             expect(createSQL).not.toContain('vwTestEntities');
 
             expect(updateSQL).toContain('SELECT TOP 0 [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [dbo].[TestEntity] WHERE 1=0');
@@ -158,7 +160,9 @@ describe('SQLServerCodeGenProvider — composite primary keys are never truncate
             const createSQL = provider.generateCRUDCreate(entity);
             const updateSQL = provider.generateCRUDUpdate(entity);
 
-            expect(createSQL).toContain('SELECT * FROM [dbo].[vwTestEntities] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)');
+            expect(createSQL).toContain('DECLARE @__mj_InsertedID UNIQUEIDENTIFIER = (SELECT TOP (1) [ID] FROM @InsertedRow);');
+            expect(createSQL).toContain('SELECT * FROM [dbo].[vwTestEntities] WHERE [ID] = @__mj_InsertedID');
+            expect(createSQL).not.toContain('WHERE [ID] = (SELECT [ID] FROM @InsertedRow)');
             expect(updateSQL).toContain('SELECT TOP 0 * FROM [dbo].[vwTestEntities] WHERE 1=0');
             expect(updateSQL).toContain('[dbo].[vwTestEntities]');
         });
@@ -368,7 +372,7 @@ describe('Wave 4.3b — single-write spUpdate, hierarchy TVF, geo base-table joi
     describe('PostgreSQLCodeGenProvider shared base-class behavior', () => {
         const pgProvider = new PostgreSQLCodeGenProvider();
 
-        it('emits "__mj_UpdatedAt" = (NOW() AT TIME ZONE \'UTC\') in generateCRUDUpdate via shared GenerateUpdateFieldString', () => {
+        it('emits "__mj_UpdatedAt" = NOW() in generateCRUDUpdate via shared GenerateUpdateFieldString', () => {
             const fields: FieldInit[] = [
                 pkField('ID', 'uuid'),
                 {
@@ -398,7 +402,8 @@ describe('Wave 4.3b — single-write spUpdate, hierarchy TVF, geo base-table joi
             const entity = createEntity({ SchemaName: 'public' }, fields);
 
             const sql = pgProvider.generateCRUDUpdate(entity);
-            expect(sql).toContain('"__mj_UpdatedAt" = (NOW() AT TIME ZONE \'UTC\')');
+            expect(sql).toContain('"__mj_UpdatedAt" = NOW()');
+            expect(sql).not.toContain('AT TIME ZONE');
             expect(sql).toContain('UPDATE "public"."TestEntity"');
         });
 

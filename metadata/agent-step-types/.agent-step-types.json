@@ -1,0 +1,268 @@
+[
+  {
+    "fields": {
+      "Name": "Actions",
+      "Description": "Executes one or more server-side MJ Actions with parameter normalization, policy enforcement, and action circuit breaking.",
+      "DriverClass": "ActionsStepHandler",
+      "AppliesTo": "Both",
+      "AllowedInUnapprovedPlanMode": false,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "81F4251D-7103-4AE0-9CBD-4F3415A6C448"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.558Z",
+      "checksum": "2790f21cb2384f919cd89ae80d6eae912c20c5b52afcc64094a22901eec8ccbb"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Sub-Agent",
+      "Description": "Delegates work to a child or related sub-agent (sequentially or in parallel) and folds results back into the parent run.",
+      "DriverClass": "SubAgentStepHandler",
+      "AppliesTo": "Both",
+      "AllowedInUnapprovedPlanMode": false,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "11D9E096-324B-4CFC-B903-A7B39D5AE77A"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.578Z",
+      "checksum": "420044d1b9f3b8dd0826687f4bc4b8f308cbffa4b586c1ef13c2b7d56e4be3fc"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Retry",
+      "Description": "Re-enters the agent prompt loop with updated context, prior step results, or an expanded compacted message.",
+      "DriverClass": "RetryStepHandler",
+      "AppliesTo": "All",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "EC464185-DFF8-4CF1-9910-76CBBCC69AD1"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.593Z",
+      "checksum": "7da643342e0f5689f0179112384b1a12db97981bf4b41ed517ca00eb6bd8d788"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Success",
+      "Description": "Concludes the agent run successfully after payload validation, minimum execution checks, and optional self-check.",
+      "DriverClass": "SuccessStepHandler",
+      "AppliesTo": "All",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "04854C85-53AA-4B93-97D5-DE41AE8BC35A"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.611Z",
+      "checksum": "365c5d548a152883848d6c6a6ea5a8917df841d66590c468fc4e183ddd12b6b3"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Failed",
+      "Description": "Signals a step or run failure, invoking AgentType fallback recovery or terminating the run.",
+      "DriverClass": "FailedStepHandler",
+      "AppliesTo": "All",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "ED1C8EC8-D9FD-4514-B796-E0283DFC6860"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.628Z",
+      "checksum": "bbfc64c4e1aa400037ade0eacee47d7a3169ad30651197b014633cb129a5cb12"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Chat",
+      "Description": "Sends a conversational message or feedback request to the user (or parent agent in consult mode).",
+      "DriverClass": "ChatStepHandler",
+      "AppliesTo": "Both",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": false,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "6A15A5B9-4F6F-44F2-A896-B345220513A9"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.644Z",
+      "checksum": "527c2e04f6b6d0110409895ed0a2c6f8b31326c26384bb80c0d75196aa466a42"
+    }
+  },
+  {
+    "fields": {
+      "Name": "ForEach",
+      "Description": "Iterates sequentially or in bounded parallel batches over a collection in payload, running an action or sub-agent per item.",
+      "DriverClass": "ForEachStepHandler",
+      "AppliesTo": "Both",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F2F07A3E-C44F-4A69-935E-C0EB18710CFF"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.659Z",
+      "checksum": "33ab127b4b718b1892d166802fcde970781a31bbee67c7c126226ebd0ad04e36"
+    }
+  },
+  {
+    "fields": {
+      "Name": "While",
+      "Description": "Repeatedly executes a loop body while a configured payload/context condition evaluates true.",
+      "DriverClass": "WhileStepHandler",
+      "AppliesTo": "Both",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "D7BA4F16-3E01-4F41-A6FF-FD51F79C4EA0"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.676Z",
+      "checksum": "c090e7461eb2bb1d5a269c07a4ec2c7bed73427c4b6af4eb2c2b6b46d08b3092"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Skill",
+      "Description": "Activates an approved AI Skill and injects its instructions, actions, and sub-agent capabilities into the run.",
+      "DriverClass": "SkillStepHandler",
+      "AppliesTo": "Loop",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "3B9CB7A3-26B1-4C4D-A9FA-99BFCC207976"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.692Z",
+      "checksum": "b913e4e665b6bb7e6d91bb31b4c7218a6f86fe0b1c77a979dac42046d2043251"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Plan",
+      "Description": "Presents a structured execution plan for human approval before mutating actions or sub-agents run in Plan Mode.",
+      "DriverClass": "PlanStepHandler",
+      "AppliesTo": "Loop",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "83DB317F-C895-44DB-905C-F2E28CF33035"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.710Z",
+      "checksum": "4b762e9b6dc91a8518feb2483023fc91a2c43f3d6681cc3af16e07ccf120e4d7"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Tasks",
+      "Description": "Submits a multi-node durable TaskGraph for orchestrated parallel or asynchronous execution.",
+      "DriverClass": "TasksStepHandler",
+      "AppliesTo": "Both",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A6637F50-3004-4E12-BD80-DD1927CCBBB3"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.726Z",
+      "checksum": "65712fd412ddb56124e36c33a866f42e277593d3b85b529ce6af91945d8df0d1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Handoff",
+      "Description": "Transfers ownership of the active conversation turn to a validated target agent and concludes the source run.",
+      "DriverClass": "HandoffStepHandler",
+      "AppliesTo": "Loop",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A604AAB0-2B0F-43CB-BC14-A42A5977DB27"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.742Z",
+      "checksum": "37f91f3a8518c14be21b09098fd930f88f3f6e6822849b4dd4b05ba0b8b5a4be"
+    }
+  },
+  {
+    "fields": {
+      "Name": "ClientTools",
+      "Description": "Invokes one or more client-side tools hosted in the user's browser or workspace session.",
+      "DriverClass": "ClientToolsStepHandler",
+      "AppliesTo": "Loop",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "68970697-AADA-4317-95E1-BCB2371B2055"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.757Z",
+      "checksum": "2a3f299441a77f2e70620fec6cec3436e825d9189863d65f799f7a2719ad5f39"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Decision",
+      "Description": "Evaluates one or more typed System-1 decisions without an intervening LLM turn and returns decision results.",
+      "DriverClass": "DecisionStepHandler",
+      "AppliesTo": "Both",
+      "AllowedInUnapprovedPlanMode": true,
+      "CountsAgainstTreeBudget": true,
+      "DefaultEnabledInPrompt": true,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "B7A42537-50E4-4E46-8FC8-C4CB61E9FA15"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:58.774Z",
+      "checksum": "110f246dd4d68eb576948a093d99129d4c6ac955e71d66b799a5a3516d8befca"
+    }
+  }
+]

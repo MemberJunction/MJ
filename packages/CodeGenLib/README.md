@@ -368,7 +368,7 @@ module.exports = {
 | Value | Backend |
 |---|---|
 | `'sqlserver'` (default) | Microsoft SQL Server |
-| `'postgresql'` | PostgreSQL 14+ |
+| `'postgresql'` | PostgreSQL 16+ |
 
 The same vocabulary is used by `@memberjunction/cli`, `@memberjunction/server`, and every other MJ package that needs to branch on platform. There is **one** name (`dbPlatform`) and **one** pair of values (`'sqlserver'`, `'postgresql'`) — no aliases (`'mssql'`, `'postgres'`, `'pg'`) are recognized in config or env vars.
 
@@ -1684,3 +1684,11 @@ CodeGen validates all configuration using Zod schemas. Common issues:
 2. Verify the specific feature is `enabled: true` in the `features` array
 3. Ensure the AI Prompts referenced by CodeGen exist in the database
 4. Confirm that at least one AI model is configured and accessible
+
+## Angular Form Icon Generation (Font Awesome 6 Free Solid)
+
+`AngularClientGeneratorBase` (`src/Angular/angular-codegen.ts`) emits **Font Awesome 6 Free Solid** (`fa-solid fa-*`) classes exclusively for all generated form sections, related-entity tabs, and organic-key tabs:
+
+- `getIconForCategory(category)` returns FA6 Free Solid classes (`fa-solid fa-location-dot`, `fa-solid fa-address-card`, `fa-solid fa-dollar-sign`, `fa-solid fa-calendar-days`, `fa-solid fa-flag`, `fa-solid fa-gear`, `fa-solid fa-align-left`, `fa-solid fa-sliders`, `fa-solid fa-truck`, `fa-solid fa-user`, `fa-solid fa-circle-info`).
+- Related-entity and organic-key fallbacks emit `fa-solid fa-table` and `fa-solid fa-link`.
+- `normalizeIconClass(icon)` upgrades any legacy `fa fa-*` or FA Pro (`fa-light`, `fa-duotone`, `fa-thin`) metadata strings and FA5 glyph names to valid `fa-solid fa-*` classes so generated Explorer forms never render broken icons.

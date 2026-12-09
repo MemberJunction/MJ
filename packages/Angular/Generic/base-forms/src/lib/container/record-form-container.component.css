@@ -98,6 +98,13 @@ mj-record-form-container {
   align-items: flex-start;
 }
 
+/* Persistent header slot rendered above .mj-forms-layout-row inside .mj-forms-panels-container */
+.mj-forms-panels-container > mj-form-panel-slot[data-form-slot="header"] > * > * {
+  flex-shrink: 0;
+  margin-bottom: var(--mj-space-3);
+  border-color: var(--mj-border-default);
+}
+
 .mj-forms-panels-container:has(.mj-forms-layout--left-nav) {
   padding: 16px 20px 24px;
   display: flex;
@@ -266,8 +273,10 @@ mj-record-form-container {
   min-width: 0;
 }
 
-/* Hide related entity panels in edit mode (variant host class on mj-collapsible-panel) */
-.mj-forms-panels--edit-mode .mj-panel--related-entity,
+/* Hide related entity panels in edit mode (variant host class on mj-collapsible-panel).
+   A panel holding a join grid stays: the grid is edited in place and queues its changes
+   into the form's own save, so edit mode is the only time it can be changed. */
+.mj-forms-panels--edit-mode .mj-panel--related-entity:not(:has(mj-join-grid)),
 .mj-forms-panels--edit-mode .mj-forms-more-overflow {
   display: none;
 }
@@ -676,7 +685,7 @@ mj-collapsible-panel.mj-form-role-more {
 
 .mj-forms-chrome-rail-error {
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .mj-forms-chrome-rail-warning {
@@ -1467,5 +1476,81 @@ mj-collapsible-panel.mj-form-role-more {
 .mj-forms-comment-anchor-pulse {
   border-radius: var(--mj-radius-sm, 6px);
   animation: mj-forms-comment-pulse 1.8s ease-out;
+}
+
+.mj-forms-override-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: var(--mj-bg-overlay);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.mj-forms-override-modal {
+  width: 460px;
+  max-width: 100%;
+  border-radius: 10px;
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
+  color: var(--mj-text-primary);
+  padding: 18px 20px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mj-forms-override-modal__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--mj-status-warning-text);
+}
+
+.mj-forms-override-modal__header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+}
+
+.mj-forms-override-modal__body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mj-text-secondary);
+}
+
+.mj-forms-override-modal__list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--mj-text-primary);
+}
+
+.mj-forms-override-modal__status {
+  margin-left: 4px;
+  font-size: 12px;
+  color: var(--mj-text-muted);
+}
+
+.mj-forms-override-modal__error {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+  border: 1px solid var(--mj-status-error-border);
+}
+
+.mj-forms-override-modal__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
 }
 

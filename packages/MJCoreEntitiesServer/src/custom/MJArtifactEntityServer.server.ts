@@ -27,8 +27,9 @@ import {
     type MJUserViewEntity
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, MJGlobal, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { GetGlobalObjectStore, IsValidUUID, MJGlobal, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+    ARTIFACTS_NATIVE_RLS_BYPASS_GATE,
     BuildSqlArtifactReadablePredicateAsync,
     CascadeDeleteArtifactGuestShareLinks,
     ConsumePreResolvedIdsForParams,
@@ -190,7 +191,8 @@ export const ArtifactPreRunViewHook: PreRunViewHook = async (
             CheckSingleIdReadable: async (prov, artifactId, user) => {
                 const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(prov, artifactId, user);
                 return perms.CanRead;
-            }
+            },
+            NativeRlsBypassGate: ARTIFACTS_NATIVE_RLS_BYPASS_GATE
         },
         contextUser,
         hookProvider
@@ -218,7 +220,8 @@ export const ArtifactPostRunViewHook: PostRunViewHook = async (
         getInternalArtifactQueryParamsSet(),
         getOriginalArtifactFieldsMap(),
         contextUser,
-        provider
+        provider,
+        ARTIFACTS_NATIVE_RLS_BYPASS_GATE
     );
     if (bypass) {
         sqlScopedSet.delete(params);
@@ -517,8 +520,9 @@ export class MJArtifactEntityServer extends MJArtifactEntity {
         if (id && IsValidUUID(id)) {
             const cascadeRes = await CascadeDeleteArtifactGuestShareLinks(
                 provider,
-                `ArtifactID='${EscapeSQLString(id)}'`,
-                actor
+                'ArtifactID=@artifactId',
+                actor,
+                { artifactId: id }
             );
             if (!cascadeRes.Success) {
                 return this.failResult(

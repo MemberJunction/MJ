@@ -6,6 +6,7 @@ import { AgGridModule } from 'ag-grid-angular';
 
 // Import MJ modules
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
+import { ComposerModule } from '@memberjunction/ng-composer';
 import { MJReactModule } from '@memberjunction/ng-react';
 import { MJNotificationsModule } from '@memberjunction/ng-notifications';
 import { QueryViewerModule } from '@memberjunction/ng-query-viewer';
@@ -16,7 +17,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
 import { BaseFormsModule } from '@memberjunction/ng-base-forms';
 // Generic media player — embedded by the audio/video artifact viewer plugins (standalone component).
 import { MJMediaPlayerComponent, MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
-import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
 
 // Import plugin components (note: base component is abstract and NOT declared)
 import { JsonArtifactViewerComponent } from './components/plugins/json-artifact-viewer.component';
@@ -65,6 +66,10 @@ import { IArtifactViewerPluginPreviewStatics } from './interfaces/artifact-viewe
 import { ArtifactTypePluginViewerComponent } from './components/artifact-type-plugin-viewer.component';
 import { ArtifactVersionHistoryComponent } from './components/artifact-version-history.component';
 import { ArtifactViewerPanelComponent } from './components/artifact-viewer-panel.component';
+import { MJArtifactSlideoverComponent } from './components/mj-artifact-slideover/mj-artifact-slideover.component';
+import { MJRecordDocsListComponent } from './components/mj-record-docs-list/mj-record-docs-list.component';
+import { MJEmbeddedDocPanelComponent } from './components/mj-embedded-doc-panel/mj-embedded-doc-panel.component';
+import { ArtifactRelatedPanelComponent } from './components/artifact-related-panel.component';
 import { ArtifactMessageCardComponent } from './components/artifact-message-card.component';
 import { ArtifactAgentPresenceBarComponent } from './components/presence/artifact-agent-presence-bar.component';
 import { ArtifactAgentRegionIndicatorComponent } from './components/presence/artifact-agent-region-indicator.component';
@@ -94,6 +99,9 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
 
     // Artifact viewer UI components
     ArtifactViewerPanelComponent,
+    MJArtifactSlideoverComponent,
+    MJRecordDocsListComponent,
+    MJEmbeddedDocPanelComponent,
     ArtifactVersionHistoryComponent,
     ArtifactMessageCardComponent,
     MjContextMenuComponent,
@@ -135,10 +143,12 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     VideoProductionArtifactPreviewComponent,
   ],
   imports: [
+    ArtifactRelatedPanelComponent,
     CommonModule,
     FormsModule,
     MarkdownModule,
     CodeEditorModule,
+    ComposerModule,
     MJReactModule,
     MJNotificationsModule,
     QueryViewerModule,
@@ -153,6 +163,9 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MJEmptyStateComponent,
     MJAlertComponent,
     MJButtonDirective,
+    MJMenuComponent,
+    MJMenuItemComponent,
+    MJMenuTriggerDirective,
     MJVideoBadgeComponent,
     MJVideoFormatGlyphComponent,
     MJVideoBeatStripComponent,
@@ -168,11 +181,15 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactCommandPaletteComponent,
   ],
   exports: [
+    ArtifactRelatedPanelComponent,
     // Export artifact type plugin viewer
     ArtifactTypePluginViewerComponent,
 
     // Export artifact viewer UI components
     ArtifactViewerPanelComponent,
+    MJArtifactSlideoverComponent,
+    MJRecordDocsListComponent,
+    MJEmbeddedDocPanelComponent,
     ArtifactVersionHistoryComponent,
     ArtifactMessageCardComponent,
     MjContextMenuComponent,
