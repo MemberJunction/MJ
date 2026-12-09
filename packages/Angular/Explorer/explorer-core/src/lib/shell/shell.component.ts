@@ -12,7 +12,8 @@ import {
   WorkspaceConfiguration,
   WorkspaceTab,
   AppAccessResult,
-  NavItem
+  NavItem,
+  NOTETAKER_APPLICATION_ID
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
@@ -79,6 +80,37 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
   ActiveApp: BaseApplication | null = null;
+
+  /** True when the user is currently viewing the Notetaker Studio workspace tab (not a record tab or another app). */
+  public get IsViewingNotetakerStudioTab(): boolean {
+    if (this.IsViewingSystemTab) {
+      return false;
+    }
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (config?.activeTabId && Array.isArray(config.tabs)) {
+      const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+      if (activeTab) {
+        return UUIDsEqual(activeTab.applicationId, NOTETAKER_APPLICATION_ID) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+    }
+    return Boolean(this.ActiveApp && UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID));
+  }
+
+  /** Jumps directly back to the active Notetaker Studio tab (or switches to the Notetaker app) in 1 click. */
+  public async OnJumpToNotetakerRecording(): Promise<void> {
+    const config = this.workspaceManager?.GetConfiguration?.();
+    const existingNotetakerTab = config?.tabs?.find(
+      (t) => UUIDsEqual(t.applicationId, NOTETAKER_APPLICATION_ID) && !IsRecordsRegionTab(t.configuration),
+    );
+    if (existingNotetakerTab) {
+      if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID)) {
+        await this.appManager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+      }
+      this.workspaceManager.SetActiveTab(existingNotetakerTab.id);
+      return;
+    }
+    await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
+  }
 
   /** @deprecated Use {@link ActiveApp}. */
   get activeApp(): BaseApplication | null {

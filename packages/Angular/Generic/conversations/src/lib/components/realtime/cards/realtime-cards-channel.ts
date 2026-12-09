@@ -241,7 +241,7 @@ function toStringRecord(params: JSONObject | undefined): Record<string, string> 
 /**
  * Reusable Two-Level `Cards` realtime channel client plugin (Descriptor v2).
  *
- * - Default scoping: `DisplayPolicy: 'on-demand'`, `DefaultAvailability: 'opt-in'`, `MaxExposure: 'state'`.
+ * - Default scoping: `DisplayPolicy: 'on-demand'`, `DefaultAvailability: 'all-sessions'`, `MaxExposure: 'state'`.
  * - Hosts like Notetaker Studio opt in with `HostDisplayPolicy: 'open-on-start'` and `Channels.Only: ['Cards']`.
  * - Enforces `InvokableBy: 'user'` on user-only verbs (`PinCard`, `OpenCard`, `ThumbsUp`, `ThumbsDown`,
  *   `ExecuteProposedAction`) so the realtime model can never self-pin, self-upvote, or self-click actions.
@@ -363,7 +363,7 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
                 { Name: 'proposed_action_triggered', Description: 'The user clicked a card proposed action.' },
             ],
             DisplayPolicy: 'on-demand',
-            DefaultAvailability: 'opt-in',
+            DefaultAvailability: 'all-sessions',
             MaxExposure: 'state',
             MultiInstance: false,
         };

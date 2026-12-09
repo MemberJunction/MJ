@@ -11,10 +11,19 @@ import type { UserInfo } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { INotetakerAudioTap, RealtimeConnectionState } from '@memberjunction/realtime-runtime';
+import { RealtimeCardsChannel } from '../components/realtime/cards/realtime-cards-channel';
 import { RealtimeSessionOverlayComponent } from '../components/realtime/realtime-session-overlay.component';
+import { FormatElapsed } from '../components/realtime/realtime-session-state';
 import { RealtimeSessionService } from '../services/realtime-session.service';
 import type { BrowserNotetakerActiveSpeakerState } from './browser-notetaker-audio-tap';
 import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-prefs';
+
+/** Interval (ms) for updating the immediate Ask Agent elapsed counter. */
+const ASK_ELAPSED_TICK_MS = 1000;
+/** Safety timeout (ms) after which the immediate Ask Agent working banner auto-clears if no card/turn completion arrives. */
+const ASK_FEEDBACK_TIMEOUT_MS = 25_000;
+/** Maximum characters shown in the inline Ask prompt preview before truncating with an ellipsis. */
+const ASK_PROMPT_PREVIEW_MAX_CHARS = 72;
 
 /**
  * Side-by-side Live Cards Rail embedded inside Notetaker Studio during active recording.
@@ -23,7 +32,7 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
  * (`chrome: 'console'`, `showOrb: false`, `showTranscript: false`, `showHeader: false`,
  * `showComposer: false`, `showChannelTabs: false`, `showSurfacePanel: true`,
  * `outputMode: 'listen-only'`, `toolPolicy: 'read-only'`, `allowedChannels: ['Cards', 'ClientContextChannel']`)
- * alongside a quick "Ask Agent" manual prompt bar and Start/Stop toggle.
+ * alongside a password-manager-safe "Ask Agent" prompt bar with immediate thinking feedback.
  *
  * Strictly L2: zero Router or Explorer imports; all card navigation/action intents bubble via `@Output()`.
  */
@@ -86,7 +95,7 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
                                 <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
                                 Connecting…
                             } @else {
-                                <i class="fa-solid fa-sparkles" aria-hidden="true"></i>
+                                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
                                 Start Agent
                             }
                         </button>
@@ -98,6 +107,16 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
                 <div class="live-cards-rail__error" role="alert">
                     <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
                     <span>{{ ErrorMessage }}</span>
+                </div>
+            }
+
+            @if (IsActive && PendingAskPrompt) {
+                <div class="live-cards-rail__ask-banner" role="status" aria-live="polite">
+                    <span class="live-cards-rail__ask-pulse" aria-hidden="true"></span>
+                    <span class="live-cards-rail__ask-status">
+                        Sent to {{ LeadAgentName }}: "{{ PendingAskPreview }}" — thinking…
+                    </span>
+                    <span class="live-cards-rail__ask-elapsed">({{ PendingAskElapsedLabel }})</span>
                 </div>
             }
 
@@ -114,7 +133,7 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
                         [ShowOrb]="false"
                         [ShowTranscript]="false"
                         [ShowComposer]="false"
-                        [ShowChannelTabs]="false"
+                        [ShowChannelTabs]="ShowChannelTabs"
                         [ShowChannels]="false"
                         [ShowActivityRail]="false"
                         [ShowSurfacePanel]="true"
@@ -136,7 +155,7 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
                     </mj-realtime-session-overlay>
                 } @else {
                     <div class="live-cards-rail__idle">
-                        <i class="fa-solid fa-sparkles live-cards-rail__idle-icon" aria-hidden="true"></i>
+                        <i class="fa-solid fa-wand-magic-sparkles live-cards-rail__idle-icon" aria-hidden="true"></i>
                         <p class="live-cards-rail__idle-title">Silent Live Call Assistant</p>
                         <p class="live-cards-rail__idle-copy">
                             Start the Live Call Agent to receive silent, read-only cards with verified record lookups,
@@ -148,9 +167,16 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
 
             <footer class="live-cards-rail__ask-bar">
                 <input
-                    type="text"
+                    type="search"
+                    name="notetaker-live-agent-ask"
                     class="live-cards-rail__ask-input"
                     placeholder="Ask agent silently for a lookup or card…"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                    spellcheck="true"
                     [disabled]="!IsActive"
                     [(ngModel)]="AskPrompt"
                     (keydown.enter)="SubmitAskPrompt()" />
@@ -277,6 +303,38 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
             color: var(--mj-status-error-text);
             border-bottom: 1px solid var(--mj-status-error-border);
         }
+        .live-cards-rail__ask-banner {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            padding: 7px 12px;
+            font-size: 12px;
+            background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+            color: var(--mj-text-primary);
+            border-bottom: 1px solid color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-subtle));
+        }
+        .live-cards-rail__ask-pulse {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            flex-shrink: 0;
+            background: var(--mj-brand-primary);
+            animation: live-rail-working-pulse 1.5s ease-in-out infinite;
+        }
+        .live-cards-rail__ask-status {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-weight: 500;
+        }
+        .live-cards-rail__ask-elapsed {
+            flex-shrink: 0;
+            font-variant-numeric: tabular-nums;
+            font-size: 11px;
+            color: var(--mj-text-secondary);
+        }
         .live-cards-rail__surface {
             position: relative;
             flex: 1;
@@ -350,8 +408,17 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
 })
 export class NotetakerLiveAgentRailComponent extends BaseAngularComponent implements OnInit, OnDestroy {
     private readonly subs = new Subscription();
+    private cardsEngineSub: Subscription | null = null;
     private readonly activeDelegationIds = new Set<string>();
+    private readonly activeSurfaceChannels = new Set<string>(['cards']);
+    private inFlightClientToolCount = 0;
     private connectionState: RealtimeConnectionState = 'closed';
+    private _isActive = false;
+
+    private askElapsedTimer: ReturnType<typeof setInterval> | null = null;
+    private askTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    private askStartedAtMs: number | null = null;
+    private askObservedBusy = false;
 
     constructor(
         @Optional() private readonly cdr?: ChangeDetectorRef,
@@ -363,7 +430,17 @@ export class NotetakerLiveAgentRailComponent extends BaseAngularComponent implem
     @Input() public CurrentUser: UserInfo | null = null;
     @Input() public LeadAgentName = 'Assistant';
     @Input() public SelectedAgentIds: string[] = [];
-    @Input() public IsActive = false;
+    @Input()
+    public set IsActive(value: boolean) {
+        this._isActive = Boolean(value);
+        if (!this._isActive) {
+            this.clearPendingAsk();
+            this.resetActiveSurfaceChannels();
+        }
+    }
+    public get IsActive(): boolean {
+        return this._isActive;
+    }
     @Input() public IsStarting = false;
     @Input() public ErrorMessage: string | null = null;
     @Input() public ExternalAudioTap: INotetakerAudioTap | null = null;
@@ -382,9 +459,34 @@ export class NotetakerLiveAgentRailComponent extends BaseAngularComponent implem
     public readonly AllowedChannels: string[] = [...NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS];
     public AskPrompt = '';
 
-    /** True while the active realtime session is thinking or has in-flight delegated tools/agents. */
+    /** Most recently submitted Ask prompt awaiting a card or turn completion (null when idle). */
+    public PendingAskPrompt: string | null = null;
+    /** Formatted live elapsed duration for {@link PendingAskPrompt}. */
+    public PendingAskElapsedLabel = '0s';
+
+    /** Truncated prompt preview shown in the immediate Ask feedback banner. */
+    public get PendingAskPreview(): string {
+        const raw = this.PendingAskPrompt ?? '';
+        if (raw.length <= ASK_PROMPT_PREVIEW_MAX_CHARS) {
+            return raw;
+        }
+        return `${raw.slice(0, ASK_PROMPT_PREVIEW_MAX_CHARS - 1).trimEnd()}…`;
+    }
+
+    /** True once a second surface channel (e.g. Whiteboard, ArtifactWorkspace, InteractiveComponent) becomes active. */
+    public get ShowChannelTabs(): boolean {
+        return this.activeSurfaceChannels.size > 1;
+    }
+
+    /** True while the active realtime session is thinking, running client/delegated tools, or awaiting an Ask prompt. */
     public get IsAgentWorking(): boolean {
-        return this.IsActive && (this.connectionState === 'thinking' || this.activeDelegationIds.size > 0);
+        return (
+            this.IsActive &&
+            (this.connectionState === 'thinking' ||
+                this.activeDelegationIds.size > 0 ||
+                this.inFlightClientToolCount > 0 ||
+                this.PendingAskPrompt !== null)
+        );
     }
 
     public ngOnInit(): void {
@@ -396,6 +498,21 @@ export class NotetakerLiveAgentRailComponent extends BaseAngularComponent implem
                 this.connectionState = state;
                 if (state === 'closed' || state === 'error') {
                     this.activeDelegationIds.clear();
+                    this.inFlightClientToolCount = 0;
+                    this.clearPendingAsk();
+                    this.resetActiveSurfaceChannels();
+                } else if (state === 'thinking' || state === 'speaking') {
+                    if (this.PendingAskPrompt !== null) {
+                        this.askObservedBusy = true;
+                    }
+                } else if (
+                    state === 'listening' &&
+                    this.PendingAskPrompt !== null &&
+                    this.askObservedBusy &&
+                    this.activeDelegationIds.size === 0 &&
+                    this.inFlightClientToolCount === 0
+                ) {
+                    this.clearPendingAsk();
                 }
                 this.cdr?.markForCheck();
             }),
@@ -404,6 +521,9 @@ export class NotetakerLiveAgentRailComponent extends BaseAngularComponent implem
             this.realtimeSession.DelegationProgress$.subscribe((progress) => {
                 if (progress.CallID) {
                     this.activeDelegationIds.add(progress.CallID);
+                    if (this.PendingAskPrompt !== null) {
+                        this.askObservedBusy = true;
+                    }
                     this.cdr?.markForCheck();
                 }
             }),
@@ -412,13 +532,63 @@ export class NotetakerLiveAgentRailComponent extends BaseAngularComponent implem
             this.realtimeSession.DelegationResult$.subscribe((result) => {
                 if (result.CallID) {
                     this.activeDelegationIds.delete(result.CallID);
+                    if (
+                        this.PendingAskPrompt !== null &&
+                        this.activeDelegationIds.size === 0 &&
+                        this.connectionState === 'listening' &&
+                        this.inFlightClientToolCount === 0
+                    ) {
+                        this.clearPendingAsk();
+                    }
                     this.cdr?.markForCheck();
                 }
             }),
         );
+        if (this.realtimeSession.InFlightClientTools$) {
+            this.subs.add(
+                this.realtimeSession.InFlightClientTools$.subscribe((tools) => {
+                    this.inFlightClientToolCount = tools.length;
+                    if (tools.length > 0 && this.PendingAskPrompt !== null) {
+                        this.askObservedBusy = true;
+                    }
+                    this.cdr?.markForCheck();
+                }),
+            );
+        }
+        if (this.realtimeSession.ChannelActivity$) {
+            this.subs.add(
+                this.realtimeSession.ChannelActivity$.subscribe((plugin) => {
+                    const key = plugin?.ChannelName?.trim().toLowerCase() ?? '';
+                    if (key && key !== 'clientcontextchannel') {
+                        this.activeSurfaceChannels.add(key);
+                        this.cdr?.markForCheck();
+                    }
+                }),
+            );
+        }
+        if (this.realtimeSession.ActiveChannels$) {
+            this.subs.add(
+                this.realtimeSession.ActiveChannels$.subscribe((channels) => {
+                    this.cardsEngineSub?.unsubscribe();
+                    this.cardsEngineSub = null;
+                    const cardsChannel = channels.find((ch) => ch instanceof RealtimeCardsChannel);
+                    if (cardsChannel instanceof RealtimeCardsChannel) {
+                        this.cardsEngineSub = cardsChannel.Engine.Changed$.subscribe(() => {
+                            if (this.PendingAskPrompt !== null) {
+                                this.clearPendingAsk();
+                                this.cdr?.markForCheck();
+                            }
+                        });
+                    }
+                }),
+            );
+        }
     }
 
     public ngOnDestroy(): void {
+        this.clearPendingAsk();
+        this.cardsEngineSub?.unsubscribe();
+        this.cardsEngineSub = null;
         this.subs.unsubscribe();
     }
 
@@ -455,6 +625,46 @@ export class NotetakerLiveAgentRailComponent extends BaseAngularComponent implem
             return;
         }
         this.AskPrompt = '';
+        this.beginPendingAsk(text);
         this.AskAgentSubmitted.emit(text);
+    }
+
+    private beginPendingAsk(prompt: string): void {
+        this.clearPendingAsk();
+        this.PendingAskPrompt = prompt;
+        this.askStartedAtMs = Date.now();
+        this.PendingAskElapsedLabel = '0s';
+        this.askObservedBusy = this.connectionState === 'thinking' || this.activeDelegationIds.size > 0;
+        this.askElapsedTimer = setInterval(() => {
+            if (this.askStartedAtMs !== null) {
+                this.PendingAskElapsedLabel = FormatElapsed(Math.max(0, Date.now() - this.askStartedAtMs));
+                this.cdr?.markForCheck();
+            }
+        }, ASK_ELAPSED_TICK_MS);
+        this.askTimeoutHandle = setTimeout(() => {
+            this.clearPendingAsk();
+            this.cdr?.markForCheck();
+        }, ASK_FEEDBACK_TIMEOUT_MS);
+        this.cdr?.markForCheck();
+    }
+
+    private resetActiveSurfaceChannels(): void {
+        this.activeSurfaceChannels.clear();
+        this.activeSurfaceChannels.add('cards');
+    }
+
+    private clearPendingAsk(): void {
+        if (this.askElapsedTimer !== null) {
+            clearInterval(this.askElapsedTimer);
+            this.askElapsedTimer = null;
+        }
+        if (this.askTimeoutHandle !== null) {
+            clearTimeout(this.askTimeoutHandle);
+            this.askTimeoutHandle = null;
+        }
+        this.PendingAskPrompt = null;
+        this.askStartedAtMs = null;
+        this.PendingAskElapsedLabel = '0s';
+        this.askObservedBusy = false;
     }
 }

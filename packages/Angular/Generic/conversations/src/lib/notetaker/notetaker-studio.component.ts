@@ -13,6 +13,7 @@ import {
     ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Subscription } from 'rxjs';
 import type {
     MJAIAgentEntityExtended,
     RealtimeOpenAppEvent,
@@ -36,8 +37,8 @@ import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent } from '@mem
 import {
     NotetakerBrowserCaptureSession,
     type IBrowserNotetakerMediaHost,
+    type RealtimeCaption,
 } from '@memberjunction/realtime-runtime';
-import { RealtimeSessionOverlayComponent } from '../components/realtime/realtime-session-overlay.component';
 import { RealtimeSessionService } from '../services/realtime-session.service';
 import type {
     BrowserNotetakerActiveSpeakerState,
@@ -57,24 +58,32 @@ import {
     ResolveNotetakerLiveAgentState,
     type NotetakerDefaultAgentResolverLike,
 } from './notetaker-live-agent-prefs';
+import { NotetakerCallAgentTabComponent } from './notetaker-call-agent-tab.component';
 import { NotetakerLiveAgentPickerComponent } from './notetaker-live-agent-picker.component';
 import { NotetakerLiveAgentRailComponent } from './notetaker-live-agent-rail.component';
 import {
     ClampNotetakerLeftRailWidth,
     ClampNotetakerScratchpadWidthPct,
     DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE,
+    DEFAULT_NOTETAKER_DISCLOSURE_METHOD,
     NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY,
+    NOTETAKER_DISCLOSURE_METHOD_PREF_KEY,
+    NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY,
     NOTETAKER_LAYOUT_PREF_KEY,
     NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX,
     NOTETAKER_LEFT_RAIL_KEYBOARD_STEP_PX,
     NOTETAKER_LEFT_RAIL_MAX_WIDTH_PX,
     NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX,
+    NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY,
     NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT,
     NOTETAKER_SCRATCHPAD_KEYBOARD_STEP_PCT,
     NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT,
     NOTETAKER_SCRATCHPAD_MIN_WIDTH_PCT,
     ParseNotetakerAudioSourceMode,
+    ParseNotetakerDisclosureMethod,
+    ParseNotetakerDisclosureNoticeText,
     ParseNotetakerLayoutPrefs,
+    ParseNotetakerNoteTemplateId,
     SerializeNotetakerLayoutPrefs,
 } from './notetaker-layout-prefs';
 import {
@@ -86,12 +95,15 @@ import {
     NOTETAKER_ENTITY_NAMES,
     NOTETAKER_NOTE_KINDS,
     NotetakerArtifactOpenRequestedEventArgs,
+    NotetakerRecordingStateChangedEventArgs,
     NotetakerSessionSelectedEventArgs,
     NotetakerStudioStateChangedEventArgs,
     ResolveNotetakerStatusBadgeVariant,
     type NotetakerAudioLevelSample,
     type NotetakerAudioSourceMode,
     type NotetakerDisclosureMethod,
+    type NotetakerLiveTranscriptTurn,
+    type NotetakerRecordingLeftTab,
     type NotetakerScratchpadAnchorDisplay,
     type NotetakerStatusBadgeVariant,
     type NotetakerStudioDetailTab,
@@ -131,9 +143,9 @@ const STATE_SNAPSHOT_TITLE_CAP = 25;
         MJButtonDirective,
         MJAlertComponent,
         MJEmptyStateComponent,
+        NotetakerCallAgentTabComponent,
         NotetakerLiveAgentPickerComponent,
         NotetakerLiveAgentRailComponent,
-        RealtimeSessionOverlayComponent,
     ],
 })
 export class NotetakerStudioComponent extends BaseAngularComponent implements OnInit, OnDestroy {
@@ -195,6 +207,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     /** Fired whenever high-level studio state changes so hosts can sync agent context. */
     @Output() public StudioStateChanged = new EventEmitter<NotetakerStudioStateChangedEventArgs>();
 
+    /** Fired whenever active browser recording starts or ends so hosts (e.g. Explorer header) can show a live indicator. */
+    @Output() public RecordingStateChanged = new EventEmitter<NotetakerRecordingStateChangedEventArgs>();
+
     /** Router-free semantic event bubbled when a Live Call Agent card requests opening an entity record. */
     @Output() public OpenEntityRecord = new EventEmitter<RealtimeOpenEntityRecordEvent>();
 
@@ -250,13 +265,17 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     // ── Pre-capture setup form state ───────────────────────────────────────────
     public DraftTitle = '';
     public DraftTemplateID: string | null = null;
+    private persistedTemplateIdPref: string | null = null;
+    private noteTemplateUserModified = false;
     public DraftAudioSourceMode: NotetakerAudioSourceMode = DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE;
     private audioSourceUserModified = false;
-    public DraftDisclosureMethod: NotetakerDisclosureMethod = 'Spoken Notice Confirmed By Owner';
+    public DraftDisclosureMethod: NotetakerDisclosureMethod = DEFAULT_NOTETAKER_DISCLOSURE_METHOD;
+    private disclosureMethodUserModified = false;
     public DraftDisclosureNoticeText: string =
-        DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD['Spoken Notice Confirmed By Owner'];
+        DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD[DEFAULT_NOTETAKER_DISCLOSURE_METHOD];
     public DisclosureConfirmed = false;
     private disclosureTextCustomized = false;
+    private disclosureNoticeUserModified = false;
 
     // ── Live recording state ───────────────────────────────────────────────────
     public IsStartingRecording = false;
@@ -275,6 +294,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     public QuickAnchorText = '';
     public IsPinningAnchor = false;
     public LiveAnchors: NotetakerScratchpadAnchorDisplay[] = [];
+    public AnchorsStripExpanded = false;
+    public ActiveRecordingLeftTab: NotetakerRecordingLeftTab = 'scratchpad';
+    public LiveTranscriptTurns: NotetakerLiveTranscriptTurn[] = [];
+    private liveCaptionsSub: Subscription | null = null;
 
     // ── Live Call Agent state (gated by Notetaker.LiveCallAgent.Enabled) ──────
     public RunnableLiveAgents: MJAIAgentEntityExtended[] = [];
@@ -462,9 +485,15 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     }
 
     public ngOnDestroy(): void {
+        const wasRecording = this.IsRecording;
         this.isDestroyed = true;
+        this.IsRecording = false;
         this.stopElapsedTimer();
         this.stopActiveResize();
+        this.unsubscribeLiveTranscript();
+        if (wasRecording) {
+            this.emitRecordingStateChanged();
+        }
         void this.teardownLiveCallAgent();
         void this.teardownPostCallDebrief();
         void this.disposeActiveMediaHost();
@@ -545,6 +574,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             }
 
             this.IsLiveAgentActive = true;
+            this.subscribeLiveTranscript();
             const liveSessionId = this.realtimeSession.CurrentAgentSessionId ?? null;
             this.ActiveLiveAgentSessionID = liveSessionId;
             if (liveSessionId && this.ActiveRecordingSessionID) {
@@ -855,6 +885,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this._selectedSessionID = session.ID;
         this.EnhanceTemplateID = session.TemplateID ?? this.DraftTemplateID;
         this.Mode = 'detail';
+        if (this.ActiveDetailTab === 'call-agent' && !this.SelectedLiveAgentSessionID) {
+            this.ActiveDetailTab = 'notes';
+        }
         this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(session.ID, session.Title));
         await this.loadSessionDetail(session);
         this.emitStateChanged();
@@ -870,6 +903,19 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.markForCheck();
     }
 
+    public SetActiveRecordingLeftTab(tab: NotetakerRecordingLeftTab): void {
+        if (this.ActiveRecordingLeftTab === tab) {
+            return;
+        }
+        this.ActiveRecordingLeftTab = tab;
+        this.markForCheck();
+    }
+
+    public ToggleAnchorsStrip(): void {
+        this.AnchorsStripExpanded = !this.AnchorsStripExpanded;
+        this.markForCheck();
+    }
+
     public SetSessionSearchQuery(query: string): void {
         this.SessionSearchQuery = query;
         this.markForCheck();
@@ -880,8 +926,17 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.markForCheck();
     }
 
+    public OnDraftTemplateChange(templateId: string | null): void {
+        this.DraftTemplateID = templateId;
+        this.noteTemplateUserModified = true;
+        this.persistNoteTemplateIdPref(templateId);
+        this.markForCheck();
+    }
+
     public OnDisclosureMethodChange(method: NotetakerDisclosureMethod): void {
         this.DraftDisclosureMethod = method;
+        this.disclosureMethodUserModified = true;
+        this.persistDisclosureMethodPref(method);
         if (!this.disclosureTextCustomized) {
             this.DraftDisclosureNoticeText = DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD[method];
         }
@@ -890,7 +945,11 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
 
     public OnDisclosureNoticeInput(text: string): void {
         this.DraftDisclosureNoticeText = text;
-        this.disclosureTextCustomized = true;
+        this.disclosureNoticeUserModified = true;
+        const defaultForMethod = DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD[this.DraftDisclosureMethod];
+        const isCustom = text.trim().length > 0 && text.trim() !== defaultForMethod.trim();
+        this.disclosureTextCustomized = isCustom;
+        this.persistDisclosureNoticeTextPref(isCustom ? text : '');
     }
 
     public SelectAudioSourceMode(mode: NotetakerAudioSourceMode): void {
@@ -908,6 +967,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.StatusBannerMessage = null;
         this.LastShardError = null;
         this.TabFallbackNotice = null;
+        this.persistCaptureSessionDefaults();
         this.IsStartingRecording = true;
         this.markForCheck();
 
@@ -949,6 +1009,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.ActiveRecordingTitle = title;
             this.UploadedShardCount = 0;
             this.LiveAnchors = [];
+            this.AnchorsStripExpanded = false;
+            this.ActiveRecordingLeftTab = 'scratchpad';
+            this.LiveTranscriptTurns = [];
             this.QuickAnchorText = '';
             this.LiveScratchpadMarkdown = this.resolveTemplateScratchpadStarter(this.DraftTemplateID);
             this.IsRecording = true;
@@ -960,9 +1023,11 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
                 captureTab && !this.TabFallbackNotice ? 'Mic + Tab Audio' : 'Microphone Only';
 
             this.startElapsedTimer();
+            this.subscribeLiveTranscript();
             this._selectedSessionID = SessionId;
             this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(SessionId, title));
             this.emitStateChanged();
+            this.emitRecordingStateChanged();
 
             if (this.IsLiveCallAgentEnabled && this.LiveAgentAutoJoin) {
                 void this.StartLiveCallAgent();
@@ -1333,6 +1398,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
                         TranscriptSegmentID: anchor.transcriptSegmentId ?? null,
                     },
                 ];
+                this.AnchorsStripExpanded = true;
                 this.markForCheck();
             },
         });
@@ -1384,10 +1450,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             );
             if (result.Success) {
                 this.Templates = result.Results ?? [];
-                if (!this.DraftTemplateID && this.Templates.length > 0) {
-                    const def = this.Templates.find((t) => t.IsDefault) ?? this.Templates[0];
-                    this.DraftTemplateID = def.ID;
-                }
+                this.applyDraftTemplateSelection();
+                this.markForCheck();
             }
         } catch {
             // Templates are optional; capture and enhancement still work with default structure.
@@ -1566,12 +1630,69 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     }
 
     private resetCaptureRuntime(): void {
+        const wasRecording = this.IsRecording;
         this.IsRecording = false;
         this.ActiveRecordingSessionID = null;
         this.AudioLevelPercent = 0;
         this.captureSession = null;
         this.activeMediaHost = null;
         this.activeTransport = null;
+        this.unsubscribeLiveTranscript();
+        if (wasRecording) {
+            this.emitRecordingStateChanged();
+        }
+    }
+
+    private emitRecordingStateChanged(): void {
+        this.RecordingStateChanged?.emit(
+            new NotetakerRecordingStateChangedEventArgs(
+                this.IsRecording,
+                this.IsRecording ? this.ActiveRecordingSessionID : null,
+                this.IsRecording ? this.ActiveRecordingTitle : null,
+                this.IsRecording ? this.recordingStartedAtMs : null,
+                this.IsRecording ? this.ElapsedMs : 0,
+            ),
+        );
+    }
+
+    private subscribeLiveTranscript(): void {
+        this.unsubscribeLiveTranscript();
+        const captions$ = this.realtimeSession?.Captions$;
+        if (!captions$) {
+            return;
+        }
+        const timestampByIndex = new Map<number, string>();
+        this.liveCaptionsSub = captions$.subscribe((captions: RealtimeCaption[]) => {
+            const startedAt = this.recordingStartedAtMs;
+            this.LiveTranscriptTurns = captions
+                .filter((c) => Boolean(c.Text?.trim()))
+                .map((c, idx) => {
+                    let timestampLabel = timestampByIndex.get(idx);
+                    if (timestampLabel === undefined) {
+                        timestampLabel =
+                            startedAt != null
+                                ? FormatNotetakerTimestampMs(Math.max(0, Date.now() - startedAt))
+                                : FormatNotetakerTimestampMs(this.ElapsedMs);
+                        timestampByIndex.set(idx, timestampLabel);
+                    }
+                    return {
+                        ID: `${c.Role}-${idx}`,
+                        Role: c.Role,
+                        SpeakerLabel: c.Role === 'User' ? 'Conversation' : this.LeadLiveAgentName,
+                        Text: c.Text.trim(),
+                        TimestampLabel: timestampLabel,
+                        IsFinal: true,
+                    };
+                });
+            this.markForCheck();
+        });
+    }
+
+    private unsubscribeLiveTranscript(): void {
+        if (this.liveCaptionsSub) {
+            this.liveCaptionsSub.unsubscribe();
+            this.liveCaptionsSub = null;
+        }
     }
 
     private async disposeActiveMediaHost(): Promise<void> {
@@ -1660,8 +1781,21 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         } catch {
             // Engine not configured yet or unavailable in unit test; keep defaults.
         }
+        this.loadCaptureDefaultsFromEngine();
+    }
+
+    private loadCaptureDefaultsFromEngine(): void {
         if (!this.audioSourceUserModified) {
             this.loadAudioSourceModeFromEngine();
+        }
+        if (!this.noteTemplateUserModified) {
+            this.loadNoteTemplatePrefFromEngine();
+        }
+        if (!this.disclosureMethodUserModified) {
+            this.loadDisclosureMethodPrefFromEngine();
+        }
+        if (!this.disclosureNoticeUserModified) {
+            this.loadDisclosureNoticeTextPrefFromEngine();
         }
     }
 
@@ -1674,11 +1808,99 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         }
     }
 
+    private loadNoteTemplatePrefFromEngine(): void {
+        try {
+            const raw = UserInfoEngine.Instance.GetSetting(NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY);
+            this.persistedTemplateIdPref = ParseNotetakerNoteTemplateId(raw);
+            this.applyDraftTemplateSelection();
+        } catch {
+            // Keep default template selection when UserInfoEngine is unavailable.
+        }
+    }
+
+    private applyDraftTemplateSelection(): void {
+        if (this.noteTemplateUserModified || this.Templates.length === 0) {
+            return;
+        }
+        if (this.persistedTemplateIdPref) {
+            const matched = this.Templates.find((t) => UUIDsEqual(t.ID, this.persistedTemplateIdPref!));
+            if (matched) {
+                this.DraftTemplateID = matched.ID;
+                return;
+            }
+        }
+        const fallback = this.Templates.find((t) => t.IsDefault) ?? this.Templates[0];
+        this.DraftTemplateID = fallback.ID;
+    }
+
+    private loadDisclosureMethodPrefFromEngine(): void {
+        try {
+            const raw = UserInfoEngine.Instance.GetSetting(NOTETAKER_DISCLOSURE_METHOD_PREF_KEY);
+            const method = ParseNotetakerDisclosureMethod(raw);
+            if (method) {
+                this.DraftDisclosureMethod = method;
+                if (!this.disclosureTextCustomized) {
+                    this.DraftDisclosureNoticeText = DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD[method];
+                }
+            }
+        } catch {
+            // Keep default disclosure method when UserInfoEngine is unavailable.
+        }
+    }
+
+    private loadDisclosureNoticeTextPrefFromEngine(): void {
+        try {
+            const raw = UserInfoEngine.Instance.GetSetting(NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY);
+            const savedNotice = ParseNotetakerDisclosureNoticeText(raw);
+            if (savedNotice !== null) {
+                const defaultForMethod = DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD[this.DraftDisclosureMethod];
+                if (savedNotice.trim() !== defaultForMethod.trim()) {
+                    this.DraftDisclosureNoticeText = savedNotice;
+                    this.disclosureTextCustomized = true;
+                }
+            }
+        } catch {
+            // Keep default disclosure notice text when UserInfoEngine is unavailable.
+        }
+    }
+
     private persistAudioSourceModePref(mode: NotetakerAudioSourceMode): void {
         try {
             UserInfoEngine.Instance.SetSettingDebounced(NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY, mode);
         } catch {
             // Non-fatal: never block UI interaction if settings persistence fails.
+        }
+    }
+
+    private persistNoteTemplateIdPref(templateId: string | null): void {
+        try {
+            UserInfoEngine.Instance.SetSettingDebounced(NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY, templateId ?? '');
+        } catch {
+            // Non-fatal: never block UI interaction if settings persistence fails.
+        }
+    }
+
+    private persistDisclosureMethodPref(method: NotetakerDisclosureMethod): void {
+        try {
+            UserInfoEngine.Instance.SetSettingDebounced(NOTETAKER_DISCLOSURE_METHOD_PREF_KEY, method);
+        } catch {
+            // Non-fatal: never block UI interaction if settings persistence fails.
+        }
+    }
+
+    private persistDisclosureNoticeTextPref(text: string): void {
+        try {
+            UserInfoEngine.Instance.SetSettingDebounced(NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY, text);
+        } catch {
+            // Non-fatal: never block UI interaction if settings persistence fails.
+        }
+    }
+
+    private persistCaptureSessionDefaults(): void {
+        this.persistNoteTemplateIdPref(this.DraftTemplateID);
+        this.persistDisclosureMethodPref(this.DraftDisclosureMethod);
+        if (this.disclosureTextCustomized && this.DraftDisclosureNoticeText.trim().length > 0) {
+            this.persistDisclosureNoticeTextPref(this.DraftDisclosureNoticeText);
         }
     }
 
@@ -1691,8 +1913,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             if (!this.layoutUserModified) {
                 this.loadLayoutPrefsFromEngine();
                 this.markForCheck();
-            } else if (!this.audioSourceUserModified) {
-                this.loadAudioSourceModeFromEngine();
+            } else {
+                this.loadCaptureDefaultsFromEngine();
                 this.markForCheck();
             }
         } catch {

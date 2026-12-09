@@ -17,6 +17,9 @@ import { BrowserNotetakerMediaHost } from '../lib/notetaker/browser-notetaker-me
 import { NotetakerLiveAgentPickerComponent } from '../lib/notetaker/notetaker-live-agent-picker.component';
 import {
     NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY,
+    NOTETAKER_DISCLOSURE_METHOD_PREF_KEY,
+    NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY,
+    NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY,
 } from '../lib/notetaker/notetaker-layout-prefs';
 import {
     BuildLiveCallAgentConfigOverridesJson,
@@ -32,7 +35,11 @@ import {
 } from '../lib/notetaker/notetaker-live-agent-prefs';
 import { NotetakerLiveAgentRailComponent } from '../lib/notetaker/notetaker-live-agent-rail.component';
 import { NotetakerStudioComponent } from '../lib/notetaker/notetaker-studio.component';
-import { NOTETAKER_ENTITY_NAMES, NOTETAKER_REMOTE_OP_KEYS } from '../lib/notetaker/notetaker-types';
+import {
+    DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD,
+    NOTETAKER_ENTITY_NAMES,
+    NOTETAKER_REMOTE_OP_KEYS,
+} from '../lib/notetaker/notetaker-types';
 import type { RealtimeSessionService } from '../lib/services/realtime-session.service';
 
 const COS_AGENT_ID = '11111111-1111-4111-8111-111111111111';
@@ -58,13 +65,21 @@ function makeAgent(overrides: Partial<MJAIAgentEntityExtended>): MJAIAgentEntity
     } as unknown as MJAIAgentEntityExtended;
 }
 
-function makeProvider(): IMetadataProvider & IRemoteOperationProvider & { RouteOperation: ReturnType<typeof vi.fn> } {
+function makeProvider(): IMetadataProvider &
+    IRemoteOperationProvider & {
+        RunView: ReturnType<typeof vi.fn>;
+        RouteOperation: ReturnType<typeof vi.fn>;
+    } {
     return {
         CurrentUser: { ID: OWNER_USER_ID, Name: 'Amith' } as UserInfo,
         RunView: vi.fn(async () => ({ Success: true, Results: [] })),
         GetEntityObject: vi.fn(),
         RouteOperation: vi.fn(async () => ({ Success: true, Output: {} })),
-    } as unknown as IMetadataProvider & IRemoteOperationProvider & { RouteOperation: ReturnType<typeof vi.fn> };
+    } as unknown as IMetadataProvider &
+        IRemoteOperationProvider & {
+            RunView: ReturnType<typeof vi.fn>;
+            RouteOperation: ReturnType<typeof vi.fn>;
+        };
 }
 
 describe('Notetaker Live Call Agent org gate, DefaultAgentResolver & preferences', () => {
@@ -162,7 +177,15 @@ describe('Notetaker Live Call Agent org gate, DefaultAgentResolver & preferences
         const opts = BuildLiveCallAgentStartOptions(null);
         expect(opts.OutputMode).toBe('listen-only');
         expect(opts.HostNarrowing).toEqual({
-            Channels: { Only: [CARDS_CHANNEL_KEY, 'ClientContextChannel'] },
+            Channels: {
+                Only: [
+                    CARDS_CHANNEL_KEY,
+                    'Whiteboard',
+                    'ArtifactWorkspace',
+                    'InteractiveComponent',
+                    'ClientContextChannel',
+                ],
+            },
             OutputMode: 'listen-only',
             ToolPolicy: 'read-only',
         });
@@ -209,20 +232,35 @@ describe('NotetakerLiveAgentPickerComponent & NotetakerLiveAgentRailComponent', 
         rail.AskAgentSubmitted.subscribe((text) => asked.push(text));
 
         rail.AllowedChannels;
-        expect(rail.AllowedChannels).toEqual([CARDS_CHANNEL_KEY, 'ClientContextChannel']);
+        expect(rail.AllowedChannels).toEqual([
+            CARDS_CHANNEL_KEY,
+            'Whiteboard',
+            'ArtifactWorkspace',
+            'InteractiveComponent',
+            'ClientContextChannel',
+        ]);
+        expect(rail.ShowChannelTabs).toBe(false);
 
         // Inactive rail ignores submit
         rail.IsActive = false;
         rail.AskPrompt = 'Pull Acme renewal date';
         rail.SubmitAskPrompt();
         expect(asked).toEqual([]);
+        expect(rail.PendingAskPrompt).toBeNull();
 
-        // Active rail emits trimmed prompt and clears draft
+        // Active rail emits trimmed prompt, clears draft, and activates immediate thinking feedback
         rail.IsActive = true;
         rail.AskPrompt = '  Pull Acme renewal date  ';
         rail.SubmitAskPrompt();
         expect(asked).toEqual(['Pull Acme renewal date']);
         expect(rail.AskPrompt).toBe('');
+        expect(rail.PendingAskPrompt).toBe('Pull Acme renewal date');
+        expect(rail.IsAgentWorking).toBe(true);
+
+        // Stopping clears pending Ask feedback
+        rail.IsActive = false;
+        expect(rail.PendingAskPrompt).toBeNull();
+        rail.ngOnDestroy();
     });
 });
 
@@ -243,7 +281,7 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
             GetBoolean: () => false,
         } as unknown as InstanceConfigEngine);
 
-        const startRealtimeSession = vi.fn(async () => undefined);
+        const startRealtimeSession = vi.fn<RealtimeSessionService['StartRealtimeSession']>(async () => undefined);
         const endRealtimeSession = vi.fn(async () => undefined);
         const sendText = vi.fn();
         const realtimeMock = {
@@ -311,14 +349,20 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
         expect(startRealtimeSession).toHaveBeenCalledTimes(1);
         const callArgs = startRealtimeSession.mock.calls[0];
         expect(callArgs[0]).toBe(COS_AGENT_ID);
-        expect(JSON.parse(callArgs[7] as string)).toEqual({
+        expect(JSON.parse(callArgs[7] ?? '')).toEqual({
             realtime: { allowedAgents: [{ agentId: SALES_AGENT_ID, label: 'Sales Specialist' }] },
         });
         const startOpts = callArgs[12];
-        expect(startOpts.OutputMode).toBe('listen-only');
-        expect(startOpts.HostNarrowing.ToolPolicy).toBe('read-only');
-        expect(startOpts.HostNarrowing.Channels.Only).toEqual([CARDS_CHANNEL_KEY, 'ClientContextChannel']);
-        expect(startOpts.ExternalAudioTap).toBe(studio.ActiveAudioTap);
+        expect(startOpts?.OutputMode).toBe('listen-only');
+        expect(startOpts?.HostNarrowing?.ToolPolicy).toBe('read-only');
+        expect(startOpts?.HostNarrowing?.Channels?.Only).toEqual([
+            CARDS_CHANNEL_KEY,
+            'Whiteboard',
+            'ArtifactWorkspace',
+            'InteractiveComponent',
+            'ClientContextChannel',
+        ]);
+        expect(startOpts?.ExternalAudioTap).toBe(studio.ActiveAudioTap);
         expect(studio.IsLiveAgentActive).toBe(true);
         expect(studio.ActiveLiveAgentSessionID).toBe(LIVE_SESSION_ID);
 
@@ -369,10 +413,14 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
         const connection$ = new BehaviorSubject<'connecting' | 'listening' | 'speaking' | 'thinking' | 'error' | 'closed'>('listening');
         const progress$ = new Subject<{ CallID: string; Step: string; Message: string }>();
         const result$ = new Subject<{ CallID: string; Success: boolean; Output: string }>();
+        const inFlightClientTools$ = new BehaviorSubject<readonly string[]>([]);
+        const channelActivity$ = new Subject<{ ChannelName: string }>();
         const mockRuntime = {
             ConnectionState$: connection$.asObservable(),
             DelegationProgress$: progress$.asObservable(),
             DelegationResult$: result$.asObservable(),
+            InFlightClientTools$: inFlightClientTools$.asObservable(),
+            ChannelActivity$: channelActivity$.asObservable(),
         } as unknown as RealtimeSessionService;
 
         const rail = new NotetakerLiveAgentRailComponent(undefined, mockRuntime);
@@ -381,6 +429,18 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
 
         expect(rail.IsAgentWorking).toBe(false);
         expect(rail.StatusLabel).toBe('Listening silently');
+        expect(rail.ShowChannelTabs).toBe(false);
+
+        // Local client tool execution (e.g. Cards_ShowCard) activates Working… even without delegation
+        inFlightClientTools$.next(['Cards_ShowCard']);
+        expect(rail.IsAgentWorking).toBe(true);
+        expect(rail.StatusLabel).toBe('Working…');
+        inFlightClientTools$.next([]);
+        expect(rail.IsAgentWorking).toBe(false);
+
+        // Second surface channel activity reveals channel tabs automatically (on-demand)
+        channelActivity$.next({ ChannelName: 'Whiteboard' });
+        expect(rail.ShowChannelTabs).toBe(true);
 
         // Thinking state flips rail status to Working…
         connection$.next('thinking');
@@ -459,7 +519,7 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
             ],
         });
 
-        const startRealtimeSession = vi.fn(async () => undefined);
+        const startRealtimeSession = vi.fn<RealtimeSessionService['StartRealtimeSession']>(async () => undefined);
         const endRealtimeSession = vi.fn(async () => undefined);
         const realtimeMock = {
             StartRealtimeSession: startRealtimeSession,
@@ -519,9 +579,9 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
         expect(args[0]).toBe(COS_AGENT_ID);
         expect(args[2]).toBe(LIVE_SESSION_ID);
         expect(args[3]).toBe('Chief of Staff');
-        expect(args[12].OutputMode).toBe('audio-and-text');
-        expect(args[12].ListenOnly).toBeUndefined();
-        expect(args[12].HostNarrowing).toBeUndefined();
+        expect(args[12]?.OutputMode).toBe('audio-and-text');
+        expect(args[12]?.ListenOnly).toBeUndefined();
+        expect(args[12]?.HostNarrowing).toBeUndefined();
         expect(studio.IsDebriefActive).toBe(true);
         expect(studio.DebriefAgentName).toBe('Chief of Staff');
 
@@ -529,5 +589,110 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
         await studio.ClosePostCallDebrief();
         expect(studio.IsDebriefActive).toBe(false);
         expect(endRealtimeSession).toHaveBeenCalledWith('explicit');
+    });
+
+    it('persists and restores Note Template, Disclosure Method, and custom Disclosure Notice Text via UserInfoEngine.Instance', async () => {
+        const defaultTemplateId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const customTemplateId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+        const deletedTemplateId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+        const templates = [
+            { ID: defaultTemplateId, Name: 'System Default', Scope: 'System', IsDefault: true },
+            { ID: customTemplateId, Name: '1:1 Coaching', Scope: 'User', IsDefault: false },
+        ];
+
+        const stored = new Map<string, string>();
+        const setSettingDebounced = vi.fn((key: string, value: string) => {
+            stored.set(key, value);
+        });
+        vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+            Loaded: true,
+            Config: vi.fn(async () => undefined),
+            GetSetting: (key: string) => stored.get(key),
+            SetSettingDebounced: setSettingDebounced,
+        } as unknown as UserInfoEngine);
+
+        const provider = makeProvider();
+        (provider.RunView as ReturnType<typeof vi.fn>).mockImplementation(
+            async (params: { EntityName: string }) => {
+                if (params.EntityName === NOTETAKER_ENTITY_NAMES.TEMPLATES) {
+                    return { Success: true, Results: templates };
+                }
+                return { Success: true, Results: [] };
+            },
+        );
+
+        const buildStudio = (): NotetakerStudioComponent => {
+            const s = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+            Object.assign(s, {
+                cdr: { markForCheck: vi.fn() },
+                Provider: provider,
+                isInitialized: false,
+                isDestroyed: false,
+                _selectedSessionID: null,
+                _liveCallAgentEnabledOverride: false,
+                Sessions: [],
+                Templates: [],
+                SessionSearchQuery: '',
+                Mode: 'setup',
+                ActiveDetailTab: 'notes',
+                SelectedSession: null,
+                DraftTitle: '',
+                DraftTemplateID: null,
+                persistedTemplateIdPref: null,
+                noteTemplateUserModified: false,
+                DraftAudioSourceMode: 'mic-only',
+                audioSourceUserModified: false,
+                DraftDisclosureMethod: 'Spoken Notice Confirmed By Owner',
+                disclosureMethodUserModified: false,
+                DraftDisclosureNoticeText:
+                    DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD['Spoken Notice Confirmed By Owner'],
+                disclosureTextCustomized: false,
+                disclosureNoticeUserModified: false,
+                LeftRailCollapsed: false,
+                LeftRailWidthPx: 296,
+                ScratchpadWidthPct: 62,
+                layoutUserModified: false,
+                SessionSelected: { emit: vi.fn() },
+                StudioStateChanged: { emit: vi.fn() },
+            });
+            return s;
+        };
+
+        // 1. User changes template, disclosure method, and custom notice -> all persisted via UserInfoEngine
+        const studio1 = buildStudio();
+        await studio1.ngOnInit();
+        expect(studio1.DraftTemplateID).toBe(defaultTemplateId);
+
+        studio1.OnDraftTemplateChange(customTemplateId);
+        studio1.OnDisclosureMethodChange('Posted To Meeting');
+        studio1.OnDisclosureNoticeInput('Custom team recording disclaimer.');
+
+        expect(setSettingDebounced).toHaveBeenCalledWith(NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY, customTemplateId);
+        expect(setSettingDebounced).toHaveBeenCalledWith(NOTETAKER_DISCLOSURE_METHOD_PREF_KEY, 'Posted To Meeting');
+        expect(setSettingDebounced).toHaveBeenCalledWith(
+            NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY,
+            'Custom team recording disclaimer.',
+        );
+
+        // 2. Fresh studio restores all three defaults from UserInfoEngine
+        const studio2 = buildStudio();
+        await studio2.ngOnInit();
+        expect(studio2.DraftTemplateID).toBe(customTemplateId);
+        expect(studio2.DraftDisclosureMethod).toBe('Posted To Meeting');
+        expect(studio2.DraftDisclosureNoticeText).toBe('Custom team recording disclaimer.');
+
+        // 3. Stale/deleted saved template ID falls back to default system template; empty notice keeps method default
+        stored.set(NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY, deletedTemplateId);
+        stored.set(NOTETAKER_DISCLOSURE_METHOD_PREF_KEY, 'Calendar Invite Notice');
+        stored.delete(NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY);
+
+        const studio3 = buildStudio();
+        await studio3.ngOnInit();
+        expect(studio3.DraftTemplateID).toBe(defaultTemplateId);
+        expect(studio3.DraftDisclosureMethod).toBe('Calendar Invite Notice');
+        expect(studio3.DraftDisclosureNoticeText).toBe(
+            DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD['Calendar Invite Notice'],
+        );
     });
 });

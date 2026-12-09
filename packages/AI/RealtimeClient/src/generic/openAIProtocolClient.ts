@@ -612,6 +612,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         if (this.responseActive) {
             this.sendEvent({ type: 'response.cancel' });
             this.responseActive = false;
+            this.emitResponseActivity(false);
             this.pendingNarrationKind = false;
             this.activeResponseKind = 'normal';
             this.pendingAssistantText = '';
@@ -650,6 +651,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         const answerWasInFlight = this.responseActive || this.pendingResultResponse;
         this.responseActive = false;
         this.confirmedResponseActive = false;
+        this.emitResponseActivity(false);
         this.pendingResultResponse = false;
         this.pendingLocalResponseCreates = 0;
         this.pendingNarrationKind = false;
@@ -1054,6 +1056,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
             case 'response.created': {
                 this.responseActive = true;
                 this.confirmedResponseActive = true; // a real response is now in flight
+                this.emitResponseActivity(true);
                 this.reconnectController.TurnStarted();
                 // The open turn now holds any move until the answer is out. Speech not committed yet is not
                 // what this response answers, so it keeps its own hold.
@@ -1101,6 +1104,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
                 // response.done), so it's safe to reset the response kind here.
                 this.responseActive = false;
                 this.activeResponseKind = 'normal';
+                this.emitResponseActivity(false);
                 this.emitResponseUsage(event as OAIProtocolResponseDone);
                 this.flushPendingResultResponse();
                 if (this.currentState === 'speaking') {
@@ -1316,6 +1320,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         this.pendingAssistantText = '';
         this.responseActive = false;
         this.confirmedResponseActive = false;
+        this.emitResponseActivity(false);
         this.pendingResultResponse = false;
         this.pendingLocalResponseCreates = 0;
         this.pendingNarrationKind = false;

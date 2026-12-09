@@ -4,6 +4,7 @@ import {
     ChangeDetectorRef,
     Component,
     inject,
+    OnDestroy,
     OnInit,
     ViewChild,
 } from '@angular/core';
@@ -16,9 +17,14 @@ import type {
 import { CompositeKey } from '@memberjunction/core';
 import { InstanceConfigEngine, ResourceData } from '@memberjunction/core-entities';
 import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { ApplicationManager, NOTETAKER_ENABLED_CONFIG_KEY } from '@memberjunction/ng-base-application';
+import {
+    ApplicationManager,
+    NOTETAKER_ENABLED_CONFIG_KEY,
+    NotetakerActiveSessionService,
+} from '@memberjunction/ng-base-application';
 import {
     NotetakerArtifactOpenRequestedEventArgs,
+    NotetakerRecordingStateChangedEventArgs,
     NotetakerSessionSelectedEventArgs,
     NotetakerStudioComponent,
     NotetakerStudioStateChangedEventArgs,
@@ -69,9 +75,11 @@ export function IsSafeHttpsExternalUrl(rawUrl: string | null | undefined): boole
     styleUrls: ['./notetaker-studio-resource.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class NotetakerStudioResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit {
+export class NotetakerStudioResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly appManager = inject(ApplicationManager, { optional: true });
+    private readonly activeRecordingService = inject(NotetakerActiveSessionService, { optional: true });
+    private ownsActiveRecording = false;
 
     @ViewChild(NotetakerStudioComponent)
     public StudioComponent?: NotetakerStudioComponent;
@@ -142,6 +150,14 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
         this.registerAgentClientTools();
         this.publishAgentContext();
         this.NotifyLoadComplete();
+    }
+
+    public override ngOnDestroy(): void {
+        if (this.ownsActiveRecording) {
+            this.ownsActiveRecording = false;
+            this.activeRecordingService?.ClearRecording();
+        }
+        super.ngOnDestroy();
     }
 
     protected override OnQueryParamsChanged(
@@ -296,6 +312,22 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
     public OnStudioStateChanged(event: NotetakerStudioStateChangedEventArgs): void {
         this.lastStudioState = event;
         this.publishAgentContext();
+    }
+
+    /** Relays active browser recording state to Explorer's global header indicator. */
+    public OnRecordingStateChanged(event: NotetakerRecordingStateChangedEventArgs): void {
+        if (event.IsRecording) {
+            this.ownsActiveRecording = true;
+            this.activeRecordingService?.SetRecording({
+                IsRecording: true,
+                SessionID: event.SessionID,
+                Title: event.Title,
+                StartedAtMs: event.StartedAtMs ?? Date.now() - Math.max(0, event.ElapsedMs),
+            });
+        } else {
+            this.ownsActiveRecording = false;
+            this.activeRecordingService?.ClearRecording();
+        }
     }
 
     private resolveTargetAppId(appNameOrId: string): string | null {
