@@ -3048,6 +3048,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT233 - RLS Transaction Speed and Cold-Compile Regression Guards",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2E710F4F-5D38-46D2-ABD0-6AFF7F1B7549"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT234 - Agent Relationship Mapping",
             "Sequence": 49,
             "Status": "Active"

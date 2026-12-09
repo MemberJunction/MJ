@@ -173,6 +173,7 @@ import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.chec
 import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
 import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
 import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
+import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-guards.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -411,6 +412,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave6-training-learning', CanonWave6TrainingLearningChecks, 3], // W6_1-W6_3 Wave 6 Slices 6.2-6.4: D23 concept profiles, MJ 6213 & D46 learning/hooks, usage Measures proposer
         ['canon-wave7-health-and-scale', CanonWave7HealthAndScaleChecks, 3], // W7_1-W7_3 Wave 7 Slices 7.1-7.4: U6 scorecard, A55/A62/A68/D67, D36/D47, D38 lazy load, D75 demo metadata
         ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
+        ['rls-transaction-perf-guards', RLSTransactionPerfGuardChecks, 6], // TPG1-TPG6 Live dual-DB RLS transaction-speed, I/O, plan-cache reuse & cold-compile regression guards (IT233)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -747,6 +749,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'rls-isolation-client': 1,
         'rls-performance': 6,
         'rls-security-pentest': 6,
+        'rls-transaction-perf-guards': 6,
         'role-elevation': 6,
         'rubrics': 15,
         'runquery-cache': 21,
@@ -826,7 +829,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(345);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(346);
     });
 });
 
