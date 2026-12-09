@@ -1,7 +1,8 @@
 import { LogError, type UserInfo } from '@memberjunction/core';
-import type {
-    MJUserWorkSurfacePreferenceEntity,
-    WorkActivityParticipant,
+import {
+    IsDirectMessageChannelId,
+    type MJUserWorkSurfacePreferenceEntity,
+    type WorkActivityParticipant,
 } from '@memberjunction/core-entities';
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { BaseWorkSurfaceSource } from './base-work-surface-source';
@@ -41,6 +42,37 @@ const TEAMS_CURSOR_PREFIX = 'teams-v3';
 const TEAMS_NEXTLINK_TOKEN_PREFIX = 'next:';
 /** Maximum encoded `nextLink` token length so full `SyncCursor` stays safely inside `NVARCHAR(1000)`. */
 const MAX_TEAMS_NEXTLINK_TOKEN_CHARS = 780;
+/** Strict single-segment allowlist for Teams team/channel/chat/message path parameters. */
+const SAFE_TEAMS_PATH_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
+
+/**
+ * Validates that a Teams Graph URL path parameter is a safe single segment (rejects `.`, `..`,
+ * any `..` substring, path separators `/`/`\`, query/fragment chars, and whitespace).
+ */
+export function IsSafeTeamsPathSegment(raw: string | null | undefined): boolean {
+    const trimmed = (raw ?? '').trim();
+    if (
+        !trimmed ||
+        trimmed === '.' ||
+        trimmed === '..' ||
+        trimmed.includes('..') ||
+        trimmed.includes('/') ||
+        trimmed.includes('\\')
+    ) {
+        return false;
+    }
+    return SAFE_TEAMS_PATH_SEGMENT_RE.test(trimmed);
+}
+
+function assertTeamsGraphRoute(rawUrl: string, expectedPrefix: string, expectedSegmentCount: number): string {
+    const trusted = AssertTrustedHttpsUrl(rawUrl, ['graph.microsoft.com']);
+    const parsed = new URL(trusted);
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    if (!parsed.pathname.startsWith(expectedPrefix) || segments.length !== expectedSegmentCount) {
+        throw new Error('Refusing unexpected Microsoft Graph Teams request path.');
+    }
+    return trusted;
+}
 
 function encodeTeamsChannelNextLinkToken(baseEndpoint: string, nextLink: string): string | null {
     const trusted = AssertTrustedHttpsUrl(nextLink, ['graph.microsoft.com']);
@@ -134,16 +166,26 @@ export function ParseTeamsChannelRef(
     }
     const doubleColon = trimmed.indexOf('::');
     if (doubleColon > 0 && doubleColon + 2 < trimmed.length) {
+        const teamId = trimmed.slice(0, doubleColon).trim();
+        const channelId = trimmed.slice(doubleColon + 2).trim();
+        if (!IsSafeTeamsPathSegment(teamId) || !IsSafeTeamsPathSegment(channelId)) {
+            return null;
+        }
         return {
-            TeamID: trimmed.slice(0, doubleColon).trim(),
-            ChannelID: trimmed.slice(doubleColon + 2).trim(),
+            TeamID: teamId,
+            ChannelID: channelId,
         };
     }
     const slash = trimmed.indexOf('/');
     if (slash > 0 && slash + 1 < trimmed.length) {
+        const teamId = trimmed.slice(0, slash).trim();
+        const channelId = trimmed.slice(slash + 1).trim();
+        if (!IsSafeTeamsPathSegment(teamId) || !IsSafeTeamsPathSegment(channelId)) {
+            return null;
+        }
         return {
-            TeamID: trimmed.slice(0, slash).trim(),
-            ChannelID: trimmed.slice(slash + 1).trim(),
+            TeamID: teamId,
+            ChannelID: channelId,
         };
     }
     return null;
@@ -336,8 +378,12 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             isDirectMessage: boolean;
         }> = [];
         for (const ch of selectedChannels) {
+            // F13: refuse direct-message/group-chat IDs placed in SelectedChannelsJSON fail-closed
+            if (IsDirectMessageChannelId(ch.id)) {
+                continue;
+            }
             const ref = ParseTeamsChannelRef(ch.id);
-            if (!ref) {
+            if (!ref || IsDirectMessageChannelId(ref.ChannelID)) {
                 continue;
             }
             const canonicalKey = `${ref.TeamID}::${ref.ChannelID}`;
@@ -352,7 +398,11 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             }
             channelTargets.push({
                 key: `c:${canonicalKey}`,
-                endpoint: `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages/delta`,
+                endpoint: assertTeamsGraphRoute(
+                    `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages/delta`,
+                    '/v1.0/teams/',
+                    7
+                ),
                 canonicalKey,
                 selectedKey: rawSelectionKey,
                 name: ch.name,
@@ -462,10 +512,14 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         // 2. Sync 1:1 / group chats ONLY when IncludeDirectMessages is ON (stable sorted order)
         if (keepGoing && includeDMs) {
             const chatTargets = (await this.listUserChats(oauth.AccessToken))
-                .filter((chat) => !excludedChannels.has(chat.id.toLowerCase()))
+                .filter((chat) => IsSafeTeamsPathSegment(chat.id) && !excludedChannels.has(chat.id.toLowerCase()))
                 .map((chat) => ({
                     key: `d:${chat.id}`,
-                    endpoint: `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chat.id)}/messages`,
+                    endpoint: assertTeamsGraphRoute(
+                        `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chat.id)}/messages`,
+                        '/v1.0/me/chats/',
+                        5
+                    ),
                     canonicalKey: chat.id,
                     selectedKey: chat.id,
                     name: chat.topic ?? undefined,
@@ -514,8 +568,16 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             }
             const chatId = rest.slice(0, lastSep);
             const msgId = rest.slice(lastSep + 1);
-            const msg = await FetchChatJson<GraphTeamsMessage>(
+            if (!IsSafeTeamsPathSegment(chatId) || !IsSafeTeamsPathSegment(msgId)) {
+                return null;
+            }
+            const chatMsgUrl = assertTeamsGraphRoute(
                 `${MS_GRAPH_API_BASE}/me/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(msgId)}`,
+                '/v1.0/me/chats/',
+                6
+            );
+            const msg = await FetchChatJson<GraphTeamsMessage>(
+                chatMsgUrl,
                 oauth.AccessToken,
                 ['graph.microsoft.com'],
                 'Microsoft Graph Teams chat message fetch'
@@ -532,11 +594,16 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
             const scopeKey = rest.slice(0, lastSep);
             const msgId = rest.slice(lastSep + 1);
             const ref = ParseTeamsChannelRef(scopeKey);
-            if (!ref) {
+            if (!ref || !IsSafeTeamsPathSegment(msgId)) {
                 return null;
             }
-            const msg = await FetchChatJson<GraphTeamsMessage>(
+            const channelMsgUrl = assertTeamsGraphRoute(
                 `${MS_GRAPH_API_BASE}/teams/${encodeURIComponent(ref.TeamID)}/channels/${encodeURIComponent(ref.ChannelID)}/messages/${encodeURIComponent(msgId)}`,
+                '/v1.0/teams/',
+                7
+            );
+            const msg = await FetchChatJson<GraphTeamsMessage>(
+                channelMsgUrl,
                 oauth.AccessToken,
                 ['graph.microsoft.com'],
                 'Microsoft Graph Teams channel message fetch'
@@ -774,8 +841,9 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
         accessToken: string
     ): Promise<Array<{ id: string; topic?: string | null }>> {
         const chats: Array<{ id: string; topic?: string | null }> = [];
-        let nextUrl: string | undefined =
-            `${MS_GRAPH_API_BASE}/me/chats?$top=${Math.min(MAX_GRAPH_TEAMS_TOP, MAX_DM_CONVERSATIONS_PER_SYNC)}&$filter=${encodeURIComponent("chatType eq 'oneOnOne' or chatType eq 'group'")}`;
+        // Omit `$filter` on `/me/chats` (unsupported `chatType` filter returns HTTP 400 on Graph);
+        // filter `oneOnOne` and `group` chats client-side instead.
+        let nextUrl: string | undefined = `${MS_GRAPH_API_BASE}/me/chats?$top=${MAX_GRAPH_TEAMS_TOP}`;
 
         for (let page = 0; page < MAX_CHAT_SYNC_PAGES && nextUrl && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC; page++) {
             const data = await FetchChatJson<GraphPagedResponse<GraphTeamsChat>>(
@@ -785,7 +853,8 @@ export class TeamsChatSurface extends BaseWorkSurfaceSource {
                 'Microsoft Graph Teams user chats'
             );
             for (const c of data.value ?? []) {
-                if (c.id && c.id.trim() && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC) {
+                const isDirectOrGroup = !c.chatType || c.chatType === 'oneOnOne' || c.chatType === 'group';
+                if (isDirectOrGroup && c.id && c.id.trim() && chats.length < MAX_DM_CONVERSATIONS_PER_SYNC) {
                     chats.push({ id: c.id.trim(), topic: c.topic ?? null });
                 }
             }

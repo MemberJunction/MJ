@@ -1,0 +1,26 @@
+{
+  "fields": {
+    "Name": "My Connected Accounts",
+    "Description": "Connect your personal external accounts and control which AI agents and applications can access each connection.",
+    "Icon": "fa-solid fa-plug-circle-bolt",
+    "DefaultForNewUser": true,
+    "DefaultSequence": 50,
+    "Color": "#0284c7",
+    "DefaultNavItems": [
+      {
+        "Label": "Connected Accounts",
+        "Description": "Connect external services and manage per-agent and per-application access bindings",
+        "Icon": "fa-solid fa-plug-circle-bolt",
+        "ResourceType": "Custom",
+        "DriverClass": "ConnectedAccountsResource",
+        "isDefault": true
+      }
+    ]
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": []
+  },
+  "primaryKey": {
+    "ID": "8FE5E5AC-46AD-4101-BE62-CF48F0C639B1"
+  }
+}

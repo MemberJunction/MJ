@@ -14,6 +14,7 @@ import {
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import { RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { MJUserRoutineEntity, MJUserRoutineEntity_IRoutineWakeConfiguration, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity } from '@memberjunction/core-entities';
@@ -96,6 +97,10 @@ interface AgentWakeCoalesceContext {
  */
 @RegisterClass(BaseEntity, 'MJ: User Routines')
 export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (typeof this.FlushJSONFieldObjects === 'function') {
             this.FlushJSONFieldObjects();
@@ -511,18 +516,63 @@ export class MJUserRoutineEntityServer extends MJUserRoutineEntity {
     }
 
     /**
-     * FK cleanup before delete (see BASE_ENTITY_SERVER_PATTERNS): recipients and run
-     * bookkeeping rows hang off the routine via RoutineID, so they're removed first —
-     * otherwise deleting any routine that has ever run fails on the FK. The underlying
-     * Agent Run / Prompt Run / Action Execution Log records the runs LINK to are
+     * Enforces owner-only delete (defense-in-depth, fail-closed when `ContextCurrentUser` is
+     * missing; allows the owning user or Owner/System principals consistent with `Save()`) BEFORE
+     * FK cleanup removes recipient and run bookkeeping rows hanging off the routine via `RoutineID`.
+     * The underlying Agent Run / Prompt Run / Action Execution Log records the runs LINK to are
      * independent and remain — that's where the real telemetry/audit lives.
      */
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (!this.enforceDeleteOwnership()) {
+            return false;
+        }
         const deps = await this.deleteDependents();
         if (!deps) {
             return false;
         }
         return super.Delete(options);
+    }
+
+    /**
+     * Defense-in-depth ownership gate for `Delete()`: fails closed when no authenticated
+     * `ContextCurrentUser` is present, exempts Owner/System principals, and compares against
+     * the pre-save `UserID` (`OldValue ?? UserID`) so mutating `UserID` in memory cannot bypass it.
+     */
+    private enforceDeleteOwnership(): boolean {
+        const user = this.ContextCurrentUser;
+        if (!user) {
+            this.registerDeleteOwnershipFailure(
+                'Routines are private to their owner — an authenticated user context is required to delete a routine.',
+            );
+            return false;
+        }
+        if (
+            user.Type?.trim().toLowerCase() === 'owner' ||
+            WellKnownUserSource.Instance.IsSystemUser(user)
+        ) {
+            return true;
+        }
+        const preSaveOwnerId = (this.GetFieldByName('UserID')?.OldValue as string | null | undefined) ?? this.UserID;
+        if (!preSaveOwnerId || !UUIDsEqual(preSaveOwnerId, user.ID)) {
+            this.registerDeleteOwnershipFailure(
+                'Routines are private to their owner — you can only delete routines you own.',
+            );
+            return false;
+        }
+        return true;
+    }
+
+    private registerDeleteOwnershipFailure(message: string): void {
+        LogError(`[MJUserRoutineEntityServer] ${message}`);
+        if (typeof this.RegisterResultHistoryEntry === 'function') {
+            const result = new BaseEntityResult();
+            result.Success = false;
+            result.Type = 'delete';
+            result.Message = message;
+            result.StartedAt = new Date();
+            result.EndedAt = new Date();
+            this.RegisterResultHistoryEntry(result);
+        }
     }
 
     /** Deletes recipient + run rows for this routine. Returns false (with LatestResult intact on the failing row) on the first failure. */

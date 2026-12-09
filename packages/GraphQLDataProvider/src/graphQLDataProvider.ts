@@ -15,11 +15,12 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          RunQueryParams, RunQueryEnrichment, BaseEntityResult, QueryExecutionSpec, QueryCacheAuthorization, FindQueryContextTokens, type ContextToken,
          RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckResult,
          RunQueryWithCacheCheckParams, RunQueriesWithCacheCheckResponse, RunQueryWithCacheCheckResult,
-         KeyValuePair, getGraphQLTypeNameBase, AggregateExpression, InMemoryLocalStorageProvider, ReadableFieldsTransportKey,
+    IsDatestampsOnlyReturnMode,
+    KeyValuePair, getGraphQLTypeNameBase, AggregateExpression, InMemoryLocalStorageProvider, ReadableFieldsTransportKey,
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter } from "@memberjunction/core";
+         CompositeFilter, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
@@ -27,6 +28,7 @@ import { gql, GraphQLClient } from 'graphql-request'
 import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
 import { Client, createClient } from 'graphql-ws';
 import { FieldMapper } from './FieldMapper';
+import { DeserializeColumnarRows } from './columnarWireFormat';
 import { v4 as uuidv4 } from 'uuid';
 import { GraphQLTransactionGroup } from "./graphQLTransactionGroup";
 import { GraphQLAIClient } from "./graphQLAIClient";
@@ -174,7 +176,18 @@ function credentialsKey(url: string, token: string, mjAPIKey: string, userAPIKey
  * - 'unknown': no active socket (never opened, or cleanly disposed). Consumers
  *   should treat this as "no signal" — not a failure.
  */
-export type SocketConnectionState = 'connected' | 'disconnected' | 'unknown';
+import {
+    WS_KEEPALIVE_MS,
+    WS_PONG_TIMEOUT_MS,
+    WS_CONNECTION_ACK_TIMEOUT_MS,
+    type SocketConnectionState,
+} from './wsConstants';
+export {
+    WS_KEEPALIVE_MS,
+    WS_PONG_TIMEOUT_MS,
+    WS_CONNECTION_ACK_TIMEOUT_MS,
+} from './wsConstants';
+export type { SocketConnectionState } from './wsConstants';
 
 /**
  * Callback invoked when token refresh fails irrecoverably (e.g., session fully expired).
@@ -191,7 +204,8 @@ interface QueuedEntityRecordNameRequest {
     reject: (reason: Error) => void;
 }
 
-interface UniqueRecordNameBatchItem {
+/** One (entity, key) lookup in a coalesced batch; settling it settles every caller that asked for it. */
+interface UniqueRecordNameBatchItem extends CoalescedCaller<string> {
     entityName: string;
     compositeKey: CompositeKey;
     contextUser?: UserInfo;
@@ -420,36 +434,8 @@ export class GraphQLProviderConfigData extends ProviderConfigDataBase {
 
 
 
-/**
- * How often the client sends a keepalive ping, in ms.
- *
- * Matched to MJAPI's own cadence: graphql-ws's `useServer(options, ws, keepAlive)` defaults its
- * third positional argument to 12s, so the server already pings and terminates on an unanswered
- * pong. Pinging at a comparable rate makes the two ends detect a dead link at roughly the same
- * time instead of leaving the client blind for half a minute after the server has given up.
- */
-export const WS_KEEPALIVE_MS = 10_000;
-
-/**
- * How long to wait for a pong before declaring the socket dead, in ms.
- *
- * REQUIRED, not optional. graphql-ws re-arms its keepalive ping ONLY on pong receipt, so a
- * half-open socket receives exactly one ping and then goes silent forever — its own JSDoc says
- * "NOTHING will happen automatically with the client if the server never responds to a
- * PingMessage with a PongMessage." Without this watchdog the socket never closes, `retryAttempts`
- * never engages (it fires only on abnormal CLOSURE), and every recovery path that keys off
- * `on('closed')` stays asleep indefinitely. See MJ #4222.
- */
-export const WS_PONG_TIMEOUT_MS = 10_000;
-
-/**
- * How long to wait for `ConnectionAck` after opening the socket, in ms.
- *
- * graphql-ws defaults this to 0, i.e. disabled — a reconnect that completes the TCP handshake but
- * never acks would hang forever, which is the same blindness as an unanswered pong, just on the
- * reconnect path. On expiry graphql-ws closes with `4418`, which is retriable.
- */
-export const WS_CONNECTION_ACK_TIMEOUT_MS = 10_000;
+// WS_KEEPALIVE_MS, WS_PONG_TIMEOUT_MS, and WS_CONNECTION_ACK_TIMEOUT_MS live in ./wsConstants.ts
+// so the lightweight @memberjunction/graphql-dataprovider/worker entry point does not import this module.
 
 // The GraphQLDataProvider implements both the IEntityDataProvider and IMetadataProvider interfaces.
 /**
@@ -1420,7 +1406,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private async executeBatchWithKernelCoalescing<TResult>(
         kernel: SharedTabKernelClient,
         items: ReadonlyArray<{ Eligible: boolean; CacheKey: string; EntityNames: string[] }>,
-        executeSubset: (indices: number[]) => Promise<TResult[]>
+        executeSubset: (indices: number[]) => Promise<TResult[]>,
+        isCacheable: (result: TResult) => boolean
     ): Promise<TResult[]> {
         const results = new Array<TResult>(items.length);
         const slots = new Array<KernelRunViewSlotAcquisition<TResult> | null>(items.length).fill(null);
@@ -1497,11 +1484,15 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     const execMeta = executeEpochs.get(origIndex);
                     const itemMeta = items[origIndex];
                     if (execMeta && itemMeta.Eligible) {
+                        // A failed view still goes to the tabs waiting on it, but is never written
+                        // to L1: the server fails every view of a batch it could not run, so the
+                        // failure may belong to another view, and caching it would answer the
+                        // caller's own re-run and later tabs with it (#6278).
                         kernel.CompleteRunViewSlot(
                             execMeta.RequestId,
                             itemMeta.CacheKey,
                             itemMeta.EntityNames,
-                            true,
+                            itemResult !== undefined && itemResult !== null && isCacheable(itemResult),
                             execMeta.Epoch,
                             { Success: true, Data: itemResult }
                         );
@@ -1557,24 +1548,24 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     throw new Error(`Entity ${entity} not found in metadata`);
 
                 let dynamicView = false;
-                const graphQLTypeName = getGraphQLTypeNameBase(e);
 
                 if (params.ViewID) {
-                    qName = `Run${graphQLTypeName}ViewByID`;
+                    qName = 'RunViewByID';
                     paramType = 'RunViewByIDInput';
                     innerParams.ViewID = params.ViewID;
                 }
                 else if (params.ViewName) {
-                    qName = `Run${graphQLTypeName}ViewByName`;
+                    qName = 'RunViewByName';
                     paramType = 'RunViewByNameInput';
                     innerParams.ViewName = params.ViewName;
                 }
                 else {
                     dynamicView = true;
-                    qName = `Run${graphQLTypeName}DynamicView`;
+                    qName = 'RunDynamicView';
                     paramType = 'RunDynamicViewInput';
                     innerParams.EntityName = params.EntityName;
                 }
+                innerParams.WireFormat = 'columnar';
                 // ExtraFilter/OrderBy are resolved to strings by ProviderBase.PreRunView
                 innerParams.ExtraFilter = params.ExtraFilter ? (params.ExtraFilter as string) : '';
                 const serializedSingleFilter = this.serializeRunViewFilter(params.Filter);
@@ -1654,9 +1645,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 const query = gql`
                     query RunViewQuery ($input: ${paramType}!) {
                     ${qName}(input: $input) {
-                        Results {
-                            ${fieldList.join("\n                        ")}
-                        }
+                        Columns
+                        PrimaryKeyColumnIndices
+                        RowsJSON
+                        EntityID
                         UserViewRunID
                         RowCount
                         TotalRowCount
@@ -1698,23 +1690,23 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             });
                         }
 
-                        // now, if we have any results in viewData that are for the CodeName, we need to convert them to the Name
-                        // so that the caller gets back what they expect
-                        const results = viewData[qName].Results;
-                        if (results && results.length > 0) {
+                        const rawResult = viewData[qName];
+                        const decodedRows: T[] = this.decodeRunViewWireRows<T>(rawResult);
+                        if (decodedRows.length > 0) {
                             const codeNameDiffFields = e.Fields.filter(f => f.CodeName !== f.Name && f.CodeName !== undefined);
-                            results.forEach(r => {
-                                // for _mj__ results, we need to convert them back to the Name
-                                this.ConvertBackToMJFields(r);
-                                codeNameDiffFields.forEach(f => {
-                                    r[f.Name] = r[f.CodeName];
-                                    // delete r[f.CodeName];  // Leave the CodeName in the results, it is useful to have both
-                                })
-                            })
+                            if (codeNameDiffFields.length > 0) {
+                                for (const row of decodedRows) {
+                                    const rec = row as Record<string, unknown>;
+                                    for (const f of codeNameDiffFields) {
+                                        if (f.CodeName in rec && !(f.Name in rec)) {
+                                            rec[f.Name] = rec[f.CodeName];
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        const result = viewData[qName];
-
-                        return result;
+                        rawResult.Results = decodedRows;
+                        return rawResult;
                     }
                     return null;
                 };
@@ -1880,6 +1872,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         }));
                     }
 
+                    innerParam.WireFormat = 'columnar';
                     innerParams.push(innerParam);
                     fieldList.push(...this.getViewRunTimeFieldList(e, viewEntity, param, dynamicView));
             }
@@ -1900,14 +1893,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             const query = gql`
                 query RunViewsQuery ($input: [RunViewGenericInput!]!) {
                 RunViews(input: $input) {
-                    Results {
-                        PrimaryKey {
-                            FieldName
-                            Value
-                        }
-                        EntityID
-                        Data
-                    }
+                    Columns
+                    PrimaryKeyColumnIndices
+                    RowsJSON
+                    EntityID
                     UserViewRunID
                     RowCount
                     TotalRowCount
@@ -1920,15 +1909,12 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             const executeRunViewsSubset = async (subsetInnerParams: unknown[]): Promise<RunViewResult<T>[] | null> => {
                 const viewData: unknown = await this.ExecuteGQL(query, {input: subsetInnerParams} );
                 if (viewData && viewData["RunViews"]) {
-                    // now, if we have any results in viewData that are for the CodeName, we need to convert them to the Name
-                    // so that the caller gets back what they expect
                     const results: RunViewResult<T>[] = viewData["RunViews"];
-                    for(const result of results){
-                        result.Results = result.Results.map((data: unknown) => {
-                            const deserializeData: Record<string, unknown> = JSON.parse(data["Data"]);
-                            // for _mj__ results, we need to convert them back to the Name
-                            this.ConvertBackToMJFields(deserializeData);
-                            return deserializeData as unknown as T;
+                    for (const result of results) {
+                        result.Results = this.decodeRunViewWireRows<T>(result as unknown as {
+                            Columns?: string[] | null;
+                            RowsJSON?: string | null;
+                            Results?: Array<Record<string, unknown>> | null;
                         });
                     }
 
@@ -1958,7 +1944,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             throw new Error('RunViews returned empty response');
                         }
                         return subsetResults;
-                    }
+                    },
+                    (result) => result.Success !== false
                 );
             }
 
@@ -2027,6 +2014,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     // strongest available "read true database state" arrived as its opposite, and
                     // BaseEngine.Config(true) in a browser could not escape a stale server slot.
                     BypassCache: item.params.BypassCache,
+                    WireFormat: 'columnar',
                     ...(item.params.Parameters !== undefined ? { Parameters: item.params.Parameters } : {}),
                 },
                 cacheStatus: item.cacheStatus ? {
@@ -2056,23 +2044,15 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                                 error
                             }
                             errorMessage
-                            Results {
-                                PrimaryKey {
-                                    FieldName
-                                    Value
-                                }
-                                EntityID
-                                Data
-                            }
+                            Columns
+                            PrimaryKeyColumnIndices
+                            RowsJSON
+                            EntityID
                             differentialData {
-                                updatedRows {
-                                    PrimaryKey {
-                                        FieldName
-                                        Value
-                                    }
-                                    EntityID
-                                    Data
-                                }
+                                Columns
+                                PrimaryKeyColumnIndices
+                                RowsJSON
+                                EntityID
                                 deletedRecordIDs
                             }
                         }
@@ -2089,10 +2069,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     maxUpdatedAt?: string;
                     rowCount?: number;
                     errorMessage?: string;
+                    Columns?: string[];
+                    PrimaryKeyColumnIndices?: number[];
+                    RowsJSON?: string;
+                    EntityID?: string;
                     Results?: Array<{ PrimaryKey: Array<{ FieldName: string; Value: string }>; EntityID: string; Data: string }>;
                     aggregateResults?: Array<{ expression: string; alias: string; value?: string; error?: string }>;
                     differentialData?: {
-                        updatedRows: Array<{ PrimaryKey: Array<{ FieldName: string; Value: string }>; EntityID: string; Data: string }>;
+                        Columns?: string[];
+                        PrimaryKeyColumnIndices?: number[];
+                        RowsJSON?: string;
+                        EntityID?: string;
+                        updatedRows?: Array<{ PrimaryKey: Array<{ FieldName: string; Value: string }>; EntityID: string; Data: string }>;
                         deletedRecordIDs: string[];
                     };
                 }>;
@@ -2101,11 +2089,17 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             const transformCacheCheckResults = (rawResults: RawCacheCheckResponse['results']): RunViewWithCacheCheckResult<T>[] => {
                 return rawResults.map((result) => {
                     if (result.status === 'differential' && result.differentialData) {
-                        const deserializedUpdatedRows: T[] = result.differentialData.updatedRows.map(r => {
-                            const data = JSON.parse(r.Data);
-                            this.ConvertBackToMJFields(data);
-                            return data as T;
-                        });
+                        const deserializedUpdatedRows: T[] = result.differentialData.RowsJSON !== undefined
+                            ? DeserializeColumnarRows<T>(
+                                result.differentialData.Columns,
+                                result.differentialData.RowsJSON,
+                                (col) => SharedFieldMapper.ReverseMapFieldName(col),
+                            )
+                            : (result.differentialData.updatedRows ?? []).map(r => {
+                                const data = JSON.parse(r.Data);
+                                this.ConvertBackToMJFields(data);
+                                return data as T;
+                            });
 
                         return {
                             viewIndex: result.viewIndex,
@@ -2121,12 +2115,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                         };
                     }
 
-                    if (result.status === 'stale' && result.Results) {
-                        const deserializedResults: T[] = result.Results.map(r => {
-                            const data = JSON.parse(r.Data);
-                            this.ConvertBackToMJFields(data);
-                            return data as T;
-                        });
+                    if (result.status === 'stale' && (result.RowsJSON !== undefined || result.Results)) {
+                        const deserializedResults: T[] = result.RowsJSON !== undefined
+                            ? DeserializeColumnarRows<T>(
+                                result.Columns,
+                                result.RowsJSON,
+                                (col) => SharedFieldMapper.ReverseMapFieldName(col),
+                            )
+                            : (result.Results ?? []).map(r => {
+                                const data = JSON.parse(r.Data);
+                                this.ConvertBackToMJFields(data);
+                                return data as T;
+                            });
 
                         // Aggregates ride the stale reply (B40). The resolver JSON-stringifies each
                         // value to preserve its type across GraphQL; parse it back so consumers get
@@ -2200,7 +2200,8 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                             throw new Error(subsetErrorMessage);
                         }
                         return res.results;
-                    }
+                    },
+                    (result) => result.status !== 'error'
                 );
                 for (let i = 0; i < coalesced.length; i++) {
                     if (coalesced[i]) {
@@ -2858,18 +2859,21 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     private _isaParentPreSaveSnapshot = new WeakMap<
         BaseEntity,
-        Map<string, { dirty: boolean; value: unknown; oldValue: unknown }>
+        {
+            wasSaved: boolean;
+            fields: Map<string, { dirty: boolean; value: unknown; oldValue: unknown }>;
+        }
     >();
 
     private getParentPreSaveFieldSnapshot(
         entity: BaseEntity,
         field: EntityField
     ): { dirty: boolean; value: unknown; oldValue: unknown } | undefined {
-        const snapshot = this._isaParentPreSaveSnapshot.get(entity);
-        if (!snapshot) {
+        const entry = this._isaParentPreSaveSnapshot.get(entity);
+        if (!entry) {
             return undefined;
         }
-        const fSnap = snapshot.get(field.Name);
+        const fSnap = entry.fields.get(field.Name);
         if (!fSnap) {
             return undefined;
         }
@@ -2878,13 +2882,88 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         // current value no longer matches the value captured when IsParentEntitySave finalized it.
         // Evict only the mismatched field entry so other dirty fields on the same parent remain intact.
         if (field.Value !== fSnap.value) {
-            snapshot.delete(field.Name);
-            if (snapshot.size === 0) {
-                this._isaParentPreSaveSnapshot.delete(entity);
-            }
+            entry.fields.delete(field.Name);
             return undefined;
         }
         return fSnap;
+    }
+
+    /**
+     * Returns true when any ancestor in `entity`'s IS-A parent chain was already persisted
+     * before this chain save began. Reads `_isaParentPreSaveSnapshot.wasSaved` when present
+     * because `BaseEntity._innerSave` finalizes parent saves in memory (setting `parent.IsSaved = true`)
+     * before `GraphQLDataProvider.Save(leaf)` runs.
+     */
+    private hasSavedISAAncestorBeforeSave(entity: BaseEntity): boolean {
+        let parent = entity.ISAParent;
+        while (parent) {
+            const snap = this._isaParentPreSaveSnapshot.get(parent);
+            const wasSaved = snap ? snap.wasSaved : parent.IsSaved === true;
+            if (wasSaved) {
+                return true;
+            }
+            parent = parent.ISAParent;
+        }
+        return false;
+    }
+
+    /**
+     * Resolves the effective `DefaultValue` for `field`, walking the IS-A parent chain when
+     * `field` is an inherited virtual column on a child entity (whose own `__mj.EntityField`
+     * row does not duplicate the owning ancestor column's `DefaultValue`).
+     */
+    private resolveEffectiveDefaultValue(entity: BaseEntity, field: EntityField): string | null {
+        const ownDefault = field.EntityFieldInfo.DefaultValue;
+        if (ownDefault !== null && ownDefault !== undefined && String(ownDefault).trim().length > 0) {
+            return String(ownDefault);
+        }
+        let parent = entity.ISAParent;
+        while (parent) {
+            const parentFieldInfo = parent.EntityInfo.Fields.find(ef => ef.Name === field.Name);
+            if (
+                parentFieldInfo?.DefaultValue !== null &&
+                parentFieldInfo?.DefaultValue !== undefined &&
+                String(parentFieldInfo.DefaultValue).trim().length > 0
+            ) {
+                return String(parentFieldInfo.DefaultValue);
+            }
+            parent = parent.ISAParent;
+        }
+        if (entity.EntityInfo.IsChildType) {
+            const inherited = entity.EntityInfo.AllParentFields.find(pf => pf.Name === field.Name);
+            if (
+                inherited?.DefaultValue !== null &&
+                inherited?.DefaultValue !== undefined &&
+                String(inherited.DefaultValue).trim().length > 0
+            ) {
+                return String(inherited.DefaultValue);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Extracts a literal UUID string from a column's `DefaultValue` if and only if the default
+     * represents a static UUID (e.g. `F51358F3-9447-4176-B313-BF8025FD8D09` or
+     * `'F51358F3-9447-4176-B313-BF8025FD8D09'::uuid`). SQL generator expressions such as
+     * `newsequentialid()`, `newid()`, or `gen_random_uuid()` return `null` so they are never
+     * serialized as literal strings.
+     */
+    private extractLiteralUuidDefault(defaultValue: string | null): string | null {
+        if (!defaultValue) {
+            return null;
+        }
+        let candidate = defaultValue.trim();
+        candidate = candidate.replace(/::uuid$/i, '').trim();
+        while (candidate.startsWith('(') && candidate.endsWith(')')) {
+            candidate = candidate.slice(1, -1).trim();
+        }
+        if (candidate.startsWith("'") && candidate.endsWith("'") && candidate.length >= 2) {
+            candidate = candidate.slice(1, -1).trim();
+        }
+        return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate)
+            ? candidate
+            : null;
     }
 
     /**
@@ -3005,7 +3084,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     oldValue: this.getFieldOldValueOnChain(entity, f),
                 });
             }
-            this._isaParentPreSaveSnapshot.set(entity, snapshot);
+            this._isaParentPreSaveSnapshot.set(entity, {
+                wasSaved: entity.IsSaved === true,
+                fields: snapshot,
+            });
             const result = new BaseEntityResult();
             result.StartedAt = new Date();
             result.EndedAt = new Date();
@@ -3069,11 +3151,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             // is dirty-only (BaseEntity.CheckFieldLevelUpdatePermissions). Create-denied values are
             // dropped server-side (ApplyFieldLevelCreateSuppression). Filtering either verb
             // here would replace a visible refusal with a silent success.
-            const isaPromotionCreate = !entity.IsSaved && entity.EntityInfo.IsChildType && entity.ISAParent?.IsSaved === true;
+            const isaPromotionCreate = !entity.IsSaved && entity.EntityInfo.IsChildType && this.hasSavedISAAncestorBeforeSave(entity);
             const isUpdate = entity.IsSaved && !isaPromotionCreate;
             const filterToDirtyOnly = isUpdate && !options?.IgnoreDirtyState;
             const effectiveReturnMode = options?.SaveReturnMode ?? entity.EntityInfo.SaveReturnMode;
-            const shouldMergeDeltaResponse = filterToDirtyOnly || effectiveReturnMode === 'datestamps_only';
+            const shouldMergeDeltaResponse = filterToDirtyOnly || IsDatestampsOnlyReturnMode(effectiveReturnMode, !isUpdate);
             const deniedReadFields = this.getDeniedReadFieldNamesForCurrentUser(entity.EntityInfo);
             const isDeniedRead = (fieldName: string) => deniedReadFields.has(fieldName.trim().toLowerCase());
             // Exclude non-Active (Deprecated / Disabled) fields from Save() unless the caller
@@ -3112,7 +3194,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return false;
                 }
                 if (effectiveReturnMode === 'datestamps_only') {
-                    return f.IsPrimaryKey || f.EntityFieldInfo.IsSpecialDateField;
+                    return (
+                        f.IsPrimaryKey ||
+                        f.EntityFieldInfo.IsSpecialDateField ||
+                        f.EntityFieldInfo.IsSpecialUserAuditField
+                    );
                 }
                 if (filterToDirtyOnly) {
                     // Every loaded non-binary field comes back, not only the dirty ones: the server
@@ -3121,6 +3207,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     return (
                         f.IsPrimaryKey ||
                         f.EntityFieldInfo.IsSpecialDateField ||
+                        f.EntityFieldInfo.IsSpecialUserAuditField ||
                         this.isFieldDirtyOnChain(entity, f) ||
                         Boolean(serverDerivedFields?.has(f.Name)) ||
                         (!f.NotLoaded && !f.EntityFieldInfo.IsBinaryFieldType)
@@ -3165,13 +3252,23 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     }
                 }
 
-                if (val === null && f.EntityFieldInfo.AllowsNull === false) {
-                    // no value, field doesn't allow nulls, so set to default value, if available and then fall back to either 0 or empty string depending on type
-                    if (f.EntityFieldInfo.DefaultValue !== null) {
-                        // no value, but there is a default value, so use that, since field does NOT allow NULL
-                        val = f.EntityFieldInfo.DefaultValue;
-                    }
-                    else {
+                if ((val === null || val === undefined) && f.EntityFieldInfo.AllowsNull === false) {
+                    // No value on a NOT NULL column: resolve the effective default across the IS-A
+                    // chain (child virtual fields do not copy the owning ancestor's DefaultValue).
+                    const effectiveDefault = this.resolveEffectiveDefaultValue(entity, f);
+                    if (f.EntityFieldInfo.IsUniqueIdentifier) {
+                        const literalUuid = this.extractLiteralUuidDefault(effectiveDefault);
+                        if (literalUuid !== null) {
+                            val = literalUuid;
+                        } else {
+                            // Never fabricate '' for a uniqueidentifier/uuid column: '' is never
+                            // a valid GUID and crashes SQL parameter binding. Omit the field so
+                            // the server/DB default fires (or validation reports the missing field).
+                            continue;
+                        }
+                    } else if (effectiveDefault !== null) {
+                        val = effectiveDefault;
+                    } else {
                         // no default value, null value and field doesn't allow nulls, so set to either 0 or empty string
                         if (f.FieldType === EntityFieldTSType.Number || f.FieldType === EntityFieldTSType.Boolean)
                             val = 0;
@@ -3392,83 +3489,74 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         );
     }
 
-    public async Load(entity: BaseEntity, primaryKey: CompositeKey, EntityRelationshipsToLoad: string[] = null, user: UserInfo) : Promise<{}> {
+    public async Load(entity: BaseEntity, primaryKey: CompositeKey, _EntityRelationshipsToLoad: string[] = null, _user: UserInfo) : Promise<{}> {
         try {
-            const vars = {};
-            let pkeyInnerParamString: string = '';
-            let pkeyOuterParamString: string = '';
-
+            const pkInputs: Array<{ FieldName: string; Value: string }> = [];
             for (let i = 0; i < primaryKey.KeyValuePairs.length; i++) {
                 const field: EntityFieldInfo = this.ResolvePrimaryKeyField(entity, primaryKey.KeyValuePairs[i].FieldName, primaryKey.KeyValuePairs.length).EntityFieldInfo;
                 const val = primaryKey.GetValueByIndex(i);
-                const pkeyGraphQLType: string = field.GraphQLType;
-
-                // build up the param string for the outer query definition
-                if (pkeyOuterParamString.length > 0)
-                    pkeyOuterParamString += ', ';
-                pkeyOuterParamString += `$${field.CodeName}: ${pkeyGraphQLType}!`;
-
-                // build up the param string for the inner query call
-                if (pkeyInnerParamString.length > 0)
-                    pkeyInnerParamString += ', ';
-                // The GraphQL ARGUMENT name must match the server resolver's @Arg, which sanitizes a '__mj'-prefixed
-                // PK (the materialization surrogate '__mj_MaterializedRowID') to '_mj__…' because GraphQL forbids
-                // names starting with '__'. Mirror that here (same rule as the field-selection mapping below); the
-                // client-side VARIABLE name ($__mj_…) can keep the raw CodeName. Without this, loading a materialized
-                // entity record fails with "Unknown argument __mj_MaterializedRowID … did you mean _mj__…".
-                const pkeyGraphQLArgName = field.CodeName.startsWith('__mj_') ? field.CodeName.replace('__mj_', '_mj__') : field.CodeName;
-                pkeyInnerParamString += `${pkeyGraphQLArgName}: $${field.CodeName}`;
-
-                // build up the variables we are passing along to the query
                 if (field.TSType === EntityFieldTSType.Number) {
-                    if (isNaN(primaryKey.GetValueByIndex(i)))
+                    if (isNaN(val)) {
                         throw new Error(`Primary Key value ${val} (${field.Name}) is not a valid number`);
-                    vars[field.CodeName] =  parseInt(val); // converting to number here for graphql type to work properly
+                    }
                 }
-                else
-                    vars[field.CodeName] = val;
+                pkInputs.push({ FieldName: field.Name, Value: String(val) });
             }
 
-            const rel = EntityRelationshipsToLoad && EntityRelationshipsToLoad.length > 0 ? this.getRelatedEntityString(entity.EntityInfo, EntityRelationshipsToLoad) : '';
-
-            const graphQLTypeName = getGraphQLTypeNameBase(entity.EntityInfo);
-            // Field security: don't request fields this client believes it cannot read — the keys
-            // come back genuinely absent and InnerLoad marks them NotLoaded (D-1). This is an
-            // optimization, NOT the correctness mechanism: it is only as good as this client's
-            // metadata. `ReadableFields___` (requested just below) is what makes the result
-            // correct when that metadata is stale. Empty set for unrestricted users — no change.
-            const deniedReadFields = this.getDeniedReadFieldNamesForCurrentUser(entity.EntityInfo);
-                const query = gql`query Single${graphQLTypeName}${rel.length > 0 ? 'Full' : ''} (${pkeyOuterParamString}) {
-                ${graphQLTypeName}(${pkeyInnerParamString}) {
-                                    ${entity.EntityInfo.Fields.filter((f) => !deniedReadFields.has(f.Name.trim().toLowerCase())) /* binary fields included: a single-record Load hydrates every readable field, binary values arriving as base64 */
-                                      .map((f) => {
-                                        if (f.Name.trim().toLowerCase().startsWith('__mj_')) {
-                                          // fields that start with __mj_ need to be converted to _mj__ for the GraphQL query
-                                          return f.CodeName.replace('__mj_', '_mj__');
-                                        } else {
-                                          return f.CodeName;
-                                        }
-                                      })
-                                      .join('\n                    ')}
-                    ${this.fieldSecurityTransportSelection(entity.EntityInfo)}
-                    ${rel}
+            const query = gql`query GetEntityRecord($EntityName: String!, $PrimaryKey: [KeyValuePairInputType!]!) {
+                GetEntityRecord(EntityName: $EntityName, PrimaryKey: $PrimaryKey) {
+                    EntityID
+                    EntityName
+                    Data
                 }
-            }
-            `;
+            }`;
 
-            const d = await this.ExecuteGQL(query, vars)
-            if (d && d[graphQLTypeName]) {
-                // the resulting object has all the values in it, but we need to convert any elements that start with _mj__ back to __mj_
-                // (plus the stale-metadata null prune, so InnerLoad's key-omission marking is exact)
-                return this.ApplyServerFieldAccess(entity.EntityInfo, this.ConvertBackToMJFields(d[graphQLTypeName]));
+            const d = await this.ExecuteGQL(query, { EntityName: entity.EntityInfo.Name, PrimaryKey: pkInputs });
+            if (d?.GetEntityRecord?.Data) {
+                const parsed = JSON.parse(d.GetEntityRecord.Data) as Record<string, unknown>;
+                return this.ApplyServerFieldAccess(entity.EntityInfo, this.ConvertBackToMJFields(parsed));
             }
-            else
-                return null;
+            return null;
         }
         catch (e) {
             LogError(e);
             return null;
         }
+    }
+
+    /**
+     * Decodes a RunView / RunViews GraphQL payload from either columnar wire format
+     * (`Columns` + `RowsJSON`) or legacy row format (`Results[].Data` JSON strings / plain objects).
+     */
+    private decodeRunViewWireRows<T>(payload: {
+        Columns?: string[] | null;
+        RowsJSON?: string | null;
+        Results?: Array<Record<string, unknown>> | null;
+    } | null | undefined): T[] {
+        if (!payload) {
+            return [];
+        }
+        if (payload.RowsJSON !== undefined && payload.RowsJSON !== null) {
+            return DeserializeColumnarRows<T>(
+                payload.Columns,
+                payload.RowsJSON,
+                (col) => SharedFieldMapper.ReverseMapFieldName(col),
+            );
+        }
+        if (!Array.isArray(payload.Results)) {
+            return [];
+        }
+        return payload.Results.map((entry) => {
+            if (entry && typeof entry === 'object' && typeof entry['Data'] === 'string') {
+                const parsed = JSON.parse(entry['Data'] as string) as Record<string, unknown>;
+                this.ConvertBackToMJFields(parsed);
+                return parsed as unknown as T;
+            }
+            if (entry && typeof entry === 'object') {
+                this.ConvertBackToMJFields(entry);
+            }
+            return entry as unknown as T;
+        });
     }
 
     /**
@@ -3673,6 +3761,50 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * @param itemFilters 
      * @returns 
      */
+    protected override supportsNativeDatasetItemDelta(): boolean {
+        return true;
+    }
+
+    public override async GetDatasetItemsByCode(
+        datasetName: string,
+        itemCodes: string[],
+        itemFilters?: DatasetItemFilterType[],
+    ): Promise<DatasetResultType> {
+        const query = gql`query GetDatasetItemsByCode($DatasetName: String!, $ItemCodes: [String!]!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
+            GetDatasetItemsByCode(DatasetName: $DatasetName, ItemCodes: $ItemCodes, ItemFilters: $ItemFilters) {
+                DatasetID
+                DatasetName
+                Success
+                Status
+                LatestUpdateDate
+                Results
+            }
+        }`;
+        const data = await this.ExecuteGQL(query, {
+            DatasetName: datasetName,
+            ItemCodes: itemCodes,
+            ItemFilters: itemFilters,
+        });
+        if (data?.GetDatasetItemsByCode?.Success) {
+            return {
+                DatasetID: data.GetDatasetItemsByCode.DatasetID,
+                DatasetName: data.GetDatasetItemsByCode.DatasetName,
+                Success: data.GetDatasetItemsByCode.Success,
+                Status: data.GetDatasetItemsByCode.Status,
+                LatestUpdateDate: new Date(data.GetDatasetItemsByCode.LatestUpdateDate),
+                Results: JSON.parse(data.GetDatasetItemsByCode.Results),
+            };
+        }
+        return {
+            DatasetID: data?.GetDatasetItemsByCode?.DatasetID ?? '',
+            DatasetName: datasetName,
+            Success: false,
+            Status: data?.GetDatasetItemsByCode?.Status || 'Unknown',
+            LatestUpdateDate: null,
+            Results: null,
+        };
+    }
+
     public async GetDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetResultType> {
         const query = gql`query GetDatasetByName($DatasetName: String!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
             GetDatasetByName(DatasetName: $DatasetName, ItemFilters: $ItemFilters) {
@@ -3710,11 +3842,9 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     // ── Dataset Status Coalescing ──────────────────────────────────────
     // Multiple engines call GetDatasetStatusByName during startup. Instead of
     // firing 3 separate GraphQL requests, we coalesce them into one batched call.
-    private static _datasetStatusQueue: Array<{
+    private static _datasetStatusQueue: Array<CoalescedCaller<DatasetStatusResultType> & {
         datasetName: string;
         itemFilters?: DatasetItemFilterType[];
-        resolve: (result: DatasetStatusResultType) => void;
-        reject: (err: unknown) => void;
     }> = [];
     private static _datasetStatusTimer: ReturnType<typeof setTimeout> | null = null;
     private static _datasetStatusCoalesceMs = 10;
@@ -3749,76 +3879,55 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private async flushDatasetStatusQueue(): Promise<void> {
         GraphQLDataProvider._datasetStatusTimer = null;
         const queue = GraphQLDataProvider._datasetStatusQueue.splice(0);
-        if (queue.length === 0) return;
+        // A batch that fails as a whole falls back to one call per dataset, so one caller's
+        // failure never reaches another.
+        await SettleCoalescedBatch(
+            queue,
+            entries => this.fetchDatasetStatusBatch(entries.map(e => e.datasetName)),
+            entry => this.executeDatasetStatusByName(entry.datasetName, entry.itemFilters),
+            'GraphQLDataProvider.flushDatasetStatusQueue'
+        );
+    }
 
-        // Single request — no batching needed
-        if (queue.length === 1) {
-            try {
-                const result = await this.executeDatasetStatusByName(queue[0].datasetName, queue[0].itemFilters);
-                queue[0].resolve(result);
-            } catch (err) {
-                queue[0].reject(err);
-            }
-            return;
-        }
-
-        // Batch: use GetMultipleDatasetStatusByName
-        const names = queue.map(q => q.datasetName);
+    /**
+     * Fetches the status of every named dataset in one GetMultipleDatasetStatusByName query and
+     * returns them in the order asked. Throws when the query fails as a whole.
+     */
+    private async fetchDatasetStatusBatch(names: string[]): Promise<DatasetStatusResultType[]> {
         LogStatusEx({
             message: `⚡ [Coalesce] Batching ${names.length} dataset status checks into 1 request: [${names.join(', ')}]`,
             verboseOnly: true
         });
 
-        try {
-            const batchQuery = gql`query GetMultipleDatasetStatusByName($DatasetNames: [String!]!) {
-                GetMultipleDatasetStatusByName(DatasetNames: $DatasetNames) {
-                    DatasetID
-                    DatasetName
-                    Success
-                    Status
-                    LatestUpdateDate
-                    EntityUpdateDates
-                }
-            }`;
-            const data = await this.ExecuteGQL(batchQuery, { DatasetNames: names });
-            const results: DatasetStatusResultType[] = (data?.GetMultipleDatasetStatusByName || []).map((r: Record<string, unknown>) => ({
-                DatasetID: r.DatasetID as string,
-                DatasetName: r.DatasetName as string,
-                Success: r.Success as boolean,
-                Status: r.Status as string,
-                LatestUpdateDate: r.LatestUpdateDate ? new Date(r.LatestUpdateDate as string) : null,
-                EntityUpdateDates: r.EntityUpdateDates ? JSON.parse(r.EntityUpdateDates as string) : null,
-            }));
-
-            // Match results back to callers by dataset name
-            for (const entry of queue) {
-                const result = results.find(r => r.DatasetName === entry.datasetName);
-                if (result) {
-                    entry.resolve(result);
-                } else {
-                    entry.resolve({
-                        DatasetID: "",
-                        DatasetName: entry.datasetName,
-                        Success: false,
-                        Status: 'Not found in batch response',
-                        LatestUpdateDate: null,
-                        EntityUpdateDates: null
-                    });
-                }
+        const batchQuery = gql`query GetMultipleDatasetStatusByName($DatasetNames: [String!]!) {
+            GetMultipleDatasetStatusByName(DatasetNames: $DatasetNames) {
+                DatasetID
+                DatasetName
+                Success
+                Status
+                LatestUpdateDate
+                EntityUpdateDates
             }
-        } catch (err) {
-            // Fall back to individual calls if batch fails
-            LogError(`Dataset status batch failed, falling back to individual calls: ${err}`);
-            const fallbackPromises = queue.map(async (entry) => {
-                try {
-                    const result = await this.executeDatasetStatusByName(entry.datasetName, entry.itemFilters);
-                    entry.resolve(result);
-                } catch (fallbackErr) {
-                    entry.reject(fallbackErr);
-                }
-            });
-            await Promise.all(fallbackPromises);
-        }
+        }`;
+        const data = await this.ExecuteGQL(batchQuery, { DatasetNames: names });
+        const results: DatasetStatusResultType[] = (data?.GetMultipleDatasetStatusByName || []).map((r: Record<string, unknown>) => ({
+            DatasetID: r.DatasetID as string,
+            DatasetName: r.DatasetName as string,
+            Success: r.Success as boolean,
+            Status: r.Status as string,
+            LatestUpdateDate: r.LatestUpdateDate ? new Date(r.LatestUpdateDate as string) : null,
+            EntityUpdateDates: r.EntityUpdateDates ? JSON.parse(r.EntityUpdateDates as string) : null,
+        }));
+
+        // Match results back to callers by dataset name
+        return names.map(name => results.find(r => r.DatasetName === name) ?? {
+            DatasetID: "",
+            DatasetName: name,
+            Success: false,
+            Status: 'Not found in batch response',
+            LatestUpdateDate: null,
+            EntityUpdateDates: null
+        });
     }
 
     private async executeDatasetStatusByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetStatusResultType> {
@@ -3998,90 +4107,89 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     private async flushRecordNameCoalesceQueue(): Promise<void> {
         const queue = this._recordNameCoalesceQueue.splice(0);
-        if (queue.length === 0) {
-            return;
-        }
+        // The callers do not know about each other, so a batch that fails as a whole (the server
+        // throws for the entire GetEntityRecordNames query when one entity is denied) is re-run per
+        // lookup: one bad lookup never fails another (#6278).
+        await SettleCoalescedBatch(
+            this.groupRecordNameRequests(queue),
+            items => this.fetchRecordNameBatch(items),
+            item => this._recordNames.GetOrFetch(
+                item.entityName,
+                item.compositeKey,
+                item.forceRefresh,
+                () => this.InternalGetEntityRecordName(item.entityName, item.compositeKey)
+            ),
+            'GraphQLDataProvider.flushRecordNameCoalesceQueue'
+        );
+    }
 
+    /**
+     * Folds queued record-name requests into one lookup per (entity, key), each settling every
+     * caller that asked for it. A forced refresh by any caller forces the shared lookup.
+     */
+    private groupRecordNameRequests(queue: QueuedEntityRecordNameRequest[]): UniqueRecordNameBatchItem[] {
         const uniqueMap = new Map<string, UniqueRecordNameBatchItem>();
         for (const item of queue) {
             const key = this.recordLookupKey(item.entityName, item.compositeKey);
-            let existing = uniqueMap.get(key);
-            if (!existing) {
-                existing = {
-                    entityName: item.entityName,
-                    compositeKey: item.compositeKey,
-                    contextUser: item.contextUser,
-                    forceRefresh: item.forceRefresh,
-                    callers: [item],
-                };
-                uniqueMap.set(key, existing);
-            } else {
+            const existing = uniqueMap.get(key);
+            if (existing) {
                 existing.callers.push(item);
-                if (item.forceRefresh) {
-                    existing.forceRefresh = true;
-                }
+                existing.forceRefresh = existing.forceRefresh || item.forceRefresh;
+                continue;
             }
+            const callers: QueuedEntityRecordNameRequest[] = [item];
+            uniqueMap.set(key, {
+                entityName: item.entityName,
+                compositeKey: item.compositeKey,
+                contextUser: item.contextUser,
+                forceRefresh: item.forceRefresh,
+                callers,
+                resolve: (name: string) => callers.forEach(caller => caller.resolve(name)),
+                reject: (err: unknown) => {
+                    const error = err instanceof Error ? err : new Error(String(err));
+                    callers.forEach(caller => caller.reject(error));
+                },
+            });
+        }
+        return Array.from(uniqueMap.values());
+    }
+
+    /**
+     * Fetches every lookup's record name in one GetEntityRecordNames query and returns them in
+     * lookup order; a lookup the server could not answer gets `undefined`. Throws when the query
+     * fails as a whole.
+     */
+    private async fetchRecordNameBatch(uniqueItems: readonly UniqueRecordNameBatchItem[]): Promise<string[]> {
+        const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({
+            EntityName: u.entityName,
+            CompositeKey: u.compositeKey,
+        }));
+        const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
+        const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
+        // The name cache fills a short server answer with holes. A lookup the server did not
+        // answer is a failed batch, so each lookup is asked alone, never resolved as undefined.
+        const answered = results?.filter(r => r !== undefined && r !== null).length ?? 0;
+        if (answered !== uniqueItems.length) {
+            throw new Error(`GetEntityRecordNames answered ${answered} of ${uniqueItems.length} lookups`);
         }
 
-        const uniqueItems = Array.from(uniqueMap.values());
-        if (uniqueItems.length === 1) {
-            const single = uniqueItems[0];
-            try {
-                const name = await this._recordNames.GetOrFetch(
-                    single.entityName,
-                    single.compositeKey,
-                    single.forceRefresh,
-                    () => this.InternalGetEntityRecordName(single.entityName, single.compositeKey)
+        return uniqueItems.map((unique, i) => {
+            let result: EntityRecordNameResult | undefined = results && results[i];
+            if (
+                !result ||
+                result.EntityName.toLowerCase() !== unique.entityName.toLowerCase() ||
+                (unique.compositeKey && !unique.compositeKey.Equals(result.CompositeKey))
+            ) {
+                result = results?.find(
+                    (r) =>
+                        !!r &&
+                        r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
+                        ((!unique.compositeKey && !r.CompositeKey) ||
+                            (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))
                 );
-                for (const caller of single.callers) {
-                    caller.resolve(name);
-                }
-            } catch (err) {
-                const error = err instanceof Error ? err : new Error(String(err));
-                for (const caller of single.callers) {
-                    caller.reject(error);
-                }
             }
-            return;
-        }
-
-        try {
-            const inputs: EntityRecordNameInput[] = uniqueItems.map((u) => ({
-                EntityName: u.entityName,
-                CompositeKey: u.compositeKey,
-            }));
-            const anyForceRefresh = uniqueItems.some((u) => u.forceRefresh);
-            const results = await this.GetEntityRecordNames(inputs, undefined, anyForceRefresh);
-
-            for (let i = 0; i < uniqueItems.length; i++) {
-                const unique = uniqueItems[i];
-                let result: EntityRecordNameResult | undefined = results && results[i];
-                if (
-                    !result ||
-                    result.EntityName.toLowerCase() !== unique.entityName.toLowerCase() ||
-                    (unique.compositeKey && !unique.compositeKey.Equals(result.CompositeKey))
-                ) {
-                    result = results?.find(
-                        (r) =>
-                            r.EntityName.toLowerCase() === unique.entityName.toLowerCase() &&
-                            ((!unique.compositeKey && !r.CompositeKey) ||
-                                (unique.compositeKey && r.CompositeKey && unique.compositeKey.Equals(r.CompositeKey)))
-                    );
-                }
-
-                const recordName = result?.Success ? result.RecordName : undefined;
-                for (const caller of unique.callers) {
-                    caller.resolve(recordName as string);
-                }
-            }
-        } catch (err) {
-            const error = err instanceof Error ? err : new Error(String(err));
-            for (const unique of uniqueItems) {
-                for (const caller of unique.callers) {
-                    caller.reject(error);
-                }
-            }
-        }
+            return (result?.Success ? result.RecordName : undefined) as string;
+        });
     }
 
     public override async GetEntityRecordNames(info: EntityRecordNameInput[], contextUser?: UserInfo, forceRefresh: boolean = false): Promise<EntityRecordNameResult[]> {

@@ -214,5 +214,24 @@
       "lastModified": "2026-11-15T22:21:19.370Z",
       "checksum": "dfe8c505c68b416c77c2487bed5f6726482f838352f254da8649569bb7d2821f"
     }
+  },
+  {
+    "fields": {
+      "Name": "Cards",
+      "Description": "Two-level live assistant cards rail for realtime sessions (Level 1 structured fields and Level 2 sanitized HTML). Agent verbs (ShowCard, UpdateCard, DismissCard, ClearCards) execute client-side while CardsChannelServer enforces server-side RLS and session-provenance verification on EntityLink references before persistence. Descriptor v2 defaults: DisplayPolicy on-demand, DefaultAvailability all-sessions, MaxExposure state.",
+      "ServerPluginClass": "CardsChannelServer",
+      "ClientPluginClass": "CardsChannel",
+      "TransportType": "PubSub",
+      "IsActive": true,
+      "UIConfig": {
+        "DisplayName": "Live Cards",
+        "GroupName": "Content",
+        "Icon": "fa-solid fa-layer-group",
+        "Color": "--mj-brand-primary"
+      }
+    },
+    "primaryKey": {
+      "ID": "CE2F5BB5-733A-4587-A36E-26C976B361E5"
+    }
   }
 ]

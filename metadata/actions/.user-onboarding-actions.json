@@ -3,6 +3,9 @@
     "fields": {
       "CategoryID": "@lookup:MJ: Action Categories.Name=User Management",
       "Name": "Validate Email Unique",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Validates that an email address is not already in use by another user in the system",
       "Type": "Custom",
       "CodeApprovalStatus": "Pending",

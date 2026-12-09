@@ -96,10 +96,15 @@ export class RealtimeSurfaceTabsComponent implements OnInit, OnDestroy, AfterVie
 
   /**
    * FILL presentation: the panel stretches to its host's full width with no left border,
-   * overriding the normal / wide width tiers. The overlay no longer binds it: in focus mode
-   * the focused channel's surface fills the overlay's stage instead.
+   * overriding the normal / wide width tiers. Used in surface-only / cards-rail mode.
    */
   @Input() Fill = false;
+
+  /**
+   * Whether the top channel tab strip renders. Set `false` for single-channel edge-to-edge
+   * embedding (e.g. Live Cards rail in Notetaker Studio). Default `true`.
+   */
+  @Input() ShowChannelTabs = true;
 
   /** The signed-in user, threaded to the artifact viewer panel. */
   @Input() CurrentUser: UserInfo | null = null;

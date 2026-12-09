@@ -15,7 +15,12 @@
       "RetryStrategy": "Fixed",
       "PromptRole": "System",
       "PromptPosition": "First",
-      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": true
+        }
+      }
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [

@@ -406,7 +406,7 @@
 .board-focus-pill__btn--end {
   background: var(--mj-status-error);
   border-color: var(--mj-status-error);
-  color: var(--mj-text-inverse, #fff);
+  color: var(--mj-status-on-error);
 }
 
 /* ---------- Session review mode ---------- */
@@ -480,12 +480,20 @@
   min-height: 0;
 }
 
+/* Surface-only / cards-rail mode: the surface panel owns 100% of the overlay at any width. */
+.call-overlay--surface-only .call-panel {
+  flex: 1 1 auto;
+  width: 100%;
+  animation: none;
+}
+
 /* ---------- Responsive (mobile / narrow viewports) ----------
    Matches realtime-surface-tabs's 860px breakpoint so the empty panel container and
-   resize handle don't reserve dead horizontal space beside the call column. */
+   resize handle don't reserve dead horizontal space beside the call column, while keeping
+   surface-only mode visible at any container width (e.g. Notetaker's right rail). */
 @media (max-width: 860px) {
-  .call-resizer,
-  .call-panel {
+  .call-overlay:not(.call-overlay--surface-only) .call-resizer,
+  .call-overlay:not(.call-overlay--surface-only) .call-panel {
     display: none;
   }
   .call-main {

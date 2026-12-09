@@ -2,8 +2,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    BaseEntity,
+    CompositeKey,
+    EntityInfo,
+    EntityPermissionType,
     GetDataHooks,
     GetServerSecurityPredicates,
+    type IEntityDataProvider,
     type IMetadataProvider,
     type PreRunViewHook,
     type RunViewParams,
@@ -13,8 +18,11 @@ import {
 import {
     MEETING_PROVIDER_IDS,
     MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTokenEntity,
+    USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_TYPE_IDS,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import * as mjCore from '@memberjunction/core';
@@ -24,6 +32,10 @@ import {
     type ServerManagedFieldState,
     ValidateTranscriptServerManagedFields,
 } from '../custom/MJTranscriptEntityServer.server';
+import {
+    RegisterUserConnectedAccountBindingReadSecurityHook,
+    ValidateUserConnectedAccountBindingMutation,
+} from '../custom/MJUserConnectedAccountBindingEntityServer.server';
 import {
     type ConnectedAccountFieldState,
     DisconnectUserConnectedAccounts,
@@ -37,6 +49,7 @@ import {
 } from '../custom/MJUserConnectedAccountEntityServer.server';
 import {
     IsConnectedAccountTokenAccessPermitted,
+    MJUserConnectedAccountTokenEntityServer,
     RegisterUserConnectedAccountTokenReadSecurityHook,
 } from '../custom/MJUserConnectedAccountTokenEntityServer.server';
 
@@ -162,7 +175,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
             contextUserId: USER_A_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: true,
+            typeIdDirty: true,
             status: 'Connected',
             statusDirty: true,
             serverManagedFieldStates: makeAccountStates(),
@@ -170,32 +183,32 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
         expect(refusal).toContain('OAuth');
     });
 
-    it('refuses non-System update of another user account or reassignment of UserID/Provider', () => {
+    it('refuses non-System update of another user account or reassignment of UserID/TypeID', () => {
         const otherUserRefusal = ValidateUserConnectedAccountClientMutation({
             isSaved: true,
             isSystemUser: false,
             contextUserId: USER_B_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: false,
+            typeIdDirty: false,
             status: 'Disconnected',
             statusDirty: true,
             serverManagedFieldStates: makeAccountStates(),
         });
         expect(otherUserRefusal).toContain('own connected accounts');
 
-        const providerChangeRefusal = ValidateUserConnectedAccountClientMutation({
+        const typeIdChangeRefusal = ValidateUserConnectedAccountClientMutation({
             isSaved: true,
             isSystemUser: false,
             contextUserId: USER_A_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: true,
+            typeIdDirty: true,
             status: 'Disconnected',
             statusDirty: true,
             serverManagedFieldStates: makeAccountStates(),
         });
-        expect(providerChangeRefusal).toContain('Provider');
+        expect(typeIdChangeRefusal).toContain('TypeID');
     });
 
     it('refuses non-System client forgery of OAuth metadata fields or non-Disconnected status transitions', () => {
@@ -205,7 +218,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
             contextUserId: USER_A_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: false,
+            typeIdDirty: false,
             status: 'Connected',
             statusDirty: false,
             serverManagedFieldStates: makeAccountStates({
@@ -220,7 +233,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
             contextUserId: USER_A_ID,
             preSaveUserId: USER_A_ID,
             currentUserId: USER_A_ID,
-            providerDirty: false,
+            typeIdDirty: false,
             status: 'Connected',
             statusDirty: true,
             serverManagedFieldStates: makeAccountStates(),
@@ -236,7 +249,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
                 contextUserId: USER_A_ID,
                 preSaveUserId: USER_A_ID,
                 currentUserId: USER_A_ID,
-                providerDirty: false,
+                typeIdDirty: false,
                 status: 'Disconnected',
                 statusDirty: true,
                 serverManagedFieldStates: makeAccountStates(),
@@ -250,7 +263,7 @@ describe('MJUserConnectedAccountEntityServer mutation and read-security rules', 
                 contextUserId: SYSTEM_USER_ID,
                 preSaveUserId: USER_A_ID,
                 currentUserId: USER_A_ID,
-                providerDirty: true,
+                typeIdDirty: true,
                 status: 'Connected',
                 statusDirty: true,
                 serverManagedFieldStates: makeAccountStates({
@@ -405,6 +418,122 @@ describe('ADV-1: Both SQL Server and PostgreSQL migrations revoke all non-System
     });
 });
 
+describe('MJUserConnectedAccountBindingEntityServer owner-only mutation and RLS rules', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('exports deterministic built-in USER_CONNECTED_ACCOUNT_TYPE_IDS', () => {
+        expect(USER_CONNECTED_ACCOUNT_TYPE_IDS.MICROSOFT_365).toBe('48AB30EF-A276-4296-A6CB-2FDE7DADFA85');
+        expect(USER_CONNECTED_ACCOUNT_TYPE_IDS.GOOGLE).toBe('152F51CD-B915-4F9A-8294-38B677A2BCBD');
+        expect(USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK).toBe('5BD74A9F-AE6B-4B41-91C6-CEB34763F983');
+        expect(USER_CONNECTED_ACCOUNT_TYPE_IDS.ZOOM).toBe('9AEDAB74-7EAD-4151-9057-54B126A7CE7D');
+    });
+
+    it('refuses creating or updating bindings for another user or with mismatched parent account owner', () => {
+        const crossUser = ValidateUserConnectedAccountBindingMutation({
+            isSaved: false,
+            isSystemUser: false,
+            contextUserId: USER_B_ID,
+            preSaveUserId: null,
+            currentUserId: USER_A_ID,
+            parentAccountUserId: USER_A_ID,
+            accountIdDirty: true,
+            targetEntityIdDirty: true,
+            targetRecordIdDirty: true,
+            allowedScopesJson: null,
+        });
+        expect(crossUser).toContain('own');
+
+        const parentMismatch = ValidateUserConnectedAccountBindingMutation({
+            isSaved: false,
+            isSystemUser: false,
+            contextUserId: USER_A_ID,
+            preSaveUserId: null,
+            currentUserId: USER_A_ID,
+            parentAccountUserId: USER_B_ID,
+            accountIdDirty: true,
+            targetEntityIdDirty: true,
+            targetRecordIdDirty: true,
+            allowedScopesJson: null,
+        });
+        expect(parentMismatch).toContain('owner UserID');
+    });
+
+    it('rejects immutable key reassignment on update and malformed AllowedScopesJSON', () => {
+        const immutableTarget = ValidateUserConnectedAccountBindingMutation({
+            isSaved: true,
+            isSystemUser: false,
+            contextUserId: USER_A_ID,
+            preSaveUserId: USER_A_ID,
+            currentUserId: USER_A_ID,
+            parentAccountUserId: USER_A_ID,
+            accountIdDirty: false,
+            targetEntityIdDirty: false,
+            targetRecordIdDirty: true,
+            allowedScopesJson: null,
+        });
+        expect(immutableTarget).toContain('immutable');
+
+        const badScopes = ValidateUserConnectedAccountBindingMutation({
+            isSaved: false,
+            isSystemUser: false,
+            contextUserId: USER_A_ID,
+            preSaveUserId: null,
+            currentUserId: USER_A_ID,
+            parentAccountUserId: USER_A_ID,
+            accountIdDirty: true,
+            targetEntityIdDirty: true,
+            targetRecordIdDirty: true,
+            allowedScopesJson: '{"not":"an-array"}',
+        });
+        expect(badScopes).toContain('AllowedScopesJSON');
+
+        expect(
+            ValidateUserConnectedAccountBindingMutation({
+                isSaved: false,
+                isSystemUser: false,
+                contextUserId: USER_A_ID,
+                preSaveUserId: null,
+                currentUserId: USER_A_ID,
+                parentAccountUserId: USER_A_ID,
+                accountIdDirty: true,
+                targetEntityIdDirty: true,
+                targetRecordIdDirty: true,
+                allowedScopesJson: '["Mail.ReadWrite","Calendars.ReadWrite"]',
+            })
+        ).toBeNull();
+    });
+
+    it('PreRunView hook scopes non-System binding queries to contextUser.ID and fails closed without user', () => {
+        RegisterUserConnectedAccountBindingReadSecurityHook();
+        const hooks = GetDataHooks<PreRunViewHook>('PreRunView');
+        const uiUser = makeUser(USER_A_ID, 'User', ['UI']);
+        const systemUser = makeUser(SYSTEM_USER_ID, 'Owner', ['System']);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            u => u.ID.toUpperCase() === SYSTEM_USER_ID
+        );
+
+        let uiParams: RunViewParams = { EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME };
+        for (const h of hooks) {
+            uiParams = h(uiParams, uiUser) as RunViewParams;
+        }
+        expect(GetServerSecurityPredicates(uiParams).some(p => p.includes(USER_A_ID))).toBe(true);
+
+        let anonParams: RunViewParams = { EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME };
+        for (const h of hooks) {
+            anonParams = h(anonParams, undefined) as RunViewParams;
+        }
+        expect(GetServerSecurityPredicates(anonParams)).toContain('1 = 0');
+
+        let sysParams: RunViewParams = { EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME };
+        for (const h of hooks) {
+            sysParams = h(sysParams, systemUser) as RunViewParams;
+        }
+        expect(GetServerSecurityPredicates(sysParams)).toHaveLength(0);
+    });
+});
+
 describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operation', () => {
     afterEach(() => {
         RegisterConnectedAccountProviderRevoker(null);
@@ -427,7 +556,8 @@ describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operat
         const accountEntity = {
             ID: '33333333-3333-4333-8333-333333333333',
             UserID: USER_A_ID,
-            Provider: 'Google',
+            TypeID: USER_CONNECTED_ACCOUNT_TYPE_IDS.GOOGLE,
+            Type: 'Google',
             Status: 'Connected',
             DisconnectedAt: null as Date | null,
             LastError: 'stale' as string | null,
@@ -536,7 +666,8 @@ describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operat
                 IsSaved: { value: true, configurable: true },
                 ID: { value: '33333333-3333-4333-8333-333333333334', configurable: true },
                 UserID: { value: USER_A_ID, configurable: true },
-                Provider: { value: 'Slack', configurable: true },
+                TypeID: { value: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, configurable: true },
+                Type: { value: 'Slack', configurable: true },
                 Status: { value: 'Disconnected', configurable: true },
                 DisconnectedAt: { value: null, writable: true, configurable: true },
             });
@@ -548,8 +679,8 @@ describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operat
                 if (name === 'UserID') {
                     return { Name: 'UserID', Value: USER_A_ID, OldValue: USER_A_ID, Dirty: false } as unknown as FieldReturn;
                 }
-                if (name === 'Provider') {
-                    return { Name: 'Provider', Value: 'Slack', OldValue: 'Slack', Dirty: false } as unknown as FieldReturn;
+                if (name === 'TypeID') {
+                    return { Name: 'TypeID', Value: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, OldValue: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, Dirty: false } as unknown as FieldReturn;
                 }
                 return { Name: name, Value: null, Dirty: false } as unknown as FieldReturn;
             });
@@ -581,5 +712,280 @@ describe('N2: DisconnectUserConnectedAccounts canonical single disconnect operat
         expect(failedTokens).toEqual([]);
         expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining('[REDACTED]'));
         expect(logErrorSpy.mock.calls.flat().join(' ')).not.toContain('rt_secret_9');
+    });
+
+    it('keeps MJ: User Connected Account Tokens Save/Delete functional for System while preserving System-only EntityPermissions and server subclass guards', async () => {
+        const repoRoot = resolve(__dirname, '../../../..');
+        const entityMeta = JSON.parse(
+            readFileSync(resolve(repoRoot, 'metadata/entities/.cos-meeting-providers-connected-accounts.json'), 'utf8')
+        ) as Array<{
+            fields: {
+                Name: string;
+                IncludeInAPI?: boolean;
+                AllowAllRowsAPI?: boolean;
+                AllowCreateAPI?: boolean;
+                AllowUpdateAPI?: boolean;
+                AllowDeleteAPI?: boolean;
+                AllowUserSearchAPI?: boolean;
+                AllowCaching?: boolean;
+                TrackRecordChanges?: boolean;
+            };
+        }>;
+        const tokenEntityMeta = entityMeta.find((e) => e.fields.Name === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME);
+        expect(tokenEntityMeta?.fields).toMatchObject({
+            Name: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+            IncludeInAPI: true,
+            AllowAllRowsAPI: false,
+            AllowCreateAPI: true,
+            AllowUpdateAPI: true,
+            AllowDeleteAPI: true,
+            AllowUserSearchAPI: false,
+            AllowCaching: false,
+            TrackRecordChanges: false,
+        });
+
+        const perms = JSON.parse(
+            readFileSync(
+                resolve(repoRoot, 'metadata/entity-permissions/.meeting-providers-connected-accounts-permissions.json'),
+                'utf8'
+            )
+        ) as Array<{
+            fields: {
+                EntityID: string;
+                RoleID: string;
+                CanRead: boolean;
+                CanCreate: boolean;
+                CanUpdate: boolean;
+                CanDelete: boolean;
+            };
+        }>;
+        const tokenPerms = perms.filter((p) => p.fields.EntityID.includes(USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME));
+        expect(tokenPerms).toHaveLength(4);
+        for (const perm of tokenPerms) {
+            const isSystemRole = perm.fields.RoleID.includes('Roles.Name=System');
+            expect(perm.fields.CanRead).toBe(isSystemRole);
+            expect(perm.fields.CanCreate).toBe(isSystemRole);
+            expect(perm.fields.CanUpdate).toBe(isSystemRole);
+            expect(perm.fields.CanDelete).toBe(isSystemRole);
+        }
+
+        const ss1500 = readFileSync(
+            resolve(repoRoot, 'migrations/v6/V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.sql'),
+            'utf8'
+        );
+        const pg1500 = readFileSync(
+            resolve(
+                repoRoot,
+                'migrations-pg/v6/V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings.pg.sql'
+            ),
+            'utf8'
+        );
+        expect(ss1500).toContain('[AllowCreateAPI] = 1');
+        expect(ss1500).toContain('[AllowUpdateAPI] = 1');
+        expect(ss1500).toContain('[AllowDeleteAPI] = 1');
+        expect(ss1500).toContain('[AllowAllRowsAPI] = 0');
+        expect(pg1500).toContain('"AllowCreateAPI" = TRUE');
+        expect(pg1500).toContain('"AllowUpdateAPI" = TRUE');
+        expect(pg1500).toContain('"AllowDeleteAPI" = TRUE');
+        expect(pg1500).toContain('"AllowAllRowsAPI" = FALSE');
+
+        // Base generated subclass no longer overrides Save()/Delete() to throw statically
+        expect(Object.prototype.hasOwnProperty.call(MJUserConnectedAccountTokenEntity.prototype, 'Save')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(MJUserConnectedAccountTokenEntity.prototype, 'Delete')).toBe(false);
+
+        const systemUser = makeUser(SYSTEM_USER_ID, 'Owner', ['System']);
+        const ownerAdminUser = makeUser(USER_B_ID, 'Owner', ['Developer', 'UI']);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u && u.ID.toUpperCase() === SYSTEM_USER_ID)
+        );
+        const baseSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        const baseDeleteSpy = vi.spyOn(BaseEntity.prototype, 'Delete').mockResolvedValue(true);
+
+        const tokenEntityInfo = new EntityInfo({
+            ID: '8EF0DDE3-1B26-4BE7-8B63-8819F5DF9FAD',
+            Name: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+            Status: 'Active',
+            AllowCreateAPI: true,
+            AllowUpdateAPI: true,
+            AllowDeleteAPI: true,
+            EntityFields: [],
+        });
+
+        const buildTokenServer = (
+            user: UserInfo,
+            providerType: 'Database' | 'GraphQL'
+        ): MJUserConnectedAccountTokenEntityServer => {
+            const inst = new MJUserConnectedAccountTokenEntityServer(tokenEntityInfo, {
+                ProviderType: providerType,
+                CurrentUser: user,
+            } as unknown as IEntityDataProvider);
+            Object.defineProperty(inst, 'ContextCurrentUser', { value: user, configurable: true });
+            return inst;
+        };
+
+        // Human Owner/Developer still fails closed on CheckPermissions, InnerLoad, Save, and Delete
+        const ownerInst = buildTokenServer(ownerAdminUser, 'Database');
+        expect(ownerInst.CheckPermissions(EntityPermissionType.Create, false)).toBe(false);
+        expect(() => ownerInst.CheckPermissions(EntityPermissionType.Read, true)).toThrow(/exclusively to System/i);
+        expect(await ownerInst.InnerLoad(new CompositeKey([{ FieldName: 'ID', Value: 'tok-1' }]))).toBe(false);
+        expect(await ownerInst.Save()).toBe(false);
+        expect(await ownerInst.Delete()).toBe(false);
+        expect(baseSaveSpy).not.toHaveBeenCalled();
+        expect(baseDeleteSpy).not.toHaveBeenCalled();
+
+        // System on non-Database provider still fails closed
+        const sysRemoteInst = buildTokenServer(systemUser, 'GraphQL');
+        expect(await sysRemoteInst.Save()).toBe(false);
+        expect(await sysRemoteInst.Delete()).toBe(false);
+        expect(baseSaveSpy).not.toHaveBeenCalled();
+        expect(baseDeleteSpy).not.toHaveBeenCalled();
+
+        // System on Database provider passes through cleanly to BaseEntity.Save()/Delete()
+        const sysDbInst = buildTokenServer(systemUser, 'Database');
+        expect(sysDbInst.CheckPermissions(EntityPermissionType.Create, false)).toBe(true);
+        expect(await sysDbInst.Save()).toBe(true);
+        expect(await sysDbInst.Delete()).toBe(true);
+        expect(baseSaveSpy).toHaveBeenCalledTimes(1);
+        expect(baseDeleteSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('routes MJUserConnectedAccountEntityServer disconnect, revoke, and delete through DisconnectUserConnectedAccounts inside an atomic entity transaction', async () => {
+        const systemUser = makeUser(SYSTEM_USER_ID, 'Owner', ['System']);
+        const aliceUser = makeUser(USER_A_ID, 'User', ['UI']);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u && u.ID.toUpperCase() === SYSTEM_USER_ID)
+        );
+        vi.spyOn(mjCore, 'LogError').mockImplementation(() => undefined);
+
+        const events: string[] = [];
+        let tokenDeleted = false;
+        let saveShouldSucceed = true;
+        let deleteShouldSucceed = true;
+
+        vi.spyOn(MJUserConnectedAccountEntity.prototype, 'Save').mockImplementation(async () => {
+            events.push('super_save');
+            return saveShouldSucceed;
+        });
+        vi.spyOn(MJUserConnectedAccountEntity.prototype, 'Delete').mockImplementation(async () => {
+            events.push('super_delete');
+            return deleteShouldSucceed;
+        });
+
+        const makeTokenRow = () => ({
+            ID: '44444444-4444-4444-8444-444444444499',
+            UserConnectedAccountID: '33333333-3333-4333-8333-333333333399',
+            EncryptedTokenJSON: JSON.stringify({ access_token: 'tok-a', refresh_token: 'tok-r' }),
+            Delete: vi.fn(async () => {
+                tokenDeleted = true;
+                events.push('delete_token');
+                return true;
+            }),
+        });
+
+        let txDepth = 0;
+        const txProvider = {
+            ProviderType: 'Database',
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => {
+                txDepth++;
+                const depth = txDepth;
+                if (depth === 1) {
+                    events.push('tx_begin');
+                }
+                return {
+                    Commit: vi.fn(async () => {
+                        if (depth === 1) {
+                            events.push('tx_commit');
+                        }
+                        txDepth--;
+                    }),
+                    Rollback: vi.fn(async () => {
+                        if (depth === 1) {
+                            events.push('tx_rollback');
+                        }
+                        txDepth--;
+                    }),
+                };
+            }),
+            RunView: vi.fn(async (params: RunViewParams) => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME) {
+                    const remaining = tokenDeleted ? [] : [makeTokenRow()];
+                    return { Success: true, TotalRowCount: remaining.length, Results: remaining };
+                }
+                return { Success: true, TotalRowCount: 0, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        RegisterConnectedAccountProviderRevoker(async ({ Provider }) => {
+            events.push(`revoke:${Provider}`);
+        });
+
+        const buildAccount = (
+            user: UserInfo,
+            status: MJUserConnectedAccountEntity['Status'],
+            statusDirty: boolean
+        ): MJUserConnectedAccountEntityServer => {
+            const inst = Object.create(MJUserConnectedAccountEntityServer.prototype) as MJUserConnectedAccountEntityServer;
+            Object.defineProperties(inst, {
+                ProviderToUse: { value: txProvider, configurable: true },
+                ContextCurrentUser: { value: user, configurable: true },
+                IsSaved: { value: true, configurable: true },
+                ID: { value: '33333333-3333-4333-8333-333333333399', configurable: true },
+                UserID: { value: USER_A_ID, configurable: true },
+                TypeID: { value: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, configurable: true },
+                Type: { value: 'Slack', configurable: true },
+                Status: { value: status, writable: true, configurable: true },
+                DisconnectedAt: { value: null, writable: true, configurable: true },
+                LastError: { value: null, writable: true, configurable: true },
+                RegisterResultHistoryEntry: { value: vi.fn(), configurable: true },
+            });
+            vi.spyOn(inst, 'GetFieldByName').mockImplementation((name: string) => {
+                type FieldReturn = ReturnType<MJUserConnectedAccountEntityServer['GetFieldByName']>;
+                if (name === 'Status') {
+                    return { Name: 'Status', Value: status, OldValue: 'Connected', Dirty: statusDirty } as unknown as FieldReturn;
+                }
+                if (name === 'UserID') {
+                    return { Name: 'UserID', Value: USER_A_ID, OldValue: USER_A_ID, Dirty: false } as unknown as FieldReturn;
+                }
+                if (name === 'TypeID') {
+                    return { Name: 'TypeID', Value: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, OldValue: USER_CONNECTED_ACCOUNT_TYPE_IDS.SLACK, Dirty: false } as unknown as FieldReturn;
+                }
+                return { Name: name, Value: null, Dirty: false } as unknown as FieldReturn;
+            });
+            return inst;
+        };
+
+        // 1. Direct Save() disconnect: revoke BEFORE tx_begin, purge + super.Save INSIDE tx, then tx_commit
+        const disconnectAcct = buildAccount(aliceUser, 'Disconnected', true);
+        expect(await disconnectAcct.Save()).toBe(true);
+        expect(events).toEqual(['revoke:Slack', 'tx_begin', 'delete_token', 'super_save', 'tx_commit']);
+        expect(disconnectAcct.DisconnectedAt).toBeInstanceOf(Date);
+
+        // 2. Direct Save() revoke under SystemUser: rolls back entire tx when super.Save() returns false
+        events.length = 0;
+        tokenDeleted = false;
+        saveShouldSucceed = false;
+        const failingRevokeAcct = buildAccount(systemUser, 'Revoked', true);
+        expect(await failingRevokeAcct.Save()).toBe(false);
+        expect(events).toEqual(['revoke:Slack', 'tx_begin', 'delete_token', 'super_save', 'tx_rollback']);
+        expect(failingRevokeAcct.Status).toBe('Revoked');
+
+        // 3. Direct Delete(): revoke BEFORE tx_begin, purge + super.Delete INSIDE tx, then tx_commit
+        events.length = 0;
+        tokenDeleted = false;
+        saveShouldSucceed = true;
+        deleteShouldSucceed = true;
+        const deleteAcct = buildAccount(aliceUser, 'Connected', false);
+        expect(await deleteAcct.Delete()).toBe(true);
+        expect(events).toEqual(['revoke:Slack', 'tx_begin', 'delete_token', 'super_delete', 'tx_commit']);
+
+        // 4. Direct Delete(): rolls back entire tx when super.Delete() returns false
+        events.length = 0;
+        tokenDeleted = false;
+        deleteShouldSucceed = false;
+        const failingDeleteAcct = buildAccount(aliceUser, 'Connected', false);
+        expect(await failingDeleteAcct.Delete()).toBe(false);
+        expect(events).toEqual(['revoke:Slack', 'tx_begin', 'delete_token', 'super_delete', 'tx_rollback']);
     });
 });

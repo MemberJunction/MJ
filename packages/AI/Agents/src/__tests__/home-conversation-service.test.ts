@@ -405,7 +405,7 @@ describe('HomeConversationService', () => {
         expect([r1.created, r2.created, r3.created].filter(Boolean)).toHaveLength(1);
     });
 
-    it('replaces an archived home conversation with a fresh active home thread', async () => {
+    it('replaces an archived primary conversation with a fresh active primary thread', async () => {
         const store = createFakeStoreProvider({
             conversations: [
                 {
@@ -448,12 +448,12 @@ describe('HomeConversationService', () => {
         expect(store.policies.get(POLICY_ID.toLowerCase())?.HomeConversationID).toBe(res.conversationId);
     });
 
-    it('blocks a user from reading, resolving, or setting another user home conversation pointer', async () => {
+    it('blocks a user from reading, resolving, or setting another user primary conversation pointer', async () => {
         const store = createFakeStoreProvider();
 
         await expect(
             GetHomeConversation({ userId: ALICE_ID, agentId: AGENT_ID, contextUser: BOB, provider: store.provider })
-        ).rejects.toThrow(HomeConversationAccessError);
+        ).rejects.toThrow(/primary conversation pointer/i);
 
         await expect(
             ResolveOrCreateHomeConversation({ userId: ALICE_ID, agentId: AGENT_ID, contextUser: BOB, provider: store.provider })

@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-brain",
     "DefaultForNewUser": false,
     "Color": "#7c3aed",
-    "DefaultSequence": 1010,
+    "DefaultSequence": 240,
     "DefaultNavItems": [
       {
         "Label": "Classify",

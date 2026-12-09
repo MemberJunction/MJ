@@ -46,6 +46,10 @@ interface SmartFilterTemplateData extends Record<string, unknown> {
 
 @RegisterClass(BaseEntity, 'MJ: User Views')
 export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     /**
      * This property is hard-coded to true in this class because we DO support smart filters in this class. If you want to disable smart filters for a specific view you can override this property in your subclass and set it to false.
      */

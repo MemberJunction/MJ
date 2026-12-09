@@ -3,8 +3,8 @@
     "Name": "My Agents",
     "Description": "Command, personalize, schedule, and govern your personal AI agent instances and shared platform agents.",
     "Icon": "fa-solid fa-wand-magic-sparkles",
-    "DefaultForNewUser": false,
-    "DefaultSequence": 15,
+    "DefaultForNewUser": true,
+    "DefaultSequence": 40,
     "Color": "#1565c0",
     "DefaultNavItems": [
       {

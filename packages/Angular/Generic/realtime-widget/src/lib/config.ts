@@ -1,5 +1,6 @@
-import type { JSONObject } from '@memberjunction/ai';
-import type { IRealtimeSessionLauncher } from '@memberjunction/realtime-runtime';
+import type { JSONObject, RealtimeOutputMode } from '@memberjunction/ai';
+import type { RealtimeToolPolicy } from '@memberjunction/ai-core-plus';
+import type { INotetakerAudioTap, IRealtimeSessionLauncher } from '@memberjunction/realtime-runtime';
 import type { WidgetAuthMode, WidgetChrome, WidgetConfig, WidgetPerception, WidgetPreload, WidgetThemeMode } from './types';
 
 /** The configuration before anything is set. */
@@ -26,7 +27,31 @@ export function DefaultWidgetConfig(): WidgetConfig {
     perception: 'ask',
     frameCapture: false,
     preload: 'hover',
-    sessionUrl: null
+    sessionUrl: null,
+    compact: undefined,
+    allowTextReveal: undefined,
+    allowTyping: undefined,
+    showHeader: undefined,
+    showOrb: undefined,
+    showTranscript: undefined,
+    showComposer: undefined,
+    showChannelTabs: undefined,
+    showCaptionsControl: undefined,
+    showDensityPicker: undefined,
+    showMinimize: undefined,
+    showEnd: undefined,
+    showSurfacePanel: undefined,
+    showChannels: undefined,
+    showActivityRail: undefined,
+    showDevLinks: undefined,
+    allowResize: undefined,
+    outputMode: null,
+    toolPolicy: null,
+    allowedChannels: null,
+    excludedChannels: null,
+    externalAudioTap: null,
+    preferredModelId: null,
+    agentIds: null
   };
 }
 
@@ -58,6 +83,36 @@ export function ReadBoolean(value: unknown, fallback: boolean): boolean {
     return false;
   }
   return fallback;
+}
+
+/** Reads an optional boolean override, returning `undefined` when absent/unrecognized so overlay defaults apply. */
+export function ReadOptionalBoolean(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  const text = String(value).trim().toLowerCase();
+  if (text === '' || text === 'true' || text === '1' || text === 'yes' || text === 'on') {
+    return true;
+  }
+  if (text === 'false' || text === '0' || text === 'no' || text === 'off') {
+    return false;
+  }
+  return undefined;
+}
+
+/** Reads an optional {@link RealtimeOutputMode} (`'audio-and-text' | 'listen-only'`). */
+export function ReadOutputMode(value: unknown): RealtimeOutputMode | null {
+  const text = ReadString(value)?.toLowerCase();
+  return text === 'audio-and-text' || text === 'listen-only' ? text : null;
+}
+
+/** Reads an optional {@link RealtimeToolPolicy} (`'full' | 'read-only'`). */
+export function ReadToolPolicy(value: unknown): RealtimeToolPolicy | null {
+  const text = ReadString(value)?.toLowerCase();
+  return text === 'full' || text === 'read-only' ? text : null;
 }
 
 /** A channel list from an attribute (`"A, B"` or a JSON array) or a property (an array). `null` when none given. */
@@ -216,7 +271,31 @@ export const WIDGET_INPUT_PROPERTIES = [
   'perception',
   'frameCapture',
   'preload',
-  'sessionUrl'
+  'sessionUrl',
+  'compact',
+  'allowTextReveal',
+  'allowTyping',
+  'showHeader',
+  'showOrb',
+  'showTranscript',
+  'showComposer',
+  'showChannelTabs',
+  'showCaptionsControl',
+  'showDensityPicker',
+  'showMinimize',
+  'showEnd',
+  'showSurfacePanel',
+  'showChannels',
+  'showActivityRail',
+  'showDevLinks',
+  'allowResize',
+  'outputMode',
+  'toolPolicy',
+  'allowedChannels',
+  'excludedChannels',
+  'externalAudioTap',
+  'preferredModelId',
+  'agentIds'
 ] as const;
 
 export type WidgetInputProperty = (typeof WIDGET_INPUT_PROPERTIES)[number];
@@ -226,8 +305,13 @@ export function AttributeNameFor(property: string): string {
   return property.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
 }
 
-/** The attributes the element observes (everything except `launcher`, which only exists as a JS property). */
-export const WIDGET_OBSERVED_ATTRIBUTES: readonly string[] = [...WIDGET_INPUT_PROPERTIES.filter((p) => p !== 'launcher').map(AttributeNameFor)];
+/** Properties that carry JS objects/interfaces and have no HTML attribute form. */
+export const JS_ONLY_WIDGET_PROPERTIES: ReadonlySet<string> = new Set(['launcher', 'externalAudioTap']);
+
+/** The attributes the element observes (everything except JS-only properties `launcher` and `externalAudioTap`). */
+export const WIDGET_OBSERVED_ATTRIBUTES: readonly string[] = [
+  ...WIDGET_INPUT_PROPERTIES.filter((p) => !JS_ONLY_WIDGET_PROPERTIES.has(p)).map(AttributeNameFor)
+];
 
 /** The input property an attribute name maps to (`api-url` → `apiUrl`), or `null`. */
 export function PropertyForAttribute(attribute: string): WidgetInputProperty | null {
@@ -251,11 +335,15 @@ export function ApplyWidgetInput(config: WidgetConfig, property: WidgetInputProp
     case 'locale':
     case 'cspNonce':
     case 'sessionUrl':
+    case 'preferredModelId':
       return { ...config, [property]: ReadString(value) };
     case 'agentName':
       return { ...config, agentName: ReadString(value) ?? 'Assistant' };
     case 'channels':
-      return { ...config, channels: ReadChannelList(value) };
+    case 'allowedChannels':
+    case 'excludedChannels':
+    case 'agentIds':
+      return { ...config, [property]: ReadChannelList(value) };
     case 'channelInputs':
       return { ...config, channelInputs: ReadChannelInputs(value) };
     case 'chrome':
@@ -266,6 +354,30 @@ export function ApplyWidgetInput(config: WidgetConfig, property: WidgetInputProp
       return { ...config, requireConsent: ReadBoolean(value, true) };
     case 'frameCapture':
       return { ...config, frameCapture: ReadBoolean(value, false) };
+    case 'compact':
+    case 'allowTextReveal':
+    case 'allowTyping':
+    case 'showHeader':
+    case 'showOrb':
+    case 'showTranscript':
+    case 'showComposer':
+    case 'showChannelTabs':
+    case 'showCaptionsControl':
+    case 'showDensityPicker':
+    case 'showMinimize':
+    case 'showEnd':
+    case 'showSurfacePanel':
+    case 'showChannels':
+    case 'showActivityRail':
+    case 'showDevLinks':
+    case 'allowResize':
+      return { ...config, [property]: ReadOptionalBoolean(value) };
+    case 'outputMode':
+      return { ...config, outputMode: ReadOutputMode(value) };
+    case 'toolPolicy':
+      return { ...config, toolPolicy: ReadToolPolicy(value) };
+    case 'externalAudioTap':
+      return { ...config, externalAudioTap: isAudioTap(value) ? value : null };
     case 'theme': {
       const mode = ReadThemeMode(value);
       if (mode !== null) {
@@ -286,4 +398,13 @@ export function ApplyWidgetInput(config: WidgetConfig, property: WidgetInputProp
 
 function isLauncher(value: unknown): value is IRealtimeSessionLauncher {
   return typeof value === 'object' && value !== null && typeof (value as { Launch?: unknown }).Launch === 'function';
+}
+
+function isAudioTap(value: unknown): value is INotetakerAudioTap {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { GetCombinedMediaStream?: unknown }).GetCombinedMediaStream === 'function' &&
+    typeof (value as { SubscribePcmFrames?: unknown }).SubscribePcmFrames === 'function'
+  );
 }

@@ -1117,7 +1117,7 @@ export interface IMetadataProvider {
      * Lazily loads `MJ: Entity Indices` and `MJ: Entity Index Fields` once per metadata generation
      * and attaches them to each {@link EntityInfo}. Single-flight and no-op once loaded.
      */
-    EnsureEntityIndexesLoaded?(contextUser?: UserInfo): Promise<void>
+    EnsureEntityIndexesLoaded?(contextUser?: UserInfo): Promise<boolean>
 
     /**
      * Creates a new instance of a BaseEntity subclass for the specified entity and calls NewRecord() to initialize it.
@@ -1298,6 +1298,7 @@ export interface IMetadataProvider {
      * @param forceRefresh When true, bypasses all caching and fetches fresh data from the database
      */
     GetDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[], contextUser?: UserInfo, providerToUse?: IMetadataProvider, forceRefresh?: boolean): Promise<DatasetResultType>;
+    GetDatasetItemsByCode?(datasetName: string, itemCodes: string[], itemFilters?: DatasetItemFilterType[], contextUser?: UserInfo, providerToUse?: IMetadataProvider): Promise<DatasetResultType>;
     /**
      * Retrieves the date status information for a dataset and all its items from the server. This method will match the datasetName and itemFilters to the server's dataset and item filters to determine a match
      * @param datasetName 

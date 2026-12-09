@@ -14,15 +14,15 @@ import {
     type MJCommunicationProviderEntity,
     type MJUserConnectedAccountEntity,
     type MJUserConnectedAccountTokenEntity,
-    type MJWorkSurfaceTypeEntity,
+    type MJUserConnectedAccountTypeEntity,
+    USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-    WORK_SURFACE_TYPE_ENTITY_NAME,
+    USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
-    CONNECTED_ACCOUNT_PROVIDER_CATALOG,
     DefaultUserConnectedAccountOAuthStore,
     SetConnectedAccountOAuthReplayStore,
 } from '../UserConnectedAccountOAuthStore.js';
@@ -30,7 +30,9 @@ import {
 interface AccountRow {
     ID: string;
     UserID: string;
-    Provider: MJUserConnectedAccountEntity['Provider'];
+    TypeID: string;
+    Type: string;
+    Label: string | null;
     ExternalAccountID: string | null;
     ExternalEmail: string | null;
     DisplayName: string | null;
@@ -53,11 +55,22 @@ interface TokenRow {
     RefreshCount: number;
 }
 
-interface WorkSurfaceRow {
+interface AccountTypeRow {
     ID: string;
-    IsActive: boolean;
+    Name: string;
+    Code: string;
+    Category: MJUserConnectedAccountTypeEntity['Category'];
+    Description: string | null;
+    IconClass: string | null;
+    LogoURL: string | null;
+    AuthFlow: MJUserConnectedAccountTypeEntity['AuthFlow'];
+    OAuthConfigJSON: string | null;
+    FieldSchemaJSON: string | null;
+    OrgAppCredentialID: string | null;
+    DriverClass: string | null;
     IsEnabledForOrg: boolean;
-    ConnectedAccountProvider: MJUserConnectedAccountEntity['Provider'] | null;
+    AllowMultiplePerUser: boolean;
+    Status: MJUserConnectedAccountTypeEntity['Status'];
 }
 
 interface CommProviderRow {
@@ -72,17 +85,106 @@ interface CommProviderRow {
 
 /**
  * Stateful in-memory relational database simulator enforcing SQL uniqueness constraints
- * (`UQ_UserConnectedAccount_UserID_Provider` and `UQ_UserConnectedAccountToken_AccountID`, error `2627`)
+ * (`UQ_UserConnectedAccount_UserID_TypeID_External` / token `UQ_UserConnectedAccountToken_AccountID`, error `2627`)
  * and driving the REAL {@link DefaultUserConnectedAccountOAuthStore} through `RunView.FromMetadataProvider`.
  */
 class StatefulConnectedAccountDb {
     public readonly Accounts = new Map<string, AccountRow>();
     public readonly Tokens = new Map<string, TokenRow>();
-    public readonly WorkSurfaces: WorkSurfaceRow[] = [
-        { ID: 'ws-google', IsActive: true, IsEnabledForOrg: true, ConnectedAccountProvider: 'Google' },
-        { ID: 'ws-m365', IsActive: true, IsEnabledForOrg: true, ConnectedAccountProvider: 'Microsoft 365' },
-        { ID: 'ws-slack', IsActive: true, IsEnabledForOrg: true, ConnectedAccountProvider: 'Slack' },
-        { ID: 'ws-zoom', IsActive: true, IsEnabledForOrg: true, ConnectedAccountProvider: 'Zoom' },
+    public readonly AccountTypes: AccountTypeRow[] = [
+        {
+            ID: '152F51CD-B915-4F9A-8294-38B677A2BCBD',
+            Name: 'Google',
+            Code: 'google',
+            Category: 'Productivity',
+            Description: 'Google Workspace',
+            IconClass: 'fa-brands fa-google',
+            LogoURL: null,
+            AuthFlow: 'OAuth2 PKCE',
+            OAuthConfigJSON: JSON.stringify({
+                authorizeUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
+                tokenUrl: 'https://oauth2.googleapis.com/token',
+                userInfoUrl: 'https://www.googleapis.com/oauth2/v2/userinfo',
+                envPrefix: 'OAUTH_GOOGLE',
+                credentialNames: ['OAuth - Google', 'ConnectedAccount:Google', 'OAuth:google'],
+            }),
+            FieldSchemaJSON: null,
+            OrgAppCredentialID: null,
+            DriverClass: null,
+            IsEnabledForOrg: true,
+            AllowMultiplePerUser: false,
+            Status: 'Active',
+        },
+        {
+            ID: '48AB30EF-A276-4296-A6CB-2FDE7DADFA85',
+            Name: 'Microsoft 365',
+            Code: 'microsoft365',
+            Category: 'Productivity',
+            Description: 'Microsoft 365',
+            IconClass: 'fa-brands fa-microsoft',
+            LogoURL: null,
+            AuthFlow: 'OAuth2 PKCE',
+            OAuthConfigJSON: JSON.stringify({
+                authorizeUrl: 'https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/authorize',
+                tokenUrl: 'https://login.microsoftonline.com/{tenantId}/oauth2/v2.0/token',
+                userInfoUrl: 'https://graph.microsoft.com/v1.0/me',
+                envPrefix: 'OAUTH_MICROSOFT365',
+                defaultTenantId: 'common',
+                credentialNames: ['OAuth - Microsoft 365', 'ConnectedAccount:Microsoft 365', 'OAuth:microsoft365'],
+            }),
+            FieldSchemaJSON: null,
+            OrgAppCredentialID: null,
+            DriverClass: null,
+            IsEnabledForOrg: true,
+            AllowMultiplePerUser: false,
+            Status: 'Active',
+        },
+        {
+            ID: '5BD74A9F-AE6B-4B41-91C6-CEB34763F983',
+            Name: 'Slack',
+            Code: 'slack',
+            Category: 'Communication',
+            Description: 'Slack',
+            IconClass: 'fa-brands fa-slack',
+            LogoURL: null,
+            AuthFlow: 'OAuth2',
+            OAuthConfigJSON: JSON.stringify({
+                authorizeUrl: 'https://slack.com/oauth/v2/authorize',
+                tokenUrl: 'https://slack.com/api/oauth.v2.access',
+                userInfoUrl: 'https://slack.com/api/auth.test',
+                envPrefix: 'OAUTH_SLACK',
+                credentialNames: ['OAuth - Slack', 'ConnectedAccount:Slack', 'OAuth:slack'],
+            }),
+            FieldSchemaJSON: null,
+            OrgAppCredentialID: null,
+            DriverClass: null,
+            IsEnabledForOrg: true,
+            AllowMultiplePerUser: false,
+            Status: 'Active',
+        },
+        {
+            ID: '6EE9C24B-D77E-40F1-8AB5-9F0E3BC3B45A',
+            Name: 'Zoom',
+            Code: 'zoom',
+            Category: 'Communication',
+            Description: 'Zoom',
+            IconClass: 'fa-solid fa-video',
+            LogoURL: null,
+            AuthFlow: 'OAuth2 PKCE',
+            OAuthConfigJSON: JSON.stringify({
+                authorizeUrl: 'https://zoom.us/oauth/authorize',
+                tokenUrl: 'https://zoom.us/oauth/token',
+                userInfoUrl: 'https://api.zoom.us/v2/users/me',
+                envPrefix: 'OAUTH_ZOOM',
+                credentialNames: ['OAuth - Zoom', 'ConnectedAccount:Zoom', 'OAuth:zoom'],
+            }),
+            FieldSchemaJSON: null,
+            OrgAppCredentialID: null,
+            DriverClass: null,
+            IsEnabledForOrg: true,
+            AllowMultiplePerUser: false,
+            Status: 'Active',
+        },
     ];
     public readonly CommunicationProviders: CommProviderRow[] = [];
 
@@ -116,12 +218,12 @@ class StatefulConnectedAccountDb {
                 db.assertSystemUser(contextUser);
                 const filter = params.ExtraFilter ?? '';
 
-                if (params.EntityName === WORK_SURFACE_TYPE_ENTITY_NAME) {
-                    const filtered = db.WorkSurfaces.filter((row) => {
-                        if (filter.includes('IsActive=1') && !row.IsActive) return false;
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                    const filtered = db.AccountTypes.filter((row) => {
+                        if (filter.includes("Status='Active'") && row.Status !== 'Active') return false;
                         if (filter.includes('IsEnabledForOrg=1') && !row.IsEnabledForOrg) return false;
-                        const provMatch = /ConnectedAccountProvider='([^']+)'/.exec(filter);
-                        if (provMatch && row.ConnectedAccountProvider !== provMatch[1]) return false;
+                        const nameMatch = /Name='([^']+)'/.exec(filter);
+                        if (nameMatch && row.Name !== nameMatch[1]) return false;
                         return true;
                     });
                     return {
@@ -151,8 +253,8 @@ class StatefulConnectedAccountDb {
                     const filtered = Array.from(db.Accounts.values()).filter((row) => {
                         const userMatch = /UserID='([^']+)'/.exec(filter);
                         if (userMatch && !UUIDsEqual(row.UserID, userMatch[1])) return false;
-                        const provMatch = /Provider='([^']+)'/.exec(filter);
-                        if (provMatch && row.Provider !== provMatch[1]) return false;
+                        const typeIdMatch = /TypeID='([^']+)'/.exec(filter);
+                        if (typeIdMatch && !UUIDsEqual(row.TypeID, typeIdMatch[1])) return false;
                         const idMatch = /\bID='([^']+)'/.exec(filter);
                         if (idMatch && !UUIDsEqual(row.ID, idMatch[1])) return false;
                         return true;
@@ -179,6 +281,10 @@ class StatefulConnectedAccountDb {
                     } as RunViewResult<T>;
                 }
 
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME) {
+                    return { Success: true, TotalRowCount: 0, Results: [] as T[] } as RunViewResult<T>;
+                }
+
                 return { Success: true, TotalRowCount: 0, Results: [] as T[] } as RunViewResult<T>;
             },
             async RunViews<T>(params: RunViewParams[], contextUser?: UserInfo): Promise<Array<RunViewResult<T>>> {
@@ -202,7 +308,9 @@ class StatefulConnectedAccountDb {
             : {
                   ID: '',
                   UserID: '',
-                  Provider: 'Google',
+                  TypeID: '152F51CD-B915-4F9A-8294-38B677A2BCBD',
+                  Type: 'Google',
+                  Label: null,
                   ExternalAccountID: null,
                   ExternalEmail: null,
                   DisplayName: null,
@@ -217,6 +325,9 @@ class StatefulConnectedAccountDb {
               };
         const isExisting = Boolean(existing);
         const entity: Record<string, unknown> = {
+            get IsSaved() {
+                return isExisting;
+            },
             get ID() {
                 return row.ID;
             },
@@ -229,11 +340,24 @@ class StatefulConnectedAccountDb {
             set UserID(v: string) {
                 row.UserID = v;
             },
-            get Provider() {
-                return row.Provider;
+            get TypeID() {
+                return row.TypeID;
             },
-            set Provider(v: MJUserConnectedAccountEntity['Provider']) {
-                row.Provider = v;
+            set TypeID(v: string) {
+                row.TypeID = v;
+                const matchedType = db.AccountTypes.find((t) => UUIDsEqual(t.ID, v));
+                if (matchedType) {
+                    row.Type = matchedType.Name;
+                }
+            },
+            get Type() {
+                return row.Type;
+            },
+            get Label() {
+                return row.Label;
+            },
+            set Label(v: string | null) {
+                row.Label = v;
             },
             get ExternalAccountID() {
                 return row.ExternalAccountID;
@@ -312,7 +436,7 @@ class StatefulConnectedAccountDb {
                     db.SimulateFirstInsertAccountCollisionForUserId = null;
                     entity['LatestResult'] = {
                         CompleteMessage:
-                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccount_UserID_Provider' (2627). Cannot insert duplicate key.",
+                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccount_UserID_TypeID' (2627). Cannot insert duplicate key.",
                     };
                     return false;
                 }
@@ -320,12 +444,12 @@ class StatefulConnectedAccountDb {
                     (other) =>
                         other.ID !== row.ID &&
                         UUIDsEqual(other.UserID, row.UserID) &&
-                        other.Provider === row.Provider
+                        UUIDsEqual(other.TypeID, row.TypeID)
                 );
                 if (duplicate) {
                     entity['LatestResult'] = {
                         CompleteMessage:
-                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccount_UserID_Provider' (2627). Cannot insert duplicate key.",
+                            "Violation of UNIQUE KEY constraint 'UQ_UserConnectedAccount_UserID_TypeID' (2627). Cannot insert duplicate key.",
                     };
                     return false;
                 }
@@ -656,11 +780,36 @@ describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational S
         });
         expect(ok.Allowed).toBe(true);
 
-        // Switching provider to UtilityMailboxesOnly blocks start fail-closed
+        // Switching provider to UtilityMailboxesOnly blocks default/mail start fail-closed,
+        // while permitting strictly non-mailbox chat scopes (e.g. Google Chat / Microsoft Teams).
         db.CommunicationProviders[0].EnterpriseScopeMode = 'UtilityMailboxesOnly';
         const utilityDenied = await store.ValidateConnectPolicy({ Provider: 'Google', Phase: 'start' });
         expect(utilityDenied.Allowed).toBe(false);
         expect(utilityDenied.ErrorCode).toBe('provider_unavailable');
+
+        const utilityChatOnlyAllowed = await store.ValidateConnectPolicy({
+            Provider: 'Google',
+            Phase: 'start',
+            RequestedScopes: [
+                'openid',
+                'email',
+                'profile',
+                'https://www.googleapis.com/auth/chat.spaces.readonly',
+                'https://www.googleapis.com/auth/chat.messages.readonly',
+            ],
+        });
+        expect(utilityChatOnlyAllowed.Allowed).toBe(true);
+
+        const utilityMixedMailboxDenied = await store.ValidateConnectPolicy({
+            Provider: 'Google',
+            Phase: 'start',
+            RequestedScopes: [
+                'https://www.googleapis.com/auth/gmail.readonly',
+                'https://www.googleapis.com/auth/chat.spaces.readonly',
+            ],
+        });
+        expect(utilityMixedMailboxDenied.Allowed).toBe(false);
+        expect(utilityMixedMailboxDenied.ErrorCode).toBe('provider_unavailable');
 
         // M-3: Disabled Communication Provider row MUST fail closed
         db.CommunicationProviders[0].EnterpriseScopeMode = 'SecurityGroupScoped';
@@ -701,6 +850,33 @@ describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational S
                 Phase: 'start',
             });
             expect(withExplicitTenant.Allowed).toBe(true);
+
+            // Under UtilityMailboxesOnly, Microsoft 365 Teams-only scopes are allowed while Mail scopes remain blocked
+            db.CommunicationProviders[0].EnterpriseScopeMode = 'UtilityMailboxesOnly';
+            const teamsOnlyAllowed = await store.ValidateConnectPolicy({
+                Provider: 'Microsoft 365',
+                Phase: 'start',
+                RequestedScopes: [
+                    'openid',
+                    'profile',
+                    'email',
+                    'offline_access',
+                    'User.Read',
+                    'Team.ReadBasic.All',
+                    'Channel.ReadBasic.All',
+                    'ChannelMessage.Read.All',
+                    'Chat.Read',
+                ],
+            });
+            expect(teamsOnlyAllowed.Allowed).toBe(true);
+
+            const m365MailBlocked = await store.ValidateConnectPolicy({
+                Provider: 'Microsoft 365',
+                Phase: 'start',
+                RequestedScopes: ['User.Read', 'Mail.ReadWrite', 'ChannelMessage.Read.All'],
+            });
+            expect(m365MailBlocked.Allowed).toBe(false);
+            expect(m365MailBlocked.ErrorCode).toBe('provider_unavailable');
         } finally {
             if (origTenant === undefined) delete process.env['OAUTH_MICROSOFT365_TENANT_ID'];
             else process.env['OAUTH_MICROSOFT365_TENANT_ID'] = origTenant;
@@ -708,7 +884,8 @@ describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational S
     });
 
     it('SF1 & M3: shares CredentialEngine resolution via core-actions helper and logs unexpected errors instead of silent catch', async () => {
-        const googleDescriptor = CONNECTED_ACCOUNT_PROVIDER_CATALOG.find((d) => d.Provider === 'Google')!;
+        const googleType = await store.ResolveAccountType('Google');
+        expect(googleType).toBeTruthy();
         const configSpy = vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined as never);
         const credSpy = vi.spyOn(CredentialEngine.Instance, 'getCredential').mockRejectedValue(
             new Error('ECONNREFUSED vault client_secret=secret-leaked-in-error')
@@ -716,7 +893,7 @@ describe('DefaultUserConnectedAccountOAuthStore (In-Memory Stateful Relational S
         const logStatusSpy = vi.spyOn({ LogStatus, LogError }, 'LogStatus');
         void logStatusSpy;
 
-        const creds = await store.ResolveCredentialAppConfig(googleDescriptor);
+        const creds = await store.ResolveCredentialAppConfig(googleType!);
         expect(configSpy).toHaveBeenCalledTimes(1);
         expect(credSpy).toHaveBeenCalled();
         expect(creds).toBeNull();

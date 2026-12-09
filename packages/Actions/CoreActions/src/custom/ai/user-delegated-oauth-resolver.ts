@@ -3,424 +3,87 @@ import {
     LogError,
     RunView,
     type UserInfo,
-    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
+    EvaluateConnectedAccountAccess,
+    FORBIDDEN_PROTOTYPE_KEYS,
     MJCommunicationProviderEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
-    MJWorkSurfaceTypeEntity,
+    MJUserConnectedAccountTypeEntity,
     USER_CONNECTED_ACCOUNT_ENTITY_NAME,
     USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-    WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { CredentialEngine } from '@memberjunction/credentials';
-import type { ProviderCredentialsBase } from '@memberjunction/communication-types';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { SafeOAuthHttpsFetch } from '@memberjunction/core-entities-server/safe-oauth-fetch';
 import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { ParseScopeList } from '@memberjunction/communication-types';
+import {
+    type BrokenDelegatedConnectionInfo,
+    COMMUNICATION_PROVIDER_ENTITY_NAME,
+    DEFAULT_TOKEN_REFRESH_BUFFER_MS,
+    type DelegatedOAuthRefreshLeaseProvider,
+    type DelegatedOAuthResolutionDecision,
+    type DelegatedOAuthResolveOptions,
+    DISTRIBUTED_REFRESH_LEASE_STORE_KEY,
+    HasDelegatedAllowlistEntries,
+    IsDelegatedEmailDomainAllowed,
+    IsDelegatedTenantAllowed,
+    IsMultiTenantEntraAuthority,
+    type IUserDelegatedOAuthTokenResolver,
+    MapCommunicationProviderToAccountTypeCode,
+    MapCommunicationProviderToConnectedAccountProvider,
+    MapConnectedAccountProviderToCommunicationProviderName,
+    MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
+    MAX_OAUTH_ERROR_CODE_LENGTH,
+    MAX_OAUTH_ERROR_SNIPPET_LENGTH,
+    MICROSOFT_CREDENTIAL_NAMES,
+    OAUTH_REFRESH_LEASE_TTL_MS,
+    ReadUpdatedPeerConnectedToken,
+    RecordConnectedAccountRefreshFailure,
+    RedactOAuthSecrets,
+    REFRESH_IN_FLIGHT_STORE_KEY,
+    REFRESH_LEASE_POLL_ATTEMPTS,
+    REFRESH_LEASE_POLL_DELAY_MS,
+    type RefreshTokenResponsePayload,
+    ResolveAccountTypeEntityForOAuth,
+    ResolveMicrosoftEntraAuthorityTenantId,
+    ResolveRefreshEndpointFromAccountType,
+    ResolveSystemUserForOAuthResolver,
+    type StoredOAuthTokenPayload,
+    type UserDelegatedOAuthToken,
+} from './user-delegated-oauth-helpers';
 
-/** Refresh access tokens proactively 2 minutes before expiry so in-flight requests do not fail mid-call. */
-const DEFAULT_TOKEN_REFRESH_BUFFER_MS = 2 * 60 * 1000;
-/** Default Microsoft Entra ID multi-tenant authority segment when OAUTH_MICROSOFT365_TENANT_ID is unset. */
-const DEFAULT_MICROSOFT_TENANT_ID = 'common';
-const MULTI_TENANT_ENTRA_AUTHORITIES = new Set<string>(['common', 'organizations', 'consumers']);
-const REFRESH_IN_FLIGHT_STORE_KEY = '__MJ_USER_DELEGATED_OAUTH_REFRESH_FLIGHTS__';
-const DISTRIBUTED_REFRESH_LEASE_STORE_KEY = '__MJ_DELEGATED_OAUTH_REFRESH_LEASE_PROVIDER__';
-const MICROSOFT_TENANT_ID_PATTERN = /^[a-zA-Z0-9.-]+$/;
-const MICROSOFT_CREDENTIAL_NAMES = ['OAuth - Microsoft 365', 'ConnectedAccount:Microsoft 365', 'OAuth:microsoft365'] as const;
-const GOOGLE_CREDENTIAL_NAMES = ['OAuth - Google', 'ConnectedAccount:Google', 'OAuth:google'] as const;
+export * from './user-delegated-oauth-helpers';
+
 const REFRESH_CREDENTIAL_SUBSYSTEM = 'UserDelegatedOAuthResolver';
-const COMMUNICATION_PROVIDER_ENTITY_NAME = 'MJ: Communication Providers';
-/** HTTP timeout (ms) bounding outbound OAuth token refresh calls against stalled providers. */
-const OAUTH_REFRESH_HTTP_TIMEOUT_MS = 15_000;
-/** Distributed cluster lock lease duration (ms) exceeding 15s HTTP timeout + DB persistence (L4-4). */
-const OAUTH_REFRESH_LEASE_TTL_MS = 35_000;
-/** Number of short polls waiting for a peer replica holding a refresh lease to finish rotating tokens. */
-const REFRESH_LEASE_POLL_ATTEMPTS = 5;
-const REFRESH_LEASE_POLL_DELAY_MS = 150;
-
-/** Optional cluster-wide lease interface (e.g. Redis `SET NX PX`) preventing cross-replica refresh_token races. */
-export interface DelegatedOAuthRefreshLeaseProvider {
-    TryAcquireLease(name: string, ttlMs: number): Promise<boolean> | boolean;
-    ReleaseLease(name: string): Promise<void> | void;
-}
-
-/** Registers or clears a cluster-wide distributed lease provider for delegated OAuth token refreshes. */
-export function SetDelegatedOAuthRefreshLeaseProvider(provider: DelegatedOAuthRefreshLeaseProvider | null): void {
-    const store = GetGlobalObjectStore();
-    if (provider) {
-        store[DISTRIBUTED_REFRESH_LEASE_STORE_KEY] = provider;
-    } else {
-        delete store[DISTRIBUTED_REFRESH_LEASE_STORE_KEY];
-    }
-}
-
-/** Returns `true` when the Entra ID authority segment is a multi-tenant public endpoint (`common`, `organizations`, `consumers`). */
-export function IsMultiTenantEntraAuthority(tenantId: string | null | undefined): boolean {
-    const normalized = (tenantId ?? '').trim().toLowerCase() || DEFAULT_MICROSOFT_TENANT_ID;
-    return MULTI_TENANT_ENTRA_AUTHORITIES.has(normalized);
-}
-
-/** Returns `true` when `allowedRaw` contains at least one non-empty comma-delimited allowlist entry. */
-export function HasDelegatedAllowlistEntries(allowedRaw: string | null | undefined): boolean {
-    if (!allowedRaw) {
-        return false;
-    }
-    return allowedRaw
-        .split(',')
-        .some((entry) => entry.trim().length > 0);
-}
 
 /**
- * Resolves the effective Microsoft Entra ID authority tenant segment from `MJ: Credentials` or env,
- * returning `'common'` when unset and throwing if configured to an invalid/path-traversal value.
- */
-export async function ResolveMicrosoftEntraAuthorityTenantId(params: {
-    Subsystem: string;
-    SystemUser?: UserInfo | null;
-    MetadataProvider?: IMetadataProvider;
-    ResolveFromStore?: () => Promise<{ TenantId?: string } | null>;
-}): Promise<string> {
-    let fromStore: { TenantId?: string } | null = null;
-    if (params.ResolveFromStore) {
-        fromStore = await params.ResolveFromStore();
-    } else if (params.SystemUser) {
-        fromStore = await ResolveCredentialEngineOAuthAppConfig({
-            CredentialNames: MICROSOFT_CREDENTIAL_NAMES,
-            Subsystem: params.Subsystem,
-            SystemUser: params.SystemUser,
-            MetadataProvider: params.MetadataProvider,
-        });
-    }
-    const rawTenantId =
-        fromStore?.TenantId?.trim() ||
-        process.env['OAUTH_MICROSOFT365_TENANT_ID']?.trim() ||
-        DEFAULT_MICROSOFT_TENANT_ID;
-    if (!IsValidMicrosoftTenantId(rawTenantId)) {
-        throw new Error('Invalid Microsoft 365 Tenant ID configuration.');
-    }
-    return rawTenantId;
-}
-
-/** Resolved org-level OAuth client application credentials shared between connect and refresh flows. */
-export interface ConnectedAccountOAuthAppCredentials {
-    readonly ClientId: string;
-    readonly ClientSecret: string;
-    readonly TenantId: string;
-}
-
-/** Non-disconnected connected account summary returned when delegated token resolution fails and fallback must be refused (`SF-1` / `SF2`). */
-export interface BrokenDelegatedConnectionInfo {
-    readonly ConnectedAccountID: string;
-    readonly Provider: MJUserConnectedAccountEntity['Provider'];
-    readonly Status: Extract<MJUserConnectedAccountEntity['Status'], 'Connected' | 'Error' | 'Expired' | 'Revoked'>;
-    readonly LastError: string | null;
-    readonly FailureDetail?: string | null;
-}
-
-/** Redacts tokens, client secrets, passwords, query secrets (raw & URL-encoded), JWTs, and Authorization headers before logging or saving `LastError`. */
-export function RedactOAuthSecrets(raw: string): string {
-    return raw
-        .replace(
-            /((?:access_token|refresh_token|client_secret|client_id|code_verifier|id_token|password|secret|token|code|key|api_key|apikey|client_assertion|assertion)(?:=|%3d))[^\s&"'#%]+/gi,
-            '$1[REDACTED]'
-        )
-        .replace(/(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
-        .replace(
-            /("(?:access_token|refresh_token|client_secret|client_id|code_verifier|id_token|password|secret|token|code|key|api_key|apikey|client_assertion|assertion)"\s*:\s*")[^"]*(")/gi,
-            '$1[REDACTED]$2'
-        )
-        .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g, '[REDACTED_JWT]');
-}
-
-/** Validates Microsoft Entra ID authority tenant segments (`common`, `organizations`, domain, or tenant GUID) against SSRF/path traversal. */
-export function IsValidMicrosoftTenantId(rawTenantId: string): boolean {
-    const trimmed = rawTenantId.trim();
-    if (
-        !trimmed ||
-        !MICROSOFT_TENANT_ID_PATTERN.test(trimmed) ||
-        trimmed === '.' ||
-        trimmed === '..' ||
-        trimmed.includes('..') ||
-        trimmed.startsWith('.') ||
-        trimmed.endsWith('.') ||
-        trimmed.startsWith('-') ||
-        trimmed.endsWith('-')
-    ) {
-        return false;
-    }
-    return true;
-}
-
-/**
- * Checks whether an email address matches a provider's comma-separated `AllowedEmailDomains` allowlist.
- * Fail-closed: when `allowedDomainsRaw` contains at least one domain, missing/empty/invalid emails are denied.
- */
-export function IsDelegatedEmailDomainAllowed(
-    email: string | null | undefined,
-    allowedDomainsRaw: string | null | undefined
-): boolean {
-    if (!allowedDomainsRaw || allowedDomainsRaw.trim().length === 0) {
-        return true;
-    }
-    const allowedDomains = allowedDomainsRaw
-        .split(',')
-        .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
-        .filter((d) => d.length > 0);
-    if (allowedDomains.length === 0) {
-        return true;
-    }
-    const normalizedEmail = (email ?? '').trim().toLowerCase();
-    const atIdx = normalizedEmail.lastIndexOf('@');
-    if (atIdx < 0) {
-        return false;
-    }
-    const userDomain = normalizedEmail.slice(atIdx + 1).trim();
-    return userDomain.length > 0 && allowedDomains.includes(userDomain);
-}
-
-/**
- * Checks whether an identity tenant/workspace ID (`tid` or `hd`) matches `AllowedOAuthTenantIDs`.
- * Fail-closed: when `allowedTenantsRaw` contains at least one entry, missing/mismatched tenants are denied.
- */
-export function IsDelegatedTenantAllowed(
-    tenantId: string | null | undefined,
-    allowedTenantsRaw: string | null | undefined
-): boolean {
-    if (!allowedTenantsRaw || allowedTenantsRaw.trim().length === 0) {
-        return true;
-    }
-    const allowedTenants = allowedTenantsRaw
-        .split(',')
-        .map((t) => t.trim().toLowerCase())
-        .filter((t) => t.length > 0);
-    if (allowedTenants.length === 0) {
-        return true;
-    }
-    const normalizedTenant = (tenantId ?? '').trim().toLowerCase();
-    return normalizedTenant.length > 0 && allowedTenants.includes(normalizedTenant);
-}
-
-/** Looks up OAuth app credentials from `CredentialEngine` (`MJ: Credentials`) under `System` context. */
-export async function ResolveCredentialEngineOAuthAppConfig(params: {
-    CredentialNames: readonly string[];
-    Subsystem: string;
-    SystemUser: UserInfo;
-    MetadataProvider?: IMetadataProvider;
-}): Promise<{ ClientId: string; ClientSecret: string; TenantId: string } | null> {
-    try {
-        await CredentialEngine.Instance.Config(false, params.SystemUser, params.MetadataProvider);
-    } catch (error) {
-        const msg = RedactOAuthSecrets(error instanceof Error ? error.message : String(error));
-        LogError(`[${params.Subsystem}] CredentialEngine.Config failed during OAuth credential lookup: ${msg}`);
-        return null;
-    }
-
-    for (const credName of params.CredentialNames) {
-        try {
-            const resolved = await CredentialEngine.Instance.getCredential(credName, {
-                contextUser: params.SystemUser,
-                subsystem: params.Subsystem,
-            });
-            const values = resolved?.values ?? {};
-            const clientId = (values['clientId'] ?? values['ClientId'] ?? values['client_id'] ?? '').trim();
-            const clientSecret = (
-                values['clientSecret'] ??
-                values['ClientSecret'] ??
-                values['client_secret'] ??
-                ''
-            ).trim();
-            const tenantId = (values['tenantId'] ?? values['TenantId'] ?? values['tenant_id'] ?? '').trim();
-            if (clientId && clientSecret) {
-                return { ClientId: clientId, ClientSecret: clientSecret, TenantId: tenantId };
-            }
-        } catch (error) {
-            const rawMsg = error instanceof Error ? error.message : String(error);
-            if (!/not found|no_cred|does not exist|no credential/i.test(rawMsg)) {
-                LogError(
-                    `[${params.Subsystem}] Unexpected error reading credential '${credName}': ${RedactOAuthSecrets(rawMsg)}`
-                );
-            }
-        }
-    }
-    return null;
-}
-
-/**
- * Shared OAuth app client-credential resolver used identically by BOTH interactive OAuth connect
- * and headless token refresh (`MJ: Credentials` store first, then `OAUTH_*` environment fallback).
- */
-export async function ResolveConnectedAccountOAuthAppCredentials(params: {
-    Provider: MJUserConnectedAccountEntity['Provider'];
-    CredentialNames: readonly string[];
-    EnvPrefix: string;
-    Subsystem: string;
-    SystemUser?: UserInfo | null;
-    MetadataProvider?: IMetadataProvider;
-    ResolveFromStore?: () => Promise<{ ClientId?: string; ClientSecret?: string; TenantId?: string } | null>;
-}): Promise<ConnectedAccountOAuthAppCredentials | null> {
-    let fromStore: { ClientId?: string; ClientSecret?: string; TenantId?: string } | null = null;
-    if (params.ResolveFromStore) {
-        fromStore = await params.ResolveFromStore();
-    } else if (params.SystemUser) {
-        fromStore = await ResolveCredentialEngineOAuthAppConfig({
-            CredentialNames: params.CredentialNames,
-            Subsystem: params.Subsystem,
-            SystemUser: params.SystemUser,
-            MetadataProvider: params.MetadataProvider,
-        });
-    }
-
-    const clientId = (fromStore?.ClientId?.trim() || process.env[`${params.EnvPrefix}_CLIENT_ID`]?.trim() || '');
-    const clientSecret = (
-        fromStore?.ClientSecret?.trim() ||
-        process.env[`${params.EnvPrefix}_CLIENT_SECRET`]?.trim() ||
-        ''
-    );
-    const rawTenantId =
-        fromStore?.TenantId?.trim() ||
-        process.env[`${params.EnvPrefix}_TENANT_ID`]?.trim() ||
-        DEFAULT_MICROSOFT_TENANT_ID;
-
-    if (!clientId || !clientSecret) {
-        return null;
-    }
-
-    if (params.Provider === 'Microsoft 365') {
-        if (!IsValidMicrosoftTenantId(rawTenantId)) {
-            throw new Error('Invalid Microsoft 365 Tenant ID configuration.');
-        }
-        return { ClientId: clientId, ClientSecret: clientSecret, TenantId: rawTenantId };
-    }
-
-    return { ClientId: clientId, ClientSecret: clientSecret, TenantId: DEFAULT_MICROSOFT_TENANT_ID };
-}
-
-interface StoredOAuthTokenPayload {
-    access_token?: string;
-    accessToken?: string;
-    refresh_token?: string;
-    refreshToken?: string;
-    token_type?: string;
-    scope?: string;
-    expires_at?: string;
-    expiresAt?: string;
-}
-
-interface RefreshTokenResponsePayload {
-    access_token?: string;
-    refresh_token?: string;
-    token_type?: string;
-    expires_in?: number;
-    scope?: string;
-    error?: string;
-    error_description?: string;
-}
-
-/** Provider credentials payload carrying a per-user delegated OAuth Bearer token. */
-export interface DelegatedCommunicationProviderCredentials extends ProviderCredentialsBase {
-    // case-violation-ok-legacy-back-compat: matches MSGraphCredentials & GmailCredentials property names
-    accessToken: string;
-    // case-violation-ok-legacy-back-compat: matches MSGraphCredentials & GmailCredentials property names
-    delegatedAccessToken: string;
-    // case-violation-ok-legacy-back-compat: matches MSGraphCredentials property name
-    useDelegatedMeEndpoint?: boolean;
-    // case-violation-ok-legacy-back-compat: matches MSGraphCredentials & GmailCredentials property names
-    allowDelegatedSend?: boolean;
-}
-
-/** Resolved active delegated OAuth token belonging strictly to the authenticated user. */
-export interface UserDelegatedOAuthToken {
-    readonly Provider: MJUserConnectedAccountEntity['Provider'];
-    readonly ConnectedAccountID: string;
-    readonly ExternalEmail: string | null;
-    readonly TenantId?: string | null;
-    readonly AccessToken: string;
-    readonly ExpiresAt: Date | null;
-}
-
-/** Injectable resolver seam for looking up (and refreshing) a user's personal delegated OAuth token. */
-export interface IUserDelegatedOAuthTokenResolver {
-    ResolveTokenForCommunicationProvider(
-        communicationProviderName: string,
-        contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
-    ): Promise<UserDelegatedOAuthToken | null>;
-
-    InspectBrokenDelegatedConnection?(
-        communicationProviderName: string,
-        contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
-    ): Promise<BrokenDelegatedConnectionInfo | null>;
-}
-
-/** Maps a communication provider name (`Microsoft Graph`, `Gmail`) to its `MJ: User Connected Accounts.Provider` value. */
-export function MapCommunicationProviderToConnectedAccountProvider(
-    communicationProviderName: string | null | undefined
-): MJUserConnectedAccountEntity['Provider'] | null {
-    const normalized = (communicationProviderName ?? '').trim().toLowerCase();
-    if (normalized === 'microsoft graph' || normalized === 'msgraph' || normalized === 'microsoft 365') {
-        return 'Microsoft 365';
-    }
-    if (normalized === 'gmail' || normalized === 'google') {
-        return 'Google';
-    }
-    return null;
-}
-
-/** Maps a `MJ: User Connected Accounts.Provider` back to its canonical `MJ: Communication Providers.Name`, if applicable. */
-export function MapConnectedAccountProviderToCommunicationProviderName(
-    connectedProvider: MJUserConnectedAccountEntity['Provider']
-): string | null {
-    switch (connectedProvider) {
-        case 'Microsoft 365':
-            return 'Microsoft Graph';
-        case 'Google':
-            return 'Gmail';
-        default:
-            return null;
-    }
-}
-
-/** Builds per-request provider credentials carrying the user's delegated Bearer token with env fallback disabled. */
-export function BuildDelegatedProviderCredentials(
-    token: UserDelegatedOAuthToken,
-    options?: { AllowSend?: boolean }
-): DelegatedCommunicationProviderCredentials {
-    return {
-        accessToken: token.AccessToken,
-        delegatedAccessToken: token.AccessToken,
-        useDelegatedMeEndpoint: true,
-        allowDelegatedSend: Boolean(options?.AllowSend),
-        disableEnvironmentFallback: true,
-    };
-}
-
-/**
- * Default per-user delegated OAuth token resolver reading `MJ: User Connected Accounts` and its 1:1
- * encrypted `MJ: User Connected Account Tokens` vault strictly under `System` authority while
- * enforcing `UUIDsEqual(account.UserID, contextUser.ID)`, org policy gates, single-flight token
- * refresh, and persistent failure status recording.
+ * Default per-user delegated OAuth token resolver reading `MJ: User Connected Accounts`,
+ * `MJ: User Connected Account Types`, `MJ: User Connected Account Bindings`, `MJ: Communication Providers`,
+ * and the 1:1 encrypted `MJ: User Connected Account Tokens` vault strictly under `System` authority while
+ * enforcing owner match, type active+enabled check, fail-closed polymorphic bindings, communication provider
+ * policy gates, SSRF-guarded single-flight/distributed-lease refresh, and persistent redacted error recording.
  */
 export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAuthTokenResolver {
-    private readonly fetchFn: typeof fetch;
+    private readonly customFetchFn?: typeof fetch;
     private readonly nowFn: () => number;
 
     constructor(options?: { FetchFn?: typeof fetch; NowFn?: () => number }) {
-        this.fetchFn = options?.FetchFn ?? globalThis.fetch.bind(globalThis);
+        this.customFetchFn = options?.FetchFn;
         this.nowFn = options?.NowFn ?? (() => Date.now());
     }
 
     public async InspectBrokenDelegatedConnection(
         communicationProviderName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        options?: { readonly SkipMailboxScopeCheck?: boolean }
     ): Promise<BrokenDelegatedConnectionInfo | null> {
         const connectedProvider = MapCommunicationProviderToConnectedAccountProvider(communicationProviderName);
         if (!connectedProvider || !contextUser?.ID?.trim()) {
             return null;
         }
-        const systemUser = await this.resolveSystemUser(metadataProvider);
+        const systemUser = await ResolveSystemUserForOAuthResolver(metadataProvider);
         if (!systemUser) {
             return {
                 ConnectedAccountID: '',
@@ -432,14 +95,18 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         }
         try {
             const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
+            const accountType = await ResolveAccountTypeEntityForOAuth(rv, connectedProvider, systemUser);
+            const accountFilter = accountType
+                ? `UserID='${EscapeSQLString(contextUser.ID)}' AND TypeID='${EscapeSQLString(accountType.ID)}' AND Status <> 'Disconnected'`
+                : `UserID='${EscapeSQLString(contextUser.ID)}' AND Type='${EscapeSQLString(connectedProvider)}' AND Status <> 'Disconnected'`;
+
             // Security (SF-1): Inspect ANY non-Disconnected connected account so a connected user NEVER
-            // falls back to an organization or utility mailbox when token resolution returns null
-            // (policy denial, missing token row, refresh lease contention, or Error/Expired/Revoked).
+            // falls back to an organization or utility mailbox when token resolution returns null.
             const res = await rv.RunView<MJUserConnectedAccountEntity>(
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                    ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND Provider='${EscapeSQLString(connectedProvider)}' AND Status <> 'Disconnected'`,
-                    MaxRows: 1,
+                    ExtraFilter: accountFilter,
+                    MaxRows: MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
                     ResultType: 'entity_object',
                 },
                 systemUser
@@ -453,55 +120,61 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                     FailureDetail: `Unable to verify personal '${connectedProvider}' OAuth connection state (${RedactOAuthSecrets(res.ErrorMessage ?? 'query failed')}); refusing silent organization fallback.`,
                 };
             }
-            if (res.Results.length === 0) {
+            const candidates = res.Results.filter(
+                (acct) => UUIDsEqual(acct.UserID, contextUser.ID) && acct.Status !== 'Disconnected'
+            );
+            if (candidates.length === 0) {
                 return null;
             }
-            const acct = res.Results[0];
-            if (!UUIDsEqual(acct.UserID, contextUser.ID) || acct.Status === 'Disconnected') {
-                return null;
-            }
+            const acct = candidates[0];
+            const accountTypeCode = accountType?.Code?.trim() || MapCommunicationProviderToAccountTypeCode(accountType?.Name ?? connectedProvider);
+            const parsedGrantedScopes = ParseScopeList(acct.GrantedScopes);
+            const brokenGrantedScopes = parsedGrantedScopes.length > 0 ? parsedGrantedScopes : null;
             if (acct.Status === 'Error' || acct.Status === 'Expired' || acct.Status === 'Revoked') {
                 return {
                     ConnectedAccountID: acct.ID,
-                    Provider: connectedProvider,
+                    Provider: accountType?.Name ?? connectedProvider,
+                    AccountTypeCode: accountTypeCode,
+                    TypeID: acct.TypeID,
                     Status: acct.Status,
                     LastError: acct.LastError?.trim() || null,
                     FailureDetail: null,
+                    GrantedScopes: brokenGrantedScopes,
                 };
             }
 
-            const orgEnabledRes = await rv.RunView<MJWorkSurfaceTypeEntity>(
-                {
-                    EntityName: WORK_SURFACE_TYPE_ENTITY_NAME,
-                    ExtraFilter: `IsActive=1 AND IsEnabledForOrg=1 AND ConnectedAccountProvider='${EscapeSQLString(connectedProvider)}'`,
-                    ResultType: 'count_only',
-                },
-                systemUser
-            );
-            if (!orgEnabledRes.Success || (orgEnabledRes.TotalRowCount ?? 0) === 0) {
+            if (!accountType || accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
                 return {
                     ConnectedAccountID: acct.ID,
-                    Provider: connectedProvider,
+                    Provider: accountType?.Name ?? connectedProvider,
+                    AccountTypeCode: accountTypeCode,
+                    TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
                     FailureDetail: `Use of personal '${connectedProvider}' OAuth connections is disabled for this organization.`,
+                    GrantedScopes: brokenGrantedScopes,
                 };
             }
 
             const policyAllowed = await this.verifyCommunicationProviderUsePolicy(
                 rv,
-                connectedProvider,
+                accountType.Name ?? connectedProvider,
                 acct,
+                accountType,
                 systemUser,
-                metadataProvider
+                metadataProvider,
+                options?.SkipMailboxScopeCheck === true
             );
             if (!policyAllowed) {
                 return {
                     ConnectedAccountID: acct.ID,
-                    Provider: connectedProvider,
+                    Provider: accountType.Name ?? connectedProvider,
+                    AccountTypeCode: accountTypeCode,
+                    TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
                     FailureDetail: `Your connected '${connectedProvider}' account is blocked by organization communication policy (domain, tenant, or delegated OAuth restriction).`,
+                    GrantedScopes: brokenGrantedScopes,
                 };
             }
 
@@ -519,19 +192,25 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             if (!tokenRow || !parsedPayload) {
                 return {
                     ConnectedAccountID: acct.ID,
-                    Provider: connectedProvider,
+                    Provider: accountType.Name ?? connectedProvider,
+                    AccountTypeCode: accountTypeCode,
+                    TypeID: acct.TypeID,
                     Status: 'Connected',
                     LastError: acct.LastError?.trim() || null,
-                    FailureDetail: `Your personal '${connectedProvider}' OAuth token is missing or unreadable in the credential vault. Please reconnect your account in What Is Followed.`,
+                    FailureDetail: `Your personal '${connectedProvider}' OAuth token is missing or unreadable in the credential vault. Please reconnect your account in My Connected Accounts.`,
+                    GrantedScopes: brokenGrantedScopes,
                 };
             }
 
             return {
                 ConnectedAccountID: acct.ID,
-                Provider: connectedProvider,
+                Provider: accountType.Name ?? connectedProvider,
+                AccountTypeCode: accountTypeCode,
+                TypeID: acct.TypeID,
                 Status: 'Connected',
                 LastError: acct.LastError?.trim() || null,
-                FailureDetail: `Your personal '${connectedProvider}' OAuth token is currently refreshing or unavailable. Please retry shortly or reconnect your account in What Is Followed.`,
+                FailureDetail: `Your personal '${connectedProvider}' OAuth token is currently refreshing or unavailable. Please retry shortly or reconnect your account in My Connected Accounts.`,
+                GrantedScopes: brokenGrantedScopes,
             };
         } catch (error) {
             LogError(
@@ -552,156 +231,177 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
     public async ResolveTokenForCommunicationProvider(
         communicationProviderName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        options?: DelegatedOAuthResolveOptions
     ): Promise<UserDelegatedOAuthToken | null> {
-        const connectedProvider = MapCommunicationProviderToConnectedAccountProvider(communicationProviderName);
-        if (!connectedProvider || !contextUser?.ID?.trim()) {
-            return null;
+        const decision = await this.ResolveTokenDecisionForCommunicationProvider(
+            communicationProviderName,
+            contextUser,
+            metadataProvider,
+            options
+        );
+        return decision.Status === 'resolved' ? decision.Token : null;
+    }
+
+    /** Distinguishes missing user connection (`no_account`) from an existing denied/revoked/expired connection (`denied`). */
+    public async ResolveTokenDecisionForCommunicationProvider(
+        communicationProviderName: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider,
+        options?: DelegatedOAuthResolveOptions
+    ): Promise<DelegatedOAuthResolutionDecision> {
+        const connectedType = MapCommunicationProviderToConnectedAccountProvider(communicationProviderName);
+        if (!connectedType) {
+            return { Status: 'no_account' };
+        }
+        return this.ResolveTokenDecisionForAccountType(connectedType, contextUser, metadataProvider, options);
+    }
+
+    /** Resolves an active connected account token for ANY metadata-driven account type name, code, or ID. */
+    public async ResolveTokenForAccountType(
+        typeIdentifier: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider,
+        options?: DelegatedOAuthResolveOptions
+    ): Promise<UserDelegatedOAuthToken | null> {
+        const decision = await this.ResolveTokenDecisionForAccountType(
+            typeIdentifier,
+            contextUser,
+            metadataProvider,
+            options
+        );
+        return decision.Status === 'resolved' ? decision.Token : null;
+    }
+
+    /** Resolves an active connected account token OR an explicit fail-closed denial outcome for `typeIdentifier`. */
+    public async ResolveTokenDecisionForAccountType(
+        typeIdentifier: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider,
+        options?: DelegatedOAuthResolveOptions
+    ): Promise<DelegatedOAuthResolutionDecision> {
+        const cleanType = (typeIdentifier ?? '').trim();
+        if (!cleanType || !contextUser?.ID?.trim()) {
+            return { Status: 'no_account' };
         }
 
-        const systemUser = await this.resolveSystemUser(metadataProvider);
+        const systemUser = await ResolveSystemUserForOAuthResolver(metadataProvider);
         if (!systemUser) {
-            return null;
+            return { Status: 'denied', Reason: 'system_user_unavailable' };
         }
 
         const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
-        // Security (B3/L-1): Enforce org-level kill switch before using or refreshing any stored delegated token.
-        const orgEnabledRes = await rv.RunView<MJWorkSurfaceTypeEntity>(
-            {
-                EntityName: WORK_SURFACE_TYPE_ENTITY_NAME,
-                ExtraFilter: `IsActive=1 AND IsEnabledForOrg=1 AND ConnectedAccountProvider='${EscapeSQLString(connectedProvider)}'`,
-                ResultType: 'count_only',
-            },
-            systemUser
-        );
-        if (!orgEnabledRes.Success || (orgEnabledRes.TotalRowCount ?? 0) === 0) {
-            return null;
+        const accountType = await ResolveAccountTypeEntityForOAuth(rv, cleanType, systemUser);
+        if (!accountType) {
+            // Fail closed when the type record cannot be verified in MJ: User Connected Account Types.
+            return { Status: 'denied', Reason: 'type_not_found' };
+        }
+        if (accountType.Status !== 'Active' || !accountType.IsEnabledForOrg) {
+            // If the user holds an existing non-Disconnected account of this disabled type (or lookup fails),
+            // fail closed with `denied` so callers NEVER fall back silently to org credentials. Only return
+            // `no_account` when the user has zero personal connections of this disabled type.
+            const acctCheck = await rv.RunView<MJUserConnectedAccountEntity>(
+                {
+                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
+                    ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND TypeID='${EscapeSQLString(accountType.ID)}' AND Status<>'Disconnected'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                systemUser
+            );
+            if (!acctCheck.Success || acctCheck.Results.some((a) => a.Status !== 'Disconnected')) {
+                return { Status: 'denied', Reason: 'type_disabled' };
+            }
+            return { Status: 'no_account' };
         }
 
         const acctRes = await rv.RunView<MJUserConnectedAccountEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND Provider='${EscapeSQLString(connectedProvider)}' AND Status='Connected'`,
-                MaxRows: 1,
+                ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND TypeID='${EscapeSQLString(accountType.ID)}' AND Status<>'Disconnected'`,
+                MaxRows: MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
                 ResultType: 'entity_object',
             },
             systemUser
         );
-        if (!acctRes.Success || acctRes.Results.length === 0) {
-            return null;
+        if (!acctRes.Success) {
+            return { Status: 'denied', Reason: 'account_lookup_failed' };
+        }
+        const candidates = acctRes.Results.filter((a) => a.Status !== 'Disconnected');
+        if (candidates.length === 0) {
+            return { Status: 'no_account' };
         }
 
-        const account = acctRes.Results[0];
-        if (!UUIDsEqual(account.UserID, contextUser.ID) || account.Status !== 'Connected') {
-            return null;
-        }
+        let anyDenied = false;
+        let lastDenialReason = 'denied';
 
-        // Security (B3): Enforce active Communication Provider controls (AllowUserDelegatedOAuth,
-        // EnterpriseScopeMode, AllowedEmailDomains, AllowedOAuthTenantIDs) on EVERY use.
-        const policyAllowed = await this.verifyCommunicationProviderUsePolicy(
-            rv,
-            connectedProvider,
-            account,
-            systemUser,
-            metadataProvider
-        );
-        if (!policyAllowed) {
-            return null;
-        }
-
-        const tokenRes = await rv.RunView<MJUserConnectedAccountTokenEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(account.ID)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        if (!tokenRes.Success || tokenRes.Results.length === 0) {
-            return null;
-        }
-
-        const tokenRow = tokenRes.Results[0];
-        const payload = SafeJSONParse<StoredOAuthTokenPayload>(tokenRow.EncryptedTokenJSON);
-        if (!payload) {
-            return null;
-        }
-
-        const accessToken = (payload.access_token ?? payload.accessToken ?? '').trim();
-        const refreshToken = (payload.refresh_token ?? payload.refreshToken ?? '').trim() || null;
-        const expiresAt = this.resolveExpiryDate(account.ExpiresAt, payload);
-        const nowMs = this.nowFn();
-        const isExpired = expiresAt !== null && expiresAt.getTime() <= nowMs;
-        const needsRefresh =
-            expiresAt !== null && expiresAt.getTime() <= nowMs + DEFAULT_TOKEN_REFRESH_BUFFER_MS;
-
-        if (!needsRefresh && accessToken) {
-            return {
-                Provider: connectedProvider,
-                ConnectedAccountID: account.ID,
-                ExternalEmail: account.ExternalEmail?.trim() || null,
-                TenantId: account.TenantID?.trim() || null,
-                AccessToken: accessToken,
-                ExpiresAt: expiresAt,
-            };
-        }
-
-        let refreshTerminalFailure = false;
-        if (refreshToken) {
-            const initialRefreshCount = tokenRow.RefreshCount ?? 0;
-            const refreshOutcome = await this.refreshWithSingleFlightLock(
-                contextUser.ID,
-                connectedProvider,
-                () =>
-                    this.tryRefreshToken(
-                        connectedProvider,
-                        account,
-                        tokenRow,
-                        payload,
-                        refreshToken,
-                        !isExpired && Boolean(accessToken),
-                        systemUser,
-                        metadataProvider
-                    ),
-                () => this.readUpdatedPeerToken(connectedProvider, account.ID, contextUser.ID, tokenRow.ID, initialRefreshCount, systemUser, metadataProvider)
-            );
-            if (refreshOutcome.Token) {
-                return refreshOutcome.Token;
+        for (const account of candidates) {
+            if (account.Status !== 'Connected') {
+                anyDenied = true;
+                lastDenialReason = account.Status.toLowerCase();
+                continue;
             }
-            refreshTerminalFailure = refreshOutcome.TerminalFailure;
-        }
+            const access = await EvaluateConnectedAccountAccess({
+                Account: account,
+                OwnerUserId: contextUser.ID,
+                SystemUser: systemUser,
+                AgentId: options?.AgentId,
+                ApplicationId: options?.ApplicationId,
+                RequiredScopes: options?.RequiredScopes,
+                RequireExplicitBinding: options?.RequireExplicitBinding,
+                AccountTypeOverride: accountType,
+                MetadataProvider: metadataProvider,
+            });
+            if (access.Allowed === false) {
+                anyDenied = true;
+                lastDenialReason = 'Reason' in access ? access.Reason : 'denied';
+                continue;
+            }
 
-        if (!refreshTerminalFailure && !isExpired && accessToken) {
-            return {
-                Provider: connectedProvider,
-                ConnectedAccountID: account.ID,
-                ExternalEmail: account.ExternalEmail?.trim() || null,
-                TenantId: account.TenantID?.trim() || null,
-                AccessToken: accessToken,
-                ExpiresAt: expiresAt,
-            };
-        }
-
-        if (isExpired && !refreshToken) {
-            await this.recordRefreshFailure(
+            // Security (B3): Enforce active Communication Provider controls (AllowUserDelegatedOAuth,
+            // EnterpriseScopeMode, AllowedEmailDomains, AllowedOAuthTenantIDs) on EVERY use.
+            const policyAllowed = await this.verifyCommunicationProviderUsePolicy(
+                rv,
+                access.AccountType.Name ?? cleanType,
                 account,
-                'Expired',
-                'OAuth access token expired and no refresh token is stored. Please reconnect your account.',
+                access.AccountType,
                 systemUser,
-                metadataProvider
+                metadataProvider,
+                options?.SkipMailboxScopeCheck === true
             );
+            if (!policyAllowed) {
+                anyDenied = true;
+                lastDenialReason = 'communication_provider_policy_denied';
+                continue;
+            }
+
+            const token = await this.resolveAccountToken(
+                rv,
+                account,
+                access.AccountType,
+                cleanType,
+                systemUser,
+                metadataProvider,
+                access.AllowedScopes
+            );
+            if (token) {
+                return { Status: 'resolved', Token: token };
+            }
+            anyDenied = true;
+            lastDenialReason = 'token_unavailable_or_expired';
         }
 
-        return null;
+        return anyDenied ? { Status: 'denied', Reason: lastDenialReason } : { Status: 'no_account' };
     }
 
     private async verifyCommunicationProviderUsePolicy(
         rv: RunView,
-        connectedProvider: MJUserConnectedAccountEntity['Provider'],
+        connectedProvider: string,
         account: MJUserConnectedAccountEntity,
+        accountType: MJUserConnectedAccountTypeEntity,
         systemUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        skipMailboxScopeCheck: boolean = false
     ): Promise<boolean> {
         const commProviderName = MapConnectedAccountProviderToCommunicationProviderName(connectedProvider);
         if (!commProviderName) {
@@ -729,10 +429,11 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 return false;
             }
             const commRow = commRes.Results[0];
+            const mailboxScopeBlocked = !skipMailboxScopeCheck && commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly';
             if (
                 commRow.Status !== 'Active' ||
                 commRow.AllowUserDelegatedOAuth !== true ||
-                commRow.EnterpriseScopeMode === 'UtilityMailboxesOnly'
+                mailboxScopeBlocked
             ) {
                 return false;
             }
@@ -744,6 +445,8 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                     Subsystem: REFRESH_CREDENTIAL_SUBSYSTEM,
                     SystemUser: systemUser,
                     MetadataProvider: metadataProvider,
+                    CredentialId: accountType.OrgAppCredentialID,
+                    CredentialNames: MICROSOFT_CREDENTIAL_NAMES,
                 });
                 if (IsMultiTenantEntraAuthority(authorityTenant) && !HasDelegatedAllowlistEntries(commRow.AllowedOAuthTenantIDs)) {
                     return false;
@@ -761,6 +464,131 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             );
             return false;
         }
+    }
+
+    private async resolveAccountToken(
+        rv: RunView,
+        account: MJUserConnectedAccountEntity,
+        accountType: MJUserConnectedAccountTypeEntity,
+        fallbackTypeName: string,
+        systemUser: UserInfo,
+        metadataProvider: IMetadataProvider | undefined,
+        allowedScopes: readonly string[] | null
+    ): Promise<UserDelegatedOAuthToken | null> {
+        const tokenRes = await rv.RunView<MJUserConnectedAccountTokenEntity>(
+            {
+                EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
+                ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(account.ID)}'`,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+            },
+            systemUser
+        );
+        if (!tokenRes.Success || tokenRes.Results.length === 0) {
+            return null;
+        }
+
+        const tokenRow = tokenRes.Results[0];
+        const payload = SafeJSONParse<StoredOAuthTokenPayload>(tokenRow.EncryptedTokenJSON);
+        if (!payload) {
+            return null;
+        }
+
+        const typeName = accountType.Name ?? account.Type ?? fallbackTypeName;
+        const accountTypeCode = accountType.Code?.trim() || MapCommunicationProviderToAccountTypeCode(typeName);
+        const parsedGrantedScopes = ParseScopeList(account.GrantedScopes || payload.scope);
+        const grantedScopes = parsedGrantedScopes.length > 0 ? parsedGrantedScopes : null;
+        const accessToken = (payload.access_token ?? payload.accessToken ?? '').trim();
+        const refreshToken = (payload.refresh_token ?? payload.refreshToken ?? '').trim() || null;
+        const expiresAt = this.resolveExpiryDate(account.ExpiresAt, payload);
+        const nowMs = this.nowFn();
+        const isExpired = expiresAt !== null && expiresAt.getTime() <= nowMs;
+        const needsRefresh =
+            expiresAt !== null && expiresAt.getTime() <= nowMs + DEFAULT_TOKEN_REFRESH_BUFFER_MS;
+
+        if (!needsRefresh && accessToken) {
+            return {
+                Provider: typeName,
+                AccountTypeCode: accountTypeCode,
+                TypeID: account.TypeID,
+                ConnectedAccountID: account.ID,
+                ExternalEmail: account.ExternalEmail?.trim() || null,
+                TenantId: account.TenantID?.trim() || null,
+                AccessToken: accessToken,
+                ExpiresAt: expiresAt,
+                AllowedScopes: allowedScopes,
+                GrantedScopes: grantedScopes,
+            };
+        }
+
+        let refreshTerminalFailure = false;
+        if (refreshToken) {
+            const initialRefreshCount = tokenRow.RefreshCount ?? 0;
+            const lockScope = accountType.AllowMultiplePerUser
+                ? `${typeName}:${NormalizeUUID(account.ID)}`
+                : typeName;
+            const refreshOutcome = await this.refreshWithSingleFlightLock(
+                account.UserID,
+                lockScope,
+                () =>
+                    this.tryRefreshToken(
+                        typeName,
+                        account,
+                        accountType,
+                        tokenRow,
+                        payload,
+                        refreshToken,
+                        !isExpired && Boolean(accessToken),
+                        systemUser,
+                        metadataProvider,
+                        allowedScopes
+                    ),
+                () =>
+                    ReadUpdatedPeerConnectedToken({
+                        TypeName: typeName,
+                        TypeId: accountType.ID,
+                        AccountId: account.ID,
+                        ExpectedUserId: account.UserID,
+                        TokenRowId: tokenRow.ID,
+                        InitialRefreshCount: initialRefreshCount,
+                        SystemUser: systemUser,
+                        NowMs: this.nowFn(),
+                        MetadataProvider: metadataProvider,
+                        AllowedScopes: allowedScopes,
+                    })
+            );
+            if (refreshOutcome.Token) {
+                return refreshOutcome.Token;
+            }
+            refreshTerminalFailure = refreshOutcome.TerminalFailure;
+        }
+
+        if (!refreshTerminalFailure && !isExpired && accessToken) {
+            return {
+                Provider: typeName,
+                AccountTypeCode: accountTypeCode,
+                TypeID: account.TypeID,
+                ConnectedAccountID: account.ID,
+                ExternalEmail: account.ExternalEmail?.trim() || null,
+                TenantId: account.TenantID?.trim() || null,
+                AccessToken: accessToken,
+                ExpiresAt: expiresAt,
+                AllowedScopes: allowedScopes,
+                GrantedScopes: grantedScopes,
+            };
+        }
+
+        if (isExpired && !refreshToken) {
+            await RecordConnectedAccountRefreshFailure(
+                account,
+                'Expired',
+                'OAuth access token expired and no refresh token is stored. Please reconnect your account.',
+                systemUser,
+                metadataProvider
+            );
+        }
+
+        return null;
     }
 
     private resolvePayloadExpiryDate(payload: StoredOAuthTokenPayload | null): Date | null {
@@ -798,67 +626,13 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         return null;
     }
 
-    private async readUpdatedPeerToken(
-        provider: MJUserConnectedAccountEntity['Provider'],
-        accountId: string,
-        expectedUserId: string,
-        tokenRowId: string,
-        initialRefreshCount: number,
-        systemUser: UserInfo,
-        metadataProvider?: IMetadataProvider
-    ): Promise<UserDelegatedOAuthToken | null> {
-        const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
-        const freshAcctRes = await rv.RunView<MJUserConnectedAccountEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                ExtraFilter: `ID='${EscapeSQLString(accountId)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        const freshAccount = freshAcctRes.Success ? freshAcctRes.Results[0] : undefined;
-        if (!freshAccount || !UUIDsEqual(freshAccount.UserID, expectedUserId) || freshAccount.Status !== 'Connected') {
-            return null;
-        }
-        const freshTokenRes = await rv.RunView<MJUserConnectedAccountTokenEntity>(
-            {
-                EntityName: USER_CONNECTED_ACCOUNT_TOKEN_ENTITY_NAME,
-                ExtraFilter: `ID='${EscapeSQLString(tokenRowId)}'`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            systemUser
-        );
-        const freshTokenRow = freshTokenRes.Success ? freshTokenRes.Results[0] : undefined;
-        if (!freshTokenRow || (freshTokenRow.RefreshCount ?? 0) <= initialRefreshCount) {
-            return null;
-        }
-        const peerPayload = SafeJSONParse<StoredOAuthTokenPayload>(freshTokenRow.EncryptedTokenJSON);
-        const peerAccess = (peerPayload?.access_token ?? peerPayload?.accessToken ?? '').trim();
-        const peerExpiry =
-            this.resolvePayloadExpiryDate(peerPayload) ??
-            (peerPayload ? this.resolveExpiryDate(freshAccount.ExpiresAt, peerPayload) : null);
-        if (!peerAccess || (peerExpiry && peerExpiry.getTime() <= this.nowFn())) {
-            return null;
-        }
-        return {
-            Provider: provider,
-            ConnectedAccountID: freshAccount.ID,
-            ExternalEmail: freshAccount.ExternalEmail?.trim() || null,
-            TenantId: freshAccount.TenantID?.trim() || null,
-            AccessToken: peerAccess,
-            ExpiresAt: peerExpiry,
-        };
-    }
-
     private async refreshWithSingleFlightLock(
         userId: string,
-        provider: MJUserConnectedAccountEntity['Provider'],
+        lockScope: string,
         work: () => Promise<{ Token: UserDelegatedOAuthToken | null; TerminalFailure: boolean }>,
         readPeerToken: () => Promise<UserDelegatedOAuthToken | null>
     ): Promise<{ Token: UserDelegatedOAuthToken | null; TerminalFailure: boolean }> {
-        const key = `${NormalizeUUID(userId)}:${provider}`;
+        const key = `${NormalizeUUID(userId)}:${lockScope}`;
         const flights = this.getRefreshFlightMap();
         const existing = flights.get(key);
         if (existing) {
@@ -925,63 +699,36 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         }
     }
 
-    private async recordRefreshFailure(
-        account: MJUserConnectedAccountEntity,
-        nextStatus: Extract<MJUserConnectedAccountEntity['Status'], 'Error' | 'Expired' | 'Revoked'>,
-        sanitizedMessage: string,
-        systemUser: UserInfo,
-        metadataProvider?: IMetadataProvider
-    ): Promise<void> {
-        try {
-            const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
-            const freshAcctRes = await rv.RunView<MJUserConnectedAccountEntity>(
-                {
-                    EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
-                    ExtraFilter: `ID='${EscapeSQLString(account.ID)}'`,
-                    MaxRows: 1,
-                    ResultType: 'entity_object',
-                },
-                systemUser
-            );
-            const targetAccount = freshAcctRes.Success && freshAcctRes.Results.length > 0
-                ? freshAcctRes.Results[0]
-                : account;
-            if (!UUIDsEqual(targetAccount.UserID, account.UserID) || targetAccount.Status === 'Disconnected') {
-                return;
-            }
-            targetAccount.Status = nextStatus;
-            targetAccount.LastError = RedactOAuthSecrets(sanitizedMessage);
-            const saved = await targetAccount.Save();
-            if (!saved) {
-                LogError(
-                    `Failed to persist '${nextStatus}' status on connected account ${targetAccount.ID}: ${RedactOAuthSecrets(
-                        targetAccount.LatestResult?.CompleteMessage ?? 'unknown error'
-                    )}`
-                );
-            }
-        } catch (error) {
-            LogError(
-                `Failed to record refresh failure for connected account ${account.ID}: ${RedactOAuthSecrets(
-                    error instanceof Error ? error.message : String(error)
-                )}`
-            );
-        }
-    }
-
     private async tryRefreshToken(
-        provider: MJUserConnectedAccountEntity['Provider'],
+        typeName: string,
         account: MJUserConnectedAccountEntity,
+        accountType: MJUserConnectedAccountTypeEntity,
         tokenRow: MJUserConnectedAccountTokenEntity,
         previousPayload: StoredOAuthTokenPayload,
         refreshToken: string,
         canFallbackToUnexpiredAccessToken: boolean,
         systemUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider: IMetadataProvider | undefined,
+        allowedScopes: readonly string[] | null
     ): Promise<{ Token: UserDelegatedOAuthToken | null; TerminalFailure: boolean }> {
-        const tokenEndpoint = await this.resolveRefreshEndpoint(provider, systemUser, metadataProvider);
+        let tokenEndpoint: { Url: string; ClientId: string; ClientSecret: string; UseBasicAuth: boolean } | null = null;
+        try {
+            tokenEndpoint = await ResolveRefreshEndpointFromAccountType(
+                accountType,
+                systemUser,
+                metadataProvider,
+                REFRESH_CREDENTIAL_SUBSYSTEM
+            );
+        } catch (error) {
+            LogError(
+                `Invalid OAuth credential configuration during refresh for '${typeName}': ${RedactOAuthSecrets(
+                    error instanceof Error ? error.message : String(error)
+                )}`
+            );
+        }
         if (!tokenEndpoint) {
             if (!canFallbackToUnexpiredAccessToken) {
-                await this.recordRefreshFailure(
+                await RecordConnectedAccountRefreshFailure(
                     account,
                     'Error',
                     'OAuth client credentials are unavailable for token refresh. Please ask your administrator or reconnect.',
@@ -998,35 +745,40 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             const body = new URLSearchParams({
                 grant_type: 'refresh_token',
                 refresh_token: refreshToken,
-                client_id: tokenEndpoint.ClientId,
-                client_secret: tokenEndpoint.ClientSecret,
             });
-            const resp = await this.fetchFn(tokenEndpoint.Url, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    Accept: 'application/json',
-                },
-                body: body.toString(),
-                signal: AbortSignal.timeout(OAUTH_REFRESH_HTTP_TIMEOUT_MS),
-            });
+            const headers: Record<string, string> = {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                Accept: 'application/json',
+            };
+            if (tokenEndpoint.UseBasicAuth) {
+                const basic = Buffer.from(`${tokenEndpoint.ClientId}:${tokenEndpoint.ClientSecret}`, 'utf8').toString('base64');
+                headers['Authorization'] = `Basic ${basic}`;
+            } else {
+                body.set('client_id', tokenEndpoint.ClientId);
+                body.set('client_secret', tokenEndpoint.ClientSecret);
+            }
+
+            const resp = await SafeOAuthHttpsFetch(
+                tokenEndpoint.Url,
+                { method: 'POST', headers, body: body.toString() },
+                { FetchFn: this.customFetchFn }
+            );
             const rawBody = await resp.text();
             const data = SafeJSONParse<RefreshTokenResponsePayload>(rawBody);
             if (!resp.ok || !data || data.error) {
                 const rawErrorCode = data?.error?.trim() || `http_${resp.status}`;
-                const safeCode = RedactOAuthSecrets(rawErrorCode).slice(0, 80);
+                const safeCode = RedactOAuthSecrets(rawErrorCode).slice(0, MAX_OAUTH_ERROR_CODE_LENGTH);
                 LogError(
                     `Delegated OAuth token refresh failed for connected account ${account.ID} (HTTP ${resp.status}, error=${safeCode})`
                 );
                 const isPermanentRevocation =
-                    rawErrorCode === 'invalid_grant' ||
-                    rawErrorCode === 'interaction_required';
+                    rawErrorCode === 'invalid_grant' || rawErrorCode === 'interaction_required';
                 // Security (L-3): Only persist terminal account status on explicit grant revocation OR
                 // when the stored access token is already expired; transient 5xx/network hiccups keep the valid token alive.
                 if (isPermanentRevocation || !canFallbackToUnexpiredAccessToken) {
                     const nextStatus: Extract<MJUserConnectedAccountEntity['Status'], 'Error' | 'Revoked'> =
                         isPermanentRevocation ? 'Revoked' : 'Error';
-                    await this.recordRefreshFailure(
+                    await RecordConnectedAccountRefreshFailure(
                         account,
                         nextStatus,
                         `OAuth token refresh failed (${safeCode}). Please reconnect your account.`,
@@ -1037,10 +789,11 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 }
                 return { Token: null, TerminalFailure: false };
             }
+
             const newAccessToken = data.access_token?.trim();
             if (!newAccessToken) {
                 if (!canFallbackToUnexpiredAccessToken) {
-                    await this.recordRefreshFailure(
+                    await RecordConnectedAccountRefreshFailure(
                         account,
                         'Error',
                         'OAuth provider returned no access token during refresh. Please reconnect your account.',
@@ -1050,6 +803,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 }
                 return { Token: null, TerminalFailure: false };
             }
+
             const rotatedRefreshToken = data.refresh_token?.trim();
             const newRefreshToken = rotatedRefreshToken || refreshToken;
             const now = new Date(this.nowFn());
@@ -1088,24 +842,37 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 return { Token: null, TerminalFailure: true };
             }
             if ((freshTokenRow.RefreshCount ?? 0) > initialRefreshCount) {
-                const peerToken = await this.readUpdatedPeerToken(
-                    provider,
-                    freshAccount.ID,
-                    account.UserID,
-                    tokenRow.ID,
-                    initialRefreshCount,
-                    systemUser,
-                    metadataProvider
-                );
+                const peerToken = await ReadUpdatedPeerConnectedToken({
+                    TypeName: typeName,
+                    TypeId: accountType.ID,
+                    AccountId: freshAccount.ID,
+                    ExpectedUserId: account.UserID,
+                    TokenRowId: tokenRow.ID,
+                    InitialRefreshCount: initialRefreshCount,
+                    SystemUser: systemUser,
+                    NowMs: this.nowFn(),
+                    MetadataProvider: metadataProvider,
+                    AllowedScopes: allowedScopes,
+                });
                 return { Token: peerToken, TerminalFailure: false };
             }
 
-            const updatedPayload: Record<string, string> = {
-                access_token: newAccessToken,
-                refresh_token: newRefreshToken,
-                token_type: data.token_type?.trim() || previousPayload.token_type || 'Bearer',
-                scope: data.scope?.trim() || previousPayload.scope || freshAccount.GrantedScopes || '',
-            };
+            // Preserve non-OAuth metadata fields safely without copying prototype-polluting keys
+            const updatedPayload: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+            for (const [k, v] of Object.entries(previousPayload)) {
+                if (
+                    !FORBIDDEN_PROTOTYPE_KEYS.has(k) &&
+                    k !== 'accessToken' &&
+                    k !== 'refreshToken' &&
+                    k !== 'expiresAt'
+                ) {
+                    updatedPayload[k] = v;
+                }
+            }
+            updatedPayload['access_token'] = newAccessToken;
+            updatedPayload['refresh_token'] = newRefreshToken;
+            updatedPayload['token_type'] = data.token_type?.trim() || previousPayload.token_type || 'Bearer';
+            updatedPayload['scope'] = data.scope?.trim() || previousPayload.scope || freshAccount.GrantedScopes || '';
             if (newExpiresAt) {
                 updatedPayload['expires_at'] = newExpiresAt.toISOString();
             }
@@ -1116,22 +883,27 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             const tokenSaved = await freshTokenRow.Save();
             if (!tokenSaved) {
                 LogError(
-                    `Failed to persist refreshed token for connected account ${freshAccount.ID}: ${RedactOAuthSecrets(freshTokenRow.LatestResult?.CompleteMessage ?? 'unknown error')}`
+                    `Failed to persist refreshed token for connected account ${freshAccount.ID}: ${RedactOAuthSecrets(
+                        freshTokenRow.LatestResult?.CompleteMessage ?? 'unknown error'
+                    )}`
                 );
-                const peerAfterCollision = await this.readUpdatedPeerToken(
-                    provider,
-                    freshAccount.ID,
-                    account.UserID,
-                    tokenRow.ID,
-                    initialRefreshCount,
-                    systemUser,
-                    metadataProvider
-                );
+                const peerAfterCollision = await ReadUpdatedPeerConnectedToken({
+                    TypeName: typeName,
+                    TypeId: accountType.ID,
+                    AccountId: freshAccount.ID,
+                    ExpectedUserId: account.UserID,
+                    TokenRowId: tokenRow.ID,
+                    InitialRefreshCount: initialRefreshCount,
+                    SystemUser: systemUser,
+                    NowMs: this.nowFn(),
+                    MetadataProvider: metadataProvider,
+                    AllowedScopes: allowedScopes,
+                });
                 if (peerAfterCollision) {
                     return { Token: peerAfterCollision, TerminalFailure: false };
                 }
                 if (rotatedRefreshToken) {
-                    await this.recordRefreshFailure(
+                    await RecordConnectedAccountRefreshFailure(
                         freshAccount,
                         'Error',
                         'Failed to persist rotated refresh token in vault. Please reconnect your account.',
@@ -1148,18 +920,27 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             const acctSaved = await freshAccount.Save();
             if (!acctSaved) {
                 LogError(
-                    `Failed to update refreshed expiry on connected account ${freshAccount.ID}: ${RedactOAuthSecrets(freshAccount.LatestResult?.CompleteMessage ?? 'unknown error')}`
+                    `Failed to update refreshed expiry on connected account ${freshAccount.ID}: ${RedactOAuthSecrets(
+                        freshAccount.LatestResult?.CompleteMessage ?? 'unknown error'
+                    )}`
                 );
             }
 
+            const refreshedGrantedScopes = ParseScopeList(
+                data.scope?.trim() || previousPayload.scope || freshAccount.GrantedScopes
+            );
             return {
                 Token: {
-                    Provider: provider,
+                    Provider: typeName,
+                    AccountTypeCode: accountType.Code?.trim() || MapCommunicationProviderToAccountTypeCode(typeName),
+                    TypeID: freshAccount.TypeID,
                     ConnectedAccountID: freshAccount.ID,
                     ExternalEmail: freshAccount.ExternalEmail?.trim() || null,
                     TenantId: freshAccount.TenantID?.trim() || null,
                     AccessToken: newAccessToken,
                     ExpiresAt: newExpiresAt,
+                    AllowedScopes: allowedScopes,
+                    GrantedScopes: refreshedGrantedScopes.length > 0 ? refreshedGrantedScopes : null,
                 },
                 TerminalFailure: false,
             };
@@ -1168,80 +949,15 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             const redactedErr = RedactOAuthSecrets(rawErr);
             LogError(`Delegated OAuth token refresh failed for connected account ${account.ID}: ${redactedErr}`);
             if (!canFallbackToUnexpiredAccessToken) {
-                await this.recordRefreshFailure(
+                await RecordConnectedAccountRefreshFailure(
                     account,
                     'Error',
-                    `OAuth token refresh failed (${redactedErr.slice(0, 200)}). Please reconnect your account.`,
+                    `OAuth token refresh failed (${redactedErr.slice(0, MAX_OAUTH_ERROR_SNIPPET_LENGTH)}). Please reconnect your account.`,
                     systemUser,
                     metadataProvider
                 );
             }
             return { Token: null, TerminalFailure: false };
-        }
-    }
-
-    private async resolveRefreshEndpoint(
-        provider: MJUserConnectedAccountEntity['Provider'],
-        systemUser: UserInfo,
-        metadataProvider?: IMetadataProvider
-    ): Promise<{ Url: string; ClientId: string; ClientSecret: string } | null> {
-        if (provider !== 'Microsoft 365' && provider !== 'Google') {
-            return null;
-        }
-        try {
-            const creds = await ResolveConnectedAccountOAuthAppCredentials({
-                Provider: provider,
-                CredentialNames: provider === 'Microsoft 365' ? MICROSOFT_CREDENTIAL_NAMES : GOOGLE_CREDENTIAL_NAMES,
-                EnvPrefix: provider === 'Microsoft 365' ? 'OAUTH_MICROSOFT365' : 'OAUTH_GOOGLE',
-                Subsystem: REFRESH_CREDENTIAL_SUBSYSTEM,
-                SystemUser: systemUser,
-                MetadataProvider: metadataProvider,
-            });
-            if (!creds) {
-                return null;
-            }
-            if (provider === 'Microsoft 365') {
-                const parsedUrl = new URL(
-                    `https://login.microsoftonline.com/${encodeURIComponent(creds.TenantId)}/oauth2/v2.0/token`
-                );
-                if (parsedUrl.hostname !== 'login.microsoftonline.com') {
-                    return null;
-                }
-                return {
-                    Url: parsedUrl.toString(),
-                    ClientId: creds.ClientId,
-                    ClientSecret: creds.ClientSecret,
-                };
-            }
-            return {
-                Url: 'https://oauth2.googleapis.com/token',
-                ClientId: creds.ClientId,
-                ClientSecret: creds.ClientSecret,
-            };
-        } catch (error) {
-            LogError(
-                `Invalid OAuth credential configuration during refresh for '${provider}': ${RedactOAuthSecrets(
-                    error instanceof Error ? error.message : String(error)
-                )}`
-            );
-            return null;
-        }
-    }
-
-    private async resolveSystemUser(metadataProvider?: IMetadataProvider): Promise<UserInfo | null> {
-        try {
-            return (
-                (metadataProvider ? await WellKnownUserSource.Instance.GetSystemUser(metadataProvider) : null) ??
-                UserCache.Instance.GetSystemUser() ??
-                null
-            );
-        } catch (error) {
-            LogError(
-                `Failed to resolve System user in UserDelegatedOAuthResolver: ${RedactOAuthSecrets(
-                    error instanceof Error ? error.message : String(error)
-                )}`
-            );
-            return null;
         }
     }
 }

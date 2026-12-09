@@ -1134,6 +1134,9 @@
   {
     "fields": {
       "Name": "Verify My Communication Capabilities",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Inspects enterprise communication providers, EnterpriseScopeMode, AllowedEmailDomains, live VerifyMailboxAccess preflight for the calling user's email and calendar, dedicated agent utility mailboxes, and external scheduling connectors (HubSpot Meetings API v3 / Calendly API v2).",
       "DriverClass": "__VerifyMyCommunicationCapabilities",
       "Type": "Custom",
@@ -1211,6 +1214,9 @@
   {
     "fields": {
       "Name": "Get My Calendar Events and Availability",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Reads the calling user's calendar events, queries free/busy schedules across attendees, finds candidate meeting times, or checks external scheduling availability via HubSpot Meetings API v3 and Calendly API v2. Hard-pinned to ContextUser.Email and gated by EnterpriseMailboxSecurityGate.",
       "DriverClass": "__GetMyCalendarAndAvailability",
       "Type": "Custom",
@@ -1624,6 +1630,48 @@
             "lastModified": "2026-10-20T23:18:47.652Z",
             "checksum": "e6b65f1be3e5eb00860002012b6fea2895285dcd7c03302a5b64797cc1f443eb"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ErrorCode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Standardized CommunicationErrorCode when the operation fails (e.g. INSUFFICIENT_PROVIDER_SCOPES, CHANNEL_POLICY_BLOCKED, TOKEN_EXPIRED_REAUTH_REQUIRED)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7397598D-DEC0-4425-B110-43CF37C4C7F5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StructuredErrorJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON-serialized CommunicationStructuredError detailing missing scopes, policy field, and remediation guidance",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "13428FE6-7FB0-4A9D-AE04-0741C087E5E2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ActionableCommandJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON-serialized InvokeUICommand (type='invoke:handler') the agent can surface inline so the user can grant missing OAuth scopes or reconnect in one click",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2BBCB2F5-3121-4DDA-985D-B08FF9373839"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -1656,6 +1704,28 @@
             "lastModified": "2026-10-20T23:18:47.670Z",
             "checksum": "d15a21fbe307eba4f3f1876fa677b7cca1a4a0b15981146f3fa80f3ca288161d"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PROVIDER_SCOPES",
+            "IsSuccess": false,
+            "Description": "Connected calendar OAuth account is missing required write scopes; surface ActionableCommandJSON for 1-click incremental consent"
+          },
+          "primaryKey": {
+            "ID": "56962AA7-7C18-47CB-8366-39745EC81641"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TOKEN_EXPIRED_REAUTH_REQUIRED",
+            "IsSuccess": false,
+            "Description": "Connected calendar OAuth token expired or was revoked and requires user re-authentication"
+          },
+          "primaryKey": {
+            "ID": "3B659D9D-AAA0-4072-8B61-AD9804B3D906"
+          }
         }
       ]
     },
@@ -1674,7 +1744,7 @@
         "outputTrustLevel": "Untrusted",
         "disallowWhenTainted": true
       },
-      "Description": "Lists messages, searches threads, reads single messages, creates email drafts, or replies/forwards in the calling user's personal mailbox or dedicated agent utility mailbox. Hard-pinned to ContextUser.Email or the user's AIBridgeAgentIdentity and gated by EmailChannelMode.",
+      "Description": "Lists messages, searches threads, reads single messages, lists or creates mail folders/labels, organizes messages in batch (move, archive, mark read/unread, soft-delete to Trash), creates email drafts, or sends/replies/forwards in the calling user's personal mailbox or dedicated agent utility mailbox. Hard-pinned to ContextUser.Email or the user's AIBridgeAgentIdentity and gated by EmailChannelMode and allowInboxOrganization.",
       "DriverClass": "__ManageMyEmailInbox",
       "Type": "Custom",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
@@ -1691,7 +1761,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Operation: 'ListMessages', 'SearchMessages', 'GetSingleMessage', 'CreateDraft', 'Send' (a new outbound email), 'Reply', or 'Forward'. Sending operations under SendAsAgent/SendAsUser with RequireApprovalForExternalComms return APPROVAL_REQUIRED first; call again with ConfirmedApprovalRequestID once the request is approved.",
+            "Description": "Operation: 'ListMessages', 'SearchMessages', 'GetSingleMessage', 'ListFolders', 'CreateFolder', 'MoveMessage', 'ArchiveMessage', 'MarkAsRead', 'DeleteMessage' (moves to Trash only, never permanent delete), 'CreateDraft', 'Send', 'Reply', or 'Forward'. Inbox organization operations require allowInboxOrganization=true on the user's Email channel policy (orthogonal to EmailChannelMode). Sending operations and DeleteMessage under approval policies return APPROVAL_REQUIRED first; call again with ConfirmedApprovalRequestID once approved.",
             "IsRequired": true,
             "DefaultValue": "ListMessages"
           },
@@ -1864,6 +1934,247 @@
             "lastModified": "2026-11-01T22:53:26.409Z",
             "checksum": "d7bdcd1669e74c460ab6e680a89162947458fa56444529fb0829142f51e338c4"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeFolders",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Optional folder or label names/paths/IDs to include when Operation is ListMessages (accepts a string array, JSON array, or comma-separated list, e.g. ['Inbox'] or ['Inbox', 'Inbox/Important']). Returns only messages directly in those folders/labels.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "79B8DCFF-43DD-4937-8DEE-98C6A2CCC90E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExcludeFolders",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Optional folder or label names/paths/IDs to exclude when Operation is ListMessages (accepts a string array, JSON array, or comma-separated list, e.g. ['GitHub', 'Deleted Items', 'Junk Email']).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C7A01290-4504-4F89-BEAD-2ECD22B3D7B9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParentFolderID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional parent folder ID or well-known alias (e.g. 'inbox') to list child folders under when Operation is ListFolders. Omit to list top-level folders/labels.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "26D66829-7AB4-4AC4-B675-AEB578FEA3C8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Folders",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Retrieved mail folders or labels when Operation is ListFolders",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "12898D29-73B0-47F6-AAA3-50CB64344E45"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageIDs",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Batch array (or comma-separated/JSON list) of message IDs for MoveMessage, ArchiveMessage, MarkAsRead, or DeleteMessage",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E20F09BF-4D88-4513-B20F-121610342FE0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FolderName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Display name of the mail folder or Gmail label to create when Operation is CreateFolder",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4BCF2D58-A7AE-4CEE-902A-AE93CA64563C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParentFolderName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional parent folder/label display name when creating a nested folder or Gmail label (e.g. 'Projects')",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C93FDA63-9724-44C5-899B-E42353611B77"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IfNotExists",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (default) on CreateFolder, returns the existing folder idempotently instead of failing if it already exists",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "B1F40F79-8349-4FAB-896F-621334626DC7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DestinationFolderID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target folder or label ID for MoveMessage",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "90CBEFFA-FF4B-4FB3-90D0-1EA77DB05A90"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DestinationFolderName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Target folder or label name/path for MoveMessage (auto-resolved via ListFolders)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "332F7B97-3FAE-4945-A2A1-AAD2D53591A6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreateFolderIfMissing",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true on MoveMessage with DestinationFolderName, creates the destination folder/label automatically if it does not exist",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "5E40C874-6AF9-4AA1-A953-19A75DBBC76F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsRead",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Read state (true=read, false=unread) when Operation is MarkAsRead",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "90F1ABFB-334A-4239-8991-5C8181D6E0E8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Folder",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Created or destination folder/label returned by CreateFolder or MoveMessage",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "53BCC263-18C8-46C1-922F-65A4A69F5F6E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AffectedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of messages successfully moved, archived, updated, or moved to Trash",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DDFE3664-319C-4B9D-9EED-39F5586A53BA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ErrorCode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Standardized CommunicationErrorCode on failure (e.g. INSUFFICIENT_PROVIDER_SCOPES, CHANNEL_POLICY_BLOCKED, TOKEN_EXPIRED_REAUTH_REQUIRED, FOLDER_NOT_FOUND)",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CA258DD2-C76F-4C96-BF4E-2E5619FB9934"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StructuredErrorJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON-serialized CommunicationStructuredError detailing missing scopes, policy field, and user remediation",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "203FCB78-AF04-4247-9064-807DFF9E4406"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ActionableCommandJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON-serialized InvokeUICommand (type='invoke:handler') the agent can surface inline so the user can grant missing OAuth scopes or reconnect in one click",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "660350CC-A658-4096-A564-B663AB6F2F15"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -1902,7 +2213,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "APPROVAL_REQUIRED",
             "IsSuccess": true,
-            "Description": "An approval request was queued for the user; nothing was sent. Call again with ConfirmedApprovalRequestID after approval."
+            "Description": "An approval request was queued for the user; nothing was sent or deleted. Call again with ConfirmedApprovalRequestID after approval."
           },
           "primaryKey": {
             "ID": "C70D5FCC-AA24-44CA-BD86-7C9A496036AB"
@@ -1910,6 +2221,50 @@
           "sync": {
             "lastModified": "2026-11-01T22:53:26.419Z",
             "checksum": "d50eeea5332e8f9fa874d7de79a0db986651a261a3ddb04a518d60121582f74e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_PROVIDER_SCOPES",
+            "IsSuccess": false,
+            "Description": "Connected email OAuth account is missing required scopes; surface ActionableCommandJSON for 1-click incremental consent"
+          },
+          "primaryKey": {
+            "ID": "2A2BABD1-A000-47DC-AB74-DA2612352315"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CHANNEL_POLICY_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Inbox organization or email operation blocked by the user's AI Agent User Policy"
+          },
+          "primaryKey": {
+            "ID": "0C9B1607-D984-4DB1-81CB-D5535724E60B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "TOKEN_EXPIRED_REAUTH_REQUIRED",
+            "IsSuccess": false,
+            "Description": "Connected email OAuth token expired or was revoked and requires user re-authentication"
+          },
+          "primaryKey": {
+            "ID": "F61EA9C4-AD3D-44F5-93F1-44380C25F1A6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "FOLDER_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "Requested destination folder or label does not exist (set CreateFolderIfMissing=true or create it first)"
+          },
+          "primaryKey": {
+            "ID": "B51CD27C-E0AD-405C-8BC8-97A19B170015"
           }
         },
         {

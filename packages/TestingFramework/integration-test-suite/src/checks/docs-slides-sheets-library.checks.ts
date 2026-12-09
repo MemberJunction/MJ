@@ -3623,7 +3623,20 @@ async function allocateFreeTcpPort(): Promise<number> {
     });
 }
 
-async function waitForHealthcheck(baseUrl: string, childExited: () => string | null, timeoutMs: number): Promise<void> {
+/**
+ * Cold-boot ceiling for the ephemeral MJAPI spawned by DSLC13. On contended parallel CI runners
+ * (especially PostgreSQL alongside sibling server shards), Node startup + metadata reload +
+ * TypeGraphQL schema compilation can exceed 60s; 120s leaves headroom while failing promptly on
+ * real boot hangs.
+ */
+const EPHEMERAL_MJAPI_HEALTHCHECK_TIMEOUT_MS = 120_000;
+
+async function waitForHealthcheck(
+    baseUrl: string,
+    childExited: () => string | null,
+    getLogTail: () => string,
+    timeoutMs: number,
+): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const exitMsg = childExited();
@@ -3640,7 +3653,7 @@ async function waitForHealthcheck(baseUrl: string, childExited: () => string | n
         }
         await new Promise((r) => setTimeout(r, 250));
     }
-    throw new Error(`Ephemeral MJAPI did not become healthy within ${timeoutMs}ms`);
+    throw new Error(`Ephemeral MJAPI did not become healthy within ${timeoutMs}ms (tail=${getLogTail()})`);
 }
 
 async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContext): Promise<void> {
@@ -3660,8 +3673,30 @@ async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContex
     const port = await allocateFreeTcpPort();
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
     delete childEnv.MJ_ARTIFACT_GUEST_SHARING_ENABLED;
+    // DSLC13 only probes ExecuteRemoteOperation and /magic-link/redeem — skip opening a secondary
+    // CodeGen/RSU pool and loading @memberjunction/codegen-lib during ephemeral boot.
+    delete childEnv.CODEGEN_DB_USERNAME;
+    delete childEnv.CODEGEN_DB_PASSWORD;
+    // Under default-on native DB RLS (rlsEnforcement.mode = 'sensitive'), MJAPI enforces a
+    // non-exempt DB service login while the integration test harness itself connects with an
+    // admin/DDL login. Prefer MJ_API_DB_* / MJ_API_PG_* overrides when configured.
+    if (process.env.MJ_API_DB_USERNAME) {
+        childEnv.DB_USERNAME = process.env.MJ_API_DB_USERNAME;
+    }
+    if (process.env.MJ_API_DB_PASSWORD) {
+        childEnv.DB_PASSWORD = process.env.MJ_API_DB_PASSWORD;
+    }
+    if (process.env.MJ_API_PG_USERNAME || (process.env.DB_PLATFORM === 'postgresql' && process.env.MJ_API_DB_USERNAME)) {
+        childEnv.PG_USERNAME = process.env.MJ_API_PG_USERNAME || process.env.MJ_API_DB_USERNAME;
+    }
+    if (process.env.MJ_API_PG_PASSWORD || (process.env.DB_PLATFORM === 'postgresql' && process.env.MJ_API_DB_PASSWORD)) {
+        childEnv.PG_PASSWORD = process.env.MJ_API_PG_PASSWORD || process.env.MJ_API_DB_PASSWORD;
+    }
     childEnv.GRAPHQL_PORT = String(port);
     childEnv.MJ_API_KEY = apiKey;
+    // Run the ephemeral process in API-only role so it skips background workers (scheduled jobs,
+    // integration sync, work queue, RSU recovery) that otherwise contend with the main CI server.
+    childEnv.MJ_SERVER_ROLE = 'api';
     childEnv.MJ_DISABLE_TASK_GRAPH_DISPATCHER = '1';
     childEnv.MJ_REST_API_ENABLED = 'false';
     childEnv.MJ_TELEMETRY_ENABLED = 'false';
@@ -3687,7 +3722,12 @@ async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContex
 
     const baseUrl = `http://127.0.0.1:${port}`;
     try {
-        await waitForHealthcheck(baseUrl, () => exitedMsg, 60_000);
+        await waitForHealthcheck(
+            baseUrl,
+            () => exitedMsg,
+            () => logs.join('').slice(-800),
+            EPHEMERAL_MJAPI_HEALTHCHECK_TIMEOUT_MS,
+        );
 
         const gqlResp = await fetch(`${baseUrl}/`, {
             method: 'POST',

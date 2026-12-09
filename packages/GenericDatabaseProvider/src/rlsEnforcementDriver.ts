@@ -14,7 +14,9 @@ import { NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import {
     ClassifyRowLevelSecurityFilterForPlatform,
     MostRestrictiveRLSLayer,
+    OrderRLSIndexColumnsBySelectivity,
     RewriteFilterForNativeEnforcement,
+    RewriteOuterQualifiedColumnsForRelation,
     RLS_FILTER_CLASSIFIER_VERSION,
     type IRowLevelSecurityEnforcementAnalysis,
     type IRowLevelSecurityPlatformClassification,
@@ -35,19 +37,88 @@ import {
 export const DEFAULT_RLS_BYPASS_ROLE = 'mj_rls_bypass';
 
 /**
- * Built-in core helper views verified to be schema-bound (`WITH SCHEMABINDING` on SQL Server;
- * pure base-table views with `security_invoker = true, security_barrier = true` on PostgreSQL)
- * so RLS filters referencing them classify as `Native`.
+ * Verified schema-bound (`WITH SCHEMABINDING` on SQL Server; pure base-table views with
+ * `security_invoker = true, security_barrier = true` on PostgreSQL) core helper view
+ * column contracts mapped to parser value kinds (`ColumnTypes`) so filters referencing
+ * them classify cleanly as `Native`.
+ */
+export const DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS: Readonly<
+    Record<string, Readonly<Record<string, RLSFilterColumnValueKind>>>
+> = Object.freeze({
+    vwuserheldauthorizations: Object.freeze({
+        userid: 'uuid' as const,
+        authorizationid: 'uuid' as const,
+    }),
+    vwusereffectiveprincipals: Object.freeze({
+        userid: 'uuid' as const,
+        principaltype: 'text' as const,
+        principalid: 'uuid' as const,
+        maxvisibilitytier: 'numeric' as const,
+        viahierarchy: 'boolean' as const,
+    }),
+    usereffectiveprincipal: Object.freeze({
+        userid: 'uuid' as const,
+        principaltype: 'text' as const,
+        principalid: 'uuid' as const,
+        maxvisibilitytier: 'numeric' as const,
+        viahierarchy: 'boolean' as const,
+        expiresat: 'other' as const,
+    }),
+});
+
+/**
+ * Built-in core helper views and materialized RLS projection tables verified to be schema-bound
+ * (`WITH SCHEMABINDING` on SQL Server; pure base-table objects on PostgreSQL) so RLS filters
+ * referencing them classify as `Native`.
  */
 export const DEFAULT_SCHEMA_BOUND_HELPER_VIEWS: readonly string[] = Object.freeze([
     'vwUserHeldAuthorizations',
+    'vwUserEffectivePrincipals',
+    'UserEffectivePrincipal',
 ]);
+
+/**
+ * Core infrastructure entities read by schema-bound / `SECURITY INVOKER` RLS helper views
+ * (`vwUserHeldAuthorizations`, `vwUserEffectivePrincipals`) and declarative record-access
+ * policies. Enabling user-row database RLS enforcement on any of these entities would cause
+ * PostgreSQL `security_invoker = true` helper views to filter subordinate/policy rows under
+ * caller identity, break SQL Server / PostgreSQL parity under rollout `Mode = 'all'`, or
+ * induce infinite policy cycles. None of these entities may receive user-row DB RLS
+ * enforcement under `'off'`, `'sensitive'`, `'all'`, or `EntityOverrides`.
+ */
+export const RLS_HELPER_VIEW_SOURCE_ENTITIES: ReadonlySet<string> = new Set([
+    'MJ: Users',
+    'MJ: User Roles',
+    'MJ: Employees',
+    'MJ: Principal Group Members',
+    'MJ: Record Hierarchy Closures',
+    'MJ: Record Access Grants',
+    'MJ: Entity Permissions',
+    'MJ: Entities',
+    'MJ: Entity Access Policies',
+]);
+
+const RLS_HELPER_VIEW_SOURCE_ENTITIES_LOWER: ReadonlySet<string> = new Set(
+    Array.from(RLS_HELPER_VIEW_SOURCE_ENTITIES, (name) => name.trim().toLowerCase())
+);
+
+/**
+ * Returns `true` when `entityName` is a helper-view or record-access infrastructure entity
+ * that is unconditionally excluded from user-row database RLS enforcement across every rollout mode.
+ */
+export function IsRLSHelperViewSourceEntity(entityName: string | null | undefined): boolean {
+    if (typeof entityName !== 'string') {
+        return false;
+    }
+    return RLS_HELPER_VIEW_SOURCE_ENTITIES_LOWER.has(entityName.trim().toLowerCase());
+}
 
 /**
  * Canonical set of sensitive core MJ entities enabled when `RLSEnforcementRolloutConfig.Mode === 'sensitive'`
  * (Master Plan §5.2).
  */
 export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
+    // Conversations, channels, comments, and field suggestions
     'MJ: Conversations',
     'MJ: Conversation Details',
     'MJ: Conversation Detail Attachments',
@@ -59,9 +130,11 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Field Suggestions',
     'MJ: Agent Channels',
     'MJ: Agent Channel Participants',
+    // AI execution runs & prompts
     'MJ: AI Prompt Runs',
     'MJ: AI Agent Runs',
     'MJ: AI Agent Run Steps',
+    // Transcripts & Notetaker
     'MJ: Transcripts',
     'MJ: Transcription Runs',
     'MJ: Transcript Segments',
@@ -70,10 +143,57 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Notetaker Session Participants',
     'MJ: Notetaker Recording Shards',
     'MJ: Notetaker Notes',
+    // Connected accounts & work surfaces
     'MJ: User Connected Accounts',
     'MJ: User Connected Account Tokens',
+    'MJ: User Connected Account Bindings',
     'MJ: User Work Surface Preferences',
     'MJ: Work Activities',
+    // Phase 1 promoted user notifications, settings, and routines
+    'MJ: User Notifications',
+    'MJ: User Notification Preferences',
+    'MJ: User Settings',
+    'MJ: User Routines',
+    'MJ: User Routine Runs',
+    'MJ: User Routine Recipients',
+    // Phase 1 high-priority operational & auth stores
+    'MJ: AI Agent Requests',
+    'MJ: Action Execution Logs',
+    'MJ: Communication Runs',
+    'MJ: Communication Logs',
+    'MJ: Communication Subscriptions',
+    'MJ: Diagnostic Sessions',
+    'MJ: Diagnostic Bundles',
+    'MJ: Magic Link Invites',
+    'MJ: O Auth Authorization States',
+    // Phase 1 Chief of Staff, agent sessions, projects, and identity claims
+    'MJ: AI Agent Suggestions',
+    'MJ: AI Agent User Policies',
+    'MJ: AI Agent User Policy Communication Channels',
+    'MJ: AI Agent Sessions',
+    'MJ: AI Agent Session Channels',
+    'MJ: AI Agent Session Bridge Participants',
+    'MJ: Projects',
+    'MJ: Identity Claims',
+    // Phase 1 operational logs, user activity, and API keys
+    'MJ: Audit Logs',
+    'MJ: MCP Tool Execution Logs',
+    'MJ: Search Execution Logs',
+    'MJ: User Record Logs',
+    'MJ: User View Runs',
+    'MJ: User View Run Details',
+    'MJ: API Keys',
+    // Slice 4 Core polymorphic & grant-governed containers/attachments
+    'MJ: Collections',
+    'MJ: Collection Permissions',
+    'MJ: Collection Artifacts',
+    'MJ: Artifacts',
+    'MJ: Artifact Versions',
+    'MJ: Artifact Version Attributes',
+    'MJ: Artifact Permissions',
+    'MJ: Record Artifacts',
+    'MJ: File Entity Record Links',
+    'MJ: Files',
 ]);
 
 /**
@@ -135,6 +255,10 @@ export interface RLSDialectPrimitives {
     readonly Platform: RLSFilterPlatform;
     /** Renders bypass-role membership predicate (e.g. `IS_MEMBER(N'...') = 1` or `pg_has_role(...)`). */
     RenderBypassRoleCheck(bypassRoleName: string): string;
+    /** Optional negated bypass-role predicate pushed into subqueries as a startup short-circuit guard. */
+    RenderNotBypassRoleCheck?(bypassRoleName: string): string;
+    /** Optional hook pushing a lightweight scalar startup guard into top-level subqueries of a filtered-role branch. */
+    InjectSubqueryStartupGuard?(filterSQL: string, startupGuardExpr: string): string;
     /** Renders whether the stamped session carries a non-empty `mj.user_id`. */
     RenderUserPresentCheck(): string;
     /** Renders whether the stamped `mj.role_ids` contains ANY of `roleIds` (normalized lowercase). */
@@ -156,6 +280,23 @@ export interface RLSDialectPrimitives {
     ): string;
 }
 
+/** Input handed to {@link BuildRLSAllowedExpressionOptions.TransformFilteredRoleBranch}. */
+export interface RLSFilteredRoleBranchTransformInput {
+    readonly Entity: EntityInfo;
+    readonly Rules: RLSEntityEnforcementRules;
+    readonly OperationRule: RLSOperationEnforcementRule;
+    readonly BranchIndex: number;
+    readonly FilterID: string;
+    readonly FilterName: string;
+    readonly RoleIDs: readonly string[];
+    readonly RoleLabels: readonly string[];
+    readonly RoleMatchExpr: string;
+    readonly StartupGuardExpr: string;
+    readonly FilterSQL: string;
+    readonly OuterColumnMap?: Readonly<Record<string, string>>;
+    readonly PreserveViews?: boolean;
+}
+
 /**
  * Options for the single generic {@link BuildRLSAllowedExpression} compiler.
  */
@@ -168,6 +309,13 @@ export interface BuildRLSAllowedExpressionOptions {
     readonly PreserveViews?: boolean;
     /** When true, applies inline IS-A parent joins via `primitives.RenderInlineParentJoin` if present. */
     readonly InlineParentJoins?: boolean;
+    /**
+     * Optional platform hook to transform each grouped filtered-role branch (e.g. decomposing
+     * SQL Server multi-subquery branches into non-inlineable compile barriers). Returning a string
+     * replaces the default branch body (`<RoleMatchExpr>\n    AND (<FilterSQL>)`); returning
+     * `null`/`undefined` keeps default rendering + `InjectSubqueryStartupGuard`.
+     */
+    readonly TransformFilteredRoleBranch?: (input: RLSFilteredRoleBranchTransformInput) => string | null | undefined;
 }
 
 /**
@@ -190,7 +338,7 @@ export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
  * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
  * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
  */
-export const RLS_RULE_HASH_FORMAT_VERSION = 'v4-helper-acl';
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v7-ss-compile-barriers';
 
 /**
  * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,
@@ -354,38 +502,62 @@ export function FormatRLSOperationRoleSummary(opRule: RLSOperationEnforcementRul
  * - Deny rows are subtracted across all operations (a Deny role blocks even an Exempt Allow role).
  * - If no Allow grant exists for the operation, only the bypass role (or `FALSE`) is allowed.
  */
-export function BuildRLSAllowedExpression(
+/**
+ * Builds the `OuterColumnMap` mapping every outer entity column (base table, view-only, and IS-A
+ * parent chain) to an explicit view-wrapper alias (`<outerAlias>.<Col>`), ensuring table-qualified
+ * predicates (such as self-anchored `[Comment].[RecordUUID]`) bind unambiguously inside `vwX`
+ * without shadowing inner `FROM RecordAccessGrant` / `RecordHierarchyClosure` columns.
+ */
+export function BuildRLSViewWrapperOuterColumnMap(
+    entitySchema: RLSFilterEntitySchema,
+    outerAlias: string,
+    quoteIdent: (name: string) => string
+): Record<string, string> {
+    const outerColMap: Record<string, string> = {};
+    const aliasPrefix = quoteIdent(outerAlias);
+    const registerCol = (col: string): void => {
+        const lower = col.toLowerCase();
+        if (!(lower in outerColMap)) {
+            outerColMap[lower] = `${aliasPrefix}.${quoteIdent(col)}`;
+        }
+    };
+    for (const col of entitySchema.BaseTableColumns) {
+        registerCol(col);
+    }
+    for (const col of entitySchema.ViewOnlyColumns) {
+        registerCol(col);
+    }
+    for (const parent of entitySchema.ParentChain ?? []) {
+        for (const col of parent.BaseTableColumns) {
+            registerCol(col);
+        }
+    }
+    return outerColMap;
+}
+
+export interface RLSGroupedFilteredRoleBranch {
+    readonly FilterID: string;
+    readonly FilterName: string;
+    readonly FilterSQL: string;
+    readonly RoleIDs: string[];
+    readonly RoleLabels: string[];
+}
+
+/**
+ * Rewrites and groups filtered role branches sharing identical filter SQL for a single RLS
+ * operation. Shared by {@link BuildRLSAllowedExpression} and dialect-specific PL/pgSQL helpers.
+ */
+export function BuildRLSFilteredRoleBranches(
     primitives: RLSDialectPrimitives,
     options: BuildRLSAllowedExpressionOptions
-): string {
-    const { Entity, Rules, OperationRule, BypassRoleName } = options;
+): RLSGroupedFilteredRoleBranch[] {
+    const { Entity, Rules, OperationRule } = options;
     const outerColMap = options.OuterColumnMap ?? {};
     const preserveViews = options.PreserveViews ?? false;
-    const bypassBranch = BypassRoleName
-        ? `${primitives.RenderBypassRoleCheck(BypassRoleName)} /* Bypass role: ${SanitizeSQLBlockComment(BypassRoleName)} */`
-        : null;
-
-    if (!OperationRule.HasAnyGrant) {
-        return bypassBranch ?? 'FALSE';
-    }
-
-    const roleBranches: string[] = [];
-    if (OperationRule.ExemptRoleIDs.length > 0) {
-        const exemptNames = (
-            OperationRule.ExemptRoles && OperationRule.ExemptRoles.length > 0
-                ? OperationRule.ExemptRoles
-                : OperationRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
-        ).map(r => SanitizeSQLBlockComment(r.RoleName));
-        const exemptComment = exemptNames.length === 1
-            ? `/* Role: ${exemptNames[0]} (exempt — no filter) */`
-            : `/* Roles: ${exemptNames.join(', ')} (exempt — no filter) */`;
-        roleBranches.push(
-            `(\n    ${exemptComment}\n    ${primitives.RenderAnyRoleMatch(OperationRule.ExemptRoleIDs)}\n)`
-        );
-    }
-
     const pkCol = Entity.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: IS-A parent-child join uses MJ single-column shared primary key
     const pkExpr = outerColMap[pkCol.toLowerCase()] ?? `${primitives.QuoteIdent(Rules.BaseTable)}.${primitives.QuoteIdent(pkCol)}`;
+
+    const groupedClauses = new Map<string, RLSGroupedFilteredRoleBranch>();
 
     for (const clause of OperationRule.FilteredRoles) {
         let filterSQL: string;
@@ -438,17 +610,118 @@ export function BuildRLSAllowedExpression(
             filterSQL = preserveViews ? clause.ViewWrapperFilterSQL : clause.RewrittenFilterSQL;
         }
 
+        const roleIdLower = clause.RoleID.toLowerCase();
         const roleLabel = SanitizeSQLBlockComment(clause.RoleName || clause.RoleID);
         const filterLabel = SanitizeSQLBlockComment(clause.FilterName || clause.FilterID);
+        const groupKey = `${clause.FilterID.toLowerCase()}::${filterSQL}`;
+        let group = groupedClauses.get(groupKey);
+        if (!group) {
+            group = {
+                FilterID: clause.FilterID,
+                FilterName: filterLabel,
+                FilterSQL: filterSQL,
+                RoleIDs: [],
+                RoleLabels: [],
+            };
+            groupedClauses.set(groupKey, group);
+        }
+        if (!group.RoleIDs.includes(roleIdLower)) {
+            group.RoleIDs.push(roleIdLower);
+            group.RoleLabels.push(roleLabel);
+        }
+    }
+
+    return [...groupedClauses.values()];
+}
+
+export function BuildRLSAllowedExpression(
+    primitives: RLSDialectPrimitives,
+    options: BuildRLSAllowedExpressionOptions
+): string {
+    const { OperationRule, BypassRoleName } = options;
+    const bypassBranch = BypassRoleName
+        ? `${primitives.RenderBypassRoleCheck(BypassRoleName)} /* Bypass role: ${SanitizeSQLBlockComment(BypassRoleName)} */`
+        : null;
+
+    if (!OperationRule.HasAnyGrant) {
+        return bypassBranch ?? 'FALSE';
+    }
+
+    const roleBranches: string[] = [];
+    if (OperationRule.ExemptRoleIDs.length > 0) {
+        const exemptNames = (
+            OperationRule.ExemptRoles && OperationRule.ExemptRoles.length > 0
+                ? OperationRule.ExemptRoles
+                : OperationRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        const exemptComment = exemptNames.length === 1
+            ? `/* Role: ${exemptNames[0]} (exempt — no filter) */`
+            : `/* Roles: ${exemptNames.join(', ')} (exempt — no filter) */`;
         roleBranches.push(
-            [
-                `(`,
-                `    /* Role: ${roleLabel} | Filter: ${filterLabel} */`,
-                `    ${primitives.RenderSingleRoleMatch(clause.RoleID.toLowerCase())}`,
-                `    AND (${filterSQL})`,
-                `)`,
-            ].join('\n')
+            `(\n    ${exemptComment}\n    ${primitives.RenderAnyRoleMatch(OperationRule.ExemptRoleIDs)}\n)`
         );
+    }
+
+    const groupedBranches = BuildRLSFilteredRoleBranches(primitives, options);
+
+    const subqueryStartupGuards: string[] = [];
+    if (BypassRoleName && primitives.RenderNotBypassRoleCheck) {
+        subqueryStartupGuards.push(primitives.RenderNotBypassRoleCheck(BypassRoleName));
+    }
+    if (OperationRule.ExemptRoleIDs.length > 0) {
+        subqueryStartupGuards.push(`NOT (${primitives.RenderAnyRoleMatch(OperationRule.ExemptRoleIDs)})`);
+    }
+    const startupGuardExpr = subqueryStartupGuards.join(' AND ');
+
+    for (let branchIdx = 0; branchIdx < groupedBranches.length; branchIdx++) {
+        const group = groupedBranches[branchIdx];
+        const commentLine =
+            group.RoleLabels.length === 1
+                ? `    /* Role: ${group.RoleLabels[0]} | Filter: ${group.FilterName} */`
+                : `    /* Roles: ${group.RoleLabels.join(', ')} | Filter: ${group.FilterName} */`;
+        const roleMatchExpr =
+            group.RoleIDs.length === 1
+                ? primitives.RenderSingleRoleMatch(group.RoleIDs[0])
+                : primitives.RenderAnyRoleMatch(group.RoleIDs);
+        const transformedBranch = options.TransformFilteredRoleBranch?.({
+            Entity: options.Entity,
+            Rules: options.Rules,
+            OperationRule,
+            BranchIndex: branchIdx,
+            FilterID: group.FilterID,
+            FilterName: group.FilterName,
+            RoleIDs: group.RoleIDs,
+            RoleLabels: group.RoleLabels,
+            RoleMatchExpr: roleMatchExpr,
+            StartupGuardExpr: startupGuardExpr,
+            FilterSQL: group.FilterSQL,
+            OuterColumnMap: options.OuterColumnMap,
+            PreserveViews: options.PreserveViews,
+        });
+        if (transformedBranch != null) {
+            roleBranches.push(
+                [
+                    `(`,
+                    commentLine,
+                    IndentSQLBlock(transformedBranch.trim(), 4),
+                    `)`,
+                ].join('\n')
+            );
+        } else {
+            const effectiveFilterSQL =
+                startupGuardExpr.length > 0 && primitives.InjectSubqueryStartupGuard
+                    ? primitives.InjectSubqueryStartupGuard(group.FilterSQL, startupGuardExpr)
+                    : group.FilterSQL;
+            roleBranches.push(
+                [
+                    `(`,
+                    commentLine,
+                    `    ${roleMatchExpr}`,
+                    `    AND (${effectiveFilterSQL})`,
+                    `)`,
+                ].join('\n')
+            );
+        }
     }
 
     if (roleBranches.length === 0) {
@@ -596,6 +869,8 @@ export interface RLSEnforcementDDLOptions {
     readonly ExtraDependentViews?: readonly RLSDependentViewRef[];
     /** Deterministic compiled rule-set hash embedded in generated policies/TVFs for idempotency & drift checks (W5). */
     readonly RuleHash?: string;
+    /** Full entity metadata list used by drivers to resolve cross-table or parent column SQL types. */
+    readonly AllEntities?: readonly EntityInfo[];
 }
 
 /**
@@ -725,7 +1000,9 @@ export function BuildRLSFilterEntitySchema(
         if (field.Type) {
             colTypes[field.Name.toLowerCase()] = MapFieldTypeToRLSColumnValueKind(field.Type);
         }
-        if (field.IsVirtual) {
+        // Persisted/stored computed columns (IsVirtual=1, IsComputed=1) physically exist on the base table
+        // and are valid inside SCHEMABINDING TVFs and native RLS policies.
+        if (field.IsVirtual && !field.IsComputed) {
             viewOnlyCols.push(field.Name);
         } else {
             baseCols.push(field.Name);
@@ -733,23 +1010,26 @@ export function BuildRLSFilterEntitySchema(
     }
 
     const parentChain: RLSFilterParentTableSchema[] = [];
-    if (entitiesById && entity.ParentID) {
-        const visited = new Set<string>([NormalizeUUID(entity.ID)]);
-        let currentParentId: string | null | undefined = entity.ParentID;
-        while (currentParentId) {
-            const normId = NormalizeUUID(currentParentId);
+    if (entity.ParentID) {
+        const visited = new Set<string>(entity.ID ? [NormalizeUUID(entity.ID)] : []);
+        let currentEntity: EntityInfo | undefined = entity;
+        while (currentEntity?.ParentID) {
+            const normId = NormalizeUUID(currentEntity.ParentID);
             if (visited.has(normId)) {
                 break;
             }
             visited.add(normId);
-            const parent = entitiesById.get(normId);
+            const parent: EntityInfo | undefined =
+                entitiesById?.get(normId) ?? currentEntity.ParentEntityInfo ?? undefined;
             if (!parent) {
                 break;
             }
             const pkCol = parent.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: IS-A parent-child hierarchy uses MJ single-column shared primary key
             const parentColTypes: Record<string, RLSFilterColumnValueKind> = {};
+            const isPhysicalParentField = (f: { IsVirtual?: boolean | null; IsComputed?: boolean | null }): boolean =>
+                !f.IsVirtual || Boolean(f.IsComputed);
             for (const f of parent.Fields ?? []) {
-                if (!f.IsVirtual && f.Type) {
+                if (isPhysicalParentField(f) && f.Type) {
                     parentColTypes[f.Name.toLowerCase()] = MapFieldTypeToRLSColumnValueKind(f.Type);
                 }
             }
@@ -758,10 +1038,10 @@ export function BuildRLSFilterEntitySchema(
                 SchemaName: parent.SchemaName,
                 BaseTable: parent.BaseTable,
                 JoinColumn: pkCol,
-                BaseTableColumns: (parent.Fields ?? []).filter(f => !f.IsVirtual).map(f => f.Name),
+                BaseTableColumns: (parent.Fields ?? []).filter(isPhysicalParentField).map(f => f.Name),
                 ...(Object.keys(parentColTypes).length > 0 ? { ColumnTypes: parentColTypes } : {}),
             });
-            currentParentId = parent.ParentID;
+            currentEntity = parent;
         }
     }
 
@@ -794,13 +1074,14 @@ export function BuildRLSFilterCatalogFromMetadata(
             entitiesById.set(NormalizeUUID(e.ID), e);
         }
     }
-    const schemaBoundViews: RLSFilterKnownView[] = DEFAULT_SCHEMA_BOUND_HELPER_VIEWS.map(viewName => ({
-        SchemaName: defaultSchema,
-        ViewName: viewName,
-        ...(viewName.toLowerCase() === 'vwuserheldauthorizations'
-            ? { ColumnTypes: { userid: 'uuid' as const, authorizationid: 'uuid' as const } }
-            : {}),
-    }));
+    const schemaBoundViews: RLSFilterKnownView[] = DEFAULT_SCHEMA_BOUND_HELPER_VIEWS.map(viewName => {
+        const columnTypes = DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS[viewName.toLowerCase()];
+        return {
+            SchemaName: defaultSchema,
+            ViewName: viewName,
+            ...(columnTypes ? { ColumnTypes: columnTypes } : {}),
+        };
+    });
     if (extraSchemaBoundViews) {
         for (const extra of extraSchemaBoundViews) {
             const exists = schemaBoundViews.some(
@@ -893,7 +1174,9 @@ export function BuildProtectedRLSBaseTableSet(
     for (const entity of entities) {
         // Virtual entities have no physical base table (`BaseTable === BaseView`), so never add
         // their BaseView name to the forbidden base-table set.
-        if (entity.VirtualEntity) {
+        // Helper-view and record-access infrastructure entities are never subject to user-row DB RLS
+        // enforcement across any mode ('off', 'sensitive', 'all', or EntityOverrides).
+        if (entity.VirtualEntity || IsRLSHelperViewSourceEntity(entity.Name)) {
             continue;
         }
         const hasAnyRLSFilter = (entity.Permissions ?? []).some(
@@ -975,6 +1258,60 @@ export function RewriteRLSFilterWithOuterColumnMap(
 }
 
 /**
+ * Rewrites table-qualified outer entity or IS-A parent column references inside an RLS
+ * clause (e.g. `[Conversation].[LinkedRecordUUID]`) to target the executing SQL statement's
+ * outer `FROM` relation (`BaseView`, `AlternateBaseView`, `BaseTable`, or synthetic `newrow`)
+ * while preserving outer qualification against inner-subquery shadowing.
+ */
+export function RewriteRLSClauseForTargetRelation(
+    rlsClause: string,
+    entityInfo: EntityInfo,
+    targetRelationName: string,
+    platform: RLSFilterPlatform,
+    options?: {
+        readonly TargetSchemaName?: string;
+        readonly QuoteIdent?: (name: string) => string;
+        readonly EntityByID?: (id: string) => EntityInfo | undefined;
+    }
+): string {
+    if (!rlsClause || !entityInfo || !targetRelationName || !rlsClause.includes('.')) {
+        return rlsClause;
+    }
+    const parentMap = collectISAParentMap(entityInfo, options?.EntityByID);
+    const entitySchema = BuildRLSFilterEntitySchema(entityInfo, parentMap);
+    return RewriteOuterQualifiedColumnsForRelation(rlsClause, platform, entitySchema, {
+        TargetRelationName: targetRelationName,
+        TargetSchemaName: options?.TargetSchemaName,
+        QuoteIdent: options?.QuoteIdent,
+    });
+}
+
+function collectISAParentMap(
+    entityInfo: EntityInfo,
+    entityByID?: (id: string) => EntityInfo | undefined
+): Map<string, EntityInfo> | undefined {
+    if (!entityInfo.ParentID) {
+        return undefined;
+    }
+    const map = new Map<string, EntityInfo>();
+    let current: EntityInfo | undefined = entityInfo;
+    while (current?.ParentID) {
+        const normId = NormalizeUUID(current.ParentID);
+        if (map.has(normId)) {
+            break;
+        }
+        const parent: EntityInfo | undefined =
+            entityByID?.(current.ParentID) ?? current.ParentEntityInfo ?? undefined;
+        if (!parent) {
+            break;
+        }
+        map.set(normId, parent);
+        current = parent;
+    }
+    return map.size > 0 ? map : undefined;
+}
+
+/**
  * Classifies one {@link RowLevelSecurityFilterInfo} record across BOTH SQL Server and PostgreSQL,
  * aggregating across all bound entities (taking the most restrictive layer `Application > View > Native`).
  *
@@ -1033,6 +1370,17 @@ export function EvaluateRLSEntityRollout(
     effectiveLayer?: RLSFilterEnforcementLayer
 ): RLSEntityRolloutDecision {
     const override = config.EntityOverrides?.[entity.Name];
+    if (IsRLSHelperViewSourceEntity(entity.Name)) {
+        const excludedReason =
+            `Excluded: entity '${entity.Name}' is a core RLS helper-view or record-access infrastructure table ` +
+            `that cannot receive user-row DB RLS enforcement in mode '${config.Mode}' or via EntityOverrides.`;
+        return {
+            Enabled: false,
+            Reason: excludedReason,
+            ...(override === 'on' ? { Warning: excludedReason } : {}),
+        };
+    }
+
     let enabled = false;
     let reason = `Rollout mode is '${config.Mode}'.`;
 
@@ -1074,6 +1422,146 @@ export function EvaluateRLSEntityRollout(
     };
 }
 
+interface CatalogCompileCache {
+    readonly EntitySchemaByLowerName: Map<string, RLSFilterEntitySchema>;
+    readonly ClassificationByKey: Map<string, IRowLevelSecurityPlatformClassification>;
+    readonly RewriteByKey: Map<string, ReturnType<typeof RewriteFilterForNativeEnforcement>>;
+    readonly PgCycleGraphByEntities: WeakMap<
+        readonly EntityInfo[],
+        WeakMap<
+            ReadonlyMap<string, RowLevelSecurityFilterInfo>,
+            {
+                readonly Lookup: ReadonlyMap<string, string>;
+                readonly ReadGraph: ReadonlyMap<string, ReadonlySet<string>>;
+            }
+        >
+    >;
+}
+
+const CATALOG_COMPILE_CACHE = new WeakMap<RLSFilterCatalog, CatalogCompileCache>();
+
+function getCatalogCompileCache(catalog: RLSFilterCatalog): CatalogCompileCache {
+    let cache = CATALOG_COMPILE_CACHE.get(catalog);
+    if (!cache) {
+        const entitySchemaByLowerName = new Map<string, RLSFilterEntitySchema>();
+        for (const ce of catalog.Entities) {
+            entitySchemaByLowerName.set(ce.EntityName.toLowerCase(), ce);
+        }
+        cache = {
+            EntitySchemaByLowerName: entitySchemaByLowerName,
+            ClassificationByKey: new Map(),
+            RewriteByKey: new Map(),
+            PgCycleGraphByEntities: new WeakMap(),
+        };
+        CATALOG_COMPILE_CACHE.set(catalog, cache);
+    }
+    return cache;
+}
+
+function getOrBuildEntitySchema(
+    entity: EntityInfo,
+    catalog: RLSFilterCatalog,
+    cache: CatalogCompileCache
+): RLSFilterEntitySchema {
+    return cache.EntitySchemaByLowerName.get(entity.Name.toLowerCase()) ?? BuildRLSFilterEntitySchema(entity);
+}
+
+function classifyFilterCached(
+    rawSQL: string,
+    platform: RLSFilterPlatform,
+    entitySchema: RLSFilterEntitySchema,
+    catalog: RLSFilterCatalog,
+    cache: CatalogCompileCache
+): IRowLevelSecurityPlatformClassification {
+    const key = `${platform}\u0000${entitySchema.EntityName.toLowerCase()}\u0000${rawSQL}`;
+    let cached = cache.ClassificationByKey.get(key);
+    if (!cached) {
+        cached = ClassifyRowLevelSecurityFilterForPlatform(rawSQL, platform, entitySchema, catalog);
+        cache.ClassificationByKey.set(key, cached);
+    }
+    return cached;
+}
+
+function rewriteFilterCached(
+    rawSQL: string,
+    platform: RLSFilterPlatform,
+    entitySchema: RLSFilterEntitySchema,
+    catalog: RLSFilterCatalog,
+    preserveViews: boolean,
+    cache: CatalogCompileCache
+): ReturnType<typeof RewriteFilterForNativeEnforcement> {
+    const key = `${platform}\u0000${preserveViews ? '1' : '0'}\u0000${entitySchema.EntityName.toLowerCase()}\u0000${rawSQL}`;
+    let cached = cache.RewriteByKey.get(key);
+    if (!cached) {
+        cached = RewriteFilterForNativeEnforcement(rawSQL, platform, entitySchema, catalog, {
+            PreserveViews: preserveViews,
+        });
+        cache.RewriteByKey.set(key, cached);
+    }
+    return cached;
+}
+
+/**
+ * Computes `EffectiveLayer` for an entity without running SQL rewrites or PostgreSQL cross-entity
+ * cycle detection (neither affects `EffectiveLayer`), deduplicating identical filters across roles
+ * and operations via the catalog-scoped cache.
+ */
+function computeEntityEffectiveRLSLayer(
+    entity: EntityInfo,
+    permissions: readonly EntityPermissionInfo[],
+    filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
+    entitySchema: RLSFilterEntitySchema,
+    catalog: RLSFilterCatalog,
+    platform: RLSFilterPlatform,
+    cache: CatalogCompileCache
+): RLSFilterEnforcementLayer {
+    const entityPerms = permissions.filter(p => UUIDsEqual(p.EntityID, entity.ID));
+    let effectiveLayer: RLSFilterEnforcementLayer = 'Native';
+
+    for (const operation of ALL_RLS_OPERATIONS) {
+        let opLayer: RLSFilterEnforcementLayer = 'Native';
+        let opHasValidFilter = false;
+        const seenFilterIds = new Set<string>();
+
+        for (const perm of entityPerms) {
+            if (!isOperationFlagSet(perm, operation) || isDenyPermission(perm)) {
+                continue;
+            }
+            const filterId = getOperationFilterID(perm, operation);
+            if (!filterId) {
+                continue;
+            }
+            const normFilterId = NormalizeUUID(filterId);
+            if (seenFilterIds.has(normFilterId)) {
+                continue;
+            }
+            seenFilterIds.add(normFilterId);
+
+            const filter = findFilterById(filtersById, filterId);
+            if (!filter) {
+                opLayer = 'Application';
+                continue;
+            }
+            opHasValidFilter = true;
+            const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, platform);
+            const classification = classifyFilterCached(rawSQL, platform, entitySchema, catalog, cache);
+            opLayer = MostRestrictiveRLSLayer(opLayer, classification.Layer);
+            if (opLayer === 'Application') {
+                break;
+            }
+        }
+
+        if (opHasValidFilter) {
+            effectiveLayer = MostRestrictiveRLSLayer(effectiveLayer, opLayer);
+            if (effectiveLayer === 'Application') {
+                return 'Application';
+            }
+        }
+    }
+
+    return effectiveLayer;
+}
+
 /**
  * Startup validation helper (S5): checks all configured RLS rollout entities at server startup and
  * logs a warning whenever an enabled entity (especially `EntityOverrides['...'] = 'on'`) has an
@@ -1091,16 +1579,44 @@ export function ValidateRLSRolloutAtStartup(
         return [];
     }
 
-    const catalog = BuildRLSFilterCatalogFromMetadata(entities);
-    const filtersById = new Map<string, RowLevelSecurityFilterInfo>();
-    for (const f of filters) {
-        filtersById.set(NormalizeUUID(f.ID), f);
-    }
+    let catalog: RLSFilterCatalog | null = null;
+    let cache: CatalogCompileCache | null = null;
+    let filtersById: Map<string, RowLevelSecurityFilterInfo> | null = null;
 
     const warnings: string[] = [];
     for (const entity of entities) {
-        const rules = CompileRLSEntityEnforcementRules(entity, entity.Permissions ?? [], filtersById, catalog, platform, entities);
-        const decision = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES, rules.EffectiveLayer);
+        // Pre-check rollout eligibility (and bootstrap-entity guard) before classifying filters:
+        // disabled entities cannot produce an Application-layer warning, so skipping them avoids
+        // parsing hundreds of non-enforced entities on every startup and metadata refresh.
+        const preDecision = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES);
+        if (!preDecision.Enabled) {
+            if (preDecision.Warning) {
+                warnings.push(preDecision.Warning);
+                warnFn(preDecision.Warning);
+            }
+            continue;
+        }
+
+        if (!catalog) {
+            catalog = BuildRLSFilterCatalogFromMetadata(entities);
+            cache = getCatalogCompileCache(catalog);
+            filtersById = new Map<string, RowLevelSecurityFilterInfo>();
+            for (const f of filters) {
+                filtersById.set(NormalizeUUID(f.ID), f);
+            }
+        }
+
+        const entitySchema = getOrBuildEntitySchema(entity, catalog, cache!);
+        const effectiveLayer = computeEntityEffectiveRLSLayer(
+            entity,
+            entity.Permissions ?? [],
+            filtersById!,
+            entitySchema,
+            catalog,
+            platform,
+            cache!
+        );
+        const decision = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES, effectiveLayer);
         if (decision.Warning) {
             warnings.push(decision.Warning);
             warnFn(decision.Warning);
@@ -1123,16 +1639,15 @@ export function CompileRLSEntityEnforcementRules(
     allEntities?: readonly EntityInfo[],
     extraDependentViews?: readonly RLSDependentViewRef[]
 ): RLSEntityEnforcementRules {
-    const entitySchema =
-        catalog.Entities.find(ce => ce.EntityName.toLowerCase() === entity.Name.toLowerCase()) ??
-        BuildRLSFilterEntitySchema(entity);
+    const cache = getCatalogCompileCache(catalog);
+    const entitySchema = getOrBuildEntitySchema(entity, catalog, cache);
 
     const entityPerms = permissions.filter(p => UUIDsEqual(p.EntityID, entity.ID));
     const operations: Record<RLSOperationType, RLSOperationEnforcementRule> = {
-        Read: compileOperationRule('Read', entityPerms, filtersById, entitySchema, catalog, platform),
-        Create: compileOperationRule('Create', entityPerms, filtersById, entitySchema, catalog, platform),
-        Update: compileOperationRule('Update', entityPerms, filtersById, entitySchema, catalog, platform),
-        Delete: compileOperationRule('Delete', entityPerms, filtersById, entitySchema, catalog, platform),
+        Read: compileOperationRule('Read', entityPerms, filtersById, entitySchema, catalog, platform, cache),
+        Create: compileOperationRule('Create', entityPerms, filtersById, entitySchema, catalog, platform, cache),
+        Update: compileOperationRule('Update', entityPerms, filtersById, entitySchema, catalog, platform, cache),
+        Delete: compileOperationRule('Delete', entityPerms, filtersById, entitySchema, catalog, platform, cache),
     };
 
     // Detect N-hop mutual policy cycles (e.g. Conversation <-> ConversationDetail <-> ConversationDetailRating)
@@ -1140,7 +1655,7 @@ export function CompileRLSEntityEnforcementRules(
     // `infinite recursion detected in policy for relation ...`, while non-cyclic cross-table
     // references remain inline policies (preserving fail-closed cross-table intersection).
     if (platform === 'postgresql' && allEntities && allEntities.length > 0) {
-        applyCrossEntityCycleHelpers(entity, operations, filtersById, catalog, allEntities);
+        applyCrossEntityCycleHelpers(entity, operations, filtersById, catalog, allEntities, cache);
     }
 
     const opList = ALL_RLS_OPERATIONS.map(op => operations[op]);
@@ -1151,7 +1666,16 @@ export function CompileRLSEntityEnforcementRules(
     const appLayerOnlyOps: RLSOperationType[] = [];
     const baseColsUsed = new Set<string>();
     const parentJoins = new Set<string>();
-    const indexMap = new Map<string, { SchemaName: string; TableName: string; Columns: Set<string>; Reason: string }>();
+    const indexMap = new Map<
+        string,
+        {
+            SchemaName: string;
+            TableName: string;
+            Columns: Set<string>;
+            HighPriorityColumns: Set<string>;
+            Reason: string;
+        }
+    >();
     let requiresSelfRefHelper = false;
 
     for (const op of opList) {
@@ -1193,9 +1717,18 @@ export function CompileRLSEntityEnforcementRules(
                         SchemaName: idx.SchemaName,
                         TableName: idx.TableName,
                         Columns: new Set<string>(),
+                        HighPriorityColumns: new Set<string>(),
                         Reason: idx.Reason,
                     };
                     indexMap.set(key, entry);
+                }
+                // Preserve any column that SQLParser explicitly elevated to leading position via
+                // HighPriorityColumns ahead of default selectivity order (e.g. correlated join keys).
+                if (indexableCols.length > 1) {
+                    const defaultLead = OrderRLSIndexColumnsBySelectivity(indexableCols)[0]?.toLowerCase();
+                    if (defaultLead && indexableCols[0].toLowerCase() !== defaultLead) {
+                        entry.HighPriorityColumns.add(indexableCols[0].toLowerCase());
+                    }
                 }
                 for (const col of indexableCols) {
                     entry.Columns.add(col);
@@ -1213,7 +1746,10 @@ export function CompileRLSEntityEnforcementRules(
         .map(entry => ({
             SchemaName: entry.SchemaName,
             TableName: entry.TableName,
-            Columns: [...entry.Columns].sort((a, b) => a.localeCompare(b)),
+            Columns: OrderRLSIndexColumnsBySelectivity(
+                [...entry.Columns],
+                entry.HighPriorityColumns.size > 0 ? entry.HighPriorityColumns : undefined
+            ),
             Reason: entry.Reason,
         }))
         .sort((a, b) => `${a.SchemaName}.${a.TableName}`.localeCompare(`${b.SchemaName}.${b.TableName}`));
@@ -1274,7 +1810,7 @@ export function GenerateEntityRLSEnforcementPlan(
     const rollout = EvaluateRLSEntityRollout(entity, rolloutConfig, SENSITIVE_RLS_ENTITY_NAMES, rules.EffectiveLayer);
     const ruleHash = ComputeRLSEntityRuleHash(rules, options?.BypassRoleName ?? DEFAULT_RLS_BYPASS_ROLE);
 
-    if (!rollout.Enabled) {
+    if (!rollout.Enabled || IsRLSHelperViewSourceEntity(entity.Name)) {
         return {
             EntityName: entity.Name,
             Platform: platform,
@@ -1287,6 +1823,7 @@ export function GenerateEntityRLSEnforcementPlan(
             IndexDDL: '',
             RuleHash: ruleHash,
             Rules: rules,
+            ...(rollout.Warning ? { Warning: rollout.Warning } : {}),
         };
     }
 
@@ -1350,9 +1887,14 @@ export function GenerateEntityRLSEnforcementPlan(
         };
     }
 
+    const resolvedOptions: RLSEnforcementDDLOptions = {
+        ...options,
+        ...(options?.AllEntities ?? allEntities ? { AllEntities: options?.AllEntities ?? allEntities } : {}),
+    };
+
     if (hasNativeOpsToEnforce) {
         const nativeDDL = driver.GenerateNativeEnforcement(entity, rules, {
-            ...options,
+            ...resolvedOptions,
             NativeOperations: rules.NativeOperations,
             RuleHash: ruleHash,
         });
@@ -1363,7 +1905,7 @@ export function GenerateEntityRLSEnforcementPlan(
 
     if (needsReadViewWrapper) {
         const viewDDL = driver.GenerateViewWrapper(entity, rules, {
-            ...options,
+            ...resolvedOptions,
             KeepNativeWritePolicies: hasNativeOpsToEnforce,
             RuleHash: ruleHash,
         });
@@ -1481,12 +2023,72 @@ function isDenyPermission(perm: EntityPermissionInfo): boolean {
  * Non-cyclic cross-table references (e.g. `A -> B` where `B` cannot reach `A`) are intentionally
  * left with `RequiresSelfReferenceHelper = false` so PostgreSQL keeps them as inline policies.
  */
+function getOrBuildPgReadCycleGraph(
+    filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
+    catalog: RLSFilterCatalog,
+    allEntities: readonly EntityInfo[],
+    cache: CatalogCompileCache
+): {
+    readonly Lookup: ReadonlyMap<string, string>;
+    readonly ReadGraph: ReadonlyMap<string, ReadonlySet<string>>;
+} {
+    let byFilters = cache.PgCycleGraphByEntities.get(allEntities);
+    if (!byFilters) {
+        byFilters = new WeakMap();
+        cache.PgCycleGraphByEntities.set(allEntities, byFilters);
+    }
+    const existing = byFilters.get(filtersById);
+    if (existing) {
+        return existing;
+    }
+
+    const defaultSchema = catalog.DefaultSchema ?? '__mj';
+    const lookup = buildObjectToTableKeyMap(allEntities, defaultSchema);
+    const readGraph = new Map<string, Set<string>>();
+
+    for (const other of allEntities) {
+        const otherKey = canonicalTableKey(other.SchemaName, other.BaseTable, defaultSchema);
+        if (!otherKey) {
+            continue;
+        }
+        const readFilterIds = new Set<string>();
+        for (const perm of other.Permissions ?? []) {
+            if (!isDenyPermission(perm) && perm.CanRead && perm.ReadRLSFilterID) {
+                readFilterIds.add(NormalizeUUID(perm.ReadRLSFilterID));
+            }
+        }
+        if (readFilterIds.size === 0) {
+            continue;
+        }
+        const otherSchema = getOrBuildEntitySchema(other, catalog, cache);
+        let edges = readGraph.get(otherKey);
+        if (!edges) {
+            edges = new Set<string>();
+            readGraph.set(otherKey, edges);
+        }
+        for (const filterId of readFilterIds) {
+            const filter = findFilterById(filtersById, filterId);
+            if (!filter) {
+                continue;
+            }
+            const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, 'postgresql');
+            const classification = classifyFilterCached(rawSQL, 'postgresql', otherSchema, catalog, cache);
+            collectReferencedTableKeys(classification, lookup, defaultSchema, edges);
+        }
+    }
+
+    const built = { Lookup: lookup, ReadGraph: readGraph };
+    byFilters.set(filtersById, built);
+    return built;
+}
+
 function applyCrossEntityCycleHelpers(
     entity: EntityInfo,
     operations: Record<RLSOperationType, RLSOperationEnforcementRule>,
     filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
     catalog: RLSFilterCatalog,
-    allEntities: readonly EntityInfo[]
+    allEntities: readonly EntityInfo[],
+    cache: CatalogCompileCache
 ): void {
     const defaultSchema = catalog.DefaultSchema ?? '__mj';
     const targetTableKey = canonicalTableKey(entity.SchemaName, entity.BaseTable, defaultSchema);
@@ -1494,9 +2096,27 @@ function applyCrossEntityCycleHelpers(
         return;
     }
 
-    // Only build the cross-entity graph if at least one operation on `entity` references another table
-    // and isn't already marked for a self-reference helper.
-    const lookup = buildObjectToTableKeyMap(allEntities, defaultSchema);
+    // Only build/consult the cross-entity graph if at least one operation on `entity` references
+    // another table and isn't already marked for a self-reference helper.
+    const hasCandidateRule = ALL_RLS_OPERATIONS.some((op) => {
+        const rule = operations[op];
+        return !rule.RequiresSelfReferenceHelper && rule.FilteredRoles.length > 0;
+    });
+    if (!hasCandidateRule) {
+        return;
+    }
+
+    // Build lookup + outgoing Read-policy edges once per (catalog, allEntities, filtersById) batch
+    // instead of re-classifying every entity's filters O(N^2) times across all 600+ entities.
+    // `canReachTargetTable` stops immediately upon encountering `targetTableKey` without ever
+    // traversing outgoing edges from `targetTableKey`, so sharing `readGraph` is exact.
+    const { Lookup: lookup, ReadGraph: readGraph } = getOrBuildPgReadCycleGraph(
+        filtersById,
+        catalog,
+        allEntities,
+        cache
+    );
+
     const opDirectTargets = new Map<RLSOperationType, Set<string>>();
     let anyCandidateOp = false;
     for (const op of ALL_RLS_OPERATIONS) {
@@ -1515,49 +2135,6 @@ function applyCrossEntityCycleHelpers(
     }
     if (!anyCandidateOp) {
         return;
-    }
-
-    // Build outgoing `Read`-policy edges for every entity in `allEntities` that has at least one Read RLS filter.
-    const readGraph = new Map<string, Set<string>>();
-    const ownReadTargets = new Set<string>();
-    for (const clause of operations.Read.FilteredRoles) {
-        collectReferencedTableKeys(clause.Classification, lookup, defaultSchema, ownReadTargets);
-    }
-    if (ownReadTargets.size > 0) {
-        readGraph.set(targetTableKey, ownReadTargets);
-    }
-
-    for (const other of allEntities) {
-        const otherKey = canonicalTableKey(other.SchemaName, other.BaseTable, defaultSchema);
-        if (!otherKey || otherKey === targetTableKey) {
-            continue;
-        }
-        const readFilterIds = new Set<string>();
-        for (const perm of other.Permissions ?? []) {
-            if (!isDenyPermission(perm) && perm.CanRead && perm.ReadRLSFilterID) {
-                readFilterIds.add(NormalizeUUID(perm.ReadRLSFilterID));
-            }
-        }
-        if (readFilterIds.size === 0) {
-            continue;
-        }
-        const otherSchema =
-            catalog.Entities.find(ce => ce.EntityName.toLowerCase() === other.Name.toLowerCase()) ??
-            BuildRLSFilterEntitySchema(other);
-        let edges = readGraph.get(otherKey);
-        if (!edges) {
-            edges = new Set<string>();
-            readGraph.set(otherKey, edges);
-        }
-        for (const filterId of readFilterIds) {
-            const filter = findFilterById(filtersById, filterId);
-            if (!filter) {
-                continue;
-            }
-            const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, 'postgresql');
-            const classification = ClassifyRowLevelSecurityFilterForPlatform(rawSQL, 'postgresql', otherSchema, catalog);
-            collectReferencedTableKeys(classification, lookup, defaultSchema, edges);
-        }
     }
 
     // For each candidate operation on `entity`, BFS from its direct targets over `readGraph`.
@@ -1688,7 +2265,8 @@ function compileOperationRule(
     filtersById: ReadonlyMap<string, RowLevelSecurityFilterInfo>,
     entitySchema: RLSFilterEntitySchema,
     catalog: RLSFilterCatalog,
-    platform: RLSFilterPlatform
+    platform: RLSFilterPlatform,
+    cache: CatalogCompileCache
 ): RLSOperationEnforcementRule {
     const deniedRoleMap = new Map<string, string>();
     const exemptRoleMap = new Map<string, string>();
@@ -1729,18 +2307,14 @@ function compileOperationRule(
         }
 
         const rawSQL = GetEffectiveRLSFilterTextForPlatform(filter, platform);
-        const classification = ClassifyRowLevelSecurityFilterForPlatform(rawSQL, platform, entitySchema, catalog);
+        const classification = classifyFilterCached(rawSQL, platform, entitySchema, catalog, cache);
         effectiveLayer = MostRestrictiveRLSLayer(effectiveLayer, classification.Layer);
         if (classification.RequiresSelfReferenceHelper) {
             requiresSelfRefHelper = true;
         }
 
-        const nativeRewritten = RewriteFilterForNativeEnforcement(rawSQL, platform, entitySchema, catalog, {
-            PreserveViews: false,
-        });
-        const viewRewritten = RewriteFilterForNativeEnforcement(rawSQL, platform, entitySchema, catalog, {
-            PreserveViews: true,
-        });
+        const nativeRewritten = rewriteFilterCached(rawSQL, platform, entitySchema, catalog, false, cache);
+        const viewRewritten = rewriteFilterCached(rawSQL, platform, entitySchema, catalog, true, cache);
 
         filteredRoles.push({
             RoleID: roleId,
@@ -1887,7 +2461,7 @@ function mergePlatformClassifications(
             .map(e => ({
                 SchemaName: e.SchemaName,
                 TableName: e.TableName,
-                Columns: [...e.Columns].sort((a, b) => a.localeCompare(b)),
+                Columns: OrderRLSIndexColumnsBySelectivity([...e.Columns]),
                 Reason: e.Reason,
             }))
             .sort((a, b) => `${a.SchemaName}.${a.TableName}`.localeCompare(`${b.SchemaName}.${b.TableName}`)),

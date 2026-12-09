@@ -1921,7 +1921,13 @@ export class EntityFieldInfo extends BaseInfo {
 
     /**
      * True for fields that must remain readable regardless of any permission record:
-     * primary keys (hard or soft) and `__mj_` system columns.
+     * primary keys (hard or soft) and infrastructure `__mj_` system columns (such as
+     * `__mj_CreatedAt`, `__mj_UpdatedAt`, and `__mj_DeletedAt`).
+     *
+     * CodeGen-managed user-audit columns (`__mj_CreatedByUserID`, `__mj_UpdatedByUserID`) and
+     * their base-view joined name columns (`__mj_CreatedByUser`, `__mj_UpdatedByUser`) are
+     * explicitly EXCLUDED so administrators can restrict actor visibility via field-level
+     * security — save/cache plumbing does not depend on them.
      *
      * Stripping a primary key from a result breaks entity load, {@link CompositeKey}
      * construction, relationship resolution, and cache fingerprinting — the failure surfaces
@@ -1930,7 +1936,22 @@ export class EntityFieldInfo extends BaseInfo {
      * a primary key out of a result set.
      */
     public get IsUnrestrictableField(): boolean {
-        return this.IsPrimaryKey === true || this.IsSoftPrimaryKey === true || (this.Name ?? '').startsWith('__mj_');
+        if (this.IsPrimaryKey === true || this.IsSoftPrimaryKey === true) {
+            return true;
+        }
+        const normalized = (this.Name ?? '').trim().toLowerCase();
+        if (!normalized.startsWith('__mj_')) {
+            return false;
+        }
+        if (
+            normalized === EntityInfo.CreatedByUserIDFieldName.toLowerCase() ||
+            normalized === EntityInfo.UpdatedByUserIDFieldName.toLowerCase() ||
+            normalized === EntityInfo.CreatedByUserFieldName.toLowerCase() ||
+            normalized === EntityInfo.UpdatedByUserFieldName.toLowerCase()
+        ) {
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -2578,7 +2599,8 @@ export class EntityFieldInfo extends BaseInfo {
         // truly read-only virtual fields like joined display names (AllowUpdateAPI=0).
         return !this.AllowUpdateAPI ||
                this.IsPrimaryKey ||
-               this.IsSpecialDateField;
+               this.IsSpecialDateField ||
+               this.IsSpecialUserAuditField;
     }
 
     /**
@@ -2628,8 +2650,39 @@ export class EntityFieldInfo extends BaseInfo {
     private _isCreatedAtFieldCache: boolean | undefined = undefined;
     private _isUpdatedAtFieldCache: boolean | undefined = undefined;
     private _isDeletedAtFieldCache: boolean | undefined = undefined;
+    private _isCreatedByUserIDFieldCache: boolean | undefined = undefined;
+    private _isUpdatedByUserIDFieldCache: boolean | undefined = undefined;
     private _isUniqueIdentifierCache: boolean | undefined = undefined;
     private _fixedWidthColumnCache: boolean | undefined = undefined;
+
+    /**
+     * Returns true if the field is one of the special reserved MJ user-audit fields
+     * (`__mj_CreatedByUserID` or `__mj_UpdatedByUserID`) managed by CodeGen and populated
+     * from the database session context (`mj.user_id`).
+     */
+    get IsSpecialUserAuditField(): boolean {
+        return this.IsCreatedByUserIDField || this.IsUpdatedByUserIDField;
+    }
+
+    /**
+     * Returns true if the field is the reserved `__mj_CreatedByUserID` field populated from
+     * database session context on record creation.
+     */
+    get IsCreatedByUserIDField(): boolean {
+        if (this._isCreatedByUserIDFieldCache !== undefined) return this._isCreatedByUserIDFieldCache;
+        this._isCreatedByUserIDFieldCache = this.Name.trim().toLowerCase() === EntityInfo.CreatedByUserIDFieldName.trim().toLowerCase();
+        return this._isCreatedByUserIDFieldCache;
+    }
+
+    /**
+     * Returns true if the field is the reserved `__mj_UpdatedByUserID` field populated from
+     * database session context on record creation and update.
+     */
+    get IsUpdatedByUserIDField(): boolean {
+        if (this._isUpdatedByUserIDFieldCache !== undefined) return this._isUpdatedByUserIDFieldCache;
+        this._isUpdatedByUserIDFieldCache = this.Name.trim().toLowerCase() === EntityInfo.UpdatedByUserIDFieldName.trim().toLowerCase();
+        return this._isUpdatedByUserIDFieldCache;
+    }
 
     /**
      * Returns true if the field is the CreatedAt field, a special field that is used to track the creation date of a record. This is only used when the entity has TrackRecordChanges=1
@@ -2728,9 +2781,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (!this._owningEntity) {
             return false;
         }
-        return this._owningEntity.Indexes.some(
-            (idx) => idx.IsActive && idx.KeyFields.some((f) => this.matchesIndexField(f)),
-        );
+        return this._owningEntity.IsFieldIndexed(this);
     }
 
     /**
@@ -2742,13 +2793,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (!this._owningEntity) {
             return false;
         }
-        return this._owningEntity.Indexes.some((idx) => {
-            if (!idx.IsActive) {
-                return false;
-            }
-            const leading = idx.KeyFields[0];
-            return leading != null && this.matchesIndexField(leading);
-        });
+        return this._owningEntity.IsFieldLeadingIndexColumn(this);
     }
 
     /**
@@ -2838,6 +2883,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (this.IsVirtual) return false;
         if (this.IsComputed) return false;
         if (this.IsSpecialDateField) return false;
+        if (this.IsSpecialUserAuditField) return false;
         if (this.IsPrimaryKey) {
             return isUpdate || !this.AutoIncrement;
         }
@@ -2857,6 +2903,7 @@ export class EntityFieldInfo extends BaseInfo {
         const name: string = this.Name.toLowerCase().trim(); 
 
         return this.IsSpecialDateField ||
+               this.IsSpecialUserAuditField ||
                this.IsPrimaryKey ||
                this.AutoIncrement === true ||
                this.IsVirtual === true ||
@@ -3328,6 +3375,14 @@ const ENTITY_CONFIGURABLE_AT_CREATION_ATTRIBUTES = [
 /** One of the entity flags in {@link EntityInfo.ConfigurableAtCreationAttributes}. */
 export type EntityConfigurableAtCreationAttribute = typeof ENTITY_CONFIGURABLE_AT_CREATION_ATTRIBUTES[number];
 
+/**
+ * Record access governance model declared on `MJ: Entities.RecordAccessModel`.
+ * - `'Catalog'`: zero `ReadRLSFilterID` rows on active `Allow` `EntityPermission`s; governed by entity-level RBAC.
+ * - `'LegacyRowFilter'`: has at least one `ReadRLSFilterID` on an `Allow` `EntityPermission` without adopting `RecordAccessGrant`.
+ * - `'RecordGrant'`: governs record access natively via `__mj.RecordAccessGrant` (+ optional `Containment` closure).
+ */
+export type EntityRecordAccessModel = 'Catalog' | 'LegacyRowFilter' | 'RecordGrant';
+
 export class EntityInfo extends BaseInfo {
     /**
      * Unique identifier for the entity
@@ -3718,6 +3773,16 @@ export class EntityInfo extends BaseInfo {
      */
     AllowDirectSQLDelete: boolean = false
     /**
+     * Default-OFF opt-in flag indicating whether this entity's fields may be targeted by
+     * install-wide or Open App records in `MJ: Metadata Overrides`.
+     *
+     * Always defaults to `false` (fail-closed) on every existing and newly created entity.
+     * Even when `true`, the compiled server-side security backstop
+     * (`METADATA_OVERRIDE_DENYLISTED_ENTITIES` and `METADATA_OVERRIDE_EXCLUDED_FIELDS`)
+     * always takes precedence.
+     */
+    AllowMetadataOverrides: boolean = false
+    /**
      * If true, uses a custom resolver for GraphQL operations instead of standard CRUD
      */
     CustomResolverAPI: boolean = false
@@ -3990,16 +4055,34 @@ export class EntityInfo extends BaseInfo {
     /**
      * Controls which columns a save operation (`spCreate` / `spUpdate`) returns from the database
      * for this entity. Defaults to `'full'` when `Configuration.SaveReturnMode` is omitted or not
-     * `'datestamps_only'`.
+     * `'datestamps_only'` / `'datestamps_only_on_update'`.
      */
     get SaveReturnMode(): EntitySaveReturnMode {
-        return this.ConfigurationObject?.SaveReturnMode === 'datestamps_only' ? 'datestamps_only' : 'full';
+        const mode = this.ConfigurationObject?.SaveReturnMode;
+        if (mode === 'datestamps_only' || mode === 'datestamps_only_on_update') {
+            return mode;
+        }
+        return 'full';
+    }
+
+    /**
+     * Returns true when this entity's base table includes active CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and/or `__mj_UpdatedByUserID`). Returns `false` when the entity
+     * explicitly opts out via `Entity.Configuration.TrackUserAuditColumns === false` even if
+     * historical columns remain on the table.
+     */
+    get HasUserAuditFields(): boolean {
+        if (this.ConfigurationObject?.TrackUserAuditColumns === false) {
+            return false;
+        }
+        return this.Fields.some(f => !f.IsVirtual && f.IsSpecialUserAuditField);
     }
 
     /**
      * Returns the ordered list of base-table fields returned by a `'datestamps_only'` save:
-     * the entity's primary key field(s), followed by `__mj_CreatedAt` and `__mj_UpdatedAt`
-     * when those columns exist on the entity's base table.
+     * the entity's primary key field(s), followed by `__mj_CreatedAt`, `__mj_UpdatedAt`,
+     * `__mj_CreatedByUserID`, and `__mj_UpdatedByUserID` when those columns exist on the
+     * entity's base table.
      */
     get DatestampReturnFields(): EntityFieldInfo[] {
         const result: EntityFieldInfo[] = [...this.PrimaryKeys];
@@ -4012,6 +4095,14 @@ export class EntityInfo extends BaseInfo {
             f => !f.IsVirtual && f.IsUpdatedAtField && !pkNames.has(f.Name.trim().toLowerCase()),
         );
         if (updatedAt) result.push(updatedAt);
+        const createdByUserID = this.Fields.find(
+            f => !f.IsVirtual && f.IsCreatedByUserIDField && !pkNames.has(f.Name.trim().toLowerCase()),
+        );
+        if (createdByUserID) result.push(createdByUserID);
+        const updatedByUserID = this.Fields.find(
+            f => !f.IsVirtual && f.IsUpdatedByUserIDField && !pkNames.has(f.Name.trim().toLowerCase()),
+        );
+        if (updatedByUserID) result.push(updatedByUserID);
         return result;
     }
 
@@ -4221,6 +4312,17 @@ export class EntityInfo extends BaseInfo {
     */
     Status: 'Active' | 'Deprecated' | 'Disabled' = 'Active';
 
+    /**
+     * Three-state record-level access governance model (`'Catalog' | 'LegacyRowFilter' | 'RecordGrant'`).
+     * Invariant: an entity with any active `ReadRLSFilterID` is never `'Catalog'`.
+     */
+    RecordAccessModel: EntityRecordAccessModel = 'Catalog';
+
+    /**
+     * When `true`, same-entity `Containment` edges exist in `__mj.RecordHierarchyClosure` for this entity.
+     */
+    HasContainmentClosure: boolean = false;
+
 
 
     // virtual fields - returned by the database VIEW
@@ -4244,7 +4346,15 @@ export class EntityInfo extends BaseInfo {
     private _fieldCategories: Record<string, FieldCategoryInfo> | null = null
     private _organicKeys: EntityOrganicKeyInfo[] = []
     private _uniqueKeySets: EntityUniqueKeyInfo[] = []
-    private _indexes: EntityIndexInfo[] = []
+    // Named without matching `Indexes` getter name so `BaseInfo.toJSON()` does NOT serialize
+    // lazily-loaded index metadata into browser local metadata snapshots (#7118 Item 8).
+    private _loadedIndexes: EntityIndexInfo[] = []
+    private _activeIndexFieldLookup: {
+        indexedIds: Set<string>;
+        indexedNames: Set<string>;
+        leadingIds: Set<string>;
+        leadingNames: Set<string>;
+    } | null = null;
     private _alternateBaseViews: EntityAlternateBaseViewInfo[] = []
 
     /**
@@ -5058,7 +5168,7 @@ export class EntityInfo extends BaseInfo {
      * @returns {EntityIndexInfo[]} Array of index definitions
      */
     get Indexes(): EntityIndexInfo[] {
-        return this._indexes;
+        return this._loadedIndexes;
     }
 
     /**
@@ -5066,7 +5176,7 @@ export class EntityInfo extends BaseInfo {
      * @returns {EntityIndexInfo[]} Array of active index definitions
      */
     get ActiveIndexes(): EntityIndexInfo[] {
-        return this._indexes.filter(idx => idx.IsActive);
+        return this._loadedIndexes.filter(idx => idx.IsActive);
     }
 
     /**
@@ -5074,7 +5184,76 @@ export class EntityInfo extends BaseInfo {
      * `ProviderBase.EnsureEntityIndexesLoaded` to hydrate indexes lazily after initial metadata boot.
      */
     public SetIndexes(indexes: EntityIndexInfo[]): void {
-        this._indexes = [...indexes].sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+        this._loadedIndexes = [...indexes].sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+        this._activeIndexFieldLookup = null;
+    }
+
+    /**
+     * Lazily builds and caches O(1) lookup sets of indexed / leading-index columns across
+     * all Active indexes on this entity (#7118 Item 11). Invalidated by {@link SetIndexes}.
+     */
+    private getActiveIndexFieldLookup(): {
+        indexedIds: Set<string>;
+        indexedNames: Set<string>;
+        leadingIds: Set<string>;
+        leadingNames: Set<string>;
+    } {
+        if (this._activeIndexFieldLookup) {
+            return this._activeIndexFieldLookup;
+        }
+        const indexedIds = new Set<string>();
+        const indexedNames = new Set<string>();
+        const leadingIds = new Set<string>();
+        const leadingNames = new Set<string>();
+
+        for (const idx of this._loadedIndexes) {
+            if (!idx.IsActive) {
+                continue;
+            }
+            const keyFields = idx.KeyFields;
+            for (let i = 0; i < keyFields.length; i++) {
+                const kf = keyFields[i];
+                if (kf.IsExpression) {
+                    continue;
+                }
+                const normId = kf.EntityFieldID ? NormalizeUUID(kf.EntityFieldID) : null;
+                const normName = kf.EntityField ? kf.EntityField.trim().toLowerCase() : null;
+                if (normId) {
+                    indexedIds.add(normId);
+                    if (i === 0) leadingIds.add(normId);
+                }
+                if (normName) {
+                    indexedNames.add(normName);
+                    if (i === 0) leadingNames.add(normName);
+                }
+            }
+        }
+        this._activeIndexFieldLookup = { indexedIds, indexedNames, leadingIds, leadingNames };
+        return this._activeIndexFieldLookup;
+    }
+
+    /** O(1) cached check used by {@link EntityFieldInfo.IsIndexed}. */
+    public IsFieldIndexed(field: EntityFieldInfo): boolean {
+        const lookup = this.getActiveIndexFieldLookup();
+        if (field.ID && lookup.indexedIds.has(NormalizeUUID(field.ID))) {
+            return true;
+        }
+        if (field.Name && lookup.indexedNames.has(field.Name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
+    }
+
+    /** O(1) cached check used by {@link EntityFieldInfo.IsLeadingIndexColumn}. */
+    public IsFieldLeadingIndexColumn(field: EntityFieldInfo): boolean {
+        const lookup = this.getActiveIndexFieldLookup();
+        if (field.ID && lookup.leadingIds.has(NormalizeUUID(field.ID))) {
+            return true;
+        }
+        if (field.Name && lookup.leadingNames.has(field.Name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -5164,6 +5343,10 @@ export class EntityInfo extends BaseInfo {
     private static __createdAtFieldName = '__mj_CreatedAt';
     private static __updatedAtFieldName = '__mj_UpdatedAt';
     private static __deletedAtFieldName = '__mj_DeletedAt';
+    private static __createdByUserIDFieldName = '__mj_CreatedByUserID';
+    private static __updatedByUserIDFieldName = '__mj_UpdatedByUserID';
+    private static __createdByUserFieldName = '__mj_CreatedByUser';
+    private static __updatedByUserFieldName = '__mj_UpdatedByUser';
     /**
      * Returns the name of the special reserved field that is used to store the CreatedAt timestamp across all of MJ. This is only used when an entity has TrackRecordChanges turned on
      */
@@ -5181,6 +5364,30 @@ export class EntityInfo extends BaseInfo {
      */
     public static get DeletedAtFieldName(): string {
         return EntityInfo.__deletedAtFieldName;
+    }
+    /**
+     * Returns the name of the special reserved field that stores the creating User's ID when CodeGen user-audit tracking is enabled on the entity.
+     */
+    public static get CreatedByUserIDFieldName(): string {
+        return EntityInfo.__createdByUserIDFieldName;
+    }
+    /**
+     * Returns the name of the special reserved field that stores the last-updating User's ID when CodeGen user-audit tracking is enabled on the entity.
+     */
+    public static get UpdatedByUserIDFieldName(): string {
+        return EntityInfo.__updatedByUserIDFieldName;
+    }
+    /**
+     * Returns the base-view joined display-name field name paired with `__mj_CreatedByUserID`.
+     */
+    public static get CreatedByUserFieldName(): string {
+        return EntityInfo.__createdByUserFieldName;
+    }
+    /**
+     * Returns the base-view joined display-name field name paired with `__mj_UpdatedByUserID`.
+     */
+    public static get UpdatedByUserFieldName(): string {
+        return EntityInfo.__updatedByUserFieldName;
     }
 
     /**
@@ -6443,15 +6650,16 @@ export class EntityInfo extends BaseInfo {
             }
 
             // copy the Entity Indexes, sorted by name so consumers see a stable order
-            this._indexes = [];
+            this._loadedIndexes = [];
+            this._activeIndexFieldLookup = null;
             const idx = initData.EntityIndexes || initData._Indexes || initData.Indexes;
             if (idx && Array.isArray(idx)) {
                 for (const item of idx) {
-                    this._indexes.push(item instanceof EntityIndexInfo
+                    this._loadedIndexes.push(item instanceof EntityIndexInfo
                         ? item
                         : new EntityIndexInfo(item as Record<string, unknown>));
                 }
-                this._indexes.sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+                this._loadedIndexes.sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
             }
 
             // copy the Alternate Base Views (sorted by Sequence, Name, ID, then linked via ParentID)

@@ -99,7 +99,7 @@ flowchart LR
 
 ## 4. Chief of Staff Agent: Core and Extensions
 
-> **Full Flagship Guide:** For the executive overview and complete Chief of Staff technical reference — including the durable Home Thread, inbound email/SMS routing, governed Field Suggestions, opt-in Work Surfaces, proactive `Research Agent` delegation, Strategic Plan divergence monitoring, and Native DB RLS — see the **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)**.
+> **Full Flagship Guide:** For the executive overview and complete Chief of Staff technical reference — including the durable Primary Thread, inbound email/SMS routing, governed Field Suggestions, opt-in Work Surfaces, proactive `Research Agent` delegation, Strategic Plan divergence monitoring, and Native DB RLS — see the **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)**.
 
 The **Chief of Staff** works on a plain MJ installation with no Open App. Everything it needs lives in **MJ Core**: the agent metadata (`metadata/agents/.chief-of-staff-agent.json`), the **User Policy Engine** (`@memberjunction/ai-agents` + `@memberjunction/ai-core-plus`), the **Chief of Staff Core Actions** (`@memberjunction/core-actions`), the **Calendar / Free-Busy / Preflight Communication Verbs** (`@memberjunction/communication-types`, `@memberjunction/communication-ms-graph`, `@memberjunction/communication-gmail`), the **3-Tier Wake Gate** (`@memberjunction/scheduling-engine`) and the **Chief of Staff application** with its Overview, Approvals & Wakes and Governance pages (`@memberjunction/ng-dashboards`). Core knows nothing about any Open App's entities. Business data such as priorities, objectives and to-dos arrives through extensions.
 

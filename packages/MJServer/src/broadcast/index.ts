@@ -1,3 +1,4 @@
+export * from './broadcastExclusionRegistry.js';
 export * from './BaseCacheInvalidationBroadcastProvider.js';
 export * from './providers/SequencedRoleBucketBroadcastProvider.js';
 export * from './providers/RedisStreamBroadcastProvider.js';

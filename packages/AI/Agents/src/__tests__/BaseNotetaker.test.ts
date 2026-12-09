@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import nunjucks from 'nunjucks';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { IMetadataProvider, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { EncodeRecordingShard } from '@memberjunction/ai-core-plus';
@@ -5,6 +8,8 @@ import {
     BaseNotetaker,
     CreateDefaultNotetakerEnhancementAdapter,
     CreateDefaultNotetakerSttAdapter,
+    DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME,
+    IsSilentPcm16Wav,
     NotetakerPolicyError,
     RedactNotetakerEmails,
     RestoreNotetakerEmails,
@@ -26,7 +31,7 @@ const ARTIFACT_ID = '88888888-8888-4888-8888-888888888888';
 const ARTIFACT_TYPE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const SESSION_ENTITY_ID = '99999999-9999-4999-8999-999999999999';
 
-function makePcm16Wav(sampleRate: number, durationSec: number): Buffer {
+function makePcm16Wav(sampleRate: number, durationSec: number, amplitude: number = 2000): Buffer {
     const sampleCount = Math.floor(sampleRate * durationSec);
     const dataBytes = sampleCount * 2;
     const buf = Buffer.alloc(44 + dataBytes);
@@ -43,6 +48,12 @@ function makePcm16Wav(sampleRate: number, durationSec: number): Buffer {
     buf.writeUInt16LE(16, 34);
     buf.write('data', 36, 'ascii');
     buf.writeUInt32LE(dataBytes, 40);
+    if (amplitude > 0) {
+        for (let i = 0; i < sampleCount; i++) {
+            const sample = Math.round(amplitude * Math.sin((2 * Math.PI * 440 * i) / sampleRate));
+            buf.writeInt16LE(Math.max(-32768, Math.min(32767, sample)), 44 + i * 2);
+        }
+    }
     return buf;
 }
 
@@ -258,7 +269,7 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
             Provider: provider,
             SpeechToText: sttMock,
             Enhancer: enhancerMock,
-            DecodeChannelShards: async () => ({ Wav: Buffer.from('RIFF....WAVE'), DurationMs: 8_500 }),
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1), DurationMs: 8_500 }),
             Now: () => new Date('2026-12-05T10:15:00Z'),
         });
 
@@ -554,6 +565,111 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         expect(deletedBlobs).toEqual(['notetaker/s1/audio.wav']);
         expect(sessionObj.AudioFileID).toBeNull();
         expect(fileObj.Delete).toHaveBeenCalledTimes(1);
+    });
+
+    it('F26: bounds DisclosurePostedAt and shard RecordedAt against server time and labels local Whisper STT runs as LocalServer even without diarization', async () => {
+        const provider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async () => ({
+                ID: SESSION_ID,
+                OwnerUserID: OWNER_ID,
+                Status: 'Recording',
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosurePostedAt: new Date('2026-12-05T10:00:00Z'),
+                Load: vi.fn().mockResolvedValue(true),
+                Save: vi.fn().mockResolvedValue(true),
+            })),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [
+                    {
+                        ID: TYPE_ID,
+                        Code: 'Standard',
+                        Name: 'Standard Notetaker',
+                        DriverClass: 'StandardNotetaker',
+                        EnhancementPromptID: null,
+                        DefaultConfigurationObject: null,
+                    },
+                ],
+            })),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const serverNow = new Date('2026-12-05T10:15:00Z');
+        const notetaker = new StandardNotetaker({
+            Provider: provider,
+            Now: () => serverNow,
+        });
+        const owner = makeUser(OWNER_ID, 'Alice');
+
+        // Future-dated DisclosurePostedAt (+2 hours) must be refused
+        await expect(
+            notetaker.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording started.',
+                    DisclosurePostedAt: new Date('2026-12-05T12:15:00Z'),
+                },
+                owner
+            )
+        ).rejects.toMatchObject({ Code: 'DISCLOSURE_REQUIRED' });
+
+        // Far-past backdated DisclosurePostedAt (1970) must be refused
+        await expect(
+            notetaker.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording started.',
+                    DisclosurePostedAt: new Date('1970-01-01T00:00:00Z'),
+                },
+                owner
+            )
+        ).rejects.toMatchObject({ Code: 'DISCLOSURE_REQUIRED' });
+
+        // Future-dated shard RecordedAt (+2 hours) must be refused
+        const shardBytes = EncodeRecordingShard({
+            ShardIndex: 0,
+            StartSample: 0,
+            SampleCount: 960,
+            PacketCount: 1,
+            Packets: [new Uint8Array([1, 2, 3, 4])],
+        });
+        await expect(
+            notetaker.IngestShard(
+                {
+                    SessionID: SESSION_ID,
+                    AudioChannel: 'Mic',
+                    ShardBytes: shardBytes,
+                    RecordedAt: new Date('2026-12-05T12:15:00Z'),
+                },
+                owner
+            )
+        ).rejects.toMatchObject({ Code: 'DISCLOSURE_REQUIRED' });
+
+        // CreateDefaultNotetakerSttAdapter must label LocalWhisperSpeechToText runs as LocalServer even when DiarizationMethod is 'None'
+        const localSttAdapter = CreateDefaultNotetakerSttAdapter(() => ({
+            RunSpeechToText: vi.fn(async () => ({
+                Success: true,
+                Transcript: 'Local mic transcript',
+                DurationSeconds: 2,
+                DiarizationMethod: 'None' as const,
+                DriverClass: 'LocalWhisperSpeechToText',
+                ExecutionTimeMS: 12,
+                SpeechResult: {
+                    success: true,
+                    content: 'Local mic transcript',
+                    DiarizationMethod: 'None' as const,
+                    ExecutionLocation: 'Local',
+                },
+            })),
+        }));
+        const sttRes = await localSttAdapter.TranscribeAudio({
+            AudioData: makePcm16Wav(16_000, 1),
+            FileName: 'mic.wav',
+            Diarize: false,
+            ContextUser: owner,
+        });
+        expect(sttRes.Success).toBe(true);
+        expect(sttRes.ExecutionLocation).toBe('LocalServer');
     });
 
     it('ADV-5: racing FinalizeAndTranscribe (Recording, retry-from-Failed, stale Transcribing reclaim) & GenerateEnhancedNotes use real three-way conflict semantics so exactly one caller wins', async () => {
@@ -884,5 +1000,621 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         expect(stuckTranscribing.FailedShardRetentionUntil).toBeInstanceOf(Date);
         expect(abandonedRecording.Status).toBe('Cancelled');
         expect(abandonedRecording.ShardsPurgedAt).toBeInstanceOf(Date);
+    });
+
+    it('F25: StartSession refuses unreadable HostEntityID/HostRecordID, SQL-injected HostRecordID, unreadable TemplateID, and invalid RecordingOffsetMs', async () => {
+        const hostEntityId = '99999999-9999-4999-8999-999999999999';
+        const hostRecordId = '88888888-8888-4888-8888-888888888888';
+        const privateTemplateId = '77777777-7777-4777-8777-777777777777';
+        const saveSpy = vi.fn().mockResolvedValue(true);
+
+        const provider = {
+            Entities: [
+                {
+                    ID: hostEntityId,
+                    Name: 'Confidential Meetings',
+                    PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', NeedsQuotes: true }],
+                    GetUserPermisions: () => ({ CanRead: true }),
+                },
+            ],
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Templates') {
+                    return { ID: privateTemplateId, Load: vi.fn().mockResolvedValue(false) };
+                }
+                if (entityName === 'MJ: Notetaker Sessions') {
+                    return {
+                        ID: SESSION_ID,
+                        OwnerUserID: OWNER_ID,
+                        Status: 'Recording',
+                        ScratchpadMarkdown: '',
+                        ScratchpadAnchorsJSONObject: [],
+                        Load: vi.fn().mockResolvedValue(true),
+                        Save: saveSpy,
+                    };
+                }
+                return { ID: 'x', Save: saveSpy };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Types') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: TYPE_ID, Code: 'Standard', Name: 'Standard', DriverClass: 'StandardNotetaker', DefaultConfigurationObject: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as unknown as IMetadataProvider;
+
+        const now = new Date('2026-12-06T12:00:00Z');
+        const nt = new StandardNotetaker({ Provider: provider, Now: () => now });
+        const caller = makeUser(OWNER_ID, 'Alice');
+
+        // 1) Unreadable HostRecordID refused before saving session
+        await expect(
+            nt.StartSession(
+                {
+                    HostEntityID: hostEntityId,
+                    HostRecordID: hostRecordId,
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                },
+                caller
+            )
+        ).rejects.toThrow(/cannot read the specified host record/i);
+        expect(saveSpy).not.toHaveBeenCalled();
+
+        // 2) Pipe-delimited SQL injection HostRecordID refused before RunView
+        await expect(
+            nt.StartSession(
+                {
+                    HostEntityID: hostEntityId,
+                    HostRecordID: "1=1 OR ID|'88888888-8888-4888-8888-888888888888'",
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                },
+                caller
+            )
+        ).rejects.toThrow(/primary key structure/i);
+
+        // 3) Unreadable TemplateID fails closed instead of falling back to input.TemplateID
+        await expect(
+            nt.StartSession(
+                {
+                    TemplateID: privateTemplateId,
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                },
+                caller
+            )
+        ).rejects.toThrow(/template was not found or is not accessible/i);
+
+        // 4) Non-finite RecordingOffsetMs rejected cleanly in AppendScratchpadAnchor
+        await expect(
+            nt.AppendScratchpadAnchor(
+                { SessionID: SESSION_ID, NoteLine: 'Note', RecordingOffsetMs: Number.NaN },
+                caller
+            )
+        ).rejects.toThrow(/RecordingOffsetMs/i);
+
+        // 5) Refused initial participant link MUST fail BEFORE session.Save() (no orphaned Recording session!)
+        saveSpy.mockClear();
+        await expect(
+            nt.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                    Participants: [
+                        {
+                            DisplayName: 'Confidential Contact',
+                            ParticipantEntityID: hostEntityId,
+                            ParticipantRecordID: hostRecordId,
+                        },
+                    ],
+                },
+                caller
+            )
+        ).rejects.toThrow(/cannot read the specified host record/i);
+        expect(saveSpy).not.toHaveBeenCalled();
+
+        // 6) AudioDeleteAfterAt exceeding 90-day retention ceiling or in the past is rejected
+        await expect(
+            nt.StartSession(
+                {
+                    DisclosureMethod: 'Posted To Meeting',
+                    DisclosureNoticeText: 'Recording.',
+                    DisclosurePostedAt: now,
+                    AudioRetentionPolicy: 'Retain Temporarily',
+                    AudioDeleteAfterAt: new Date(now.getTime() + 120 * 24 * 60 * 60 * 1000),
+                },
+                caller
+            )
+        ).rejects.toThrow(/90 days/i);
+        expect(saveSpy).not.toHaveBeenCalled();
+
+        // 7) Unified LoadOwnedNotetakerSession error message (no existence oracle between missing vs non-owner)
+        const oracleProvider = {
+            GetEntityObject: vi.fn(async () => ({
+                ID: SESSION_ID,
+                OwnerUserID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                Load: vi.fn(async (id: string) => id === SESSION_ID),
+            })),
+        } as unknown as IMetadataProvider;
+        const oracleNt = new StandardNotetaker({ Provider: oracleProvider, Now: () => now });
+        let missingMsg = '';
+        let nonOwnerMsg = '';
+        try {
+            await oracleNt.AppendScratchpadAnchor(
+                { SessionID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', NoteLine: 'x', RecordingOffsetMs: 0 },
+                caller
+            );
+        } catch (err) {
+            missingMsg = err instanceof Error ? err.message : String(err);
+        }
+        try {
+            await oracleNt.AppendScratchpadAnchor(
+                { SessionID: SESSION_ID, NoteLine: 'x', RecordingOffsetMs: 0 },
+                caller
+            );
+        } catch (err) {
+            nonOwnerMsg = err instanceof Error ? err.message : String(err);
+        }
+        expect(missingMsg).toBeTruthy();
+        expect(missingMsg).toBe(nonOwnerMsg);
+    });
+
+    it('FinalizeAndTranscribe loads MJ: Notetaker Recording Shards with IncludeBinaryFields: true and throws a descriptive error if shard Data is null', async () => {
+        const shardRunViewParams: Array<{ EntityName: string; IncludeBinaryFields?: boolean }> = [];
+        const makeSession = () => ({
+            ID: SESSION_ID,
+            OwnerUserID: OWNER_ID,
+            Status: 'Recording',
+            AudioRetentionPolicy: 'Delete After Transcription',
+            TranscriptID: null,
+            ShardsPurgedAt: null,
+            ConfigurationJSON: null,
+            __mj_UpdatedAt: new Date('2026-12-08T10:00:00Z'),
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        });
+
+        const owner = makeUser(OWNER_ID, 'Alice');
+        const fixedNow = new Date('2026-12-08T10:05:00Z');
+
+        // 1) Happy path verifies IncludeBinaryFields: true is passed on every shard RunView query
+        const happyProvider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Sessions') return makeSession();
+                return {
+                    ID: entityName === 'MJ: Transcripts' ? TRANSCRIPT_ID : RUN_ID,
+                    Load: vi.fn().mockResolvedValue(true),
+                    Save: vi.fn().mockResolvedValue(true),
+                    Delete: vi.fn().mockResolvedValue(true),
+                };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; IncludeBinaryFields?: boolean }) => {
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    shardRunViewParams.push({
+                        EntityName: params.EntityName,
+                        IncludeBinaryFields: params.IncludeBinaryFields,
+                    });
+                    if (params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-bin-1', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const happyNt = new StandardNotetaker({
+            Provider: happyProvider,
+            Now: () => fixedNow,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1), DurationMs: 1_000 }),
+            SpeechToText: {
+                TranscribeAudio: async () => ({
+                    Success: true,
+                    Transcript: 'Binary shards loaded cleanly',
+                    Segments: [{ StartMs: 0, EndMs: 500, Text: 'Binary shards loaded cleanly', IsFinal: true }],
+                }),
+            },
+        });
+
+        const res = await happyNt.FinalizeAndTranscribe(SESSION_ID, owner);
+        expect(res.TranscriptID).toBe(TRANSCRIPT_ID);
+        expect(shardRunViewParams.length).toBeGreaterThanOrEqual(3);
+        // The per-channel shard assembly queries MUST request IncludeBinaryFields: true
+        const assemblyQueries = shardRunViewParams.slice(0, 3);
+        for (const q of assemblyQueries) {
+            expect(q.IncludeBinaryFields).toBe(true);
+        }
+
+        // 2) Missing/null shard Data fails with a clear descriptive error instead of TypeError on null.length
+        const nullDataProvider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async () => makeSession()),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Recording Shards' && params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'sh-null-1', AudioChannel: 'Mic', ShardIndex: 0, Data: null }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const nullDataNt = new StandardNotetaker({
+            Provider: nullDataProvider,
+            Now: () => fixedNow,
+        });
+
+        await expect(nullDataNt.FinalizeAndTranscribe(SESSION_ID, owner)).rejects.toThrow(
+            "Recording shard 0 on channel 'Mic' is missing binary Data payload."
+        );
+    });
+
+    it('IsSilentPcm16Wav detects all-zero silence and low noise floor while passing audible speech, and FinalizeAndTranscribe skips STT on silent channels', async () => {
+        // 1) Pure helper assertions
+        expect(IsSilentPcm16Wav(Buffer.alloc(0))).toBe(true);
+        expect(IsSilentPcm16Wav(makePcm16Wav(16_000, 0, 0))).toBe(true);
+        expect(IsSilentPcm16Wav(makePcm16Wav(16_000, 1, 0))).toBe(true);
+        expect(IsSilentPcm16Wav(makePcm16Wav(16_000, 1, 20))).toBe(true); // tiny noise floor (peak 20 < 128, rms ~14 < 32)
+        expect(IsSilentPcm16Wav(makePcm16Wav(16_000, 1, 2000))).toBe(false); // audible speech level
+
+        // 2) Dual-track session: Mic has speech, System is pure silence -> STT called ONLY once (Mic), zero System hallucinations
+        const sttCalledFiles: string[] = [];
+        const makeSession = () => ({
+            ID: SESSION_ID,
+            OwnerUserID: OWNER_ID,
+            Status: 'Recording',
+            AudioRetentionPolicy: 'Delete After Transcription',
+            TranscriptID: null,
+            ShardsPurgedAt: null,
+            ConfigurationJSON: null,
+            __mj_UpdatedAt: new Date('2026-12-08T10:00:00Z'),
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        });
+        const dualTrackProvider = {
+            Entities: [{ ID: SESSION_ENTITY_ID, Name: 'MJ: Notetaker Sessions' }],
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Sessions') return makeSession();
+                return {
+                    ID: entityName === 'MJ: Transcripts' ? TRANSCRIPT_ID : RUN_ID,
+                    Load: vi.fn().mockResolvedValue(true),
+                    Save: vi.fn().mockResolvedValue(true),
+                    Delete: vi.fn().mockResolvedValue(true),
+                };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    if (params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-mic-0', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                    if (params.ExtraFilter?.includes("AudioChannel = 'System'")) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-sys-0', AudioChannel: 'System', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const owner = makeUser(OWNER_ID, 'Alice');
+        const fixedNow = new Date('2026-12-08T10:05:00Z');
+        const dualNt = new StandardNotetaker({
+            Provider: dualTrackProvider,
+            Now: () => fixedNow,
+            DecodeChannelShards: async (shards) => ({
+                Wav: shards[0].AudioChannel === 'Mic' ? makePcm16Wav(16_000, 2, 2500) : makePcm16Wav(16_000, 3, 0),
+                DurationMs: shards[0].AudioChannel === 'Mic' ? 2_000 : 3_000,
+            }),
+            SpeechToText: {
+                TranscribeAudio: async (p) => {
+                    sttCalledFiles.push(p.FileName);
+                    return {
+                        Success: true,
+                        Transcript: 'Mic speech only',
+                        Segments: [{ StartMs: 0, EndMs: 1_500, Text: 'Mic speech only', IsFinal: true }],
+                    };
+                },
+            },
+        });
+
+        const dualRes = await dualNt.FinalizeAndTranscribe(SESSION_ID, owner);
+        expect(sttCalledFiles).toHaveLength(1);
+        expect(sttCalledFiles[0]).toContain('-mic.wav');
+        expect(dualRes.SegmentCount).toBe(1);
+        expect(dualRes.DurationMs).toBe(3_000);
+
+        // 3) All channels silent -> STT never called, clean 0-segment transcript returned
+        sttCalledFiles.length = 0;
+        const allSilentNt = new StandardNotetaker({
+            Provider: dualTrackProvider,
+            Now: () => fixedNow,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1, 0), DurationMs: 1_000 }),
+            SpeechToText: {
+                TranscribeAudio: async (p) => {
+                    sttCalledFiles.push(p.FileName);
+                    return { Success: true, Transcript: 'Thank you.', Segments: [{ StartMs: 0, EndMs: 500, Text: 'Thank you.', IsFinal: true }] };
+                },
+            },
+        });
+        const silentRes = await allSilentNt.FinalizeAndTranscribe(SESSION_ID, owner);
+        expect(sttCalledFiles).toHaveLength(0);
+        expect(silentRes.SegmentCount).toBe(0);
+        expect(silentRes.WordCount).toBe(0);
+    });
+
+    it('CreateDefaultNotetakerEnhancementAdapter falls back to built-in Notetaker: Enhance Meeting Notes prompt by name when EnhancementPromptID is null', async () => {
+        const execSpy = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockResolvedValue({
+            success: true,
+            rawResult: '## Summary\n- Fallback prompt succeeded',
+            promptRun: { ID: 'prompt-run-fallback' },
+        } as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>);
+
+        const fallbackPromptObj = { ID: 'prompt-default-id', Name: DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME };
+        const provider = {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (
+                    params.EntityName === 'MJ: AI Prompts' &&
+                    params.ExtraFilter?.includes(DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME)
+                ) {
+                    return { Success: true, Results: [fallbackPromptObj] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const adapter = CreateDefaultNotetakerEnhancementAdapter(provider);
+        const res = await adapter.EnhanceNotes({
+            SessionTitle: 'Weekly Sync',
+            TemplateName: null,
+            TemplateSectionsMarkdown: '',
+            TemplatePromptInstructions: null,
+            EnhancementPromptID: null,
+            TranscriptChunks: ['[seg:0 00:00] Alice: Hello'],
+            ScratchpadMarkdown: '- Key note',
+            ScratchpadAnchors: [],
+            DomainContext: {},
+            ContextUser: makeUser(OWNER_ID, 'Alice'),
+        });
+        expect(res.Success).toBe(true);
+        expect(res.AIPromptRunID).toBe('prompt-run-fallback');
+        expect(res.MarkdownBody).toContain('Fallback prompt succeeded');
+        expect(execSpy).toHaveBeenCalledTimes(1);
+        const passedParams = execSpy.mock.calls[0]?.[0];
+        expect(passedParams?.templateAutoescape).toBe(false);
+    });
+
+    it('CreateDefaultNotetakerEnhancementAdapter sets templateAutoescape = false and enhance-meeting-notes.template.md renders Markdown, quotes, ampersands, and DomainContext with zero HTML entity escaping', async () => {
+        const execSpy = vi.spyOn(AIPromptRunner.prototype, 'ExecutePrompt').mockResolvedValue({
+            success: true,
+            rawResult: '## Summary\n- Clean',
+            promptRun: { ID: 'prompt-run-noescape' },
+        } as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>);
+
+        const promptObj = { ID: 'prompt-1', Load: vi.fn().mockResolvedValue(true) };
+        const provider = {
+            GetEntityObject: vi.fn().mockResolvedValue(promptObj),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const adapter = CreateDefaultNotetakerEnhancementAdapter(provider);
+        const enhanceInput = {
+            SessionTitle: 'R&D "Q3" Architecture Review — Alice\'s Notes',
+            TemplateName: 'Executive & Engineering Sync',
+            TemplateSectionsMarkdown: '## Summary\n> Keep bullets crisp & direct',
+            TemplatePromptInstructions: 'Preserve "quoted decisions" & owner\'s commitments.',
+            EnhancementPromptID: 'prompt-1',
+            TranscriptChunks: ['[seg:0 00:00] Alice: We agreed on "Phase 2" & >99.9% SLA — don\'t regress.'],
+            ScratchpadMarkdown: '> Highlight: "zero escaping" & Alice\'s action item',
+            ScratchpadAnchors: [],
+            DomainContext: { account: 'R&D "Core"', note: "Alice's & Bob's team > priority" },
+            ContextUser: makeUser(OWNER_ID, 'Alice'),
+        };
+        const res = await adapter.EnhanceNotes(enhanceInput);
+        expect(res.Success).toBe(true);
+
+        const calledParams = execSpy.mock.calls[0]?.[0];
+        expect(calledParams?.templateAutoescape).toBe(false);
+
+        const templatePath = join(
+            __dirname,
+            '../../../../../metadata/prompts/templates/notetaker/enhance-meeting-notes.template.md'
+        );
+        const templateSource = readFileSync(templatePath, 'utf8');
+        const env = new nunjucks.Environment(null, { autoescape: false, throwOnUndefined: false });
+        const rendered = env.renderString(templateSource, calledParams?.data ?? {});
+
+        expect(rendered).toContain('R&D "Q3" Architecture Review — Alice\'s Notes');
+        expect(rendered).toContain('> Keep bullets crisp & direct');
+        expect(rendered).toContain('> Highlight: "zero escaping" & Alice\'s action item');
+        expect(rendered).toContain('"account": "R&D \\"Core\\""');
+        expect(rendered).toContain("Alice's & Bob's team > priority");
+        expect(rendered).not.toContain('&quot;');
+        expect(rendered).not.toContain('&#39;');
+        expect(rendered).not.toContain('&amp;');
+        expect(rendered).not.toContain('&gt;');
+    });
+
+    it('IsSilentPcm16Wav walks RIFF/WAVE subchunks with word alignment and fails open on non-PCM16 or non-WAV formats', () => {
+        const makeChunk = (id: string, payload: Buffer): Buffer => {
+            const pad = payload.byteLength % 2 === 1 ? Buffer.alloc(1) : Buffer.alloc(0);
+            const hdr = Buffer.alloc(8);
+            hdr.write(id, 0, 'ascii');
+            hdr.writeUInt32LE(payload.byteLength, 4);
+            return Buffer.concat([hdr, payload, pad]);
+        };
+        const makeFmtPayload = (audioFormat: number, bitsPerSample: number, sampleRate = 16_000): Buffer => {
+            const fmt = Buffer.alloc(16);
+            fmt.writeUInt16LE(audioFormat, 0);
+            fmt.writeUInt16LE(1, 2); // mono
+            fmt.writeUInt32LE(sampleRate, 4);
+            fmt.writeUInt32LE(sampleRate * (bitsPerSample / 8), 8);
+            fmt.writeUInt16LE(Math.max(1, bitsPerSample / 8), 12);
+            fmt.writeUInt16LE(bitsPerSample, 14);
+            return fmt;
+        };
+        const makeRiff = (formType: string, chunks: Buffer[]): Buffer => {
+            const body = Buffer.concat(chunks);
+            const riffHdr = Buffer.alloc(12);
+            riffHdr.write('RIFF', 0, 'ascii');
+            riffHdr.writeUInt32LE(4 + body.byteLength, 4);
+            riffHdr.write(formType, 8, 'ascii');
+            return Buffer.concat([riffHdr, body]);
+        };
+
+        // 1) Empty buffer -> true
+        expect(IsSilentPcm16Wav(Buffer.alloc(0))).toBe(true);
+
+        // 2) PCM16 WAV with pre-data odd-sized JUNK + LIST chunks and loud trailing LIST metadata chunk
+        const loudTrailingMeta = makeChunk('LIST', Buffer.from('INFOINAM\x14\x00\x00\x00LOUD_METADATA_BYTES!', 'ascii'));
+        const oddJunk = makeChunk('JUNK', Buffer.from('12345', 'ascii')); // 5 bytes -> padded to 6
+        const silentData = makeChunk('data', Buffer.alloc(320)); // 160 silent PCM16 samples
+        const wavSilentWithChunks = makeRiff('WAVE', [oddJunk, makeChunk('fmt ', makeFmtPayload(1, 16)), silentData, loudTrailingMeta]);
+        expect(IsSilentPcm16Wav(wavSilentWithChunks)).toBe(true);
+
+        const spokenPcm = Buffer.alloc(320);
+        for (let i = 0; i < 160; i++) {
+            spokenPcm.writeInt16LE(3000, i * 2);
+        }
+        const wavSpokenWithChunks = makeRiff('WAVE', [oddJunk, makeChunk('fmt ', makeFmtPayload(1, 16)), makeChunk('data', spokenPcm), loudTrailingMeta]);
+        expect(IsSilentPcm16Wav(wavSpokenWithChunks)).toBe(false);
+
+        // 3) Zero-length data chunk in valid PCM16 WAV -> true
+        const wavZeroData = makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(1, 16)), makeChunk('data', Buffer.alloc(0))]);
+        expect(IsSilentPcm16Wav(wavZeroData)).toBe(true);
+
+        // 4) Odd-byte data chunk length -> handled cleanly without RangeError
+        const oddSilentData = makeChunk('data', Buffer.from([0, 0, 0, 0, 0xff])); // 2 zero samples + 1 trailing byte
+        expect(IsSilentPcm16Wav(makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(1, 16)), oddSilentData]))).toBe(true);
+        const oddLoudBuf = Buffer.alloc(5);
+        oddLoudBuf.writeInt16LE(4000, 0);
+        oddLoudBuf.writeInt16LE(-4000, 2);
+        oddLoudBuf[4] = 0x00;
+        expect(IsSilentPcm16Wav(makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(1, 16)), makeChunk('data', oddLoudBuf)]))).toBe(false);
+
+        // 5) Non-WAV formats (WebM/EBML, Ogg/Opus) -> fail open (false)
+        expect(IsSilentPcm16Wav(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))).toBe(false);
+        expect(IsSilentPcm16Wav(Buffer.from('OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00', 'ascii'))).toBe(false);
+
+        // 6) RIFF non-WAVE (e.g. AVI / WEBP) -> fail open (false)
+        expect(IsSilentPcm16Wav(makeRiff('AVI ', [makeChunk('fmt ', makeFmtPayload(1, 16)), silentData]))).toBe(false);
+        expect(IsSilentPcm16Wav(makeRiff('WEBP', [Buffer.alloc(16)]))).toBe(false);
+
+        // 7) Non-PCM16 WAV (IEEE float32 AudioFormat=3, or 8-bit PCM) -> fail open (false)
+        expect(IsSilentPcm16Wav(makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(3, 32)), silentData]))).toBe(false);
+        expect(IsSilentPcm16Wav(makeRiff('WAVE', [makeChunk('fmt ', makeFmtPayload(1, 8)), silentData]))).toBe(false);
+
+        // 8) Truncated RIFF/WAVE missing fmt or data -> fail open (false)
+        expect(IsSilentPcm16Wav(Buffer.from('RIFF....WAVE', 'ascii'))).toBe(false);
+    });
+
+    it('FinalizeAndTranscribe skips cloud STT when PreSuppliedSegments are given on mic-only calls, and still runs STT on dual-track calls', async () => {
+        const savedTexts: string[] = [];
+        const makeSessionProvider = (includeSystem: boolean): IMetadataProvider => {
+            const sessionObj: Record<string, unknown> = {
+                ID: SESSION_ID,
+                OwnerUserID: OWNER_ID,
+                Status: 'Recording',
+                AudioRetentionPolicy: 'Delete After Transcription',
+                ConfigurationJSON: null,
+                ScratchpadAnchorsJSONObject: [],
+                TranscriptID: null,
+                DurationMs: null,
+                AudioFileID: null,
+                Load: vi.fn().mockResolvedValue(true),
+                Save: vi.fn().mockResolvedValue(true),
+            };
+            return {
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: Notetaker Sessions') {
+                        return sessionObj;
+                    }
+                    const rec: Record<string, unknown> = {
+                        ID: entityName === 'MJ: Transcripts' ? TRANSCRIPT_ID : RUN_ID,
+                        Load: vi.fn().mockResolvedValue(true),
+                        Save: vi.fn(async () => {
+                            if (entityName === 'MJ: Transcript Segments' && typeof rec.Text === 'string') {
+                                savedTexts.push(rec.Text);
+                            }
+                            return true;
+                        }),
+                        Delete: vi.fn().mockResolvedValue(true),
+                    };
+                    return rec;
+                }),
+                RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                    if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                        if (params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                            return {
+                                Success: true,
+                                Results: [{ ID: 'sh-mic-0', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                            };
+                        }
+                        if (includeSystem && params.ExtraFilter?.includes("AudioChannel = 'System'")) {
+                            return {
+                                Success: true,
+                                Results: [{ ID: 'sh-sys-0', AudioChannel: 'System', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                            };
+                        }
+                    }
+                    return { Success: true, Results: [] };
+                }),
+            } as Partial<IMetadataProvider> as IMetadataProvider;
+        };
+
+        const owner = makeUser(OWNER_ID, 'Alice');
+        const fixedNow = new Date('2026-12-08T10:15:00Z');
+        const transcribeSpy = vi.fn(async () => ({
+            Success: true,
+            Transcript: 'Batch STT fallback text',
+            Segments: [{ StartMs: 0, EndMs: 1_500, Text: 'Batch STT fallback text', IsFinal: true }],
+        }));
+
+        // 1) Mic-only call with PreSuppliedSegments -> skips STT completely, persists canonical transcript rows
+        const micNt = new StandardNotetaker({
+            Provider: makeSessionProvider(false),
+            Now: () => fixedNow,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 4, 2500), DurationMs: 4_000 }),
+            SpeechToText: { TranscribeAudio: transcribeSpy },
+        });
+        const fastRes = await micNt.FinalizeAndTranscribe(SESSION_ID, owner, {
+            PreSuppliedSegments: [
+                { StartMs: 500, EndMs: 2_000, Text: 'Let us ship the release Friday.' },
+                { StartMs: 2_200, EndMs: 3_800, Text: 'Confirmed with engineering.' },
+            ],
+        });
+        expect(transcribeSpy).not.toHaveBeenCalled();
+        expect(fastRes.SegmentCount).toBe(2);
+        expect(fastRes.DurationMs).toBe(4_000);
+        expect(fastRes.DiarizationMethod).toBe('SingleSpeaker');
+        expect(savedTexts).toEqual(['Let us ship the release Friday.', 'Confirmed with engineering.']);
+
+        // 2) Dual-track (Mic + System) call with PreSuppliedSegments -> still runs batch STT for diarization
+        savedTexts.length = 0;
+        const dualNt = new StandardNotetaker({
+            Provider: makeSessionProvider(true),
+            Now: () => fixedNow,
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 2, 2500), DurationMs: 2_000 }),
+            SpeechToText: { TranscribeAudio: transcribeSpy },
+        });
+        const dualRes = await dualNt.FinalizeAndTranscribe(SESSION_ID, owner, {
+            PreSuppliedSegments: [{ StartMs: 0, EndMs: 1_000, Text: 'Ignored on dual-track' }],
+        });
+        expect(transcribeSpy).toHaveBeenCalledTimes(2);
+        expect(dualRes.DiarizationMethod).toBe('DualTrack');
     });
 });
