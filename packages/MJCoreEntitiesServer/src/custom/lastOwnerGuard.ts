@@ -1,5 +1,15 @@
 import { IRunViewProvider, RunView, UserInfo } from '@memberjunction/core';
-import { IsSystemUserID } from './systemUserGuardState';
+import { UUIDsEqual } from '@memberjunction/global';
+import { SystemUserID } from '@memberjunction/generic-database-provider';
+
+/**
+ * Whether `userID` is the system user. Compared with its fixed ID rather than the user cache: on a
+ * cold cache the system user would otherwise count as a human Owner, and the last real Owner could
+ * be demoted.
+ */
+function isSystemUser(userID: string | null | undefined): boolean {
+    return !!userID && UUIDsEqual(userID, SystemUserID);
+}
 
 /**
  * The last-Owner rule: a write may not leave the platform without an active Owner other than the
@@ -39,7 +49,7 @@ export function IsActiveOwner(state: OwnerState): boolean {
  * user is outside the rule.
  */
 export function LeavesActiveOwners(userID: string, before: OwnerState, after: OwnerState | null): boolean {
-    if (IsSystemUserID(userID) || !IsActiveOwner(before)) {
+    if (isSystemUser(userID) || !IsActiveOwner(before)) {
         return false;
     }
     return after === null || !IsActiveOwner(after);
@@ -80,5 +90,5 @@ async function countOtherActiveOwners(
     if (!result.Success) {
         return null;
     }
-    return result.Results.filter(u => IsActiveOwner(u) && !IsSystemUserID(u.ID)).length;
+    return result.Results.filter(u => IsActiveOwner(u) && !isSystemUser(u.ID)).length;
 }

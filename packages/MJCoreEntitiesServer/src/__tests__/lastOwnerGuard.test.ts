@@ -1,21 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const SYSTEM_ID = '00000000-0000-0000-0000-00000000000a';
+import { SystemUserID } from '@memberjunction/generic-database-provider';
+
+// The real ID with no user cache loaded: the system user must be recognized on a cold cache.
+const SYSTEM_ID = SystemUserID.toLowerCase();
 const ALICE = '22222222-2222-2222-2222-222222222222';
 const BOB = '33333333-3333-3333-3333-333333333333';
 
 const runViewResult: { Success: boolean; Results: Array<{ ID: string; Type: string; IsActive: boolean }> } = { Success: true, Results: [] };
 
-vi.mock('@memberjunction/core', () => ({
+vi.mock('@memberjunction/core', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/core')>()),
     RunView: class {
         public async RunView(): Promise<typeof runViewResult> {
             return runViewResult;
         }
     },
-}));
-
-vi.mock('../custom/systemUserGuardState', () => ({
-    IsSystemUserID: (id: string | null | undefined) => (id ?? '').toLowerCase() === SYSTEM_ID,
 }));
 
 import { LAST_OWNER_REFUSED, LAST_OWNER_UNVERIFIABLE, LastOwnerRefusal, LeavesActiveOwners } from '../custom/lastOwnerGuard.js';
