@@ -413,3 +413,51 @@ describe('StrictFragmentValidator tree helpers', () => {
         expect(StrictFragmentValidator.ContainsWriteNode(null)).toBe(false);
     });
 });
+
+describe('StrictFragmentValidator unterminated tokens', () => {
+    /** Tails that open a token and never close it, by dialect. */
+    const unterminatedTails: ReadonlyArray<[string, SQLParserDialect, string]> = [
+        ['SQL Server string', ss, "'x FROM other"],
+        ['SQL Server N-string', ss, "N'x FROM other"],
+        ['SQL Server quoted identifier', ss, '"x FROM other'],
+        ['SQL Server bracket identifier', ss, '[x FROM other'],
+        ['SQL Server block comment', ss, '/* x FROM other'],
+        ['PostgreSQL string', pg, "'x FROM other"],
+        ['PostgreSQL escape string', pg, "E'x FROM other"],
+        ['PostgreSQL quoted identifier', pg, '"x FROM other'],
+        ['PostgreSQL block comment', pg, '/* x FROM other'],
+        ['PostgreSQL dollar quote', pg, '$$x FROM other'],
+        ['PostgreSQL tagged dollar quote', pg, '$q$x FROM other'],
+    ];
+
+    const refused = { IsValid: false, Parsed: false, Refusal: 'Unparseable' };
+
+    it.each(unterminatedTails)('refuses a whole statement ending in an unterminated %s', (_label, dialect, tail) => {
+        const sql = `SELECT a FROM t WHERE b = ${tail}`;
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true })).toMatchObject(refused);
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true, AllowFallbackParse: false })).toMatchObject(refused);
+    });
+
+    it.each(unterminatedTails)('refuses a filter ending in an unterminated %s', (_label, dialect, tail) => {
+        expect(StrictFragmentValidator.ValidateFilter(`b = ${tail}`, dialect, { CollectReads: true })).toMatchObject(refused);
+        expect(StrictFragmentValidator.ValidateFilter(`b = ${tail}`, dialect, { CollectReads: true, Placement: 'AsWritten' })).toMatchObject(refused);
+    });
+
+    it.each(unterminatedTails)('refuses an ORDER BY ending in an unterminated %s', (_label, dialect, tail) => {
+        expect(StrictFragmentValidator.ValidateOrderBy(`b, ${tail}`, dialect, { CollectReads: true })).toMatchObject(refused);
+    });
+
+    it.each([
+        ['SQL Server', ss],
+        ['PostgreSQL', pg],
+    ] as const)('still accepts %s text ending in a line comment', (_label, dialect) => {
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement('SELECT a FROM t -- note', dialect).IsValid).toBe(true);
+        expect(StrictFragmentValidator.ValidateFilter('b = 1 -- note', dialect, { Placement: 'AsWritten' }).IsValid).toBe(true);
+        expect(StrictFragmentValidator.ValidateOrderBy('b -- note', dialect).IsValid).toBe(true);
+    });
+
+    it('still accepts closed tokens of every kind', () => {
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement("SELECT [a b], N'x', 'y' FROM t /* c */", ss).IsValid).toBe(true);
+        expect(StrictFragmentValidator.ValidateReadOnlyStatement(`SELECT "a b", E'x\\'y', $q$z$q$ FROM t /* c */`, pg).IsValid).toBe(true);
+    });
+});
