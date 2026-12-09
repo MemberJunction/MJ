@@ -2859,18 +2859,21 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
     private _isaParentPreSaveSnapshot = new WeakMap<
         BaseEntity,
-        Map<string, { dirty: boolean; value: unknown; oldValue: unknown }>
+        {
+            wasSaved: boolean;
+            fields: Map<string, { dirty: boolean; value: unknown; oldValue: unknown }>;
+        }
     >();
 
     private getParentPreSaveFieldSnapshot(
         entity: BaseEntity,
         field: EntityField
     ): { dirty: boolean; value: unknown; oldValue: unknown } | undefined {
-        const snapshot = this._isaParentPreSaveSnapshot.get(entity);
-        if (!snapshot) {
+        const entry = this._isaParentPreSaveSnapshot.get(entity);
+        if (!entry) {
             return undefined;
         }
-        const fSnap = snapshot.get(field.Name);
+        const fSnap = entry.fields.get(field.Name);
         if (!fSnap) {
             return undefined;
         }
@@ -2879,13 +2882,88 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         // current value no longer matches the value captured when IsParentEntitySave finalized it.
         // Evict only the mismatched field entry so other dirty fields on the same parent remain intact.
         if (field.Value !== fSnap.value) {
-            snapshot.delete(field.Name);
-            if (snapshot.size === 0) {
-                this._isaParentPreSaveSnapshot.delete(entity);
-            }
+            entry.fields.delete(field.Name);
             return undefined;
         }
         return fSnap;
+    }
+
+    /**
+     * Returns true when any ancestor in `entity`'s IS-A parent chain was already persisted
+     * before this chain save began. Reads `_isaParentPreSaveSnapshot.wasSaved` when present
+     * because `BaseEntity._innerSave` finalizes parent saves in memory (setting `parent.IsSaved = true`)
+     * before `GraphQLDataProvider.Save(leaf)` runs.
+     */
+    private hasSavedISAAncestorBeforeSave(entity: BaseEntity): boolean {
+        let parent = entity.ISAParent;
+        while (parent) {
+            const snap = this._isaParentPreSaveSnapshot.get(parent);
+            const wasSaved = snap ? snap.wasSaved : parent.IsSaved === true;
+            if (wasSaved) {
+                return true;
+            }
+            parent = parent.ISAParent;
+        }
+        return false;
+    }
+
+    /**
+     * Resolves the effective `DefaultValue` for `field`, walking the IS-A parent chain when
+     * `field` is an inherited virtual column on a child entity (whose own `__mj.EntityField`
+     * row does not duplicate the owning ancestor column's `DefaultValue`).
+     */
+    private resolveEffectiveDefaultValue(entity: BaseEntity, field: EntityField): string | null {
+        const ownDefault = field.EntityFieldInfo.DefaultValue;
+        if (ownDefault !== null && ownDefault !== undefined && String(ownDefault).trim().length > 0) {
+            return String(ownDefault);
+        }
+        let parent = entity.ISAParent;
+        while (parent) {
+            const parentFieldInfo = parent.EntityInfo.Fields.find(ef => ef.Name === field.Name);
+            if (
+                parentFieldInfo?.DefaultValue !== null &&
+                parentFieldInfo?.DefaultValue !== undefined &&
+                String(parentFieldInfo.DefaultValue).trim().length > 0
+            ) {
+                return String(parentFieldInfo.DefaultValue);
+            }
+            parent = parent.ISAParent;
+        }
+        if (entity.EntityInfo.IsChildType) {
+            const inherited = entity.EntityInfo.AllParentFields.find(pf => pf.Name === field.Name);
+            if (
+                inherited?.DefaultValue !== null &&
+                inherited?.DefaultValue !== undefined &&
+                String(inherited.DefaultValue).trim().length > 0
+            ) {
+                return String(inherited.DefaultValue);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Extracts a literal UUID string from a column's `DefaultValue` if and only if the default
+     * represents a static UUID (e.g. `F51358F3-9447-4176-B313-BF8025FD8D09` or
+     * `'F51358F3-9447-4176-B313-BF8025FD8D09'::uuid`). SQL generator expressions such as
+     * `newsequentialid()`, `newid()`, or `gen_random_uuid()` return `null` so they are never
+     * serialized as literal strings.
+     */
+    private extractLiteralUuidDefault(defaultValue: string | null): string | null {
+        if (!defaultValue) {
+            return null;
+        }
+        let candidate = defaultValue.trim();
+        candidate = candidate.replace(/::uuid$/i, '').trim();
+        while (candidate.startsWith('(') && candidate.endsWith(')')) {
+            candidate = candidate.slice(1, -1).trim();
+        }
+        if (candidate.startsWith("'") && candidate.endsWith("'") && candidate.length >= 2) {
+            candidate = candidate.slice(1, -1).trim();
+        }
+        return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate)
+            ? candidate
+            : null;
     }
 
     /**
@@ -3006,7 +3084,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     oldValue: this.getFieldOldValueOnChain(entity, f),
                 });
             }
-            this._isaParentPreSaveSnapshot.set(entity, snapshot);
+            this._isaParentPreSaveSnapshot.set(entity, {
+                wasSaved: entity.IsSaved === true,
+                fields: snapshot,
+            });
             const result = new BaseEntityResult();
             result.StartedAt = new Date();
             result.EndedAt = new Date();
@@ -3070,7 +3151,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             // is dirty-only (BaseEntity.CheckFieldLevelUpdatePermissions). Create-denied values are
             // dropped server-side (ApplyFieldLevelCreateSuppression). Filtering either verb
             // here would replace a visible refusal with a silent success.
-            const isaPromotionCreate = !entity.IsSaved && entity.EntityInfo.IsChildType && entity.ISAParent?.IsSaved === true;
+            const isaPromotionCreate = !entity.IsSaved && entity.EntityInfo.IsChildType && this.hasSavedISAAncestorBeforeSave(entity);
             const isUpdate = entity.IsSaved && !isaPromotionCreate;
             const filterToDirtyOnly = isUpdate && !options?.IgnoreDirtyState;
             const effectiveReturnMode = options?.SaveReturnMode ?? entity.EntityInfo.SaveReturnMode;
@@ -3171,13 +3252,23 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                     }
                 }
 
-                if (val === null && f.EntityFieldInfo.AllowsNull === false) {
-                    // no value, field doesn't allow nulls, so set to default value, if available and then fall back to either 0 or empty string depending on type
-                    if (f.EntityFieldInfo.DefaultValue !== null) {
-                        // no value, but there is a default value, so use that, since field does NOT allow NULL
-                        val = f.EntityFieldInfo.DefaultValue;
-                    }
-                    else {
+                if ((val === null || val === undefined) && f.EntityFieldInfo.AllowsNull === false) {
+                    // No value on a NOT NULL column: resolve the effective default across the IS-A
+                    // chain (child virtual fields do not copy the owning ancestor's DefaultValue).
+                    const effectiveDefault = this.resolveEffectiveDefaultValue(entity, f);
+                    if (f.EntityFieldInfo.IsUniqueIdentifier) {
+                        const literalUuid = this.extractLiteralUuidDefault(effectiveDefault);
+                        if (literalUuid !== null) {
+                            val = literalUuid;
+                        } else {
+                            // Never fabricate '' for a uniqueidentifier/uuid column: '' is never
+                            // a valid GUID and crashes SQL parameter binding. Omit the field so
+                            // the server/DB default fires (or validation reports the missing field).
+                            continue;
+                        }
+                    } else if (effectiveDefault !== null) {
+                        val = effectiveDefault;
+                    } else {
                         // no default value, null value and field doesn't allow nulls, so set to either 0 or empty string
                         if (f.FieldType === EntityFieldTSType.Number || f.FieldType === EntityFieldTSType.Boolean)
                             val = 0;

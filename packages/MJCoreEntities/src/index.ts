@@ -11,6 +11,7 @@ export * from './custom/MJListEntityExtended';
 export * from './custom/MJEntityEntityExtended';
 export * from './custom/MJEntityFieldEntityExtended';
 export * from './custom/MJComponentEntityExtended';
+export * from './custom/environmentConstants';
 export * from './custom/MJEnvironmentEntityExtended';
 export * from './custom/MJTemplateEntityExtended';
 export * from './custom/MJConversationDetailEntityExtended';

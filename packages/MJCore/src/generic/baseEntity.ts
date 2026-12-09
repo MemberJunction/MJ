@@ -501,6 +501,10 @@ export class EntityField {
                     }
                 }
             }
+            if (ef.IsUniqueIdentifier && typeof this.Value === 'string' && this.Value.trim().length === 0) {
+                result.Success = false;
+                result.Errors.push(new ValidationErrorInfo(ef.Name, `${ef.DisplayNameOrName} cannot be an empty string; provide a valid UUID or null`, this.Value));
+            }
             if (ef.TSType == EntityFieldTSType.String && ef.MaxLength > 0 && this.Value && this.Value.length > ef.MaxLength) {
                 result.Success = false;
                 result.Errors.push(new ValidationErrorInfo(ef.Name, `${ef.DisplayNameOrName} cannot be longer than ${ef.MaxLength} characters. Current value is ${this.Value.length} characters`, this.Value));
@@ -1787,12 +1791,17 @@ export abstract class BaseEntity<T = unknown> {
         }));
         // The parent's subtype rule isn't asked for a load hint here: it would name the child this
         // promotion is adding, whose row doesn't exist yet, and the miss would cost a round trip.
+        // Mark the load as a probe so a missing parent row returns false quietly instead of logging
+        // a spurious "Error in BaseEntity.Load(...)" (thrown DB/key errors still propagate).
         this._parentEntity._skipSubtypeLoadHint = true;
+        const probe: SubtypeHintProbe = { RowReadFailed: false };
+        this._parentEntity._subtypeHintProbe = probe;
         let loaded: boolean;
         try {
             loaded = await this._parentEntity.InnerLoad(parentKey);
         }
         finally {
+            this._parentEntity._subtypeHintProbe = null;
             this._parentEntity._skipSubtypeLoadHint = false;
         }
         if (!loaded) {
