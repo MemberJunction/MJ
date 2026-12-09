@@ -1,0 +1,58 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T012 - Entity Form Related Records Entity",
+    "Description": "Opens an MJ: Entities record full form and expands a related-records section (such as Entity Fields).",
+    "InputDefinition": "{\n  \"goal\": \"Open the 'MJ: Entities' entity grid in Data Explorer (http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Entities). Click any entity row to preview it, then click 'Open Full Record'. On the full Entity form, scroll down to the related-records sections (such as 'Entity Fields' or 'Entity Permissions') and click to expand one related section. Verify the related section expands and displays related rows (or a valid empty state) with no errors.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Entities\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"An MJ: Entities full record form is open\",\n    \"At least one related-records section (e.g. Entity Fields) was expanded\",\n    \"Related rows (or a valid empty state) are visible with no error messages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 50,
+      "maxExecutionTime": 600000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 50
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      },
+      "ReplayScript": "@file:regression/scripts/t012-entity-form-related-records-entity.json"
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,related",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "44A16E03-946B-4A10-820E-EDB5603E0C91"
+  },
+  "sync": {
+    "lastModified": "2026-12-05T15:55:14.674Z",
+    "checksum": "33023cd76448ae2fbea40d7c8d70540e55e91c82b7791f81b41fe791d956604c"
+  }
+}

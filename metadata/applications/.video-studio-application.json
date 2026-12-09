@@ -6,7 +6,7 @@
       "Icon": "fa-solid fa-clapperboard",
       "DefaultForNewUser": false,
       "Color": "#7c3aed",
-      "DefaultSequence": 1030,
+      "DefaultSequence": 260,
       "DefaultNavItems": [
         {
           "Label": "Productions",

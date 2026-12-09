@@ -6,8 +6,33 @@
  * parsing, and serialization are unit-testable in isolation.
  */
 
+import { IsValidUUID } from '@memberjunction/global';
+import {
+    NOTETAKER_DISCLOSURE_METHODS,
+    type NotetakerAudioSourceMode,
+    type NotetakerDisclosureMethod,
+} from './notetaker-types';
+
 /** `MJ: User Settings` key storing Notetaker Studio's pane collapse and splitter widths. */
 export const NOTETAKER_LAYOUT_PREF_KEY = 'mj.notetaker.studio.layout.v1';
+
+/** `MJ: User Settings` key storing the user's preferred Notetaker audio source mode (`'mic-only'` default). */
+export const NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY = 'mj.notetaker.audioSourceMode.v1';
+
+/** `MJ: User Settings` key storing the user's preferred Notetaker note template UUID. */
+export const NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY = 'mj.notetaker.noteTemplateId.v1';
+
+/** `MJ: User Settings` key storing the user's preferred Notetaker participant disclosure method. */
+export const NOTETAKER_DISCLOSURE_METHOD_PREF_KEY = 'mj.notetaker.disclosureMethod.v1';
+
+/** `MJ: User Settings` key storing the user's custom Notetaker disclosure notice text override. */
+export const NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY = 'mj.notetaker.disclosureNoticeText.v1';
+
+/** Default Notetaker audio source mode: microphone-only so starting a recording never pops a screen-share picker unexpectedly. */
+export const DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE: NotetakerAudioSourceMode = 'mic-only';
+
+/** Default Notetaker disclosure method used when no user preference has been saved. */
+export const DEFAULT_NOTETAKER_DISCLOSURE_METHOD: NotetakerDisclosureMethod = 'Spoken Notice Confirmed By Owner';
 
 /** Minimum left-rail width (px) so session titles and status pills remain legible. */
 export const NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX = 200;
@@ -124,4 +149,52 @@ export function SerializeNotetakerLayoutPrefs(prefs: NotetakerStudioLayoutPrefs)
         ScratchpadWidthPct: ClampNotetakerScratchpadWidthPct(prefs.ScratchpadWidthPct),
     };
     return JSON.stringify(normalized);
+}
+
+/**
+ * Parses a raw `UserInfoEngine` audio source preference into a valid {@link NotetakerAudioSourceMode}.
+ * Defaults cleanly to `'mic-only'` whenever unset or unrecognized.
+ */
+export function ParseNotetakerAudioSourceMode(raw: string | null | undefined): NotetakerAudioSourceMode {
+    const trimmed = raw?.trim();
+    return trimmed === 'mic-and-tab' ? 'mic-and-tab' : DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE;
+}
+
+/**
+ * Parses a raw `UserInfoEngine` note template preference into a valid UUID or `null`.
+ * Callers must still verify the returned UUID exists in the loaded templates catalog.
+ */
+export function ParseNotetakerNoteTemplateId(raw: string | null | undefined): string | null {
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    return IsValidUUID(trimmed) ? trimmed : null;
+}
+
+/**
+ * Parses a raw `UserInfoEngine` disclosure method preference into a supported {@link NotetakerDisclosureMethod},
+ * returning `null` when unset or unrecognized so the caller can keep the default method.
+ */
+export function ParseNotetakerDisclosureMethod(
+    raw: string | null | undefined,
+): NotetakerDisclosureMethod | null {
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    return (NOTETAKER_DISCLOSURE_METHODS as readonly string[]).includes(trimmed)
+        ? (trimmed as NotetakerDisclosureMethod)
+        : null;
+}
+
+/**
+ * Parses a raw `UserInfoEngine` custom disclosure notice override, returning `null` when unset or blank
+ * so the method's default disclosure notice text remains active.
+ */
+export function ParseNotetakerDisclosureNoticeText(raw: string | null | undefined): string | null {
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    return raw.trim().length > 0 ? raw : null;
 }

@@ -1,83 +1,46 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { IMetadataProvider, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
-    MJNotetakerNoteEntity,
-    MJNotetakerRecordingShardEntity,
-    MJNotetakerSessionEntity,
-    MJNotetakerSessionEntity_INotetakerScratchpadAnchor,
-    MJNotetakerSessionParticipantEntity,
-    MJTranscriptEntity,
-    MJTranscriptionRunEntity,
-    MJTranscriptSegmentEntity,
+    MJNotetakerNoteEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionEntity,
+    MJNotetakerSessionEntity_INotetakerScratchpadAnchor, MJNotetakerSessionParticipantEntity,
+    MJTranscriptEntity, MJTranscriptionRunEntity, MJTranscriptSegmentEntity,
 } from '@memberjunction/core-entities';
-import {
-    ComputeNotetakerFailedShardRetentionUntil,
-    PurgeSessionRecordingShards,
-} from './NotetakerAudioRetentionService';
+import { ComputeNotetakerFailedShardRetentionUntil, PurgeSessionRecordingShards } from './NotetakerAudioRetentionService';
 import { ParseRecordingShard, RECORDING_SAMPLE_RATE } from '@memberjunction/ai-core-plus';
 import { SpeechTranscriptSegment } from '@memberjunction/ai';
 import { Base64ToBytes, BytesToBase64, EscapeSQLString, IsValidUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { AssembleOpusRecordingPcm, CreateLibopusDecoder, MAX_ASSEMBLY_SHARDS } from '../realtime/realtime-recording-opus-assembly';
 import {
-    BuildLeaseReleaseSaveOptions,
-    ClaimNotetakerSessionLease,
-    ClearNotetakerLease,
-    IsNotetakerLeaseStale,
-    ReadNotetakerLease,
-    RenewNotetakerSessionLease,
+    BuildLeaseReleaseSaveOptions, ClaimNotetakerSessionLease, ClearNotetakerLease,
+    IsNotetakerLeaseStale, ReadNotetakerLease, RenewNotetakerSessionLease,
 } from './notetaker-lease';
 import { IsSilentPcm16Wav, MixPcm16Wavs } from './notetaker-audio';
 import {
-    AssembledNotetakerSegment,
-    BuildDefaultNotetakerCitations,
-    ChunkNotetakerTranscriptBounded,
-    CreateDefaultNotetakerAudioStorageAdapter,
-    CreateDefaultNotetakerEnhancementAdapter,
-    CreateDefaultNotetakerSttAdapter,
-    FindNearestNotetakerSegment,
-    FormatNotetakerMs,
-    FormatNotetakerTemplateSections,
-    LoadNotetakerTypeRecord,
-    MapSttSegmentsForChannel,
-    PersistAssembledNotetakerTranscript,
-    PersistVersionedNotetakerNote,
-    PublishNotetakerNoteToArtifactRecord,
-    RedactNotetakerEmails,
-    RestoreNotetakerEmails,
+    AttachNotetakerLiveAgentSession, ResolveNotetakerCardEnhancementContext,
+    type AttachNotetakerLiveAgentSessionInput, type AttachNotetakerLiveAgentSessionResult,
+} from './notetaker-live-agent-cards';
+import {
+    AssembledNotetakerSegment, BuildDefaultNotetakerCitations, ChunkNotetakerTranscriptBounded,
+    CreateDefaultNotetakerAudioStorageAdapter, CreateDefaultNotetakerEnhancementAdapter,
+    CreateDefaultNotetakerSttAdapter, FindNearestNotetakerSegment, FormatNotetakerMs,
+    FormatNotetakerTemplateSections, LoadNotetakerTypeRecord, MapSttSegmentsForChannel,
+    PersistAssembledNotetakerTranscript, PersistVersionedNotetakerNote,
+    PublishNotetakerNoteToArtifactRecord, RedactNotetakerEmails, RestoreNotetakerEmails,
 } from './notetaker-helpers';
 import {
-    LoadOwnedNotetakerSession,
-    LoadReadableNotetakerTemplate,
-    MAX_NOTETAKER_DISCLOSURE_PAST_AGE_MS,
-    MAX_NOTETAKER_SHARD_PAST_AGE_MS,
-    PersistInitialNotetakerParticipants,
-    ValidateAndBoundNotetakerTimestamp,
-    ValidateInitialNotetakerParticipants,
-    ValidateNotetakerAudioDeleteAfterAt,
-    VerifyNotetakerCallerCanReadCalendarEventLink,
-    VerifyNotetakerCallerCanReadHostRecord,
+    LoadOwnedNotetakerSession, LoadReadableNotetakerTemplate, MAX_NOTETAKER_DISCLOSURE_PAST_AGE_MS,
+    MAX_NOTETAKER_SHARD_PAST_AGE_MS, PersistInitialNotetakerParticipants, ValidateAndBoundNotetakerTimestamp,
+    ValidateInitialNotetakerParticipants, ValidateNotetakerAudioDeleteAfterAt,
+    VerifyNotetakerCallerCanReadCalendarEventLink, VerifyNotetakerCallerCanReadHostRecord,
 } from './notetaker-validation';
 import {
-    AppendScratchpadAnchorInput,
-    FinalizeNotetakerSessionResult,
-    GenerateNotetakerNotesInput,
-    GenerateNotetakerNotesResult,
-    INotetakerDependencies,
-    IngestNotetakerShardInput,
-    IngestNotetakerShardResult,
-    NOTETAKER_NOTE_ENTITY,
-    NOTETAKER_PARTICIPANT_ENTITY,
-    NOTETAKER_SESSION_ENTITY,
-    NOTETAKER_SHARD_ENTITY,
-    NOTETAKER_TRANSCRIPTION_RUN_ENTITY,
-    NOTETAKER_TRANSCRIPT_ENTITY,
-    NOTETAKER_TRANSCRIPT_SEGMENT_ENTITY,
-    NOTETAKER_TYPE_ENTITY,
-    NotetakerDomainContext,
-    NotetakerLoadedSegment,
-    NotetakerPolicyError,
-    PublishNotetakerNoteResult,
-    StartNotetakerSessionInput,
+    AppendScratchpadAnchorInput, FinalizeNotetakerSessionResult, GenerateNotetakerNotesInput,
+    GenerateNotetakerNotesResult, INotetakerDependencies, IngestNotetakerShardInput,
+    IngestNotetakerShardResult, NOTETAKER_NOTE_ENTITY, NOTETAKER_PARTICIPANT_ENTITY,
+    NOTETAKER_SESSION_ENTITY, NOTETAKER_SHARD_ENTITY, NOTETAKER_TRANSCRIPTION_RUN_ENTITY,
+    NOTETAKER_TRANSCRIPT_ENTITY, NOTETAKER_TRANSCRIPT_SEGMENT_ENTITY, NOTETAKER_TYPE_ENTITY,
+    NotetakerDomainContext, NotetakerLoadedSegment, NotetakerPolicyError,
+    PublishNotetakerNoteResult, StartNotetakerSessionInput,
 } from './notetaker-types';
 
 /** Maximum characters per transcript enhancement chunk (~6k tokens) to stay safely inside LLM context windows. */
@@ -849,7 +812,15 @@ export abstract class BaseNotetaker {
             throw new NotetakerPolicyError('UNAUTHORIZED', 'Specified notetaker template was not found or is not accessible to the caller.');
         }
         const notetakerType = await LoadNotetakerTypeRecord(provider, session.NotetakerTypeID, undefined, systemUser);
-        const domainContext = await this.resolveDomainContext(session, contextUser);
+        const rawDomainContext = await this.resolveDomainContext(session, contextUser);
+        const cardEnhancement = await ResolveNotetakerCardEnhancementContext(
+            session,
+            input.LiveAgentSessionID,
+            rawDomainContext,
+            contextUser,
+            provider,
+        );
+        const domainContext = cardEnhancement.DomainContext;
 
         // Global email redaction across transcript + scratchpad prior to LLM prompt
         const participantEmails = participants.map((p) => p.Email);
@@ -879,6 +850,7 @@ export abstract class BaseNotetaker {
             ScratchpadAnchors: Array.isArray(session.ScratchpadAnchorsJSONObject) ? session.ScratchpadAnchorsJSONObject : [],
             TranscriptChunks: chunked.Chunks,
             DomainContext: domainContext,
+            LiveCallCardContext: cardEnhancement.LiveCallCardContext,
             EnhancementPromptID: notetakerType.EnhancementPromptID ?? null,
             ContextUser: contextUser,
         });
@@ -932,10 +904,21 @@ export abstract class BaseNotetaker {
             VersionNumber: nextVersion,
             MarkdownBody: restoredMarkdown,
             Citations: citations,
+            ...(cardEnhancement.CardCitations !== undefined ? { CardCitations: cardEnhancement.CardCitations } : {}),
             AIPromptRunID: enhanced.AIPromptRunID ?? null,
             ScratchpadPreserved: (session.ScratchpadMarkdown ?? '') === originalScratchpad,
             TranscriptTruncated: chunked.Truncated,
         };
+    }
+
+    /** Attaches an owned Live Call Agent session onto a Recording/Paused Notetaker session. */
+    public async AttachLiveAgentSession(
+        input: AttachNotetakerLiveAgentSessionInput,
+        contextUser: UserInfo,
+    ): Promise<AttachNotetakerLiveAgentSessionResult> {
+        const provider = this.provider;
+        const systemUser = await this.resolveSystemUser(provider, contextUser);
+        return AttachNotetakerLiveAgentSession(input, contextUser, provider, systemUser);
     }
 
     /**

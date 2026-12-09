@@ -3,9 +3,9 @@
     "Name": "Workflows",
     "Description": "Build and run repeatable pathways — the same steps, the same route, every time",
     "Icon": "fa-solid fa-diagram-project",
-    "DefaultForNewUser": true,
+    "DefaultForNewUser": false,
     "Color": "#2d6a9f",
-    "DefaultSequence": 1004,
+    "DefaultSequence": 950,
     "DefaultNavItems": [
       {
         "Label": "Workflows",

@@ -558,6 +558,8 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             set EffectiveActions(v) { self._effectiveActions = v; },
             get EffectiveCatalogComputed() { return self._effectiveCatalogComputed; },
             set EffectiveCatalogComputed(v) { self._effectiveCatalogComputed = v; },
+            get ActiveToolPolicy() { return self._activeToolPolicy; },
+            set ActiveToolPolicy(v) { self._activeToolPolicy = v; },
             get DynamicActionLimits() { return self._dynamicActionLimits; },
             set DynamicActionLimits(v) { self._dynamicActionLimits = v; },
             get AgentTypePromptParams() { return self._agentTypePromptParams; },

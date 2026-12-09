@@ -1,0 +1,77 @@
+{
+  "TestId": "CE7A6A97-EAE6-4595-8908-BDF6BAE63A50",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "54825485",
+  "RecordedAt": "2026-12-05T15:00:42.958Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword",
+    "baseUrl",
+    "apiUrl",
+    "authStateFile"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The 'MJ: AI Prompts' entity grid is already loaded with 159 records. Next, I need to click 'Configure view settings' (element [19]) to open the Configure View panel.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Configure view settings (columns, filters, sorting)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[1]/mj-view-selector[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 208,
+            "YMin": 264,
+            "XMax": 240,
+            "YMax": 296
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+      }
+    },
+    {
+      "Instruction": "The Configure View panel is open, showing the Columns tab. Next, I will click the 'Filters' tab (element [140]) to open the advanced filter builder.",
+      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/mj-view-config-panel[1]/div[1]/div[2]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 271,
+            "XMax": 209,
+            "YMax": 308
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

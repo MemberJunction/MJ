@@ -53,6 +53,7 @@ import type {
     MJAIPromptEntityExtended,
     MJAIPromptRunEntityExtended,
     PendingLoopCursorState,
+    RealtimeToolPolicy,
     SkillAvailabilityPurpose,
     SubAgentChange,
     WhileOperation,
@@ -353,6 +354,8 @@ export interface AgentRunContext {
     EffectiveActions: MJActionEntityExtended[];
     /** True once effective catalog has been computed for this run. */
     EffectiveCatalogComputed: boolean;
+    /** Active monotonic tool-policy ceiling for this run (`'read-only'` prunes & refuses non-read actions). */
+    ActiveToolPolicy?: RealtimeToolPolicy;
     /** Dynamic per-action execution limits applied via runtime `actionChanges`. */
     DynamicActionLimits: Record<string, number>;
     /** Merged agent-type prompt parameters for this run. */

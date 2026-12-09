@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Entity Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns complete field information and sample data for a specific entity. Shows field names, types, descriptions, primary keys, related entities, and a few rows of actual data (3 by default, max 10, long values truncated). Perfect for understanding entity structure before writing SQL queries.",
       "DriverClass": "Get Entity Details",
       "Type": "Custom",

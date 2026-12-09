@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Typeform Responses",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves responses from a Typeform with filtering, pagination, and search capabilities. Supports date ranges, completion status filters, and automatic pagination through all responses.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Typeform&Parent=Form Builders",
       "DriverClass": "GetTypeformResponsesAction",
@@ -420,6 +423,9 @@
   {
     "fields": {
       "Name": "Get Single Typeform Response",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves details of a specific Typeform response by its unique response token. Includes all answers, metadata, hidden fields, and calculated values.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Typeform&Parent=Form Builders",
       "DriverClass": "GetSingleTypeformResponseAction",
@@ -709,6 +715,9 @@
   {
     "fields": {
       "Name": "Get Typeform Response Statistics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Calculates comprehensive statistics from Typeform responses including completion rates, response trends, popular answers, and time-based analytics. Useful for dashboards and reporting.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Typeform&Parent=Form Builders",
       "DriverClass": "GetTypeformStatisticsAction",
@@ -1089,6 +1098,9 @@
   {
     "fields": {
       "Name": "Export Typeform Responses to CSV",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Exports Typeform responses to CSV format for use in spreadsheets, data analysis tools, or archival. Supports custom delimiters and optional metadata columns.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Typeform&Parent=Form Builders",
       "DriverClass": "ExportTypeformCSVAction",
@@ -1777,6 +1789,9 @@
   {
     "fields": {
       "Name": "Get Typeform Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves complete details of a Typeform including title, fields, logic jumps, settings, theme, and metadata. Use this to inspect or backup form configurations.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Typeform&Parent=Form Builders",
       "DriverClass": "GetTypeformAction",
@@ -2696,6 +2711,9 @@
   {
     "fields": {
       "Name": "Get Typeform Forms",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves a list of all TypeForms for a company including form IDs, titles, and basic metadata. Use this to discover available forms before processing submissions.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Typeform&Parent=Form Builders",
       "DriverClass": "GetTypeformFormsAction",
@@ -2736,6 +2754,9 @@
   {
     "fields": {
       "Name": "Typeform Get File Content",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Downloads file content from Typeform using the file URL from response data. Returns file content in base64, text, or binary format with metadata.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Typeform&Parent=Form Builders",
       "DriverClass": "TypeformGetFileContentAction",

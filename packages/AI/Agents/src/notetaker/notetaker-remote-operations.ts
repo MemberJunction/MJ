@@ -17,6 +17,12 @@ import type {
 import { Base64ToBytes, IsValidUUID, RegisterClass } from '@memberjunction/global';
 import { BaseNotetaker } from './BaseNotetaker';
 import { LoadNotetakerTypeRecord } from './notetaker-helpers';
+import { AssertNotetakerEnabledByOrg, AssertNotetakerLiveCallAgentEnabledByOrg } from './notetaker-org-governance';
+import type {
+    AttachNotetakerLiveAgentSessionInput,
+    AttachNotetakerLiveAgentSessionResult,
+    NotetakerCardCitation,
+} from './notetaker-live-agent-cards';
 import {
     NOTETAKER_NOTE_ENTITY,
     NOTETAKER_PARTICIPANT_ENTITY,
@@ -37,6 +43,7 @@ export const NOTETAKER_REMOTE_OPERATION_KEYS = Object.freeze({
     START_SESSION: 'Notetaker.StartSession',
     INGEST_SHARD: 'Notetaker.IngestShard',
     APPEND_SCRATCHPAD_ANCHOR: 'Notetaker.AppendScratchpadAnchor',
+    ATTACH_LIVE_AGENT_SESSION: 'Notetaker.AttachLiveAgentSession',
     FINALIZE_AND_TRANSCRIBE: 'Notetaker.FinalizeAndTranscribe',
     GENERATE_ENHANCED_NOTES: 'Notetaker.GenerateEnhancedNotes',
     PUBLISH_NOTE_TO_ARTIFACT: 'Notetaker.PublishNoteToArtifact',
@@ -107,12 +114,19 @@ export interface NotetakerFinalizeAndTranscribeOpInput {
 /** JSON-serializable wire output for `Notetaker.FinalizeAndTranscribe` Remote Operation. */
 export type NotetakerFinalizeAndTranscribeOpOutput = FinalizeNotetakerSessionResult;
 
+/** JSON-serializable wire input for `Notetaker.AttachLiveAgentSession` Remote Operation. */
+export type NotetakerAttachLiveAgentSessionOpInput = AttachNotetakerLiveAgentSessionInput;
+
+/** JSON-serializable wire output for `Notetaker.AttachLiveAgentSession` Remote Operation. */
+export type NotetakerAttachLiveAgentSessionOpOutput = AttachNotetakerLiveAgentSessionResult;
+
 /** JSON-serializable wire input for `Notetaker.GenerateEnhancedNotes` Remote Operation. */
 export interface NotetakerGenerateEnhancedNotesOpInput {
     SessionID: string;
     TemplateID?: string | null;
     Kind?: MJNotetakerNoteEntity['Kind'];
     Title?: string | null;
+    LiveAgentSessionID?: string | null;
 }
 
 /** JSON-serializable wire output for `Notetaker.GenerateEnhancedNotes` Remote Operation. */
@@ -121,6 +135,7 @@ export interface NotetakerGenerateEnhancedNotesOpOutput {
     VersionNumber: number;
     MarkdownBody: string;
     Citations: MJNotetakerNoteEntity_INotetakerNoteCitation[];
+    CardCitations?: NotetakerCardCitation[];
     AIPromptRunID: string | null;
     ScratchpadPreserved: boolean;
     TranscriptTruncated: boolean;
@@ -346,6 +361,7 @@ export class NotetakerStartSessionOperation extends BaseRemotableOperation<
         _context: RemoteOpServerContext
     ): Promise<NotetakerStartSessionOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'StartSession input object is required.');
             }
@@ -453,6 +469,7 @@ export class NotetakerIngestShardOperation extends BaseRemotableOperation<
         _context: RemoteOpServerContext
     ): Promise<NotetakerIngestShardOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'IngestShard input object is required.');
             }
@@ -505,6 +522,7 @@ export class NotetakerAppendScratchpadAnchorOperation extends BaseRemotableOpera
         user: UserInfo
     ): Promise<NotetakerAppendScratchpadAnchorOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'AppendScratchpadAnchor input object is required.');
             }
@@ -563,6 +581,7 @@ export class NotetakerFinalizeAndTranscribeOperation extends BaseRemotableOperat
         user: UserInfo
     ): Promise<NotetakerFinalizeAndTranscribeOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             const sessionId = assertRequiredUuid(input?.SessionID, 'SessionID');
             const driver = await resolveNotetakerDriver(provider, user, { SessionID: sessionId });
             return await driver.FinalizeAndTranscribe(sessionId, user);
@@ -604,6 +623,7 @@ export class NotetakerGenerateEnhancedNotesOperation extends BaseRemotableOperat
         user: UserInfo
     ): Promise<NotetakerGenerateEnhancedNotesOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'GenerateEnhancedNotes input object is required.');
             }
@@ -611,6 +631,7 @@ export class NotetakerGenerateEnhancedNotesOperation extends BaseRemotableOperat
             const templateId = assertOptionalUuid(input.TemplateID, 'TemplateID') ?? null;
             const kind = assertOptionalString(input.Kind, 'Kind') as MJNotetakerNoteEntity['Kind'] | undefined;
             const title = assertOptionalString(input.Title, 'Title') ?? null;
+            const liveAgentSessionId = assertOptionalUuid(input.LiveAgentSessionID, 'LiveAgentSessionID') ?? null;
             const driver = await resolveNotetakerDriver(provider, user, { SessionID: sessionId });
             return await driver.GenerateEnhancedNotes(
                 {
@@ -618,6 +639,7 @@ export class NotetakerGenerateEnhancedNotesOperation extends BaseRemotableOperat
                     TemplateID: templateId,
                     Kind: kind,
                     Title: title,
+                    LiveAgentSessionID: liveAgentSessionId,
                 },
                 user
             );
@@ -660,6 +682,7 @@ export class NotetakerPublishNoteToArtifactOperation extends BaseRemotableOperat
         user: UserInfo
     ): Promise<NotetakerPublishNoteToArtifactOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             const noteId = assertRequiredUuid(input?.NoteID, 'NoteID');
             const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
             const note = await provider.GetEntityObject<MJNotetakerNoteEntity>(NOTETAKER_NOTE_ENTITY, systemUser);
@@ -673,12 +696,60 @@ export class NotetakerPublishNoteToArtifactOperation extends BaseRemotableOperat
 }
 
 /**
+ * Server Remote Operation (`Notetaker.AttachLiveAgentSession`) linking an owned Live Call Agent
+ * session onto an active (`Recording`/`Paused`) Notetaker session.
+ */
+@RegisterClass(BaseRemotableOperation, NOTETAKER_REMOTE_OPERATION_KEYS.ATTACH_LIVE_AGENT_SESSION)
+export class NotetakerAttachLiveAgentSessionOperation extends BaseRemotableOperation<
+    NotetakerAttachLiveAgentSessionOpInput,
+    NotetakerAttachLiveAgentSessionOpOutput
+> {
+    public readonly OperationKey = NOTETAKER_REMOTE_OPERATION_KEYS.ATTACH_LIVE_AGENT_SESSION;
+    public override readonly RequiredScope = NOTETAKER_OPERATION_REQUIRED_SCOPE;
+    public override readonly AuthorizedWriteEntities = [NOTETAKER_SESSION_ENTITY];
+
+    public override get DisallowMagicLinkScope(): boolean {
+        return true;
+    }
+
+    protected override async Authorize(
+        _input: NotetakerAttachLiveAgentSessionOpInput,
+        user: UserInfo,
+    ): Promise<boolean> {
+        return isAuthenticatedActiveUser(user);
+    }
+
+    protected override async InternalExecute(
+        input: NotetakerAttachLiveAgentSessionOpInput,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<NotetakerAttachLiveAgentSessionOpOutput> {
+        try {
+            await AssertNotetakerLiveCallAgentEnabledByOrg(provider, user);
+            if (!input || typeof input !== 'object') {
+                throw new RemoteOperationError('INVALID_INPUT', 'AttachLiveAgentSession input object is required.');
+            }
+            const sessionId = assertRequiredUuid(input.SessionID, 'SessionID');
+            const liveAgentSessionId = assertRequiredUuid(input.LiveAgentSessionID, 'LiveAgentSessionID');
+            const driver = await resolveNotetakerDriver(provider, user, { SessionID: sessionId });
+            return await driver.AttachLiveAgentSession(
+                { SessionID: sessionId, LiveAgentSessionID: liveAgentSessionId },
+                user,
+            );
+        } catch (error) {
+            mapNotetakerError(error, this.OperationKey);
+        }
+    }
+}
+
+/**
  * Tree-shaking anchor ensuring all `Notetaker.*` Remote Operations are registered in `ClassFactory`.
  */
 export function LoadNotetakerRemoteOperations(): void {
     void NotetakerStartSessionOperation;
     void NotetakerIngestShardOperation;
     void NotetakerAppendScratchpadAnchorOperation;
+    void NotetakerAttachLiveAgentSessionOperation;
     void NotetakerFinalizeAndTranscribeOperation;
     void NotetakerGenerateEnhancedNotesOperation;
     void NotetakerPublishNoteToArtifactOperation;

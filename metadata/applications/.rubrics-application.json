@@ -3,9 +3,9 @@
     "Name": "Rubrics",
     "Description": "Where people author rubrics, scales, and evaluations.",
     "Icon": "fa-solid fa-scale-balanced",
-    "DefaultForNewUser": true,
+    "DefaultForNewUser": false,
     "Color": "#0f766e",
-    "DefaultSequence": 1007,
+    "DefaultSequence": 1010,
     "DefaultNavItems": [
       {
         "Label": "Catalog",

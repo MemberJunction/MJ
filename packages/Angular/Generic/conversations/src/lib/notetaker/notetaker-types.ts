@@ -12,6 +12,7 @@ export const NOTETAKER_REMOTE_OP_KEYS = Object.freeze({
     START_SESSION: 'Notetaker.StartSession',
     INGEST_SHARD: 'Notetaker.IngestShard',
     APPEND_SCRATCHPAD_ANCHOR: 'Notetaker.AppendScratchpadAnchor',
+    ATTACH_LIVE_AGENT_SESSION: 'Notetaker.AttachLiveAgentSession',
     FINALIZE_AND_TRANSCRIBE: 'Notetaker.FinalizeAndTranscribe',
     GENERATE_ENHANCED_NOTES: 'Notetaker.GenerateEnhancedNotes',
     PUBLISH_NOTE_TO_ARTIFACT: 'Notetaker.PublishNoteToArtifact',
@@ -24,6 +25,7 @@ export const NOTETAKER_ENTITY_NAMES = Object.freeze({
     NOTES: 'MJ: Notetaker Notes',
     TRANSCRIPTS: 'MJ: Transcripts',
     TRANSCRIPT_SEGMENTS: 'MJ: Transcript Segments',
+    AGENT_SESSIONS: 'MJ: AI Agent Sessions',
 } as const);
 
 /** Supported non-null disclosure methods derived directly from `MJNotetakerSessionEntity`. */
@@ -65,7 +67,20 @@ export const NOTETAKER_NOTE_KINDS: readonly MJNotetakerNoteEntity['Kind'][] = Ob
 export type NotetakerAudioSourceMode = 'mic-only' | 'mic-and-tab';
 
 /** Active detail view tab inside the post-session Notetaker Studio viewer. */
-export type NotetakerStudioDetailTab = 'notes' | 'transcript' | 'scratchpad';
+export type NotetakerStudioDetailTab = 'notes' | 'transcript' | 'scratchpad' | 'call-agent';
+
+/** Active left-pane tab inside the live Notetaker Studio recording workspace. */
+export type NotetakerRecordingLeftTab = 'scratchpad' | 'transcript';
+
+/** Display model for one streaming real-time transcript turn shown during live recording. */
+export interface NotetakerLiveTranscriptTurn {
+    ID: string;
+    Role: 'User' | 'Assistant';
+    SpeakerLabel: string;
+    Text: string;
+    TimestampLabel: string;
+    IsFinal: boolean;
+}
 
 /** Top-level mode of the Notetaker Studio main workspace pane. */
 export type NotetakerStudioMode = 'setup' | 'recording' | 'detail';
@@ -153,12 +168,26 @@ export interface NotetakerFinalizeAndTranscribeResponse {
     AudioFileID: string | null;
 }
 
+/** Wire input for `Notetaker.AttachLiveAgentSession`. */
+export interface NotetakerAttachLiveAgentSessionRequest {
+    SessionID: string;
+    LiveAgentSessionID: string;
+}
+
+/** Wire output for `Notetaker.AttachLiveAgentSession`. */
+export interface NotetakerAttachLiveAgentSessionResponse {
+    SessionID: string;
+    LiveAgentSessionID: string;
+    Attached: boolean;
+}
+
 /** Wire input for `Notetaker.GenerateEnhancedNotes`. */
 export interface NotetakerGenerateEnhancedNotesRequest {
     SessionID: string;
     TemplateID?: string | null;
     Kind?: MJNotetakerNoteEntity['Kind'];
     Title?: string | null;
+    LiveAgentSessionID?: string | null;
 }
 
 /** Wire output for `Notetaker.GenerateEnhancedNotes`. */
@@ -208,6 +237,17 @@ export class NotetakerArtifactOpenRequestedEventArgs {
         public readonly ArtifactID: string,
         public readonly NoteID: string,
         public readonly Title: string | null = null,
+    ) {}
+}
+
+/** Emitted by `<mj-notetaker-studio>` whenever active browser recording starts, stops, or updates identity. */
+export class NotetakerRecordingStateChangedEventArgs {
+    constructor(
+        public readonly IsRecording: boolean,
+        public readonly SessionID: string | null,
+        public readonly Title: string | null,
+        public readonly StartedAtMs: number | null,
+        public readonly ElapsedMs: number = 0,
     ) {}
 }
 
