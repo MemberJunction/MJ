@@ -4,6 +4,9 @@
  */
 import { randomUUID } from 'node:crypto';
 import { RunView, UserInfo } from '@memberjunction/core';
+import { LoadLiveRLSEnforcementState, ReconcileRLSEnforcement } from '@memberjunction/codegen-lib';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { CreateCodeGenConnectionForProvider } from './rls-test-reconcile-helper';
 import {
     ArtifactPermissionEngine,
     LoadCoreVisibilityRules,
@@ -457,5 +460,78 @@ export function MakeConceptSearchHit(concept: MJGraphConceptEntity): SearchResul
         ScoreBreakdown: { Graph: 0.9 },
         Tags: [],
         MatchedAt: new Date(),
+    };
+}
+
+/**
+ * When live native RLS policies govern `MJ: Artifacts` / `MJ: Artifact Permissions` on a
+ * non-exempt database connection (e.g. SQL Server `sa` after Slice 4 promoted artifacts to
+ * `SENSITIVE_RLS_ENTITY_NAMES`), newly created temporary roles in `CreateRestrictedRoleAndUser`
+ * are absent from the pre-compiled `fn_rls_Artifact*` TVFs until `ReconcileRLSEnforcement`
+ * refreshes those policies.
+ *
+ * Call this BEFORE `CreateRestrictedRoleAndUser` (so reverse-order teardown restores policies
+ * AFTER temporary roles/permissions are deleted and provider metadata is refreshed), then await
+ * the returned `sync()` callback once all temporary roles for the check have been created.
+ * No-op when the connection bypasses native RLS (`LoginExempt === true`) or when no native
+ * artifact RLS policy is live on the database.
+ */
+export async function PrepareWave3ArtifactRlsReconcile(
+    ctx: IntegrationCheckContext,
+    cleanups: SecurityCleanupFn[],
+): Promise<() => Promise<void>> {
+    if (!(ctx.Provider instanceof GenericDatabaseProvider)) {
+        return async () => undefined;
+    }
+    const adminProvider = ctx.Provider;
+    const bypassRoleName = 'mj_rls_bypass';
+    const rawCoreSchema = adminProvider.ConfigData.MJCoreSchemaName || '__mj';
+    const coreSchema = rawCoreSchema.toLowerCase();
+    const { conn, platform } = CreateCodeGenConnectionForProvider(adminProvider);
+    const beforeState = await LoadLiveRLSEnforcementState(conn, platform, bypassRoleName, rawCoreSchema);
+
+    const hasArtifactPolicy =
+        beforeState.PolicyHashesByTable.has(`${coreSchema}.artifact`) ||
+        beforeState.PolicyHashesByTable.has(`${coreSchema}.artifactversion`) ||
+        beforeState.PolicyHashesByTable.has(`${coreSchema}.artifactpermission`);
+
+    if (beforeState.LoginExempt || !hasArtifactPolicy) {
+        return async () => undefined;
+    }
+
+    let attempted = false;
+    const runReconcile = async (phase: string): Promise<void> => {
+        const res = await ReconcileRLSEnforcement(
+            adminProvider,
+            ctx.User,
+            {
+                mode: 'sensitive',
+                allowBootstrapEntities: false,
+                bypassRoleName,
+                classifyFilters: false,
+            },
+            null,
+            conn,
+            {
+                AllowDropPolicies: false,
+                SkipExemptionCheck: true,
+            },
+        );
+        Assert(
+            res.Success && res.FailedApplyEntities.length === 0,
+            `Wave 3 artifact RLS reconcile (${phase}) failed: failed=[${res.FailedApplyEntities.join(', ')}] warnings=[${res.Warnings.join('; ')}]`,
+        );
+    };
+
+    cleanups.push(async () => {
+        if (!attempted) {
+            return;
+        }
+        await runReconcile('teardown-restore');
+    });
+
+    return async () => {
+        attempted = true;
+        await runReconcile('apply-temp-roles');
     };
 }
