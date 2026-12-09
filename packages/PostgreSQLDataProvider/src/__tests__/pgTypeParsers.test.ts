@@ -74,7 +74,11 @@ describe('DATE columns arrive as UTC midnight, the same shape the SQL Server dri
         try {
             fn();
         } finally {
-            process.env.TZ = original;
+            if (original === undefined) {
+                delete process.env.TZ;
+            } else {
+                process.env.TZ = original;
+            }
         }
     };
     const dateParser = () => MJPostgresTypes.getTypeParser(PG_DATE_OID as never, 'text' as never) as (v: string) => unknown;
@@ -94,7 +98,9 @@ describe('DATE columns arrive as UTC midnight, the same shape the SQL Server dri
 
     it('is what ParseDateOnly does, exported for pools the host builds itself', () => {
         AT('Asia/Kolkata', () => {
-            expect(ParseDateOnly('2026-11-20').toISOString()).toBe('2026-11-20T00:00:00.000Z');
+            const parsed = ParseDateOnly('2026-11-20');
+            expect(parsed).toBeInstanceOf(Date);
+            expect((parsed as Date).toISOString()).toBe('2026-11-20T00:00:00.000Z');
         });
     });
 
@@ -102,6 +108,21 @@ describe('DATE columns arrive as UTC midnight, the same shape the SQL Server dri
         expect(ParseDateOnly('infinity')).toBe(Infinity);
         expect(ParseDateOnly('-infinity')).toBe(-Infinity);
         expect(ParseDateOnly('not-a-date')).toBeNull();
+    });
+
+    it('does not infinitely recurse on fallback when registered globally with pg.types.setTypeParser', () => {
+        const original = pg.types.getTypeParser(PG_DATE_OID as never, 'text' as never);
+        pg.types.setTypeParser(PG_DATE_OID as never, ParseDateOnly as never);
+        try {
+            expect(ParseDateOnly('infinity')).toBe(Infinity);
+            expect(ParseDateOnly('-infinity')).toBe(-Infinity);
+            expect(ParseDateOnly('not-a-date')).toBeNull();
+            const parsed = ParseDateOnly('2026-11-20');
+            expect(parsed).toBeInstanceOf(Date);
+            expect((parsed as Date).toISOString()).toBe('2026-11-20T00:00:00.000Z');
+        } finally {
+            pg.types.setTypeParser(PG_DATE_OID as never, original as never);
+        }
     });
 
     it('leaves timestamps to the pg defaults — timestamptz carries its zone; a plain timestamp is left as pg reads it', () => {
