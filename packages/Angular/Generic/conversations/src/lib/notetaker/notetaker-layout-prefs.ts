@@ -6,8 +6,16 @@
  * parsing, and serialization are unit-testable in isolation.
  */
 
+import type { NotetakerAudioSourceMode } from './notetaker-types';
+
 /** `MJ: User Settings` key storing Notetaker Studio's pane collapse and splitter widths. */
 export const NOTETAKER_LAYOUT_PREF_KEY = 'mj.notetaker.studio.layout.v1';
+
+/** `MJ: User Settings` key storing the user's preferred Notetaker audio source mode (`'mic-only'` default). */
+export const NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY = 'mj.notetaker.audioSourceMode.v1';
+
+/** Default Notetaker audio source mode: microphone-only so starting a recording never pops a screen-share picker unexpectedly. */
+export const DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE: NotetakerAudioSourceMode = 'mic-only';
 
 /** Minimum left-rail width (px) so session titles and status pills remain legible. */
 export const NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX = 200;
@@ -124,4 +132,13 @@ export function SerializeNotetakerLayoutPrefs(prefs: NotetakerStudioLayoutPrefs)
         ScratchpadWidthPct: ClampNotetakerScratchpadWidthPct(prefs.ScratchpadWidthPct),
     };
     return JSON.stringify(normalized);
+}
+
+/**
+ * Parses a raw `UserInfoEngine` audio source preference into a valid {@link NotetakerAudioSourceMode}.
+ * Defaults cleanly to `'mic-only'` whenever unset or unrecognized.
+ */
+export function ParseNotetakerAudioSourceMode(raw: string | null | undefined): NotetakerAudioSourceMode {
+    const trimmed = raw?.trim();
+    return trimmed === 'mic-and-tab' ? 'mic-and-tab' : DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE;
 }

@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Entity Schema For Form",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only action consumed by the Form Builder agent. Returns the curated form-relevant schema for an entity: field list with normalised types (string | number | boolean | datetime | enum | foreign-key), FK references resolved to {entity, displayField}, value-list fields annotated with allowedValues, and audit / virtual / computed fields stripped. The shape matches the CuratedFormSchema type in @memberjunction/interactive-component-types/forms.",
       "DriverClass": "__GetEntitySchemaForForm",
       "Type": "Custom",
@@ -118,6 +121,9 @@
   {
     "fields": {
       "Name": "Get Default Form Scaffold For Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only action that produces a working form-role ComponentSpec scaffolded from an entity's CodeGen metadata (Category, GeneratedFormSectionType, Sequence, FK relationships, value lists, EntitySetting icons). Mirrors the default Angular form layout. Agents call this first when authoring a net-new form, then modify the scaffold per user requirements — far fewer lint failures than writing JSX from scratch.",
       "DriverClass": "__GetDefaultFormScaffoldForEntity",
       "Type": "Custom",
@@ -234,6 +240,9 @@
   {
     "fields": {
       "Name": "Get Active Form For Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only action returning the currently-resolved interactive-form override (if any) for the (entity, requesting user) pair plus the full list of applicable variants. Returns null Active + empty Variants when no override exists. On an identity or permission entity (MJ: Users, Roles, Authorizations, API Keys and the like) only the caller's own User overrides apply, as on the form. Used by the Form Builder agent to decide between Create (no override exists) and Modify (an override already exists).",
       "DriverClass": "__GetActiveFormForEntity",
       "Type": "Custom",

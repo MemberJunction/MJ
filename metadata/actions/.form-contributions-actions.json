@@ -997,6 +997,9 @@
   {
     "fields": {
       "Name": "Get Form Contributions For Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only. Every MJ: Entity Form Contributions row applicable to the caller (User / Role / Global) for an entity, in every status, with component name and version. On an identity or permission entity (MJ: Users, Roles, Authorizations, API Keys and the like) only the caller's own rows apply, as on the form. Apply flows use it to decide Create vs Modify; agents use it to see what already exists. Lists no row, with MetadataContributionsEnabled false, when metadata contributions are switched off (MJ_FORMS_METADATA_CONTRIBUTIONS=false on the server, or the instance configuration Forms.MetadataContributions.Enabled set to false).",
       "DriverClass": "__GetFormContributionsForEntity",
       "Type": "Custom",
@@ -1155,6 +1158,9 @@
   {
     "fields": {
       "Name": "Get Form Composition For Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only server-side composition of the entity form the caller sees, for agents with no browser context. Returns whether a full custom form renders for them, field sections by CodeGen rule, DisplayInForm related grids with L1 inclusion, the caller's Active metadata contributions as their form draws them (one per key by Precedence then the narrower scope, panels they hid marked Hidden, only their own on an identity or permission entity), and the L3 rule count. Compiled BaseFormPanel contributions are browser-only and are NOT included. The client form context (AppContext.AdditionalContext.Form) is authoritative for the sections the open form draws when present. Lists no contribution, with MetadataContributionsEnabled false, when metadata contributions are switched off (MJ_FORMS_METADATA_CONTRIBUTIONS=false on the server, or the instance configuration Forms.MetadataContributions.Enabled set to false). Returns QUERY_FAILED when any lookup fails.",
       "DriverClass": "__GetFormCompositionForEntity",
       "Type": "Custom",

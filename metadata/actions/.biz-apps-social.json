@@ -475,6 +475,9 @@
   {
     "fields": {
       "Name": "Get Analytics (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves post performance analytics from Buffer",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetAnalyticsAction",
@@ -700,6 +703,9 @@
   {
     "fields": {
       "Name": "Get Pending Posts (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all pending posts in Buffer's queue",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetPendingPostsAction",
@@ -890,6 +896,9 @@
   {
     "fields": {
       "Name": "Get Profiles (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all connected social media profiles from Buffer",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetProfilesAction",
@@ -1043,6 +1052,9 @@
   {
     "fields": {
       "Name": "Get Sent Posts (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves published posts from Buffer's history",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferGetSentPostsAction",
@@ -1464,6 +1476,9 @@
   {
     "fields": {
       "Name": "Search Posts (Buffer)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches through Buffer's post history and queue",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Buffer&Parent=Social Media",
       "DriverClass": "BufferSearchPostsAction",
@@ -2178,6 +2193,9 @@
   {
     "fields": {
       "Name": "Get Analytics (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comprehensive analytics data from Hootsuite",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteGetAnalyticsAction",
@@ -2436,6 +2454,9 @@
   {
     "fields": {
       "Name": "Get Profiles (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all connected social media profiles from Hootsuite",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteGetProfilesAction",
@@ -2608,6 +2629,9 @@
   {
     "fields": {
       "Name": "Get Scheduled Posts (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all scheduled posts from Hootsuite",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteGetScheduledPostsAction",
@@ -2852,6 +2876,9 @@
   {
     "fields": {
       "Name": "Get Teams (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves team information from Hootsuite organization",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteGetTeamsAction",
@@ -3286,6 +3313,9 @@
   {
     "fields": {
       "Name": "Search Content (Hootsuite)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for content across Hootsuite including posts, media, and tags",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Hootsuite&Parent=Social Media",
       "DriverClass": "HootsuiteSearchContentAction",
@@ -4070,6 +4100,9 @@
   {
     "fields": {
       "Name": "Get Ad Account Insights (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves advertising insights and analytics from Facebook Ad accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookGetAdAccountInsightsAction",
@@ -4347,6 +4380,9 @@
   {
     "fields": {
       "Name": "Get Page Insights (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves analytics and insights for Facebook pages",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookGetPageInsightsAction",
@@ -4606,6 +4642,9 @@
   {
     "fields": {
       "Name": "Get Page Posts (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves posts from a Facebook page",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookGetPagePostsAction",
@@ -4884,6 +4923,9 @@
   {
     "fields": {
       "Name": "Get Pages (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all Facebook pages managed by the user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookGetPagesAction",
@@ -5055,6 +5097,9 @@
   {
     "fields": {
       "Name": "Search Content (Facebook)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches Facebook for pages, posts, events, and other content",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Facebook&Parent=Social Media",
       "DriverClass": "FacebookSearchContentAction",
@@ -6329,6 +6374,9 @@
   {
     "fields": {
       "Name": "Get Analytics (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves YouTube Analytics data for channels and videos",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetAnalyticsAction",
@@ -6623,6 +6671,9 @@
   {
     "fields": {
       "Name": "Get Channel Info (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves detailed information about YouTube channels",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetChannelInfoAction",
@@ -6830,6 +6881,9 @@
   {
     "fields": {
       "Name": "Get Comments (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comments from YouTube videos",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetCommentsAction",
@@ -7072,6 +7126,9 @@
   {
     "fields": {
       "Name": "Get Playlists (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves playlists from YouTube channels",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetPlaylistsAction",
@@ -7281,6 +7338,9 @@
   {
     "fields": {
       "Name": "Get Videos (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves videos from YouTube channels or search results",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeGetVideosAction",
@@ -7543,6 +7603,9 @@
   {
     "fields": {
       "Name": "Search Videos (YouTube)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for videos on YouTube based on various criteria",
       "CategoryID": "@lookup:MJ: Action Categories.Name=YouTube&Parent=Social Media",
       "DriverClass": "YouTubeSearchVideosAction",
@@ -8632,6 +8695,9 @@
   {
     "fields": {
       "Name": "Get Comments (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comments from Instagram posts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramGetCommentsAction",
@@ -8822,6 +8888,9 @@
   {
     "fields": {
       "Name": "Get Insights (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves insights and analytics for Instagram Business accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramGetInsightsAction",
@@ -9049,6 +9118,9 @@
   {
     "fields": {
       "Name": "Get Media (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves media posts from Instagram accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramGetMediaAction",
@@ -9293,6 +9365,9 @@
   {
     "fields": {
       "Name": "Get Profile (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves Instagram profile information",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramGetProfileAction",
@@ -9672,6 +9747,9 @@
   {
     "fields": {
       "Name": "Search Hashtags (Instagram)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for hashtag information on Instagram",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Instagram&Parent=Social Media",
       "DriverClass": "InstagramSearchHashtagsAction",
@@ -10279,6 +10357,9 @@
   {
     "fields": {
       "Name": "Get Analytics (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves analytics for LinkedIn pages and posts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetAnalyticsAction",
@@ -10523,6 +10604,9 @@
   {
     "fields": {
       "Name": "Get Companies (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves company pages managed by the user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetCompaniesAction",
@@ -10679,6 +10763,9 @@
   {
     "fields": {
       "Name": "Get Connections (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves LinkedIn connections for the authenticated user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetConnectionsAction",
@@ -10870,6 +10957,9 @@
   {
     "fields": {
       "Name": "Get Posts (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves posts from LinkedIn profiles or company pages",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetPostsAction",
@@ -11079,6 +11169,9 @@
   {
     "fields": {
       "Name": "Get Profile (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves LinkedIn profile information",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInGetProfileAction",
@@ -11268,6 +11361,9 @@
   {
     "fields": {
       "Name": "Search People (LinkedIn)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for people on LinkedIn",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LinkedIn&Parent=Social Media",
       "DriverClass": "LinkedInSearchPeopleAction",
@@ -12055,6 +12151,9 @@
   {
     "fields": {
       "Name": "Get Analytics (TikTok)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves analytics data for TikTok Business accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=TikTok&Parent=Social Media",
       "DriverClass": "TikTokGetAnalyticsAction",
@@ -12277,6 +12376,9 @@
   {
     "fields": {
       "Name": "Get Comments (TikTok)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves comments from TikTok videos",
       "CategoryID": "@lookup:MJ: Action Categories.Name=TikTok&Parent=Social Media",
       "DriverClass": "TikTokGetCommentsAction",
@@ -12517,6 +12619,9 @@
   {
     "fields": {
       "Name": "Get User Info (TikTok)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves TikTok user profile information",
       "CategoryID": "@lookup:MJ: Action Categories.Name=TikTok&Parent=Social Media",
       "DriverClass": "TikTokGetUserInfoAction",
@@ -12688,6 +12793,9 @@
   {
     "fields": {
       "Name": "Get Videos (TikTok)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves videos from TikTok accounts",
       "CategoryID": "@lookup:MJ: Action Categories.Name=TikTok&Parent=Social Media",
       "DriverClass": "TikTokGetVideosAction",
@@ -13621,6 +13729,9 @@
   {
     "fields": {
       "Name": "Get Followers (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves followers for a Twitter/X account",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterGetFollowersAction",
@@ -13862,6 +13973,9 @@
   {
     "fields": {
       "Name": "Get Timeline (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves tweets from a user's timeline",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterGetTimelineAction",
@@ -14177,6 +14291,9 @@
   {
     "fields": {
       "Name": "Get Trending Topics (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves trending topics from Twitter/X",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterGetTrendingTopicsAction",
@@ -14400,6 +14517,9 @@
   {
     "fields": {
       "Name": "Get User Info (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves user profile information from Twitter/X",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterGetUserInfoAction",
@@ -14622,6 +14742,9 @@
   {
     "fields": {
       "Name": "Search Tweets (Twitter)",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for tweets on Twitter/X",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Twitter&Parent=Social Media",
       "DriverClass": "TwitterSearchTweetsAction",

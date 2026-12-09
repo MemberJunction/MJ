@@ -29,10 +29,14 @@ describe('NotetakerStudioResourceComponent L3 Live Call Agent navigation & confi
         const onConfirmed = vi.fn(async () => undefined);
 
         const accountEntity = createFakeEntityInfo('CRM: Accounts', ACCOUNT_ENTITY_PK);
+        const agentSessionEntity = createFakeEntityInfo('MJ: AI Agent Sessions', 'ID');
         const provider = {
-            EntityByName: vi.fn((name: string) =>
-                name.toLowerCase() === 'crm: accounts' ? accountEntity : undefined,
-            ),
+            EntityByName: vi.fn((name: string) => {
+                const lower = name.toLowerCase();
+                if (lower === 'crm: accounts') return accountEntity;
+                if (lower === 'mj: ai agent sessions') return agentSessionEntity;
+                return undefined;
+            }),
             Applications: [],
         };
 
@@ -90,6 +94,19 @@ describe('NotetakerStudioResourceComponent L3 Live Call Agent navigation & confi
             SourceChannel: 'Cards',
         });
         expect(openEntityRecord).toHaveBeenCalledTimes(1);
+
+        // Phase 4B: "View Call Agent Session" routes MJ: AI Agent Sessions via NavigationService
+        await resource.OnOpenEntityRecord({
+            EntityName: 'MJ: AI Agent Sessions',
+            RecordID: '66666666-6666-4666-8666-666666666666',
+            SourceChannel: 'Notetaker',
+        });
+        expect(openEntityRecord).toHaveBeenCalledTimes(2);
+        const [sessionEntityName, sessionKey] = openEntityRecord.mock.calls[1] as [string, CompositeKey];
+        expect(sessionEntityName).toBe('MJ: AI Agent Sessions');
+        expect(sessionKey.KeyValuePairs).toEqual([
+            { FieldName: 'ID', Value: '66666666-6666-4666-8666-666666666666' },
+        ]);
     });
 
     it('routes OpenApp by application name or UUID through NavigationService.SwitchToApp', async () => {

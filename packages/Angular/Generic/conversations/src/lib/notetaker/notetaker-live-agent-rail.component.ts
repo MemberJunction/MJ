@@ -1,5 +1,6 @@
-import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnDestroy, OnInit, Optional, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Subscription } from 'rxjs';
 import type {
     RealtimeOpenAppEvent,
     RealtimeOpenEntityRecordEvent,
@@ -9,8 +10,9 @@ import type {
 import type { UserInfo } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
-import type { INotetakerAudioTap } from '@memberjunction/realtime-runtime';
+import type { INotetakerAudioTap, RealtimeConnectionState } from '@memberjunction/realtime-runtime';
 import { RealtimeSessionOverlayComponent } from '../components/realtime/realtime-session-overlay.component';
+import { RealtimeSessionService } from '../services/realtime-session.service';
 import type { BrowserNotetakerActiveSpeakerState } from './browser-notetaker-audio-tap';
 import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-prefs';
 
@@ -36,7 +38,8 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
                 <div class="live-cards-rail__identity">
                     <span
                         class="live-cards-rail__dot"
-                        [class.live-cards-rail__dot--active]="IsActive"
+                        [class.live-cards-rail__dot--active]="IsActive && !IsAgentWorking"
+                        [class.live-cards-rail__dot--working]="IsActive && IsAgentWorking"
                         aria-hidden="true">
                     </span>
                     <div class="live-cards-rail__titles">
@@ -207,6 +210,21 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
         .live-cards-rail__dot--active {
             background: var(--mj-status-success);
         }
+        .live-cards-rail__dot--working {
+            background: var(--mj-brand-primary);
+            box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 45%, transparent);
+            animation: live-rail-working-pulse 1.5s ease-in-out infinite;
+        }
+        @keyframes live-rail-working-pulse {
+            0%, 100% {
+                opacity: 1;
+                box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 45%, transparent);
+            }
+            50% {
+                opacity: 0.6;
+                box-shadow: 0 0 0 5px color-mix(in srgb, var(--mj-brand-primary) 0%, transparent);
+            }
+        }
         .live-cards-rail__titles {
             display: flex;
             flex-direction: column;
@@ -330,7 +348,18 @@ import { NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS } from './notetaker-live-agent-pre
         }
     `],
 })
-export class NotetakerLiveAgentRailComponent extends BaseAngularComponent {
+export class NotetakerLiveAgentRailComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+    private readonly subs = new Subscription();
+    private readonly activeDelegationIds = new Set<string>();
+    private connectionState: RealtimeConnectionState = 'closed';
+
+    constructor(
+        @Optional() private readonly cdr?: ChangeDetectorRef,
+        @Optional() private readonly realtimeSession?: RealtimeSessionService,
+    ) {
+        super();
+    }
+
     @Input() public CurrentUser: UserInfo | null = null;
     @Input() public LeadAgentName = 'Assistant';
     @Input() public SelectedAgentIds: string[] = [];
@@ -353,6 +382,46 @@ export class NotetakerLiveAgentRailComponent extends BaseAngularComponent {
     public readonly AllowedChannels: string[] = [...NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS];
     public AskPrompt = '';
 
+    /** True while the active realtime session is thinking or has in-flight delegated tools/agents. */
+    public get IsAgentWorking(): boolean {
+        return this.IsActive && (this.connectionState === 'thinking' || this.activeDelegationIds.size > 0);
+    }
+
+    public ngOnInit(): void {
+        if (!this.realtimeSession) {
+            return;
+        }
+        this.subs.add(
+            this.realtimeSession.ConnectionState$.subscribe((state) => {
+                this.connectionState = state;
+                if (state === 'closed' || state === 'error') {
+                    this.activeDelegationIds.clear();
+                }
+                this.cdr?.markForCheck();
+            }),
+        );
+        this.subs.add(
+            this.realtimeSession.DelegationProgress$.subscribe((progress) => {
+                if (progress.CallID) {
+                    this.activeDelegationIds.add(progress.CallID);
+                    this.cdr?.markForCheck();
+                }
+            }),
+        );
+        this.subs.add(
+            this.realtimeSession.DelegationResult$.subscribe((result) => {
+                if (result.CallID) {
+                    this.activeDelegationIds.delete(result.CallID);
+                    this.cdr?.markForCheck();
+                }
+            }),
+        );
+    }
+
+    public ngOnDestroy(): void {
+        this.subs.unsubscribe();
+    }
+
     public get ColleagueCount(): number {
         return Math.max(0, this.SelectedAgentIds.length - 1);
     }
@@ -360,6 +429,9 @@ export class NotetakerLiveAgentRailComponent extends BaseAngularComponent {
     public get StatusLabel(): string {
         if (this.IsStarting) {
             return 'Connecting…';
+        }
+        if (this.IsAgentWorking) {
+            return 'Working…';
         }
         return this.IsActive ? 'Listening silently' : 'Ready';
     }

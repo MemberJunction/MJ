@@ -303,6 +303,46 @@ export function BuildLiveCallAgentStartOptions(
     };
 }
 
+/**
+ * Builds interactive (non-listen-only) `RealtimeSessionStartOptions` for post-call debriefing
+ * from a completed Notetaker session's linked `LiveAgentSessionID`.
+ *
+ * Explicitly requests `'audio-and-text'` output without `'listen-only'` narrowing so the user can
+ * speak or chat two-way with the call's agent (hydrated with prior call context & Cards state).
+ */
+export function BuildPostCallDebriefStartOptions(): RealtimeSessionStartOptions {
+    return {
+        OutputMode: 'audio-and-text',
+        HostChannels: [
+            {
+                ClientPluginClass: CARDS_CHANNEL_CLIENT_PLUGIN_CLASS,
+                DisplayPolicy: 'open-on-start',
+            },
+        ],
+    };
+}
+
+/**
+ * Extracts the target agent UUID from a linked `MJ: AI Agent Sessions` row's `Config` JSON
+ * (`targetAgentID`), falling back to the row's `AgentID` when valid.
+ */
+export function ParseAgentSessionTargetAgentId(
+    configJson: string | null | undefined,
+    fallbackAgentId?: string | null,
+): string | null {
+    if (typeof configJson === 'string' && configJson.trim().length > 0) {
+        const parsed = SafeJSONParse<Record<string, unknown>>(configJson, false);
+        const candidate = parsed?.['targetAgentID'];
+        if (typeof candidate === 'string' && IsValidUUID(candidate.trim())) {
+            return candidate.trim();
+        }
+    }
+    if (typeof fallbackAgentId === 'string' && IsValidUUID(fallbackAgentId.trim())) {
+        return fallbackAgentId.trim();
+    }
+    return null;
+}
+
 function getProviderAIEngine(provider?: IMetadataProvider | null): AIEngineBase {
     if (provider && typeof AIEngineBase.GetProviderInstance === 'function') {
         return AIEngineBase.GetProviderInstance<AIEngineBase>(provider, AIEngineBase) as AIEngineBase;

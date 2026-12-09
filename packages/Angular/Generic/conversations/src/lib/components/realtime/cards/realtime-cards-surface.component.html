@@ -1,4 +1,22 @@
 <section class="rc-surface" aria-label="Live assistance cards">
+  @if (ShowWorkingBanner) {
+    <div class="rc-surface__working" role="status" aria-live="polite">
+      <div class="rc-surface__working-row">
+        <span class="rc-surface__working-pulse" aria-hidden="true"></span>
+        <span class="rc-surface__working-label">{{ WorkingSummaryLabel }}</span>
+        @if (WorkingElapsedLabel) {
+          <span class="rc-surface__working-elapsed">({{ WorkingElapsedLabel }})</span>
+        }
+      </div>
+      @if (WorkingDetailText; as detail) {
+        <p class="rc-surface__working-detail">{{ detail }}</p>
+      }
+      <div class="rc-surface__working-shimmer" aria-hidden="true">
+        <div class="rc-surface__working-shimmer-bar"></div>
+      </div>
+    </div>
+  }
+
   @if (TotalActiveCount === 0) {
     <div class="rc-surface__empty" role="status">
       <i class="fa-solid fa-layer-group rc-surface__empty-icon" aria-hidden="true"></i>

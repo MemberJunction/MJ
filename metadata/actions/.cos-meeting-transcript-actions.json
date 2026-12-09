@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Meeting Transcript",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves and normalizes a meeting transcript from a registered MJ: Meeting Providers platform (Zoom, Microsoft Teams, Google Meet) or an attached MJ: Files record into MJ: Transcripts, MJ: Transcription Runs, and MJ: Transcript Segments. Prefers per-user OAuth credentials, enforces base-class host/attendee authorization under organization-wide credentials, retries with capped backoff when transcripts are still processing, and deduplicates idempotently.",
       "DriverClass": "Get Meeting Transcript",
       "Type": "Custom",

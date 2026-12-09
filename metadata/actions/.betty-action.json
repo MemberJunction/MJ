@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Betty",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Query your organization's knowledge base assistant for information about company policies, procedures, documentation, and institutional knowledge. Betty provides context-aware responses with optional reference links to supporting materials.",
       "Type": "Custom",
       "DriverClass": "BettyAction",

@@ -193,20 +193,6 @@
               <button
                 type="button"
                 class="source-card"
-                [class.source-card--selected]="DraftAudioSourceMode === 'mic-and-tab'"
-                (click)="SelectAudioSourceMode('mic-and-tab')">
-                <i class="fa-solid fa-headset source-card-icon"></i>
-                <div class="source-card-copy">
-                  <div class="source-card-title">Microphone + Browser Tab Audio</div>
-                  <div class="source-card-desc">
-                    Captures your mic and meeting tab separately for dual-track speaker separation. Falls back to mic-only if tab audio is skipped.
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                class="source-card"
                 [class.source-card--selected]="DraftAudioSourceMode === 'mic-only'"
                 (click)="SelectAudioSourceMode('mic-only')">
                 <i class="fa-solid fa-microphone source-card-icon"></i>
@@ -214,6 +200,20 @@
                   <div class="source-card-title">Microphone Only</div>
                   <div class="source-card-desc">
                     Captures your local microphone for in-person discussions, voice memos, or speakerphone meetings.
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                class="source-card"
+                [class.source-card--selected]="DraftAudioSourceMode === 'mic-and-tab'"
+                (click)="SelectAudioSourceMode('mic-and-tab')">
+                <i class="fa-solid fa-headset source-card-icon"></i>
+                <div class="source-card-copy">
+                  <div class="source-card-title">Microphone + Browser Tab Audio</div>
+                  <div class="source-card-desc">
+                    Captures your mic and meeting tab separately for dual-track speaker separation. Falls back to mic-only if tab audio is skipped.
                   </div>
                 </div>
               </button>
@@ -505,6 +505,43 @@
           </div>
 
           <div class="detail-header-actions">
+            @if (SelectedLiveAgentSessionID) {
+              <button
+                mjButton
+                variant="outline"
+                size="sm"
+                (click)="RequestOpenLiveAgentSession()">
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                View Call Agent Session
+              </button>
+
+              @if (IsDebriefActive) {
+                <button
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  (click)="ClosePostCallDebrief()">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                  End Debrief
+                </button>
+              } @else {
+                <button
+                  mjButton
+                  variant="primary"
+                  size="sm"
+                  [disabled]="IsStartingDebrief"
+                  (click)="StartPostCallDebrief()">
+                  @if (IsStartingDebrief) {
+                    <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                    Starting Debrief…
+                  } @else {
+                    <i class="fa-solid fa-comments" aria-hidden="true"></i>
+                    Debrief with Agent
+                  }
+                </button>
+              }
+            }
+
             @if (CanRetryTranscriptionForSelected) {
               <button
                 mjButton
@@ -518,6 +555,53 @@
             }
           </div>
         </header>
+
+        @if (DebriefError) {
+          <mj-alert Variant="error" [Dismissible]="true" (Dismissed)="DebriefError = null">
+            {{ DebriefError }}
+          </mj-alert>
+        }
+
+        @if (IsDebriefActive) {
+          <section class="debrief-panel" aria-label="Post-call interactive agent debrief">
+            <div class="debrief-panel__header">
+              <div class="debrief-panel__title">
+                <i class="fa-solid fa-comments" aria-hidden="true"></i>
+                <span>Post-Call Debrief · {{ DebriefAgentName }}</span>
+              </div>
+              <button
+                mjButton
+                variant="outline"
+                size="sm"
+                (click)="ClosePostCallDebrief()">
+                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                Close Debrief
+              </button>
+            </div>
+            <div class="debrief-panel__body">
+              <mj-realtime-session-overlay
+                class="debrief-panel__overlay"
+                [Provider]="Provider"
+                [CurrentUser]="ProviderToUse.CurrentUser"
+                [AgentName]="DebriefAgentName"
+                [Chrome]="'console'"
+                [ShowHeader]="true"
+                [ShowOrb]="true"
+                [ShowTranscript]="true"
+                [ShowComposer]="true"
+                [ShowSurfacePanel]="true"
+                [ShowMinimize]="false"
+                [ShowEnd]="true"
+                [OutputMode]="'audio-and-text'"
+                (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+                (OpenApp)="OpenApp.emit($event)"
+                (OpenUrl)="OpenUrl.emit($event)"
+                (RunProposedAction)="RunProposedAction.emit($event)"
+                (Ended)="OnDebriefEnded()">
+              </mj-realtime-session-overlay>
+            </div>
+          </section>
+        }
 
         @if (IsTranscribing || SelectedSession.Status === 'Transcribing') {
           <mj-alert Variant="info">

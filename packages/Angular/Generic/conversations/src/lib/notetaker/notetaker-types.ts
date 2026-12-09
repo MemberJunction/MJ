@@ -25,6 +25,7 @@ export const NOTETAKER_ENTITY_NAMES = Object.freeze({
     NOTES: 'MJ: Notetaker Notes',
     TRANSCRIPTS: 'MJ: Transcripts',
     TRANSCRIPT_SEGMENTS: 'MJ: Transcript Segments',
+    AGENT_SESSIONS: 'MJ: AI Agent Sessions',
 } as const);
 
 /** Supported non-null disclosure methods derived directly from `MJNotetakerSessionEntity`. */
