@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 
 /**
  * Owner-only writes on the access-defining records (ownerOnlyWrites.ts), exercised through the two
- * guard classes that exist only for this rule: MJ: Application Roles and MJ: Authorization Roles.
+ * guard classes that exist only for this rule: MJ: Application Roles, MJ: Authorization Roles,
+ * MJ: Authorizations and MJ: Action Authorizations.
  * The rule's wiring into the classes that also carry other guards is covered by their own suites.
  */
 
@@ -48,11 +49,18 @@ vi.mock('@memberjunction/core-entities', () => {
             this.Results.push(result);
         }
     }
-    return { MJApplicationRoleEntity: class extends StubEntity {}, MJAuthorizationRoleEntity: class extends StubEntity {} };
+    return {
+        MJApplicationRoleEntity: class extends StubEntity {},
+        MJAuthorizationRoleEntity: class extends StubEntity {},
+        MJAuthorizationEntity: class extends StubEntity {},
+        MJActionAuthorizationEntity: class extends StubEntity {},
+    };
 });
 
 import { MJApplicationRoleEntityServer } from '../custom/MJApplicationRoleEntityServer.server.js';
 import { MJAuthorizationRoleEntityServer } from '../custom/MJAuthorizationRoleEntityServer.server.js';
+import { MJAuthorizationEntityServer } from '../custom/MJAuthorizationEntityServer.server.js';
+import { MJActionAuthorizationEntityServer } from '../custom/MJActionAuthorizationEntityServer.server.js';
 
 const OWNER: StubCaller = { ID: '11111111-1111-1111-1111-111111111111', Type: 'Owner          ' };
 const DEVELOPER: StubCaller = { ID: '22222222-2222-2222-2222-222222222222', Type: 'User' };
@@ -71,6 +79,8 @@ interface GuardHooks {
 const guards: Array<[string, () => GuardHooks, string]> = [
     ['MJ: Application Roles', () => new MJApplicationRoleEntityServer() as GuardHooks, 'application role'],
     ['MJ: Authorization Roles', () => new MJAuthorizationRoleEntityServer() as GuardHooks, 'authorization role'],
+    ['MJ: Authorizations', () => new MJAuthorizationEntityServer() as GuardHooks, 'authorization'],
+    ['MJ: Action Authorizations', () => new MJActionAuthorizationEntityServer() as GuardHooks, 'action authorization'],
 ];
 
 describe.each(guards)('%s — Owner-only writes', (_entity, make, noun) => {

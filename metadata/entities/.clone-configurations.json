@@ -833,6 +833,7 @@
       "Configuration": {
         "Clone": {
           "Enabled": true,
+          "RequiredUserType": "Owner",
           "MaxDepth": 4,
           "MaxRecords": 1000,
           "Hierarchy": "subtree",

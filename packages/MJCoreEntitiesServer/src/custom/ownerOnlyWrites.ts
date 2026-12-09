@@ -3,8 +3,9 @@ import { BaseEntity, BaseEntityResult, UserInfo, ValidationErrorInfo, Validation
 /**
  * Owner-only writes for the records that define access.
  *
- * Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorization Roles and
- * Application Roles decide what every role may read, change, run or open. On a stock install the
+ * Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations,
+ * Authorization Roles, Action Authorizations and Application Roles decide what every role may read,
+ * change, run or open. On a stock install the
  * Developer (and for most of them Integration) role holds unfiltered create/update/delete on them,
  * so without this rule a non-Owner holding Developer could grant a role they hold access they were
  * never given: full rights on any entity, an unrestricted row filter, any authorization, any app.

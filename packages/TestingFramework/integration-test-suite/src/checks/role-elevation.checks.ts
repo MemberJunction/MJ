@@ -23,7 +23,8 @@
  *   RE4: as an Owner, assigning any role validates. The admin path must not have been closed.
  *   RE5: as a non-Owner, creating a `MJ: Roles` row is refused, and as an Owner it is not.
  *   RE7: every access-defining entity (Entity Permissions, Entity Field Permissions, Row Level
- *        Security Filters, Authorization Roles, Application Roles) resolves to the server class that
+ *        Security Filters, Authorizations, Authorization Roles, Action Authorizations, Application
+ *        Roles) resolves to the server class that
  *        carries the Owner-only write rule.
  *   RE8: as a non-Owner, creating any of those records is refused by `Validate()`; as an Owner it
  *        is not refused by that rule.
@@ -88,6 +89,8 @@ const ROLE_GUARD_CLASS = 'MJRoleEntityServer';
 const OWNER_ONLY_ENTITIES: ReadonlyArray<{ Entity: string; GuardClass: string; LivesInMJServer: boolean }> = [
     { Entity: 'MJ: Application Roles', GuardClass: 'MJApplicationRoleEntityServer', LivesInMJServer: false },
     { Entity: 'MJ: Authorization Roles', GuardClass: 'MJAuthorizationRoleEntityServer', LivesInMJServer: false },
+    { Entity: 'MJ: Authorizations', GuardClass: 'MJAuthorizationEntityServer', LivesInMJServer: false },
+    { Entity: 'MJ: Action Authorizations', GuardClass: 'MJActionAuthorizationEntityServer', LivesInMJServer: false },
     { Entity: 'MJ: Row Level Security Filters', GuardClass: 'MJRowLevelSecurityFilterEntityServer', LivesInMJServer: false },
     { Entity: 'MJ: Entity Field Permissions', GuardClass: 'MJEntityFieldPermissionEntityServer', LivesInMJServer: false },
     { Entity: 'MJ: Entity Permissions', GuardClass: 'MJEntityPermissionEntityServer', LivesInMJServer: true },
