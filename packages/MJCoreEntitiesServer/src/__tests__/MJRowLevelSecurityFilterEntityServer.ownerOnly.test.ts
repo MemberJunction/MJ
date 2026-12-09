@@ -35,6 +35,12 @@ describe('MJRowLevelSecurityFilterEntityServer — Owner-only writes', () => {
         expect(filterAs(OWNER).Validate().Success).toBe(true);
     });
 
+    it('refuses a non-Owner ReplayOnly save before it reaches the write', async () => {
+        const saveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        expect(await filterAs(DEVELOPER).Save({ ReplayOnly: true })).toBe(false);
+        expect(saveSpy).not.toHaveBeenCalled();
+    });
+
     it('refuses a non-Owner delete before it reaches the write, and lets an Owner delete', async () => {
         const deleteSpy = vi.spyOn(BaseEntity.prototype, 'Delete').mockResolvedValue(true);
         expect(await filterAs(DEVELOPER).Delete()).toBe(false);

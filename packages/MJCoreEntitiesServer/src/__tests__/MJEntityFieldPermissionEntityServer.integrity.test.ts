@@ -324,6 +324,16 @@ describe('Owner-only writes', () => {
         expect(JSON.stringify(result.Errors)).toContain('Only an Owner may change a field permission');
     });
 
+    it('refuses a non-Owner creating a field rule', () => {
+        const row = new MJEntityFieldPermissionEntityServer() as TestRow;
+        row.IsSaved = false;
+        Object.assign(row, { EntityFieldID: BONUS_FIELD_ID, RoleID: ROLE_CUSTOM, ReadAccess: 'Allow', UpdateAccess: 'No Access', CreateAccess: 'No Access' });
+        row.ContextCurrentUser = DEVELOPER;
+        const result = row.Validate();
+        expect(result.Success).toBe(false);
+        expect(JSON.stringify(result.Errors)).toContain('Only an Owner may create a field permission');
+    });
+
     it('refuses a non-Owner delete before it reaches the write', async () => {
         // A custom role the system user does not hold, so only the Owner-only rule can refuse it.
         const row = new MJEntityFieldPermissionEntityServer() as TestRow;
