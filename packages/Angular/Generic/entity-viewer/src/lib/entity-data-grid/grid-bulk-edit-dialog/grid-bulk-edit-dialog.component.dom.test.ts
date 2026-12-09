@@ -11,7 +11,7 @@ import {
   UserInfo,
 } from '@memberjunction/core';
 import { renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
-import { GridMutationProvider } from '../utils/grid-edit-session.util';
+import { GridMutationProvider } from '@memberjunction/viewing-core';
 import { GridBulkEditDialogComponent } from './grid-bulk-edit-dialog.component';
 
 function makeField(overrides: Partial<EntityFieldInfo>): EntityFieldInfo {

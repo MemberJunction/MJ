@@ -16,7 +16,7 @@ import { ViewGridState } from '../../types';
 import { GridSelectionMode, GridToolbarConfig, ForeignKeyClickEvent } from '../../entity-data-grid/models/grid-types';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs, AfterSortEventArgs } from '../../entity-data-grid/events/grid-events';
 import { GridStateChangedEvent } from '../../types';
-import { BuildPkString, BuildCompositeKey } from '../../utils/record.util';
+import { BuildPkString, BuildCompositeKey } from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../../entity-data-grid/entity-data-grid.component';
 
 /**

@@ -29,7 +29,7 @@ import { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportDialogConfig, ExportDialogResult } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
-import { ExportColumnTypeForSQLType } from '../utils/export-column.util';
+import { ExportColumnTypeForSQLType } from '@memberjunction/viewing-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 
 import {
@@ -67,7 +67,7 @@ import {
   GridDensityMode,
   ReadDataExplorerLayoutPrefs,
   WriteDataExplorerLayoutPrefsDebounced,
-} from '../models/workspace-preferences';
+} from '@memberjunction/viewing-core';
 
 /**
  * Generic cancelable event payload used by the workspace's `Before…` lifecycle outputs.

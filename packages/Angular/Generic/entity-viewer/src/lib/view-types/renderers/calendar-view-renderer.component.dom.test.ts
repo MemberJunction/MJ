@@ -10,7 +10,7 @@ import { EntityInfo } from '@memberjunction/core';
 import { MJButtonDirective, MJEmptyStateComponent, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
 import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { ViewDataRequest } from '../view-type.contracts';
-import { CalendarViewConfig } from './calendar-placement';
+import { CalendarViewConfig } from '@memberjunction/viewing-core';
 import { CalendarViewPropSheetComponent } from './calendar-view-prop-sheet.component';
 import { CalendarViewRendererComponent } from './calendar-view-renderer.component';
 

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
 import type { MJUserViewEntity_IGridAggregate as ViewGridAggregate } from '@memberjunction/core-entities';
 import { AggregatePanelComponent } from '../lib/aggregate-panel/aggregate-panel.component';
-import { AggregateFieldName, AggregateField } from '../lib/utils/aggregate-field.util';
+import { AggregateFieldName, AggregateField } from '@memberjunction/viewing-core';
 
 /**
  * THE AGGREGATE PANEL HAD NO WAY TO KNOW A COLUMN'S TYPE (MJ#4210).

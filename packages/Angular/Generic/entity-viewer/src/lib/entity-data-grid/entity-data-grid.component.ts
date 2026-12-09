@@ -15,7 +15,31 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { EntityActionUXContext, EntityActionUXResult } from '@memberjunction/ng-entity-action-ux';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
-import { ExportColumnTypeForSQLType } from '../utils/export-column.util';
+import {
+  AggregateField,
+  BatchResolvePolymorphicRecordNames,
+  BuildEntityFieldEditEligibilityCache,
+  BuildPkString,
+  BuildPolymorphicCompositeKey,
+  BuildUsablePkString,
+  BulkFieldEditResult,
+  CanInlineEditField,
+  CanonicalizeColumnFields,
+  ColumnLayoutCore,
+  ComputeFieldsList,
+  DescribeFieldReadonlyReason,
+  EntityFieldEditEligibilityCache,
+  ExportColumnTypeForSQLType,
+  FieldFormatterCore,
+  GridMutationProvider,
+  HighlightUtil,
+  IsEligibilityCacheValidFor,
+  PolymorphicCacheKey,
+  ReloadLatestEntityRow,
+  ResolvePolymorphicTargetEntity,
+  SaveInlineCellEdit,
+  ViewerQueryPlanner,
+} from '@memberjunction/viewing-core';
 import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
 import { EntityActionEngineBase } from '@memberjunction/actions-base';
@@ -28,17 +52,6 @@ import {
   ExcelSourceTooltip,
   ResolveGridExcelSource,
 } from './open-in-excel';
-import {
-  BuildPkString,
-  BuildUsablePkString,
-  CanonicalizeColumnFields,
-  ComputeFieldsList,
-  ResolvePolymorphicTargetEntity,
-  BuildPolymorphicCompositeKey,
-  PolymorphicCacheKey,
-  BatchResolvePolymorphicRecordNames
-} from '../utils/record.util';
-import { AggregateField } from '../utils/aggregate-field.util';
 import {
   MJUserViewEntityExtended,
   ViewInfo,
@@ -78,23 +91,10 @@ import {
   IRowNode
 } from 'ag-grid-community';
 import {
-  BuildEntityFieldEditEligibilityCache,
-  BulkFieldEditResult,
-  CanInlineEditField,
-  DescribeFieldReadonlyReason,
-  EntityFieldEditEligibilityCache,
-  GridMutationProvider,
-  IsEligibilityCacheValidFor,
-  ReloadLatestEntityRow,
-  SaveInlineCellEdit,
-} from './utils/grid-edit-session.util';
-import {
   GridContextMenuActionEvent,
   GridContextMenuMode,
 } from './grid-context-menu/grid-context-menu.component';
 import { MjGridFkCellEditorComponent } from './grid-fk-cell-editor/grid-fk-cell-editor.component';
-// Use the existing HighlightUtil from entity-viewer package
-import { HighlightUtil } from '../utils/highlight.util';
 import {
   GridSelectionMode,
   GridEditMode,
@@ -2977,13 +2977,21 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this._viewEntity?.AlternateBaseView ||
         undefined;
 
-      const result = await rv.RunView({
-        EntityName: this._entityInfo.Name,
-        MaxRows: 0, // Only get aggregates, no row data
-        ExtraFilter: extraFilter,
+      const aggregateParams = ViewerQueryPlanner.BuildAggregateParams({
+        EntityInfo: this._entityInfo,
+        ViewEntity: this._params?.ViewEntity as MJUserViewEntityExtended | undefined ?? this._viewEntity,
+        Properties: this._params?.Properties,
         AlternateBaseView: alternateBaseView,
-        Aggregates: aggregateExpressions
+        Filter: this._params?.Filter,
+        ExtraFilter: extraFilter,
+        UserSearchString: this._params?.UserSearchString ?? (this._filterText || undefined),
+        Aggregates: aggregateExpressions,
       });
+      if (this._params?.ViewID && !aggregateParams.ViewID) {
+        aggregateParams.ViewID = this._params.ViewID;
+      }
+
+      const result = await rv.RunView(aggregateParams);
 
       if (result.Success) {
         this.ngZone.run(() => {
@@ -3057,18 +3065,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * hidden entries forward so the saved preference stays complete.
    */
   private shouldShowField(field: EntityFieldInfo): boolean {
-    // Always exclude system fields
-    if (field.Name.startsWith('__mj_')) return false;
-
-    // Always exclude UUID primary keys (they're not useful to display)
-    if (field.IsPrimaryKey && field.SQLFullType?.toLowerCase() === 'uniqueidentifier') {
-      return false;
-    }
-
-    // Only show fields explicitly marked as DefaultInView
-    // This aligns with MJUserViewEntity.SetDefaultsFromEntity() behavior
-    // ensuring users see the same columns before and after saving a view
-    return field.DefaultInView === true;
+    return ColumnLayoutCore.ShouldShowField(field);
   }
 
   /**
@@ -3099,47 +3096,20 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * preference that mentions it intact.
    */
   private filterToExistingFields<T>(items: T[], nameOf: (item: T) => string): T[] {
-    const entity = this._entityInfo;
-    if (!entity) {
-      return items;
-    }
-    return items.filter(item => entity.Fields.some(f => f.Name === nameOf(item)));
+    return ColumnLayoutCore.FilterToExistingFields(items, this._entityInfo, nameOf);
   }
 
-  /**
-   * The same existence check, plus dropping fields the user cannot read — for SORT settings
-   * only. A denied field in ORDER BY is rejected outright by the server, so unlike a column it
-   * cannot be carried along harmlessly; the query would fail rather than degrade. A user also
-   * cannot meaningfully sort by a column they cannot see.
-   */
   private filterToSortableFields<T>(items: T[], nameOf: (item: T) => string): T[] {
-    const denied = this.deniedReadFieldsFor(this._entityInfo);
-    return this.filterToExistingFields(items, nameOf)
-      .filter(item => !denied.has(nameOf(item)?.trim().toLowerCase()));
+    return ColumnLayoutCore.FilterToSortableFields(
+      items,
+      this._entityInfo,
+      this.ProviderToUse?.CurrentUser,
+      nameOf
+    );
   }
 
-  /**
-   * Estimate an appropriate column width based on field metadata.
-   * Takes into account: metadata DefaultColumnWidth, header text length, data type, and field patterns.
-   */
   private estimateColumnWidth(field: EntityFieldInfo): number {
-    // Priority 1: Use metadata-defined width if set
-    if (field.DefaultColumnWidth && field.DefaultColumnWidth > 0) {
-      return field.DefaultColumnWidth;
-    }
-
-    // Calculate minimum width needed for header text
-    const headerText = field.DisplayName || field.Name;
-    const headerWidth = this.calculateHeaderWidth(headerText);
-
-    // Calculate estimated data width based on field type
-    const dataWidth = this.calculateDataWidth(field);
-
-    // Use the larger of header or data width, with bounds
-    const estimatedWidth = Math.max(headerWidth, dataWidth);
-
-    // Apply min/max bounds: minimum 80px, maximum 350px
-    return Math.max(Math.min(estimatedWidth, 350), 80);
+    return ColumnLayoutCore.EstimateColumnWidth(field);
   }
 
   /**
@@ -3559,87 +3529,15 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * non-system, non-PK fields to give users something reasonable to start with.
    */
   private getDefaultFieldsFallback(entity: EntityInfo): EntityFieldInfo[] {
-    return entity.Fields
-      .filter(f =>
-        !f.Name.startsWith('__mj_') &&
-        !(f.IsPrimaryKey && f.SQLFullType?.toLowerCase() === 'uniqueidentifier') &&
-        (f.Length <= 500 || f.Length < 0)  // Exclude very long text unless nvarchar(max)
-      )
-      .slice(0, 10);
+    return ColumnLayoutCore.GetDefaultFieldsFallback(entity);
   }
 
-  /**
-   * Sort fields by importance for better default column ordering.
-   * Name fields first, then status/type, then other fields, with system fields last.
-   */
   private sortFieldsByImportance(fields: EntityFieldInfo[]): EntityFieldInfo[] {
-    return [...fields].sort((a, b) => {
-      const priorityA = this.getFieldPriority(a);
-      const priorityB = this.getFieldPriority(b);
-      return priorityA - priorityB;
-    });
+    return ColumnLayoutCore.SortFieldsByImportance(fields);
   }
 
-  private getFieldPriority(field: EntityFieldInfo): number {
-    const nameLower = field.Name.toLowerCase();
-
-    // Name fields first
-    if (field.IsNameField) return 0;
-    if (nameLower === 'name' || nameLower === 'title') return 1;
-
-    // Status and type fields are important
-    if (nameLower === 'status') return 2;
-    if (nameLower === 'type' || nameLower === 'category') return 3;
-
-    // Other name-like fields
-    if (nameLower.endsWith('name') && !nameLower.endsWith('typename')) return 4;
-
-    // Description fields
-    if (nameLower.includes('description')) return 5;
-
-    // Date fields
-    if (field.TSType === 'Date') return 50;
-
-    // Foreign keys (usually IDs pointing to other entities)
-    if (field.RelatedEntityID) return 60;
-
-    // Numbers
-    if (field.TSType === 'number') return 70;
-
-    // Booleans toward the end
-    if (field.TSType === 'boolean') return 80;
-
-    // Long text fields at the end
-    if ((field.Length > 500 || field.Length < 0)) return 90;
-
-    // System fields last (though they should be filtered out already)
-    if (field.Name.startsWith('__mj_')) return 100;
-
-    // Default priority
-    return 40;
-  }
-
-  /**
-   * Build a tooltip for the column header showing field details.
-   */
   private buildHeaderTooltip(field: EntityFieldInfo): string {
-    const parts: string[] = [];
-
-    // Show internal field name if different from display name
-    if (field.DisplayName && field.DisplayName !== field.Name) {
-      parts.push(`Field: ${field.Name}`);
-    }
-
-    // Show description if available
-    if (field.Description) {
-      parts.push(field.Description);
-    }
-
-    // Show type info
-    const typeInfo = field.Type + (field.Length && field.Length > 0 ? `(${field.Length})` : '');
-    parts.push(`Type: ${typeInfo}`);
-
-    return parts.join('\n');
+    return ColumnLayoutCore.BuildHeaderTooltip(field);
   }
 
   private applyFieldFormatter(colDef: ColDef, field: EntityFieldInfo, customFormat?: ColumnFormat): void {
@@ -3955,160 +3853,19 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * Build a CSS style string from a ColumnTextStyle object
    */
   private buildCssStyle(style: ColumnTextStyle): string {
-    const parts: string[] = [];
-    if (style.bold) parts.push('font-weight: bold');
-    if (style.italic) parts.push('font-style: italic');
-    if (style.underline) parts.push('text-decoration: underline');
-    if (style.color) parts.push(`color: ${style.color}`);
-    if (style.backgroundColor) parts.push(`background-color: ${style.backgroundColor}`);
-    return parts.join('; ');
+    return FieldFormatterCore.BuildCssStyle(style);
   }
 
-  /**
-   * Build a style object for AG Grid from a ColumnTextStyle object
-   */
   private buildStyleObject(style: ColumnTextStyle): Record<string, string> {
-    const obj: Record<string, string> = {};
-    if (style.bold) obj['fontWeight'] = 'bold';
-    if (style.italic) obj['fontStyle'] = 'italic';
-    if (style.underline) obj['textDecoration'] = 'underline';
-    if (style.color) obj['color'] = style.color;
-    if (style.backgroundColor) obj['backgroundColor'] = style.backgroundColor;
-    return obj;
+    return FieldFormatterCore.BuildStyleObject(style);
   }
 
-  /**
-   * Format a value using custom ColumnFormat settings
-   */
-  /**
-   * Default rendering of a date-family cell. A `date` column is a calendar day that arrives as UTC
-   * midnight; a local-zone formatter would land on the previous day for every reader west of
-   * Greenwich (MJ#4210). A timestamp names an instant and stays in local time.
-   */
   private formatDefaultDate(value: unknown, field: EntityFieldInfo, friendlyDates: boolean): string {
-    const date = value instanceof Date ? value : new Date(value as string);
-    if (isNaN(date.getTime())) return String(value);
-    if (!friendlyDates) return date.toISOString().split('T')[0];
-    const options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' };
-    return IsDateOnlySQLType(field.Type) ? FormatDateOnly(date, options) : date.toLocaleDateString(undefined, options);
+    return FieldFormatterCore.FormatDefaultDate(value, field, friendlyDates);
   }
 
   private formatValueWithCustomFormat(value: unknown, format: ColumnFormat, field: EntityFieldInfo): string {
-    if (value == null) return '—';
-
-    switch (format.type) {
-      case 'number':
-        return this.formatCustomNumber(value as number, format);
-      case 'currency':
-        return this.formatCustomCurrency(value as number, format);
-      case 'percent':
-        return this.formatCustomPercent(value as number, format);
-      case 'date':
-      case 'datetime':
-        return this.formatCustomDate(value, format, IsDateOnlySQLType(field.Type));
-      case 'boolean':
-        return this.formatCustomBoolean(value as boolean, format);
-      default:
-        return String(value);
-    }
-  }
-
-  private formatCustomNumber(value: number, format: ColumnFormat): string {
-    const num = Number(value);
-    if (isNaN(num)) return String(value);
-
-    const options: Intl.NumberFormatOptions = {
-      minimumFractionDigits: format.decimals ?? 0,
-      maximumFractionDigits: format.decimals ?? 0,
-      useGrouping: format.thousandsSeparator ?? true
-    };
-    return new Intl.NumberFormat('en-US', options).format(num);
-  }
-
-  private formatCustomCurrency(value: number, format: ColumnFormat): string {
-    const num = Number(value);
-    if (isNaN(num)) return String(value);
-
-    const options: Intl.NumberFormatOptions = {
-      style: 'currency',
-      currency: format.currencyCode || 'USD',
-      minimumFractionDigits: format.decimals ?? 2,
-      maximumFractionDigits: format.decimals ?? 2
-    };
-    return new Intl.NumberFormat('en-US', options).format(num);
-  }
-
-  private formatCustomPercent(value: number, format: ColumnFormat): string {
-    const num = Number(value);
-    if (isNaN(num)) return String(value);
-
-    const options: Intl.NumberFormatOptions = {
-      style: 'percent',
-      minimumFractionDigits: format.decimals ?? 0,
-      maximumFractionDigits: format.decimals ?? 0
-    };
-    // Assume value is already a percentage (e.g., 50 = 50%), divide by 100
-    return new Intl.NumberFormat('en-US', options).format(num / 100);
-  }
-
-  /**
-   * @param dateOnly The column is a SQL `date`: a calendar day at UTC midnight with no time to show.
-   * It is rendered in UTC so the day does not shift west of Greenwich, and a `datetime` column
-   * format cannot add a time of day to it (MJ#4210). A timestamp column keeps local rendering.
-   */
-  private formatCustomDate(value: unknown, format: ColumnFormat, dateOnly: boolean): string {
-    const date = value instanceof Date ? value : new Date(value as string);
-    if (isNaN(date.getTime())) return String(value);
-
-    // Parse format string - check for weekday variants
-    const formatStr = format.dateFormat || 'medium';
-    const includeWeekday = formatStr.includes('-weekday');
-    const baseFormat = formatStr.replace('-weekday', '') as 'short' | 'medium' | 'long';
-    const withTime = format.type === 'datetime' && !dateOnly;
-
-    let options: Intl.DateTimeFormatOptions;
-
-    // Intl.DateTimeFormat doesn't allow combining dateStyle with weekday
-    // So we must use individual components when weekday is requested
-    if (includeWeekday) {
-      if (baseFormat === 'short') {
-        options = { weekday: 'short', month: 'numeric', day: 'numeric', year: '2-digit' };
-      } else if (baseFormat === 'long') {
-        options = { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' };
-      } else {
-        // medium
-        options = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' };
-      }
-      if (withTime) {
-        options.hour = 'numeric';
-        options.minute = '2-digit';
-      }
-    } else {
-      // No weekday - can use dateStyle shorthand
-      options = {
-        dateStyle: baseFormat === 'short' ? 'short' : baseFormat === 'long' ? 'long' : 'medium'
-      };
-      if (withTime) {
-        options.timeStyle = 'short';
-      }
-    }
-
-    return dateOnly ? FormatDateOnly(date, options, 'en-US') : new Intl.DateTimeFormat('en-US', options).format(date);
-  }
-
-  private formatCustomBoolean(value: boolean, format: ColumnFormat): string {
-    if (format.booleanDisplay === 'icon') {
-      const iconClass = value
-        ? 'fa-solid fa-check cell-boolean-true'
-        : 'fa-solid fa-xmark cell-boolean-false';
-      return `<i class="${iconClass}"></i>`;
-    }
-    if (format.booleanDisplay === 'checkbox') {
-      return value
-        ? '<i class="fa-regular fa-square-check cell-boolean-true"></i>'
-        : '<i class="fa-regular fa-square cell-boolean-false"></i>';
-    }
-    return value ? (format.trueLabel || 'Yes') : (format.falseLabel || 'No');
+    return FieldFormatterCore.FormatWithCustomFormat(value, format, field);
   }
 
   // ========================================

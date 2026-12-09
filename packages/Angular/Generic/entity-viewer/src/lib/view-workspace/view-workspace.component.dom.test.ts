@@ -12,7 +12,7 @@ import {
 import {
   CancelDataExplorerLayoutPrefs,
   DATA_EXPLORER_LAYOUT_PREFS_KEY,
-} from '../models/workspace-preferences';
+} from '@memberjunction/viewing-core';
 import { ViewWorkspaceComponent } from './view-workspace.component';
 
 @Component({
