@@ -3055,6 +3055,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         // durability floor (§8a below) has to be undone after a page-skip gap. Distinct from
         // initialWatermark, which a fullSync nulls even though the row still holds a real value.
         const preRunWatermarkValue = watermark?.WatermarkValue ?? null;
+        const preRunWatermarkType: WatermarkType | undefined = watermark?.WatermarkType;
         if (initialWatermark && watermark) {
             const watermarkType = (watermark.WatermarkType ?? 'Timestamp') as WatermarkType;
             if (!this.watermarkService.ValidateWatermark(initialWatermark, watermarkType)) {
@@ -3116,6 +3117,14 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 );
             }
         }
+
+        // The connector must return the object's whole source set — no incremental scoping such as a
+        // hot/cold parent filter — when this run re-baselines the object: a full sync or a
+        // partition-reconcile map (the orphan sweep below deletes whatever was not fetched), or a run
+        // with no usable saved watermark (first sync, or one just reset as invalid), which must import
+        // every record once. A keyset connector's watermark is always null here, so for it only a full
+        // sync counts.
+        const requiresCompleteSourceSet = config.fullSync || partitionReconcile || (!isKeysetConnector && initialWatermark == null);
 
         const result: SyncResult = {
             Success: true,
@@ -3271,7 +3280,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 RateLimitAcquire: () => this.rateLimit(config),
                 RateLimitReport: (throttledErr?: unknown) => this.reportRateOutcome(config, throttledErr),
                 MaxConcurrency: Math.max(1, this.getConfigOverrides(config).maxConcurrency ?? config.connector.MaxConcurrencyHint ?? 4),
-                IsFullSync: config.fullSync,
+                RequiresCompleteSourceSet: requiresCompleteSourceSet,
             };
 
             logger?.emit('sync.fetch.batch.start', {
@@ -3414,7 +3423,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                     // value — a crash from here on resumes from the pre-run watermark and re-covers
                     // the gap. Later checkpoints stop writing floors (gate above).
                     if (watermarkFloorSaved !== null) {
-                        await this.runWriteForMap(entityMapID, () => this.watermarkService.RestoreValue(entityMapID, preRunWatermarkValue, contextUser));
+                        await this.runWriteForMap(entityMapID, () => this.watermarkService.RestoreValue(entityMapID, preRunWatermarkValue, contextUser, 'Pull', preRunWatermarkType));
                         watermarkFloorSaved = null;
                     }
                     logger?.warning(
@@ -3711,9 +3720,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
             if (batch.NewWatermarkValue) {
                 currentWatermark = batch.NewWatermarkValue;   // §10 — track the max seen; failures never hold it back
-                if (batch.NewWatermarkType) {
-                    currentWatermarkType = batch.NewWatermarkType;
-                }
+                // A value with no declared type is a timestamp — the stored row's type must not outlive
+                // the connector that wrote it (e.g. an object that stopped using ETags).
+                currentWatermarkType = batch.NewWatermarkType ?? 'Timestamp';
             }
             currentPage = batch.NextPage;
             currentOffset = batch.NextOffset;

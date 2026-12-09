@@ -178,6 +178,28 @@ describe('BaseRESTIntegrationConnector — ETag conditional GET (If-None-Match /
         expect(childConnector.LastRequestHeaders?.['If-None-Match']).toBeUndefined();
         expect(childRes.NewWatermarkValue).toBeUndefined();
     });
+
+    it('never writes If-None-Match into the headers object BuildHeaders returned', async () => {
+        const etagObj = makeObject({ Configuration: JSON.stringify({ useETag: true }) });
+        const plainObj = makeObject({ ID: 'io-2', Name: 'plain' });
+        const cachedHeaders: Record<string, string> = { Accept: 'application/json' };
+        class CachedHeadersConnector extends StubRESTConnector {
+            private current: MJIntegrationObjectEntity = etagObj;
+            public Use(obj: MJIntegrationObjectEntity): void { this.current = obj; }
+            protected override GetCachedObject(): MJIntegrationObjectEntity { return this.current; }
+            protected override BuildHeaders(): Record<string, string> { return cachedHeaders; }
+        }
+        const connector = new CachedHeadersConnector(etagObj, () => ({ Status: 200, Body: [{ id: '1' }], Headers: {} }));
+
+        await connector.FetchChanges({ ...baseCtx, WatermarkValue: '"etag-v1"' });
+        expect(connector.LastRequestHeaders?.['If-None-Match']).toBe('"etag-v1"');
+        expect(cachedHeaders['If-None-Match']).toBeUndefined();
+
+        // A later request for an object that does not use ETags must not inherit the header.
+        connector.Use(plainObj);
+        await connector.FetchChanges({ ...baseCtx, ObjectName: 'plain', WatermarkValue: null });
+        expect(connector.LastRequestHeaders?.['If-None-Match']).toBeUndefined();
+    });
 });
 
 describe('BaseRESTIntegrationConnector — Parent hot/cold ExtraFilter hook', () => {
@@ -185,7 +207,7 @@ describe('BaseRESTIntegrationConnector — Parent hot/cold ExtraFilter hook', ()
         vi.restoreAllMocks();
     });
 
-    it('applies Configuration.parentExtraFilter on incremental runs and skips it when ctx.IsFullSync is true', async () => {
+    it('applies Configuration.parentExtraFilter on incremental runs and skips it when ctx.RequiresCompleteSourceSet is true', async () => {
         const parentObj = makeObject({ ID: 'io-events', Name: 'Events', APIPath: '/events' });
         const childObj = makeObject({
             ID: 'io-sessions',
@@ -218,14 +240,57 @@ describe('BaseRESTIntegrationConnector — Parent hot/cold ExtraFilter hook', ()
         }));
 
         // Incremental run -> applies parentExtraFilter
-        const incRes = await connector.FetchChanges({ ...baseCtx, ObjectName: 'Sessions', IsFullSync: false });
+        const incRes = await connector.FetchChanges({ ...baseCtx, ObjectName: 'Sessions', RequiresCompleteSourceSet: false });
         expect(incRes.Records).toHaveLength(1);
         expect(capturedFilters).toEqual(["(Status = 'Active' OR EndDate >= '2026-11-01')"]);
 
-        // Full sync -> skips parentExtraFilter so orphan sweeps see all parents
+        // A run that must see the whole source set -> skips parentExtraFilter so orphan sweeps see all parents
         capturedFilters.length = 0;
-        const fullRes = await connector.FetchChanges({ ...baseCtx, ObjectName: 'Sessions', IsFullSync: true });
+        const fullRes = await connector.FetchChanges({ ...baseCtx, ObjectName: 'Sessions', RequiresCompleteSourceSet: true });
         expect(fullRes.Records).toHaveLength(1);
         expect(capturedFilters).toEqual([undefined]);
+    });
+
+    it('applies parentExtraFilter to the outermost parent only on a multi-level template path', async () => {
+        const eventsObj = makeObject({ ID: 'io-events', Name: 'Events', APIPath: '/events' });
+        const sessionsObj = makeObject({ ID: 'io-sessions', Name: 'Sessions', APIPath: '/events/{EventID}/sessions' });
+        const attendanceObj = makeObject({
+            ID: 'io-attendance',
+            Name: 'Attendance',
+            APIPath: '/events/{EventID}/sessions/{SessionID}/attendance',
+            Configuration: JSON.stringify({
+                parentObjectNames: { EventID: 'Events', SessionID: 'Sessions' },
+                parentExtraFilter: "EndDate >= '2026-11-01'",
+            }),
+        });
+        const byID: Record<string, MJIntegrationObjectEntity> = {
+            'io-events': eventsObj, 'io-sessions': sessionsObj, 'io-attendance': attendanceObj,
+        };
+        vi.spyOn(IntegrationEngineBase.Instance, 'GetActiveIntegrationObjects').mockReturnValue([eventsObj, sessionsObj, attendanceObj]);
+        vi.spyOn(IntegrationEngineBase.Instance, 'GetIntegrationObjectByID').mockImplementation((id: string) => byID[id]);
+        vi.spyOn(IntegrationEngineBase.Instance, 'GetIntegrationObjectFields').mockReturnValue([]);
+
+        const parentQueries: Array<{ entity: string; filter: string | undefined }> = [];
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: { EntityName?: string; ExtraFilter?: string }) => {
+            if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                const isEvents = (params.ExtraFilter ?? '').includes("ExternalObjectName='Events'");
+                return makeRunViewResult([isEvents
+                    ? { EntityID: 'ent-events', Entity: 'Cvent Events' }
+                    : { EntityID: 'ent-sessions', Entity: 'Cvent Sessions' }]);
+            }
+            parentQueries.push({ entity: params.EntityName ?? '', filter: params.ExtraFilter });
+            return makeRunViewResult([{ id: params.EntityName === 'Cvent Events' ? 'ev-1' : 'sess-1' }]);
+        });
+
+        const connector = new StubRESTConnector(attendanceObj, () => ({ Status: 200, Body: [{ id: 'att-1' }], Headers: {} }));
+        const res = await connector.FetchChanges({ ...baseCtx, ObjectName: 'Attendance', RequiresCompleteSourceSet: false });
+
+        expect(res.Records).toHaveLength(1);
+        // The filter is written for Events. Sessions are reached only through a filtered event,
+        // and the Sessions entity may not even have an EndDate column.
+        expect(parentQueries).toEqual([
+            { entity: 'Cvent Events', filter: "(EndDate >= '2026-11-01')" },
+            { entity: 'Cvent Sessions', filter: undefined },
+        ]);
     });
 });

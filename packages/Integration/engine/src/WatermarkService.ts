@@ -72,16 +72,22 @@ export class WatermarkService {
      * the prior state may be "no watermark yet" (first run / the row was created BY the floor);
      * a null value re-triggers a full window fetch on the next run, which is exactly the hold
      * semantics the gap requires. A missing row means no floor was ever written — nothing to do.
+     *
+     * The type is left alone unless `watermarkType` is passed: a floor saved with a different type
+     * than the row held before the run passes the pre-run type so the restored value is read back
+     * under the rules it was written with.
      */
     public async RestoreValue(
         entityMapID: string,
         value: string | null,
         contextUser: UserInfo,
-        direction: 'Pull' | 'Push' = 'Pull'
+        direction: 'Pull' | 'Push' = 'Pull',
+        watermarkType?: WatermarkType
     ): Promise<void> {
         const existing = await this.Load(entityMapID, contextUser, direction);
         if (!existing) return;
         existing.WatermarkValue = value;
+        if (watermarkType) existing.WatermarkType = watermarkType;
         existing.LastSyncAt = new Date();
         const saved = await existing.Save();
         if (!saved) {

@@ -374,106 +374,11 @@ describe('IntegrationEngine × BaseRESTIntegrationConnector — end-to-end ETag 
     });
 
     it('skips parentExtraFilter during full sync so orphan sweep does not delete children of cold parents', async () => {
-        const parentObj = makeObject({ ID: 'io-events', Name: 'Events', APIPath: '/events' });
-        const childObj = makeObject({
-            ID: 'io-sessions',
-            Name: 'Sessions',
-            APIPath: '/events/{EventID}/sessions',
-            Configuration: JSON.stringify({
-                parentObjectName: 'Events',
-                parentExtraFilter: "Status = 'Active'",
-            }),
-        });
+        const { connector, capturedParentFilters } = wireParentFilterScenario();
+        // A prior run left a timestamp watermark, so this is a true incremental run.
+        savedWatermark = { WatermarkValue: PRIOR_TIMESTAMP, WatermarkType: 'Timestamp', RecordsSynced: 2, LastSyncAt: new Date() };
 
-        vi.spyOn(IntegrationEngineBase.Instance, 'GetActiveIntegrationObjects').mockReturnValue([parentObj, childObj]);
-        vi.spyOn(IntegrationEngineBase.Instance, 'GetIntegrationObjectByID').mockImplementation((id: string) =>
-            id === 'io-events' ? parentObj : childObj
-        );
-
-        const connector = new StubRESTConnector(childObj, (url) => {
-            if (url.includes('/events/ev-hot/sessions')) {
-                return { Status: 200, Body: [{ id: 'sess-hot', name: 'Hot Session' }], Headers: {} };
-            }
-            if (url.includes('/events/ev-cold/sessions')) {
-                return { Status: 200, Body: [{ id: 'sess-cold', name: 'Cold Session' }], Headers: {} };
-            }
-            return { Status: 200, Body: [], Headers: {} };
-        });
-
-        const sessionsMap: ICompanyIntegrationEntityMap = {
-            ID: 'em-sessions',
-            CompanyIntegrationID: 'ci-1',
-            ExternalObjectName: 'Sessions',
-            EntityID: 'ent-sessions',
-            Entity: 'Cvent Sessions',
-            SyncDirection: 'Pull',
-            SyncEnabled: true,
-            MatchStrategy: 'ExternalID',
-            ConflictResolution: 'SourceWins',
-            DeleteBehavior: 'HardDelete',
-            Priority: 2,
-            Status: 'Active',
-        } as unknown as ICompanyIntegrationEntityMap;
-
-        const capturedParentFilters: Array<string | undefined> = [];
-        mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) => {
-            const entityName = params['EntityName'] as string;
-            const extraFilter = (params['ExtraFilter'] as string | undefined) ?? '';
-            if (entityName === 'MJ: Company Integrations') {
-                return makeRunViewResult([makeCompanyIntegration()]);
-            }
-            if (entityName === 'MJ: Integrations') {
-                return makeRunViewResult([{
-                    ID: 'int-1',
-                    Name: 'StubREST',
-                    ClassName: 'StubRESTConnector',
-                } as unknown as MJIntegrationEntity]);
-            }
-            if (entityName === 'MJ: Company Integration Entity Maps') {
-                if (extraFilter.includes("ExternalObjectName='Events'")) {
-                    return makeRunViewResult([{ EntityID: 'ent-events', Entity: 'Cvent Events' }]);
-                }
-                return makeRunViewResult([sessionsMap]);
-            }
-            if (entityName === 'Cvent Events') {
-                const filter = params['ExtraFilter'] as string | undefined;
-                capturedParentFilters.push(filter);
-                // When filtered to Active only, return only ev-hot; when unfiltered (full sync), return both hot & cold
-                if (filter && filter.includes("Status = 'Active'")) {
-                    return makeRunViewResult([{ id: 'ev-hot' }]);
-                }
-                return makeRunViewResult([{ id: 'ev-hot' }, { id: 'ev-cold' }]);
-            }
-            if (entityName === 'MJ: Company Integration Field Maps') {
-                return makeRunViewResult<ICompanyIntegrationFieldMap>([{
-                    SourceFieldName: 'name',
-                    DestinationFieldName: 'Name',
-                    TransformPipeline: null,
-                    IsKeyField: false,
-                    Status: 'Active',
-                    Priority: 0,
-                } as unknown as ICompanyIntegrationFieldMap]);
-            }
-            if (entityName === 'MJ: Company Integration Record Maps') {
-                // Existing synced record maps for BOTH hot and cold sessions
-                return makeRunViewResult([
-                    { ID: 'rm-hot', ExternalSystemRecordID: 'sess-hot', EntityRecordID: 'mj-sess-hot', Status: 'Active' },
-                    { ID: 'rm-cold', ExternalSystemRecordID: 'sess-cold', EntityRecordID: 'mj-sess-cold', Status: 'Active' },
-                ]);
-            }
-            if (entityName === 'MJ: Company Integration Sync Watermarks') {
-                return makeRunViewResult(savedWatermark ? [makeWatermarkEntityFromState(savedWatermark)] : []);
-            }
-            return makeRunViewResult([]);
-        });
-
-        const engine = new IntegrationEngine();
-
-        const { ConnectorFactory } = await import('../ConnectorFactory.js');
-        const origResolve = ConnectorFactory.Resolve;
-        ConnectorFactory.Resolve = vi.fn().mockReturnValue(connector);
-
-        try {
+        await withConnector(connector, async (engine) => {
             // Incremental sync: applies parentExtraFilter (only ev-hot queried)
             const incRun = await engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false });
             expect(incRun.Success).toBe(true);
@@ -492,8 +397,209 @@ describe('IntegrationEngine × BaseRESTIntegrationConnector — end-to-end ETag 
                 'https://api.example.test/events/ev-hot/sessions',
             ]);
             expect(deletedRecordIDs).toEqual([]);
-        } finally {
-            ConnectorFactory.Resolve = origResolve;
-        }
+        });
+    });
+
+    it('skips parentExtraFilter on the first sync of a map, so children of cold parents are imported once', async () => {
+        const { connector, capturedParentFilters } = wireParentFilterScenario();
+
+        await withConnector(connector, async (engine) => {
+            // No saved watermark: the scheduled (incremental) run is this map's first sync.
+            const firstRun = await engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false });
+            expect(firstRun.Success).toBe(true);
+            expect(capturedParentFilters).toEqual([undefined]);
+            expect(connector.RequestLog.map(r => r.url).sort()).toEqual([
+                'https://api.example.test/events/ev-cold/sessions',
+                'https://api.example.test/events/ev-hot/sessions',
+            ]);
+        });
+    });
+
+    it('skips parentExtraFilter on an incremental run of a partition-reconcile map, whose orphan sweep runs every run', async () => {
+        const { connector, capturedParentFilters } = wireParentFilterScenario({
+            Configuration: JSON.stringify({ partitionReconcile: true }),
+        });
+        savedWatermark = { WatermarkValue: PRIOR_TIMESTAMP, WatermarkType: 'Timestamp', RecordsSynced: 2, LastSyncAt: new Date() };
+
+        await withConnector(connector, async (engine) => {
+            const run = await engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false });
+            expect(run.Success).toBe(true);
+            expect(capturedParentFilters).toEqual([undefined]);
+            expect(connector.RequestLog.map(r => r.url).sort()).toEqual([
+                'https://api.example.test/events/ev-cold/sessions',
+                'https://api.example.test/events/ev-hot/sessions',
+            ]);
+            expect(deletedRecordIDs).toEqual([]);
+        });
+    });
+
+    it('saves a typeless batch watermark as Timestamp even when the stored row was a ChangeToken', async () => {
+        const catalogObj = makeObject({ ID: 'io-catalog', Name: 'catalog', APIPath: '/catalog' });
+        const connector = new StubRESTConnector(catalogObj, () => ({ Status: 200, Body: [], Headers: {} }));
+        // The object used ETags before; useETag has since been turned off.
+        savedWatermark = { WatermarkValue: '"etag-v1"', WatermarkType: 'ChangeToken', RecordsSynced: 1, LastSyncAt: new Date() };
+        vi.spyOn(connector, 'FetchChanges').mockResolvedValue({
+            Records: [],
+            HasMore: false,
+            NewWatermarkValue: '2026-12-01T00:00:00.000Z',
+        });
+        wireCatalogRunViews();
+
+        await withConnector(connector, async (engine) => {
+            const run = await engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false });
+            expect(run.Success).toBe(true);
+            expect(savedWatermark?.WatermarkValue).toBe('2026-12-01T00:00:00.000Z');
+            expect(savedWatermark?.WatermarkType).toBe('Timestamp');
+        });
     });
 });
+
+const PRIOR_TIMESTAMP = '2026-11-30T00:00:00.000Z';
+
+/** Resolves the given connector for every RunSync inside `body`, then restores the factory. */
+async function withConnector(
+    connector: BaseRESTIntegrationConnector,
+    body: (engine: IntegrationEngine) => Promise<void>,
+): Promise<void> {
+    const { ConnectorFactory } = await import('../ConnectorFactory.js');
+    const origResolve = ConnectorFactory.Resolve;
+    ConnectorFactory.Resolve = vi.fn().mockReturnValue(connector);
+    try {
+        await body(new IntegrationEngine());
+    } finally {
+        ConnectorFactory.Resolve = origResolve;
+    }
+}
+
+function catalogEntityMap(): ICompanyIntegrationEntityMap {
+    return {
+        ID: 'em-1',
+        CompanyIntegrationID: 'ci-1',
+        ExternalObjectName: 'catalog',
+        EntityID: 'ent-catalog',
+        Entity: 'CatalogItems',
+        SyncDirection: 'Pull',
+        SyncEnabled: true,
+        MatchStrategy: 'ExternalID',
+        ConflictResolution: 'SourceWins',
+        DeleteBehavior: 'DoNothing',
+        Priority: 1,
+        Status: 'Active',
+    } as unknown as ICompanyIntegrationEntityMap;
+}
+
+/** Run-config reads for the single flat `catalog` map, with the watermark row served from `savedWatermark`. */
+function wireCatalogRunViews(): void {
+    mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) => {
+        const shared = sharedRunConfigResult(params['EntityName'] as string);
+        if (shared) return shared;
+        if (params['EntityName'] === 'MJ: Company Integration Entity Maps') return makeRunViewResult([catalogEntityMap()]);
+        return makeRunViewResult([]);
+    });
+}
+
+/** Company integration, integration, field maps and watermark rows every scenario reads the same way. */
+function sharedRunConfigResult(entityName: string): RunViewResult<unknown> | null {
+    if (entityName === 'MJ: Company Integrations') {
+        return makeRunViewResult([makeCompanyIntegration()]);
+    }
+    if (entityName === 'MJ: Integrations') {
+        return makeRunViewResult([{ ID: 'int-1', Name: 'StubREST', ClassName: 'StubRESTConnector' } as unknown as MJIntegrationEntity]);
+    }
+    if (entityName === 'MJ: Company Integration Field Maps') {
+        return makeRunViewResult<ICompanyIntegrationFieldMap>([{
+            SourceFieldName: 'name',
+            DestinationFieldName: 'Name',
+            TransformPipeline: null,
+            IsKeyField: false,
+            Status: 'Active',
+            Priority: 0,
+        } as unknown as ICompanyIntegrationFieldMap]);
+    }
+    if (entityName === 'MJ: Company Integration Sync Watermarks') {
+        return makeRunViewResult(savedWatermark ? [makeWatermarkEntityFromState(savedWatermark)] : []);
+    }
+    return null;
+}
+
+/**
+ * Events (hot + cold) → Sessions, with `parentExtraFilter: Status = 'Active'` on Sessions and record
+ * maps for BOTH sessions already in MJ. The Events RunView returns only ev-hot when the filter is applied.
+ */
+function wireParentFilterScenario(mapOverrides: Partial<ICompanyIntegrationEntityMap> = {}): {
+    connector: StubRESTConnector;
+    capturedParentFilters: Array<string | undefined>;
+} {
+    const parentObj = makeObject({ ID: 'io-events', Name: 'Events', APIPath: '/events' });
+    const childObj = makeObject({
+        ID: 'io-sessions',
+        Name: 'Sessions',
+        APIPath: '/events/{EventID}/sessions',
+        Configuration: JSON.stringify({
+            parentObjectName: 'Events',
+            parentExtraFilter: "Status = 'Active'",
+        }),
+    });
+    vi.spyOn(IntegrationEngineBase.Instance, 'GetActiveIntegrationObjects').mockReturnValue([parentObj, childObj]);
+    vi.spyOn(IntegrationEngineBase.Instance, 'GetIntegrationObjectByID').mockImplementation((id: string) =>
+        id === 'io-events' ? parentObj : childObj
+    );
+
+    const connector = new StubRESTConnector(childObj, (url) => {
+        if (url.includes('/events/ev-hot/sessions')) {
+            return { Status: 200, Body: [{ id: 'sess-hot', name: 'Hot Session' }], Headers: {} };
+        }
+        if (url.includes('/events/ev-cold/sessions')) {
+            return { Status: 200, Body: [{ id: 'sess-cold', name: 'Cold Session' }], Headers: {} };
+        }
+        return { Status: 200, Body: [], Headers: {} };
+    });
+
+    const sessionsMap = {
+        ID: 'em-sessions',
+        CompanyIntegrationID: 'ci-1',
+        ExternalObjectName: 'Sessions',
+        EntityID: 'ent-sessions',
+        Entity: 'Cvent Sessions',
+        SyncDirection: 'Pull',
+        SyncEnabled: true,
+        MatchStrategy: 'ExternalID',
+        ConflictResolution: 'SourceWins',
+        DeleteBehavior: 'HardDelete',
+        Priority: 2,
+        Status: 'Active',
+        ...mapOverrides,
+    } as unknown as ICompanyIntegrationEntityMap;
+
+    const capturedParentFilters: Array<string | undefined> = [];
+    mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) => {
+        const entityName = params['EntityName'] as string;
+        const extraFilter = (params['ExtraFilter'] as string | undefined) ?? '';
+        const shared = sharedRunConfigResult(entityName);
+        if (shared) return shared;
+        if (entityName === 'MJ: Company Integration Entity Maps') {
+            if (extraFilter.includes("ExternalObjectName='Events'")) {
+                return makeRunViewResult([{ EntityID: 'ent-events', Entity: 'Cvent Events' }]);
+            }
+            return makeRunViewResult([sessionsMap]);
+        }
+        if (entityName === 'Cvent Events') {
+            const filter = params['ExtraFilter'] as string | undefined;
+            capturedParentFilters.push(filter);
+            // When filtered to Active only, return only ev-hot; when unfiltered, return both hot & cold
+            if (filter && filter.includes("Status = 'Active'")) {
+                return makeRunViewResult([{ id: 'ev-hot' }]);
+            }
+            return makeRunViewResult([{ id: 'ev-hot' }, { id: 'ev-cold' }]);
+        }
+        if (entityName === 'MJ: Company Integration Record Maps') {
+            // Existing synced record maps for BOTH hot and cold sessions
+            return makeRunViewResult([
+                { ID: 'rm-hot', ExternalSystemRecordID: 'sess-hot', EntityRecordID: 'mj-sess-hot', Status: 'Active' },
+                { ID: 'rm-cold', ExternalSystemRecordID: 'sess-cold', EntityRecordID: 'mj-sess-cold', Status: 'Active' },
+            ]);
+        }
+        return makeRunViewResult([]);
+    });
+    return { connector, capturedParentFilters };
+}

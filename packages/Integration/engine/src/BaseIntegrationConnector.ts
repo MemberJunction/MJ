@@ -200,12 +200,14 @@ export interface FetchContext {
     SampleTargetRecords?: number;
     DeadlineMs?: number;
     /**
-     * True when this fetch is part of a full sync (`SyncOptions.FullSync = true`).
-     * Connectors that apply incremental scoping filters (such as hot/cold parent filtering)
-     * should skip those filters on full syncs so the engine's orphan sweep observes the
-     * complete source set and never deletes/archives children of filtered-out parents.
+     * True when the engine needs this fetch to return the object's complete source set: a full sync,
+     * a partition-reconcile map (whose orphan sweep runs on every run), or a run with no usable saved
+     * watermark (the map's first sync, or a watermark reset as invalid).
+     * Connectors that apply incremental scoping filters (such as hot/cold parent filtering) must skip
+     * them when this is set, so the orphan sweep never deletes or archives records it simply did not
+     * fetch, and a first sync imports every record once.
      */
-    IsFullSync?: boolean;
+    RequiresCompleteSourceSet?: boolean;
 }
 
 /**

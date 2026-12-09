@@ -1124,7 +1124,9 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
             const fkCol = this.findFKColumnToParent(res.parentObjectID, prior.objectID);
             if (fkCol) filters.push({ column: fkCol, value: prior.idValue });
         }
-        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters, obj, ctx);
+        // No hot/cold parent filter at inner levels: it is written for the outermost parent's entity,
+        // and every inner level is already reached only through a parent that passed it.
+        const parentIDs = await this.loadParentIDs(res.parentObjectID, ctx.ContextUser, filters);
 
         for (const parentID of parentIDs) {
             const nextPath = this.substituteTemplateVars(path, res.templateVar, parentID);
@@ -1276,8 +1278,11 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
      * - Use **MJ entity column names**, not source API field names.
      * - Write cross-database SQL valid on both **SQL Server and PostgreSQL** (avoid dialect-specific
      *   functions like `GETDATE()`).
-     * - Skipped automatically when `ctx.IsFullSync === true` so full-sync orphan sweeps (`deleteOrphanedRecords`)
-     *   always see all parents and never delete or archive children of filtered-out parents.
+     * - On a multi-level template path it applies to the **outermost** parent (the first template
+     *   variable) only; inner levels are reached through a parent that already passed it.
+     * - Skipped automatically when `ctx.RequiresCompleteSourceSet` is true (full sync, first sync,
+     *   partition-reconcile maps), so orphan sweeps (`deleteOrphanedRecords`) always see all parents and
+     *   never delete or archive children of filtered-out parents, and a first sync imports them once.
      *
      * Defaults to `Configuration.parentExtraFilter` on the child `IntegrationObject` metadata when set;
      * concrete connectors may override for dynamic filters (e.g. rolling ISO date cutoffs).
@@ -1358,7 +1363,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         if (filters && filters.length > 0) {
             clauses.push(...filters.map(f => `${f.column}='${String(f.value).replace(/'/g, "''")}'`));
         }
-        const parentExtra = childObj && ctx && !ctx.IsFullSync
+        const parentExtra = childObj && ctx && !ctx.RequiresCompleteSourceSet
             ? this.GetParentExtraFilter(parentObj, childObj, ctx)?.trim()
             : undefined;
         if (parentExtra) {
@@ -1406,11 +1411,12 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         ctx: FetchContext
     ): Promise<PaginatedFetchResult> {
         const requestURL = this.AppendDefaultQueryParams(url, obj);
-        const headers = this.BuildHeaders(auth);
         const useETag = this.SupportsConditionalETag(obj);
-        if (useETag && ctx.WatermarkValue) {
-            headers['If-None-Match'] = ctx.WatermarkValue;
-        }
+        // Copied, never mutated: a connector may return a cached headers object from BuildHeaders,
+        // and the conditional header must not leak into its later requests.
+        const headers = useETag && ctx.WatermarkValue
+            ? { ...this.BuildHeaders(auth), 'If-None-Match': ctx.WatermarkValue }
+            : this.BuildHeaders(auth);
         const response = await this.MakeHTTPRequest(auth, requestURL, 'GET', headers);
 
         if (useETag && response.Status === 304) {
