@@ -10,6 +10,7 @@
  */
 
 import type {
+    ActionableCommand,
     ActionChange,
     ActionChangeScope,
     AgentAction,
@@ -29,6 +30,7 @@ import type {
     AgentHandoffResult,
     AgentTreeBudget,
     ArtifactDirective,
+    AutomaticCommand,
     AIModelSelectionInfo,
     AIPromptExecutionScope,
     AIPromptParams,
@@ -211,6 +213,10 @@ export interface AgentRunContext {
 
     /** Accumulated promoted & intercepted media outputs for this run. */
     MediaOutputs: MediaOutput[];
+    /** Accumulated UI actionable commands emitted via `emit_ui_commands` during this run. */
+    QueuedActionableCommands: ActionableCommand[];
+    /** Accumulated UI automatic commands emitted via `emit_ui_commands` during this run. */
+    QueuedAutomaticCommands: AutomaticCommand[];
     /** Payload change manager collaborator. */
     readonly PayloadManager: PayloadManager;
     /** Decision service collaborator used for payload feedback checks. */
