@@ -21,12 +21,12 @@ export function ReadUserJsonSetting<T>(
   defaultValue: T,
   normalize?: (raw: unknown) => T
 ): T {
-  const raw = UserInfoEngine.Instance.GetSetting(key);
-  if (!raw || typeof raw !== 'string') {
-    return defaultValue;
-  }
-
   try {
+    const raw = UserInfoEngine.Instance.GetSetting(key);
+    if (!raw || typeof raw !== 'string') {
+      return defaultValue;
+    }
+
     const parsed: unknown = JSON.parse(raw);
     if (normalize) {
       return normalize(parsed);

@@ -3,6 +3,7 @@
  * - buildDataExplorerAgentContext: state snapshot → agent context object
  * - isValidViewMode: view-mode validation for the SetViewMode client tool
  */
+import '@angular/compiler';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { EntityInfo } from '@memberjunction/core';
 import { EntityFieldTSType } from '@memberjunction/core';

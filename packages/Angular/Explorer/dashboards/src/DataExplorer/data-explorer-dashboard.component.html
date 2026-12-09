@@ -105,35 +105,46 @@
           <div class="header-right"></div>
         </div>
 
-        <mj-view-workspace
-          class="explorer-view-workspace"
-          [Entity]="SelectedEntity"
-          [AutoSaveView]="true"
-          [SelectedView]="SelectedViewEntity"
-          [AlternateBaseView]="SelectedAlternateBaseView"
-          [FilterText]="DebouncedFilterText"
-          [SelectedRecordId]="State.selectedRecordId"
-          [EnableDetailDrawer]="true"
-          [DetailPanelOpen]="State.detailPanelOpen"
-          [SelectedRecord]="SelectedRecord"
-          [ViewerConfig]="ViewerConfig"
-          (DetailPanelOpenChange)="OnWorkspaceDetailOpenChanged($event)"
-          (SelectedViewChange)="OnWorkspaceViewSelected($event)"
-          (ViewSelected)="OnWorkspaceViewSelected($event)"
-          (AlternateBaseViewChange)="OnWorkspaceAlternateBaseViewChanged($event)"
-          (OpenViewInTabRequested)="OnOpenInTabRequested($event)"
-          (OpenRecordRequested)="OnWorkspaceOpenRecord($event)"
-          (OpenRelatedRecordRequested)="OnOpenRelatedRecordRequested($event)"
-          (OpenForeignKeyRecordRequested)="OnOpenForeignKeyRecord($event)"
-          (NavigateToRelatedRequested)="OnNavigateToRelated($event)"
-          (CreateNewRecordRequested)="OnCreateNewRecordRequested($event)"
-          (RecordSelected)="OnViewerRecordSelected($event)"
-          (AfterViewSave)="OnWorkspaceViewSaved()"
-          (AfterViewDelete)="OnWorkspaceViewSaved()"
-          (FilterTextChanged)="OnFilterTextChanged($event)"
-          (DataLoaded)="OnDataLoaded($event)"
-          (FilteredCountChanged)="OnFilteredCountChanged($event)">
-        </mj-view-workspace>
+        @if (ShowDashboardsMovedBanner) {
+          <div class="dx-moved-banner" role="status">
+            <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+            <span><b>Dashboards moved.</b> They now live in the Dashboards app.</span>
+            <button mjButton size="sm" (click)="OpenDashboardsApp()">Open Dashboards</button>
+            <button mjButton size="sm" variant="flat" (click)="DismissDashboardsMovedBanner()">Got it</button>
+          </div>
+        }
+
+        <div class="content-body">
+          <mj-view-workspace
+            class="explorer-view-workspace"
+            [Entity]="SelectedEntity"
+            [AutoSaveView]="true"
+            [SelectedView]="SelectedViewEntity"
+            [AlternateBaseView]="SelectedAlternateBaseView"
+            [FilterText]="DebouncedFilterText"
+            [SelectedRecordId]="State.selectedRecordId"
+            [EnableDetailDrawer]="true"
+            [DetailPanelOpen]="State.detailPanelOpen"
+            [SelectedRecord]="SelectedRecord"
+            [ViewerConfig]="ViewerConfig"
+            (DetailPanelOpenChange)="OnWorkspaceDetailOpenChanged($event)"
+            (SelectedViewChange)="OnWorkspaceViewSelected($event)"
+            (ViewSelected)="OnWorkspaceViewSelected($event)"
+            (AlternateBaseViewChange)="OnWorkspaceAlternateBaseViewChanged($event)"
+            (OpenViewInTabRequested)="OnOpenInTabRequested($event)"
+            (OpenRecordRequested)="OnWorkspaceOpenRecord($event)"
+            (OpenRelatedRecordRequested)="OnOpenRelatedRecordRequested($event)"
+            (OpenForeignKeyRecordRequested)="OnOpenForeignKeyRecord($event)"
+            (NavigateToRelatedRequested)="OnNavigateToRelated($event)"
+            (CreateNewRecordRequested)="OnCreateNewRecordRequested($event)"
+            (RecordSelected)="OnViewerRecordSelected($event)"
+            (AfterViewSave)="OnWorkspaceViewSaved()"
+            (AfterViewDelete)="OnWorkspaceViewSaved()"
+            (FilterTextChanged)="OnFilterTextChanged($event)"
+            (DataLoaded)="OnDataLoaded($event)"
+            (FilteredCountChanged)="OnFilteredCountChanged($event)">
+          </mj-view-workspace>
+        </div>
       </div>
     </mj-split-pane>
   } @else {

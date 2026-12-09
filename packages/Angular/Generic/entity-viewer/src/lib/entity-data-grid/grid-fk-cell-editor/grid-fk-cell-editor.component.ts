@@ -406,7 +406,8 @@ export class MjGridFkCellEditorComponent
   }
 
   private resolveDisplayField(entityInfo: EntityInfo): string {
-    return entityInfo.NameField?.Name || entityInfo.PrimaryKeys[0]?.Name || 'Name';
+    const pkNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);
+    return entityInfo.NameField?.Name || pkNames[0] || 'Name';
   }
 
   private mapRowToOption(
@@ -415,10 +416,9 @@ export class MjGridFkCellEditorComponent
     row: Record<string, unknown>
   ): GridFkLookupOption {
     const ck = CompositeKey.FromEntityRecord(entityInfo, row);
-    const pkFieldName = entityInfo.PrimaryKeys[0]?.Name;
     const rawKey =
-      pkFieldName && row[pkFieldName] !== undefined && row[pkFieldName] !== null
-        ? String(row[pkFieldName])
+      ck.KeyValuePairs.length === 1 && ck.KeyValuePairs[0]?.Value !== undefined && ck.KeyValuePairs[0]?.Value !== null
+        ? String(ck.KeyValuePairs[0].Value)
         : ck.ToConcatenatedString();
     const labelRaw = row[displayField];
     const label = labelRaw !== undefined && labelRaw !== null && String(labelRaw).trim() !== ''

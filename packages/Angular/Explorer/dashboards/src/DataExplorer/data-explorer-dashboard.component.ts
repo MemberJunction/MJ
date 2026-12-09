@@ -97,7 +97,7 @@ const DATA_EXPLORER_DEFAULT_PAGE_SIZE = 100;
 @RegisterClass(BaseDashboard, 'DataExplorer')
 export class DataExplorerDashboardComponent extends BaseDashboard implements OnInit, OnDestroy, AfterViewInit {
   protected override destroy$ = new Subject<void>();
-  private metadata = this.ProviderToUse;
+  private get metadata() { return this.ProviderToUse; }
   private appManager = inject(ApplicationManager);
   private inputsInitialized = false;
   private _entityFilter: DataExplorerFilter | null = null;
@@ -122,21 +122,29 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   get EntityFilter(): DataExplorerFilter | null {
     return this._entityFilter;
   }
-  // Test-harness compatibility alias (data-explorer-entity-counts.test.ts)
-  get entityFilter(): DataExplorerFilter | null { return this.EntityFilter; }
+  // Test-harness compatibility alias (data-explorer-entity-counts.test.ts & DOM harness)
+  @Input() get entityFilter(): DataExplorerFilter | null { return this.EntityFilter; }
   set entityFilter(value: DataExplorerFilter | null) { this.EntityFilter = value; }
 
   /** Optional deep link to navigate to a specific entity/record on load. */
   @Input() DeepLink: DataExplorerDeepLink | null = null;
+  @Input() get deepLink(): DataExplorerDeepLink | null { return this.DeepLink; }
+  set deepLink(value: DataExplorerDeepLink | null) { this.DeepLink = value; }
 
   /** Optional context name to display in the header instead of "Data Explorer". */
   @Input() ContextName: string | null = null;
+  @Input() get contextName(): string | null { return this.ContextName; }
+  set contextName(value: string | null) { this.ContextName = value; }
 
   /** Optional context icon (Font Awesome class) to display in the header. */
   @Input() ContextIcon: string | null = null;
+  @Input() get contextIcon(): string | null { return this.ContextIcon; }
+  set contextIcon(value: string | null) { this.ContextIcon = value; }
 
   /** Initial query params forwarded from the resource wrapper. */
   @Input() InitialQueryParams: Record<string, string> = {};
+  @Input() get initialQueryParams(): Record<string, string> { return this.InitialQueryParams; }
+  set initialQueryParams(value: Record<string, string>) { this.InitialQueryParams = value; }
 
   /** Emitted when the display title should change (entity selected, record opened, etc.) */
   @Output() DisplayNameChanged = new EventEmitter<string>();
@@ -231,13 +239,14 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   get FilteredAppEntityGroups(): AppEntityGroup[] {
     const filterText = this.EntityFilterText.toLowerCase().trim();
     const showFavoritesOnly = this.State.homeViewMode === 'favorites';
+    const favoriteEntities = this.State.favoriteEntities ?? [];
     const expandedSig = this.AppEntityGroups.map(g => `${g.applicationId}:${g.isExpanded ? 1 : 0}:${g.entities.length}`).join('|');
-    const favSig = showFavoritesOnly ? this.State.favoriteEntities.map(f => f.entityId).join(',') : '';
+    const favSig = showFavoritesOnly ? favoriteEntities.map(f => f.entityId).join(',') : '';
     const key = `${filterText}::${showFavoritesOnly ? 1 : 0}::${expandedSig}::${favSig}`;
 
     if (key !== this._filteredAppEntityGroupsKey) {
       this._filteredAppEntityGroupsKey = key;
-      const favIds = new Set(this.State.favoriteEntities.map(f => f.entityId));
+      const favIds = new Set(favoriteEntities.map(f => f.entityId));
       this._filteredAppEntityGroupsCache = FilterAppEntityGroups(
         this.AppEntityGroups,
         this.State.homeViewMode,
@@ -257,13 +266,14 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   get FlatFilteredEntities(): EntityInfo[] {
     const filterText = this.EntityFilterText.toLowerCase().trim();
     const showFavoritesOnly = this.State.homeViewMode === 'favorites';
-    const favSig = showFavoritesOnly ? this.State.favoriteEntities.map(f => f.entityId).join(',') : '';
+    const favoriteEntities = this.State.favoriteEntities ?? [];
+    const favSig = showFavoritesOnly ? favoriteEntities.map(f => f.entityId).join(',') : '';
     const key = `${filterText}::${showFavoritesOnly ? 1 : 0}::${favSig}`;
 
     if (this._flatFilteredEntitiesSource !== this.Entities || key !== this._flatFilteredEntitiesKey) {
       this._flatFilteredEntitiesSource = this.Entities;
       this._flatFilteredEntitiesKey = key;
-      const favIds = new Set(this.State.favoriteEntities.map(f => f.entityId));
+      const favIds = new Set(favoriteEntities.map(f => f.entityId));
       const allOrMatched = FilterFlatEntitiesList(
         this.Entities,
         this.State.homeViewMode,

@@ -100,4 +100,11 @@ describe('user-preference.helper (UserInfoEngine backed)', () => {
       collapsed: true,
     });
   });
+
+  it('returns defaultValue when UserInfoEngine.GetSetting throws a permission error', () => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation(() => {
+      throw new Error('Permission denied on MJ: User Settings');
+    });
+    expect(ReadUserJsonSetting('mj.test.pref', DEFAULT_PREF)).toEqual(DEFAULT_PREF);
+  });
 });

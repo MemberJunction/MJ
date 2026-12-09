@@ -21,7 +21,7 @@ import type {
   ViewSaveOperation,
 } from '@memberjunction/ng-entity-viewer';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { NavigationService } from '@memberjunction/ng-shared';
+import { FlushPendingUserJsonSetting, NavigationService } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 import { MJAccordionModule, MJButtonDirective, MJEmptyStateComponent, MJSplitPaneComponent } from '@memberjunction/ng-ui-components';
 import {
@@ -198,7 +198,6 @@ function fakeExplorerState(overrides: Partial<DataExplorerState>, holdLoad: bool
     RecentRecords: of([]),
     FavoriteRecords: of([]),
     setContext: vi.fn((_filter: DataExplorerFilter | null) => load),
-    setNavigationPanelWidth: vi.fn((width: number) => state$.next({ ...state$.value, navigationPanelWidth: width })),
     toggleNavigationPanel: vi.fn(() => state$.next({ ...state$.value, navigationPanelCollapsed: !state$.value.navigationPanelCollapsed })),
     selectView: vi.fn(),
     toggleQuickAccessPanel: () => state$.next({ ...state$.value, quickAccessPanelOpen: !state$.value.quickAccessPanelOpen }),
@@ -413,7 +412,6 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
   });
 
   it('renders <mj-split-pane> for an active entity and persists nav width & collapse via UserInfoEngine without localStorage', async () => {
-    vi.useFakeTimers();
     const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
     const savedPrefs = JSON.stringify({
       version: 1,
@@ -427,7 +425,6 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
       state: { selectedEntityName: 'Accounts' },
       settings: { saved: { 'mj.dataExplorer.layout.v1': savedPrefs } },
     });
-    await vi.runAllTimersAsync();
     fixture.detectChanges();
 
     expect(Query(fixture, 'mj-split-pane')).not.toBeNull();
@@ -435,13 +432,12 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     expect(fixture.componentInstance.State.navigationPanelWidth).toBe(320);
 
     fixture.componentInstance.OnNavWidthSaved(360);
-    await vi.advanceTimersByTimeAsync(500);
+    await FlushPendingUserJsonSetting('mj.dataExplorer.layout.v1');
 
     expect(settings.SetSetting).toHaveBeenCalledWith(
       'mj.dataExplorer.layout.v1',
       expect.stringContaining('"navWidth":360')
     );
     expect(setItemSpy).not.toHaveBeenCalled();
-    vi.useRealTimers();
   });
 });

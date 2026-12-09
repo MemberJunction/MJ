@@ -17,8 +17,8 @@ import { UUIDsEqual } from '@memberjunction/global';
  */
 export const MAX_BULK_EDIT_RECORDS = 100;
 
-/** Provider union capable of creating `BaseEntity` instances and `TransactionGroup` batches. */
-export type GridMutationProvider = IMetadataProvider & {
+/** Provider interface capable of creating `BaseEntity` instances and `TransactionGroup` batches. */
+export type GridMutationProvider = Pick<IMetadataProvider, 'GetEntityObject' | 'CurrentUser'> & {
   CreateTransactionGroup?: () => Promise<TransactionGroupBase>;
 };
 
@@ -111,10 +111,7 @@ function normalizeFieldKey(fieldName: string): string {
 }
 
 function resolveMutationProvider(explicitProvider?: GridMutationProvider | null): GridMutationProvider {
-  if (explicitProvider) {
-    return explicitProvider;
-  }
-  return Metadata.Provider;
+  return explicitProvider ?? new Metadata();
 }
 
 function resolveFieldReason(

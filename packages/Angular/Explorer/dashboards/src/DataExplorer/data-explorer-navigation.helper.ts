@@ -98,9 +98,9 @@ export function ResolveRecordDisplayName(
       return String(record[fieldName]);
     }
   }
-  const firstPk = entityInfo.PrimaryKeys[0];
-  if (firstPk && record[firstPk.Name]) {
-    return String(record[firstPk.Name]);
+  const ck = buildCompositeKey(record, entityInfo);
+  if (ck.KeyValuePairs.length > 0 && ck.KeyValuePairs[0]?.Value != null) {
+    return String(ck.KeyValuePairs[0].Value);
   }
   return 'Record';
 }
