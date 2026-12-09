@@ -111,6 +111,8 @@ export interface SuiteFlags extends CommonFlags {
     test?: string[];
     /** Exclude these suite tests from execution, by exact name. */
     excludeTest?: string[];
+    /** Fail the suite if ANY integration check skips, including allowlisted skips (or set MJ_STRICT_SKIP_GATE=1). */
+    strictSkipGate?: boolean;
 }
 
 /**

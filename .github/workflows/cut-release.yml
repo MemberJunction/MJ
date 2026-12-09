@@ -1,0 +1,105 @@
+name: Cut the Release
+
+# Option A — Safe SHA-Pinned Release Merge (`--match-head-commit`, matches bizapps-* pattern).
+#
+# Merges a verified `Version Packages` PR into `main` or `lts/**` ONLY AFTER:
+#   1. The PR's current head SHA matches `expected_head_sha` (preventing race conditions / unreviewed pushes).
+#   2. `verify-release-attestation.mjs` proves `Release Gate Verdict & Attestation` concluded `success`
+#      on that EXACT commit SHA.
+#   3. Merges via standard merge commit (`--merge`, NEVER `--squash`) using `GITHUB_TOKEN` (no GitHub App
+#      token mint — fully compliant with `check-app-token-no-merge.mjs` and branch protection rulesets).
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Version Packages PR number to merge'
+        required: true
+        type: string
+      expected_head_sha:
+        description: 'Exact 40-char commit SHA that passed Release Gate Verdict & Attestation'
+        required: true
+        type: string
+      target_branch:
+        description: 'Target release branch (main or lts/X.Y) — double-entry confirmation'
+        required: true
+        type: string
+
+concurrency:
+  group: cut-release-${{ inputs.target_branch }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+jobs:
+  cut-release:
+    name: Verify Attestation & Merge Version Packages PR #${{ inputs.pr_number }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ inputs.pr_number }}
+      EXPECTED_SHA: ${{ inputs.expected_head_sha }}
+      TARGET_BRANCH: ${{ inputs.target_branch }}
+    steps:
+      - name: Checkout repo (scripts only)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Validate target branch, PR state, and exact HEAD SHA
+        run: |
+          set -euo pipefail
+          if [ "$TARGET_BRANCH" != "main" ] && ! [[ "$TARGET_BRANCH" =~ ^lts/[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::target_branch='$TARGET_BRANCH' must be 'main' or 'lts/<major>[.<minor>]'."
+            exit 1
+          fi
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::expected_head_sha='$EXPECTED_SHA' must be a full 40-character lowercase git SHA."
+            exit 1
+          fi
+
+          PR_JSON="$(gh pr view "$PR_NUMBER" --json state,baseRefName,headRefName,headRefOid,url)"
+          STATE="$(echo "$PR_JSON" | jq -r .state)"
+          BASE="$(echo "$PR_JSON" | jq -r .baseRefName)"
+          HEAD_SHA="$(echo "$PR_JSON" | jq -r .headRefOid)"
+          URL="$(echo "$PR_JSON" | jq -r .url)"
+
+          if [ "$STATE" != "OPEN" ]; then
+            echo "::error::PR #${PR_NUMBER} (${URL}) is not OPEN (state=${STATE})."
+            exit 1
+          fi
+          if [ "$BASE" != "$TARGET_BRANCH" ]; then
+            echo "::error::PR #${PR_NUMBER} targets '${BASE}', expected '${TARGET_BRANCH}'."
+            exit 1
+          fi
+          if [ "$HEAD_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::PR #${PR_NUMBER} HEAD SHA '${HEAD_SHA}' does not match expected_head_sha '${EXPECTED_SHA}'. Refusing to merge."
+            exit 1
+          fi
+          echo "Verified PR #${PR_NUMBER} (${URL}) is OPEN targeting '${BASE}' at exact SHA ${HEAD_SHA}."
+
+      - name: Verify Release Gate attestation on exact HEAD SHA
+        run: |
+          node .github/scripts/verify-release-attestation.mjs \
+            --sha "$EXPECTED_SHA" \
+            --repo "${{ github.repository }}" \
+            --required-check "Release Gate Verdict & Attestation"
+
+      - name: Merge Version Packages PR with --match-head-commit (preserving commit history)
+        run: |
+          gh pr merge "$PR_NUMBER" \
+            --merge \
+            --match-head-commit "$EXPECTED_SHA"
+          echo "::notice::Merged Version Packages PR #${PR_NUMBER} at exact attested SHA ${EXPECTED_SHA} into ${TARGET_BRANCH}."

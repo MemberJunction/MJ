@@ -17,8 +17,15 @@ name: PostgreSQL migration validation
 # dispatch for the build engineer.
 on:
   workflow_dispatch: # Manual trigger — the build engineer's on-demand entry point
+  workflow_call:
+    inputs:
+      strict_functional:
+        description: 'Fail closed on the PG functional subset (no continue-on-error) when called by release-gate.yml.'
+        required: false
+        type: boolean
+        default: false
   pull_request:
-    branches: [next]
+    branches: [next, main, 'lts/**']
     paths:
       # NOTE: 'migrations/**' is intentionally absent — see the header above.
       - 'migrations-pg/**'
@@ -660,8 +667,8 @@ jobs:
       # CI-FIRST-RUN: none of these have ever executed against PostgreSQL in CI.
       - name: (Nightly) Run integration subset against PostgreSQL
         id: pg_subset
-        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.pg_sync.outcome == 'success'
-        continue-on-error: true
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && steps.pg_sync.outcome == 'success'
+        continue-on-error: ${{ inputs.strict_functional != true }}
         env:
           DB_PLATFORM: postgresql
           DB_HOST: localhost
@@ -697,23 +704,24 @@ jobs:
           fi
 
       - name: (Nightly) Functional lane verdict
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call'
         run: |
           {
-            echo "## PG functional lane (report-first)"
+            echo "## PG functional lane"
             echo "| Step | Outcome |"
             echo "|---|---|"
             echo "| metadata sync push | ${{ steps.pg_sync.outcome }} |"
             echo "| integration subset | ${{ steps.pg_subset.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"
-          # A failed `mj sync push` fails the job: without metadata the subset never runs, so a
-          # warning here left the whole functional lane silently dark. The subset stays report-only
-          # (warning) while PostgreSQL parity is in progress.
           if [ "${{ steps.pg_sync.outcome }}" = "failure" ]; then
             echo "::error::PG functional lane: mj sync push failed against PostgreSQL, so the integration subset did not run. See the '(Nightly) Sync push metadata to PG' step log."
             exit 1
           fi
           if [ "${{ steps.pg_subset.outcome }}" != "success" ]; then
+            if [ "${{ inputs.strict_functional }}" = "true" ]; then
+              echo "::error::FAIL-CLOSED: PG functional lane failed under strict_functional=true."
+              exit 1
+            fi
             echo "::warning::PG functional lane is NOT green — PostgreSQL still ships on migration-parity evidence alone. See the step logs; flip continue-on-error to false once the seams are fixed."
           fi
 

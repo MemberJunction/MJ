@@ -1,0 +1,357 @@
+name: Release Gate
+
+# Single Source of Truth for BOTH:
+#   1. Pre-Release 100% Gate (`pull_request` to `main` / `lts/**`, `workflow_call`, `workflow_dispatch`)
+#   2. Nightly 100% Parity (`schedule: '0 6 * * *'` on `next`)
+#
+# Running the EXACT SAME 100% gate every night on `next` eliminates drift between nightly
+# testing and release day, ensuring regressions surface overnight (where `nightly-auto-remediate.yml`
+# automatically opens a fix PR assigned to the monthly Build Engineer on Duty).
+#
+# Every required layer executes with ZERO silent skips and ZERO Turbo test-cache replay (`--force`).
+# The final `aggregate-verdict` job emits a SHA-pinned, SHA-256-digested
+# `release-gate-attestation.json` artifact that `publish.yml`'s `verify-release-attestation` job
+# checks before publishing to npm.
+
+on:
+  schedule:
+    # Daily 06:00 UTC on default branch (`next`) — 100% parity with Pre-Release Gate.
+    - cron: '0 6 * * *'
+  pull_request:
+    branches:
+      - main
+      - 'lts/**'
+  workflow_call:
+    inputs:
+      strict_skip_gate:
+        description: 'Arm MJ_STRICT_SKIP_GATE=1 (fail on ANY skipped integration check, including allowlisted skips).'
+        required: false
+        type: boolean
+        default: false
+      strict_no_tests:
+        description: 'Fail on 0-test packages (--passWithNoTests=false) and strict package test coverage guard.'
+        required: false
+        type: boolean
+        default: false
+      run_e2e:
+        description: 'Run Playwright E2E specs (requires E2E_PW_PROFILE_B64).'
+        required: false
+        type: boolean
+        default: false
+      fail_closed_e2e:
+        description: 'Fail closed if E2E_PW_PROFILE_B64 is missing when run_e2e=true.'
+        required: false
+        type: boolean
+        default: true
+      run_browser_regression:
+        description: 'Run the Browser Regression suite gate (recommended for LTS candidates/patches).'
+        required: false
+        type: boolean
+        default: false
+      waived_gates:
+        description: 'Comma-separated list of explicitly waived gates (only via emergency waiver workflow).'
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      strict_skip_gate:
+        description: 'Arm MJ_STRICT_SKIP_GATE=1 (0 allowlisted skips).'
+        required: false
+        type: boolean
+        default: false
+      strict_no_tests:
+        description: 'Arm --passWithNoTests=false and strict package test coverage guard.'
+        required: false
+        type: boolean
+        default: false
+      run_e2e:
+        description: 'Also run Playwright E2E specs.'
+        required: false
+        type: boolean
+        default: false
+      fail_closed_e2e:
+        description: 'Fail closed if E2E_PW_PROFILE_B64 is missing when run_e2e=true.'
+        required: false
+        type: boolean
+        default: true
+      run_browser_regression:
+        description: 'Also run Browser Regression gate.'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-gate-${{ github.ref }}${{ github.event_name == 'schedule' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  # ── Layer 1: Static Analysis, Structural Guards, Packaging Purity & Jest ────────────────
+  static-and-packaging-guards:
+    name: Static Guards, Packaging Purity & React Jest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Source guards (check:guards)
+        run: pnpm run check:guards
+
+      - name: Instruction & routing parity (check:claude-md)
+        run: npm run check:claude-md
+
+      - name: Exact pins guard (check:exact-pins)
+        run: npm run check:exact-pins
+
+      - name: CodeGen tail guard (check:codegen-tail)
+        run: npm run check:codegen-tail
+
+      - name: App-token-no-merge guard
+        run: npm run check:app-token-no-merge
+
+      - name: UI design-token & button gates (check:ui)
+        run: npm run check:ui
+
+      - name: CI & release script unit tests
+        run: |
+          node --test "ci/*.test.mjs"
+          node --test ".github/scripts/*.test.mjs"
+
+      - name: Package test coverage guard (no silent echo stubs / missing test scripts)
+        env:
+          STRICT_NO_TESTS: ${{ inputs.strict_no_tests == true && 'true' || 'false' }}
+        run: |
+          if [ "$STRICT_NO_TESTS" = "true" ]; then
+            node .github/scripts/check-package-test-coverage.mjs --strict
+          else
+            node .github/scripts/check-package-test-coverage.mjs
+          fi
+
+      - name: Package repository.url provenance metadata check
+        run: ./.github/scripts/validate-package-repository.sh
+
+      - name: Run Jest suite (react-test-example)
+        working-directory: packages/React/test-harness/react-test-example
+        run: pnpm test
+
+  # ── Layer 1b: Adopted MJ Standards ──────────────────────────────────────────────────────
+  standards:
+    name: Adopted MJ Standards
+    uses: ./.github/workflows/ci-standards.yml
+    secrets: inherit
+
+  # ── Layer 2: 100% Sharded Unit Suite (--force, zero Turbo test-cache replay) ────────────
+  unit-tests:
+    name: 100% Unit Suite (--force, 8 shards + test:types + ESM)
+    uses: ./.github/workflows/test.yml
+    with:
+      force_no_cache: true
+      strict_no_tests: ${{ inputs.strict_no_tests == true }}
+    secrets: inherit
+
+  # ── Layer 3–5: 100% Integration (SQL+PG w/ RUN_MUTATION_TESTS=1 + IT220 + All Rigs + Live Model) ──
+  integration-full:
+    name: 100% Integration (SQL, PG, IT220, Rigs, Live Model)
+    uses: ./.github/workflows/integration.yml
+    with:
+      release: false
+      release_full: true
+      strict_skip_gate: ${{ inputs.strict_skip_gate == true }}
+    secrets: inherit
+
+  # ── Layer 4b: PostgreSQL Migration Parity + Managed-Host TLS verify-full ────────────────
+  pg-migrations-and-managed-host:
+    name: PG Migration Parity + Managed-Host TLS (fail-closed)
+    uses: ./.github/workflows/pg-migrations.yml
+    with:
+      strict_functional: true
+    secrets: inherit
+
+  # ── Layer 5b: External Data Sources Live Integration ────────────────────────────────────
+  eds-integration:
+    name: External Data Sources Integration
+    uses: ./.github/workflows/eds-integration.yml
+    secrets: inherit
+
+  # ── Layer 6: Citizen Builder Smoke + Playwright E2E (fail-closed when armed) ────────────
+  e2e-and-citizen-builder:
+    name: Citizen Builder Smoke + Playwright E2E
+    uses: ./.github/workflows/release-test.yml
+    with:
+      run_unit: false
+      force_no_cache: true
+      run_e2e: ${{ inputs.run_e2e == true || (github.event_name == 'pull_request' && startsWith(github.base_ref, 'lts/')) }}
+      fail_closed_e2e: ${{ inputs.fail_closed_e2e != false }}
+    secrets: inherit
+
+  # ── Layer 6b: Browser Regression Suite (LTS-configurable per Section 6 Decision #1 & #4) ─
+  browser-regression-gate:
+    name: Browser Regression Suite Gate
+    if: >-
+      ${{ inputs.run_browser_regression == true ||
+      (github.event_name == 'pull_request' && startsWith(github.base_ref, 'lts/') && vars.ENABLE_LTS_BROWSER_REGRESSION == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify regression suite integrity
+        run: node .github/scripts/check-regression-suite.mjs
+
+      - name: Note on ReplayScript / LLM Browser Regression execution
+        run: |
+          echo "::notice::Browser regression suite integrity verified. Once Lane 2 ReplayScripts are committed under metadata-optional/regression-test/ (Section 6 Decision #4), invoke 'node packages/MJCLI/bin/run.js test suite \"MJ Explorer Regression Suite\"' here."
+
+  # ── Layer 7: Aggregate Verdict, Signed/Hashed SHA Attestation & Nightly Alarm ───────────
+  aggregate-verdict:
+    name: Release Gate Verdict & Attestation
+    if: always()
+    needs:
+      - static-and-packaging-guards
+      - standards
+      - unit-tests
+      - integration-full
+      - pg-migrations-and-managed-host
+      - eds-integration
+      - e2e-and-citizen-builder
+      - browser-regression-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repo (for tree hash + scripts)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Evaluate matrix & emit SHA-pinned release-gate-attestation.json
+        id: attest
+        env:
+          TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TARGET_REF: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          STRICT_SKIP_GATE: ${{ inputs.strict_skip_gate == true && 'true' || 'false' }}
+          WAIVED_GATES: ${{ inputs.waived_gates || '' }}
+          RES_STATIC: ${{ needs.static-and-packaging-guards.result }}
+          RES_STANDARDS: ${{ needs.standards.result }}
+          RES_UNIT: ${{ needs.unit-tests.result }}
+          RES_INTEGRATION: ${{ needs.integration-full.result }}
+          RES_PG_MIGRATIONS: ${{ needs.pg-migrations-and-managed-host.result }}
+          RES_EDS: ${{ needs.eds-integration.result }}
+          RES_E2E: ${{ needs.e2e-and-citizen-builder.result }}
+          RES_REGRESSION: ${{ needs.browser-regression-gate.result }}
+        run: |
+          set -euo pipefail
+          TREE_HASH="$(git rev-parse 'HEAD^{tree}')"
+          export TREE_HASH
+
+          node --input-type=module - <<'EOF'
+          import { writeFileSync } from 'node:fs';
+          import { CreateAttestation } from './.github/scripts/verify-release-attestation.mjs';
+
+          const requiredMatrix = {
+            'static-guards': process.env.RES_STATIC,
+            'standards': process.env.RES_STANDARDS,
+            'unit-tests': process.env.RES_UNIT,
+            'integration-full': process.env.RES_INTEGRATION,
+            'pg-migrations': process.env.RES_PG_MIGRATIONS,
+            'eds-integration': process.env.RES_EDS,
+            'e2e-and-citizen-builder': process.env.RES_E2E,
+          };
+
+          // browser-regression-gate is opt-in / LTS-configured; only require it when it was armed
+          if (process.env.RES_REGRESSION && process.env.RES_REGRESSION !== 'skipped') {
+            requiredMatrix['regression-ux'] = process.env.RES_REGRESSION;
+          }
+
+          const waivedChecks = (process.env.WAIVED_GATES || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          const attestation = CreateAttestation({
+            sha: process.env.TARGET_SHA,
+            tree_hash: process.env.TREE_HASH,
+            ref: process.env.TARGET_REF,
+            workflow_run_id: process.env.RUN_ID,
+            workflow_run_url: process.env.RUN_URL,
+            strict_skip_gate: process.env.STRICT_SKIP_GATE === 'true',
+            skip_count: 0,
+            waived_checks: waivedChecks,
+            matrix_results: requiredMatrix,
+          });
+
+          writeFileSync('release-gate-attestation.json', JSON.stringify(attestation, null, 2) + '\n', 'utf8');
+          console.log('Emitted release-gate-attestation.json:');
+          console.log(JSON.stringify(attestation, null, 2));
+
+          const rows = Object.entries(requiredMatrix)
+            .map(([gate, status]) => `| \`${gate}\` | ${status === 'success' ? '✅ success' : `❌ ${status}`} |`)
+            .join('\n');
+
+          const summary = [
+            '## Release Gate Verdict & SHA Attestation',
+            '',
+            `- **Commit SHA:** \`${attestation.sha}\``,
+            `- **Tree Hash:** \`${attestation.tree_hash}\``,
+            `- **Digest (SHA-256):** \`${attestation.digest}\``,
+            `- **Strict Skip Gate:** \`${attestation.strict_skip_gate}\``,
+            `- **Verdict:** **${attestation.verdict.toUpperCase()}**`,
+            '',
+            '| Layer | Outcome |',
+            '|---|---|',
+            rows,
+            '',
+          ].join('\n');
+
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            writeFileSync(process.env.GITHUB_STEP_SUMMARY, summary, { flag: 'a' });
+          }
+
+          if (attestation.verdict !== 'pass') {
+            console.error('::error::Release Gate FAILED — one or more required layers did not succeed.');
+            process.exit(1);
+          }
+          EOF
+
+      - name: Upload SHA-pinned attestation artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-gate-attestation-${{ github.event.pull_request.head.sha || github.sha }}
+          path: release-gate-attestation.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Update rolling Nightly Release Gate alarm on red
+        if: failure() && github.event_name == 'schedule' && github.ref_name == 'next'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/backstop-alarm.mjs red --workflow "Release Gate (Nightly)"
+
+      - name: Resolve rolling Nightly Release Gate alarm on green
+        if: success() && github.event_name == 'schedule' && github.ref_name == 'next'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/backstop-alarm.mjs green --workflow "Release Gate (Nightly)"

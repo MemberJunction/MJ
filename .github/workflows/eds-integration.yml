@@ -20,8 +20,9 @@ name: External Data Sources integration
 
 on:
   workflow_dispatch: # manual trigger
+  workflow_call:
   pull_request:
-    branches: [next]
+    branches: [next, main, 'lts/**']
     paths:
       - 'packages/ExternalDataSources/**'
       - 'packages/GenericDatabaseProvider/**'

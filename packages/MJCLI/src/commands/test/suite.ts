@@ -83,6 +83,10 @@ export default class TestSuite extends Command {
       description: 'Exclude this suite test from execution, by exact name. Repeat the flag to exclude more than one.',
       multiple: true,
     }),
+    'strict-skip-gate': Flags.boolean({
+      description: 'Fail the run if ANY integration check skips, including allowlisted skips (equivalent to MJ_STRICT_SKIP_GATE=1).',
+      default: false,
+    }),
   };
 
   async run(): Promise<void> {
@@ -115,6 +119,7 @@ export default class TestSuite extends Command {
         transport: flags.transport as 'server' | 'client' | 'all' | undefined,
         test: flags.test,
         excludeTest: flags['exclude-test'],
+        strictSkipGate: flags['strict-skip-gate'],
       });
 
     } catch (error) {

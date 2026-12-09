@@ -22,11 +22,21 @@ on:
     branches: [next]
     paths:
       - 'ci/**'
+      - '.github/scripts/*.test.mjs'
+      - '.github/scripts/verify-release-attestation.mjs'
+      - '.github/scripts/check-package-test-coverage.mjs'
+      - '.github/scripts/resolve-build-engineer.mjs'
+      - '.github/build-engineer-rotation.json'
       - '.github/workflows/ci-scripts.yml'
   push:
     branches: [next]
     paths:
       - 'ci/**'
+      - '.github/scripts/*.test.mjs'
+      - '.github/scripts/verify-release-attestation.mjs'
+      - '.github/scripts/check-package-test-coverage.mjs'
+      - '.github/scripts/resolve-build-engineer.mjs'
+      - '.github/build-engineer-rotation.json'
       - '.github/workflows/ci-scripts.yml'
   workflow_dispatch:
 
@@ -54,5 +64,7 @@ jobs:
         with:
           node-version: 24
 
-      - name: Run ci/ script tests
-        run: node --test "ci/*.test.mjs"
+      - name: Run ci/ and .github/scripts/ node:test suites
+        run: |
+          node --test "ci/*.test.mjs"
+          node --test ".github/scripts/*.test.mjs"

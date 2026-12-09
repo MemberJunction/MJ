@@ -1,9 +1,12 @@
 name: MJ standards
 
 on:
+  workflow_call:
   pull_request:
     branches:
       - next
+      - main
+      - 'lts/**'
     # No `paths:` filter, on purpose: a workflow skipped by a paths filter never reports its
     # checks, so making `adopted standards` a required check in next-protect would leave every
     # PR outside these paths waiting forever. The `changes` job applies the same filter; a job
@@ -40,6 +43,10 @@ jobs:
         env:
           PR_BASE_REF: ${{ github.base_ref }}
         run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           git fetch --no-tags origin "$PR_BASE_REF"
           CHANGED="$(git diff --name-only --no-renames "origin/$PR_BASE_REF...HEAD")"
           # The old paths filter: packages/**/*.ts, packages/**/package.json, .mj-standards.json,
