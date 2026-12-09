@@ -245,6 +245,20 @@
             "lastModified": "2026-12-05T10:50:29.754Z",
             "checksum": "16f1a6a76a7a6b3515eb3ce38df7f68c722c0ccd9681173953f0d9e4d3f28cfd"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderAccountID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Meeting Provider Accounts ID supplying organization-wide credentials when scheduling under OrgCredential.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "10340736-9D84-4749-AF3E-32E7D372509A"
+          }
         }
       ],
       "MJ: Action Result Codes": [
