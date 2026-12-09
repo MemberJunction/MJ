@@ -180,11 +180,12 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
         }
     }
 
-    public async OnArtifactOpenRequested(event: NotetakerArtifactOpenRequestedEventArgs): Promise<void> {
-        if (!event.ArtifactID) {
+    public OnArtifactOpenRequested(event: NotetakerArtifactOpenRequestedEventArgs): void {
+        const artifactId = event.ArtifactID?.trim();
+        if (!artifactId) {
             return;
         }
-        await this.navigationService.OpenEntityRecord('MJ: Artifacts', CompositeKey.FromID(event.ArtifactID));
+        this.navigationService.OpenArtifact(artifactId, event.Title?.trim() || 'MJ Doc');
     }
 
     /** Routes Live Call Agent card `OpenEntityRecord` events through Explorer's `NavigationService`. */
