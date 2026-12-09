@@ -38,6 +38,7 @@ import { MJEnvironmentEntityExtended, type MJAIAgentRelationshipEntity } from '@
 import { AgentAudienceReaderIDs } from '../../agent-audience';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import { SUB_AGENT_TOOL_PREFIX } from '../../native-tools/control-tools';
 import { BuildToolResultTurn } from '../../native-tools/tool-result-turns';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
@@ -85,6 +86,10 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         }
 
         if (previousDecision?.nativeTurn?.sendResultsNatively && subAgentRequest.toolCallId) {
+            const toolName =
+                previousDecision?.stepToolCall?.toolCallId === subAgentRequest.toolCallId
+                    ? previousDecision.stepToolCall.toolName
+                    : `${SUB_AGENT_TOOL_PREFIX}${SanitizeToolName(subAgentRequest.name)}`;
             ctx.Hooks.PushToolResultTurn(
                 params,
                 BuildToolResultTurn(
@@ -92,7 +97,7 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
                         ...ctx.Hooks.PayloadToolResult(previousDecision),
                         {
                             toolCallId: subAgentRequest.toolCallId,
-                            toolName: `${SUB_AGENT_TOOL_PREFIX}${SanitizeToolName(subAgentRequest.name)}`,
+                            toolName,
                             content: messageContent,
                             isError,
                         },
@@ -481,6 +486,13 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
                 if (ctx.AgentRun) {
                     ctx.AgentRun.FinalPayloadObject = mergedPayload;
                 }
+                AnswerNativeStepToolCall(
+                    ctx,
+                    params,
+                    previousDecision,
+                    subAgentResult.agentRun?.Message || `Related sub-agent '${subAgentRequest.name}' parked awaiting workflow task.`,
+                    false
+                );
                 return {
                     ...subAgentResult,
                     step: 'Success',
@@ -569,6 +581,13 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             stepEntity.PayloadAtEnd = ctx.Hooks.SerializePayloadAtEnd(payload);
             stepEntity.PayloadAtEndSourceStepID = null;
             await ctx.Hooks.FinalizeStepEntity(stepEntity, false, errMsg);
+            AnswerNativeStepToolCall(
+                ctx,
+                params,
+                previousDecision,
+                `Related sub-agent execution failed: ${errMsg}`,
+                true
+            );
 
             return {
                 errorMessage: `Related sub-agent execution failed: ${errMsg}`,
@@ -642,10 +661,12 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         const graph = previousDecision.taskGraph;
         const rawSpec = graph?.spec;
         if (!rawSpec) {
+            const errorMessage = 'A Tasks step reached execution with no task graph attached.';
+            AnswerNativeStepToolCall(ctx, params, previousDecision, errorMessage, true);
             return {
                 step: 'Failed',
                 terminate: true,
-                errorMessage: 'A Tasks step reached execution with no task graph attached.',
+                errorMessage,
                 previousPayload: previousDecision.previousPayload,
                 newPayload: previousDecision.newPayload || previousDecision.previousPayload,
             };
@@ -653,14 +674,17 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         const spec = subAgentHelper.CanonicalizeTaskGraphSpec(ctx, rawSpec);
         const withheld = ctx.Hooks.TaskGraphRefusal(params, previousDecision);
         if (withheld) {
+            AnswerNativeStepToolCall(ctx, params, previousDecision, withheld.errorMessage ?? 'Task graphs are not available on this run.', true);
             return withheld;
         }
         const envelope = this.TaskGraphSecurityEnvelope(ctx, params);
         if ('Refusal' in envelope) {
+            const errorMessage = `Task graph not submitted: ${envelope.Refusal}`;
+            AnswerNativeStepToolCall(ctx, params, previousDecision, errorMessage, true);
             return {
                 step: 'Failed',
                 terminate: true,
-                errorMessage: `Task graph not submitted: ${envelope.Refusal}`,
+                errorMessage,
                 previousPayload: previousDecision.previousPayload,
                 newPayload: previousDecision.newPayload || previousDecision.previousPayload,
             };
@@ -679,6 +703,7 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             const errorMessage =
                 'No task-graph submitter is registered on this host, so the graph could not be made durable. ' +
                 'Task graphs require the durable-execution package to be loaded.';
+            AnswerNativeStepToolCall(ctx, params, previousDecision, errorMessage, true);
             await ctx.Hooks.FinalizeStepEntity(stepEntity, false, errorMessage, { spec, submitted: false });
             return {
                 step: 'Failed',
@@ -734,10 +759,12 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         });
 
         if (!outcome.Success) {
+            const errorMessage = outcome.ErrorMessage || 'Task graph submission failed.';
+            AnswerNativeStepToolCall(ctx, params, previousDecision, errorMessage, true);
             return {
                 step: 'Failed',
                 terminate: true,
-                errorMessage: outcome.ErrorMessage || 'Task graph submission failed.',
+                errorMessage,
                 previousPayload: previousDecision.previousPayload,
                 newPayload: previousDecision.newPayload || previousDecision.previousPayload,
             };
@@ -746,6 +773,14 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         if (outcome.ParentTaskID) {
             ctx.AwaitingWorkflowTaskID = outcome.ParentTaskID;
         }
+
+        AnswerNativeStepToolCall(
+            ctx,
+            params,
+            previousDecision,
+            `Started task graph "${spec.workflowName}" (${spec.tasks.length} task(s) submitted).`,
+            false
+        );
 
         return {
             step: 'Success',
@@ -809,20 +844,24 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
         const handoff = previousDecision.handoff;
         const resolved = ctx.ResolvedHandoffTarget;
         if (!handoff || !resolved) {
+            const errorMessage = 'A Handoff step reached execution without a validated handoff target.';
+            AnswerNativeStepToolCall(ctx, params, previousDecision, errorMessage, true);
             return {
                 step: 'Failed',
                 terminate: true,
-                errorMessage: 'A Handoff step reached execution without a validated handoff target.',
+                errorMessage,
                 previousPayload: previousDecision.previousPayload,
                 newPayload: previousDecision.newPayload || previousDecision.previousPayload,
             };
         }
 
         if (ctx.Hooks.RunWithholdsHandoff(params)) {
+            const errorMessage = 'Handoff is not available on this run.';
+            AnswerNativeStepToolCall(ctx, params, previousDecision, errorMessage, true);
             return {
                 step: 'Failed',
                 terminate: true,
-                errorMessage: 'Handoff is not available on this run.',
+                errorMessage,
                 previousPayload: previousDecision.previousPayload,
                 newPayload: previousDecision.newPayload || previousDecision.previousPayload,
             };
@@ -860,6 +899,8 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
             reason: handoff.reason,
             runStepId: stepEntity.ID,
         };
+
+        AnswerNativeStepToolCall(ctx, params, previousDecision, `Conversation handed off to ${resolved.name}.`, false);
 
         return {
             step: 'Success',
