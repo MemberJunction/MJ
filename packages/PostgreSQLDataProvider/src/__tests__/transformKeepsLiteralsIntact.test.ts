@@ -110,4 +110,33 @@ describe('PostgreSQLDataProvider field-name quoting and rewrites keep comments a
         const out = transformOrNull('DATEADD(day, 1, x -- note\n)', entity);
         if (out !== null) expect(codeWords(out)).toContain('INTERVAL');
     });
+
+    it('rewrites ISJSON, JSON_VALUE and CONVERT through TransformExternalSQLClause while keeping literals and comments intact', () => {
+        const out = transformOrNull(
+            `ISJSON(COALESCE(Name, '{}')) = 1 AND JSON_VALUE(cs.Name, '$.a.b') = 'ISJSON(x)' AND Type > CONVERT(VARCHAR(19), GETUTCDATE(), 126) /* JSON_VALUE(Name, '$.c') */`,
+            entity,
+        );
+        expect(out).not.toBeNull();
+        expect(out).toContain(`'ISJSON(x)'`);
+        expect(out).toContain(`/* JSON_VALUE(Name, '$.c') */`);
+        expect(out).toContain('pg_input_is_valid');
+        expect(out).toContain('jsonb_typeof');
+        expect(out).toContain('to_char');
+    });
+
+    it('keeps text inside a quoted identifier out of code when ISJSON or JSON_VALUE is present', () => {
+        const clause = `ISJSON("a, (SELECT 1) IS NULL OR b") = 1`;
+        expect(selectsInCode(clause)).toBe(0);
+        expect(selectsAfterTransform(clause, entity)).toBe(0);
+    });
+
+    it('handles long runs of repeated tabs in linear time without backtracking', () => {
+        const provider = new PostgreSQLDataProvider();
+        const tabs = '\t'.repeat(20_000);
+        const start = performance.now();
+        const out = provider.TranslateTSQLDateFunctions(`DATEADD(day,${tabs}1${tabs},${tabs}CreatedAt${tabs})`);
+        const elapsedMs = performance.now() - start;
+        expect(out).toBe(`(CreatedAt + (1) * INTERVAL '1 day')`);
+        expect(elapsedMs).toBeLessThan(1000);
+    });
 });

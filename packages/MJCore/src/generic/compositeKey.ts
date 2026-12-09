@@ -1,6 +1,6 @@
 import { EntityField } from "./baseEntity";
-import { EntityInfo } from "./entityInfo";
-import { UUIDsEqual } from "@memberjunction/global";
+import { EntityFieldInfo, EntityInfo } from "./entityInfo";
+import { EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 
 
 /**
@@ -911,5 +911,98 @@ export class CompositeKey extends FieldValueCollection {
 
         return true;
     }
+}
+
+const VALIDATED_NUMERIC_PK_PATTERN = /^-?\d+(\.\d+)?$/;
+const SAFE_UNQUOTED_SQL_IDENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Parses an untrusted polymorphic `hostRecordId` strictly 1:1 against `entityInfo.PrimaryKeys`
+ * and builds a safe SQL WHERE clause using ONLY server-metadata primary-key column names
+ * (quoted via `quoteIdentifier` when supplied, or bracketed/validated otherwise) and
+ * type-validated/escaped literal values (F25).
+ *
+ * Returns `null` if the record ID does not match the entity's primary key count, column names,
+ * or expected UUID/numeric types.
+ */
+export function BuildValidatedHostRecordWhereClause(
+    entityInfo: EntityInfo,
+    hostRecordId: string,
+    quoteIdentifier?: (identifier: string) => string
+): string | null {
+    const primaryKeys = entityInfo.PrimaryKeys ?? [];
+    if (primaryKeys.length === 0) {
+        return null;
+    }
+
+    const pairs: Array<{ field: EntityFieldInfo; value: string }> = [];
+    if (!hostRecordId.includes(CompositeKey.DefaultValueDelimiter)) {
+        if (primaryKeys.length !== 1) {
+            return null;
+        }
+        const trimmed = hostRecordId.trim();
+        if (!trimmed) {
+            return null;
+        }
+        for (const pk of primaryKeys) {
+            pairs.push({ field: pk, value: trimmed });
+        }
+    } else {
+        const pkByLower = new Map<string, EntityFieldInfo>();
+        for (const pk of primaryKeys) {
+            pkByLower.set(pk.Name.trim().toLowerCase(), pk);
+        }
+        const segments = hostRecordId.split(CompositeKey.DefaultFieldDelimiter);
+        if (segments.length !== primaryKeys.length) {
+            return null;
+        }
+        const seen = new Set<string>();
+        for (const seg of segments) {
+            const delimIdx = seg.indexOf(CompositeKey.DefaultValueDelimiter);
+            if (delimIdx <= 0) {
+                return null;
+            }
+            const rawName = seg.slice(0, delimIdx).trim().toLowerCase();
+            const rawValue = seg.slice(delimIdx + 1).trim();
+            if (!rawValue || seen.has(rawName)) {
+                return null;
+            }
+            const pkField = pkByLower.get(rawName);
+            if (!pkField) {
+                return null;
+            }
+            seen.add(rawName);
+            pairs.push({ field: pkField, value: rawValue });
+        }
+    }
+
+    if (pairs.length !== primaryKeys.length) {
+        return null;
+    }
+
+    const predicates: string[] = [];
+    for (const { field, value } of pairs) {
+        const sqlType = (field.Type ?? '').trim().toLowerCase();
+        if (sqlType === 'uniqueidentifier' || sqlType === 'uuid') {
+            if (!IsValidUUID(value)) {
+                return null;
+            }
+        }
+        const colIdent = quoteIdentifier
+            ? quoteIdentifier(field.Name)
+            : SAFE_UNQUOTED_SQL_IDENT_PATTERN.test(field.Name)
+              ? field.Name
+              : `[${field.Name.replace(/]/g, ']]')}]`;
+        if (field.NeedsQuotes === false) {
+            if (!VALIDATED_NUMERIC_PK_PATTERN.test(value)) {
+                return null;
+            }
+            predicates.push(`${colIdent} = ${value}`);
+        } else {
+            predicates.push(`${colIdent} = '${EscapeSQLString(value)}'`);
+        }
+    }
+
+    return predicates.join(' AND ');
 }
 

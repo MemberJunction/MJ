@@ -1,12 +1,27 @@
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { EscapeSQLString, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
-import { LogError, Metadata, RunView } from '@memberjunction/core';
+import { IMetadataProvider, LogError, Metadata, RunView } from '@memberjunction/core';
 import {
+    MJAIAgentRhythmTemplateEntity,
     MJUserRoutineEntity,
     MJUserRoutineEntity_IRoutineWakeConfiguration,
 } from '@memberjunction/core-entities';
+import {
+    CheckActivePolicyForAgentAndUser,
+    LookupActiveRhythmTemplateForWorkstream,
+    ResolveAgentConfigurationIDInput,
+    ResolveRoutineSeededAgentConfigurationID,
+} from '@memberjunction/ai-agents';
+import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
+import {
+    GetSafeActiveExecutingAgentID,
+    ResolveAllowedApprovalAgentIds,
+    ResolveCallerAnchoredTargetAgent,
+    VerifyActiveRhythmTemplate,
+    VerifyApprovedAgentRequest,
+} from './chief-of-staff-approval-helper';
 
 /**
  * Action that allows an autonomous agent (such as the Chief of Staff agent) to self-schedule
@@ -20,6 +35,7 @@ import { AIEngine } from '@memberjunction/aiengine';
  */
 @RegisterClass(BaseAction, 'Schedule Next Agent Wake')
 export class ScheduleNextAgentWakeAction extends BaseAction {
+    public static override readonly AuthorizesCaller = true;
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         try {
             const contextUser = params.ContextUser;
@@ -67,6 +83,22 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
                 };
             }
 
+            const md: IMetadataProvider = params.Provider ?? Metadata.Provider;
+            const policyEval = await CheckActivePolicyForAgentAndUser(
+                agentId,
+                contextUser.ID,
+                contextUser,
+                { provider: md, preferCache: true }
+            );
+            if (!policyEval.Allowed) {
+                return {
+                    Success: false,
+                    ResultCode: 'POLICY_DENIED',
+                    Message: policyEval.Reason,
+                    Params: params.Params,
+                };
+            }
+
             const fallbackWakeConfig =
                 this.parseObjectParam<Record<string, unknown>>(params, 'WakeConfigurationJSON') ?? null;
             const resumeState =
@@ -96,16 +128,92 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
                 ...(wakeGate ? { wakeGate } : {}),
             };
 
+            const rhythmTemplateId = this.getStringParam(params, 'RhythmTemplateID');
+            let verifiedTemplate: MJAIAgentRhythmTemplateEntity | null = null;
+            if (rhythmTemplateId) {
+                verifiedTemplate = await VerifyActiveRhythmTemplate(
+                    rhythmTemplateId,
+                    agentId,
+                    contextUser,
+                    md
+                );
+                if (!verifiedTemplate) {
+                    return {
+                        Success: false,
+                        ResultCode: 'VALIDATION_ERROR',
+                        Message: `RhythmTemplateID "${rhythmTemplateId}" does not match an Active MJ: AI Agent Rhythm Templates row for agent "${agentName}".`,
+                        Params: params.Params,
+                    };
+                }
+                resumeState['rhythmTemplateID'] = verifiedTemplate.ID;
+            }
+
+            const hasExplicitConfigParam = params.Params.some(
+                (p) => p.Name.trim().toLowerCase() === 'agentconfigurationid'
+            );
+            const rawAgentConfigID = hasExplicitConfigParam
+                ? (this.getStringParam(params, 'AgentConfigurationID') ?? null)
+                : undefined;
+            const rawModelTier = this.getStringParam(params, 'ModelTier');
+            const configResolution = await ResolveAgentConfigurationIDInput({
+                agentConfigurationID: rawAgentConfigID,
+                modelTier: rawModelTier,
+                contextUser,
+                metadataProvider: md,
+            });
+            if (configResolution.ErrorMessage) {
+                return {
+                    Success: false,
+                    ResultCode: 'VALIDATION_ERROR',
+                    Message: configResolution.ErrorMessage,
+                    Params: params.Params,
+                };
+            }
+
             const existingRoutine = await this.findExistingWakeRoutine(
                 contextUser.ID,
                 agentId,
                 workstreamKey,
                 params
             );
-            const md = params.Provider ?? new Metadata();
+
+            // Code-enforced recurring routine gate: during an agent run, the agent may NOT
+            // unilaterally create a brand-new Recurring routine without a server-verified
+            // Approved `MJ: AI Agent Requests` record (`ConfirmedApprovalRequestID`).
+            // Self-attested `ConfirmedByUser = true` and unverified `RhythmTemplateID` strings
+            // are NEVER accepted as proof of user confirmation inside agent context.
+            // Direct human/UI calls (outside agent context) and updating existing routines or
+            // creating OneShot/Adaptive wakes remain allowed.
+            const callingAgentId =
+                (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
+                GetSafeActiveExecutingAgentID();
+            const confirmedApprovalRequestId = this.getStringParam(params, 'ConfirmedApprovalRequestID');
+            if (scheduleMode === 'Recurring' && !existingRoutine && callingAgentId) {
+                const allowedAgentIds = ResolveAllowedApprovalAgentIds(agentId, callingAgentId);
+                const approved = confirmedApprovalRequestId
+                    ? await VerifyApprovedAgentRequest(
+                          confirmedApprovalRequestId,
+                          contextUser.ID,
+                          allowedAgentIds,
+                          contextUser,
+                          md
+                      )
+                    : false;
+                if (!approved) {
+                    return {
+                        Success: false,
+                        ResultCode: 'APPROVAL_REQUIRED',
+                        Message:
+                            'Agents cannot create new Recurring routines without a server-verified approved MJ: AI Agent Requests record (ConfirmedApprovalRequestID). Offer the rhythm or cadence to the user and re-invoke with ConfirmedApprovalRequestID after approval.',
+                        Params: params.Params,
+                    };
+                }
+            }
+
+            const entityMd = params.Provider ?? new Metadata();
             const routine =
                 existingRoutine ??
-                (await md.GetEntityObject<MJUserRoutineEntity>('MJ: User Routines', contextUser));
+                (await entityMd.GetEntityObject<MJUserRoutineEntity>('MJ: User Routines', contextUser));
 
             const effectiveCronExpression = this.resolveEffectiveCronExpression(
                 params,
@@ -130,12 +238,39 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
                 resumeState,
             });
             routine.WakeConfigurationObject = wakeConfig;
+            if (!existingRoutine) {
+                let templateDefaultConfigID = verifiedTemplate?.DefaultAgentConfigurationID ?? null;
+                if (!templateDefaultConfigID && !configResolution.Provided && workstreamKey !== 'default') {
+                    const matchedTemplate = await LookupActiveRhythmTemplateForWorkstream({
+                        agentID: agentId,
+                        workstreamKey,
+                        contextUser,
+                        metadataProvider: md,
+                    });
+                    templateDefaultConfigID = matchedTemplate?.DefaultAgentConfigurationID ?? null;
+                }
+                routine.AgentConfigurationID = await ResolveRoutineSeededAgentConfigurationID({
+                    explicitAgentConfigurationID: configResolution.Provided
+                        ? configResolution.ConfigurationID
+                        : undefined,
+                    templateDefaultAgentConfigurationID: templateDefaultConfigID,
+                    workstreamKey,
+                    contextUser,
+                    metadataProvider: md,
+                });
+            } else if (configResolution.Provided) {
+                routine.AgentConfigurationID = configResolution.ConfigurationID;
+            }
             if (nextRunAt) {
                 routine.NextRunAt = nextRunAt;
             }
             if (conversationId) {
                 routine.ConversationID = conversationId;
             }
+            // When ConversationID is omitted, routine.ConversationID stays null so
+            // UserRoutineDispatcherDriver.EnsureRoutineConversation dynamically resolves the
+            // effective agent instance's current primary conversation at dispatch time (redirecting
+            // automatically if the user changes their primary conversation before the wake fires).
 
             const saved = await routine.Save();
             if (!saved) {
@@ -180,36 +315,42 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
         await AIEngine.Instance.Config(false, params.ContextUser);
         const rawId = this.getStringParam(params, 'AgentID');
         const rawName = this.getStringParam(params, 'AgentName');
-        const contextAgentId = (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() || null;
+        const contextAgentId =
+            (params.Context as { AgentID?: string } | undefined)?.AgentID?.trim() ||
+            GetSafeActiveExecutingAgentID();
+        const resolution = ResolveCallerAnchoredTargetAgent({
+            Agents: AIEngine.Instance.Agents,
+            CallingAgentId: contextAgentId,
+            ExplicitAgentId: rawId,
+            ExplicitAgentName: rawName,
+            DefaultAgentName: 'Chief of Staff',
+            ResolveByName:
+                typeof AIEngine.Instance.ResolveAgentForUser === 'function'
+                    ? (name) => AIEngine.Instance.ResolveAgentForUser(name, params.ContextUser)
+                    : undefined,
+        });
 
-        let agent: (typeof AIEngine.Instance.Agents)[number] | undefined;
-        let requestedLabel: string;
-
-        if (rawName) {
-            requestedLabel = rawName;
-            agent = AIEngine.Instance.Agents.find((a) => a.Name.trim().toLowerCase() === rawName.trim().toLowerCase());
-        } else {
-            const byId = rawId ? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, rawId)) : undefined;
-            const byContext = contextAgentId
-                ? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, contextAgentId))
-                : undefined;
-            const defaultCos = !contextAgentId
-                ? AIEngine.Instance.Agents.find((a) => a.Name.trim().toLowerCase() === 'chief of staff')
-                : undefined;
-            agent = byId ?? byContext ?? defaultCos;
-            requestedLabel = rawId ?? contextAgentId ?? 'Chief of Staff';
-        }
-
-        if (!agent) {
+        if (resolution.Status === 'denied') {
             return {
                 errorResult: {
                     Success: false,
-                    ResultCode: 'AGENT_NOT_FOUND',
-                    Message: `Target agent ${ requestedLabel } not found.`,
+                    ResultCode: resolution.ResultCode,
+                    Message: resolution.Message,
                     Params: params.Params,
                 },
             };
         }
+        if (resolution.Status === 'not_found') {
+            return {
+                errorResult: {
+                    Success: false,
+                    ResultCode: 'AGENT_NOT_FOUND',
+                    Message: `Target agent ${resolution.RequestedLabel} not found.`,
+                    Params: params.Params,
+                },
+            };
+        }
+        const agent = resolution.Agent;
 
         if (!AIEngine.Instance.CanUserRunAgent(agent.ID, params.ContextUser)) {
             return {
@@ -395,6 +536,14 @@ export class ScheduleNextAgentWakeAction extends BaseAction {
         if (val == null) return null;
         const str = String(val).trim();
         return str.length > 0 ? str : null;
+    }
+
+    private getBooleanParam(params: RunActionParams, name: string): boolean {
+        const val = this.getParamValue(params, name);
+        if (val == null) return false;
+        if (typeof val === 'boolean') return val;
+        const normalized = String(val).trim().toLowerCase();
+        return normalized === 'true' || normalized === '1' || normalized === 'yes';
     }
 
     private getNumericParam(params: RunActionParams, name: string): number | null {

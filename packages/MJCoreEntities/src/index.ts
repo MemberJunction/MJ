@@ -14,11 +14,19 @@ export * from './custom/MJComponentEntityExtended';
 export * from './custom/MJEnvironmentEntityExtended';
 export * from './custom/MJTemplateEntityExtended';
 export * from './custom/MJConversationDetailEntityExtended';
+export * from './custom/TranscriptSegmentReference';
+export * from './custom/meetingProviderConstants';
+export * from './custom/connectedAccountAccess';
+export * from './custom/workSurfaceConstants';
 export * from './custom/MJProjectEntityExtended';
 export * from './custom/ConversationWriteAccess';
 export * from './custom/ConversationForkAccess';
 export * from './custom/AnchoredConversationSecurity';
 export * from './custom/ArtifactPermissionDelegate';
+// MJ Docs Unification Phase 0 — Slice 3 exports (PromoteNoteToArtifact)
+export * from './custom/PromoteNoteToArtifact';
+// MJ Docs Unification Phase 0 — Slice 4 exports (batch delegate helpers exported from ArtifactPermissionDelegate)
+export * from './custom/DocumentDesignPresets';
 export * from './custom/DocumentLiveBlockEngine';
 export * from './custom/ArtifactLockValidation';
 export * from './custom/SlideDeckEngine';
@@ -66,6 +74,7 @@ export * from './engines/BrandKitEngine';
 export * from './engines/VideoStudioEngine';
 export * from './engines/CanonGraphEngine';
 export * from './graph';
+export * from './graph/GraphOverlayConfig';
 
 export * from './custom/PermissionProviders';
 export * from './custom/Permissions';
@@ -74,11 +83,14 @@ export * from './custom/FormScope/FormContributionRow';
 export * from './custom/FormScope/FormContributionClaims';
 export * from './custom/FormScope/FormContributionLifecycle';
 export * from './custom/FormScope/FormPanelHides';
+export * from './custom/MetadataOverride/MetadataOverrideRules';
+export * from './custom/MetadataOverride/MetadataOverrideValueCodec';
 export * from './custom/operations/EvaluateAuthorizationChecks';
 export * from './custom/operations/SynthesizeArtifactFromSourcesOperation';
 export * from './custom/operations/ArtifactEvaluateAiFormulaOperation';
 export * from './custom/operations/ArtifactGuestShareOperations';
 export * from './custom/operations/ArtifactComplianceAuditOperation';
+export * from './custom/operations/WorkSurfaceRemoteOperations';
 export { AuthorizationCheckServerOperation, LoadAuthorizationCheckOperation } from './custom/operations/AuthorizationCheckOperation';
 
 export * from './artifact-extraction/artifact-extract-rules';

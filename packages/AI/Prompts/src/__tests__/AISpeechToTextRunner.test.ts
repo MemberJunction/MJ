@@ -238,6 +238,43 @@ describe('AISpeechToTextRunner', () => {
       expect(MediaHarness.LastRun?.InputUnitsUsed).toBeUndefined();
     });
 
+    it('exposes DurationSeconds from SpeechResult.DurationSeconds on token-billed drivers without setting Seconds UsageTypeID', async () => {
+      respond = () => {
+        const res = new SpeechResult();
+        res.success = true;
+        res.content = TRANSCRIPT;
+        res.DurationSeconds = 18.4;
+        res.usage = new ModelUsage(1200, 90);
+        return res;
+      };
+
+      const result = await runner.RunSpeechToText(transcriptionParams());
+      await runner.WaitForPendingPromptRunSaves();
+
+      expect(result.Success).toBe(true);
+      expect(result.DurationSeconds).toBe(18.4);
+      expect(MediaHarness.LastRun?.TokensPrompt).toBe(1200);
+      expect(MediaHarness.LastRun?.TokensCompletion).toBe(90);
+      expect(MediaHarness.LastRun?.UsageTypeID).toBeUndefined();
+    });
+
+    it('derives DurationSeconds from max segment EndMs when neither DurationSeconds nor Seconds usage is present', async () => {
+      respond = () => {
+        const res = new SpeechResult();
+        res.success = true;
+        res.content = TRANSCRIPT;
+        res.Segments = [
+          { StartMs: 0, EndMs: 4200, Text: 'Hello', IsFinal: true },
+          { StartMs: 4200, EndMs: 9500, Text: 'world', IsFinal: true },
+        ];
+        return res;
+      };
+
+      const result = await runner.RunSpeechToText(transcriptionParams());
+      expect(result.Success).toBe(true);
+      expect(result.DurationSeconds).toBe(9.5);
+    });
+
     it('accepts base 64 audio, and never stores the audio in either form', async () => {
       const base64 = AUDIO.toString('base64');
 

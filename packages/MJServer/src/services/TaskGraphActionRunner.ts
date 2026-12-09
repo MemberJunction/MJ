@@ -10,9 +10,9 @@
  * @module @memberjunction/server
  */
 import { ActionEngineServer } from '@memberjunction/actions';
-import { ActionParam, type ActionRunAudience, type ActionRunScope, type MJActionEntityExtended } from '@memberjunction/actions-base';
-import { ApplyTaskSecurityEnvelopeToParams, BuildActionOutputObject, TAINTED_EGRESS_BLOCKED, type TaskRunScope, type TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
-import { MatchAudienceUsers } from '@memberjunction/ai-agents';
+import { ActionParam, ActionRunScopeIsBounded, AUDIENCE_UNSUPPORTED_RESULT_CODE, type ActionRunAudience, type ActionRunScope, type MJActionEntityExtended } from '@memberjunction/actions-base';
+import { ApplyTaskSecurityEnvelopeToParams, BuildActionOutputObject, TAINTED_EGRESS_BLOCKED, UNTRUSTED_SENDER_ACTION_BLOCKED, type TaskRunScope, type TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
+import { ActionSupportsAudience, IsActionAllowedDuringUntrustedSenderTurn, MatchAudienceUsers } from '@memberjunction/ai-agents';
 import { DatabaseProviderBase, LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -38,11 +38,30 @@ export class TaskGraphActionRunner implements TaskActionRunner {
             const envelope = params.SecurityEnvelope;
             const taintRefusal = this.taintGateRefusal(action, envelope);
             if (taintRefusal) {
-                LogError(`[TaskGraphActionRunner] Task ${params.TaskID}: ${taintRefusal}`);
-                return { Success: false, ErrorMessage: taintRefusal, ResultCode: TAINTED_EGRESS_BLOCKED, IsOutputTainted: true };
+                LogError(`[TaskGraphActionRunner] Task ${params.TaskID}: ${taintRefusal.Message}`);
+                return { Success: false, ErrorMessage: taintRefusal.Message, ResultCode: taintRefusal.ResultCode, IsOutputTainted: true };
             }
 
-            const readerIds = envelope?.Audience?.ReaderUserIDs ?? [];
+            const envelopeAudience = envelope?.Audience;
+            const isStructuralAudience = envelopeAudience != null && 'Mode' in envelopeAudience && envelopeAudience.Mode === 'ScopeCommonReach';
+            const runScope = envelope?.RunScope ? ToActionRunScope(envelope.RunScope) : undefined;
+            if (isStructuralAudience) {
+                const hasConstrainingScope = ActionRunScopeIsBounded(runScope) || (runScope?.SearchScopeIDs?.length ?? 0) > 0;
+                if (!hasConstrainingScope) {
+                    const refusal = "Task security envelope uses Mode 'ScopeCommonReach' without a constraining RunScope (PrimaryScopeRecordID, SecondaryScopes, or SearchScopeIDs).";
+                    LogError(`[TaskGraphActionRunner] Task ${params.TaskID}: ${refusal}`);
+                    return { Success: false, ErrorMessage: refusal, ResultCode: AUDIENCE_UNSUPPORTED_RESULT_CODE };
+                }
+                if (!this.actionSupportsAudience(action)) {
+                    const refusal = `Action '${action.Name}' is not available under structural common-reach audience.`;
+                    LogError(`[TaskGraphActionRunner] Task ${params.TaskID}: ${refusal}`);
+                    return { Success: false, ErrorMessage: refusal, ResultCode: AUDIENCE_UNSUPPORTED_RESULT_CODE };
+                }
+            }
+
+            const readerIds = !isStructuralAudience && envelopeAudience && 'ReaderUserIDs' in envelopeAudience
+                ? envelopeAudience.ReaderUserIDs
+                : [];
             const readers = readerIds.length > 0 ? await this.resolveAudienceReaders(readerIds, params.Provider) : { Readers: [] };
             if ('Refusal' in readers) {
                 LogError(`[TaskGraphActionRunner] Task ${params.TaskID}: ${readers.Refusal}`);
@@ -60,7 +79,8 @@ export class TaskGraphActionRunner implements TaskActionRunner {
                 // transition question with nothing to answer it, and fail closed on every retry.
                 Filters: [],
                 ...(audience ? { Audience: audience } : {}),
-                ...(envelope?.RunScope ? { RunScope: ToActionRunScope(envelope.RunScope) } : {}),
+                ...(isStructuralAudience ? { IsStructuralAudience: true } : {}),
+                ...(runScope ? { RunScope: runScope } : {}),
             });
             const isOutputTainted = this.outputIsUntrusted(action);
 
@@ -162,12 +182,27 @@ export class TaskGraphActionRunner implements TaskActionRunner {
      * and sets `IsRunTainted`); an action that sends data out or cannot be undone says so with
      * `disallowWhenTainted`, and is refused.
      */
-    private taintGateRefusal(action: MJActionEntityExtended, envelope: TaskSecurityEnvelope | undefined): string | null {
+    private taintGateRefusal(
+        action: MJActionEntityExtended,
+        envelope: TaskSecurityEnvelope | undefined
+    ): { ResultCode: string; Message: string } | null {
+        if (envelope?.UntrustedExternalSender === true && !IsActionAllowedDuringUntrustedSenderTurn(action, action.Name)) {
+            return {
+                ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                Message:
+                    `Action "${action.Name}" was not run (${UNTRUSTED_SENDER_ACTION_BLOCKED}): turns originating from an ` +
+                    'unverified external sender may only invoke explicitly read-only actions without owner approval.',
+            };
+        }
         if (envelope?.IsRunTainted !== true || action.Config_Object?.disallowWhenTainted !== true) {
             return null;
         }
-        return `Action "${action.Name}" was not run (${TAINTED_EGRESS_BLOCKED}): the step's input came from untrusted content ` +
-            'that no completed Human step has approved, and this action sends data out or cannot be undone.';
+        return {
+            ResultCode: TAINTED_EGRESS_BLOCKED,
+            Message:
+                `Action "${action.Name}" was not run (${TAINTED_EGRESS_BLOCKED}): the step's input came from untrusted content ` +
+                'that no completed Human step has approved, and this action sends data out or cannot be undone.',
+        };
     }
 
     /** True when the action's output is not trusted — the same metadata setting `BaseAgent` reads. */
@@ -199,6 +234,14 @@ export class TaskGraphActionRunner implements TaskActionRunner {
             };
         }
         return { Readers: match.Readers };
+    }
+
+    /**
+     * Checks via ClassFactory whether an action declares `SupportsAudience === true`.
+     * Runtime actions and unregistered classes fail closed under structural common-reach audience mode.
+     */
+    private actionSupportsAudience(action: MJActionEntityExtended): boolean {
+        return ActionSupportsAudience(action);
     }
 }
 

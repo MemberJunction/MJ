@@ -294,6 +294,11 @@ export class AWSFileStorage extends FileStorageBase {
     return super.NormalizeObjectKey(this._removePrefix(this._normalizeKey(trimmed)));
   }
 
+  /** The S3 key for `objectName`: the name under this driver's key prefix, exactly as every read and write addresses it. */
+  public override GetStorageKey(objectName: string): string {
+    return this._normalizeKey(objectName);
+  }
+
   /**
    * Creates a pre-authenticated upload URL for an object in S3.
    *

@@ -10,7 +10,7 @@ import {
     UserInfo,
     type RunViewParameters,
 } from '@memberjunction/core';
-import { DoomedTransactionError, NamedQueryParameter } from '@memberjunction/generic-database-provider';
+import { DoomedTransactionError, NamedQueryParameter, TypedQueryParameter } from '@memberjunction/generic-database-provider';
 
 /**
  * Helper: build a minimal EntityInfo-like object with the given field names.
@@ -298,12 +298,39 @@ describe('PostgreSQLDataProvider', () => {
             expect(client.queries).toContain('ROLLBACK');
         });
 
+        it('COMMIT that PostgreSQL turned into ROLLBACK rejects instead of reporting success', async () => {
+            const client = installFakeClient(provider);
+            client.query = vi.fn(async (sql: string) => {
+                client.queries.push(sql);
+                // What PostgreSQL answers to COMMIT once an earlier statement aborted the transaction.
+                return sql === 'COMMIT' ? { rows: [], command: 'ROLLBACK' } : { rows: [], command: sql };
+            }) as unknown as typeof client.query;
+            await provider.BeginTransaction();
+            await expect(provider.CommitTransaction()).rejects.toBeInstanceOf(DoomedTransactionError);
+            expect(provider.TransactionDepth).toBe(0);
+            expect(client.released).toBe(true);
+        });
+
+        it('a nested begin on a transaction that is gone (25P01) also dooms it', async () => {
+            const client = installFakeClient(provider);
+            client.query = vi.fn(async (sql: string) => {
+                client.queries.push(sql);
+                if (sql.startsWith('SAVEPOINT')) {
+                    throw Object.assign(new Error('there is no transaction in progress'), { code: '25P01' });
+                }
+                return { rows: [] };
+            }) as unknown as typeof client.query;
+            await provider.BeginTransaction();
+            await expect(provider.BeginTransaction()).rejects.toBeInstanceOf(DoomedTransactionError);
+            await provider.RollbackTransaction();
+        });
+
         it('ExecuteSQL without connectionSource throws while doomed (H6)', async () => {
             const client = installFakeClient(provider);
             client.query = vi.fn(async (sql: string) => {
                 client.queries.push(sql);
                 if (sql.startsWith('SAVEPOINT')) {
-                    throw Object.assign(new Error('current transaction is aborted'), { code: '25P01' });
+                    throw Object.assign(new Error('current transaction is aborted, commands ignored until end of transaction block'), { code: '25P02' });
                 }
                 return { rows: [] };
             }) as unknown as typeof client.query;
@@ -321,7 +348,7 @@ describe('PostgreSQLDataProvider', () => {
             client.query = vi.fn(async (sql: string) => {
                 client.queries.push(sql);
                 if (sql.startsWith('RELEASE')) {
-                    throw Object.assign(new Error('current transaction is aborted'), { code: '25P01' });
+                    throw Object.assign(new Error('current transaction is aborted, commands ignored until end of transaction block'), { code: '25P02' });
                 }
                 return { rows: [] };
             }) as unknown as typeof client.query;
@@ -1052,9 +1079,9 @@ describe('PostgreSQLDataProvider', () => {
             entity.SetMany({ ID: 'a1b2c3d4-0000-4000-8000-000000000001', Name: 'Initial Name' }, false, true, true);
             entity.Set('Name', 'Caller New Name');
 
-            const executedSQL: string[] = [];
-            vi.spyOn(hooks, 'ExecuteSQL').mockImplementation(async (sql: string) => {
-                executedSQL.push(sql);
+            const executedCalls: Array<{ sql: string; params: unknown[] | undefined }> = [];
+            vi.spyOn(hooks, 'ExecuteSQL').mockImplementation(async (sql: string, params?: unknown[]) => {
+                executedCalls.push({ sql, params });
                 return [{ Name: 'Concurrent DB Name' }] as never;
             });
             vi.spyOn(hooks, 'PostProcessRows').mockImplementation(async (rows) => rows);
@@ -1066,9 +1093,11 @@ describe('PostgreSQLDataProvider', () => {
 
             expect(ok).toBe(false);
             expect(result.ConcurrencyConflict).toEqual({ ConflictingFields: ['Name'] });
-            expect(executedSQL).toEqual([
-                `SELECT "Name" FROM "public"."Widget" WHERE "ID"='a1b2c3d4-0000-4000-8000-000000000001' FOR UPDATE`,
-            ]);
+            expect(executedCalls).toHaveLength(1);
+            expect(executedCalls[0].sql).toBe(`SELECT "Name" FROM "public"."Widget" WHERE "ID"=$1::UUID FOR UPDATE`);
+            expect(executedCalls[0].params).toHaveLength(1);
+            expect(executedCalls[0].params![0]).toBeInstanceOf(TypedQueryParameter);
+            expect((executedCalls[0].params![0] as TypedQueryParameter).Value).toBe('a1b2c3d4-0000-4000-8000-000000000001');
         });
 
         it('prepares a queued-update check only when checking is on, capturing the values at queue time', async () => {
@@ -1096,9 +1125,9 @@ describe('PostgreSQLDataProvider', () => {
             entity.SetMany({ ID: 'a1b2c3d4-0000-4000-8000-000000000001', Name: 'Initial Name', Notes: null }, false, true, true);
             entity.Set('Name', 'Caller New Name');
 
-            const executedSQL: string[] = [];
-            vi.spyOn(hooks, 'ExecuteSQL').mockImplementation(async (sql: string) => {
-                executedSQL.push(sql);
+            const executedCalls: Array<{ sql: string; params: unknown[] | undefined }> = [];
+            vi.spyOn(hooks, 'ExecuteSQL').mockImplementation(async (sql: string, params?: unknown[]) => {
+                executedCalls.push({ sql, params });
                 return [{ Name: 'Concurrent DB Name' }] as never;
             });
             vi.spyOn(hooks, 'PostProcessRows').mockImplementation(async (rows) => rows);
@@ -1110,12 +1139,15 @@ describe('PostgreSQLDataProvider', () => {
             const result = new BaseEntityResult();
             const check = hooks.PrepareQueuedUpdateConcurrencyCheck(entity, testUser, opts, result);
             expect(check).not.toBeNull();
-            expect(executedSQL).toEqual([]);
+            expect(executedCalls).toEqual([]);
 
             entity.Set('Notes', 'edited after queueing');
             expect(await check!()).toBe(false);
             expect(result.ConcurrencyConflict).toEqual({ ConflictingFields: ['Name'] });
-            expect(executedSQL).toEqual([`SELECT "Name" FROM "public"."Widget" WHERE "ID"='a1b2c3d4-0000-4000-8000-000000000001' FOR UPDATE`]);
+            expect(executedCalls).toHaveLength(1);
+            expect(executedCalls[0].sql).toBe(`SELECT "Name" FROM "public"."Widget" WHERE "ID"=$1::UUID FOR UPDATE`);
+            expect(executedCalls[0].params).toHaveLength(1);
+            expect((executedCalls[0].params![0] as TypedQueryParameter).Value).toBe('a1b2c3d4-0000-4000-8000-000000000001');
         });
 
         it('defaults ConcurrencyCheck to "off" and DeltaUpdates to true on a fresh PostgreSQLDataProvider instance', () => {

@@ -1410,7 +1410,8 @@ describe('SQLServerDataProvider Record Change snapshot of a narrowed object', ()
     await provider.Save(entity, TEST_USER, new EntitySaveOptions());
 
     expect(mssqlState.Queries).toHaveLength(2);
-    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Quantity] FROM [dbo].[vwWidgets] WHERE [ID]='b0000000-0000-4000-8000-000000000001'`);
+    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Quantity] FROM [dbo].[vwWidgets] WHERE [ID]=@mj_p0`);
+    expect(inputWithValue(mssqlState.Queries[0], 'b0000000-0000-4000-8000-000000000001').type).toEqual(mssql.UniqueIdentifier());
     const save = mssqlState.Queries[1];
     expectSnapshotFromResultRow(save);
     const changes = changesJSONInput(save);
@@ -1704,7 +1705,8 @@ describe('SQLServerDataProvider server-side concurrency check', () => {
     const saved = await provider.Save(entity, TEST_USER, opts);
     expect(saved).toEqual(updatedRow);
     expect(mssqlState.Queries).toHaveLength(2);
-    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK) WHERE [ID]='b0000000-0000-4000-8000-000000000001'`);
+    expect(mssqlState.Queries[0].sql).toBe(`SELECT [Name] FROM [dbo].[Widget] WITH (UPDLOCK, ROWLOCK) WHERE [ID]=@mj_p0`);
+    expect(inputWithValue(mssqlState.Queries[0], 'b0000000-0000-4000-8000-000000000001').type).toEqual(mssql.UniqueIdentifier());
   });
 
   it('emits encrypted ciphertext (never plaintext) in simpleSQL (RenderReplayUpdateSQL) on delta updates', async () => {

@@ -707,6 +707,12 @@ export abstract class TransactionGroupBase {
             if (!valResult.Success) {
                 throw new Error(valResult.Errors.map((e) => e.Message).join('; '));
             }
+            if (entityObject.EnforceSyncValidateOnTransactionVariable) {
+                const entityValidation = entityObject.Validate();
+                if (!entityValidation.Success) {
+                    throw new Error(entityValidation.Errors.map((e) => e.Message).join('; '));
+                }
+            }
         }
         return numSet;
     }

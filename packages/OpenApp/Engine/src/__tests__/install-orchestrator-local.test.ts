@@ -38,7 +38,11 @@ vi.mock('../github/github-client.js', async (importOriginal) => {
     };
 });
 
-vi.mock('../install/workspace-packages.js', () => ({ CheckWorkspacePackages: vi.fn() }));
+vi.mock('../install/workspace-packages.js', () => ({
+    CheckWorkspacePackages: vi.fn(),
+    DetectDevWorkspaceParent: vi.fn(() => undefined),
+    DiscoverWorkspacePackages: vi.fn(async () => ({ Success: true, Names: new Set<string>(), InstallRoot: '' })),
+}));
 // Spread the real module so ValidateSchemaName is the genuine rule; only DB-touching functions are stubbed.
 vi.mock('../install/schema-manager.js', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../install/schema-manager.js')>()),
@@ -50,7 +54,7 @@ vi.mock('../install/schema-manager.js', async (importOriginal) => ({
 }));
 vi.mock('../install/migration-runner.js', () => ({ RunAppMigrations: vi.fn() }));
 vi.mock('../install/package-manager.js', () => ({
-    AddAppPackages: vi.fn(() => ({ Success: true })),
+    AddAppPackages: vi.fn(() => ({ Success: true, Added: [], Removed: [] })),
     RemoveAppPackages: vi.fn(() => ({ Success: true })),
     RunPackageInstallAsync: vi.fn(async () => ({ Success: true })),
     BumpPrefixedDependencies: vi.fn(() => 0),
@@ -60,6 +64,8 @@ vi.mock('../install/package-manager.js', () => ({
 vi.mock('../install/config-manager.js', () => ({
     AddServerDynamicPackages: vi.fn(() => ({ Success: true })),
     AddClientDynamicPackages: vi.fn(() => ({ Success: true })),
+    AddPublicPages: vi.fn(() => ({ Success: true })),
+    CheckPublicPageSlugConflicts: vi.fn(() => ({ Success: true })),
     RemoveServerDynamicPackages: vi.fn(() => ({ Success: true })),
     PruneDynamicPackagesNotInManifest: vi.fn(() => ({ Success: true })),
     ToggleServerDynamicPackages: vi.fn(() => ({ Success: true })),
@@ -346,7 +352,12 @@ describe('RemoveApp from a local folder', () => {
         const result = await RemoveApp({ AppName: 'analytics' }, buildContext());
 
         expect(result.Success).toBe(true);
-        expect(executeSQL).toHaveBeenCalledWith("DELETE FROM [__mj].[Integration] WHERE ID = 'analytics';");
+        expect(executeSQL).toHaveBeenCalledWith(
+            "DELETE FROM [__mj].[Integration] WHERE ID = 'analytics';",
+            undefined,
+            expect.objectContaining({ isMutation: true }),
+            expect.anything(),
+        );
         expect(gitHubCalls).toEqual([]);
     });
 
@@ -441,7 +452,7 @@ describe('InstallApp with local dependencies', () => {
         const fromGitHub = otherManifest('crm', '1.0.0', { dependencies: { settings: { version: '^1.0.0', repository: settings } } });
         vi.mocked(FetchManifestFromGitHub).mockResolvedValueOnce({ Success: true, ManifestJSON: JSON.stringify(fromGitHub) });
 
-        const result = await InstallApp({ Source: 'https://github.com/acme/crm' }, buildContext());
+        const result = await InstallApp({ Source: 'https://github.com/acme/crm', Version: 'HEAD' }, buildContext());
 
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toContain(settings);
@@ -453,7 +464,7 @@ describe('InstallApp with local dependencies', () => {
         const settings = writeOtherApp('settings', '1.2.0');
         const shared = otherManifest('shared', '1.0.0', { dependencies: { settings: { version: '^1.0.0', repository: settings } } });
         vi.mocked(FetchManifestFromGitHub).mockResolvedValueOnce({ Success: true, ManifestJSON: JSON.stringify(shared) });
-        writeManifest('1.0.0', { dependencies: { shared: { version: '*', repository: 'https://github.com/acme/shared' } } });
+        writeManifest('1.0.0', { dependencies: { shared: { version: '1.0.0', repository: 'https://github.com/acme/shared' } } });
         writeSql('migrations', 'V1__create_event.sql', CREATE_SQL);
 
         const result = await InstallApp({ Source: LOCATOR }, buildContext());
