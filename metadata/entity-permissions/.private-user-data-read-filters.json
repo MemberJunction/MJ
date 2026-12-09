@@ -1,23 +1,9 @@
 [
   {
     "_comments": [
-      "Diagnostic sessions record SQL text and logs from other users' requests. A UI-role user reads only the sessions they created; Developer and Integration keep unfiltered grants."
+      "Diagnostic sessions and bundles are already restricted to CanRead=false for UI in .phase1-sensitive-rls-permissions.json with native DB RLS.",
+      "Chunks belong to a diagnostic session; a UI-role user reads only chunks of sessions they created; Developer and Integration keep unfiltered grants."
     ],
-    "fields": {
-      "EntityID": "@lookup:MJ: Entities.Name=MJ: Diagnostic Sessions",
-      "RoleID": "@lookup:MJ: Roles.Name=UI",
-      "Type": "Allow",
-      "CanRead": true,
-      "CanCreate": false,
-      "CanUpdate": false,
-      "CanDelete": false,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Diagnostic Sessions"
-    },
-    "primaryKey": {
-      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Diagnostic Sessions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
-    }
-  },
-  {
     "fields": {
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Diagnostic Session Chunks",
       "RoleID": "@lookup:MJ: Roles.Name=UI",
@@ -30,21 +16,6 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Diagnostic Session Chunks&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
-    }
-  },
-  {
-    "fields": {
-      "EntityID": "@lookup:MJ: Entities.Name=MJ: Diagnostic Bundles",
-      "RoleID": "@lookup:MJ: Roles.Name=UI",
-      "Type": "Allow",
-      "CanRead": true,
-      "CanCreate": false,
-      "CanUpdate": false,
-      "CanDelete": false,
-      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Own Diagnostic Bundles"
-    },
-    "primaryKey": {
-      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Diagnostic Bundles&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     }
   },
   {
