@@ -4,6 +4,7 @@ import { EntityLifecyclePolicyEngine } from './entityLifecyclePolicy';
 import { DocumentNumberingEngine } from './documentNumberingEngine';
 import { CrossEntityPolicyEngine } from './crossEntityPolicyEngine';
 import { EntityFieldInfo, EntityInfo, EntityFieldTSType, EntityPermissionType, FieldSecurityError, RecordChange, ValidationErrorInfo, ValidationErrorType, ValidationResult, EntityRelationshipInfo } from './entityInfo';
+import { IsDatestampsOnlyReturnMode } from './entityConfiguration';
 import { EntitySubtypeResolver } from './entitySubtypeResolver';
 import { EntitySubtypeDriverBase } from './entitySubtypeDriver';
 import type { IEntitySubtypeDriverConfig } from './JSONType-interfaces/IEntitySubtypeSelectorConfig';
@@ -7125,21 +7126,23 @@ export abstract class BaseEntity<T = unknown> {
             const changedFieldNames = this.dirtyFieldNames();
             const postSaveChangedFields = this.computePostSaveChangedFieldNames(saveSubType, changedFieldNames);
             const effectiveReturnMode = options?.SaveReturnMode ?? this.EntityInfo.SaveReturnMode;
+            const isCreateSave = saveSubType === 'create' || !this.IsSaved;
             const hasGetAll = (val: BaseEntity | Record<string, unknown>): val is BaseEntity =>
                 val instanceof BaseEntity || typeof (val as { GetAll?: () => Record<string, unknown> }).GetAll === 'function';
             const rawFieldData: Record<string, unknown> = hasGetAll(data) ? data.GetAll() : data;
-            // In 'datestamps_only' mode, the database only returned PK + __mj_CreatedAt / __mj_UpdatedAt.
+            // In datestamps-only mode (either `'datestamps_only'` or `'datestamps_only_on_update'` on update),
+            // the database only returned PK + __mj_CreatedAt / __mj_UpdatedAt.
             // Merge those returned values onto the current in-memory values BEFORE init() wipes Fields,
             // so caller-set fields remain loaded and intact without a post-save BaseView SELECT.
             // When DatabaseProviderBase.Save already merged its pre-save snapshot (`__mj_preMerged`),
             // reuse `rawFieldData` directly to avoid a redundant second `GetAll()` call.
             let fieldData: Record<string, unknown>;
-            if (effectiveReturnMode === 'datestamps_only' && typeof rawFieldData === 'object' && !Array.isArray(rawFieldData)) {
+            if (IsDatestampsOnlyReturnMode(effectiveReturnMode, isCreateSave) && typeof rawFieldData === 'object' && !Array.isArray(rawFieldData)) {
                 if ((rawFieldData as { __mj_preMerged?: boolean }).__mj_preMerged) {
                     fieldData = rawFieldData;
                 } else {
                     const currentValues = this.GetAll() as Record<string, unknown>;
-                    if (saveSubType === 'create' || !this.IsSaved) {
+                    if (isCreateSave) {
                         for (const f of this.EntityInfo.Fields) {
                             if (f.IsVirtual && !f.IsPrimaryKey && !(f.Name in rawFieldData) && (currentValues[f.Name] === null || currentValues[f.Name] === undefined)) {
                                 delete currentValues[f.Name];

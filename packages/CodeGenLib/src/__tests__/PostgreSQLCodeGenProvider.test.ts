@@ -1596,6 +1596,24 @@ describe('PostgreSQLCodeGenProvider — composite primary keys are never truncat
             expect(updateSQL).toContain('SELECT * FROM "__mj"."vwTestEntities"');
             expect(updateSQL).not.toContain('#variable_conflict use_column');
         });
+
+        it('emits RETURNS SETOF BaseView on spCreate and RETURNS TABLE datestamps_only on spUpdate when SaveReturnMode is datestamps_only_on_update', () => {
+            const entity = createMockEntity(
+                { Configuration: JSON.stringify({ SaveReturnMode: 'datestamps_only_on_update' }) },
+                datestampFields,
+            );
+            const createSQL = provider.generateCRUDCreate(entity);
+            const updateSQL = provider.generateCRUDUpdate(entity);
+
+            expect(createSQL).toContain('RETURNS SETOF "__mj"."vwTestEntities"');
+            expect(createSQL).toContain('SELECT * FROM "__mj"."vwTestEntities"');
+            expect(createSQL).not.toContain('#variable_conflict use_column');
+
+            expect(updateSQL).toContain('RETURNS TABLE("ID" UUID, "__mj_CreatedAt" TIMESTAMPTZ, "__mj_UpdatedAt" TIMESTAMPTZ)');
+            expect(updateSQL).toContain('#variable_conflict use_column');
+            expect(updateSQL).toContain('SELECT "ID", "__mj_CreatedAt", "__mj_UpdatedAt" FROM "__mj"."TestEntity"');
+            expect(updateSQL).not.toContain('vwTestEntities');
+        });
     });
 });
 
