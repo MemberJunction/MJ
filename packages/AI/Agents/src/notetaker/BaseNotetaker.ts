@@ -1,83 +1,48 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { IMetadataProvider, LogError, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
-    MJNotetakerNoteEntity,
-    MJNotetakerRecordingShardEntity,
-    MJNotetakerSessionEntity,
-    MJNotetakerSessionEntity_INotetakerScratchpadAnchor,
-    MJNotetakerSessionParticipantEntity,
-    MJTranscriptEntity,
-    MJTranscriptionRunEntity,
-    MJTranscriptSegmentEntity,
+    MJNotetakerNoteEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionEntity,
+    MJNotetakerSessionEntity_INotetakerScratchpadAnchor, MJNotetakerSessionParticipantEntity,
+    MJTranscriptEntity, MJTranscriptionRunEntity, MJTranscriptSegmentEntity,
 } from '@memberjunction/core-entities';
-import {
-    ComputeNotetakerFailedShardRetentionUntil,
-    PurgeSessionRecordingShards,
-} from './NotetakerAudioRetentionService';
+import { ComputeNotetakerFailedShardRetentionUntil, PurgeSessionRecordingShards } from './NotetakerAudioRetentionService';
 import { ParseRecordingShard, RECORDING_SAMPLE_RATE } from '@memberjunction/ai-core-plus';
 import { SpeechTranscriptSegment } from '@memberjunction/ai';
 import { Base64ToBytes, BytesToBase64, EscapeSQLString, IsValidUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { AssembleOpusRecordingPcm, CreateLibopusDecoder, MAX_ASSEMBLY_SHARDS } from '../realtime/realtime-recording-opus-assembly';
 import {
-    BuildLeaseReleaseSaveOptions,
-    ClaimNotetakerSessionLease,
-    ClearNotetakerLease,
-    IsNotetakerLeaseStale,
-    ReadNotetakerLease,
-    RenewNotetakerSessionLease,
+    BuildLeaseReleaseSaveOptions, ClaimNotetakerSessionLease, ClearNotetakerLease,
+    IsNotetakerLeaseStale, ReadNotetakerLease, RenewNotetakerSessionLease,
 } from './notetaker-lease';
+import { IsSilentPcm16Wav, MixPcm16Wavs } from './notetaker-audio';
 import {
-    AssembledNotetakerSegment,
-    BuildDefaultNotetakerCitations,
-    ChunkNotetakerTranscriptBounded,
-    CreateDefaultNotetakerAudioStorageAdapter,
-    CreateDefaultNotetakerEnhancementAdapter,
-    CreateDefaultNotetakerSttAdapter,
-    FindNearestNotetakerSegment,
-    FormatNotetakerMs,
-    FormatNotetakerTemplateSections,
-    LoadNotetakerTypeRecord,
-    MapSttSegmentsForChannel,
-    MixPcm16Wavs,
-    PersistAssembledNotetakerTranscript,
-    PersistVersionedNotetakerNote,
-    PublishNotetakerNoteToArtifactRecord,
-    RedactNotetakerEmails,
-    RestoreNotetakerEmails,
+    AttachNotetakerLiveAgentSession, ResolveNotetakerCardEnhancementContext,
+    type AttachNotetakerLiveAgentSessionInput, type AttachNotetakerLiveAgentSessionResult,
+} from './notetaker-live-agent-cards';
+import { AssembleLiveTranscriptFastPath, NormalizePreSuppliedNotetakerSegments } from './notetaker-live-transcript-fastpath';
+import {
+    AssembledNotetakerSegment, BuildDefaultNotetakerCitations, ChunkNotetakerTranscriptBounded,
+    CreateDefaultNotetakerAudioStorageAdapter, CreateDefaultNotetakerEnhancementAdapter,
+    CreateDefaultNotetakerSttAdapter, FindNearestNotetakerSegment, FormatNotetakerMs,
+    FormatNotetakerTemplateSections, LoadNotetakerTypeRecord, MapSttSegmentsForChannel,
+    PersistAssembledNotetakerTranscript, PersistVersionedNotetakerNote,
+    PublishNotetakerNoteToArtifactRecord, RedactNotetakerEmails, RestoreNotetakerEmails,
 } from './notetaker-helpers';
 import {
-    LoadOwnedNotetakerSession,
-    LoadReadableNotetakerTemplate,
-    MAX_NOTETAKER_DISCLOSURE_PAST_AGE_MS,
-    MAX_NOTETAKER_SHARD_PAST_AGE_MS,
-    PersistInitialNotetakerParticipants,
-    ValidateAndBoundNotetakerTimestamp,
-    ValidateInitialNotetakerParticipants,
-    ValidateNotetakerAudioDeleteAfterAt,
-    VerifyNotetakerCallerCanReadCalendarEventLink,
-    VerifyNotetakerCallerCanReadHostRecord,
+    LoadOwnedNotetakerSession, LoadReadableNotetakerTemplate, MAX_NOTETAKER_DISCLOSURE_PAST_AGE_MS,
+    MAX_NOTETAKER_SHARD_PAST_AGE_MS, PersistInitialNotetakerParticipants, ValidateAndBoundNotetakerTimestamp,
+    ValidateInitialNotetakerParticipants, ValidateNotetakerAudioDeleteAfterAt,
+    VerifyNotetakerCallerCanReadCalendarEventLink, VerifyNotetakerCallerCanReadHostRecord,
 } from './notetaker-validation';
 import {
-    AppendScratchpadAnchorInput,
-    FinalizeNotetakerSessionResult,
-    GenerateNotetakerNotesInput,
-    GenerateNotetakerNotesResult,
-    INotetakerDependencies,
-    IngestNotetakerShardInput,
-    IngestNotetakerShardResult,
-    NOTETAKER_NOTE_ENTITY,
-    NOTETAKER_PARTICIPANT_ENTITY,
-    NOTETAKER_SESSION_ENTITY,
-    NOTETAKER_SHARD_ENTITY,
-    NOTETAKER_TRANSCRIPTION_RUN_ENTITY,
-    NOTETAKER_TRANSCRIPT_ENTITY,
-    NOTETAKER_TRANSCRIPT_SEGMENT_ENTITY,
-    NOTETAKER_TYPE_ENTITY,
-    NotetakerDomainContext,
-    NotetakerLoadedSegment,
-    NotetakerPolicyError,
-    PublishNotetakerNoteResult,
-    StartNotetakerSessionInput,
+    AppendScratchpadAnchorInput, FinalizeNotetakerSessionOptions, FinalizeNotetakerSessionResult,
+    GenerateNotetakerNotesInput, GenerateNotetakerNotesResult, INotetakerDependencies,
+    IngestNotetakerShardInput, IngestNotetakerShardResult, NOTETAKER_NOTE_ENTITY,
+    NOTETAKER_PARTICIPANT_ENTITY, NOTETAKER_SESSION_ENTITY, NOTETAKER_SHARD_ENTITY,
+    NOTETAKER_TRANSCRIPTION_RUN_ENTITY, NOTETAKER_TRANSCRIPT_ENTITY,
+    NOTETAKER_TRANSCRIPT_SEGMENT_ENTITY, NOTETAKER_TYPE_ENTITY, NotetakerDomainContext,
+    NotetakerLoadedSegment, NotetakerPolicyError,
+    PublishNotetakerNoteResult, StartNotetakerSessionInput,
 } from './notetaker-types';
 
 /** Maximum characters per transcript enhancement chunk (~6k tokens) to stay safely inside LLM context windows. */
@@ -419,13 +384,15 @@ export abstract class BaseNotetaker {
     }
 
     /**
-     * Assembles staged `MJOPUS1` shards by channel (`Mic`, `System`, `Mixed`), runs STT + diarization,
+     * Assembles staged `MJOPUS1` shards by channel (`Mic`, `System`, `Mixed`), runs STT + diarization
+     * (or uses validated pre-supplied live transcript segments for mic-only fast-path finalization),
      * writes normalized `Transcript` / `TranscriptionRun` / `TranscriptSegment` rows, and enforces
      * audio retention (`Delete After Transcription` purges shards immediately with zero permanent audio).
      */
     public async FinalizeAndTranscribe(
         sessionId: string,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        options?: FinalizeNotetakerSessionOptions
     ): Promise<FinalizeNotetakerSessionResult> {
         const provider = this.provider;
         const systemUser = await this.resolveSystemUser(provider, contextUser);
@@ -501,6 +468,7 @@ export abstract class BaseNotetaker {
                             `AND AudioChannel = '${EscapeSQLString(channel)}'`,
                         OrderBy: 'ShardIndex ASC',
                         MaxRows: MAX_ASSEMBLY_SHARDS + 1,
+                        IncludeBinaryFields: true,
                         ResultType: 'entity_object',
                     },
                     systemUser
@@ -520,7 +488,8 @@ export abstract class BaseNotetaker {
                 }
             }
 
-            if (totalLoadedShards === 0) {
+            const validPreSupplied = NormalizePreSuppliedNotetakerSegments(options?.PreSuppliedSegments);
+            if (totalLoadedShards === 0 && validPreSupplied.length === 0) {
                 throw new Error(`No recording shards found for NotetakerSession '${session.ID}'.`);
             }
 
@@ -554,67 +523,83 @@ export abstract class BaseNotetaker {
 
             const hasMic = (byChannel.get('Mic')?.length ?? 0) > 0;
             const hasSystem = (byChannel.get('System')?.length ?? 0) > 0;
+            const useLiveTranscriptFastPath =
+                validPreSupplied.length > 0 && !hasSystem && (byChannel.size === 0 || (hasMic && byChannel.size === 1));
 
-            for (const [channel, channelShards] of byChannel.entries()) {
-                const assembled = await this.decodeChannelShards(channelShards);
-                maxDurationMs = Math.max(maxDurationMs, assembled.DurationMs);
-                channelWavsForRetention.push(assembled.Wav);
-
-                const isMicTrack = channel === 'Mic';
-                const sttResult = await sttAdapter.TranscribeAudio({
-                    AudioData: assembled.Wav,
-                    FileName: `notetaker-${session.ID}-${channel.toLowerCase()}.wav`,
-                    Diarize: !isMicTrack,
-                    SpeakerCountHint: !isMicTrack ? Math.max(1, participants.length) : 1,
-                    ContextUser: contextUser,
+            if (useLiveTranscriptFastPath) {
+                const fastPath = await AssembleLiveTranscriptFastPath({
+                    ChannelShards: byChannel.values(), DecodeChannelShards: (s) => this.decodeChannelShards(s),
+                    PreSupplied: validPreSupplied, OwnerUserID: session.OwnerUserID,
+                    OwnerDisplayName: contextUser.Name || 'Owner', ParticipantBySpeakerKey: participantBySpeakerKey,
                 });
+                maxDurationMs = Math.max(maxDurationMs, fastPath.DurationMs);
+                channelWavsForRetention.push(...fastPath.Wavs);
+                lastProviderName = 'Live Call Agent Transcript';
+                observedDiarization = 'SingleSpeaker';
+                assembledSegments.push(...fastPath.Segments);
+            } else {
+                for (const [channel, channelShards] of byChannel.entries()) {
+                    const assembled = await this.decodeChannelShards(channelShards);
+                    maxDurationMs = Math.max(maxDurationMs, assembled.DurationMs);
+                    channelWavsForRetention.push(assembled.Wav);
+                    if (IsSilentPcm16Wav(assembled.Wav)) continue;
 
-                if (!sttResult.Success) {
-                    throw new Error(`STT failed for channel '${channel}': ${sttResult.ErrorMessage ?? 'Unknown error'}`);
-                }
-
-                lastProviderName = sttResult.ProviderName ?? lastProviderName;
-                lastExecutionLocation = sttResult.ExecutionLocation ?? lastExecutionLocation;
-                lastAiPromptRunId = sttResult.AIPromptRunID ?? lastAiPromptRunId;
-                lastAiModelId = sttResult.AIModelID ?? lastAiModelId;
-                if (sttResult.DiarizationMethod && sttResult.DiarizationMethod !== 'None') {
-                    observedDiarization = sttResult.DiarizationMethod;
-                }
-
-                const rawSegments: SpeechTranscriptSegment[] =
-                    sttResult.Segments && sttResult.Segments.length > 0
-                        ? sttResult.Segments
-                        : sttResult.Transcript.trim()
-                          ? [
-                                {
-                                    StartMs: 0,
-                                    EndMs: Math.max(0, assembled.DurationMs),
-                                    Text: sttResult.Transcript.trim(),
-                                    IsFinal: true,
-                                },
-                            ]
-                          : [];
-
-                assembledSegments.push(
-                    ...MapSttSegmentsForChannel({
-                        Channel: channel,
-                        RawSegments: rawSegments,
-                        OwnerUserID: session.OwnerUserID,
-                        OwnerDisplayName: contextUser.Name || 'Owner',
-                        ParticipantBySpeakerKey: participantBySpeakerKey,
-                    })
-                );
-
-                // ADV-23: Renew lease heartbeat after each channel completes so long dual-track runs never look stale
-                if (byChannel.size > 1) {
-                    currentClaimedConfigJson = await RenewNotetakerSessionLease({
-                        Session: session,
-                        Phase: 'Transcribing',
-                        ClaimToken: lease.ClaimToken,
-                        ClaimedAtIso: lease.ClaimedAtIso,
-                        CurrentClaimedConfigJson: currentClaimedConfigJson,
-                        Now: this.now(),
+                    const isMicTrack = channel === 'Mic';
+                    const sttResult = await sttAdapter.TranscribeAudio({
+                        AudioData: assembled.Wav,
+                        FileName: `notetaker-${session.ID}-${channel.toLowerCase()}.wav`,
+                        Diarize: !isMicTrack,
+                        SpeakerCountHint: !isMicTrack ? Math.max(1, participants.length) : 1,
+                        ContextUser: contextUser,
                     });
+
+                    if (!sttResult.Success) {
+                        throw new Error(`STT failed for channel '${channel}': ${sttResult.ErrorMessage ?? 'Unknown error'}`);
+                    }
+
+                    lastProviderName = sttResult.ProviderName ?? lastProviderName;
+                    lastExecutionLocation = sttResult.ExecutionLocation ?? lastExecutionLocation;
+                    lastAiPromptRunId = sttResult.AIPromptRunID ?? lastAiPromptRunId;
+                    lastAiModelId = sttResult.AIModelID ?? lastAiModelId;
+                    if (sttResult.DiarizationMethod && sttResult.DiarizationMethod !== 'None') {
+                        observedDiarization = sttResult.DiarizationMethod;
+                    }
+
+                    const rawSegments: SpeechTranscriptSegment[] =
+                        sttResult.Segments && sttResult.Segments.length > 0
+                            ? sttResult.Segments
+                            : sttResult.Transcript.trim()
+                              ? [
+                                    {
+                                        StartMs: 0,
+                                        EndMs: Math.max(0, assembled.DurationMs),
+                                        Text: sttResult.Transcript.trim(),
+                                        IsFinal: true,
+                                    },
+                                ]
+                              : [];
+
+                    assembledSegments.push(
+                        ...MapSttSegmentsForChannel({
+                            Channel: channel,
+                            RawSegments: rawSegments,
+                            OwnerUserID: session.OwnerUserID,
+                            OwnerDisplayName: contextUser.Name || 'Owner',
+                            ParticipantBySpeakerKey: participantBySpeakerKey,
+                        })
+                    );
+
+                    // ADV-23: Renew lease heartbeat after each channel completes so long dual-track runs never look stale
+                    if (byChannel.size > 1) {
+                        currentClaimedConfigJson = await RenewNotetakerSessionLease({
+                            Session: session,
+                            Phase: 'Transcribing',
+                            ClaimToken: lease.ClaimToken,
+                            ClaimedAtIso: lease.ClaimedAtIso,
+                            CurrentClaimedConfigJson: currentClaimedConfigJson,
+                            Now: this.now(),
+                        });
+                    }
                 }
             }
 
@@ -847,7 +832,15 @@ export abstract class BaseNotetaker {
             throw new NotetakerPolicyError('UNAUTHORIZED', 'Specified notetaker template was not found or is not accessible to the caller.');
         }
         const notetakerType = await LoadNotetakerTypeRecord(provider, session.NotetakerTypeID, undefined, systemUser);
-        const domainContext = await this.resolveDomainContext(session, contextUser);
+        const rawDomainContext = await this.resolveDomainContext(session, contextUser);
+        const cardEnhancement = await ResolveNotetakerCardEnhancementContext(
+            session,
+            input.LiveAgentSessionID,
+            rawDomainContext,
+            contextUser,
+            provider,
+        );
+        const domainContext = cardEnhancement.DomainContext;
 
         // Global email redaction across transcript + scratchpad prior to LLM prompt
         const participantEmails = participants.map((p) => p.Email);
@@ -877,6 +870,7 @@ export abstract class BaseNotetaker {
             ScratchpadAnchors: Array.isArray(session.ScratchpadAnchorsJSONObject) ? session.ScratchpadAnchorsJSONObject : [],
             TranscriptChunks: chunked.Chunks,
             DomainContext: domainContext,
+            LiveCallCardContext: cardEnhancement.LiveCallCardContext,
             EnhancementPromptID: notetakerType.EnhancementPromptID ?? null,
             ContextUser: contextUser,
         });
@@ -930,10 +924,21 @@ export abstract class BaseNotetaker {
             VersionNumber: nextVersion,
             MarkdownBody: restoredMarkdown,
             Citations: citations,
+            ...(cardEnhancement.CardCitations !== undefined ? { CardCitations: cardEnhancement.CardCitations } : {}),
             AIPromptRunID: enhanced.AIPromptRunID ?? null,
             ScratchpadPreserved: (session.ScratchpadMarkdown ?? '') === originalScratchpad,
             TranscriptTruncated: chunked.Truncated,
         };
+    }
+
+    /** Attaches an owned Live Call Agent session onto a Recording/Paused Notetaker session. */
+    public async AttachLiveAgentSession(
+        input: AttachNotetakerLiveAgentSessionInput,
+        contextUser: UserInfo,
+    ): Promise<AttachNotetakerLiveAgentSessionResult> {
+        const provider = this.provider;
+        const systemUser = await this.resolveSystemUser(provider, contextUser);
+        return AttachNotetakerLiveAgentSession(input, contextUser, provider, systemUser);
     }
 
     /**
@@ -981,7 +986,13 @@ export abstract class BaseNotetaker {
     }
     private async decodeChannelShards(shards: ReadonlyArray<MJNotetakerRecordingShardEntity>): Promise<{ Wav: Buffer; DurationMs: number }> {
         if (this.deps.DecodeChannelShards) return this.deps.DecodeChannelShards(shards);
-        const assembled = AssembleOpusRecordingPcm(shards.map((s) => ParseRecordingShard(Base64ToBytes(s.Data))), null, null, CreateLibopusDecoder());
+        const parsedShards = shards.map((s) => {
+            if (typeof s.Data !== 'string' || s.Data.length === 0) {
+                throw new Error(`Recording shard ${s.ShardIndex} on channel '${s.AudioChannel}' is missing binary Data payload.`);
+            }
+            return ParseRecordingShard(Base64ToBytes(s.Data));
+        });
+        const assembled = AssembleOpusRecordingPcm(parsedShards, null, null, CreateLibopusDecoder());
         return { Wav: assembled.Wav, DurationMs: Math.round((assembled.Pcm.length / RECORDING_SAMPLE_RATE) * 1000) };
     }
 }

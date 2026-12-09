@@ -493,6 +493,15 @@ export abstract class CodeGenDatabaseProvider {
     abstract get Dialect(): SQLDialect;
 
     /**
+     * Current UTC timestamp SQL expression used when stamping special date columns
+     * (`__mj_CreatedAt`, `__mj_UpdatedAt`) in generated CRUD routines and metadata DML.
+     * Defaults to `this.Dialect.CurrentTimestampUTC()`.
+     */
+    public get SpecialDateTimestampUTC(): string {
+        return this.Dialect.CurrentTimestampUTC();
+    }
+
+    /**
      * The database platform key (e.g., 'sqlserver', 'postgresql').
      */
     abstract get PlatformKey(): DatabasePlatform;
@@ -1258,6 +1267,20 @@ export abstract class CodeGenDatabaseProvider {
     }
 
     /**
+     * Generates base-table DML `REVOKE` statements when a CRUD API flag
+     * (`AllowCreateAPI`, `AllowUpdateAPI`, `AllowDeleteAPI`) is disabled for a
+     * non-virtual entity. Overridden by platforms (e.g., PostgreSQL) where
+     * schema-wide `ALTER DEFAULT PRIVILEGES` may grant table writes even when
+     * no CRUD routine is generated.
+     */
+    GenerateDisabledCRUDRevokePermissions(
+        _entity: EntityInfo,
+        _type: CRUDType,
+    ): string {
+        return '';
+    }
+
+    /**
      * Generates GRANT EXECUTE permission for a CRUD routine.
      */
     abstract generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
@@ -1570,7 +1593,7 @@ export abstract class CodeGenDatabaseProvider {
             // Parameter-value list (tolerant-SP semantics)
             if (ef.IsSpecialDateField) {
                 if (ef.IsCreatedAtField || ef.IsUpdatedAtField) {
-                    parts.push(dialect.CurrentTimestampUTC());
+                    parts.push(this.SpecialDateTimestampUTC);
                 } else {
                     parts.push(dialect.NullLiteral);
                 }
@@ -1664,7 +1687,7 @@ export abstract class CodeGenDatabaseProvider {
                 f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim()
             );
             if (updatedAtField) {
-                parts.push(`${dialect.QuoteIdentifier(updatedAtField.Name)} = ${dialect.CurrentTimestampUTC()}`);
+                parts.push(`${dialect.QuoteIdentifier(updatedAtField.Name)} = ${this.SpecialDateTimestampUTC}`);
             }
             const updatedByField = entityFields.find(
                 f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim()
@@ -2325,6 +2348,26 @@ export abstract class CodeGenDatabaseProvider {
      * @param schemas List of schemas to scan. Empty array returns no rows.
      */
     getRoutineNamesBySchemaSQL(_schemas: string[]): string {  // case-violation-ok-legacy-back-compat: a subclass overrides this; a stub preserves CALLING the old name but not OVERRIDING it
+        return '';
+    }
+
+    /**
+     * Returns SQL querying all existing non-heap relational indexes and their ordered key columns
+     * in the given schemas.
+     * Result rows MUST expose `schema_name`, `table_name`, and `index_name`, and SHOULD also
+     * expose `has_filter`, `is_disabled`, `is_hypothetical`, `key_ordinal` (1-based key position,
+     * excluding `INCLUDE`d columns), and `column_name` so `SQLCodeGenBase` can recognize both exact
+     * index names AND unfiltered, enabled, non-hypothetical indexes whose leading key columns
+     * already cover a generated index (matching the `IF NOT EXISTS` guard emitted by
+     * `formatIndexStatement` / `formatCompositeIndexStatement`).
+     *
+     * Used by `SQLCodeGenBase` to detect missing generated FK / soft-PK indexes on unmodified
+     * entities so Run 1 force-logs and creates them inside `TempBatchFile` rather than deferring
+     * creation to a Run 2 fallback over combined files (which would break `warm-twice` idempotency).
+     *
+     * Default: returns empty string (opts out of missing-index detection).
+     */
+    public GetIndexNamesBySchemaSQL(_schemas: string[]): string {
         return '';
     }
 

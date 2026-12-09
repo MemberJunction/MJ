@@ -17,7 +17,8 @@
 import { Flags } from '@oclif/core';
 import type { MJCLIResult, PluginUsage } from '@memberjunction/cli-core';
 import { SyncPushPlugin } from '@memberjunction/metadata-sync/plugins';
-import { PushAbortedError } from '@memberjunction/metadata-sync';
+import { GetDataProvider, GetSystemUser, PushAbortedError } from '@memberjunction/metadata-sync';
+import { MetadataOverrideApplierService } from '@memberjunction/core-entities-server';
 import { AppendSharedCacheClear, ClearSharedCacheAfterWrite, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache.js';
 import type { SharedCacheClearReport } from '../../lib/shared-cache.js';
 import { GetValidatedConfig } from '../../config.js';
@@ -64,7 +65,8 @@ export default class SyncPush extends SyncPushPlugin {
     } catch (error) {
       // Runs after the plugin's rollback, so servers reload whatever the push did commit.
       if (this.failedPushLeftWrites(undefined, error)) {
-        const report = await this.clearSharedCache('mj sync push (failed)');
+        const mutated = await this.reconcileMetadataOverridesAfterPush();
+        const report = await this.clearSharedCache('mj sync push (failed)', mutated);
         if (report) {
           this.Host.Log(report.Message, report.Ok ? 'info' : 'warn');
         }
@@ -77,8 +79,43 @@ export default class SyncPush extends SyncPushPlugin {
     if (result.success && this.successfulPushWroteNothing(result)) {
       return result; // cancelled, or a no-op: nothing in the database changed
     }
-    const report = await this.clearSharedCache(result.success ? 'mj sync push' : 'mj sync push (failed)');
+    const mutatedEntities = await this.reconcileMetadataOverridesAfterPush();
+    const report = await this.clearSharedCache(result.success ? 'mj sync push' : 'mj sync push (failed)', mutatedEntities);
     return AppendSharedCacheClear(result, report, this.Host);
+  }
+
+  /**
+   * Dev safeguard (Hook B): leaves PushService write paths untouched and re-applies any pending
+   * `MJ: Metadata Overrides` after `mj sync push` writes and BEFORE shared cache clear / fan-out.
+   */
+  private async reconcileMetadataOverridesAfterPush(): Promise<string[]> {
+    const flags = this.GetFlags<SyncPushCacheFlags>();
+    if (flags['dry-run']) {
+      return [];
+    }
+    try {
+      const provider = GetDataProvider();
+      if (!provider) {
+        return [];
+      }
+      const systemUser = GetSystemUser();
+      const summary = await MetadataOverrideApplierService.Instance.ApplyPendingOverrides(
+        provider,
+        systemUser,
+        {
+          Trigger: 'sync-push',
+          Log: (msg) => this.Host.Log(msg, 'info'),
+          Warn: (msg) => this.Host.Log(msg, 'warn'),
+        },
+      );
+      return summary.MutatedEntityNames;
+    } catch (err: unknown) {
+      this.Host.Log(
+        `Metadata Override reconciliation after push warned: ${err instanceof Error ? err.message : String(err)}`,
+        'warn',
+      );
+      return [];
+    }
   }
 
   /**
@@ -116,8 +153,16 @@ export default class SyncPush extends SyncPushPlugin {
   }
 
   /** Clears the shared cache unless this was a dry run (which writes nothing). */
-  private async clearSharedCache(commandName: string): Promise<SharedCacheClearReport | null> {
+  private async clearSharedCache(
+    commandName: string,
+    mutatedEntityNames?: readonly string[],
+  ): Promise<SharedCacheClearReport | null> {
     const flags = this.GetFlags<SyncPushCacheFlags>();
-    return flags['dry-run'] ? null : ClearSharedCacheAfterWrite(commandName, flags['skip-cache-clear']);
+    if (flags['dry-run']) {
+      return null;
+    }
+    return mutatedEntityNames && mutatedEntityNames.length > 0
+      ? ClearSharedCacheAfterWrite(commandName, flags['skip-cache-clear'], mutatedEntityNames)
+      : ClearSharedCacheAfterWrite(commandName, flags['skip-cache-clear']);
   }
 }

@@ -46,6 +46,30 @@ import { BuildPostgreSQLConnectionConfig, DescribeReadOnlyLoginOverreach, Postgr
 import { default as jwt } from 'jsonwebtoken';
 import { contextFunction, CreateReadOnlyProvider, CreateUnifiedAuthMiddleware, getUserPayload } from './context.js';
 import { UserPayload } from './types.js';
+import {
+  CreateCompressionAndEtagMiddleware,
+  PrecompressedResponseCache,
+  SharedPrecompressedResponseCache,
+  NegotiateContentEncoding,
+  ComputeWeakETag,
+  DoesIfNoneMatchMatch,
+} from './http/compressionAndEtagMiddleware.js';
+import {
+  RunWithServerTiming,
+  RecordServerTiming,
+  MeasureServerTiming,
+  FormatCurrentServerTimingHeader,
+} from './observability/serverTiming.js';
+import {
+  DEFAULT_BROADCAST_EXCLUDED_ENTITIES,
+  RegisterBroadcastExcludedEntities,
+  GetRegisteredBroadcastExcludedEntities,
+  ClearRegisteredBroadcastExcludedEntities,
+} from './broadcast/broadcastExclusionRegistry.js';
+import {
+  SerializeRowsColumnar,
+  COLUMNAR_OMITTED_SENTINEL,
+} from './generic/columnarWireFormat.js';
 import { requireSystemUserDirective, publicDirective, ApplyBuiltInDirectivesTransformer } from './directives/index.js';
 import { ApplyImpersonationRefusalGuards, ApplyScopeLimitedPrincipalGuards } from './auth/scopeLimitedAccess.js';
 import { ApplyRootVariablesLoggingMiddleware, variablesLoggingMiddleware } from './logging/variablesLoggingMiddleware.js';
@@ -118,6 +142,7 @@ import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData, ConfigureRecordDataBr
 import { ConnectorFactory, IntegrationEngine, IntegrationSyncOptions } from '@memberjunction/integration-engine';
 import { CronExpressionHelper, SchedulingEngine } from '@memberjunction/scheduling-engine';
 import { EventLoopStallMonitor } from './eventLoopStallMonitor.js';
+import { ProbeRecordAccessGrantDriftAtStartup } from './rlsGrantDriftProbe.js';
 import {
   MJCompanyIntegrationEntity,
   MJIntegrationEntity,
@@ -296,6 +321,7 @@ export * from './resolvers/APIKeyResolver.js';
 export * from './resolvers/MCPResolver.js';
 export * from './resolvers/ActionResolver.js';
 export * from './resolvers/CacheStatsResolver.js';
+export * from './resolvers/MetadataOverrideResolver.js';
 export * from './resolvers/EntityCommunicationsResolver.js';
 export * from './operations/CommsAdminOperations.js';
 export * from './resolvers/FeedbackResolver.js';
@@ -359,7 +385,7 @@ export * from './multiTenancy/index.js';
 export * from './middleware/index.js';
 
 import { RegisterDataHook, RLSSessionContext } from '@memberjunction/core';
-import { SetRestrictedFieldClassifierDecisionMode } from '@memberjunction/core-entities-server';
+import { MetadataOverrideApplierService, SetRestrictedFieldClassifierDecisionMode } from '@memberjunction/core-entities-server';
 import { SetTagMatchDecisionMode } from '@memberjunction/tag-engine';
 import { RegisterArtifactPostRunViewProtectedEntities } from './generic/RegisterArtifactProtectedEntities.js';
 import {
@@ -696,14 +722,12 @@ const setupComplete$ = new ReplaySubject(1);
  */
 function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvider): void {
   const rlsCfg = configInfo.rlsEnforcement;
-  if (rlsCfg) {
-    provider.ConfigureRLSEnforcementRollout({
-      Mode: rlsCfg.mode,
-      EntityOverrides: rlsCfg.entityOverrides,
-      AllowBootstrapEntities: rlsCfg.allowBootstrapEntities,
-    });
-    provider.ValidateRLSEnforcementRolloutAtStartup();
-  }
+  provider.ConfigureRLSEnforcementRollout({
+    Mode: rlsCfg?.mode ?? 'sensitive',
+    EntityOverrides: rlsCfg?.entityOverrides,
+    AllowBootstrapEntities: rlsCfg?.allowBootstrapEntities ?? false,
+  });
+  provider.ValidateRLSEnforcementRolloutAtStartup();
 }
 
 /**
@@ -714,7 +738,7 @@ function configureRLSEnforcementOnServerProvider(provider: GenericDatabaseProvid
  */
 async function verifyRLSEnforcementRuntimeHealthAtStartup(provider: GenericDatabaseProvider): Promise<void> {
   const rlsCfg = configInfo.rlsEnforcement;
-  const effectiveMode = rlsCfg?.mode ?? 'off';
+  const effectiveMode = rlsCfg?.mode ?? 'sensitive';
   const strictStartup = rlsCfg?.strictStartupCheck ?? effectiveMode !== 'off';
   const report = await provider.VerifyRLSEnforcementRuntimeHealth(rlsCfg?.bypassRoleName);
   if (report.Status === 'misconfigured' && strictStartup) {
@@ -761,6 +785,10 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   provider.EnableRLSSessionStamping = true;
   const prev = provider.OnUnstampedRLSStatement;
   provider.OnUnstampedRLSStatement = (callerLabel: string) => {
+    // VerifyRLSEnforcementRuntimeHealth intentionally issues an unstamped probe to prove DB RLS fails closed.
+    if (callerLabel.startsWith('RLS startup unstamped probe (')) {
+      return;
+    }
     console.error(`[RLS_STAMPING_CENSUS_UNSTAMPED] ${callerLabel}`);
     prev?.(callerLabel);
   };
@@ -852,13 +880,16 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     pgConfigData.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     pgConfigData.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     pgConfigData.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    pgConfigData.RLSEnforcementRolloutConfig = {
+      Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
+      EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
+      AllowBootstrapEntities: configInfo.rlsEnforcement?.allowBootstrapEntities ?? false,
+    };
     const provider = new PostgreSQLDataProvider();
     // Share the API pool rather than letting Config() open a second pool of the same size.
     if (!(await provider.ConfigWithSharedPool(pgConfigData, pgPool))) {
       throw new Error('PostgreSQL provider configuration failed; see the error logged above.');
     }
-    configureRLSEnforcementOnServerProvider(provider);
-    armRLSStampingCensusOnServerProvider(provider);
     SetProvider(provider);
 
     // Warm the user cache — dialect-neutral, same call the SQL Server path makes
@@ -868,8 +899,11 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     const startupUser = ResolveServerPrincipal('PostgreSQL startup') ?? undefined;
     const pgStartupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
     await StartupManagerImport.Instance.Startup(false, startupUser, provider, { mode: pgStartupMode.mode, cacheManagerConfig, warmupLeaseMs });
+    configureRLSEnforcementOnServerProvider(provider);
+    armRLSStampingCensusOnServerProvider(provider);
     auditUnscopedProtectedQueriesAtStartup(provider);
     await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
+    void ProbeRecordAccessGrantDriftAtStartup(provider, startupUser);
 
     // Both provider sources have now had their turn — config/env at module load, metadata via
     // AuthProviderEngine's startup hook — so "no providers at all" is finally a meaningful check.
@@ -1091,13 +1125,11 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
-    if (configInfo.rlsEnforcement) {
-      config.RLSEnforcementRolloutConfig = {
-        Mode: configInfo.rlsEnforcement.mode,
-        EntityOverrides: configInfo.rlsEnforcement.entityOverrides,
-        AllowBootstrapEntities: configInfo.rlsEnforcement.allowBootstrapEntities,
-      };
-    }
+    config.RLSEnforcementRolloutConfig = {
+      Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
+      EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
+      AllowBootstrapEntities: configInfo.rlsEnforcement?.allowBootstrapEntities ?? false,
+    };
     // MJAPI is a long-running server, so entry-point default is 'full' engine pre-warm;
     // MJ_STARTUP_MODE / mj.config.cjs startup.mode can override per the shared precedence chain
     const startupMode = ResolveStartupMode({ configValue: configInfo.startup?.mode, defaultMode: 'full' });
@@ -1108,6 +1140,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
       auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
       await verifyRLSEnforcementRuntimeHealthAtStartup(installedSqlServerProvider);
+      void ProbeRecordAccessGrantDriftAtStartup(installedSqlServerProvider, ResolveServerPrincipal('SQL Server grant drift probe'));
     }
 
     // See the note on the PostgreSQL path above: this is the first point at which both the
@@ -1473,6 +1506,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       const beEvent = event.args as BaseEntityEvent;
       if (beEvent.type === 'save' || beEvent.type === 'delete') {
         const entityName = beEvent.baseEntity.EntityInfo.Name;
+        if (!CacheInvalidationBroadcastManager.Instance.Provider.ShouldBroadcastEntity(entityName)) {
+          return;
+        }
         const invalidationPayload = {
           entityName,
           primaryKeyValues: JSON.stringify(beEvent.baseEntity.PrimaryKey.KeyValuePairs),
@@ -1779,29 +1815,28 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   );
   await apolloServer.start();
   
-  // Fix #8: Add compression for better throughput performance
   // Never advertise the framework (`X-Powered-By: Express`) — the host may have passed its own app.
   app.disable('x-powered-by');
 
-  app.use(compression({
-    // Don't compress responses smaller than 1KB
-    threshold: 1024,
-    // Skip compression for images, videos, and other binary files
-    filter: (req, res) => {
-      if (req.headers['content-type']) {
-        const contentType = req.headers['content-type'];
-        if (contentType.includes('image/') || 
-            contentType.includes('video/') ||
-            contentType.includes('audio/') ||
-            contentType.includes('application/octet-stream')) {
-          return false;
+  // Establish request-scoped Server-Timing AsyncLocalStorage context and attach Server-Timing header on response write.
+  app.use((_req, res, next) => {
+    RunWithServerTiming(() => {
+      const originalWriteHead = res.writeHead.bind(res);
+      res.writeHead = ((...args: Parameters<typeof res.writeHead>) => {
+        if (!res.headersSent) {
+          const timingHeader = FormatCurrentServerTimingHeader();
+          if (timingHeader) {
+            res.setHeader('Server-Timing', timingHeader);
+          }
         }
-      }
-      return compression.filter(req, res);
-    },
-    // High compression level (good balance between CPU and compression ratio)
-    level: 6
-  }) as object as express.RequestHandler);
+        return originalWriteHead(...args);
+      }) as typeof res.writeHead;
+      next();
+    });
+  });
+
+  // Negotiated Brotli (`br`) / gzip compression + content-hash ETag/304 + bounded pre-compressed buffer cache.
+  app.use(CreateCompressionAndEtagMiddleware());
 
   // Health check — before every middleware contribution and the auth middleware, so cloud platform
   // probes never generate auth noise. Every core route mounts under MJAPI_BASE_PATH (see apiRoot.ts).
@@ -2070,7 +2105,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     graphqlRootPath,
     CreateGraphQLRoute(
       cors<cors.CorsRequest>({
-        exposedHeaders: ['X-MJ-Cache-Seq', 'X-MJ-Server-ID', 'X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger'],
+        exposedHeaders: ['X-MJ-Cache-Seq', 'X-MJ-Server-ID', 'X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger', 'Server-Timing', 'ETag'],
       }),
       BodyParser.json({ limit: '50mb' }),
       // Express 5 leaves req.body as undefined for non-JSON or empty bodies;
@@ -2174,6 +2209,50 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // Notification delivery providers from mj.config.cjs (env vars and defaults apply when unset)
   NotificationEngine.EmailProviderName = configInfo.notifications?.emailProvider;
   NotificationEngine.SMSProviderName = configInfo.notifications?.smsProvider;
+
+  // Wire multi-channel notification delivery for Metadata Override alerts and run the universal
+  // pre-listen override reconciliation behind CreateStartupGate (HTTP 503) & BeginServerWakeStartupGuard,
+  // BEFORE ScheduledJobsService starts and startup.MarkReady() opens traffic.
+  MetadataOverrideApplierService.DefaultNotificationSender = async (alertPayload, alertContextUser) => {
+    try {
+      await NotificationEngine.Instance.Config(false, alertContextUser);
+      const sendRes = await NotificationEngine.Instance.SendNotification(
+        {
+          userId: alertPayload.UserID,
+          typeNameOrId: alertPayload.TypeName,
+          title: alertPayload.Title,
+          message: alertPayload.Message,
+          resourceConfiguration: alertPayload.ResourceConfiguration,
+        },
+        alertContextUser,
+      );
+      return sendRes.success;
+    } catch (notifErr) {
+      console.warn(
+        `[MetadataOverrides] NotificationEngine alert delivery failed: ${
+          notifErr instanceof Error ? notifErr.message : String(notifErr)
+        }`,
+      );
+      return false;
+    }
+  };
+
+  try {
+    const startupProvider = Metadata.Provider; // global-provider-ok: server pre-listen boot reconciliation — runs once before per-request contexts exist
+    const startupSystemUser = UserCache.Instance.GetSystemUser();
+    if (startupProvider instanceof DatabaseProviderBase && startupSystemUser) {
+      const overrideSummary = await MetadataOverrideApplierService.Instance.ApplyPendingOverrides(
+        startupProvider,
+        startupSystemUser,
+        { Trigger: 'server-startup' },
+      );
+      if (!overrideSummary.Success) {
+        console.error(`❌ ${overrideSummary.LogSummary}: ${overrideSummary.Errors.join('; ')}`);
+      }
+    }
+  } catch (overrideErr) {
+    console.error('❌ Failed to reconcile Metadata Overrides on startup:', overrideErr);
+  }
 
   // Initialize and start scheduled jobs service if enabled
   let scheduledJobsService: ScheduledJobsService | null = null;
@@ -2317,7 +2396,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     SuppressTaskGraphSubmission('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 is set on this host');
     LogStatus('[TaskGraphDispatcher] Disabled by MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 — this process will neither accept nor execute task graphs.');
   } else if (runBackgroundWorkers && resumeUser && taskGraphPool instanceof sql.ConnectionPool) {
-    StartTaskGraphDispatcher(taskGraphPool, resumeUser)
+    StartTaskGraphDispatcher(taskGraphPool, resumeUser, undefined, configInfo.taskGraphDispatcher)
       .catch(err => console.warn(`[TaskGraphDispatcher] Startup failed: ${err}`));
   }
 
@@ -3064,4 +3143,28 @@ export {
   CompleteServerWakeStartupGuard,
   GetServerWakeStartupGuardStatus,
   ResetServerWakeStartupGuard,
+};
+export {
+  DEFAULT_BROADCAST_EXCLUDED_ENTITIES,
+  RegisterBroadcastExcludedEntities,
+  GetRegisteredBroadcastExcludedEntities,
+  ClearRegisteredBroadcastExcludedEntities,
+};
+export {
+  RunWithServerTiming,
+  RecordServerTiming,
+  MeasureServerTiming,
+  FormatCurrentServerTimingHeader,
+};
+export {
+  CreateCompressionAndEtagMiddleware,
+  PrecompressedResponseCache,
+  SharedPrecompressedResponseCache,
+  NegotiateContentEncoding,
+  ComputeWeakETag,
+  DoesIfNoneMatchMatch,
+};
+export {
+  SerializeRowsColumnar,
+  COLUMNAR_OMITTED_SENTINEL,
 };

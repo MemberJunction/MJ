@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-screwdriver-wrench",
     "DefaultForNewUser": false,
     "Color": "#4caf50",
-    "DefaultSequence": 999,
+    "DefaultSequence": 900,
     "DefaultNavItems": [
       {
         "Label": "Identity & Access",
@@ -40,6 +40,13 @@
         "Icon": "fa-solid fa-gauge-high",
         "ResourceType": "Custom",
         "DriverClass": "AdminLimitsResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Metadata Overrides",
+        "Icon": "fa-solid fa-layer-group",
+        "ResourceType": "Custom",
+        "DriverClass": "AdminMetadataOverridesResource",
         "isDefault": false
       }
     ]

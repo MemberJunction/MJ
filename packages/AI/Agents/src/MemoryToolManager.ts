@@ -437,6 +437,11 @@ export class MemoryToolManager {
             },
             contextUser,
         );
+        if (!conceptRes.Success) {
+            throw new Error(
+                `MemoryToolManager.searchMemory: failed reading ${CONCEPTS_ENTITY}: ${conceptRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
 
         const rawConcepts = (conceptRes.Results ?? []).filter((c) => isEffectiveAt(c, asOfMs));
         const usableCache = new UUIDMap<boolean>();
@@ -531,6 +536,11 @@ export class MemoryToolManager {
             },
             contextUser,
         );
+        if (!noteRes.Success) {
+            throw new Error(
+                `MemoryToolManager.searchMemory: failed reading ${NOTES_ENTITY}: ${noteRes.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
         const rawNotes = (noteRes.Results ?? []).filter((n) =>
             matchesMemoryNoteScope(
                 n,
@@ -607,6 +617,11 @@ export class MemoryToolManager {
                 },
                 contextUser,
             );
+            if (!rowRes.Success) {
+                throw new Error(
+                    `MemoryToolManager.expandMemoryGraph: failed resolving graph for concept '${conceptId}': ${rowRes.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
             graphId = rowRes.Results?.[0]?.GraphID ?? '';
         }
         if (!graphId) {

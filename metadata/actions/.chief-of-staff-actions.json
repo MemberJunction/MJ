@@ -1134,6 +1134,9 @@
   {
     "fields": {
       "Name": "Verify My Communication Capabilities",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Inspects enterprise communication providers, EnterpriseScopeMode, AllowedEmailDomains, live VerifyMailboxAccess preflight for the calling user's email and calendar, dedicated agent utility mailboxes, and external scheduling connectors (HubSpot Meetings API v3 / Calendly API v2).",
       "DriverClass": "__VerifyMyCommunicationCapabilities",
       "Type": "Custom",
@@ -1211,6 +1214,9 @@
   {
     "fields": {
       "Name": "Get My Calendar Events and Availability",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Reads the calling user's calendar events, queries free/busy schedules across attendees, finds candidate meeting times, or checks external scheduling availability via HubSpot Meetings API v3 and Calendly API v2. Hard-pinned to ContextUser.Email and gated by EnterpriseMailboxSecurityGate.",
       "DriverClass": "__GetMyCalendarAndAvailability",
       "Type": "Custom",

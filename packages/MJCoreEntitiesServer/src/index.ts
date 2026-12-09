@@ -103,6 +103,13 @@ export * from './custom/MJRowLevelSecurityFilterEntityServer.server';
 export * from './custom/MJEntityFieldPermissionEntityServer.server';
 export * from './custom/MJEntityEntityServer.server';
 export * from './custom/MJEntityAlternateBaseViewEntityServer.server';
+export * from './custom/MetadataOverrideSecurityPolicy';
+export * from './custom/MetadataOverrideApplyScope';
+export * from './custom/MetadataOverrideStateEvaluator';
+export * from './custom/MetadataOverrideAdvisoryLock';
+export * from './custom/MetadataOverrideApplierService';
+export * from './custom/MetadataOverridePostMigrationTask';
+export * from './custom/MJMetadataOverrideEntityServer.server';
 export * from './custom/fieldPermissionDelta';
 export * from './custom/fieldPermissionReconciler';
 export * from './custom/rowFilterValidation';
@@ -163,6 +170,8 @@ export * from './custom/MJGraphLinkEntityServer.server';
 export * from './custom/MJGraphPermissionEntityServer.server';
 export * from './custom/GraphWave7EvidenceGuards.server';
 export * from './custom/GraphWave7EvidenceReadSecurityHooks';
+export * from './custom/GraphContradictionSweepVerdictGuards.server';
+export * from './custom/GraphProposalRecordChangesHelper';
 export * from './custom/GraphMetricTriggerGuards.server';
 export * from './custom/CanonProposalBlindSampleRedactor';
 export * from './custom/graphPermissionGuard';
@@ -185,6 +194,7 @@ export * from './custom/workSurfaceCleanup';
 export * from './custom/workSurfaceOperations';
 export * from './custom/workSurfaceRemoteOperations';
 export {
+    ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS,
     ARTIFACT_POST_RUN_VIEW_PROTECTED_ENTITIES,
     RegisterArtifactPostRunViewProtectedEntityRegistry,
     RegisterWorkingStateContentDeserializer,
@@ -199,6 +209,11 @@ export {
     RunSpreadsheetPatchInWorker,
     type SpreadsheetWorkerExecutionOptions
 } from './custom/SpreadsheetWorkerRunner';
+export * from './custom/RecordAccessCoreSql';
+export * from './custom/RecordAccessEngine';
+export * from './custom/RecordAccessNativeRlsGate';
+export * from './custom/recordAccessPolicyValidation';
+export * from './custom/MJEntityAccessPolicyEntityServer.server';
 export {
     SafeOAuthHttpsFetch,
     type DnsLookupAllFn,

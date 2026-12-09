@@ -1,0 +1,410 @@
+[
+  {
+    "fields": {
+      "Name": "List My Connected Chat Channels",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Lists channels, spaces, and (when opted in via MJ: User Work Surface Preferences) direct messages across the calling user's connected Microsoft Teams, Slack, and/or Google Chat accounts strictly under the caller's own OAuth permissions.",
+      "DriverClass": "List My Connected Chat Channels",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-comments"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Provider",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional chat provider filter ('teams', 'slack', or 'googlechat'). Omit to list channels across all connected chat providers.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E5945B59-17EE-4283-B35F-758F230277FC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeDirectMessages",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional override for including direct messages / group chats. When omitted, automatically honors the caller's MJ: User Work Surface Preferences (IncludeDirectMessages). Pass false to narrow to channels/spaces only; pass true to request DMs (honored only when opted in).",
+            "IsRequired": false,
+            "DefaultValue": null
+          },
+          "primaryKey": {
+            "ID": "BEFE009E-32A6-4CE8-8BF7-2F8DB9464AD7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Channels",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Normalized array of accessible channels/spaces ({ Provider, ChannelID, Name, Kind, IsOptedIn, MemberCount }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F49A0585-1CF2-42D4-B080-5958DA347B86"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChannelCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total count of channels/spaces returned.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "133ACF7D-4143-4B20-8573-41FB9BB15F58"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ConnectedProviders",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Chat providers successfully queried for the calling user.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CE1AA5E7-4CFC-4B57-A638-911C775AC873"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Warnings",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Non-fatal warnings for disconnected, restricted, or DM-disabled providers.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "28D8D711-6AA6-4252-9B38-D7BE6CF9DC94"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Connected chat channels listed successfully."
+          },
+          "primaryKey": {
+            "ID": "157D9583-00D8-4A69-827C-AA21D073833E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_AUTHORIZED",
+            "IsSuccess": false,
+            "Description": "Caller is not authenticated or lacks an enabled connected-account binding."
+          },
+          "primaryKey": {
+            "ID": "22989A36-405B-4406-B3AD-B7F0338FE252"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMS",
+            "IsSuccess": false,
+            "Description": "Unsupported provider value was supplied."
+          },
+          "primaryKey": {
+            "ID": "4EDE70D3-71C3-49C9-B78C-6EC16BE4F837"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_CONNECTED",
+            "IsSuccess": false,
+            "Description": "No connected chat account was found for the requested provider(s)."
+          },
+          "primaryKey": {
+            "ID": "F43FED9E-AA89-4608-8E19-9C9E67242CE0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_SCOPES",
+            "IsSuccess": false,
+            "Description": "Connected account or binding is missing required read scopes."
+          },
+          "primaryKey": {
+            "ID": "4256AD59-7BAA-4878-B92B-198DC1DF20A9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "FORBIDDEN_PARAMETER_OVERRIDE",
+            "IsSuccess": false,
+            "Description": "Caller attempted to pass a forbidden credential or user override parameter."
+          },
+          "primaryKey": {
+            "ID": "380C5047-7B78-43EB-9F40-66A59048C8F8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Upstream chat platform API error while listing channels."
+          },
+          "primaryKey": {
+            "ID": "1CB43426-A272-463D-B396-32D517D6A7B0"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5A17F1B7-BB71-4107-90A0-94F50405447F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Read Connected Chat Messages",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Reads recent messages or thread replies from a Microsoft Teams channel/chat, Slack channel/DM, or Google Chat space/DM strictly under the calling user's own connected account token, enforcing work-surface exclusions, DM opt-in gating, bounded caps, and prompt-injection boundary wrapping.",
+      "DriverClass": "Read Connected Chat Messages",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-comment-dots"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Provider",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Chat provider ('teams', 'slack', or 'googlechat').",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "52F7D1B8-3BE1-4937-B832-E9EFA4C36412"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChannelID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Channel, space, or chat identifier (Teams 'teamId::channelId' or chatId; Slack channel ID; Google Chat 'spaces/<spaceId>').",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "68ADBF15-9B41-42D9-AB4E-E5AB57FD9BE8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional thread/parent message identifier to read replies within a specific thread.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CF0A2345-3243-4323-998A-D792F9826658"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Limit",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of messages to return (default 25, capped at 100).",
+            "IsRequired": false,
+            "DefaultValue": "25"
+          },
+          "primaryKey": {
+            "ID": "460CCC2A-A919-47B1-A0BB-F22F91B1AAD8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Messages",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Sanitized array of messages ({ Provider, ChannelID, MessageID, ThreadID, SenderID, SenderName, SentAt, Text, DeepLinkURL }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "079EB296-5B77-438D-B0F2-7C52381A58BA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of sanitized messages returned.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0627992D-1E05-4BBD-AF4A-A2B70F8D16B3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "UntrustedContentEnvelope",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Messages serialized inside an explicit <untrusted_external_data> prompt-injection boundary.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "16F93CE2-F1DB-4D12-B591-C7D52A61CCA1"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Connected chat messages retrieved and sanitized successfully."
+          },
+          "primaryKey": {
+            "ID": "73FFDFBC-D555-48CE-9977-5B45C4FF7F97"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_AUTHORIZED",
+            "IsSuccess": false,
+            "Description": "Caller is not authenticated or lacks an enabled connected-account binding."
+          },
+          "primaryKey": {
+            "ID": "BAA97CCE-864B-4B1E-B011-F0DA4B8A9264"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMS",
+            "IsSuccess": false,
+            "Description": "Provider, ChannelID, or ThreadID was missing or malformed."
+          },
+          "primaryKey": {
+            "ID": "D630D617-64D3-41C2-B73B-D40C902BD696"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_CONNECTED",
+            "IsSuccess": false,
+            "Description": "Caller does not have a connected account for the requested provider."
+          },
+          "primaryKey": {
+            "ID": "312C540B-96BE-4C08-80BA-BA8E0A5D4C07"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INSUFFICIENT_SCOPES",
+            "IsSuccess": false,
+            "Description": "Connected account or binding is missing required message-read scopes."
+          },
+          "primaryKey": {
+            "ID": "D5222F27-BBA8-4FD0-BFC9-797914D4C415"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CHANNEL_EXCLUDED",
+            "IsSuccess": false,
+            "Description": "Requested channel or space is excluded by the caller's Work Surface Preferences."
+          },
+          "primaryKey": {
+            "ID": "4D43B615-1D7A-4A8B-A3AC-508FCD50B78F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DIRECT_MESSAGES_DISABLED",
+            "IsSuccess": false,
+            "Description": "Requested target is a direct message / group chat and IncludeDirectMessages is false."
+          },
+          "primaryKey": {
+            "ID": "0DC50DAE-58AC-4815-92A1-F1D4BACB5210"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "FORBIDDEN_PARAMETER_OVERRIDE",
+            "IsSuccess": false,
+            "Description": "Caller attempted to pass a forbidden credential or user override parameter."
+          },
+          "primaryKey": {
+            "ID": "AD6C75FE-0079-42EF-87FD-F518A2A18C87"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Upstream chat platform API or preference lookup failure."
+          },
+          "primaryKey": {
+            "ID": "753FA5DE-84F9-419A-9C4E-32320C43A1FF"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C2BA6997-340F-48B4-B2EC-BA5AF8C72993"
+    }
+  }
+]

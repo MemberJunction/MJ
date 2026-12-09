@@ -53,6 +53,7 @@ import {
     FormatSqlParameterTypesForError,
     ExecuteSQLBatchOptions,
     NamedQueryParameter,
+    RowFilterBoundParameter,
     RecordChangeSnapshotColumnKindOf,
     DoomedTransactionError,
     ExtractRLSRuleHashFromSQL,
@@ -679,6 +680,18 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         return PostgreSQLDataProvider._pgDefaultPattern;
     }
 
+    /** SQLSTATE 23505 = unique_violation (unique constraint, unique index or primary key). */
+    private static readonly UNIQUE_VIOLATION_SQLSTATE = '23505';
+
+    /** node-postgres puts the SQLSTATE in `code` and the violated constraint's name in `constraint`. */
+    protected override UniqueKeyViolationConstraint(error: unknown): string | null {
+        const driverError = error as { code?: string; constraint?: string } | null;
+        if (driverError?.code !== PostgreSQLDataProvider.UNIQUE_VIOLATION_SQLSTATE) {
+            return null;
+        }
+        return driverError.constraint ?? '';
+    }
+
     /**
      * Probes each child entity's BaseView (not BaseTable) so the runtime SQL
      * identity — which has SELECT only on views — can execute the union. All
@@ -698,6 +711,39 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             });
         if (unionParts.length === 0) return '';
         return unionParts.join(' UNION ALL ');
+    }
+
+    protected override BuildChildDiscoveryParameterizedSQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string
+    ): { sql: string; parameters?: unknown[] } {
+        const keyedChildren = childEntities.filter(child => child.PrimaryKeys.length > 0);
+        if (keyedChildren.length === 0) {
+            return { sql: '' };
+        }
+
+        const pkField = keyedChildren[0].FirstPrimaryKey; // first-pk-ok: IS-A child shares its parent's single-column key by design
+        const bound = this.BindTypedOrNamedKeyParameter(
+            pgDialect,
+            pkField,
+            recordPKValue,
+            pkField?.NeedsQuotes ?? true,
+            pkField?.Name ?? 'ID',
+            keyedChildren[0].Name,
+            0
+        );
+        const aliasName = pgDialect.QuoteColumnAlias('EntityName');
+        const unionParts = keyedChildren.map(child => {
+            const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
+            const sourceRef = pgDialect.QuoteSchema(schema, child.BaseView);
+            const pkRef = pgDialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
+            const nameLit = pgDialect.QuoteStringLiteral(child.Name);
+            return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${bound.placeholder}`;
+        });
+        return {
+            sql: unionParts.join(' UNION ALL '),
+            parameters: [bound.parameter],
+        };
     }
 
     protected override BuildChildDiscoveryBatchSQL(childEntities: EntityInfo[], recordPKValues: string[]): string {
@@ -1008,7 +1054,20 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             // filters (e.g. boolean true/false instead of SQL Server 1/0)
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
 
-            return await super.Config(configData, providerToUse);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.Config failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -1115,7 +1174,20 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 await this.detectServerVersion();
             }
             RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
-            return await super.Config(configData, providerToUse);
+            const ok = await super.Config(configData, providerToUse);
+            if (ok) {
+                if (configData.RLSEnforcementRolloutConfig) {
+                    this.ConfigureRLSEnforcementRollout(configData.RLSEnforcementRolloutConfig);
+                } else if (providerToUse instanceof GenericDatabaseProvider) {
+                    this.CopyRLSSessionStampingConfigFrom(providerToUse);
+                } else {
+                    const globalProvider = Metadata.Provider; // global-provider-ok: secondary provider inherits process-wide RLS session-stamping configuration when configData omits RLSEnforcementRolloutConfig
+                    if (globalProvider instanceof GenericDatabaseProvider && globalProvider !== this) {
+                        this.CopyRLSSessionStampingConfigFrom(globalProvider);
+                    }
+                }
+            }
+            return ok;
         } catch (err) {
             LogError(`PostgreSQLDataProvider.ConfigWithSharedPool failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
@@ -1647,7 +1719,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             item: RunViewWithCacheCheckParams;
             entityInfo: EntityInfo;
             whereSQL: string;
-            queryParameters?: NamedQueryParameter[];
+            queryParameters?: RowFilterBoundParameter[];
         }>,
         contextUser?: UserInfo,
     ): Promise<Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>> {
@@ -2586,7 +2658,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         if (binding.kind !== 'pg-positional' && binding.kind !== 'pg-json-arg') {
             throw new Error(`PostgreSQLDataProvider.WrapSaveCallWithRecordChange: unexpected binding kind '${binding.kind}'`);
         }
-        const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options);
+        const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options, payload.type === 'Create');
         const parameters: unknown[] = [...(saveSQL.parameters ?? [])];
         const bind = (value: unknown, cast: string): string => {
             parameters.push(value);

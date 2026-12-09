@@ -105,7 +105,7 @@ node-postgres accepts `password` as `string | (() => string | Promise<string>)` 
 
 ### W5 — Drop unnecessary extensions (G5)
 
-- In `DialectHeaderBuilder.ts`, stop emitting `CREATE EXTENSION "uuid-ossp"` and `"pgcrypto"` for **new** conversions. MJ's documented PG minimum is 14, and `gen_random_uuid()` has been built in since PG 13.
+- In `DialectHeaderBuilder.ts`, stop emitting `CREATE EXTENSION "uuid-ossp"` and `"pgcrypto"` for **new** conversions. MJ's documented PG minimum is 16 (per D71), and `gen_random_uuid()` has been built in since PG 13.
 - Add a converter guard: if converted output references a `uuid_generate_*` or `pgcrypto` function (`digest`, `crypt`, `gen_salt`, `pgp_*`), emit the matching `CREATE EXTENSION`. Extensions are then added only when they are used.
 - Trim `POSTGRES_MJ_EXTENSIONS` in the installer to the same rule. Keep pre-creating them on existing installs, because shipped migrations are immutable and still contain the statements.
 - **Shipped migrations are not edited.** Document the allowlist requirement (`azure.extensions = 'pgcrypto,uuid-ossp'` on Azure; nothing extra on RDS) in `DEV_ON_PG_GUIDE.md`, until the next baseline rolls the old files out of the fresh-install path.
@@ -115,7 +115,7 @@ node-postgres accepts `password` as `string | (() => string | Promise<string>)` 
 
 Add `mj doctor --db`, and run the same check at the start of `mj migrate` on PostgreSQL. It connects with the migrate login and checks:
 
-- the server version is 14 or later;
+- the server version is 16 or later (updated from 14 per D71);
 - the `cdp_*` roles exist (`POSTGRES_MJ_GROUP_ROLES`);
 - every extension that pending migrations will `CREATE` is installed or allowlisted (`pg_available_extensions` plus `SHOW azure.extensions` when present);
 - the login has `CREATE` on the database and owns, or can create, the target schema;
@@ -180,7 +180,7 @@ Suggested PR slicing, one reviewable PR each:
 1. **Skyway:** does `@memberjunction/skyway-postgres` accept a `pg` `ssl` object and a password function today? If not, W1 and W2 need a coordinated Skyway release.
 2. **Pooler mode:** do we commit to supporting transaction-mode poolers (W3.4), or document session mode as required? This affects how far MJC can scale tenant density on a single PG instance.
 3. **Replica reads:** is ad-hoc SQL plus analytics on the replica the right v1 boundary (W4)?
-4. **Minimum PostgreSQL version:** confirm 14 is still the floor. W5 relies on 13 or later.
+4. **Minimum PostgreSQL version:** resolved per D71 (`2026-12-01`) — floor raised to PostgreSQL 16. W5 relies on 13 or later.
 5. **HorizonDB-specific features** (`pg_diskann` in `PgVectorColocated`, `pg_textsearch` BM25 as a CodeGen full-text search option) are intentionally left out. They get their own plan after W8 produces numbers.
 
 ## 8. As built (2026-11-18)

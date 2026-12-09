@@ -62,8 +62,10 @@ import {
     type BudgetCostEvent,
     type TaskSecurityEnvelope,
 } from '@memberjunction/ai-core-plus';
-import { AssertRunViewNotTruncated, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
-import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { AssertRunViewNotTruncated, BaseEntity, type BaseEntityEvent, DatabaseProviderBase, IMetadataProvider, IRunQueryProvider, IsTaskGraphIsolationLevel, LimitsConfigResolver, LogError, LogStatus, LogWarning, type MJLimitsOverride, RunView, ServerOperationScopeManager, type TaskGraphIsolationLevel, UserInfo, ValidateDecisionReadResult } from '@memberjunction/core';
+import { EscapeSQLString, GroupByUUID, IShutdownable, IndexByUUID, IsValidUUID, MJEventType, MJGlobal, ShutdownRegistry, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { createHash } from 'node:crypto';
+import { Subject, takeUntil } from 'rxjs';
 import { MJTaskEntity, MJTaskDependencyEntity, MJAIAgentRunEntity, MJAIAgentRequestEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import type { MJActionExecutionLogEntity, MJRecordChangeEntity } from '@memberjunction/core-entities';
 import type { MJTaskEntity_ITaskStepConfiguration, MJTaskEntity_ITaskLoopIteration } from '@memberjunction/core-entities';
@@ -124,6 +126,7 @@ import {
     type LoopIterationOutcome,
 } from './TaskLoopExecutor';
 import { RegisterTaskGraphKick } from './task-graph-kick';
+import { IdleGraphBackoff } from './idle-graph-backoff';
 import {
     BuildCompensationEscalationSummary,
     BuildCompensationInputPayload,
@@ -660,6 +663,14 @@ export class TaskGraphDispatcher implements IShutdownable {
     private pollTimer: ReturnType<typeof setInterval> | null = null;
     private reconcileTimer: ReturnType<typeof setInterval> | null = null;
     private unregisterKick: (() => void) | null = null;
+    /** Ends the subscription {@link subscribeToWakeEvents} opened in `Start()`. */
+    private unsubscribeWakeEvents: (() => void) | null = null;
+    /**
+     * Which active graphs a poll may skip because their last two passes loaded identical rows. See
+     * {@link IdleGraphBackoff} for why: a graph waiting on a person was otherwise re-read every poll
+     * for as long as it waited, which in production was most of the database's load.
+     */
+    private readonly idleGraphs: IdleGraphBackoff;
     /** Tasks this instance is currently executing — bounds concurrency and drives heartbeats. */
     private readonly inFlight = new Set<string>();
     /** Guards against a slow poll overlapping the next tick. */
@@ -751,6 +762,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         this.governance = new TaskGraphGovernanceCoordinator(this.claims, this.config.Governance);
         this.waitingSteps = new WaitingStepRunner(this.claims, () => this.contextUser);
         this.conditionEvaluator = new DispatcherConditionEvaluator();
+        this.idleGraphs = new IdleGraphBackoff(this.config.PollIntervalSeconds * 1000, this.config.IdleGraphMaxBackoffSeconds * 1000);
     }
 
     /** Exposes this dispatcher's production {@link TaskGraphGovernanceCoordinator}. */
@@ -1043,6 +1055,7 @@ export class TaskGraphDispatcher implements IShutdownable {
 
         this.pollTimer = setInterval(() => { void this.pollOnce(); }, this.config.PollIntervalSeconds * 1000);
         this.unregisterKick = RegisterTaskGraphKick(() => { this.Kick(); });
+        this.unsubscribeWakeEvents = this.subscribeToWakeEvents();
         // Do not wait a full interval for work that already exists (or is about to be submitted).
         this.Kick();
         this.reconcileTimer = setInterval(
@@ -1087,6 +1100,8 @@ export class TaskGraphDispatcher implements IShutdownable {
         this.running = false;
         this.unregisterKick?.();
         this.unregisterKick = null;
+        this.unsubscribeWakeEvents?.();
+        this.unsubscribeWakeEvents = null;
         if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
         if (this.reconcileTimer) { clearInterval(this.reconcileTimer); this.reconcileTimer = null; }
 
@@ -1190,6 +1205,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         try {
             provider = await this.providerFactory.CreateProvider();
             const released = await this.claims.ReleaseExpiredClaims(provider, this.contextUser);
+            // A released claim makes its step claimable again with no event in this process. The
+            // release reports which tasks, not reliably which graphs, so every resting graph is read.
+            if (released.length > 0) this.idleGraphs.WakeAll();
             const orphaned = await this.claims.FindOrphanedInProgress(provider, this.contextUser);
             if (released.length > 0 || orphaned.length > 0) {
                 LogStatus(
@@ -1210,7 +1228,43 @@ export class TaskGraphDispatcher implements IShutdownable {
      * in milliseconds rather than up to {@link TaskGraphDispatcherConfig.PollIntervalSeconds}.
      */
     public Kick(): void {
+        // A kick means something here just changed a graph — a submit, a retry, a resume, a waiting
+        // step's signal. Which graph is not passed down, so every resting graph is read again.
+        this.idleGraphs.WakeAll();
         void this.pollOnce();
+    }
+
+    /**
+     * Wakes resting graphs when this process saves something a pass reads: a task (its own graph, or
+     * the graph it heads) or a dependency, and any agent request — a person answering a Human step
+     * changes nothing in `MJ: Tasks` until a pass settles it, so the request save is the only signal.
+     * Saves in other processes raise no event here; the backoff cap bounds how late those are seen.
+     *
+     * @returns the unsubscribe function, called by `Stop()`.
+     */
+    private subscribeToWakeEvents(): () => void {
+        const stop$ = new Subject<void>();
+        MJGlobal.Instance.GetEventListener(false)
+            .pipe(takeUntil(stop$))
+            .subscribe((event) => {
+                if (event.event !== MJEventType.ComponentEvent || event.eventCode !== BaseEntity.BaseEventCode) return;
+                this.wakeForEntityEvent(event.args as BaseEntityEvent);
+            });
+        return () => {
+            stop$.next();
+            stop$.complete();
+        };
+    }
+
+    private wakeForEntityEvent(event: BaseEntityEvent | null | undefined): void {
+        if (!event || (event.type !== 'save' && event.type !== 'delete' && event.type !== 'remote-invalidate')) return;
+        const entityName = (event.baseEntity?.EntityInfo?.Name ?? event.entityName ?? '').trim().toLowerCase();
+        if (entityName === 'mj: tasks' && event.baseEntity instanceof MJTaskEntity) {
+            this.idleGraphs.Wake(event.baseEntity.ID);
+            if (event.baseEntity.ParentID) this.idleGraphs.Wake(event.baseEntity.ParentID);
+        } else if (entityName === 'mj: tasks' || entityName === 'mj: task dependencies' || entityName === 'mj: ai agent requests') {
+            this.idleGraphs.WakeAll();
+        }
     }
 
     /**
@@ -1259,7 +1313,10 @@ export class TaskGraphDispatcher implements IShutdownable {
             const activeGraphs = await this.propagateAndRollup(provider);
 
             const capacity = this.config.MaxConcurrentTasks - this.inFlight.size;
-            if (capacity <= 0) return;
+            if (capacity <= 0) {
+                this.observeIdleGraphs(activeGraphs, null);
+                return;
+            }
 
             // The rollup above can take seconds, and `Stop()` may have been called during it. Claiming
             // now would start work the process has already decided to abandon — the claim then sits
@@ -1270,6 +1327,8 @@ export class TaskGraphDispatcher implements IShutdownable {
 
             const { tasks: candidates, stats } = await this.findClaimableTasks(provider, capacity, activeGraphs);
             const claimedByGraph = new Map<string, number>();
+            // The claim scan stops at `capacity`, so a full wave may have left eligible work unscanned.
+            let claimScanFinished = candidates.length < capacity;
             for (const candidate of candidates) {
                 const task = candidate.taskEntity;
                 // Re-checked EVERY iteration, not once before the loop (R2-13). Claiming is itself
@@ -1288,6 +1347,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                     // process cannot write claims, the next task will not go better either.
                     if (this.claims.LastWriteFailed) {
                         this.reportClaimsUnavailable();
+                        claimScanFinished = false;
                         break;
                     }
                     // Another instance won the race, or the task is no longer Pending. Normal.
@@ -1297,8 +1357,14 @@ export class TaskGraphDispatcher implements IShutdownable {
                 claimedByGraph.set(graphID, (claimedByGraph.get(graphID) ?? 0) + 1);
                 this.inFlight.add(task.ID);
                 // Intentionally not awaited — the poll loop must keep dispatching while this runs.
-                void this.executeClaimed(task.ID, candidate).finally(() => this.inFlight.delete(task.ID));
+                void this.executeClaimed(task.ID, candidate).finally(() => {
+                    this.inFlight.delete(task.ID);
+                    // The step's outcome is what the graph was waiting for — read it on the next poll.
+                    this.idleGraphs.Wake(graphID);
+                });
             }
+
+            this.observeIdleGraphs(activeGraphs, claimScanFinished ? stats : null);
 
             // The engine's heartbeat, per watched graph: what was ready, what was held, what this
             // instance took. A stuck run is a strip of these ticking with nothing moving, which is
@@ -1566,22 +1632,116 @@ export class TaskGraphDispatcher implements IShutdownable {
             for (const [id, failure] of [...this.sagaRowWriteFailures]) {
                 if (!active.Has(failure.GraphID)) this.sagaRowWriteFailures.Delete(id);
             }
+            for (const id of this.idleGraphs.TrackedGraphIDs()) {
+                if (!active.Has(id)) this.idleGraphs.Forget(id);
+            }
         }
+        // Only the poll skips resting graphs. An explicit list is a sweep that must look at each one.
+        const now = Date.now();
         const survivingGraphs: GraphState[] = [];
         for (const parentID of graphs) {
             // ONE GRAPH'S FAILURE IS ITS OWN (S6). Anything this throws (an inactive submitter in the
             // saga's user resolution, an unreadable row) used to escape the loop and abort the whole
             // pass, on every instance, every poll: no graph anywhere settled, skipped or claimed.
             if (this.isBackingOffFailedGraph(parentID)) continue;
+            if (!graphIDs && this.idleGraphs.IsResting(parentID, now)) continue;
             try {
                 const live = await this.propagateAndRollupGraph(provider, parentID);
                 this.failedGraphs.Delete(parentID);
                 if (live) survivingGraphs.push(live);
+                else this.idleGraphs.Forget(parentID);
             } catch (e) {
                 this.backOffFailedGraph(parentID, e);
             }
         }
         return survivingGraphs;
+    }
+
+    /**
+     * The graph's waiting steps (External, Wait, provider-Human) that the graph has already reached.
+     * One definition for the sweep that settles them and for {@link observeIdleGraphs}, which never
+     * rests a graph holding one: their moments come by the clock, which no row change announces.
+     */
+    private reachedWaitingStepsOf(graph: GraphState): MJTaskEntity[] {
+        return [...graph.entityById.values()].filter(
+            (t) => t.Status === 'Pending' && t.ClaimedBy === WAITING_STEP_MARKER && WaitingStepKindOf(t) !== null,
+        );
+    }
+
+    /**
+     * Records this pass over each live graph with {@link idleGraphs}, so the next poll can skip the
+     * ones nobody has touched.
+     *
+     * @param claimStats the per-graph stats of a claim scan that finished, or null when the pass did
+     * not get to claim everything eligible (no capacity, or claims could not be written). A graph with
+     * claimable work only waits for capacity, and capacity frees without any row of it changing, so a
+     * graph must never rest on such a pass.
+     *
+     * A graph also never rests while something the next pass must retry would change no row: a pause
+     * checkpoint not yet persisted, or a scheduled retry whose moment has passed on this clock but was
+     * not claimed (the claim procedure decides on the DATABASE clock, which may be behind this one).
+     * A graph that is settling cannot rest either, but it never gets here: every settlement-retry path
+     * leaves it out of the live graphs.
+     */
+    private observeIdleGraphs(graphs: readonly GraphState[], claimStats: ReadonlyMap<string, unknown> | null): void {
+        const now = Date.now();
+        for (const graph of graphs) {
+            const graphID = graph.parentTaskID;
+            const canRest = claimStats !== null
+                && claimStats.has(graphID)
+                && this.reachedWaitingStepsOf(graph).length === 0
+                && !this.governance.HasPendingPausePersistence(graphID)
+                && !this.hasUnclaimedDueRetry(graph, now);
+            this.idleGraphs.Observe(graphID, {
+                Fingerprint: this.fingerprintGraph(graph),
+                CanRest: canRest,
+                NextDueAt: this.nextRetryDueAt(graph, now),
+            }, now);
+        }
+    }
+
+    /**
+     * A digest of every row a pass read for the graph: the parent's status and last write, every field
+     * of every child, and the edges. Any write by this dispatcher, another instance or a person changes
+     * one of these, so an unchanged digest means an untouched graph.
+     *
+     * Two child fields are left out on purpose. A claim heartbeat (`spTaskGraphHeartbeat`) writes only
+     * `ClaimExpiresAt`, and the update trigger then moves `__mj_UpdatedAt`; with either in the digest,
+     * every heartbeat of a step running for an hour restarted the rest from the beginning.
+     */
+    private fingerprintGraph(graph: GraphState): string {
+        const time = (d: Date | string | null | undefined): number => (d ? new Date(d).getTime() : 0);
+        const hash = createHash('sha256');
+        hash.update(`${graph.parent?.Status ?? ''}|${time(graph.parent?.__mj_UpdatedAt)}\n`);
+        const children = [...graph.entityById.values()].sort((a, b) => a.ID.localeCompare(b.ID));
+        for (const t of children) {
+            const { ClaimExpiresAt: _heartbeat, __mj_UpdatedAt: _touched, ...fields } = t.GetAll();
+            hash.update(`${JSON.stringify(fields)}\n`);
+        }
+        const edges = [...graph.rawDependencies].sort((a, b) => a.ID.localeCompare(b.ID));
+        for (const d of edges) {
+            hash.update(`${d.ID.toUpperCase()}|${time(d.__mj_UpdatedAt)}\n`);
+        }
+        return hash.digest('hex');
+    }
+
+    /** Whether a Pending, unclaimed step has a scheduled retry whose moment has passed on this clock. */
+    private hasUnclaimedDueRetry(graph: GraphState, now: number): boolean {
+        for (const t of graph.entityById.values()) {
+            if (t.Status === 'Pending' && !t.ClaimedBy && t.NextAttemptAt && new Date(t.NextAttemptAt).getTime() <= now) return true;
+        }
+        return false;
+    }
+
+    /** The earliest future `NextAttemptAt` of the graph's Pending steps (epoch ms), or null. */
+    private nextRetryDueAt(graph: GraphState, now: number): number | null {
+        let earliest: number | null = null;
+        for (const t of graph.entityById.values()) {
+            if (t.Status !== 'Pending' || !t.NextAttemptAt) continue;
+            const due = new Date(t.NextAttemptAt).getTime();
+            if (due > now && (earliest === null || due < earliest)) earliest = due;
+        }
+        return earliest;
     }
 
     /** Whether a graph that threw is still inside its back-off on this instance. */
@@ -1640,9 +1800,7 @@ export class TaskGraphDispatcher implements IShutdownable {
         // Waiting steps (External, Wait, provider-Human) the graph has already reached: complete the
         // waits whose moment has come, apply held signals, fail what is past its deadline. Same
         // in-memory short-circuit as the human sweep — a graph with none costs no query.
-        const reachedWaitingSteps = [...graph.entityById.values()].filter(
-            (t) => t.Status === 'Pending' && t.ClaimedBy === WAITING_STEP_MARKER && WaitingStepKindOf(t) !== null,
-        );
+        const reachedWaitingSteps = this.reachedWaitingStepsOf(graph);
         if (reachedWaitingSteps.length > 0) {
             const settledWaiting = await this.waitingSteps.Sweep(provider, parentID, reachedWaitingSteps);
             if (settledWaiting > 0) {

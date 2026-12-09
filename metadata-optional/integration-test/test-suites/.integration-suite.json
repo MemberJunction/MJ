@@ -3044,6 +3044,39 @@
             "lastModified": "2026-12-03T23:24:35.879Z",
             "checksum": "3323bb6aa909b8b3aaa8866a0c56af1d8193f92e43716d8fa2d40e6450474e48"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT233 - RLS Transaction Speed and Cold-Compile Regression Guards",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2E710F4F-5D38-46D2-ABD0-6AFF7F1B7549"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT234 - Agent Relationship Mapping",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "304E756A-3C61-4CC6-B818-F9C90169B6DD"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT235 - Notetaker Live Call Agent Narrowing, Read-Only Policy, Cards Provenance and Org Governance",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "A3294544-EDA2-49EF-B436-CC8693CFF229"
+          }
         }
       ]
     },
@@ -3444,6 +3477,17 @@
           },
           "primaryKey": {
             "ID": "3C9E8B52-4A71-4F6D-9B28-6E1F4C3A9D82"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT232 - Canon Wave 6 Live-Model Learning Actions (Concept Profiles, Usage Measures, Dreaming, Harness Refiner)",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "2BC744F3-3693-4997-B5AA-DE403D629999"
           }
         }
       ]

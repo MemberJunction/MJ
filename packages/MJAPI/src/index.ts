@@ -36,4 +36,7 @@ const resolverPaths = [
 ];
 
 // Start the server
-createMJServer({ resolverPaths }).catch(console.error);
+createMJServer({ resolverPaths }).catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

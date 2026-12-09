@@ -965,14 +965,16 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         await flushMicrotasksAndTimers(15);
 
         expect(backendHoldCount).toBe(1);
-        const usersQName = `Run${getGraphQLTypeNameBase(tabs[0].EntityByName('Users')!)}DynamicView`;
+        const usersQName = 'RunDynamicView';
         releaseBackend({
             [usersQName]: {
                 Success: true,
                 RowCount: 1,
                 TotalRowCount: 1,
                 ExecutionTime: 4,
-                Results: [{ ID: 'u-1', Name: 'Ada Lovelace', Email: 'ada@example.com' }],
+                Columns: ['ID', 'Name', 'Email'],
+                PrimaryKeyColumnIndices: [0],
+                RowsJSON: JSON.stringify([['u-1', 'Ada Lovelace', 'ada@example.com']]),
             },
         });
 
@@ -1574,7 +1576,7 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         const beforeHydrateMs = Math.max(0.01, performance.now() - beforeHydrateT0);
         const beforeIdbHydrateReads = beforeIdb.PhysicalReads;
 
-        const benchUsersQName = `Run${getGraphQLTypeNameBase(beforeTabs[0].Provider.EntityByName('Users')!)}DynamicView`;
+        const benchUsersQName = 'RunDynamicView';
         GraphQLWire.Reset();
         for (let i = 0; i < tabCount; i++) {
             GraphQLWire.EnqueueResponse({
@@ -1583,7 +1585,9 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
                     RowCount: 5,
                     TotalRowCount: 5,
                     ExecutionTime: 3,
-                    Results: [{ ID: '1', Name: 'Row' }],
+                    Columns: ['ID', 'Name'],
+                    PrimaryKeyColumnIndices: [0],
+                    RowsJSON: JSON.stringify([['1', 'Row']]),
                 },
             });
         }

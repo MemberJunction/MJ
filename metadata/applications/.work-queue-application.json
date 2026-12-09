@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-layer-group",
     "DefaultForNewUser": false,
     "Color": "#0e7490",
-    "DefaultSequence": 1300,
+    "DefaultSequence": 1080,
     "DefaultNavItems": [
       {
         "Label": "Operations",

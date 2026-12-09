@@ -11,8 +11,14 @@ import {
 } from '@angular/core';
 import { BaseResourceComponent, BaseDashboard } from '@memberjunction/ng-shared';
 import { MJGlobal } from '@memberjunction/global';
-import { DashboardEngine } from '@memberjunction/core-entities';
+import { DashboardEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
+
+/** Persisted user preference shape for an Admin container's left rail. */
+export interface AdminRailPreferences {
+    Collapsed: boolean;
+    Width: number;
+}
 
 /** A single sub-section inside an admin container's left-nav. */
 export interface AdminSection {
@@ -48,6 +54,13 @@ export type AdminSectionSource =
  */
 @Directive()
 export abstract class BaseAdminContainerComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    /** Default desktop rail width in pixels. */
+    public static readonly DEFAULT_RAIL_WIDTH_PX = 240; // standard MJLeftNav desktop rail width
+    /** Minimum desktop rail width in pixels when resized. */
+    public static readonly MIN_RAIL_WIDTH_PX = 180; // minimum readable rail width for icon + label
+    /** Maximum desktop rail width in pixels when resized. */
+    public static readonly MAX_RAIL_WIDTH_PX = 420; // maximum rail width so main workspace retains usable space
+
     public abstract readonly ContainerTitle: string;
     public abstract readonly ContainerIcon: string;
     public abstract readonly ContainerSubtitle: string;
@@ -59,6 +72,33 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
     public ActiveSection = '';
     public LoadError: string | null = null;
     public IsLoading = false;
+
+    /** Whether the left navigation rail is collapsed to its icon-only strip. */
+    public RailCollapsed = false;
+    /** Current expanded width of the left navigation rail in pixels. */
+    public RailWidth = BaseAdminContainerComponent.DEFAULT_RAIL_WIDTH_PX;
+
+    public get DefaultRailWidth(): number {
+        return BaseAdminContainerComponent.DEFAULT_RAIL_WIDTH_PX;
+    }
+
+    public get MinRailWidth(): number {
+        return BaseAdminContainerComponent.MIN_RAIL_WIDTH_PX;
+    }
+
+    public get MaxRailWidth(): number {
+        return BaseAdminContainerComponent.MAX_RAIL_WIDTH_PX;
+    }
+
+    /**
+     * Per-container UserInfoEngine setting key so each Admin container
+     * (Data & Schema, Identity & Access, Monitoring, Developer Tools,
+     * Bulk Operations) persists its own collapsed state and rail width.
+     */
+    protected get RailSettingsKey(): string {
+        const slug = this.ContainerTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        return `mj.admin.${slug || 'container'}.leftRail.v1`;
+    }
 
     /**
      * Cache of section.id → ComponentRef. Once a sub-section is rendered we
@@ -87,6 +127,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
 
     public override async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        this.loadRailPreferences();
 
         const params = this.GetQueryParams();
         const requested = params['section'];
@@ -130,6 +171,26 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         if (section) {
             void this.OnSectionClick(section);
         }
+    }
+
+    /** Updates collapsed state when the user toggles the left rail and persists via UserInfoEngine. */
+    public OnRailCollapsedChange(collapsed: boolean): void {
+        this.RailCollapsed = collapsed;
+        this.persistRailPreferences();
+        this.cdr.markForCheck();
+    }
+
+    /** Live width update while dragging the resize handle (persisted on drag end). */
+    public OnRailWidthChange(width: number): void {
+        this.RailWidth = this.clampRailWidth(width);
+        this.cdr.markForCheck();
+    }
+
+    /** Finalized width update on drag end, keyboard resize, or double-click reset — persisted via UserInfoEngine. */
+    public OnRailWidthChangeEnd(width: number): void {
+        this.RailWidth = this.clampRailWidth(width);
+        this.persistRailPreferences();
+        this.cdr.markForCheck();
     }
 
     /** Called by the framework on browser back/forward + deep-link entry. */
@@ -274,5 +335,53 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
     private findSection(id: string | undefined | null): AdminSection | undefined {
         if (!id) return undefined;
         return this.Sections.find(s => s.id === id);
+    }
+
+    private clampRailWidth(width: number): number {
+        if (!Number.isFinite(width)) {
+            return BaseAdminContainerComponent.DEFAULT_RAIL_WIDTH_PX;
+        }
+        return Math.min(
+            BaseAdminContainerComponent.MAX_RAIL_WIDTH_PX,
+            Math.max(BaseAdminContainerComponent.MIN_RAIL_WIDTH_PX, Math.round(width))
+        );
+    }
+
+    private loadRailPreferences(): void {
+        try {
+            const raw = UserInfoEngine?.Instance?.GetSetting(this.RailSettingsKey);
+            if (!raw) {
+                return;
+            }
+            const parsed = JSON.parse(raw) as Partial<AdminRailPreferences> | null;
+            if (!parsed || typeof parsed !== 'object') {
+                return;
+            }
+            if (typeof parsed.Collapsed === 'boolean') {
+                this.RailCollapsed = parsed.Collapsed;
+            }
+            if (typeof parsed.Width === 'number' && Number.isFinite(parsed.Width)) {
+                this.RailWidth = this.clampRailWidth(parsed.Width);
+            }
+        } catch {
+            // Corrupt or unreadable stored preference — fall back cleanly to defaults.
+            this.RailCollapsed = false;
+            this.RailWidth = BaseAdminContainerComponent.DEFAULT_RAIL_WIDTH_PX;
+        }
+    }
+
+    private persistRailPreferences(): void {
+        try {
+            const prefs: AdminRailPreferences = {
+                Collapsed: this.RailCollapsed,
+                Width: this.RailWidth,
+            };
+            UserInfoEngine?.Instance?.SetSettingDebounced(
+                this.RailSettingsKey,
+                JSON.stringify(prefs)
+            );
+        } catch {
+            // Graceful no-op if UserInfoEngine is unavailable in an isolated/test context.
+        }
     }
 }

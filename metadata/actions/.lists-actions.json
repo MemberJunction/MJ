@@ -2281,6 +2281,9 @@
   {
     "fields": {
       "Name": "Resolve Audience",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Resolve an AudienceSource (list / view / ad-hoc filter) to its current record IDs. Read-only — never mutates. Useful for previewing how many records a campaign would hit before sending.",
       "DriverClass": "Resolve Audience",
       "Type": "Custom",

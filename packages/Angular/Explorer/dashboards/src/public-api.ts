@@ -328,6 +328,7 @@ export {
   type AgentConnectedAccountRow,
 } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 export * from './ConnectedAccounts/connected-accounts-helpers';
+export * from './ConnectedAccounts/connected-accounts-work-surfaces.helpers';
 export * from './ConnectedAccounts/connected-accounts-view-models';
 export * from './ConnectedAccounts/connected-accounts-api';
 
@@ -336,4 +337,8 @@ export * from './HealthObservatory';
 
 // Admin Limits Governance Resource
 export * from './AdminLimits';
+export * from './AdminOverrides';
+
+// Notetaker Studio Explorer Resource (L3 wrapper over <mj-notetaker-studio>)
+export * from './Notetaker';
 

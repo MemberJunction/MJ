@@ -272,6 +272,9 @@
   {
     "fields": {
       "Name": "Get Rubric Consensus",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Loads the subject's Submitted scores for the rubric and returns the consensus. The caller does not pass the scores.",
       "Type": "Custom",
       "DriverClass": "Get Rubric Consensus",
@@ -560,6 +563,9 @@
   {
     "fields": {
       "Name": "Get Rubric",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns the rubric tree for a name or id, or for a specific version. Does not score.",
       "Type": "Custom",
       "DriverClass": "Get Rubric",
@@ -881,6 +887,9 @@
   {
     "fields": {
       "Name": "Get Rubric Subject",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Loads the subject record for a rubric evaluation and returns the content the evaluator may read. Read-only. It does not score and it does not publish.",
       "Type": "Custom",
       "DriverClass": "Get Rubric Subject",

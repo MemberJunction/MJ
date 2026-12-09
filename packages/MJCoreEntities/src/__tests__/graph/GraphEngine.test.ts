@@ -470,7 +470,7 @@ describe('GraphEngine', () => {
             const first = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 1 }, analyst);
             expect(first.Nodes.map((n) => n.RecordID)).toContain('acc-rls');
             expect(provider.ReadsOf('MJ: Graph Edges')).toHaveLength(1);
-            expect(provider.ReadsOf('MJ: Graph Edges')[0].MaxRows).toBeUndefined(); // preload read, not bounded step read
+            expect(provider.ReadsOf('MJ: Graph Edges')[0].MaxRows).toBe(100_000); // keyset preload page size, not bounded step read (1000)
 
             provider.ReadLog = [];
             const second = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 2 }, analyst);

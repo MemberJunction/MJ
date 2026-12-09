@@ -17,7 +17,16 @@ export {
   ApplySQLServerSessionStamp,
   ApplySQLServerSessionStampForSkipMode,
 } from "./rlsSessionStamping";
-export { SQLServerRLSEnforcementDriver } from "./rlsEnforcementDriver";
+export {
+  SQLServerRLSEnforcementDriver,
+  InjectSQLServerSubqueryStartupGuard,
+} from "./rlsEnforcementDriver";
+export {
+  BuildSQLServerCompiledBranchWithBarriers,
+  BuildSQLServerBarrierHelperName,
+  ResolveTSQLColumnTypeForEntity,
+  type SQLServerCompileBarrierResult,
+} from "./rlsCompileBarrier";
 
 /**
  * @deprecated Import from `@memberjunction/generic-database-provider` instead — `UserCache` moved there

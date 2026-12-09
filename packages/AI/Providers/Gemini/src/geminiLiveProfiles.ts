@@ -142,6 +142,14 @@ export interface GeminiLiveModelProfile {
     SupportsInboundVideo: boolean;
 
     /**
+     * Whether this model legally accepts `[Modality.TEXT]` in `generationConfig.responseModalities`.
+     * Native-audio Gemini Live models (`gemini-4-live`, `gemini-3.8-live`, `gemini-3.1-flash-live`)
+     * close the WebSocket with error `1007` when `[Modality.TEXT]` is requested, so they declare `false`
+     * and run `'listen-only'` by keeping `[Modality.AUDIO]` with local playback silenced.
+     */
+    SupportsTextOnlyResponseModality: boolean;
+
+    /**
      * Maximum inbound video frame rate (frames per second) this model accepts, when
      * {@link SupportsInboundVideo} is true.
      *
@@ -223,6 +231,7 @@ export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
         ProactiveAudioAlwaysOn: true,
         ProviderDefaultTurnCoverage: 'audioActivityAndAllVideo',
         SupportsInboundVideo: true,
+        SupportsTextOnlyResponseModality: false,
         MaxInboundVideoRate: 1,
         MaxInboundVideoStreams: 1,
     },
@@ -239,6 +248,7 @@ export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
         ProactiveAudioAlwaysOn: true,
         ProviderDefaultTurnCoverage: 'audioActivityAndAllVideo',
         SupportsInboundVideo: true,
+        SupportsTextOnlyResponseModality: false,
         MaxInboundVideoRate: 1,
         MaxInboundVideoStreams: 1,
     },
@@ -255,6 +265,7 @@ export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
         ProactiveAudioAlwaysOn: true,
         ProviderDefaultTurnCoverage: 'audioActivityAndAllVideo',
         SupportsInboundVideo: true,
+        SupportsTextOnlyResponseModality: false,
         MaxInboundVideoRate: 1,
         MaxInboundVideoStreams: 1,
     },
@@ -271,6 +282,7 @@ export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
         ProactiveAudioAlwaysOn: false,
         ProviderDefaultTurnCoverage: 'audioActivityOnly',
         SupportsInboundVideo: false,
+        SupportsTextOnlyResponseModality: false,
     },
 ];
 
@@ -297,6 +309,7 @@ export const GEMINI_LIVE_FALLBACK_PROFILE: GeminiLiveModelProfile = {
     ProactiveAudioAlwaysOn: false,
     ProviderDefaultTurnCoverage: 'audioActivityOnly',
     SupportsInboundVideo: false,
+    SupportsTextOnlyResponseModality: false,
     // The stream count the model WOULD take if it accepted video. The effective value is still 0 while
     // SupportsInboundVideo is false (ResolveGeminiMaxInboundVideoStreams), so a newer unknown model that
     // turns out to take video is one profile row away from working, with the count already stated.
