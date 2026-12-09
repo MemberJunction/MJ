@@ -402,7 +402,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['conversation-read-hardening', ConversationReadHardeningChecks, 12], // CRH1-CRH12 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL, positive controls, pagination & batched audit, anchored overflow & request-scoped cache (IT216)
         ['native-rls-proof-slice', NativeRLSProofSliceChecks, 11], // NRP1-NRP11 Wave 2a+2b native RLS proof slice & live dual-DB driver enforcement parity (IT217)
         ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 7], // PS1-PS7 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests, dual-DB parity & Transcript/Notetaker security (IT218)
-        ['rls-performance', RLSPerformanceChecks, 4], // RP1-RP4 Permanent RLS performance regression gate (I/O, plan, latency) on SQL Server & PostgreSQL (IT219)
+        ['rls-performance', RLSPerformanceChecks, 6], // RP1-RP6 Permanent RLS performance regression gate (I/O, plan, latency, predicate size, UEP parity) on SQL Server & PostgreSQL (IT219)
         ['rls-security-pentest', RLSSecurityPenTestChecks, 6], // PT1-PT6 Adversarial live dual-DB RLS & entity security pen-test suite (IT220)
         ['canon-wave5-promotion', CanonWave5PromotionChecks, 2], // W5P1-W5P2 Wave 5 Slices 5.1-5.3 & Frozen Tests #9-#12 (IT221)
         ['canon-wave5-batch-replay-sweep', CanonWave5BatchReplaySweepChecks, 1], // W5P3 Wave 5 Slices 5.4-5.6: batch settlement, replay verification, contradiction sweep (IT224)
@@ -742,7 +742,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'remote-operations': 7,
         'rls-isolation': 22,
         'rls-isolation-client': 1,
-        'rls-performance': 4,
+        'rls-performance': 6,
         'rls-security-pentest': 6,
         'role-elevation': 6,
         'rubrics': 15,
@@ -1337,6 +1337,8 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'rls-performance.RP2',
         'rls-performance.RP3',
         'rls-performance.RP4',
+        'rls-performance.RP5',
+        'rls-performance.RP6',
         'rls-security-pentest.PT1',
         'rls-security-pentest.PT2',
         'rls-security-pentest.PT3',

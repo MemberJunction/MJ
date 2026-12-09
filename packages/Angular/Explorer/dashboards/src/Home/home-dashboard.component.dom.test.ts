@@ -741,8 +741,8 @@ describe('HomeDashboardComponent (DOM)', () => {
     confirm?: ReturnType<typeof fakeConfirm>;
     /** Renders the real dashboard editor, with a viewer double for each dashboard it loads, in place of the editor double. */
     realEditor?: boolean;
-    /** Enables Core Home layered Card Grid mode via UseCardGridLayout input. */
-    useCardGridLayout?: boolean;
+    /** Controls Core Home layered Card Grid mode via UseCardGridLayout input (`null` leaves the input unset to test default behavior). */
+    useCardGridLayout?: boolean | null;
     /** Optional layered Card Grid layout config passed via CardGridLayoutConfig input. */
     cardGridLayoutConfig?: CardGridLayoutConfig | null;
     /** Optional explicit role IDs passed via CardGridUserRoleIds input. */
@@ -867,8 +867,11 @@ describe('HomeDashboardComponent (DOM)', () => {
         instance.Data = new ResourceData({
           Configuration: { tabId: TAB_ID, resourceType: 'Custom', driverClass: 'HomeDashboard', navItemName: 'Home', queryParams },
         });
-        if (useCardGridLayout) {
+        if (useCardGridLayout === true) {
           instance.UseCardGridLayout = true;
+        } else if (useCardGridLayout === false && !cardGridLayoutConfig && !('HomeApp.CardGridEnabled' in settings)) {
+          // Existing classic-Overview specs expect the legacy static overview unless they opt into Card Grid or pass `useCardGridLayout: null`.
+          instance.UseCardGridLayout = false;
         }
         if (cardGridLayoutConfig) {
           instance.CardGridLayoutConfig = cardGridLayoutConfig;
@@ -3051,6 +3054,45 @@ describe('HomeDashboardComponent (DOM)', () => {
         },
       ],
     };
+
+    it('enables layered Card Grid mode by default when neither UseCardGridLayout nor HomeApp.CardGridEnabled is set', async () => {
+      const { fixture } = await renderHome({
+        useCardGridLayout: null,
+      });
+
+      expect(fixture.componentInstance.IsCardGridActive).toBe(true);
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(Query(fixture, 'mj-dashboard-viewer')).not.toBeNull();
+      const items = QueryAll(fixture, '.card-grid-item');
+      expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
+        'home-pinned-shortcuts',
+        'home-quick-access',
+        'home-notifications-summary',
+      ]);
+    });
+
+    it('falls back to classic Overview when HomeApp.CardGridEnabled is explicitly false and toggles cleanly', async () => {
+      const { fixture, userInfo } = await renderHome({
+        useCardGridLayout: null,
+        settings: { 'HomeApp.CardGridEnabled': 'false' },
+      });
+
+      expect(fixture.componentInstance.IsCardGridActive).toBe(false);
+      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
+      expect(Query(fixture, '.home-overview')).not.toBeNull();
+
+      fixture.componentInstance.ToggleCardGridMode();
+      await settleAndRender(fixture);
+      expect(fixture.componentInstance.IsCardGridActive).toBe(true);
+      expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.CardGridEnabled', 'true', expect.anything());
+
+      fixture.componentInstance.ToggleCardGridMode();
+      await settleAndRender(fixture);
+      expect(fixture.componentInstance.IsCardGridActive).toBe(false);
+      expect(Query(fixture, '.home-overview--card-grid')).toBeNull();
+      expect(userInfo.SetSettingDebounced).toHaveBeenCalledWith('HomeApp.CardGridEnabled', 'false', expect.anything());
+    });
 
     it('renders classic Quiet Home overview wrapper and <mj-dashboard-viewer> with compiled Angular default widgets when HomeApp.CardGridEnabled is true', async () => {
       const { fixture } = await renderHome({
