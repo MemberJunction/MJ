@@ -110,7 +110,21 @@ function gateCacheWrite(name: string, provider?: IMetadataProvider) {
 }
 ```
 
+The same holds when the provider goes **into an options object** rather than being called directly. An Angular component (`BaseAngularComponent` subclass) has a bound provider, `this.ProviderToUse`, so hand that one on:
+
+```typescript
+// ❌ WRONG — inside a component: the save goes to the default server, not this component's
+await op.Execute({ spec }, { provider: Metadata.Provider, user: this.CurrentUser });
+
+// ✅ CORRECT
+await op.Execute({ spec }, { provider: this.ProviderToUse, user: this.CurrentUser });
+```
+
+**Genuinely global code** (bootstrap, CLI, CodeGen, a singleton that registers itself as the default) marks the line with `// global-provider-ok: <specific reason>`. A `provider ?? Metadata.Provider` fallback needs no marker. Anything else fails `MultiProviderCompliance` (`npm run check:guards`).
+
 **Why this matters**: `LocalCacheManager.SetRunViewResult`, `BaseEntityEvent` consumers, `AuthorizationEvaluator`, and `BaseEngine.applyRemoteRecordData` all read per-provider state (entity flags, roles, current user). When they reach for `new Metadata()` in a multi-provider client, they read the wrong server's metadata and produce subtly wrong cache decisions, role evaluations, or entity instances. These are latent bugs that don't surface until parallel-server scenarios exist.
+
+**Metadata Info objects know their provider.** Providers construct every Info object as `new X(row, provider)`, and `BaseInfo.OwningProvider` keeps that back-reference (outside the instance, so it never serializes). Getters on an Info class that resolve sibling metadata — `EntityInfo.ChildEntities` / `ParentEntityInfo`, RLS filters, `QueryInfo.Fields`, `AuthorizationInfo.Roles` — go through `MetadataProviderFor(this)`, never `Metadata.Provider`. When you add such a getter, do the same, and when an Info class builds child Info objects, pass the provider on.
 
 **When `new Metadata()` IS fine**: methods that genuinely operate on the global default — e.g., a one-off CLI script, application bootstrap, a singleton initializer that explicitly registers itself as the global provider.
 
@@ -210,6 +224,25 @@ const results = await rv.RunView<TemplateContentEntity>({
 // results.Results is now properly typed as TemplateContentEntity[]
 const entities = results.Results; // No casting needed!
 ```
+
+### Querying Governed Subsets — Alternate Base Views (`RunViewParams.AlternateBaseView`)
+
+When an entity defines **Alternate Base Views** (`MJ: Entity Alternate Base Views`), pass `AlternateBaseView` (by semantic `Name`, case-insensitive) in `RunViewParams` or `BaseEnginePropertyConfig` instead of repeating domain filter predicates in `ExtraFilter`:
+
+```typescript
+const rv = new RunView();
+const result = await rv.RunView<MJUserEntity>({
+    EntityName: 'MJ: Users',
+    AlternateBaseView: 'Active',   // queries vwUsersActive (100% column parity with vwUsers)
+    ExtraFilter: "Type = 'Owner'", // composes with the alternate base view
+    OrderBy: 'Name ASC',
+    ResultType: 'entity_object'
+}, contextUser);
+```
+
+- **100% column parity**: Every Alternate Base View exposes the exact same columns as the entity's canonical `BaseView`, so returned records hydrate the same `BaseEntity` subclass and enforce the same Entity Permissions, Row-Level Security (RLS), and Field-Level Security (FLS).
+- **Fail-closed**: Passing an unknown or `Disabled` `AlternateBaseView` name fails closed (never silently falls back to `BaseView`).
+- Full architecture, authoring rules (`metadata/entities/.alternate-base-views.json`), and out-of-the-box catalog: [`guides/ALTERNATE_BASE_VIEWS_GUIDE.md`](../../guides/ALTERNATE_BASE_VIEWS_GUIDE.md).
 
 ### 🚨 SQL Literal Escaping in `ExtraFilter` & SQL Clauses — use `EscapeSQLString`
 
@@ -464,6 +497,13 @@ Key principles:
 - **Filtered/sorted caches are invalidated (not updated)** on entity changes — we can't evaluate SQL predicates in JS, so the safe approach is to blow away the cache entry and let it repopulate on next request
 - **ResultType is excluded from cache fingerprints** — cache stores plain JSON regardless; transformation to BaseEntity objects happens post-cache
 - **`BypassCache: true`** — per-query escape hatch that skips all server-side caching (both read and write). Use for maintenance actions, scheduled jobs, or any query that needs true DB state after direct SQL operations that bypassed `BaseEntity.Save()`
+
+### Lifecycle & Scoping Over Arbitrary Cache Caps
+
+Never put arbitrary static count caps (`MAX_CACHED_* = 50`, `maxSize: 2_000`) onto engines, entity caches, or session registries to mask a scoping or lifecycle bug:
+- **Per-request `IMetadataProvider` caches**: MJServer creates a fresh `IMetadataProvider` per GraphQL/HTTP request. Never stringify provider IDs into a singleton `Map` or `MJLruCache` (0% cross-request hit rate, pins dead providers). Key per-provider caches with `WeakMap<IMetadataProvider, ...>` so V8 collects them automatically when the request ends.
+- **Server-side agent/action reads vs. `BaseEngine` UI caches**: Shared engines like `ConversationEngine` hold rich per-session UI caches for `MJExplorer`. Server-side tools and resolvers must load lightweight projections (`ResultType: 'simple'`, `Fields: [...]`) scoped to the run/request rather than populating process-global UI caches on `MJAPI`.
+- **In-flight maps & active sessions**: Clean up in-flight operation maps deterministically in `.finally()` / `Settled().finally()`, and manage live client/cloud sessions with explicit `onclose`/cancel teardown plus configurable idle TTLs (`mj.config.cjs`) — never evict active sessions by count.
 
 ### Check the Registry Before You Query (MJ Convention)
 

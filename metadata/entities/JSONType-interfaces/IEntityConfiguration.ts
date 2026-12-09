@@ -16,6 +16,18 @@
  *
  * @see guides/FORMS_ARCHITECTURE_GUIDE.md §7d
  */
+/**
+ * Controls which columns a save operation (`spCreate` / `spUpdate` and provider save wrappers)
+ * returns from the database:
+ * - `'full'` (default): Re-queries `SELECT * FROM <BaseView>` after `INSERT`/`UPDATE` so all
+ *   columns (including virtual/joined columns) are returned from the database.
+ * - `'datestamps_only'`: Returns only the primary key column(s) plus `__mj_CreatedAt` and
+ *   `__mj_UpdatedAt` (when present on the entity) directly from `<BaseTable>`, avoiding the
+ *   expensive `BaseView` JOINs and large column reads while still returning exact DB-generated
+ *   keys and timestamps for optimistic concurrency / inconsistency checks.
+ */
+export type EntitySaveReturnMode = 'full' | 'datestamps_only';
+
 export interface IEntityConfiguration {
     /**
      * Presentation / chrome. Null = host defaults (`Layout: auto`,
@@ -36,6 +48,116 @@ export interface IEntityConfiguration {
      * policy says Deep, unless NotCloneable is true.
      */
     Clone?: IEntityCloneConfiguration;
+
+    /**
+     * Optional anchored record commenting configuration for this entity.
+     * Controls whether anchored conversations (`MJ: Conversations` with `AnchorType` set)
+     * are permitted on records of this entity and which permissions/roles may post or resolve comments.
+     */
+    Comments?: IEntityCommentsConfiguration;
+
+    /**
+     * Controls which columns a save operation (`spCreate` / `spUpdate`) returns from the database.
+     * - `'full'` (default when omitted): Re-queries `SELECT * FROM <BaseView>` after `INSERT`/`UPDATE`.
+     * - `'datestamps_only'`: Selects only the primary key(s) and `__mj_CreatedAt`/`__mj_UpdatedAt`
+     *   directly from `<BaseTable>`, preserving in-memory field values on the saved entity.
+     */
+    SaveReturnMode?: EntitySaveReturnMode;
+
+    /**
+     * Optional declarative lifecycle configuration (state machine transitions, field-freeze rules,
+     * post-create immutability, and `WriteAuthority`: `'Standard' | 'AppendOnly' | 'ServerOperationOnly'`).
+     */
+    Lifecycle?: IEntityLifecycleConfiguration;
+
+    /**
+     * Optional declarative document auto-numbering policy (or array of policies for multi-sequence entities).
+     */
+    AutoNumber?: IDocumentNumberPolicyConfiguration | IDocumentNumberPolicyConfiguration[];
+
+    /**
+     * Optional declarative cross-entity parent-state lock policies evaluated with transaction/batch memoization.
+     */
+    CrossEntityPolicies?: IDeclarativeParentStateLockConfiguration[];
+
+    /**
+     * Optional per-entity override controlling CodeGen-managed system user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true`: opts this entity IN even when global `trackUserAuditColumns` is `false`.
+     * - `false`: opts this entity OUT even when global `trackUserAuditColumns` is `true`.
+     * - omitted / `null`: inherits global `trackUserAuditColumns` (`false` by default).
+     *
+     * **Opt-out behavior (`true` -> `false`):** CodeGen stops generating SP/trigger session-user
+     * assignments, drops the session-user `DEFAULT` constraint, relaxes `NOT NULL` columns back
+     * to `NULL`, and disables runtime session stamping for this entity (`HasUserAuditFields`
+     * returns `false`), while preserving the existing columns and historical values intact.
+     * Note: turning off only the global `trackUserAuditColumns` flag (leaving per-entity
+     * `TrackUserAuditColumns` unset) drops the `DEFAULT` and relaxes `NOT NULL` at CodeGen time,
+     * while runtime `HasUserAuditFields` remains `true` for remaining physical columns unless
+     * `Entity.Configuration.TrackUserAuditColumns: false` is set explicitly.
+     *
+     * **Schema/runtime notes:** Opting in adds two `LEFT JOIN`s to `User` in the base view
+     * (`__mj_CreatedByUser` / `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` foreign keys
+     * (deleting a `User` referenced by audited rows is blocked by the DB and never cascades).
+     * Automatic FK indexes and reverse `MJ: Users` `EntityRelationship` rows are skipped for
+     * user-audit columns to avoid per-update index overhead and User form/resolver bloat.
+     * Both ID and joined name columns remain restrictable via field-level security.
+     */
+    TrackUserAuditColumns?: boolean;
+
+    /**
+     * Optional per-entity nullability override for CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true` (default): columns are nullable (`NULL`); writes without a stamped `mj.user_id`
+     *   session context safely record `NULL`.
+     * - `false`: columns are `NOT NULL`; writes without a stamped `mj.user_id` session context
+     *   are hard-rejected by the database `NOT NULL` constraint. On tables that already contain
+     *   rows, adopt `NOT NULL` in two steps: (1) enable tracking with `UserAuditColumnsNullable: true`
+     *   and run CodeGen, (2) backfill all `NULL` rows with a valid `User.ID`, then (3) set
+     *   `UserAuditColumnsNullable: false` and re-run CodeGen.
+     * - omitted / `null`: inherits global `userAuditColumnsNullable` (`true` by default; note
+     *   that global `userAuditColumnsNullable: false` is ignored for the core `__mj` schema —
+     *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
+     */
+    UserAuditColumnsNullable?: boolean;
+}
+
+/**
+ * Configuration for entity-level anchored record comments (`MJ: Conversations`).
+ */
+export interface IEntityCommentsConfiguration {
+    /**
+     * Master switch for anchored record commenting on this entity.
+     * Defaults to `true` when omitted. Set to `false` to disable record, field, and section
+     * commenting on this entity in both the form UI and server-side validation.
+     */
+    Enabled?: boolean;
+
+    /**
+     * Minimum entity permission required on this entity to create, reply to, or resolve
+     * anchored comments on its records:
+     * - `'Read'` (default): Any user who can read the record (including RLS) can participate
+     *   in anchored discussions on it without needing column-level `Update` rights.
+     * - `'Update'`: Only users with `Update` permission on the entity can post or resolve
+     *   comments; users with `Read`-only permission can still view existing comments.
+     */
+    RequiredPermission?: 'Read' | 'Update';
+
+    /**
+     * Optional list of role names (`MJ: Roles.Name`, case-insensitive) allowed to post or
+     * resolve comments on this entity. When omitted or empty, any user meeting
+     * {@link RequiredPermission} may comment.
+     */
+    AllowedRoles?: string[];
+
+    /**
+     * Optional list of comment type codes or names (`MJ: Comment Types.Code` or `Name`,
+     * case-insensitive, or `'*'` for all registered comment types) allowed on this entity.
+     *
+     * When omitted, plain discussion comments (`'COMMENT'`) are allowed and specialized
+     * comment types (such as `'FIELD_SUGGESTION'`) require explicit opt-in.
+     */
+    AllowedCommentTypes?: string[];
 }
 
 /**
@@ -108,9 +230,20 @@ export interface IEntityFormConfiguration {
 
     /**
      * Section-count threshold used when {@link Layout} is `'auto'` (or omitted).
-     * Defaults to 8. Ignored for an explicit `'accordion'` or `'left-nav'`.
+     * Defaults to 2. Ignored for an explicit `'accordion'` or `'left-nav'`.
      */
     AutoLeftNavAt?: number;
+
+    /**
+     * Default content width mode for the generated form when the user has not
+     * persisted an explicit width preference via `UserInfoEngine`.
+     *
+     * - `'centered'` — constrained centered reading column (default).
+     * - `'full-width'` — edge-to-edge full-width layout.
+     *
+     * Omit to fall back to the form component's `DefaultWidthMode` (default `'centered'`).
+     */
+    DefaultWidthMode?: 'centered' | 'full-width';
 
     /**
      * How Auto (omitted inclusion) relationships are resolved.
@@ -334,5 +467,84 @@ export interface IClonePreset {
      * copied to someone else, which does not apply to a record built to be copied.
      */
     TemplateSourceField?: string;
+}
+
+/**
+ * Declarative entity lifecycle policy stored in `MJ: Entities.Configuration.Lifecycle`.
+ */
+export interface IEntityLifecycleConfiguration {
+    stateMachine?: IEntityStateMachineConfiguration;
+    writeAuthority?: IEntityWriteAuthorityConfiguration;
+}
+
+export interface IStateTransitionRuleConfiguration {
+    from: string | '*';
+    to: string;
+    allowedRoles?: string[];
+    requireServerOperation?: boolean;
+    allowedOperations?: string[];
+    requiredFieldsOnEnter?: string[];
+    clearedFieldsOnTransition?: string[];
+    errorMessage?: string;
+}
+
+export interface IEntityStateMachineConfiguration {
+    statusField: string;
+    initialStates?: string[];
+    transitions: IStateTransitionRuleConfiguration[];
+    terminalStates?: string[];
+    freezeAllFieldsInTerminalStates?: boolean;
+    immutableAfterCreateFields?: string[];
+    editableFieldsByState?: Record<string, string[]>;
+    frozenFieldsByState?: Record<string, string[]>;
+    deletableInStates?: string[];
+    nonDeletableStates?: string[];
+    fieldFreezeExemptOperations?: string[];
+}
+
+export interface IEntityWriteAuthorityConfiguration {
+    mode: 'Standard' | 'AppendOnly' | 'ServerOperationOnly';
+    perOperationMode?: Partial<Record<'Create' | 'Update' | 'Delete', 'Standard' | 'AppendOnly' | 'ServerOperationOnly'>>;
+    allowedOperations?: string[];
+    errorMessage?: string;
+}
+
+/**
+ * Declarative document auto-numbering policy stored in `MJ: Entities.Configuration.AutoNumber`.
+ */
+export interface IDocumentNumberPolicyConfiguration {
+    targetField: string;
+    sequenceKey?: string;
+    pattern: string;
+    prefix?: string;
+    scopeFields?: string[];
+    scopeFieldFallbacks?: Record<string, string>;
+    scopeByTenant?: boolean;
+    resetPeriod?: 'Never' | 'CalendarYear' | 'CalendarMonth' | 'FiscalYear';
+    dateSourceField?: string;
+    fiscalYearStartMonth?: number;
+    startAt?: number;
+    incrementBy?: number;
+    manualValueMode?: 'AllowNonColliding' | 'AllowAny' | 'Forbid';
+    immutableAfterCreate?: boolean;
+    gapFreeTransactional?: boolean;
+}
+
+/**
+ * Declarative cross-entity parent-state lock policy stored in `MJ: Entities.Configuration.CrossEntityPolicies`.
+ */
+export interface IDeclarativeParentStateLockConfiguration {
+    kind?: 'ParentStateLock';
+    policyKey?: string;
+    foreignKeyField: string;
+    parentEntityName: string;
+    parentKeyField?: string;
+    parentStatusField: string;
+    allowedParentStates?: string[];
+    forbiddenParentStates?: string[];
+    operations?: Array<'Create' | 'Update' | 'Delete'>;
+    allowOrphanWhenForeignKeyNull?: boolean;
+    exemptOperations?: string[];
+    errorMessage?: string;
 }
 

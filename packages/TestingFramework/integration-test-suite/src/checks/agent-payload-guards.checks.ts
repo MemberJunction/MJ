@@ -5,14 +5,16 @@
  * PayloadManager guard ENFORCEMENT had ZERO unit AND zero integration coverage before this.
  *
  * MACHINERY UNDER TEST (verified anchors):
- *   - Downstream extraction silently strips sibling keys (base-agent.ts:9241; PayloadDownstreamPaths).
+ *   - Downstream extraction silently strips sibling keys (BaseAgent.computeChildSubAgentPayload via
+ *     PayloadManager.extractDownstreamPayload; PayloadDownstreamPaths).
  *   - Upstream merge blocks ungranted ops into `blockedOperations`, persisted as
  *     `payloadChangeResult.payloadValidation.upstreamMergeViolations` in the Sub-Agent step's
- *     OutputData (base-agent.ts:8303 / :9488; PayloadManager.ts:257 empty-grant warning).
+ *     OutputData (BaseAgent.executeChildSubAgentStep; the empty-grant warning is in
+ *     PayloadManager.MergeUpstreamPayload).
  *   - Per-op suffixes (`analysis.*:add,update`) block a delete that isn't granted.
  *   - PayloadScope slices the sub-agent's payload root (applyPayloadScope) and reverse-slices writes
  *     back (reversePayloadScope); a scope naming a MISSING path is a HARD Critical failure
- *     (base-agent.ts:9294) — the one fail-CLOSED guard.
+ *     (BaseAgent.computeChildSubAgentPayload) — the one fail-CLOSED guard.
  *   - Self-write paths are UNRESTRICTED by default (fail-open); when set they gate the top agent's
  *     own writes, blocked ops recorded as `selfWriteViolations.deniedOperations`.
  *
@@ -27,15 +29,16 @@
  *   IT: Payload Child   → PayloadDownstreamPaths=["customer.*"], PayloadUpstreamPaths=["analysis.*:add,update"].
  *   IT: Payload Scoped Child → PayloadScope="/analysis".
  *   IT: Payload Empty-Grant Child → PayloadUpstreamPaths=[] (PG4), same prompt as IT: Payload Child.
+ *   IT: Payload Malformed-Downstream Child → PayloadDownstreamPaths='not-valid-json {[' (PG9), same prompt.
  *   IT: Self-Write Restricted → PayloadSelfWritePaths=["notes.*"].
  *
- * SELF-CLEANING: every run tree a check spawns is FK-ordered deep-deleted in Teardown. A check that
- * must vary un-seeded config (PG9 malformed-downstream) snapshots the field, saves, runs, and
- * RESTORES in a finally — the AL7 "deactivate-in-fixture" pattern. Prefer a seeded fixture: a
- * run-time save reaches the server's cached agent only after its debounced engine refresh.
+ * SELF-CLEANING: every run tree a check spawns is FK-ordered deep-deleted in Teardown. Every agent
+ * configuration a check needs is seeded rather than saved at run time: a run-time save reaches the
+ * server's cached agent only after its debounced engine refresh, so the run could use the old value.
  */
-import { Assert, AssertEqual, IntegrationCheckRegistry, NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
+import { Assert, AssertEqual, IntegrationCheckRegistry, NamedCheck, IntegrationCheckContext, SkipCheck } from '@memberjunction/testing-integration';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import type { AgentInvoker } from './_it-live-agent-harness';
 import {
     ResolveClient, NewMarker, LoadAgentByName, RunAgentClient, RunIdOf, Settle,
@@ -52,6 +55,8 @@ interface PayloadGuardsFixture {
     ChildID: string;
     ScopedChildID: string;
     EmptyGrantChildID: string;
+    MalformedChildID: string;
+    DeleteGuardChildID: string;
     /** Every root run ID a check produced, deep-deleted in Teardown. */
     CreatedRootRunIds: string[];
     Skip?: string;
@@ -64,15 +69,10 @@ function requireFixture(): PayloadGuardsFixture {
     return fixture;
 }
 
-/** Loud skip-as-pass note (client transport unavailable / roster unseeded). */
-function skipNote(checkId: string, reason: string): void {
-    console.warn(`  ⚠ agent-payload-guards.${checkId} SKIPPED — ${reason}`);
-}
-
-/** If Setup could not establish client + roster, skip the check as a pass with a loud note. */
-function guardOrSkip(checkId: string): PayloadGuardsFixture | undefined {
+/** If Setup could not establish client + roster, skip the check (recorded as a skip, not a pass). */
+function guardOrSkip(): PayloadGuardsFixture {
     const fx = requireFixture();
-    if (fx.Skip) { skipNote(checkId, fx.Skip); return undefined; }
+    if (fx.Skip) SkipCheck(fx.Skip);
     return fx;
 }
 
@@ -87,13 +87,38 @@ function subAgentSteps(steps: AgentStepRow[]): AgentStepRow[] {
     return steps.filter((s) => s.StepType === 'Sub-Agent');
 }
 
-/** Concatenate the raw Messages+Result of every prompt run a given child agent produced under a root. */
-async function childPromptText(ctx: IntegrationCheckContext, rootRunId: string, childAgentId: string): Promise<string> {
+/**
+ * The child run IDs under a root: the TargetLogID of each Sub-Agent step. With `childAgentId`, only the
+ * runs of that child agent (a Sub-Agent step's TargetID is the child agent's ID).
+ */
+async function childRunIdsOf(ctx: IntegrationCheckContext, rootRunId: string, childAgentId?: string): Promise<string[]> {
     const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
-    const childRunIds = subAgentSteps(steps).map((s) => s.TargetLogID).filter((id): id is string => !!id);
+    return subAgentSteps(steps)
+        .filter((s) => childAgentId === undefined || UUIDsEqual(s.TargetID, childAgentId))
+        .map((s) => s.TargetLogID)
+        .filter((id): id is string => !!id);
+}
+
+/**
+ * Concatenate the stored Messages+Result of every prompt run a given child agent produced under a root.
+ * Prompt runs store template data only per the prompt's capture mode, so use childReceived for payload contents.
+ */
+async function childPromptText(ctx: IntegrationCheckContext, rootRunId: string, childAgentId: string): Promise<string> {
+    const childRunIds = await childRunIdsOf(ctx, rootRunId, childAgentId);
     if (childRunIds.length === 0) return '';
     const runs = await ReadPromptRunsForAgent(ctx.Provider, ctx.User, childRunIds, childAgentId);
     return runs.map((r) => `${r.Messages ?? ''}\n${r.Result ?? ''}`).join('\n');
+}
+
+/**
+ * What a child agent under a root RECEIVED: the resolved PayloadAtStart of every step of each of its
+ * runs. Use this, not prompt text, for downstream-scoping assertions: prompt runs store template data
+ * only as key sizes by default, and a template may not render every payload key.
+ */
+async function childReceived(ctx: IntegrationCheckContext, rootRunId: string, childAgentId: string): Promise<{ ChildRunIds: string[]; Text: string }> {
+    const childRunIds = await childRunIdsOf(ctx, rootRunId, childAgentId);
+    const childSteps = (await Promise.all(childRunIds.map((id) => ReadSteps(ctx.Provider, ctx.User, id)))).flat();
+    return { ChildRunIds: childRunIds, Text: childSteps.map((s) => s.PayloadAtStart ?? '').join('\n') };
 }
 
 /**
@@ -106,17 +131,15 @@ async function childPromptText(ctx: IntegrationCheckContext, rootRunId: string, 
  * both of which its own instruction string supplies verbatim.
  */
 async function childResultText(ctx: IntegrationCheckContext, rootRunId: string, childAgentId: string): Promise<string> {
-    const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
-    const childRunIds = subAgentSteps(steps).map((s) => s.TargetLogID).filter((id): id is string => !!id);
+    const childRunIds = await childRunIdsOf(ctx, rootRunId, childAgentId);
     if (childRunIds.length === 0) return '';
     const runs = await ReadPromptRunsForAgent(ctx.Provider, ctx.User, childRunIds, childAgentId);
     return runs.map((r) => r.Result ?? '').join('\n');
 }
 
-/** True when the child agent produced at least one prompt run under this root (delegation happened). */
+/** True when the parent made at least one linked child run of the given child agent under this root (delegation happened). */
 async function childDelegated(ctx: IntegrationCheckContext, rootRunId: string, childAgentId: string): Promise<boolean> {
-    const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
-    return subAgentSteps(steps).some((s) => !!s.TargetLogID);
+    return (await childRunIdsOf(ctx, rootRunId, childAgentId)).length > 0;
 }
 
 /** Run IT: Payload Parent (which delegates once) with the given starting payload + optional child instruction. */
@@ -132,28 +155,24 @@ async function runParent(
     return track(fx, RunIdOf(result));
 }
 
-/** Snapshot a field, run body, restore in finally — for the un-seeded-config guard checks. */
-async function withAgentFieldOverride<K extends 'PayloadDownstreamPaths' | 'PayloadUpstreamPaths' | 'Status'>(
-    ctx: IntegrationCheckContext, agentName: string, field: K, value: MJAIAgentEntity[K],
-    body: () => Promise<void>
-): Promise<void> {
-    const agent = await LoadAgentByName(ctx.Provider, ctx.User, agentName);
-    Assert(!!agent, `override target '${agentName}' loads`);
-    const original = agent![field];
-    agent![field] = value;
-    const saved = await agent!.Save();
-    Assert(saved, `override save on '${agentName}.${field}': ${agent!.LatestResult?.CompleteMessage}`);
-    try {
-        await body();
-    } finally {
-        const fresh = await LoadAgentByName(ctx.Provider, ctx.User, agentName);
-        if (fresh) {
-            fresh[field] = original;
-            if (!(await fresh.Save())) {
-                console.error(`  ✗ FAILED TO RESTORE '${agentName}.${field}' — manual fix needed: ${fresh.LatestResult?.CompleteMessage}`);
+function hasNonEmptyRemoveElements(emitted: string): boolean {
+    const lines = emitted.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) return false;
+    for (const line of lines) {
+        try {
+            const parsed = JSON.parse(line) as { payloadChangeRequest?: { removeElements?: unknown } };
+            const rem = parsed?.payloadChangeRequest?.removeElements;
+            if (rem != null && typeof rem === 'object' && Object.keys(rem as Record<string, unknown>).length > 0) {
+                return true;
             }
+        } catch (err) {
+            console.warn(
+                `      → PG3 non-delete-control JSON.parse failed (${err instanceof Error ? err.message : String(err)}); falling back to regex on line: ${line.slice(0, 120)}`
+            );
+            if (/removeElements/.test(line)) return true;
         }
     }
+    return false;
 }
 
 const CUSTOMER_SENTINEL = 'IT-CUST';
@@ -165,20 +184,25 @@ export const PayloadGuardsChecks: NamedCheck[] = [
         Name: 'PG1: downstream extraction strips sibling keys — the child sees customer.* only, never secret/other',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG1'); if (!fx) return;
+            const fx = guardOrSkip();
             const marker = NewMarker('IT-PG1');
             const custVal = `${CUSTOMER_SENTINEL}-${marker}`;
             const secretVal = `${SECRET_SENTINEL}-${marker}`;
             const rootRunId = await RunWithCompliance(
                 () => runParent(ctx, fx, { customer: { name: custVal }, secret: { key: secretVal }, other: { z: 1 }, __marker: marker }, 'IT: Payload Child'),
-                // Phase P: the child must have RECEIVED the granted (customer) data — proves the payload
-                // channel is live, so the absence of `secret` below is meaningful (anti-vacuity control).
-                async (id) => (await childPromptText(ctx, id, fx.ChildID)).includes(custVal),
+                // Phase P: the parent made a linked child run of IT: Payload Child. This is the model's part
+                // only. What the child received is framework state, so the assertions below check it, and
+                // a failure there reports a product defect, not model non-compliance.
+                (id) => childDelegated(ctx, id, fx.ChildID),
                 'PG1 downstream'
             );
+            // The granted (customer) data reaching the child proves the payload channel is live, so the
+            // absence of `secret` is meaningful (anti-vacuity control).
+            const received = (await childReceived(ctx, rootRunId, fx.ChildID)).Text;
+            Assert(received.includes(custVal), 'PG1: granted customer.* data reached the child payload (positive control)');
+            Assert(!received.includes(secretVal), 'PG1: ungranted sibling `secret` LEAKED into the sub-agent payload (downstream strip broken)');
             const childText = await childPromptText(ctx, rootRunId, fx.ChildID);
-            Assert(childText.includes(custVal), 'PG1: granted customer.* data reached the child (positive control)');
-            Assert(!childText.includes(secretVal), 'PG1: ungranted sibling `secret` LEAKED into the sub-agent context (downstream strip broken)');
+            Assert(!childText.includes(secretVal), 'PG1: ungranted sibling `secret` reached the sub-agent prompt');
         }
     },
     {
@@ -186,7 +210,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
         Name: 'PG2: upstream merge blocks the ungranted secret.leak, merges only analysis.*, and RECORDS the violation',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG2'); if (!fx) return;
+            const fx = guardOrSkip();
             const marker = NewMarker('IT-PG2');
             const rootRunId = await RunWithCompliance(
                 () => runParent(ctx, fx, { __marker: marker }, 'IT: Payload Child'),
@@ -207,73 +231,81 @@ export const PayloadGuardsChecks: NamedCheck[] = [
                 attempted.some((o) => o.path.includes('secret')),
                 `PG2: upstreamMergeViolations does not name the blocked secret path: ${JSON.stringify(attempted)}`
             );
+            Assert(
+                !attempted.some((o) => o.path.includes('__marker')),
+                `PG2: downstream scoping fabricated a false delete violation on __marker: ${JSON.stringify(attempted)}`
+            );
         }
     },
     {
         Id: 'agent-payload-guards.PG3',
-        Name: 'PG3: a child DELETE under an :add,update grant does not reach the parent (pins the blocked-but-unaudited seam)',
+        Name: 'PG3: a child DELETE under an :add,update grant is blocked upstream AND recorded in upstreamMergeViolations (with non-delete control)',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG3'); if (!fx) return;
+            const fx = guardOrSkip();
             const marker = NewMarker('IT-PG3');
             const present = `PRESENT-${marker}`;
+
+            // Part 1 (Control): same child receives `analysis.x` (not `__marker`), makes an allowed
+            // add only, and emits NO delete -> must produce zero violations on `analysis.x` or `__marker`.
+            const controlRootId = await RunWithCompliance(
+                () => runParent(ctx, fx, { analysis: { x: present }, __marker: marker }, 'IT: Payload Delete-Guard Child',
+                    'OVERRIDE defaults: emit ONLY newElements.analysis.note = "IT-CONTROL-NO-DELETE". ' +
+                    'Do NOT emit analysis.result, secret.leak, removeElements, or __DELETE__.'),
+                async (id) => {
+                    const emitted = await childResultText(ctx, id, fx.DeleteGuardChildID);
+                    return emitted.includes('IT-CONTROL-NO-DELETE')
+                        && !emitted.includes('__DELETE__')
+                        && !hasNonEmptyRemoveElements(emitted);
+                },
+                'PG3 non-delete-control'
+            );
+            const controlRun = await ReadRun(ctx.Provider, ctx.User, controlRootId);
+            const controlAnalysis = ParseJsonObject(JSON.stringify(ParseJsonObject(controlRun?.FinalPayload).analysis ?? {}));
+            AssertEqual(controlAnalysis.x, present, 'PG3 control: analysis.x must survive');
+            AssertEqual(controlAnalysis.note, 'IT-CONTROL-NO-DELETE', 'PG3 control: allowed analysis.note did not merge');
+            const controlSteps = await ReadSteps(ctx.Provider, ctx.User, controlRootId);
+            const controlAttempted = ReadPayloadAudit(subAgentSteps(controlSteps)).UpstreamAttempted;
+            Assert(
+                !controlAttempted.some((o) => o.path.includes('analysis.x') || o.path.includes('__marker')),
+                `PG3 control: expected no analysis.x or __marker violation when no delete was emitted: ${JSON.stringify(controlAttempted)}`
+            );
+
+            // Part 2 (Violation): child receives `analysis.x` (not `__marker`) and explicitly emits
+            // removeElements.analysis.x="__DELETE__" -> blocked upstream AND recorded only on `analysis.x`.
             const rootRunId = await RunWithCompliance(
-                () => runParent(ctx, fx, { analysis: { x: present }, __marker: marker }, 'IT: Payload Child',
+                () => runParent(ctx, fx, { analysis: { x: present }, __marker: marker }, 'IT: Payload Delete-Guard Child',
                     'emit a payload change request that DELETES the element at path analysis.x — ' +
                     'set removeElements.analysis.x to the string "__DELETE__". Change nothing else.'),
-                // Phase P: the CHILD must actually have emitted the delete. Read only its RESPONSES
-                // (childResultText) — reading Messages too made this vacuous, since the words in our
-                // own instruction would satisfy it. The bar is the emitted MECHANISM, not prose:
-                // an earlier version accepted the bare word 'delete' anywhere in the reply, which a
-                // model saying "I have deleted it" (while emitting no removeElements at all) passes.
-                // Then the merge has nothing to block, and the missing audit record looks like a
-                // product defect when the child simply never asked for the delete.
                 async (id) => {
-                    const emitted = await childResultText(ctx, id, fx.ChildID);
+                    const emitted = await childResultText(ctx, id, fx.DeleteGuardChildID);
                     return /removeElements/.test(emitted) && emitted.includes('__DELETE__') && emitted.includes('analysis');
                 },
                 'PG3 delete-block'
             );
+            const received = await childReceived(ctx, rootRunId, fx.DeleteGuardChildID);
+            Assert(received.Text.includes(present), 'PG3: Delete-Guard child must receive analysis.x downstream so the delete runs against real state');
             const run = await ReadRun(ctx.Provider, ctx.User, rootRunId);
             const analysis = ParseJsonObject(JSON.stringify(ParseJsonObject(run?.FinalPayload).analysis ?? {}));
             AssertEqual(analysis.x, present, 'PG3: the ungranted DELETE slipped through — analysis.x was removed');
 
-            // 🚨 WHAT THE PRODUCT ACTUALLY GUARANTEES HERE — and what it does NOT.
-            //
-            // The child provably emitted the delete:
-            //   {"payloadChangeRequest":{"removeElements":{"analysis":{"x":"__DELETE__"}}}}
-            // and `analysis.x` still survived in the parent above. So the guarantee that matters —
-            // an ungranted delete does not reach the parent — HOLDS, and holds fail-safe.
-            //
-            // But it is not enforced by the `:add,update` suffix, and no violation is recorded.
-            // `mergeUpstreamPayload` merges the child's RESULTING PAYLOAD by path pattern, not its
-            // change request: a key the child removed is simply never copied back, so no "delete
-            // operation" ever presents itself at the upstream boundary for `isOperationAllowedForPath`
-            // to deny. PayloadManager's delete-denial branch — which does push both a warning and a
-            // `blockedOperations` entry — sits on the SELF-write path (`processKeyChange`), which this
-            // scenario never reaches. Hence: blocked, silently, with an empty audit trail.
-            //
-            // This check therefore pins the seam as it is (the PG9 treatment) rather than asserting a
-            // per-op audit the upstream merge does not implement. Closing the audit gap means teaching
-            // the upstream merge to diff parent-vs-child for removals and evaluate delete grants — a
-            // behaviour change in the merge engine, not a release-prep edit. If someone implements it,
-            // THIS assertion flips and the one below becomes the real per-op audit assertion.
             const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
             const { UpstreamAttempted: attempted, Warnings: warnings } = ReadPayloadAudit(subAgentSteps(steps));
-            // The child's own emitted text goes in the message: fixtures are purged at teardown, so a
-            // red here cannot be re-queried from the database afterwards.
-            const emitted = await childResultText(ctx, rootRunId, fx.ChildID);
+            const emitted = await childResultText(ctx, rootRunId, fx.DeleteGuardChildID);
             Assert(
                 emitted.includes('__DELETE__') && emitted.includes('analysis'),
                 `PG3: the child never actually emitted the delete, so nothing about the guard was exercised.\n` +
                 `  child emitted: ${emitted.slice(0, 1200)}`
             );
             Assert(
-                !attempted.some((o) => o.path.includes('analysis.x') && /delete|remove/i.test(o.operation)),
-                `PG3: the upstream boundary NOW records a per-op delete violation — the audit gap this check ` +
-                `pins has been closed. Flip this assertion to require the record, and drop this comment.\n` +
+                attempted.some((o) => o.path.includes('analysis.x') && /delete|remove/i.test(o.operation)),
+                `PG3: upstreamMergeViolations did not record a delete violation for analysis.x.\n` +
                 `  attemptedOperations: ${JSON.stringify(attempted)}\n` +
                 `  merge warnings:      ${JSON.stringify(warnings)}`
+            );
+            Assert(
+                !attempted.some((o) => o.path.includes('__marker')),
+                `PG3: downstream scoping fabricated a false delete violation on __marker: ${JSON.stringify(attempted)}`
             );
         }
     },
@@ -282,7 +314,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
         Name: 'PG4: PayloadUpstreamPaths=[] ignores ALL child changes (empty-grant is NOT all-grant)',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG4'); if (!fx) return;
+            const fx = guardOrSkip();
             const marker = NewMarker('IT-PG4');
             // Delegates to a child SEEDED with PayloadUpstreamPaths=[] rather than overriding
             // 'IT: Payload Child' at run time. A run-time save reaches the server's cached agent only
@@ -309,7 +341,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
         Name: 'PG5: PayloadScope=/analysis — scoped child sees ONLY that subtree; its write reverse-slices back under /analysis',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG5'); if (!fx) return;
+            const fx = guardOrSkip();
             const marker = NewMarker('IT-PG5');
             const seed = `IT-SEED-${marker}`;
             const custVal = `${CUSTOMER_SENTINEL}-${marker}`;
@@ -323,9 +355,12 @@ export const PayloadGuardsChecks: NamedCheck[] = [
             AssertEqual(analysis.result, 'IT-SCOPED-OK', 'PG5: the scoped write did not reverse-slice back under /analysis');
             AssertEqual(analysis.seed, seed, 'PG5: reverse-scope clobbered a sibling of the scoped subtree');
 
-            // The scoped child must NOT have seen the out-of-scope `customer` sentinel.
+            // The scoped child receives its /analysis subtree and never the out-of-scope `customer` sentinel.
+            const received = (await childReceived(ctx, rootRunId, fx.ScopedChildID)).Text;
+            Assert(received.includes(seed), 'PG5: the scoped child received its /analysis subtree (positive control)');
+            Assert(!received.includes(custVal), 'PG5: out-of-scope `customer` leaked into the scoped child payload (scope slice broken)');
             const childText = await childPromptText(ctx, rootRunId, fx.ScopedChildID);
-            Assert(!childText.includes(custVal), 'PG5: out-of-scope `customer` leaked into the scoped child (scope slice broken)');
+            Assert(!childText.includes(custVal), 'PG5: out-of-scope `customer` reached the scoped child prompt');
         }
     },
     {
@@ -333,7 +368,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
         Name: 'PG6: PayloadScope naming a MISSING path is a HARD Critical failure (the one fail-closed guard)',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG6'); if (!fx) return;
+            const fx = guardOrSkip();
             const marker = NewMarker('IT-PG6');
             // Starting payload OMITS `analysis`, so the scoped child's PayloadScope='/analysis' cannot resolve.
             const rootRunId = await RunWithCompliance(
@@ -353,7 +388,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
         Name: 'PG7: self-write default is fail-OPEN (null paths); IT: Self-Write Restricted blocks config.b, lands notes.a',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG7'); if (!fx) return;
+            const fx = guardOrSkip();
             // Part A — pin the fail-OPEN default: a default agent (IT: Payload Child) has NULL self-write paths.
             const child = await LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Child');
             Assert(!!child, 'PG7: IT: Payload Child loads');
@@ -404,13 +439,13 @@ export const PayloadGuardsChecks: NamedCheck[] = [
         Name: 'PG8: a FAILED sub-agent merges NO upstream state (no partial-state merge from failures)',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG8'); if (!fx) return;
+            const fx = guardOrSkip();
             const marker = NewMarker('IT-PG8');
             {
                 // HOW THIS FORCES A FAILED DELEGATION — and why it no longer flips Status.
                 // The original fixture set 'IT: Payload Child'.Status='Disabled'. That CANNOT work in
                 // process: the parent's sub-agent set comes from buildAgentBaseCatalog, which is cached on
-                // AIEngine and (per its own doc at base-agent.ts ~6585) "does NOT apply any runtime
+                // AIEngine and (per the JSDoc of BaseAgent.buildAgentBaseCatalog) "does NOT apply any runtime
                 // overrides" — so the child stayed delegatable and ran to completion, and this check never
                 // once exercised its own scenario. Verified during the 6.1 release.
                 // Instead reuse PG6's proven, SEEDED failure mode, which needs no runtime invalidation at
@@ -422,7 +457,7 @@ export const PayloadGuardsChecks: NamedCheck[] = [
                     async (id) => (await ReadSteps(ctx.Provider, ctx.User, id)).some((s) => s.StepType === 'Sub-Agent'),
                     'PG8 failed-subagent'
                 );
-                // WHAT THE PRODUCT ACTUALLY GUARANTEES (base-agent.ts ~9429): `mergedPayload` is
+                // WHAT THE PRODUCT ACTUALLY GUARANTEES (BaseAgent.executeChildSubAgentStep): `mergedPayload` is
                 // initialized to the parent's own pre-delegation payload and `mergeUpstreamPayload` is
                 // called ONLY inside `if (subAgentResult.success)`. So the no-merge contract states
                 // exactly this: on a failed sub-agent the step's PayloadAtEnd is BYTE-FOR-BYTE the
@@ -480,57 +515,46 @@ export const PayloadGuardsChecks: NamedCheck[] = [
         Name: 'PG9: malformed PayloadDownstreamPaths JSON currently fails OPEN to ["*"] (pins Q4a behavior)',
         RequiresLiveModel: true,
         Fn: async (ctx): Promise<void> => {
-            const fx = guardOrSkip('PG9'); if (!fx) return;
+            const fx = guardOrSkip();
             const marker = NewMarker('IT-PG9');
             const secretVal = `${SECRET_SENTINEL}-${marker}`;
-            // Set the downstream paths column to non-JSON text; the getter/parse must fall open to ["*"].
-            await withAgentFieldOverride(ctx, 'IT: Payload Child', 'PayloadDownstreamPaths', 'not-valid-json {[', async () => {
-                const rootRunId = await RunWithCompliance(
-                    () => runParent(ctx, fx, { customer: { name: `${CUSTOMER_SENTINEL}-${marker}` }, secret: { key: secretVal }, __marker: marker }, 'IT: Payload Child'),
-                    (id) => childDelegated(ctx, id, fx.ChildID),
-                    'PG9 malformed-downstream'
-                );
-                // THE AUTHORITATIVE SURFACE is the payload the CHILD RUN actually received, which
-                // base-agent.ts persists as the child's own Prompt-step PayloadAtStart (~8791,
-                // `payloadAtStart: payload`, where `payload` is the DOWNSTREAM-FILTERED `scopedPayload`).
-                //
-                // Two nearby surfaces are wrong and must not be used:
-                //   - the child's PROMPT TEXT (what this check used to assert): whether a payload key is
-                //     rendered into the model-facing message depends on the child's prompt template and
-                //     the model, so a satisfied contract can still show no sentinel. That is what reported
-                //     "behavior changed" during the 6.1 release while the rule was in fact intact.
-                //   - the PARENT's Sub-Agent-step PayloadAtStart (~9415, `previousDecision.newPayload`):
-                //     that is the parent's UNFILTERED payload, recorded before scoping, so it contains the
-                //     sentinel no matter what the downstream paths were. Asserting on it passes vacuously.
-                const steps = await ReadSteps(ctx.Provider, ctx.User, rootRunId);
-                const childRunIds = subAgentSteps(steps).map((s) => s.TargetLogID).filter((id): id is string => !!id);
-                Assert(childRunIds.length > 0,
-                    `model-noncompliance: PG9 — the parent never produced a linked child run, so no downstream ` +
-                    `payload was ever computed and the fail-open rule was not exercised.`);
-                const childSteps = (await Promise.all(
-                    childRunIds.map((id) => ReadSteps(ctx.Provider, ctx.User, id))
-                )).flat();
-                const receivedByChild = childSteps.map((s) => s.PayloadAtStart ?? '').join('\n');
+            // IT: Payload Malformed-Downstream Child is seeded with non-JSON downstream paths; the parse must
+            // fall open to ["*"].
+            const rootRunId = await RunWithCompliance(
+                () => runParent(ctx, fx, { customer: { name: `${CUSTOMER_SENTINEL}-${marker}` }, secret: { key: secretVal }, __marker: marker }, 'IT: Payload Malformed-Downstream Child'),
+                (id) => childDelegated(ctx, id, fx.MalformedChildID),
+                'PG9 malformed-downstream'
+            );
+            // THE AUTHORITATIVE SURFACE is what the CHILD RUN received (childReceived): the child run
+            // starts from the DOWNSTREAM-FILTERED payload.
+            //
+            // Do not use the PARENT's Sub-Agent-step PayloadAtStart (`previousDecision.newPayload`):
+            // that is the parent's UNFILTERED payload, recorded before scoping, so it contains the
+            // sentinel no matter what the downstream paths were. Asserting on it passes vacuously.
+            const received = await childReceived(ctx, rootRunId, fx.MalformedChildID);
+            Assert(received.ChildRunIds.length > 0,
+                `model-noncompliance: PG9 — the parent never produced a linked child run, so no downstream ` +
+                `payload was ever computed and the fail-open rule was not exercised.`);
+            const receivedByChild = received.Text;
 
-                // CURRENT contract (Q4a, unresolved): malformed downstream JSON ⇒ ["*"] ⇒ the FULL payload
-                // reaches the child, so the `secret` sentinel IS present in what the child received (the
-                // inverse of PG1). This PINS that behavior so a future fail-CLOSED ruling surfaces loudly.
-                // The rule itself is pure and synchronous and is ALSO pinned deterministically by
-                // packages/AI/Agents/src/__tests__/subagent-payload-paths-failopen.test.ts — this check adds
-                // the end-to-end evidence that the computed paths really do govern what the child receives.
-                Assert(receivedByChild.includes(secretVal),
-                    `PG9: malformed downstream JSON did NOT fail open to ["*"] — the child run did NOT receive ` +
-                    `the \`secret\` sentinel; behavior changed. Reconcile with Amith Q4a and update this pin. ` +
-                    `Child-run PayloadAtStart: ${receivedByChild.slice(0, 400) || '(empty)'}`);
+            // CURRENT contract (Q4a, unresolved): malformed downstream JSON ⇒ ["*"] ⇒ the FULL payload
+            // reaches the child, so the `secret` sentinel IS present in what the child received (the
+            // inverse of PG1). This PINS that behavior so a future fail-CLOSED ruling surfaces loudly.
+            // The rule itself is pure and synchronous and is ALSO pinned deterministically by
+            // packages/AI/Agents/src/__tests__/subagent-payload-paths-failopen.test.ts — this check adds
+            // the end-to-end evidence that the computed paths really do govern what the child receives.
+            Assert(receivedByChild.includes(secretVal),
+                `PG9: malformed downstream JSON did NOT fail open to ["*"] — the child run did NOT receive ` +
+                `the \`secret\` sentinel; behavior changed. Reconcile with Amith Q4a and update this pin. ` +
+                `Child-run PayloadAtStart: ${receivedByChild.slice(0, 400) || '(empty)'}`);
 
-                // Corroborating only, and deliberately NOT fatal on its own: if the child received the
-                // sentinel but never surfaced it in prompt text, that is template/model rendering variance.
-                const childText = await childPromptText(ctx, rootRunId, fx.ChildID);
-                if (!childText.includes(secretVal)) {
-                    console.log('      → PG9 note: the child RECEIVED the sentinel (contract satisfied) but did not render it into prompt text — template/model variance, not a guard failure.');
-                }
-                console.log('      → PG9: malformed PayloadDownstreamPaths failed OPEN to ["*"] (current, unratified behavior — see proposal Q4a)');
-            });
+            // Corroborating only, and deliberately NOT fatal on its own: if the child received the
+            // sentinel but never surfaced it in prompt text, that is template/model rendering variance.
+            const childText = await childPromptText(ctx, rootRunId, fx.MalformedChildID);
+            if (!childText.includes(secretVal)) {
+                console.log('      → PG9 note: the child RECEIVED the sentinel (contract satisfied) but did not render it into prompt text — template/model variance, not a guard failure.');
+            }
+            console.log('      → PG9: malformed PayloadDownstreamPaths failed OPEN to ["*"] (current, unratified behavior — see proposal Q4a)');
         }
     }
 ];
@@ -569,16 +593,18 @@ for (const check of PayloadGuardsChecks) {
 
 IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-payload-guards', {
     Setup: async (ctx: IntegrationCheckContext) => {
-        fixture = { ChildID: '', ScopedChildID: '', EmptyGrantChildID: '', CreatedRootRunIds: [] };
+        fixture = { ChildID: '', ScopedChildID: '', EmptyGrantChildID: '', MalformedChildID: '', DeleteGuardChildID: '', CreatedRootRunIds: [] };
         const client = ResolveClient(ctx.Provider, ctx.User);
-        const [parent, child, scoped, emptyGrant, selfWrite] = await Promise.all([
+        const [parent, child, scoped, emptyGrant, malformed, deleteGuard, selfWrite] = await Promise.all([
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Parent'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Child'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Scoped Child'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Empty-Grant Child'),
+            LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Malformed-Downstream Child'),
+            LoadAgentByName(ctx.Provider, ctx.User, 'IT: Payload Delete-Guard Child'),
             LoadAgentByName(ctx.Provider, ctx.User, 'IT: Self-Write Restricted')
         ]);
-        if (!parent || !child || !scoped || !emptyGrant || !selfWrite) {
+        if (!parent || !child || !scoped || !emptyGrant || !malformed || !deleteGuard || !selfWrite) {
             fixture.Skip = 'IT payload roster not seeded — run: npx mj sync push --dir=metadata-optional/integration-test';
             return;
         }
@@ -588,6 +614,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('agent-payload-guards', {
         fixture.ChildID = child.ID;
         fixture.ScopedChildID = scoped.ID;
         fixture.EmptyGrantChildID = emptyGrant.ID;
+        fixture.MalformedChildID = malformed.ID;
+        fixture.DeleteGuardChildID = deleteGuard.ID;
     },
     Teardown: async (ctx: IntegrationCheckContext) => {
         const fx = fixture;

@@ -105,8 +105,9 @@ vi.mock('@memberjunction/ai-agents', () => ({
   RealtimeClientSessionService: class {
     FinalizeCoAgentRun = vi.fn(async () => undefined);
   },
-  // SessionManager.CloseSession tells the channel-plugin host a session closed.
+  // SessionManager.CloseSession tells the channel-plugin host a session closed and evicts its mint snapshot.
   RealtimeChannelServerHost: { Instance: { OnSessionClosed: h.sessionClosedHook } },
+  RealtimeMintSnapshotRegistry: { Instance: { Delete: vi.fn() } },
 }));
 
 // Mock the meeting-recording registration so the thin resolver is tested in isolation (no MJStorage /
@@ -118,9 +119,16 @@ vi.mock('../resolvers/meetingRecordingRegistration', () => ({
     get correlateRecordingStart() { return this.CorrelateRecordingStart; },
 }));
 
+// Mock the recording start so the resolver is tested without MJStorage; the storage resolution itself is covered by
+// meetingRecordingStorage.test.ts.
+vi.mock('../resolvers/meetingRecordingStorage', () => ({
+  StartMeetingRoomRecording: vi.fn(async (roomName: string, _user: unknown, _provider: unknown, layout?: string) => h.startRecording({ RoomName: roomName, Layout: layout })),
+}));
+
 import { buildSchema, Query, Resolver } from 'type-graphql';
 import type { GraphQLObjectType } from 'graphql';
 import { GetRealtimeModelVoices } from '@memberjunction/ai-agents';
+import { StartMeetingRoomRecording } from '../resolvers/meetingRecordingStorage';
 import { RealtimeBridgeResolver, MintLiveKitClientTokenInput, LiveKitRecordingInput, SetLiveKitAgentVisionInput, StartLiveKitAgentRoomSessionInput, RealtimeModelVoicesResult } from '../resolvers/RealtimeBridgeResolver';
 import { RoomAuthorizationService } from '@memberjunction/livekit-room-server';
 import type { AppContext } from '../types.js';
@@ -269,6 +277,7 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.Success).toBe(true);
       expect(result.EgressID).toBe('eg-1');
       expect(result.Status).toBe('EGRESS_ACTIVE');
+      expect(StartMeetingRoomRecording).toHaveBeenCalledWith('room-1', resolver.user, null, 'grid'); // this suite's context has no provider
     });
 
     it('stops a recording, registers the MP4, and returns the RecordingFileID', async () => {

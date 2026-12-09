@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { RunViewParams, RunQueryParams } from '@memberjunction/core';
 import { createFakeProvider, useFakeGlobalProvider, query, queryAll, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { MJBadgeComponent, MJCardComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import { AnalyticsCostBudgetComponent } from './cost-budget.component';
 
 /**
@@ -56,7 +57,7 @@ async function render(
   queryRows: (p: RunQueryParams) => unknown[] = () => [],
   viewRows: (p: RunViewParams) => unknown[] = () => []
 ): Promise<ComponentFixture<AnalyticsCostBudgetComponent>> {
-  TestBed.configureTestingModule({ declarations: [AnalyticsCostBudgetComponent], imports: [StubLoadingComponent, StubEmptyStateComponent] });
+  TestBed.configureTestingModule({ declarations: [AnalyticsCostBudgetComponent], imports: [StubLoadingComponent, StubEmptyStateComponent, MJSurfaceComponent, MJCardComponent, MJBadgeComponent] });
   const fixture = TestBed.createComponent(AnalyticsCostBudgetComponent);
   fixture.componentRef.setInput('Provider', createFakeProvider({ RunQueryResults: queryRows, runViewResults: viewRows }));
   fixture.detectChanges(false);
@@ -125,8 +126,17 @@ describe('AnalyticsCostBudgetComponent (DOM)', () => {
       if (typeof first === 'string') csv = first;
       return new RealBlob(parts, options);
     });
-    fixture.componentInstance.ExportCSV();
-    spy.mockRestore();
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    if (!URL.createObjectURL) URL.createObjectURL = () => 'blob:mock';
+    if (!URL.revokeObjectURL) URL.revokeObjectURL = () => {};
+    try {
+      fixture.componentInstance.ExportCSV();
+    } finally {
+      spy.mockRestore();
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
     expect(csv.length).toBeGreaterThan(0);
     const lines = csv.split('\n');
     expect(lines[0]).toBe(

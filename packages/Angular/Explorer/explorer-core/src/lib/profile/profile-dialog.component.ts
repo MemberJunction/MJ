@@ -21,7 +21,7 @@ import { MJAuthBase } from '@memberjunction/ng-auth-services';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { ThemeService, SharedService, ThemeDefinition } from '@memberjunction/ng-shared';
 import type { ThemeSeeds } from '@memberjunction/theme-engine';
-import { ExplorerSettingsModule } from '@memberjunction/ng-explorer-settings';
+import { UserSettingsModule } from '@memberjunction/ng-explorer-settings/user-settings.module';
 import { UserHoldsAuthorization } from '@memberjunction/ng-conversations';
 import { IsOmnibarAvailable, IsOmnibarEnabledForUser, OMNIBAR_USER_SETTING_KEY } from '../omnibar/omnibar-user-setting';
 import { GetOmnibarShortcutLabel } from '../omnibar/omnibar-shortcut';
@@ -55,7 +55,7 @@ type ProfilePanel = 'none' | 'photo' | 'theme';
 @Component({
     selector: 'mj-profile-dialog',
     standalone: true,
-    imports: [CommonModule, ExplorerSettingsModule],
+    imports: [CommonModule, UserSettingsModule],
     template: `
 <div class="mj-profile" [class.mj-profile--panel-open]="ActivePanel !== 'none'" role="document">
     <button class="mj-profile__close" type="button" aria-label="Close" (click)="OnCloseClick()">
@@ -703,11 +703,12 @@ img.mj-profile__avatar { background: var(--mj-bg-surface-card); }
     border-color: var(--mj-brand-primary);
 }
 .mj-profile__btn--primary:hover {
-    background: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 .mj-profile__btn--danger {
-    color: var(--mj-status-error);
+    /* -error-text, not the 500 fill: as text on the surface the fill is 3.76:1 (MJ#3372). */
+    color: var(--mj-status-error-text);
     border-color: color-mix(in srgb, var(--mj-status-error) 30%, var(--mj-border-default));
 }
 .mj-profile__btn--danger:hover {

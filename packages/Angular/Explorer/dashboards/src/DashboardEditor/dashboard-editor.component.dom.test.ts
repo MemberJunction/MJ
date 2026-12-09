@@ -20,9 +20,11 @@ import {
   MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
 import type { MJConfirmOptions } from '@memberjunction/ng-ui-components';
-import { DashboardPartDialogComponent, RemovePartConfirmOptions } from '@memberjunction/ng-dashboard-viewer';
+import { DashboardPartDialogComponent, DashboardPropertiesDialogComponent, PropertyDefaultEditorComponent, RemovePartConfirmOptions } from '@memberjunction/ng-dashboard-viewer';
 import type {
   DashboardConfigChangedEvent,
+  DashboardProperty,
+  DashboardWire,
   DashboardNavRequestEvent,
   DashboardPanel,
   PanelConfig,
@@ -31,8 +33,15 @@ import type {
 } from '@memberjunction/ng-dashboard-viewer';
 import { RenderComponentFixture, CreateFakeProvider, Attr, Capture, Click, HasClass, Query, QueryAll, Text, TypeInto, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { DashboardEditorComponent } from './dashboard-editor.component';
+import { DashboardLayerBarComponent } from './dashboard-layer-bar.component';
 import type { DashboardEditorLoadError } from './dashboard-editor.types';
 import { DashboardViewerFactory } from './dashboard-viewer-factory';
+import { ExpectConsoleLines } from '@memberjunction/ng-test-utils';
+
+/** The lines these tests log on purpose: the refused save the broken-mapping test drives. Any other line fails its test. */
+ExpectConsoleLines({
+  error: [/^Dashboard editor: could not save the dashboard: Part "Members": Input "ChapterID" is mapped from "Gone"/],
+});
 
 /**
  * DOM coverage for <mj-dashboard-editor>, the dashboard header and edit flow made for the dashboard tab and
@@ -188,6 +197,18 @@ function createViewer(initialPanels: DashboardPanel[]) {
     HasUnsavedChanges: false,
     getConfig: () => ({ layout: layoutOf(panels) }),
     GetPartTypes: (): MJDashboardPartTypeEntity[] => partTypes,
+    /** The dashboard's properties and wires, which the part dialog and the Properties dialog read. */
+    Properties: [] as DashboardProperty[],
+    Wires: [] as DashboardWire[],
+    GetDashboardProperties: (): DashboardProperty[] => viewer.Properties,
+    GetWires: (): DashboardWire[] => viewer.Wires,
+    SetPropertiesAndWires: vi.fn(async (properties: DashboardProperty[], wires: DashboardWire[]): Promise<void> => {
+      viewer.Properties = properties;
+      viewer.Wires = wires;
+    }),
+    /** Why the viewer refused its last save, as the real viewer reports a broken mapping or wire. */
+    LastSaveError: null as string | null,
+    GetAllPanels: (): DashboardPanel[] => [...panels],
     GetPanel: (panelId: string): DashboardPanel | null => panels.find((p) => p.id === panelId) ?? null,
     GetPartTypeForPanel: (panelId: string): MJDashboardPartTypeEntity | null => {
       const panel = panels.find((p) => p.id === panelId);
@@ -315,8 +336,8 @@ function editorModule(viewers: ViewerDouble[], capture: CaptureScreenshot = asyn
     favorites,
     create,
     module: {
-      imports: [CommonModule, FormsModule, MJButtonDirective, MJStatBadgeComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, StubLoadingComponent],
-      declarations: [DashboardEditorComponent, DashboardPartDialogComponent],
+      imports: [CommonModule, FormsModule, MJButtonDirective, MJStatBadgeComponent, MJDialogComponent, MJDialogActionsComponent, MJEmptyStateComponent, StubLoadingComponent, DashboardLayerBarComponent],
+      declarations: [DashboardEditorComponent, DashboardPartDialogComponent, DashboardPropertiesDialogComponent, PropertyDefaultEditorComponent],
       providers: [
         { provide: DashboardViewerFactory, useValue: { Create: create } },
         { provide: DashboardFavoritesService, useValue: favorites },
@@ -408,6 +429,17 @@ async function startEditing(fixture: ComponentFixture<DashboardEditorComponent>)
   await settle(fixture);
 }
 
+/**
+ * Clicks Add part to open the Unified Part Gallery and picks a Data & Views part card
+ * (defaulting to View), which routes smoothly into <mj-dashboard-part-dialog Mode="add">.
+ */
+async function openAddPartViaGallery(fixture: ComponentFixture<DashboardEditorComponent>, partType: 'View' | 'Query' | 'Artifact' | 'WebURL' = 'View'): Promise<void> {
+  Click(fixture, ADD_PART);
+  await settle(fixture);
+  Click(fixture, `.gallery-card[data-part-type="${partType}"] .gallery-add-btn`);
+  await settle(fixture);
+}
+
 function emitFromViewer(viewer: ViewerDouble, fixture: ComponentFixture<DashboardEditorComponent>, event: PanelInteractionEvent): void {
   viewer.PanelInteraction.emit(event);
   fixture.detectChanges();
@@ -448,17 +480,17 @@ describe('DashboardEditorComponent header (DOM)', () => {
     await startEditing(fixture);
     expect(Text(fixture, 'mj-stat-badge.dashboard-editor-badge')).toBe('Editing');
     expect(nameField(fixture)).toBe('Revenue Board');
-    expect(QueryAll(fixture, '.dashboard-editor-actions > button').map((b) => b.textContent?.trim())).toEqual(['Add part', 'Save', 'Cancel']);
+    expect(QueryAll(fixture, '.dashboard-editor-actions > button').map((b) => b.textContent?.trim())).toEqual(['Add part', 'Properties', 'Save', 'Cancel']);
     expect(Query(fixture, '.dashboard-editor-actions > .dashboard-editor-divider')).not.toBeNull();
     expect(viewer.IsEditing).toBe(true);
     expect(editing).toEqual([true]);
   });
 
-  it('orders the edit actions Add part, divider, Save (primary, check icon), Cancel (flat)', async () => {
+  it('orders the edit actions Add part, Properties, divider, Save (primary, check icon), Cancel (flat)', async () => {
     const { fixture } = await renderEditor();
     await startEditing(fixture);
     const order = QueryAll(fixture, '.dashboard-editor-actions > *').map((e) => (e.classList.contains('dashboard-editor-divider') ? '|' : e.textContent?.trim()));
-    expect(order).toEqual(['Add part', '|', 'Save', 'Cancel']);
+    expect(order).toEqual(['Add part', 'Properties', '|', 'Save', 'Cancel']);
     expect(HasClass(fixture, SAVE, 'mj-btn--primary')).toBe(true);
     expect(Query(fixture, `${SAVE} i.fa-solid.fa-check`)).not.toBeNull();
     expect(HasClass(fixture, CANCEL, 'mj-btn--flat')).toBe(true);
@@ -715,12 +747,11 @@ describe('DashboardEditorComponent cancel (DOM)', () => {
 });
 
 describe('DashboardEditorComponent parts (DOM)', () => {
-  it('opens the Add part dialog from the header and reports the added part through ConfigChanged', async () => {
+  it('opens the Unified Part Gallery from the header, routes Data & Views into the Add part dialog, and reports the added part through ConfigChanged', async () => {
     const { fixture, editor, viewer } = await renderEditor();
     const changes = Capture(editor.ConfigChanged);
     await startEditing(fixture);
-    Click(fixture, ADD_PART);
-    await settle(fixture);
+    await openAddPartViaGallery(fixture, 'View');
     Click(fixture, FIRST_PART_TYPE);
     await settle(fixture);
     Click(fixture, SUBMIT_PART);
@@ -743,7 +774,7 @@ describe('DashboardEditorComponent parts (DOM)', () => {
     expect(viewer.ConfirmRemovePanel).not.toHaveBeenCalled();
   });
 
-  it("enters edit mode and opens the part dialog when an empty dashboard's Add part is clicked in view mode", async () => {
+  it("enters edit mode and opens the Unified Part Gallery when an empty dashboard's Add part is clicked in view mode", async () => {
     const { fixture, editor, viewer } = await renderEditor({ panels: [] });
     const editing = Capture(editor.EditingChange);
 
@@ -753,6 +784,13 @@ describe('DashboardEditorComponent parts (DOM)', () => {
     expect(editor.IsEditing).toBe(true);
     expect(editing).toEqual([true]);
     expect(viewer.IsEditing).toBe(true);
+    expect(Query(fixture, '.dashboard-editor-gallery')).not.toBeNull();
+    // Matches the 2 configured Data & Views part types ([VIEW_TYPE, QUERY_TYPE]) in the viewer
+    expect(QueryAll(fixture, '.gallery-card[data-part-kind="data-view"]')).toHaveLength(2);
+
+    // Picking a Data & Views card routes cleanly into <mj-dashboard-part-dialog Mode="add">
+    Click(fixture, '.gallery-card[data-part-type="View"] .gallery-add-btn');
+    await settle(fixture);
     expect(Query(fixture, PART_DIALOG)).not.toBeNull();
     expect(partDialog(fixture).Mode).toBe('add');
   });
@@ -775,20 +813,18 @@ describe('DashboardEditorComponent parts (DOM)', () => {
   it('gives the part dialog the Provider of the editor', async () => {
     const { fixture, editor } = await renderEditor();
     await startEditing(fixture);
-    Click(fixture, ADD_PART);
-    await settle(fixture);
+    await openAddPartViaGallery(fixture, 'View');
 
     expect(partDialog(fixture).Provider).toBe(editor.Provider);
   });
 });
 
 describe('DashboardEditorComponent part editing (DOM)', () => {
-  it('opens the Add part dialog from the header and adds the chosen part to the viewer', async () => {
+  it('opens the Unified Part Gallery from the header, routes Data & Views into Add part dialog, and adds the chosen part to the viewer', async () => {
     const { fixture, viewer } = await renderEditor();
     await startEditing(fixture);
 
-    Click(fixture, ADD_PART);
-    await settle(fixture);
+    await openAddPartViaGallery(fixture, 'View');
 
     expect(Query(fixture, `${PART_DIALOG} .part-dialog`)).not.toBeNull();
     expect(tileLabels(fixture)).toEqual(['View', 'Query']);
@@ -803,14 +839,18 @@ describe('DashboardEditorComponent part editing (DOM)', () => {
     expect(Query(fixture, PART_DIALOG)).toBeNull();
   });
 
-  it('opens the Add part dialog when the viewer asks for it from its empty state', async () => {
+  it('opens the Unified Part Gallery when the viewer asks for it from its empty state', async () => {
     const { fixture, viewer } = await renderEditor({ panels: [] });
     await startEditing(fixture);
 
     viewer.OnAddPanelClick();
     await settle(fixture);
 
+    expect(Query(fixture, '.dashboard-editor-gallery')).not.toBeNull();
+    Click(fixture, '.gallery-card[data-part-type="Query"] .gallery-add-btn');
+    await settle(fixture);
     expect(Query(fixture, `${PART_DIALOG} .part-dialog`)).not.toBeNull();
+    expect(tileLabels(fixture, '.part-dialog__type--selected')).toEqual(['Query']);
   });
 
   it('tells the user when the viewer cannot add the part', async () => {
@@ -819,8 +859,7 @@ describe('DashboardEditorComponent part editing (DOM)', () => {
     viewer.AddPanel.mockRejectedValueOnce(new Error('layout not ready'));
     await startEditing(fixture);
 
-    Click(fixture, ADD_PART);
-    await settle(fixture);
+    await openAddPartViaGallery(fixture, 'View');
     Click(fixture, SUBMIT_PART);
     await settle(fixture);
 
@@ -945,8 +984,7 @@ describe('DashboardEditorComponent part editing (DOM)', () => {
   it('closes an open part dialog when a Save runs, and does not show it again in the next edit', async () => {
     const { fixture, editor, viewer } = await renderEditor();
     await startEditing(fixture);
-    Click(fixture, ADD_PART);
-    await settle(fixture);
+    await openAddPartViaGallery(fixture, 'View');
 
     // An agent's confirmed save runs while the dialog is open.
     expect(await editor.Save()).toBeNull();
@@ -982,8 +1020,7 @@ describe('DashboardEditorComponent part editing (DOM)', () => {
   it.each(['Save', 'Cancel'])('offers the part types from the first again after a type was picked and editing ended with %s', async (exit) => {
     const { fixture, editor } = await renderEditor();
     await startEditing(fixture);
-    Click(fixture, ADD_PART);
-    await settle(fixture);
+    await openAddPartViaGallery(fixture, 'View');
     Click(fixture, SECOND_PART_TYPE);
     await settle(fixture);
     expect(tileLabels(fixture, '.part-dialog__type--selected')).toEqual(['Query']);
@@ -996,8 +1033,7 @@ describe('DashboardEditorComponent part editing (DOM)', () => {
     }
     await settle(fixture);
     await startEditing(fixture);
-    Click(fixture, ADD_PART);
-    await settle(fixture);
+    await openAddPartViaGallery(fixture, 'View');
 
     expect(tileLabels(fixture)).toEqual(['View', 'Query']);
     expect(tileLabels(fixture, '.part-dialog__type--selected')).toEqual(['View']);
@@ -2352,5 +2388,50 @@ describe('DashboardEditorComponent slots (DOM)', () => {
 
     expect(Query(fixture, '.dashboard-editor-actions .host-tool')).not.toBeNull();
     expect(Query(fixture, '.dashboard-editor-actions .host-view-action')).toBeNull();
+  });
+});
+
+describe('DashboardEditorComponent properties and wires (DOM)', () => {
+  const PROPERTIES = '.dashboard-editor-properties';
+
+  it('opens the Properties and wires dialog from the header and applies its properties and wires to the viewer', async () => {
+    const { fixture, editor, viewer } = await renderEditor();
+    const changes = Capture(editor.ConfigChanged);
+    await startEditing(fixture);
+    Click(fixture, PROPERTIES);
+    await settle(fixture);
+    await settle(fixture);
+    const dialog = fixture.debugElement.query(By.directive(DashboardPropertiesDialogComponent)).componentInstance as DashboardPropertiesDialogComponent;
+    expect(dialog.Panels.map((p) => p.id)).toEqual(['panel-1']);
+
+    dialog.AddProperty();
+    dialog.Apply();
+    await settle(fixture);
+
+    expect(viewer.SetPropertiesAndWires).toHaveBeenCalledWith([{ Name: 'Property1', Type: 'string' }], []);
+    expect(Query(fixture, 'mj-dashboard-properties-dialog')).toBeNull();
+    expect(changes).toHaveLength(1);
+  });
+
+  it("gives the part dialog the dashboard's properties", async () => {
+    const { fixture, viewer } = await renderEditor();
+    viewer.Properties = [{ Name: 'Chapter', Type: 'uuid' }];
+    await startEditing(fixture);
+    await openAddPartViaGallery(fixture, 'View');
+    const dialog = fixture.debugElement.query(By.directive(DashboardPartDialogComponent)).componentInstance as DashboardPartDialogComponent;
+    expect(dialog.DashboardProperties).toEqual([{ Name: 'Chapter', Type: 'uuid' }]);
+  });
+
+  it("tells the user why the viewer refused the save (a broken mapping or wire) and stays in edit mode", async () => {
+    const { fixture, editor, viewer, notify } = await renderEditor();
+    viewer.save.mockImplementation(async () => {
+      viewer.LastSaveError = 'Part "Members": Input "ChapterID" is mapped from "Gone", which the dashboard doesn\'t have.';
+      return false;
+    });
+    await startEditing(fixture);
+    const result = await editor.Save();
+    expect(result).toContain('"Gone"');
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('"Gone"'), 'error', 5000);
+    expect(editor.IsEditing).toBe(true);
   });
 });

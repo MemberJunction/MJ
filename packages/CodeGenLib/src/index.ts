@@ -41,6 +41,7 @@
 export { InitializeConfig, initializeConfig } from './Config/config'
 export * from './Config/config'
 export * from './Config/db-connection'
+export * from './Config/pg-connection'
 
 // Database exports
 export * from './Database/codeGenDatabaseProvider'
@@ -51,9 +52,13 @@ export * from './Database/providers/postgresql/PostgreSQLCodeGenConnection'
 export * from './Database/dbSchema'
 export * from './Database/manage-metadata'
 export * from './Database/sql_codegen'
+export * from './Database/sqlPassFailures'
 export * from './Database/sql'
 export * from './Database/schema-scope'
 export * from './Database/exclude-tables'
+export * from './Database/reconcileRLSEnforcement'
+export * from './Database/recordAccessTemplateCompiler'
+export * from './Database/recordAccessTriggerCompiler'
 export * from './Config/schema-output'
 export * from './Misc/file-write'
 export * from './Misc/emit-stats'
@@ -63,6 +68,7 @@ export * from './Misc/schema-emit'
 export * from './Misc/entity_subclasses_codegen'
 export * from './Misc/action_subclasses_codegen';
 export * from './Misc/remote_operations_codegen';
+export * from './Misc/typed_query_codegen';
 export * from './Misc/graphql_server_codegen'
 
 // Angular exports

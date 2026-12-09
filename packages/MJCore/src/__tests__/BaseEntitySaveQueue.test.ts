@@ -173,4 +173,157 @@ describe('BaseEntitySaveQueue', () => {
         expect((await q.Flush()).failures).toBe(1);
         expect((await q.Flush()).failures).toBe(0);
     });
+
+    it('forwards saveReturnMode option to Insert, InsertAfter, and Update Save calls', async () => {
+        const q = new BaseEntitySaveQueue({ saveReturnMode: 'datestamps_only' });
+        const observedOptions: { ignoreDirtyState: boolean | undefined; saveReturnMode: string | undefined }[] = [];
+        const createEntity = (id: string): BaseEntity => ({
+            ID: id,
+            EntityInfo: { Name: 'Fake' },
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async (saveOptions?: { IgnoreDirtyState?: boolean; SaveReturnMode?: string }) => {
+                observedOptions.push({
+                    ignoreDirtyState: saveOptions?.IgnoreDirtyState,
+                    saveReturnMode: saveOptions?.SaveReturnMode,
+                });
+                return true;
+            }),
+        } as unknown as BaseEntity);
+
+        const prereq = createEntity('prereq-1');
+        const child = createEntity('child-1');
+        q.Insert(prereq);
+        q.InsertAfter(child, [prereq]);
+        q.Update(child);
+        await q.Flush();
+
+        expect(observedOptions).toEqual([
+            { ignoreDirtyState: false, saveReturnMode: 'datestamps_only' },
+            { ignoreDirtyState: false, saveReturnMode: 'datestamps_only' },
+            { ignoreDirtyState: true, saveReturnMode: 'datestamps_only' },
+        ]);
+    });
+});
+
+describe('BaseEntitySaveQueue.Settled (#6014)', () => {
+    it('lets a caller in another queue wait for a parent INSERT before it inserts a child row', async () => {
+        const order: string[] = [];
+        let releaseParent!: () => void;
+        const parentSaved = new Promise<void>((r) => { releaseParent = r; });
+        const parent = {
+            ID: 'log-1', EntityInfo: { Name: 'MJ: Action Execution Logs' }, LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => { await parentSaved; order.push('parent-landed'); return true; }),
+        } as unknown as BaseEntity;
+        const child = {
+            ID: 'detail-1', EntityInfo: { Name: 'MJ: Process Run Details' }, LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => { order.push('child-insert'); return true; }),
+        } as unknown as BaseEntity;
+
+        const engineQueue = new BaseEntitySaveQueue();   // ActionEngine._logQueue
+        const trackerQueue = new BaseEntitySaveQueue();  // GenericProcessRunTracker.detailQueue
+        engineQueue.Insert(parent);                      // the fire-and-forget 'started' INSERT
+        const parentLanded = engineQueue.Settled(parent); // the new query under test
+
+        setTimeout(releaseParent, 10);                   // the parent INSERT is still in flight
+        await parentLanded;
+        trackerQueue.Insert(child);
+        await Promise.all([engineQueue.Flush(), trackerQueue.Flush()]);
+
+        expect(order).toEqual(['parent-landed', 'child-insert']);
+    });
+});
+
+describe('BaseEntitySaveQueue.InsertWhen (#6045)', () => {
+    it('does not save before `ready` resolves, and Flush waits for the save', async () => {
+        const entity = fakeEntity();
+        const queue = new BaseEntitySaveQueue();
+        let release!: () => void;
+        const ready = new Promise<void>((r) => { release = r; });
+
+        queue.InsertWhen(entity, ready);
+        await new Promise((r) => setTimeout(r, 10));
+        expect(entity.Save).not.toHaveBeenCalled();
+
+        let flushed = false;
+        const flush = queue.Flush().then(() => { flushed = true; });
+        await new Promise((r) => setTimeout(r, 10));
+        expect(flushed).toBe(false);
+
+        release();
+        await flush;
+        expect(entity.Save).toHaveBeenCalledTimes(1);
+        expect(entity.calls).toEqual([{ ignoreDirtyState: undefined }]); // a normal INSERT, not a forced UPDATE
+    });
+
+    it('lets a child row in one queue wait for its parent row in another, without the caller awaiting', async () => {
+        const order: string[] = [];
+        let releaseParent!: () => void;
+        const parentSaved = new Promise<void>((r) => { releaseParent = r; });
+        const parent = {
+            ID: 'log-1', EntityInfo: { Name: 'MJ: Action Execution Logs' }, LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => { await parentSaved; order.push('parent-landed'); return true; }),
+        } as unknown as BaseEntity;
+        const child = {
+            ID: 'detail-1', EntityInfo: { Name: 'MJ: Process Run Details' }, LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => { order.push('child-insert'); return true; }),
+        } as unknown as BaseEntity;
+
+        const engineQueue = new BaseEntitySaveQueue();
+        const trackerQueue = new BaseEntitySaveQueue();
+        engineQueue.Insert(parent);
+        trackerQueue.InsertWhen(child, engineQueue.Settled(parent)); // queued at once, no await
+
+        setTimeout(releaseParent, 10);
+        await trackerQueue.Flush();
+
+        expect(order).toEqual(['parent-landed', 'child-insert']);
+    });
+
+    it('chains Update(..., after) behind dependency pending saves before running applyMutation and Save()', async () => {
+        const order: string[] = [];
+        let releaseSource!: () => void;
+        const sourceGate = new Promise<void>((r) => { releaseSource = r; });
+        const source = {
+            ID: 'step-source', EntityInfo: { Name: 'MJ: AI Agent Run Steps' }, LatestResult: { CompleteMessage: '' },
+            IsSaved: false,
+            Save: vi.fn(async function (this: { IsSaved: boolean }) {
+                await sourceGate;
+                this.IsSaved = true;
+                order.push('source-saved');
+                return true;
+            }),
+        } as unknown as BaseEntity & { IsSaved: boolean };
+        const dependent = {
+            ID: 'step-dep', EntityInfo: { Name: 'MJ: AI Agent Run Steps' }, LatestResult: { CompleteMessage: '' },
+            PayloadAtEnd: null as string | null,
+            PayloadAtEndSourceStepID: null as string | null,
+            Save: vi.fn(async () => {
+                order.push('dependent-save');
+                return true;
+            }),
+        } as unknown as BaseEntity & { PayloadAtEnd: string | null; PayloadAtEndSourceStepID: string | null };
+
+        const queue = new BaseEntitySaveQueue();
+        queue.Insert(source);
+        queue.Insert(dependent);
+        queue.Update(
+            dependent,
+            (e) => {
+                const s = e as typeof dependent;
+                order.push(`mut-sees-saved:${source.IsSaved}`);
+                s.PayloadAtEndSourceStepID = source.IsSaved ? source.ID : null;
+            },
+            source
+        );
+
+        await new Promise((r) => setTimeout(r, 10));
+        expect(order).toContain('dependent-save'); // initial INSERT ran immediately; UPDATE waits for source
+        expect(order).not.toContain('mut-sees-saved:true');
+
+        releaseSource();
+        await queue.Flush();
+
+        expect(order.indexOf('source-saved')).toBeLessThan(order.indexOf('mut-sees-saved:true'));
+        expect(dependent.PayloadAtEndSourceStepID).toBe(source.ID);
+    });
 });

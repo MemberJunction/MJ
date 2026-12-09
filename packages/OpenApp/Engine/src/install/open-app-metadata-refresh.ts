@@ -17,6 +17,7 @@
  */
 
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
+import { AssertPasswordSourceTransport, IsAzureSqlHost } from './migration-runner.js';
 
 export interface RefreshDatabaseConfig {
     Host: string;
@@ -27,6 +28,10 @@ export interface RefreshDatabaseConfig {
     Encrypt?: boolean;
     TrustServerCertificate?: boolean;
     RequestTimeout?: number;
+    /** PostgreSQL TLS options in node-postgres' `ssl` shape; omitted means plain TCP. */
+    SSL?: Record<string, unknown>;
+    /** PostgreSQL token logins only: gives the password when the connection opens. Used instead of `Password`. */
+    PasswordSource?: () => Promise<string>;
 }
 
 const ALWAYS_EXCLUDE_FROM_FIELD_PROCS = ['sys', 'staging'];
@@ -135,7 +140,16 @@ function buildPostgresRefreshSQL(coreSchema: string, appSchema: string, otherEnt
     // PLUS spUpdateExistingEntityFieldsFromSchema so MAX+N / shifted view ordinals
     // get rewritten from the live catalog. Layered outers are restarred first so
     // Sequence heal reads the re-expanded g.* column list.
+    //
+    // Disable nested-loop joins for this refresh batch: on migrations-only PostgreSQL
+    // databases (where `mj codegen` has not run to install the materialized support
+    // objects from CodeGenLib), `spUpdateExistingEntityFieldsFromSchema` joins four
+    // pg_catalog views directly; PG estimates those view scans at rows=1 and picks
+    // nested loops that take 2–5+ minutes per call (hanging IT178 OLS1 on the 300s
+    // budget). Hash/merge joins complete the exact same batch in ~1.7s, and
+    // `RESET enable_nestloop` restores the session setting immediately afterward.
     return [
+        `SET enable_nestloop = off;`,
         `SELECT ${core}."spRebindLayeredOuterViewsInSchema"(${app});`,
         `UPDATE ${core}."EntityField" ef`,
         `   SET "AllowsNull" = (c.is_nullable = 'YES')`,
@@ -153,6 +167,7 @@ function buildPostgresRefreshSQL(coreSchema: string, appSchema: string, otherEnt
         `SELECT * FROM ${core}."spDeleteUnneededEntityFields"(${fieldExcluded});`,
         `SELECT * FROM ${core}."spUpdateExistingEntityFieldsFromSchema"(${fieldExcluded});`,
         `SELECT * FROM ${core}."spSetDefaultColumnWidthWhereNeeded"(${fieldExcluded});`,
+        `RESET enable_nestloop;`,
     ].join('\n');
 }
 
@@ -218,14 +233,17 @@ interface RefreshRunner {
 
 async function openRefreshConnection(platform: DatabasePlatform, database: RefreshDatabaseConfig): Promise<RefreshRunner> {
     if (platform === 'postgresql') {
+        AssertPasswordSourceTransport(database);
         const pgMod = await import('pg');
         const pg = (pgMod as { Client?: typeof pgMod.Client }).Client ? pgMod : (pgMod as unknown as { default: typeof pgMod }).default;
         const client = new pg.Client({
             host: database.Host,
             port: database.Port,
             user: database.User,
-            password: database.Password,
+            password: database.PasswordSource ?? database.Password,
             database: database.Database,
+            // Explicit, so an unset value means plain TCP instead of falling back to PGSSLMODE.
+            ssl: database.SSL ?? false,
         });
         await client.connect();
         return {
@@ -243,7 +261,7 @@ async function openRefreshConnection(platform: DatabasePlatform, database: Refre
     const mssql = (mssqlMod as { ConnectionPool?: typeof mssqlMod.ConnectionPool }).ConnectionPool
         ? mssqlMod
         : (mssqlMod as unknown as { default: typeof mssqlMod }).default;
-    const isAzureSql = database.Host.includes('.database.windows.net');
+    const isAzureSql = IsAzureSqlHost(database.Host);
     const pool = await new mssql.ConnectionPool({
         server: database.Host,
         port: database.Port ?? 1433,

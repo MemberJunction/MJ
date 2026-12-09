@@ -5,7 +5,7 @@ import {
   RunView,
   UserInfo,
 } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
   MJMeetingEntity,
   MJMeetingParticipantEntity,
@@ -13,11 +13,10 @@ import type {
 import {
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
-  LiveKitEgressService,
   LiveKitUserIdentity,
 } from '@memberjunction/livekit-room-server';
 import { SessionManager } from '../../agentSessions/SessionManager.js';
-import { CorrelateRecordingStart } from '../meetingRecordingRegistration.js';
+import { StartMeetingRoomRecording } from '../meetingRecordingStorage.js';
 import {
   MeetingResult,
   StartMeetingResult,
@@ -25,6 +24,7 @@ import {
   UpdateMeetingInput,
   RSVPMeetingInput,
   MeetingParticipantType,
+  MeetingParticipantInput,
 } from './meetingTypes.js';
 import * as defaultHelpers from './meetingHelpers.js';
 
@@ -32,6 +32,39 @@ export type MeetingHelpers = typeof defaultHelpers;
 
 function resolveHelpers(overrides?: Partial<MeetingHelpers>): MeetingHelpers {
   return { ...defaultHelpers, ...overrides };
+}
+
+/**
+ * Indexes a meeting's participants by UserID, AgentID and lower-cased ExternalEmail, and returns a
+ * lookup that finds the participant an update input refers to. When the input matches different
+ * participants on different keys, the one listed first in `existing` wins, as a single
+ * `existing.find` over all three keys would answer.
+ */
+function indexParticipants(
+  existing: MeetingParticipantType[],
+): (input: MeetingParticipantInput) => MeetingParticipantType | undefined {
+  const byUserID = IndexByUUID(existing.filter((e) => e.UserID), (e) => e.UserID);
+  const byAgentID = IndexByUUID(existing.filter((e) => e.AgentID), (e) => e.AgentID);
+  const byEmail = new Map<string, MeetingParticipantType>();
+  const position = new Map<MeetingParticipantType, number>();
+  existing.forEach((e, i) => {
+    position.set(e, i);
+    const email = e.ExternalEmail?.toLowerCase();
+    if (email && !byEmail.has(email)) byEmail.set(email, e);
+  });
+
+  return (input) => {
+    const candidates = [
+      input.UserID ? byUserID.Get(input.UserID) : undefined,
+      input.AgentID ? byAgentID.Get(input.AgentID) : undefined,
+      input.ExternalEmail ? byEmail.get(input.ExternalEmail.toLowerCase()) : undefined,
+    ];
+    let first: MeetingParticipantType | undefined;
+    for (const candidate of candidates) {
+      if (candidate && (!first || (position.get(candidate) ?? 0) < (position.get(first) ?? 0))) first = candidate;
+    }
+    return first;
+  };
 }
 
 export async function ExecuteCreateMeeting(
@@ -235,15 +268,11 @@ export async function ExecuteUpdateMeeting(
     // If participants specified in update, sync participants (upsert by UserID/AgentID/ExternalEmail)
     if (input.Participants !== undefined) {
       const existing = await h.LoadParticipants(meeting.ID, user, provider);
+      const findExisting = indexParticipants(existing);
 
       for (const pInput of input.Participants) {
         const isSelf = pInput.UserID && UUIDsEqual(pInput.UserID, user.ID);
-        const match = existing.find(
-          (e) =>
-            (pInput.UserID && e.UserID && UUIDsEqual(e.UserID, pInput.UserID)) ||
-            (pInput.AgentID && e.AgentID && UUIDsEqual(e.AgentID, pInput.AgentID)) ||
-            (pInput.ExternalEmail && e.ExternalEmail && e.ExternalEmail.toLowerCase() === pInput.ExternalEmail.toLowerCase()),
-        );
+        const match = findExisting(pInput);
 
         if (match) {
           if (!isSelf && pInput.Role) {
@@ -309,7 +338,10 @@ export async function ExecuteUpdateMeeting(
  * Starts a meeting for the `StartMeeting` mutation (`MeetingResolver`): marks it `Live`, ensures its Interaction, starts
  * each agent participant in the room under an agent session created for it, starts an automatic recording, and mints the
  * caller's client token. An agent that fails to start doesn't fail the meeting; the session created for it is closed
- * (`Error`).
+ * (`Error`). When LiveKit is not configured it fails before it writes anything.
+ *
+ * A meeting that is already `Live` is only rejoined: the caller gets a token and nothing else starts. A second host's
+ * join, or a second tab, must not bring a second copy of every agent into the room or start a second recording.
  */
 export async function ExecuteStartMeeting(
   provider: IMetadataProvider,
@@ -332,6 +364,16 @@ export async function ExecuteStartMeeting(
 
     if (meeting.Status === 'Ended' || meeting.Status === 'Cancelled') {
       return { Success: false, ErrorMessage: `Meeting cannot be started because its status is '${meeting.Status}'.` };
+    }
+
+    // Check the LiveKit config before the first write: without it the token mint at the end throws, and a start that
+    // fails there would leave the meeting 'Live', its Interaction created and its agent sessions opened and closed (#7091).
+    const tokenService = new LiveKitTokenService();
+    tokenService.AssertConfigured();
+
+    if (meeting.Status === 'Live') {
+      const liveParticipants = await h.LoadParticipants(meeting.ID, user, provider);
+      return await mintStartMeetingResult(tokenService, meeting, liveParticipants, user, h);
     }
 
     const now = new Date();
@@ -387,9 +429,8 @@ export async function ExecuteStartMeeting(
     // 3. Initiate recording if RecordingPolicy is 'Automatic'
     if (meeting.RecordingPolicy === 'Automatic') {
       try {
-        const egress = await new LiveKitEgressService().StartRoomRecording({ RoomName: meeting.RoomName });
+        const egress = await StartMeetingRoomRecording(meeting.RoomName, user, provider);
         if (egress && egress.EgressID) {
-          void CorrelateRecordingStart(meeting.RoomName, egress.EgressID, user, provider);
           if (interaction) {
             await h.RecordInteractionEvent(interaction.ID, 'RecordingStarted', user, provider, { EgressID: egress.EgressID });
           }
@@ -400,21 +441,30 @@ export async function ExecuteStartMeeting(
     }
 
     // 4. Mint LiveKit client token for the caller
-    const tokenService = new LiveKitTokenService();
-    const identity = LiveKitUserIdentity(user.ID);
-    const mintedToken = await tokenService.MintClientToken(meeting.RoomName, identity, user.Name ?? user.Email);
-
-    return {
-      Success: true,
-      Meeting: h.MapMeetingToType(meeting, participants),
-      RoomName: meeting.RoomName,
-      ClientToken: mintedToken.Token,
-    };
+    return await mintStartMeetingResult(tokenService, meeting, participants, user, h);
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingResolver] StartMeeting exception: ${msg}`);
     return { Success: false, ErrorMessage: msg };
   }
+}
+
+/** Mints the caller's client token for the meeting's room and builds the successful `StartMeeting` result. */
+async function mintStartMeetingResult(
+  tokenService: LiveKitTokenService,
+  meeting: MJMeetingEntity,
+  participants: Awaited<ReturnType<MeetingHelpers['LoadParticipants']>>,
+  user: UserInfo,
+  h: MeetingHelpers,
+): Promise<StartMeetingResult> {
+  const identity = LiveKitUserIdentity(user.ID);
+  const mintedToken = await tokenService.MintClientToken(meeting.RoomName, identity, user.Name ?? user.Email);
+  return {
+    Success: true,
+    Meeting: h.MapMeetingToType(meeting, participants),
+    RoomName: meeting.RoomName,
+    ClientToken: mintedToken.Token,
+  };
 }
 
 export async function ExecuteEndMeeting(

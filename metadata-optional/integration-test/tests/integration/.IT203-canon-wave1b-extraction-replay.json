@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT203 - Canon Wave 1b Model Tier Config and Baseline Replay Parity",
+    "Description": "Deterministic checks (6 checks: W1B_R1-W1B_R5 + W1B_D69_AUDIT_DB) for Canon Factory Run Wave 1b Slice 2 (D57, D59, D49, D69) across SQL Server and PostgreSQL: verifies STRONG ('Canon Extraction Strong'), DRAFT ('Canon Extraction Draft'), and JUDGE ('Canon Extraction Judge' -> distinct non-Google vendor) AI configuration and prompt-model metadata resolution; verifies configuration-only tier indirection without code changes; re-scores committed STRONG and DRAFT model-path baselines (wave1b-model-baseline-strong.json and wave1b-model-baseline-draft.json) against REAL_DOCS_GOLD_CORPUS asserting exact metric parity (Finding 20); verifies >=5-run DRAFT variance & D49 cross-vendor judged precision artifacts; runs labeled SG5 replay checks through GraphStage; and exercises the real-database D69 blind human spot-audit lifecycle via MJ: AI Agent Requests.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 6 Canon Wave 1b Slice 2 tier-config, exact model-baseline re-score parity, labeled replay, and real-DB D69 human spot-audit checks pass deterministically on SQL Server and PostgreSQL without live LLM calls."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave1b-extraction-replay"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "E5165CA4-F831-4726-B7E7-EB22D64588C4"
+  }
+}

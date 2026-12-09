@@ -177,7 +177,8 @@ describe('MessageInputBoxComponent (DOM)', () => {
       expect((query(f, '.send-slot-status-text') as HTMLElement).textContent).toBe('Sage is working');
       const elapsed = query(f, '.send-slot-status-elapsed') as HTMLElement;
       expect(elapsed.getAttribute('aria-hidden')).toBe('true');
-      expect(elapsed.textContent).toContain('41s');
+      expect(elapsed.textContent?.trim()).toBe('41s'); // a pill of its own: no comma joining it to the text
+      expect(line.textContent).not.toContain(',');
     });
 
     it('hides the status line when there is no status text', () => {
@@ -205,5 +206,27 @@ describe('MessageInputBoxComponent (DOM) — action row layout', () => {
     expect(row.querySelector('.attach-buttons')).toBeNull();
     expect(row.children.length).toBe(1);
     expect(row.firstElementChild?.classList.contains('send-button-icon')).toBe(true);
+  });
+
+  it('projects [mjComposerLeft] controls at the start of .composer-actions', () => {
+    @Component({
+      standalone: false,
+      template: `
+        <mj-message-input-box [EnableAttachments]="true">
+          <div mjComposerLeft class="projected-left-slot">Agent &amp; Mode</div>
+        </mj-message-input-box>
+      `,
+    })
+    class HostComponent {}
+
+    const f = renderComponentFixture(HostComponent, {
+      imports: [FormsModule, MentionEditorStub],
+      declarations: [HostComponent, MessageInputBoxComponent],
+    });
+    const row = query(f, '.composer-actions') as HTMLElement;
+    const projected = row.querySelector('.projected-left-slot') as HTMLElement;
+    expect(projected).not.toBeNull();
+    expect(projected.textContent).toContain('Agent & Mode');
+    expect(row.firstElementChild).toBe(projected);
   });
 });

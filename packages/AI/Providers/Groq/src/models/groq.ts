@@ -1,8 +1,8 @@
-import { AIErrorInfo, BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, toClassicChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ErrorAnalyzer, ChatMessage, ChatMessageContentBlock,
-    buildOpenAICompatibleTools, buildOpenAICompatibleToolChoice, buildOpenAICompatibleToolCalls, buildOpenAICompatibleToolResults, extractOpenAICompatibleToolCalls,
-    type RawOpenAICompatibleToolCall } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, toClassicChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ErrorAnalyzer, ChatMessage, ChatMessageContentBlock,
+    CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_TOOL_CALLS, type ChatToolCall, type RawOpenAICompatibleToolCall } from '@memberjunction/ai';
+import { GetToolUseFailedGeneration, ParseFailedGeneration } from './failedGeneration';
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
-import Groq, { APIUserAbortError } from 'groq-sdk';
+import Groq from 'groq-sdk';
 import { ChatCompletion, ChatCompletionCreateParamsNonStreaming, ChatCompletionCreateParamsStreaming, ChatCompletionMessageParam, ChatCompletionContentPart, ChatCompletionChunk } from 'groq-sdk/resources/chat/completions';
 
 /**
@@ -11,15 +11,13 @@ import { ChatCompletion, ChatCompletionCreateParamsNonStreaming, ChatCompletionC
 @RegisterClass(BaseLLM, "GroqLLM")
 export class GroqLLM extends BaseLLM {
     private _client: Groq;
-    /**
-     * Set when the in-flight streaming request was cancelled via ChatParams.cancellationToken.
-     * Reset at the start and end of every streaming request by resetStreamingState().
-     */
-    private streamCancelled: boolean = false;
 
     constructor(apiKey: string) {
         super(apiKey);
-        this._client = new Groq({ apiKey: apiKey });
+        this._client = new Groq({
+            apiKey: apiKey,
+            ...this.BuildTransportClientOptions(),
+        });
     }
 
     /**
@@ -61,92 +59,6 @@ export class GroqLLM extends BaseLLM {
      */
     protected supportsThinkingModels(): boolean {
         return true;
-    }
-
-    /**
-     * Determines whether an error (or the current state of the signal) represents a caller-initiated
-     * cancellation rather than a genuine API failure. Groq's SDK raises APIUserAbortError when the
-     * request options carry a signal that aborts.
-     */
-    private isCancellation(error: unknown, signal?: AbortSignal): boolean {
-        if (signal?.aborted) {
-            return true;
-        }
-        if (error instanceof APIUserAbortError) {
-            return true;
-        }
-        return error instanceof Error && error.name === 'AbortError';
-    }
-
-    /**
-     * Builds the ChatResult returned when a request is cancelled through ChatParams.cancellationToken
-     * (caller abort or AIPromptRunner timeout). Marked Fatal / non-failover so no layer retries a request
-     * the caller explicitly gave up on.
-     */
-    private buildCancelledResult(startTime: Date): ChatResult {
-        const errorInfo: AIErrorInfo = {
-            errorType: 'Unknown',
-            severity: 'Fatal',
-            canFailover: false,
-            providerErrorCode: 'request_cancelled',
-            context: { provider: 'groq', cancelled: true }
-        };
-
-        const result = new ChatResult(false, startTime, new Date());
-        result.statusText = 'cancelled';
-        result.errorMessage = 'Request cancelled via cancellationToken';
-        result.exception = null;
-        result.errorInfo = errorInfo;
-        result.data = {
-            choices: [],
-            usage: new ModelUsage(0, 0)
-        };
-        return result;
-    }
-
-    /**
-     * Wraps the Groq stream so that an abort ends iteration cleanly (flagging the cancellation for
-     * finalizeStreamingResponse) instead of surfacing as a mid-stream exception that the base class
-     * would otherwise swallow and report as a truncated success.
-     */
-    private async *iterateWithCancellation(
-        stream: AsyncIterable<ChatCompletionChunk>,
-        signal?: AbortSignal
-    ): AsyncGenerator<ChatCompletionChunk> {
-        try {
-            for await (const chunk of stream) {
-                if (signal?.aborted) {
-                    this.streamCancelled = true;
-                    return;
-                }
-                yield chunk;
-            }
-            if (signal?.aborted) {
-                this.streamCancelled = true;
-            }
-        } catch (error) {
-            if (this.isCancellation(error, signal)) {
-                this.streamCancelled = true;
-                return;
-            }
-            throw error;
-        }
-    }
-
-    /**
-     * An already-exhausted stream, used when the request was cancelled before it was sent.
-     */
-    private async *emptyStream(): AsyncGenerator<ChatCompletionChunk> {
-        // intentionally yields nothing
-    }
-
-    /**
-     * Clear per-request streaming state. Invoked by the base class at the start and end of every
-     * streaming request.
-     */
-    protected override resetStreamingState(): void {
-        super.resetStreamingState();
-        this.streamCancelled = false;
     }
 
     protected setGroqParamsEffortLevel(groqParams: any, params: ChatParams): void {
@@ -216,12 +128,14 @@ export class GroqLLM extends BaseLLM {
         request: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming,
         params: ChatParams
     ): void {
-        if (!params.tools || params.tools.length === 0) {
+        const tools = this.FormatOpenAICompatibleTools(params);
+        if (!tools) {
             return;
         }
-        request.tools = buildOpenAICompatibleTools(params.tools);
-        if (params.toolChoice !== undefined) {
-            request.tool_choice = buildOpenAICompatibleToolChoice(params.toolChoice);
+        request.tools = tools;
+        const toolChoice = this.FormatOpenAICompatibleToolChoice(params);
+        if (toolChoice !== undefined) {
+            request.tool_choice = toolChoice;
         }
         // Deliberately only when asked — see SupportsTools on the gpt-oss parallel gap.
         if (params.parallelToolCalls !== undefined) {
@@ -236,7 +150,7 @@ export class GroqLLM extends BaseLLM {
             // A tool turn is not one message: it expands into one `tool` message per result, each
             // carrying the id of the call it answers.
             if (msg.role === ChatMessageRole.tool) {
-                groqMessages.push(...buildOpenAICompatibleToolResults(msg, 'Groq provider'));
+                groqMessages.push(...this.FormatOpenAICompatibleToolResults(msg, 'Groq provider'));
                 continue;
             }
 
@@ -246,7 +160,7 @@ export class GroqLLM extends BaseLLM {
                 groqMessages.push(role === 'assistant'
                     // The assistant's own calls must ride along, or the tool results answering
                     // them are orphaned and the request is rejected.
-                    ? { role, content: msg.content, ...(msg.toolCalls?.length ? { tool_calls: buildOpenAICompatibleToolCalls(msg.toolCalls) } : {}) }
+                    ? { role, content: msg.content, ...(msg.toolCalls?.length ? { tool_calls: this.FormatOpenAICompatibleToolCalls(msg.toolCalls) } : {}) }
                     : { role, content: msg.content });
                 continue;
             }
@@ -289,11 +203,6 @@ export class GroqLLM extends BaseLLM {
      */
     protected async nonStreamingChatCompletion(params: ChatParams): Promise<ChatResult> {
         const startTime = new Date();
-
-        // Already cancelled before we even dial out — don't open a socket at all
-        if (params.cancellationToken?.aborted) {
-            return this.buildCancelledResult(startTime);
-        }
 
         // Convert to Groq-compatible message format with proper multimodal support
         const messages = this.convertToGroqMessages(params.messages);
@@ -353,18 +262,7 @@ export class GroqLLM extends BaseLLM {
             console.warn('Groq provider does not support topK parameter, ignoring');
         }
          
-        switch (params.responseFormat) {
-            case 'Any':
-            case 'Text':
-            case 'Markdown':
-                break;
-            case 'JSON':
-                groqParams.response_format = { type: "json_object" };
-                break;
-            case 'ModelSpecific':
-                groqParams.response_format = params.modelSpecificResponseFormat;
-                break;
-        }
+        this.applyResponseFormat(groqParams, params);
 
         // Forward the cancellation token to the Groq SDK's RequestOptions so an abort tears down the
         // underlying HTTP socket rather than merely abandoning this promise.
@@ -372,8 +270,12 @@ export class GroqLLM extends BaseLLM {
         try {
             chatResponse = await this.Client.chat.completions.create(groqParams, { signal: params.cancellationToken });
         } catch (error) {
-            if (this.isCancellation(error, params.cancellationToken)) {
-                return this.buildCancelledResult(startTime);
+            if (this.IsCancellationError(error, params.cancellationToken)) {
+                return this.BuildCancelledChatResult(startTime, { error, signal: params.cancellationToken });
+            }
+            const recovered = this.recoverRejectedToolCalls(error, params, startTime);
+            if (recovered) {
+                return recovered;
             }
             throw error;
         }
@@ -387,8 +289,9 @@ export class GroqLLM extends BaseLLM {
             // Extract thinking content if present using base class helper
             const extracted = this.extractThinkingFromContent(rawMessage);
 
-            const toolCalls = extractOpenAICompatibleToolCalls(
+            const read = this.ParseOpenAICompatibleToolCalls(
                 choice.message?.tool_calls as RawOpenAICompatibleToolCall[] | undefined, 'Groq provider');
+            const toolCalls = read.Calls;
             const res: ChatResultChoice = {
                 message: {
                     role: ChatMessageRole.assistant,
@@ -398,7 +301,8 @@ export class GroqLLM extends BaseLLM {
                 },
                 // Normalize the one value the tool surface defines; the rest passes through
                 // untouched (MJ#4335 tracks normalizing the others).
-                finish_reason: toolCalls ? 'tool_calls' : choice.finish_reason,
+                finish_reason: toolCalls ? 'tool_calls' : read.Malformed ? CHAT_FINISH_REASON_MALFORMED_TOOL_CALL : choice.finish_reason,
+                ...(read.Malformed ? { finishMessage: read.Malformed } : {}),
                 index: choice.index
             };
             return res;
@@ -411,9 +315,11 @@ export class GroqLLM extends BaseLLM {
         // bill cache writes separately, so cacheWriteTokens stays 0.
         const groqUsage = chatResponse.usage as typeof chatResponse.usage & { prompt_tokens_details?: { cached_tokens?: number } };
         const groqCachedTokens = groqUsage.prompt_tokens_details?.cached_tokens ?? 0;
-        const groqNetPromptTokens = Math.max(0, (chatResponse.usage.prompt_tokens ?? 0) - groqCachedTokens);
-        const usage = new ModelUsage(groqNetPromptTokens, chatResponse.usage.completion_tokens);
-        usage.cacheReadTokens = groqCachedTokens;
+        const usage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: chatResponse.usage.prompt_tokens ?? 0,
+            completionTokens: chatResponse.usage.completion_tokens,
+            cacheReadTokens: groqCachedTokens,
+        });
         // Convert from seconds to milliseconds and truncate to integer.
         // Groq returns sub-second precision (e.g. 0.07161... s) which becomes
         // 71.610... ms after the multiply — those fractional ms reach
@@ -462,19 +368,67 @@ export class GroqLLM extends BaseLLM {
     }
     
     /**
+     * Turns Groq's `tool_use_failed` rejection back into the tool call the model made (#5847).
+     *
+     * Groq checks tool arguments against the declared schema before answering and refuses a call
+     * whose types do not match — a boolean sent as the string "true", say — although MJ's argument
+     * coercion would accept it. The rejection's `failed_generation` still holds the call, so this
+     * returns it as an ordinary tool-call result flagged {@link ChatResult.ToolCallsRecovered}.
+     *
+     * Recovery happens only when every parsed call names a tool this request declared; anything
+     * else (no tools, an unparseable generation, a call to `json` or another undeclared name)
+     * returns undefined and the caller rethrows as before.
+     */
+    private recoverRejectedToolCalls(error: unknown, params: ChatParams, startTime: Date): ChatResult | undefined {
+        const declared = new Set((params.tools ?? []).map((t) => t.name));
+        if (declared.size === 0) {
+            return undefined;
+        }
+        const generation = GetToolUseFailedGeneration(error);
+        if (generation === undefined) {
+            return undefined;
+        }
+        const parsed = ParseFailedGeneration(generation);
+        if (parsed.length === 0 || parsed.some((c) => !declared.has(c.Name))) {
+            return undefined;
+        }
+        const toolCalls: ChatToolCall[] = parsed.map((c, i) => ({
+            id: `call_recovered_${startTime.getTime()}_${i}`,
+            name: c.Name,
+            arguments: c.Arguments
+        }));
+        console.warn(`Groq provider: recovered ${toolCalls.length} tool call(s) (${toolCalls.map((c) => c.name).join(', ')}) ` +
+            'from a tool_use_failed rejection; their arguments are passed on for coercion.');
+        const endTime = new Date();
+        const result = {
+            success: true,
+            statusText: 'OK',
+            startTime,
+            endTime,
+            timeElapsed: endTime.getTime() - startTime.getTime(),
+            data: {
+                choices: [{
+                    message: { role: ChatMessageRole.assistant, content: '', toolCalls },
+                    finish_reason: CHAT_FINISH_REASON_TOOL_CALLS,
+                    index: 0
+                }],
+                // The rejection reports no usage; the attempt is billed but not counted here.
+                usage: new ModelUsage(0, 0)
+            },
+            errorMessage: '',
+            exception: null,
+            ToolCallsRecovered: true
+        } as ChatResult;
+        return result;
+    }
+
+    /**
      * Create a streaming request for Groq
      */
     protected async createStreamingRequest(params: ChatParams): Promise<AsyncIterable<ChatCompletionChunk>> {
         // Initialize streaming state for thinking extraction if supported
         if (this.supportsThinkingModels()) {
             this.initializeThinkingStreamState();
-        }
-
-        // Already cancelled before we dial out — hand back an empty stream; finalizeStreamingResponse
-        // will report the cancellation.
-        if (params.cancellationToken?.aborted) {
-            this.streamCancelled = true;
-            return this.emptyStream();
         }
 
         // Convert to Groq-compatible message format with proper multimodal support
@@ -522,20 +476,42 @@ export class GroqLLM extends BaseLLM {
             console.warn('Groq provider does not support topK parameter, ignoring');
         }
         
-        // Set response format if specified
-        switch (params.responseFormat) {
-            case 'JSON':
-                groqParams.response_format = { type: "json_object" };
-                break;
-            case 'ModelSpecific':
-                groqParams.response_format = params.modelSpecificResponseFormat;
-                break;
-        }
+        // Set response format if specified (omitted when tools are declared)
+        this.applyResponseFormat(groqParams, params);
         
-        // Forward the cancellation token so an abort closes the streaming socket, and wrap the stream
-        // so the abort is reported as a cancellation rather than a truncated success.
-        const stream = await this.Client.chat.completions.create(groqParams, { signal: params.cancellationToken });
-        return this.iterateWithCancellation(stream, params.cancellationToken);
+        // Forward the cancellation token so an abort closes the streaming socket; BaseLLM reports the
+        // aborted stream as cancelled.
+        return this.Client.chat.completions.create(groqParams, { signal: params.cancellationToken });
+    }
+
+    /**
+     * Applies `response_format` unless native tools are declared on the same request.
+     *
+     * Groq rejects combining `response_format` with `tools` with HTTP 400 across hosted models.
+     * Tools win — mirroring `CerebrasLLM` and `GeminiLLM` — so prompts that inherit `ResponseFormat='JSON'`
+     * alongside native tool declarations do not fail on Groq.
+     */
+    protected applyResponseFormat(
+        request: ChatCompletionCreateParamsNonStreaming | ChatCompletionCreateParamsStreaming,
+        params: ChatParams
+    ): void {
+        const format = params.responseFormat;
+        if (format !== 'JSON' && format !== 'ModelSpecific') {
+            return;
+        }
+        const hasTools = (request as unknown as Record<string, unknown>).tools !== undefined
+            || (params.tools != null && params.tools.length > 0);
+        if (hasTools) {
+            console.warn(
+                `GroqLLM: dropping response_format ('${format}') from the request to ` +
+                `'${params.model}' because it declares tools — Groq rejects combining ` +
+                `response_format with tools.`
+            );
+            return;
+        }
+        request.response_format = format === 'JSON'
+            ? { type: 'json_object' }
+            : params.modelSpecificResponseFormat;
     }
 
     /**
@@ -582,12 +558,6 @@ export class GroqLLM extends BaseLLM {
         lastChunk: any | null | undefined,
         usage: any | null | undefined
     ): ChatResult {
-        // If the stream was aborted via the cancellation token, report a cancellation instead of
-        // presenting whatever partial content we managed to accumulate as a successful response.
-        if (this.streamCancelled) {
-            return this.buildCancelledResult(new Date());
-        }
-
         // Extract finish reason from last chunk if available
         let finishReason = 'stop';
         if (lastChunk?.choices && lastChunk.choices.length > 0 && lastChunk.choices[0].finish_reason) {

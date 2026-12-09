@@ -1,7 +1,7 @@
 /* ==============================================
    Permission Dialog - MJ Design System
    Using MJ design tokens from _tokens.scss
-   Pure Modal (No Kendo UI)
+   Pure Modal
    ============================================== */
 
 /* Modal Backdrop */
@@ -574,11 +574,13 @@
 }
 
 .modal-footer .btn.btn-secondary:active:not(:disabled) {
-  background: var(--mj-color-brand-700);
-  border-color: var(--mj-color-brand-700);
+  /* A keyboard press has no :hover, so the label must be set here too, not inherited. */
+  color: var(--mj-brand-on-primary);
+  background: var(--mj-brand-primary-active);
+  border-color: var(--mj-brand-primary-active);
 }
 
-/* Primary Button - Dark, lightens on hover */
+/* Primary Button - hover/press use the paired brand state fills, which carry --mj-brand-on-primary in both themes */
 .modal-footer .btn.btn-primary {
   background: var(--mj-brand-primary);
   color: var(--mj-brand-on-primary);
@@ -586,13 +588,13 @@
 }
 
 .modal-footer .btn.btn-primary:hover:not(:disabled) {
-  background: var(--mj-color-brand-350);
+  background: var(--mj-brand-primary-hover);
   box-shadow: var(--mj-shadow-md);
   transform: translateY(-1px);
 }
 
 .modal-footer .btn.btn-primary:active:not(:disabled) {
-  background: var(--mj-color-brand-300);
+  background: var(--mj-brand-primary-active);
   transform: scale(0.98);
 }
 

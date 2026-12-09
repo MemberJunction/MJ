@@ -41,7 +41,7 @@
     position: relative;
 }
 .gc-splitter:hover { background: var(--mj-brand-primary); }
-.gc-splitter:active { background: color-mix(in srgb, var(--mj-brand-primary) 80%, black); }
+.gc-splitter:active { background: var(--mj-brand-primary-active); }
 .gc-splitter--vert {
     width: 4px;
     cursor: col-resize;
@@ -526,12 +526,12 @@
 .gc-schema-kind--active {
     background: var(--mj-brand-primary);
     border-color: var(--mj-brand-primary);
-    color: white;
+    color: var(--mj-brand-on-primary);
 }
 .gc-schema-kind--active span {
     background: rgba(255, 255, 255, 0.25);
     border-color: transparent;
-    color: white;
+    color: var(--mj-brand-on-primary);
 }
 
 .gc-schema-state {
@@ -818,7 +818,7 @@ mj-code-editor.gc-editor--vars ::ng-deep .cm-editor {
 }
 .gc-run-btn {
     background: var(--mj-brand-primary);
-    color: white;
+    color: var(--mj-brand-on-primary);
     border: 1px solid var(--mj-brand-primary);
     padding: 8px 18px;
     border-radius: 8px;
@@ -833,8 +833,8 @@ mj-code-editor.gc-editor--vars ::ng-deep .cm-editor {
     transition: background 0.15s, transform 0.1s;
 }
 .gc-run-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 .gc-run-btn:active:not(:disabled) { transform: scale(0.98); }
 .gc-run-btn:disabled {

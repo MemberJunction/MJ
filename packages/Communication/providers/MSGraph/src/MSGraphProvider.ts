@@ -10,10 +10,31 @@ import {
     GetEventsParams,
     GetEventsResult,
     GetEventsEvent,
+    GetFreeBusyParams,
+    GetFreeBusyResult,
+    FreeBusyScheduleSlot,
+    FindMeetingTimesParams,
+    FindMeetingTimesResult,
+    MeetingTimeSuggestion,
+    CreateCalendarEventParams,
+    CreateCalendarEventResult,
+    UpdateCalendarEventParams,
+    UpdateCalendarEventResult,
+    RespondToCalendarEventParams,
+    RespondToCalendarEventResult,
+    CancelCalendarEventParams,
+    CancelCalendarEventResult,
+    VerifyMailboxAccessParams,
+    VerifyMailboxAccessResult,
     GetMessagesParams,
     GetMessagesResult,
     GetSingleMessageParams,
     GetSingleMessageResult,
+    BatchMessageOperationFailure,
+    CommunicationStructuredError,
+    CreateFolderParams,
+    CreateFolderResult,
+    DEFAULT_MAILBOX_BATCH_CONCURRENCY,
     DeleteMessageParams,
     DeleteMessageResult,
     MoveMessageParams,
@@ -24,6 +45,9 @@ import {
     MarkAsReadResult,
     ArchiveMessageParams,
     ArchiveMessageResult,
+    NormalizeProviderError,
+    ResolveBatchMessageIDs,
+    RunBoundedConcurrency,
     SearchMessagesParams,
     SearchMessagesResult,
     ListAttachmentsParams,
@@ -49,17 +73,29 @@ import {
     WebhookNotificationInput,
     ParseNotificationResult,
     NormalizedNotification,
-    BaseMessageResult
+    BaseMessageResult,
+    CalendarEventChange,
+    CalendarEventResult,
+    CalendarTarget,
+    CalendarTargetError,
+    CalendarUpdateError,
+    CancelEventParams,
+    CreateEventParams,
+    GetEventParams,
+    SyncEventsParams,
+    SyncEventsResult,
+    UpdateEventParams
 } from "@memberjunction/communication-types";
 import { Client } from '@microsoft/microsoft-graph-client';
 import { ClientSecretCredential } from '@azure/identity';
 import { TokenCredentialAuthenticationProvider } from "@microsoft/microsoft-graph-client/authProviders/azureTokenCredentials/index.js";
-import { Message } from "@microsoft/microsoft-graph-types";
+import { Message, Event as GraphEvent } from "@microsoft/microsoft-graph-types";
 import { RegisterClass, MJLruCache } from "@memberjunction/global";
 import { LogError, LogStatus } from "@memberjunction/core";
 import { compile, compiledFunction } from 'html-to-text';
 import * as Auth from "./auth";
 import * as Config from "./config";
+import { BuildGraphEventBody, GraphDeltaPage, GraphInstant, ToCalendarChange, ToCalendarEvent } from "./calendar";
 
 /**
  * Credentials for Microsoft Graph (Azure AD) email provider.
@@ -114,6 +150,36 @@ export interface MSGraphCredentials extends ProviderCredentialsBase {
      * Can also be overridden via message.From.
      */
     accountEmail?: string;
+
+    /**
+     * A bearer token the caller already holds: a delegated user token, or an app token from
+     * another registration (the realtime bridge passes its Teams bot token). When set it is used
+     * as is and tenantId/clientId/clientSecret are not needed. It is never cached here, so the
+     * caller refreshes it. Graph checks its scopes per call: calendar writes need Calendars.ReadWrite.
+     */
+    accessToken?: string;
+
+    /**
+     * Per-user delegated OAuth access token obtained on behalf of the signed-in user.
+     * When set, Graph requests authenticate with this static Bearer token (no `ClientSecretCredential`
+     * required) and target `/v1.0/me/...` instead of `/v1.0/users/{mailbox}/...`.
+     */
+    delegatedAccessToken?: string;
+
+    /**
+     * When true alongside `accessToken`, routes Graph requests to `/v1.0/me/...` instead of
+     * `/v1.0/users/{mailbox}/...`. Always true when `delegatedAccessToken` is supplied; when
+     * only `accessToken` is supplied (such as a bot/service token), defaults to `false` unless
+     * explicitly set to `true`.
+     */
+    useDelegatedMeEndpoint?: boolean;
+
+    /**
+     * Explicit opt-in required to execute outbound send operations (`SendSingleMessage`,
+     * `ReplyToMessage`, `ForwardMessage`) when authenticating with a per-user delegated token.
+     * Defaults to `false` so read/draft scopes cannot trigger unintended sends.
+     */
+    allowDelegatedSend?: boolean;
 }
 
 /**
@@ -133,6 +199,14 @@ interface ResolvedMSGraphCredentials {
     clientId: string;
     clientSecret: string;
     accountEmail?: string;
+    /** Set only when the caller supplied a token; the three fields above are then empty and unused. */
+    accessToken?: string;
+    /** When true, user-scoped Graph paths target `/v1.0/me/...` instead of `/v1.0/users/{mailbox}/...`. */
+    useDelegatedMeEndpoint?: boolean;
+    /** True when the caller explicitly requested delegated `/me` routing (e.g. `delegatedAccessToken`). */
+    isExplicitDelegatedToken?: boolean;
+    /** Explicit opt-in required before delegated tokens may call send/reply/forward. */
+    allowDelegatedSend?: boolean;
 }
 
 /**
@@ -151,6 +225,49 @@ function ODataInstant(when: Date): string {
 }
 
 const MSGRAPH_MAX_SUBSCRIPTION_MINUTES = 4230;
+
+/** A guard against a misbehaving delta stream, not a real limit: a calendar view rarely spans more than a few pages. */
+const MSGRAPH_MAX_DELTA_PAGES = 1000;
+
+/** Max pages walked when enumerating mailbox folders via @odata.nextLink to guard against cyclic responses. */
+const MSGRAPH_MAX_FOLDER_PAGES = 50;
+
+/** Max child-folder nesting depth walked when indexing a mailbox folder tree to prevent runaway recursion. */
+const MSGRAPH_MAX_FOLDER_DEPTH = 10;
+
+/** Default page size requested per Graph /mailFolders or /childFolders call (Graph default is only 10). */
+const MSGRAPH_FOLDER_PAGE_SIZE = 100;
+
+/** Short TTL (5 minutes) for cached mailbox folder indexes so newly created folders become visible quickly. */
+const MSGRAPH_FOLDER_CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Normalized metadata for a single Graph mail folder in the per-mailbox folder index. */
+interface CachedGraphFolder {
+    id: string;
+    displayName: string;
+    parentFolderId?: string;
+    fullPath: string;
+}
+
+/** Indexed view of a mailbox's folder hierarchy (top-level and nested child folders). */
+interface MailboxFolderIndex {
+    folders: CachedGraphFolder[];
+    byId: Map<string, CachedGraphFolder>;
+    byPathLower: Map<string, CachedGraphFolder>;
+    byDisplayNameLower: Map<string, CachedGraphFolder[]>;
+}
+
+/** Outcome of resolving GetMessages IncludeFolders / ExcludeFolders against a mailbox. */
+interface ResolvedFolderFilterPlan {
+    messagesPath: string;
+    odataClauses: string[];
+    includeApplied: boolean;
+    excludeApplied: boolean;
+    effectiveIncludeIds: string[];
+    shortCircuitEmpty: boolean;
+    errorMessage?: string;
+    folderIndex: MailboxFolderIndex | null;
+}
 
 /** Options carried in {@link CreateSubscriptionParams.ContextData} for MS Graph. */
 type MSGraphSubscriptionContext = {
@@ -195,11 +312,11 @@ type MSGraphSubscriptionContext = {
 @RegisterClass(BaseCommunicationProvider, 'Microsoft Graph')
 export class MSGraphProvider extends BaseCommunicationProvider {
     /**
-     * Graph filters both of these server-side, so neither is emulated here — `receivedDateTime`
-     * comparisons and `isRead` are ordinary `$filter` clauses.
+     * Graph filters all three server-side, so none are emulated here — `receivedDateTime`,
+     * `isRead`, and `parentFolderId` (or `/mailFolders/{id}/messages`) are native Graph operations.
      */
     public override get MessageRetrieval(): MessageRetrievalCapabilities {
-        return { FilterByReceivedDate: true, FilterByUnread: true };
+        return { FilterByReceivedDate: true, FilterByUnread: true, FilterByFolder: true };
     }
 
     private hTMLConverter: compiledFunction;
@@ -212,6 +329,15 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     private clientCache: MJLruCache<string, Client> = new MJLruCache<string, Client>({
         maxSize: 100,
         ttlMs: 60 * 60 * 1000,
+    });
+
+    /**
+     * Short-lived cache of mailbox folder trees keyed by tenant + mailbox (skipped for
+     * per-request delegated tokens so separate users on `/me` never collide).
+     */
+    private folderIndexCache: MJLruCache<string, MailboxFolderIndex> = new MJLruCache<string, MailboxFolderIndex>({
+        maxSize: 100,
+        ttlMs: MSGRAPH_FOLDER_CACHE_TTL_MS,
     });
 
     constructor() {
@@ -227,6 +353,29 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      */
     private resolveCredentials(credentials?: MSGraphCredentials): ResolvedMSGraphCredentials {
         const disableFallback = credentials?.disableEnvironmentFallback ?? false;
+        const delegatedToken = credentials?.delegatedAccessToken?.trim();
+        const explicitAccessToken = credentials?.accessToken?.trim();
+        const accessToken = delegatedToken || explicitAccessToken;
+        if (accessToken) {
+            // Security: per-user delegated tokens MUST always lock to /v1.0/me and never
+            // inherit environment AZURE_ACCOUNT_EMAIL or allow useDelegatedMeEndpoint=false overrides,
+            // while plain caller-supplied accessToken retains /v1.0/users/{mailbox} unless opted in.
+            const useDelegatedMeEndpoint = delegatedToken ? true : (credentials?.useDelegatedMeEndpoint === true);
+            const isExplicitDelegatedToken = Boolean(delegatedToken || credentials?.useDelegatedMeEndpoint === true);
+            const accountEmail = delegatedToken
+                ? (credentials?.accountEmail?.trim() || undefined)
+                : resolveCredentialValue(credentials?.accountEmail, Config.AZURE_ACCOUNT_EMAIL, disableFallback);
+            return {
+                tenantId: '',
+                clientId: '',
+                clientSecret: '',
+                accountEmail,
+                accessToken,
+                useDelegatedMeEndpoint,
+                isExplicitDelegatedToken,
+                allowDelegatedSend: Boolean(credentials?.allowDelegatedSend)
+            };
+        }
 
         const tenantId = resolveCredentialValue(credentials?.tenantId, Config.AZURE_TENANT_ID, disableFallback);
         const clientId = resolveCredentialValue(credentials?.clientId, Config.AZURE_CLIENT_ID, disableFallback);
@@ -267,6 +416,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         for (const candidate of [...preferred, creds.accountEmail]) {
             if (candidate && candidate.trim() !== '') return candidate.trim();
         }
+        if (creds.useDelegatedMeEndpoint) {
+            return 'me';
+        }
         throw new Error(
             `Microsoft Graph: ${operation} needs a mailbox and none was supplied. Pass one on the ` +
                 `request, or set accountEmail on the credential (or AZURE_ACCOUNT_EMAIL) as a default.`
@@ -278,6 +430,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * Uses cached client if credentials match environment (default case).
      */
     private getGraphClient(creds: ResolvedMSGraphCredentials): Client {
+        // A caller-supplied token wins, and is checked first so it can never fall into the env branch
+        // below. Not cached: the token expires and the caller refreshes it, and a client is cheap.
+        if (creds.accessToken) {
+            const token = creds.accessToken;
+            return Client.initWithMiddleware({ authProvider: { getAccessToken: async () => token } });
+        }
+
         // Check if using environment credentials (can use shared client)
         const isEnvCredentials =
             creds.tenantId === Config.AZURE_TENANT_ID &&
@@ -312,10 +471,42 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Gets the API URI for Graph API calls.
+     * Gets the API URI for Graph API calls (`/v1.0/users`).
      */
     private getApiUri(): string {
         return Auth.ApiConfig.uri;
+    }
+
+    /**
+     * Gets the delegated `/v1.0/me` base URI for per-user OAuth calls.
+     */
+    private getMeApiUri(): string {
+        return `${Config.AZURE_GRAPH_ENDPOINT}/v1.0/me`;
+    }
+
+    /**
+     * Resolves the Graph user resource root: `/v1.0/me` for per-user delegated tokens,
+     * or `/v1.0/users/{mailbox}` for application / client-credentials calls.
+     */
+    private getUserBaseUri(creds: ResolvedMSGraphCredentials, mailbox?: string): string {
+        if (creds.useDelegatedMeEndpoint) {
+            return this.getMeApiUri();
+        }
+        return `${this.getApiUri()}/${encodeURIComponent(mailbox ?? '')}`;
+    }
+
+    /** Validates a Graph resource ID segment without percent-encoding characters valid inside OData literals (e.g. trailing `=`). */
+    private validateSafeGraphSegment(rawSegment: string | undefined, label: string): string {
+        const value = (rawSegment ?? '').trim();
+        if (!value || value.includes('..') || /[/\\?#]/.test(value)) {
+            throw new Error(`Microsoft Graph: Invalid ${label} path segment.`);
+        }
+        return value;
+    }
+
+    /** Validates and encodes a Graph resource ID segment, rejecting path-traversal and query/fragment smuggling. */
+    private encodeSafeGraphSegment(rawSegment: string | undefined, label: string): string {
+        return encodeURIComponent(this.validateSafeGraphSegment(rawSegment, label));
     }
 
     /**
@@ -324,6 +515,52 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      */
     private extractRecipientAddresses(recipients: Message['toRecipients']): string[] {
         return recipients?.map((recipient) => recipient.emailAddress?.address || '').filter((address) => address.length > 0) || [];
+    }
+
+    /** Sent Items folder ID per mailbox, looked up once per provider instance. */
+    private readonly sentItemsFolderIds = new Map<string, string | null>();
+
+    /**
+     * The ID of a mailbox's Sent Items folder, or null when it cannot be read. Graph returns a
+     * message's folder as an opaque `parentFolderId`, so the well-known folder is resolved once.
+     */
+    private async getSentItemsFolderId(client: Client, mailbox: string, creds?: ResolvedMSGraphCredentials): Promise<string | null> {
+        const useCache = !creds?.useDelegatedMeEndpoint && !creds?.accessToken;
+        const key = mailbox.toLowerCase();
+        if (useCache && this.sentItemsFolderIds.has(key)) {
+            return this.sentItemsFolderIds.get(key) ?? null;
+        }
+        let id: string | null = null;
+        try {
+            const baseUri = creds ? this.getUserBaseUri(creds, mailbox) : `${this.getApiUri()}/${encodeURIComponent(mailbox)}`;
+            const folder = await client.api(`${baseUri}/mailFolders/sentitems`).get();
+            id = typeof folder?.id === 'string' ? folder.id : null;
+        } catch (ex) {
+            LogError(`MS Graph: could not read the Sent Items folder of ${mailbox}; message direction uses sender only`, undefined, ex);
+        }
+        if (useCache) {
+            this.sentItemsFolderIds.set(key, id);
+        }
+        return id;
+    }
+
+    /**
+     * #5811 — `Outbound` when the message sits in the mailbox's Sent Items, or when the mailbox being
+     * read is its `sender` or `from` (mail sent on someone's behalf has from = that person,
+     * sender = this mailbox); otherwise `Inbound`.
+     */
+    private messageDirection(message: Message, mailbox: string, sentItemsFolderId: string | null): 'Inbound' | 'Outbound' {
+        const own = mailbox.toLowerCase();
+        if (sentItemsFolderId && message.parentFolderId === sentItemsFolderId) return 'Outbound';
+        const sender = message.sender?.emailAddress?.address?.toLowerCase();
+        const from = message.from?.emailAddress?.address?.toLowerCase();
+        return sender === own || from === own ? 'Outbound' : 'Inbound';
+    }
+
+    /** The Sent Items folder ID, fetched only when some message's direction is not already settled by its sender. */
+    private async sentItemsFolderIdIfNeeded(client: Client, mailbox: string, messages: Message[], creds?: ResolvedMSGraphCredentials): Promise<string | null> {
+        const undecided = messages.some((m) => m.parentFolderId && this.messageDirection(m, mailbox, null) === 'Inbound');
+        return undecided ? this.getSentItemsFolderId(client, mailbox, creds) : null;
     }
 
     /**
@@ -338,6 +575,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         try {
             // Resolve credentials
             const creds = this.resolveCredentials(credentials);
+            if (creds.isExplicitDelegatedToken && !creds.allowDelegatedSend) {
+                return {
+                    Message: message,
+                    Success: false,
+                    Error: 'Delegated OAuth credentials require explicit allowDelegatedSend=true to send messages.'
+                };
+            }
             const client = this.getGraphClient(creds);
 
             // Smart selection: use message.From if provided and different from resolved accountEmail
@@ -389,8 +633,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 }));
             }
 
-            // Use email address directly in API path instead of looking up user ID
-            const sendMessagePath: string = `${this.getApiUri()}/${encodeURIComponent(senderEmail)}/sendMail`;
+            // Use /me for per-user delegated tokens, or /users/{email} for app credentials
+            const sendMessagePath: string = `${this.getUserBaseUri(creds, senderEmail)}/sendMail`;
 
             // DRY RUN: full pipeline ran (credential resolution/validation, sender selection,
             // complete Graph sendMail payload + headers + API path construction above) — stop at
@@ -434,6 +678,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     ): Promise<ReplyToMessageResult> {
         try {
             const creds = this.resolveCredentials(credentials);
+            if (creds.isExplicitDelegatedToken && !creds.allowDelegatedSend) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Delegated OAuth credentials require explicit allowDelegatedSend=true to reply to messages.'
+                };
+            }
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
             const client = this.getGraphClient(creds);
 
             const reply: Record<string, unknown> = {
@@ -465,7 +716,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // the environment source for. Reply was therefore unreachable on exactly the stored
             // credential the mailbox rework exists to support.
             const mailbox = this.resolveMailbox('ReplyToMessage', creds, params.ContextData?.Email as string);
-            const sendMessagePath: string = `${this.getApiUri()}/${encodeURIComponent(mailbox)}/messages/${params.MessageID}/reply`;
+            const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${safeMessageId}/reply`;
             const result = await client.api(sendMessagePath).post(reply);
 
             return {
@@ -486,6 +737,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * Retrieves email messages from a mailbox via MS Graph.
      *
      * @requires MS Graph Scope: Mail.Read (Application), or Mail.ReadWrite if using ContextData.MarkAsRead option
+     *
+     * `ContextData.Filter` narrows the request alongside the other filters; `ContextData.Expand` is sent
+     * as `$expand` (for example `singleValueExtendedProperties($filter=id eq 'String 0x1042')`).
      */
     public async GetMessages(
         params: GetMessagesParams<Record<string, unknown>>,
@@ -498,8 +752,36 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const emailToUse = this.resolveMailbox('GetMessages', creds, params.Identifier, (contextData?.Email as string));
 
         const top: number = params.NumMessages;
-        const applied: AppliedMessageFilters = { ReceivedAfter: false, ReceivedBefore: false, UnreadOnly: false };
+        const applied: AppliedMessageFilters = {
+            ReceivedAfter: false,
+            ReceivedBefore: false,
+            UnreadOnly: false,
+            IncludeFolders: false,
+            ExcludeFolders: false,
+        };
         const clauses: string[] = [];
+
+        // Use /me for per-user delegated tokens, or /users/{email} for app credentials
+        const userBaseUri: string = this.getUserBaseUri(creds, emailToUse);
+
+        const folderPlan = await this.buildFolderFilterPlan(
+            client,
+            userBaseUri,
+            creds,
+            emailToUse,
+            params.IncludeFolders,
+            params.ExcludeFolders
+        );
+        if (folderPlan.errorMessage) {
+            return {
+                Success: false,
+                Messages: [],
+                ErrorMessage: folderPlan.errorMessage,
+                AppliedFilters: applied,
+            };
+        }
+        applied.IncludeFolders = folderPlan.includeApplied;
+        applied.ExcludeFolders = folderPlan.excludeApplied;
 
         if (params.UnreadOnly) {
             clauses.push("(isRead eq false)");
@@ -516,6 +798,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             applied.ReceivedBefore = true;
         }
 
+        if (folderPlan.shortCircuitEmpty) {
+            return {
+                Success: true,
+                Messages: [],
+                AppliedFilters: applied,
+            };
+        }
+
+        clauses.push(...folderPlan.odataClauses);
+
         // COMPOSED, not assigned. This branch used to overwrite `filter` outright, so a caller that
         // passed UnreadOnly together with a ContextData.Filter silently lost the UnreadOnly clause
         // and got read mail back. Anything the caller supplies here now narrows alongside the rest.
@@ -524,11 +816,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         }
 
         const filter: string = CombineFilterClauses(clauses, " and ");
-
-        // Use email address directly in API path
-        const messagesPath: string = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages`;
-        const response = await client.api(messagesPath)
-            .filter(filter).top(top).get();
+        const messagesPath: string = folderPlan.messagesPath;
+        // ContextData.Expand is an OData $expand, passed through as given. Activity Sync uses it to read
+        // the reply headers and sensitivity as singleValueExtendedProperties in the same request,
+        // instead of one more call per message. Absent or blank, the request is exactly as before.
+        let request = client.api(messagesPath).filter(filter).top(top);
+        const expand = typeof contextData?.Expand === 'string' ? contextData.Expand.trim() : '';
+        if (expand) {
+            request = request.expand(expand);
+        }
+        const response = await request.get();
 
         if (!response) {
             return {
@@ -553,15 +850,20 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         // and then apply that in the mapped message below.
         if (params.IncludeHeaders) {
             const headersPromises = sourceMessages.map((message) =>
-                this.GetHeadersWithEmail(client, emailToUse, params, message.id as string | undefined)
+                this.GetHeadersWithEmail(client, emailToUse, params, message.id as string | undefined, userBaseUri)
             );
             headers = await Promise.all(headersPromises);
         }
 
+        const sentItemsFolderId = await this.sentItemsFolderIdIfNeeded(client, emailToUse, sourceMessages as Message[], creds);
+        const folderIndexForLookup = folderPlan.folderIndex ?? this.getCachedFolderIndex(creds, emailToUse);
+        const singleIncludedFolderId = folderPlan.effectiveIncludeIds.length === 1 ? folderPlan.effectiveIncludeIds[0] : undefined;
         const messages = sourceMessages.map((message: Record<string, unknown>, index: number) => {
             const msgTyped = message as Message;
             const replyTo: string[] = msgTyped.replyTo?.map((replyTo) => replyTo.emailAddress?.address || '') || [];
             const primaryToRecipient: string = replyTo.length > 0 ? replyTo[0] : '';
+            const folderId = msgTyped.parentFolderId || singleIncludedFolderId;
+            const folderName = folderId && folderIndexForLookup ? folderIndexForLookup.byId.get(folderId)?.displayName : undefined;
 
             // the blow hokey thing with ReturnAsPlainTex without the t is to have
             // back-compat with the old code when this typo existed
@@ -571,11 +873,15 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 To: primaryToRecipient,
                 ToRecipients: this.extractRecipientAddresses(msgTyped.toRecipients),
                 CCRecipients: this.extractRecipientAddresses(msgTyped.ccRecipients),
+                BCCRecipients: this.extractRecipientAddresses(msgTyped.bccRecipients),
+                Direction: this.messageDirection(msgTyped, emailToUse, sentItemsFolderId),
                 ReplyTo: replyTo,
                 Subject: msgTyped.subject || '',
                 Body: contextData?.ReturnAsPlainText || contextData?.ReturnAsPlainTex ? this.hTMLConverter(msgTyped.body?.content || '') : msgTyped.body?.content || '',
                 ExternalSystemRecordID: msgTyped.id || '',
                 ThreadID: msgTyped.conversationId || '',
+                FolderID: folderId,
+                FolderName: folderName,
                 Headers: headers ? headers[index] : null,
                 CreatedAt: msgTyped.createdDateTime ? new Date(msgTyped.createdDateTime) : undefined,
                 LastModifiedAt: msgTyped.lastModifiedDateTime ? new Date(msgTyped.lastModifiedDateTime) : undefined,
@@ -588,7 +894,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
 
         if (contextData && contextData.MarkAsRead) {
             for (const message of messages) {
-                this.MarkMessageAsReadWithEmail(client, emailToUse, message.ExternalSystemRecordID);
+                this.MarkMessageAsReadWithEmail(client, emailToUse, message.ExternalSystemRecordID, userBaseUri);
             }
         }
 
@@ -613,6 +919,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             }
 
             const creds = this.resolveCredentials(credentials);
+            if (creds.isExplicitDelegatedToken && !creds.allowDelegatedSend) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Delegated OAuth credentials require explicit allowDelegatedSend=true to forward messages.'
+                };
+            }
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
             const client = this.getGraphClient(creds);
 
             const forward: Record<string, unknown> = {
@@ -635,8 +948,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             };
 
             // Use email address directly in API path
-            const mailbox = this.resolveMailbox('ForwardMessage', creds);
-            const sendMessagePath: string = `${this.getApiUri()}/${encodeURIComponent(mailbox)}/messages/${params.MessageID}/forward`;
+            // Same resolution as ReplyToMessage: a stored Azure Service Principal credential has no
+            // accountEmail, so the caller names the mailbox through ContextData.Email (#4322).
+            const mailbox = this.resolveMailbox('ForwardMessage', creds, params.ContextData?.Email as string | undefined);
+            const sendMessagePath: string = `${this.getUserBaseUri(creds, mailbox)}/messages/${safeMessageId}/forward`;
             const forwardResult = await client.api(sendMessagePath).post(forward);
 
             return {
@@ -664,10 +979,13 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         client: Client,
         emailAddress: string,
         params: GetMessagesParams,
-        messageID: string | undefined
+        messageID: string | undefined,
+        userBaseUri?: string
     ): Promise<Record<string, string>> {
         if (params.IncludeHeaders && messageID) {
-            const messageHeaderPath = `${this.getApiUri()}/${encodeURIComponent(emailAddress)}/messages/${messageID}?$select=internetMessageHeaders`;
+            const safeMessageId = this.encodeSafeGraphSegment(messageID, 'MessageID');
+            const base = userBaseUri ?? `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
+            const messageHeaderPath = `${base}/messages/${safeMessageId}?$select=internetMessageHeaders`;
             const messageHeaderResponse = await client.api(messageHeaderPath).get();
             return messageHeaderResponse.internetMessageHeaders?.map((header: { name: string, value: string }) => ({
                 [header.name]: header.value
@@ -683,9 +1001,11 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: Mail.ReadWrite (Application)
      */
-    protected async MarkMessageAsReadWithEmail(client: Client, emailAddress: string, messageID: string): Promise<boolean> {
+    protected async MarkMessageAsReadWithEmail(client: Client, emailAddress: string, messageID: string, userBaseUri?: string): Promise<boolean> {
         try {
-            const updatePath: string = `${this.getApiUri()}/${encodeURIComponent(emailAddress)}/messages/${messageID}`;
+            const safeMessageId = this.encodeSafeGraphSegment(messageID, 'MessageID');
+            const base = userBaseUri ?? `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
+            const updatePath: string = `${base}/messages/${safeMessageId}`;
             const updatedMessage = {
                 isRead: true
             };
@@ -859,8 +1179,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     }));
             }
 
-            // Create draft by POSTing to messages endpoint (not sendMail) - use email address directly
-            const createDraftPath = `${this.getApiUri()}/${encodeURIComponent(senderEmail)}/messages`;
+            // Create draft by POSTing to messages endpoint (not sendMail)
+            const createDraftPath = `${this.getUserBaseUri(creds, senderEmail)}/messages`;
             const result = await client.api(createDraftPath).post(draftMessage);
 
             LogStatus(`Draft created via MS Graph: ${result.id}`);
@@ -914,7 +1234,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const client = this.getGraphClient(creds);
 
         const contextData = params.ContextData;
-        const mailbox = params.Identifier || (contextData?.Email as string) || creds.accountEmail;
+        const mailbox = creds.isExplicitDelegatedToken
+            ? 'me'
+            : (params.Identifier || (contextData?.Email as string) || creds.accountEmail || (creds.useDelegatedMeEndpoint ? 'me' : undefined));
         if (!mailbox) {
             return {
                 Success: false,
@@ -924,7 +1246,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         }
 
         const expand = !!params.StartDateTime && !!params.EndDateTime;
-        const base = `${this.getApiUri()}/${encodeURIComponent(mailbox)}`;
+        const base = this.getUserBaseUri(creds, mailbox);
 
         try {
             let request = expand
@@ -940,7 +1262,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             // Ask for UTC explicitly rather than relying on it. Graph returns start/end in UTC when no
             // `Prefer: outlook.timezone` is sent, so this changes nothing today — but the default is
             // Microsoft's to change, and every other value would need a tz database to resolve. Saying
-            // it makes the mapper's UTC assumption a request rather than a bet. `graphInstant` keeps
+            // it makes the mapper's UTC assumption a request rather than a bet. `GraphInstant` keeps
             // its null fallback for the case where a non-UTC zone comes back anyway.
             request = request.header('Prefer', 'outlook.timezone="UTC"');
 
@@ -1012,8 +1334,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             SeriesID: event.seriesMasterId ?? null,
             Subject: event.subject ?? '',
             Body: event.bodyPreview ?? '',
-            StartTime: MSGraphProvider.graphInstant(event.start),
-            EndTime: MSGraphProvider.graphInstant(event.end),
+            StartTime: GraphInstant(event.start),
+            EndTime: GraphInstant(event.end),
             Location: event.location?.displayName ?? null,
             Organizer: organizer,
             Attendees: [...new Set(attendees)],
@@ -1021,24 +1343,594 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         };
     }
 
-    /** A Graph date slot as an instant, or null when it does not determine one. */
-    private static graphInstant(slot: { dateTime?: string; timeZone?: string } | undefined): Date | null {
-        const raw = slot?.dateTime?.trim();
-        if (!raw) return null;
-        // Both alternatives anchored. Unanchored, the `[Zz]` matched a "z" ANYWHERE in the string, so
-        // a value that merely contained one counted as carrying an offset and skipped the UTC check.
-        const hasOffset = /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(raw);
-        const zone = (slot?.timeZone ?? 'UTC').trim().toUpperCase();
-        // Only UTC is safe to assume. Any other named zone would need a tz database to resolve, and
-        // guessing puts the meeting hours away from when it happened.
-        if (!hasOffset && zone !== 'UTC') return null;
-        const parsed = new Date(hasOffset ? raw : `${raw}Z`);
-        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    /**
+     * Queries free/busy schedule intervals for one or more users via Microsoft Graph
+     * `POST /users/{id}/calendar/getSchedule`.
+     *
+     * @requires MS Graph Scope: Calendars.Read (Application or Delegated)
+     */
+    public override async GetFreeBusy(
+        params: GetFreeBusyParams,
+        credentials?: MSGraphCredentials
+    ): Promise<GetFreeBusyResult> {
+        try {
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const mailbox = this.resolveMailbox(
+                'GetFreeBusy',
+                creds,
+                params.Identifier,
+                params.ContextData?.Email as string | undefined,
+                params.Schedules[0]
+            );
+
+            if (!params.Schedules || params.Schedules.length === 0) {
+                return {
+                    Success: false,
+                    Schedules: [],
+                    ErrorMessage: 'GetFreeBusy requires at least one email address in Schedules.'
+                };
+            }
+
+            const path = `${this.getUserBaseUri(creds, mailbox)}/calendar/getSchedule`;
+            const body = {
+                schedules: params.Schedules,
+                startTime: {
+                    dateTime: params.StartDateTime.toISOString(),
+                    timeZone: 'UTC'
+                },
+                endTime: {
+                    dateTime: params.EndDateTime.toISOString(),
+                    timeZone: 'UTC'
+                },
+                availabilityViewInterval: params.AvailabilityViewIntervalMinutes ?? 30
+            };
+
+            const response = await client
+                .api(path)
+                .header('Prefer', 'outlook.timezone="UTC"')
+                .post(body);
+
+            const rawSchedules: Array<Record<string, unknown>> = response?.value ?? [];
+            const schedules: GetFreeBusyResult['Schedules'] = rawSchedules.map((raw) => {
+                const scheduleId = String(raw.scheduleId ?? '');
+                const errorObj = raw.error as { message?: string } | undefined;
+                const rawItems = (raw.scheduleItems as Array<Record<string, unknown>> | undefined) ?? [];
+                const slots: FreeBusyScheduleSlot[] = [];
+
+                for (const item of rawItems) {
+                    const start = GraphInstant(
+                        item.start as { dateTime?: string; timeZone?: string } | undefined
+                    );
+                    const end = GraphInstant(
+                        item.end as { dateTime?: string; timeZone?: string } | undefined
+                    );
+                    if (!start || !end) continue;
+
+                    slots.push({
+                        StartTime: start,
+                        EndTime: end,
+                        Status: this.mapGraphFreeBusyStatus(String(item.status ?? 'busy')),
+                        Subject: typeof item.subject === 'string' ? item.subject : undefined
+                    });
+                }
+
+                return {
+                    ScheduleID: scheduleId,
+                    AvailabilityView: typeof raw.availabilityView === 'string' ? raw.availabilityView : undefined,
+                    Slots: slots,
+                    Error: errorObj?.message
+                };
+            });
+
+            return {
+                Success: true,
+                Schedules: schedules,
+                SourceData: rawSchedules
+            };
+        } catch (ex) {
+            LogError('Error getting free/busy schedule via MS Graph', undefined, ex);
+            return {
+                Success: false,
+                Schedules: [],
+                ErrorMessage: `Error getting free/busy schedule: ${ex instanceof Error ? ex.message : String(ex)}`
+            };
+        }
+    }
+
+    private mapGraphFreeBusyStatus(status: string): FreeBusyScheduleSlot['Status'] {
+        const normalized = status.trim().toLowerCase();
+        if (normalized === 'free') return 'Free';
+        if (normalized === 'tentative') return 'Tentative';
+        if (normalized === 'oof') return 'OutOfOffice';
+        if (normalized === 'workingelsewhere') return 'WorkingElsewhere';
+        if (normalized === 'busy') return 'Busy';
+        return 'Unknown';
+    }
+
+    /**
+     * Finds candidate meeting times across attendees via Microsoft Graph
+     * `POST /users/{id}/findMeetingTimes`.
+     *
+     * @requires MS Graph Scope: Calendars.Read.Shared (Delegated) or Calendars.Read (Application where supported)
+     */
+    public override async FindMeetingTimes(
+        params: FindMeetingTimesParams,
+        credentials?: MSGraphCredentials
+    ): Promise<FindMeetingTimesResult> {
+        try {
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const mailbox = this.resolveMailbox(
+                'FindMeetingTimes',
+                creds,
+                params.Identifier,
+                params.ContextData?.Email as string | undefined
+            );
+
+            const path = `${this.getUserBaseUri(creds, mailbox)}/findMeetingTimes`;
+            const body: Record<string, unknown> = {
+                attendees: params.Attendees.map((a) => ({
+                    type: a.Required === false ? 'optional' : 'required',
+                    emailAddress: { address: a.Email }
+                })),
+                timeConstraint: {
+                    activityDomain: 'work',
+                    timeSlots: [
+                        {
+                            start: {
+                                dateTime: params.StartDateTime.toISOString(),
+                                timeZone: 'UTC'
+                            },
+                            end: {
+                                dateTime: params.EndDateTime.toISOString(),
+                                timeZone: 'UTC'
+                            }
+                        }
+                    ]
+                },
+                meetingDuration: `PT${Math.max(5, Math.round(params.DurationMinutes))}M`,
+                maxCandidates: params.MaxCandidates ?? 5,
+                minimumAttendeePercentage: params.MinimumAttendeePercentage ?? 100
+            };
+
+            const response = await client
+                .api(path)
+                .header('Prefer', 'outlook.timezone="UTC"')
+                .post(body);
+
+            const rawSuggestions: Array<Record<string, unknown>> = response?.meetingTimeSuggestions ?? [];
+            const suggestions: MeetingTimeSuggestion[] = [];
+
+            for (const raw of rawSuggestions) {
+                const slot = raw.meetingTimeSlot as {
+                    start?: { dateTime?: string; timeZone?: string };
+                    end?: { dateTime?: string; timeZone?: string };
+                } | undefined;
+                const start = GraphInstant(slot?.start);
+                const end = GraphInstant(slot?.end);
+                if (!start || !end) continue;
+
+                const rawAvailability = (raw.attendeeAvailability as Array<Record<string, unknown>> | undefined) ?? [];
+                suggestions.push({
+                    StartTime: start,
+                    EndTime: end,
+                    Confidence: typeof raw.confidence === 'number' ? raw.confidence : 0,
+                    OrganizerAvailability: typeof raw.organizerAvailability === 'string' ? raw.organizerAvailability : undefined,
+                    SuggestionReason: typeof raw.suggestionReason === 'string' ? raw.suggestionReason : undefined,
+                    AttendeeAvailability: rawAvailability.map((a) => {
+                        const att = a.attendee as { emailAddress?: { address?: string } } | undefined;
+                        return {
+                            Email: att?.emailAddress?.address ?? '',
+                            Availability: this.mapGraphFreeBusyStatus(String(a.availability ?? 'unknown'))
+                        };
+                    })
+                });
+            }
+
+            return {
+                Success: true,
+                Suggestions: suggestions,
+                EmptySuggestionsReason: typeof response?.emptySuggestionsReason === 'string'
+                    ? response.emptySuggestionsReason
+                    : undefined,
+                SourceData: response as Record<string, unknown>
+            };
+        } catch (ex) {
+            LogError('Error finding meeting times via MS Graph', undefined, ex);
+            return {
+                Success: false,
+                Suggestions: [],
+                ErrorMessage: `Error finding meeting times: ${ex instanceof Error ? ex.message : String(ex)}`
+            };
+        }
+    }
+
+    /**
+     * Creates a calendar event (and optionally sends invitations / creates an online meeting)
+     * via Microsoft Graph `POST /users/{id}/events`.
+     *
+     * @requires MS Graph Scope: Calendars.ReadWrite (Application)
+     */
+    public override async CreateCalendarEvent(
+        params: CreateCalendarEventParams,
+        credentials?: MSGraphCredentials
+    ): Promise<CreateCalendarEventResult> {
+        try {
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const mailbox = this.resolveMailbox(
+                'CreateCalendarEvent',
+                creds,
+                params.Identifier,
+                params.ContextData?.Email as string | undefined
+            );
+
+            const body: Record<string, unknown> = {
+                subject: params.Subject,
+                start: {
+                    dateTime: params.StartTime.toISOString(),
+                    timeZone: params.TimeZone ?? 'UTC'
+                },
+                end: {
+                    dateTime: params.EndTime.toISOString(),
+                    timeZone: params.TimeZone ?? 'UTC'
+                }
+            };
+
+            if (params.Body !== undefined) {
+                body.body = {
+                    contentType: params.IsHTML ? 'HTML' : 'Text',
+                    content: params.Body
+                };
+            }
+            if (params.Location) {
+                body.location = { displayName: params.Location };
+            }
+            if (params.Attendees && params.Attendees.length > 0) {
+                body.attendees = params.Attendees.map((a) => ({
+                    type: a.Required === false ? 'optional' : 'required',
+                    emailAddress: {
+                        address: a.Email,
+                        name: a.Name
+                    }
+                }));
+            }
+            if (params.IsOnlineMeeting) {
+                body.isOnlineMeeting = true;
+                body.onlineMeetingProvider = 'teamsForBusiness';
+            }
+
+            if (params.DryRun) {
+                LogStatus(`[DryRun] Microsoft Graph: CreateCalendarEvent '${params.Subject}' for ${mailbox} — external call skipped`);
+                return {
+                    Success: true,
+                    DryRun: true,
+                    Event: {
+                        ExternalSystemRecordID: 'DRY_RUN_EVENT_ID',
+                        SeriesID: null,
+                        Subject: params.Subject,
+                        Body: params.Body ?? '',
+                        StartTime: params.StartTime,
+                        EndTime: params.EndTime,
+                        Location: params.Location ?? null,
+                        Organizer: mailbox.toLowerCase(),
+                        Attendees: (params.Attendees ?? []).map((a) => a.Email.toLowerCase()),
+                        IsCancelled: false
+                    },
+                    SourceData: body
+                };
+            }
+
+            const path = `${this.getUserBaseUri(creds, mailbox)}/events`;
+            const response = await client
+                .api(path)
+                .header('Prefer', 'outlook.timezone="UTC"')
+                .post(body);
+
+            return {
+                Success: true,
+                Event: response ? this.toGetEventsEvent(response as Record<string, unknown>) : undefined,
+                OnlineMeetingUrl: response?.onlineMeeting?.joinUrl ?? response?.onlineMeetingUrl ?? null,
+                SourceData: response as Record<string, unknown>
+            };
+        } catch (ex) {
+            LogError('Error creating calendar event via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'CreateCalendarEvent',
+                Channel: 'Calendar',
+                Error: ex,
+                RequiredScopes: ['Calendars.ReadWrite']
+            });
+            return {
+                Success: false,
+                ErrorMessage: `Error creating calendar event: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
+            };
+        }
+    }
+
+    /**
+     * Updates an existing calendar event via Microsoft Graph `PATCH /users/{id}/events/{eventId}`.
+     *
+     * @requires MS Graph Scope: Calendars.ReadWrite (Application)
+     */
+    public override async UpdateCalendarEvent(
+        params: UpdateCalendarEventParams,
+        credentials?: MSGraphCredentials
+    ): Promise<UpdateCalendarEventResult> {
+        try {
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const mailbox = this.resolveMailbox(
+                'UpdateCalendarEvent',
+                creds,
+                params.Identifier,
+                params.ContextData?.Email as string | undefined
+            );
+
+            const body: Record<string, unknown> = {};
+            if (params.Subject !== undefined) {
+                body.subject = params.Subject;
+            }
+            if (params.Body !== undefined) {
+                body.body = {
+                    contentType: params.IsHTML ? 'HTML' : 'Text',
+                    content: params.Body
+                };
+            }
+            if (params.StartTime) {
+                body.start = {
+                    dateTime: params.StartTime.toISOString(),
+                    timeZone: params.TimeZone ?? 'UTC'
+                };
+            }
+            if (params.EndTime) {
+                body.end = {
+                    dateTime: params.EndTime.toISOString(),
+                    timeZone: params.TimeZone ?? 'UTC'
+                };
+            }
+            if (params.Location !== undefined) {
+                body.location = { displayName: params.Location };
+            }
+            if (params.Attendees) {
+                body.attendees = params.Attendees.map((a) => ({
+                    type: a.Required === false ? 'optional' : 'required',
+                    emailAddress: {
+                        address: a.Email,
+                        name: a.Name
+                    }
+                }));
+            }
+
+            if (params.DryRun) {
+                LogStatus(`[DryRun] Microsoft Graph: UpdateCalendarEvent '${params.EventID}' for ${mailbox} — external call skipped`);
+                return {
+                    Success: true,
+                    DryRun: true,
+                    SourceData: body
+                };
+            }
+
+            const path = `${this.getUserBaseUri(creds, mailbox)}/events/${encodeURIComponent(params.EventID)}`;
+            const response = await client
+                .api(path)
+                .header('Prefer', 'outlook.timezone="UTC"')
+                .patch(body);
+
+            return {
+                Success: true,
+                Event: response ? this.toGetEventsEvent(response as Record<string, unknown>) : undefined,
+                SourceData: response as Record<string, unknown>
+            };
+        } catch (ex) {
+            LogError('Error updating calendar event via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'UpdateCalendarEvent',
+                Channel: 'Calendar',
+                Error: ex,
+                RequiredScopes: ['Calendars.ReadWrite']
+            });
+            return {
+                Success: false,
+                ErrorMessage: `Error updating calendar event: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
+            };
+        }
+    }
+
+    /**
+     * Responds to a calendar event invitation (`accept`, `tentativelyAccept`, or `decline`)
+     * via Microsoft Graph `POST /users/{id}/events/{eventId}/{accept|tentativelyAccept|decline}`.
+     *
+     * @requires MS Graph Scope: Calendars.ReadWrite (Application)
+     */
+    public override async RespondToCalendarEvent(
+        params: RespondToCalendarEventParams,
+        credentials?: MSGraphCredentials
+    ): Promise<RespondToCalendarEventResult> {
+        try {
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const mailbox = this.resolveMailbox(
+                'RespondToCalendarEvent',
+                creds,
+                params.Identifier,
+                params.ContextData?.Email as string | undefined
+            );
+
+            const actionSegment =
+                params.Response === 'Accept'
+                    ? 'accept'
+                    : params.Response === 'TentativelyAccept'
+                    ? 'tentativelyAccept'
+                    : 'decline';
+
+            const body = {
+                comment: params.Comment ?? '',
+                sendResponse: params.SendResponse ?? true
+            };
+
+            if (params.DryRun) {
+                LogStatus(`[DryRun] Microsoft Graph: RespondToCalendarEvent (${actionSegment}) '${params.EventID}' for ${mailbox} — external call skipped`);
+                return { Success: true, DryRun: true };
+            }
+
+            const path = `${this.getUserBaseUri(creds, mailbox)}/events/${encodeURIComponent(params.EventID)}/${actionSegment}`;
+            await client.api(path).post(body);
+            return { Success: true };
+        } catch (ex) {
+            LogError('Error responding to calendar event via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'RespondToCalendarEvent',
+                Channel: 'Calendar',
+                Error: ex,
+                RequiredScopes: ['Calendars.ReadWrite']
+            });
+            return {
+                Success: false,
+                ErrorMessage: `Error responding to calendar event: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
+            };
+        }
+    }
+
+    /**
+     * Cancels a calendar event organized by the mailbox owner via Microsoft Graph
+     * `POST /users/{id}/events/{eventId}/cancel`.
+     *
+     * @requires MS Graph Scope: Calendars.ReadWrite (Application)
+     */
+    public override async CancelCalendarEvent(
+        params: CancelCalendarEventParams,
+        credentials?: MSGraphCredentials
+    ): Promise<CancelCalendarEventResult> {
+        try {
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const mailbox = this.resolveMailbox(
+                'CancelCalendarEvent',
+                creds,
+                params.Identifier,
+                params.ContextData?.Email as string | undefined
+            );
+
+            const body = {
+                comment: params.Comment ?? ''
+            };
+
+            if (params.DryRun) {
+                LogStatus(`[DryRun] Microsoft Graph: CancelCalendarEvent '${params.EventID}' for ${mailbox} — external call skipped`);
+                return { Success: true, DryRun: true };
+            }
+
+            const path = `${this.getUserBaseUri(creds, mailbox)}/events/${encodeURIComponent(params.EventID)}/cancel`;
+            await client.api(path).post(body);
+            return { Success: true };
+        } catch (ex) {
+            LogError('Error cancelling calendar event via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'CancelCalendarEvent',
+                Channel: 'Calendar',
+                Error: ex,
+                RequiredScopes: ['Calendars.ReadWrite']
+            });
+            return {
+                Success: false,
+                ErrorMessage: `Error cancelling calendar event: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
+            };
+        }
+    }
+
+    /**
+     * Performs a lightweight preflight check to verify whether the active Microsoft Graph
+     * enterprise credential is authorized to read mail and/or calendar for the specified mailbox.
+     * Used by enterprise security gates to detect Exchange Application Access Policy restrictions
+     * (`ErrorAccessDenied` / 403) before offering personal mailbox or calendar operations.
+     */
+    public override async VerifyMailboxAccess(
+        params: VerifyMailboxAccessParams,
+        credentials?: MSGraphCredentials
+    ): Promise<VerifyMailboxAccessResult> {
+        const creds = this.resolveCredentials(credentials);
+        const identifier = params.Identifier?.trim() || (creds.useDelegatedMeEndpoint ? 'me' : '');
+        if (!identifier) {
+            return {
+                Success: false,
+                Identifier: '',
+                CanReadMail: false,
+                CanReadCalendar: false,
+                ErrorMessage: 'VerifyMailboxAccess requires a non-empty Identifier (mailbox email).'
+            };
+        }
+
+        try {
+            const client = this.getGraphClient(creds);
+            const userBaseUri = this.getUserBaseUri(creds, identifier);
+            const checkMail = params.CheckMailRead ?? true;
+            const checkCalendar = params.CheckCalendarRead ?? true;
+
+            let canReadMail = false;
+            let canReadCalendar = false;
+            let mailErrorMessage: string | undefined;
+            let calendarErrorMessage: string | undefined;
+
+            if (checkMail) {
+                try {
+                    const mailPath = `${userBaseUri}/mailFolders/inbox`;
+                    await client.api(mailPath).select('id').get();
+                    canReadMail = true;
+                } catch (mailEx) {
+                    mailErrorMessage = mailEx instanceof Error ? mailEx.message : String(mailEx);
+                }
+            }
+
+            if (checkCalendar) {
+                try {
+                    const calPath = `${userBaseUri}/calendar`;
+                    await client.api(calPath).select('id').get();
+                    canReadCalendar = true;
+                } catch (calEx) {
+                    calendarErrorMessage = calEx instanceof Error ? calEx.message : String(calEx);
+                }
+            }
+
+            const overallSuccess =
+                (!checkMail || canReadMail) &&
+                (!checkCalendar || canReadCalendar);
+
+            return {
+                Success: overallSuccess,
+                Identifier: identifier,
+                CanReadMail: canReadMail,
+                CanReadCalendar: canReadCalendar,
+                MailErrorMessage: mailErrorMessage,
+                CalendarErrorMessage: calendarErrorMessage,
+                ErrorMessage: overallSuccess
+                    ? undefined
+                    : [mailErrorMessage, calendarErrorMessage].filter(Boolean).join('; ')
+            };
+        } catch (ex) {
+            const msg = ex instanceof Error ? ex.message : String(ex);
+            return {
+                Success: false,
+                Identifier: identifier,
+                CanReadMail: false,
+                CanReadCalendar: false,
+                ErrorMessage: `Error verifying mailbox access for ${identifier}: ${msg}`
+            };
+        }
     }
 
     /**
      * Returns the list of operations supported by MS Graph provider.
-     * MS Graph supports all mailbox operations.
+     * MS Graph supports all mailbox and calendar operations.
      */
     public override getSupportedOperations(): ProviderOperation[] {
         return [
@@ -1051,6 +1943,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             'DeleteMessage',
             'MoveMessage',
             'ListFolders',
+            'CreateFolder',
             'MarkAsRead',
             'ArchiveMessage',
             'SearchMessages',
@@ -1060,8 +1953,193 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             'RenewSubscription',
             'DeleteSubscription',
             'ParseNotification',
-            'GetEvents'
+            'GetEvents',
+            'CreateEvent',
+            'UpdateEvent',
+            'CancelEvent',
+            'GetEvent',
+            'SyncEvents',
+            'GetFreeBusy',
+            'FindMeetingTimes',
+            'CreateCalendarEvent',
+            'UpdateCalendarEvent',
+            'RespondToCalendarEvent',
+            'CancelCalendarEvent',
+            'VerifyMailboxAccess'
         ];
+    }
+
+    // ========================================================================
+    // CALENDAR EVENTS
+    // Every call names its mailbox through params.Target; there is no fallback to accountEmail or
+    // AZURE_ACCOUNT_EMAIL here, so a meeting never lands in the deployment's service mailbox by
+    // accident. Times are requested in UTC (`Prefer: outlook.timezone`), which GraphInstant relies on.
+    //
+    // Permissions: with the app's own client secret, Graph needs the APPLICATION permission
+    // Calendars.ReadWrite (admin-consented; an application access policy can narrow it to some
+    // mailboxes). With a caller-supplied accessToken, the token's own scopes apply: Calendars.ReadWrite
+    // delegated for a user's token, Calendars.Read for a token that only syncs.
+    // ========================================================================
+
+    /**
+     * Creates an event. With attendees, Graph sends the invitations from the target mailbox, which
+     * becomes the organizer. `IsOnlineMeeting` attaches a Teams meeting.
+     */
+    public override async CreateEvent(params: CreateEventParams, credentials?: MSGraphCredentials): Promise<CalendarEventResult> {
+        return this.calendarCall<CalendarEventResult>('CreateEvent', params.Target, credentials, (message) => ({ Success: false, ErrorMessage: message }), async (client, mailbox) => {
+            const calendar = params.Target.CalendarID?.trim();
+            const path = calendar ? `${mailbox}/calendars/${encodeURIComponent(calendar)}/events` : `${mailbox}/events`;
+            const created: GraphEvent = await client.api(path).header('Prefer', 'outlook.timezone="UTC"').post(BuildGraphEventBody(params.Event));
+            return { Success: true, Event: ToCalendarEvent(created) };
+        });
+    }
+
+    /** Patches the given fields. Graph sends updates to attendees when the organizer changes a meeting. */
+    public override async UpdateEvent(params: UpdateEventParams, credentials?: MSGraphCredentials): Promise<CalendarEventResult> {
+        const changeError = CalendarUpdateError(params.Changes);
+        if (changeError) return { Success: false, ErrorMessage: changeError };
+        return this.calendarCall<CalendarEventResult>('UpdateEvent', params.Target, credentials, (message) => ({ Success: false, ErrorMessage: message }), async (client, mailbox) => {
+            const path = `${mailbox}/events/${encodeURIComponent(params.ExternalEventID)}`;
+            const updated: GraphEvent = await client.api(path).header('Prefer', 'outlook.timezone="UTC"').patch(BuildGraphEventBody(params.Changes));
+            return { Success: true, Event: ToCalendarEvent(updated) };
+        });
+    }
+
+    /**
+     * Cancels an event.
+     *
+     * THE ORGANIZER CANCELS, ANYONE ELSE DELETES. Graph's `cancel` sends attendees a cancellation
+     * (with the comment) but refuses a non-organizer with a 400. So the event's `isOrganizer` is read
+     * first: the organizer's mailbox cancels, an attendee's mailbox deletes its own copy, which removes
+     * it from that calendar only and tells nobody. An event that is already gone (404) counts as
+     * cancelled, so a retry after a lost reply does not fail. A 404 for the MAILBOX does not: Graph
+     * answers an unknown or mailbox-less user with 404 too, and that cancelled nothing.
+     */
+    public override async CancelEvent(params: CancelEventParams, credentials?: MSGraphCredentials): Promise<BaseMessageResult> {
+        const failure = (message: string, err?: unknown): BaseMessageResult =>
+            this.getGraphStatusCode(err) === 404 && !this.isMailboxNotFound(err) ? { Success: true } : { Success: false, ErrorMessage: message };
+        return this.calendarCall('CancelEvent', params.Target, credentials, failure, async (client, mailbox) => {
+            const path = `${mailbox}/events/${encodeURIComponent(params.ExternalEventID)}`;
+            const current: GraphEvent = await client.api(path).select('isOrganizer').get();
+            if (current?.isOrganizer === false) {
+                await client.api(path).delete();
+            } else {
+                await client.api(`${path}/cancel`).post({ Comment: params.Comment ?? '' });
+            }
+            return { Success: true };
+        });
+    }
+
+    /** Reads one event with each attendee's response. */
+    public override async GetEvent(params: GetEventParams, credentials?: MSGraphCredentials): Promise<CalendarEventResult> {
+        return this.calendarCall<CalendarEventResult>('GetEvent', params.Target, credentials, (message) => ({ Success: false, ErrorMessage: message }), async (client, mailbox) => {
+            const path = `${mailbox}/events/${encodeURIComponent(params.ExternalEventID)}`;
+            const event: GraphEvent = await client.api(path).header('Prefer', 'outlook.timezone="UTC"').get();
+            return { Success: true, Event: ToCalendarEvent(event) };
+        });
+    }
+
+    /**
+     * Reads changes through `calendarView/delta`.
+     *
+     * A full sync needs the window (Graph's delta over a calendar view is always bounded); the delta
+     * link Graph returns at the end carries that window, so later syncs need only the token. Pages are
+     * followed through `@odata.nextLink` until the `@odata.deltaLink`, which is the next token. Graph
+     * answers an expired or unknown token with 410 Gone: that comes back as `ResyncRequired`.
+     */
+    public override async SyncEvents(params: SyncEventsParams, credentials?: MSGraphCredentials): Promise<SyncEventsResult> {
+        const failure = (message: string, err?: unknown): SyncEventsResult => ({
+            Success: false,
+            Changes: [],
+            ErrorMessage: message,
+            ResyncRequired: !!params.SyncToken && this.isResyncError(err)
+        });
+        return this.calendarCall('SyncEvents', params.Target, credentials, failure, async (client, mailbox) => {
+            const result: SyncEventsResult = { Success: true, Changes: [] };
+            let url: string | undefined = params.SyncToken || this.firstDeltaUrl(mailbox, params);
+            for (let page = 0; url && page < MSGRAPH_MAX_DELTA_PAGES; page++) {
+                const response: GraphDeltaPage = await client.api(url).header('Prefer', 'outlook.timezone="UTC"').get();
+                result.Changes.push(...(response?.value ?? []).map(ToCalendarChange));
+                result.NextSyncToken = response?.['@odata.deltaLink'];
+                url = result.NextSyncToken ? undefined : response?.['@odata.nextLink'];
+            }
+            if (!result.NextSyncToken) return failure('Graph delta read ended without a deltaLink; nothing was applied.');
+            for (let i = 0; i < result.Changes.length; i++) {
+                if (result.Changes[i].Kind === 'Removed') result.Changes[i] = await this.confirmRemoval(client, mailbox, result.Changes[i]);
+            }
+            return result;
+        });
+    }
+
+    /**
+     * Graph lists under `@removed` both an event that was deleted and one added, moved or changed
+     * OUTSIDE the delta's window (see Graph's event: delta). A caller that took every tombstone as a
+     * deletion would cancel a meeting that was only rescheduled past the window. So each one is read:
+     * a 404 is a real removal, anything found comes back as an upsert of the event as it is now.
+     *
+     * ponytail: one GET per tombstone; batch them (Graph $batch, 20 per call) if a calendar's syncs
+     * ever carry many.
+     */
+    private async confirmRemoval(client: Client, mailbox: string, change: CalendarEventChange): Promise<CalendarEventChange> {
+        try {
+            const path = `${mailbox}/events/${encodeURIComponent(change.ExternalEventID)}`;
+            const event: GraphEvent = await client.api(path).header('Prefer', 'outlook.timezone="UTC"').get();
+            return { Kind: 'Upserted', ExternalEventID: change.ExternalEventID, Event: ToCalendarEvent(event) };
+        } catch (err) {
+            if (this.getGraphStatusCode(err) === 404) return change;
+            throw err;
+        }
+    }
+
+    /** The first page of a full delta read. Throws when there is no window, which the caller reports. */
+    private firstDeltaUrl(mailbox: string, params: SyncEventsParams): string {
+        if (!params.WindowStart || !params.WindowEnd) {
+            throw new Error('a full sync (no SyncToken) needs WindowStart and WindowEnd: Graph only syncs a bounded calendar view');
+        }
+        const calendar = params.Target.CalendarID?.trim();
+        const view = calendar ? `${mailbox}/calendars/${encodeURIComponent(calendar)}/calendarView/delta` : `${mailbox}/calendarView/delta`;
+        const start = encodeURIComponent(params.WindowStart.toISOString());
+        const end = encodeURIComponent(params.WindowEnd.toISOString());
+        return `${view}?startDateTime=${start}&endDateTime=${end}`;
+    }
+
+    /** True when a Graph 404 is about the mailbox (no such user, or no Exchange mailbox), not the item. */
+    private isMailboxNotFound(err: unknown): boolean {
+        const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        return code === 'ErrorInvalidUser' || code === 'MailboxNotEnabledForRESTAPI';
+    }
+
+    /** True when Graph refused a delta token as expired or unknown, so the caller must start over. */
+    private isResyncError(err: unknown): boolean {
+        if (this.getGraphStatusCode(err) === 410) return true;
+        const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+        return /syncState|resyncRequired/i.test(code);
+    }
+
+    /**
+     * The shared shape of every calendar call: refuse a missing target before any I/O, build the
+     * client and the mailbox path from the target alone, and turn a thrown error into a result.
+     */
+    private async calendarCall<T extends BaseMessageResult>(
+        operation: string,
+        target: CalendarTarget | undefined,
+        credentials: MSGraphCredentials | undefined,
+        failure: (message: string, err?: unknown) => T,
+        work: (client: Client, mailboxPath: string) => Promise<T>
+    ): Promise<T> {
+        const refusal = CalendarTargetError(operation, target);
+        if (refusal || !target) return failure(refusal ?? `${operation} needs a Target.`);
+        const identifier = target.Identifier.trim();
+        try {
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const mailboxPath = creds.isExplicitDelegatedToken
+                ? this.getMeApiUri()
+                : `${this.getApiUri()}/${encodeURIComponent(identifier)}`;
+            return await work(client, mailboxPath);
+        } catch (err) {
+            return failure(`Microsoft Graph ${operation} failed for ${identifier}: ${err instanceof Error ? err.message : String(err)}`, err);
+        }
     }
 
     // ========================================================================
@@ -1093,7 +2171,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     private async resolveSubscriptionFolderSegment(
         client: Client,
         mailboxId: string,
-        context?: MSGraphSubscriptionContext
+        context?: MSGraphSubscriptionContext,
+        creds?: ResolvedMSGraphCredentials
     ): Promise<string | null> {
         if (context?.folderId) {
             return context.folderId;
@@ -1104,7 +2183,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return wellKnown;
         }
         // Custom display name - resolve to an ID rather than subscribing to a guessed path.
-        return await this.findSystemFolder(client, mailboxId, folderName);
+        return await this.findSystemFolder(client, mailboxId, folderName, creds);
     }
 
     /**
@@ -1145,7 +2224,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const mailboxId = this.resolveMailbox('CreateSubscription', creds, params.Identifier);
             const context = params.ContextData as MSGraphSubscriptionContext | undefined;
 
-            const folderSegment = await this.resolveSubscriptionFolderSegment(client, mailboxId, context);
+            const folderSegment = await this.resolveSubscriptionFolderSegment(client, mailboxId, context, creds);
             if (!folderSegment) {
                 return {
                     Success: false,
@@ -1153,10 +2232,14 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 };
             }
 
+            const safeFolderSegment = this.validateSafeGraphSegment(folderSegment, 'FolderID').replace(/'/g, "''");
+            const resourcePath = creds.useDelegatedMeEndpoint
+                ? `/me/mailFolders('${safeFolderSegment}')/messages`
+                : `/users/${mailboxId}/mailFolders('${safeFolderSegment}')/messages`;
             const body: Record<string, unknown> = {
                 changeType: params.ChangeTypes.join(','),
                 notificationUrl: params.NotificationUrl,
-                resource: `/users/${mailboxId}/mailFolders('${folderSegment}')/messages`,
+                resource: resourcePath,
                 clientState: params.ClientState,
                 expirationDateTime: this.clampExpiration(params.RequestedExpiration)
             };
@@ -1198,7 +2281,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         try {
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
-            const resp = await client.api(`${this.getSubscriptionsUri()}/${params.SubscriptionID}`).patch({
+            const safeSubId = this.encodeSafeGraphSegment(params.SubscriptionID, 'SubscriptionID');
+            const resp = await client.api(`${this.getSubscriptionsUri()}/${safeSubId}`).patch({
                 expirationDateTime: this.clampExpiration(params.RequestedExpiration)
             });
             return {
@@ -1240,7 +2324,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         try {
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
-            await client.api(`${this.getSubscriptionsUri()}/${params.SubscriptionID}`).delete();
+            const safeSubId = this.encodeSafeGraphSegment(params.SubscriptionID, 'SubscriptionID');
+            await client.api(`${this.getSubscriptionsUri()}/${safeSubId}`).delete();
             return { Success: true };
         } catch (ex) {
             if (this.getGraphStatusCode(ex) === 404) {
@@ -1367,8 +2452,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('GetSingleMessage', creds, (params.ContextData?.Email as string));
 
-            // Use email address directly in API path
-            const messagePath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages/${params.MessageID}`;
+            // Use /me for per-user delegated tokens, or /users/{email} for app credentials
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const messagePath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}`;
             const msgResponse = await client.api(messagePath).get();
 
             if (!msgResponse) {
@@ -1380,6 +2466,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
 
             const msgTyped = msgResponse as Message;
             const replyTo = msgTyped.replyTo?.map(r => r.emailAddress?.address || '') || [];
+            const sentItemsFolderId = await this.sentItemsFolderIdIfNeeded(client, emailToUse, [msgTyped], creds);
 
             return {
                 Success: true,
@@ -1388,6 +2475,8 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     To: replyTo.length > 0 ? replyTo[0] : '',
                     ToRecipients: this.extractRecipientAddresses(msgTyped.toRecipients),
                     CCRecipients: this.extractRecipientAddresses(msgTyped.ccRecipients),
+                    BCCRecipients: this.extractRecipientAddresses(msgTyped.bccRecipients),
+                    Direction: this.messageDirection(msgTyped, emailToUse, sentItemsFolderId),
                     ReplyTo: replyTo,
                     Subject: msgTyped.subject || '',
                     Body: msgTyped.body?.content || '',
@@ -1410,81 +2499,467 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     }
 
     /**
-     * Deletes a message using MS Graph.
+     * Deletes one or more messages using MS Graph.
      * If PermanentDelete is false, moves to Deleted Items folder.
      *
-     * @requires MS Graph Scope: Mail.ReadWrite (Application)
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
      */
     public override async DeleteMessage(
         params: DeleteMessageParams,
         credentials?: MSGraphCredentials
     ): Promise<DeleteMessageResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'DeleteMessage requires MessageID or MessageIDs.' };
+            }
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('DeleteMessage', creds, (params.ContextData?.Email as string));
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
 
-            // Use email address directly in API path
-            const messagePath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages/${params.MessageID}`;
+            // Validate every segment before issuing any Graph call
+            const safePairs = messageIds.map((id) => ({
+                id,
+                safeId: this.encodeSafeGraphSegment(id, 'MessageID')
+            }));
 
-            if (params.PermanentDelete) {
-                // Permanently delete the message
-                await client.api(messagePath).delete();
-            } else {
-                // Move to Deleted Items (soft delete)
-                const deletedItemsFolder = await this.findSystemFolder(client, emailToUse, 'deleteditems');
-                if (deletedItemsFolder) {
-                    await client.api(`${messagePath}/move`).post({
-                        destinationId: deletedItemsFolder
-                    });
-                } else {
-                    // Fall back to permanent delete if we can't find Deleted Items
-                    await client.api(messagePath).delete();
+            let deletedItemsFolder: string | null = null;
+            if (!params.PermanentDelete) {
+                deletedItemsFolder = await this.findSystemFolder(client, emailToUse, 'deleteditems', creds);
+                if (!deletedItemsFolder) {
+                    const notFound: CommunicationStructuredError = {
+                        Code: 'FOLDER_NOT_FOUND',
+                        Message: 'Could not resolve Deleted Items folder for safe Trash delete; refusing permanent delete.',
+                        UserActionMessage:
+                            'Could not locate your Deleted Items folder to move the message(s) safely to Trash. No messages were deleted.',
+                        ProviderSlug: 'microsoft365',
+                        AccountTypeCode: 'microsoft365',
+                        HttpStatus: 404,
+                    };
+                    return {
+                        Success: false,
+                        DeletedCount: 0,
+                        ErrorMessage: notFound.Message,
+                        StructuredError: notFound,
+                    };
                 }
             }
 
-            LogStatus(`Message ${params.MessageID} deleted via MS Graph`);
-            return { Success: true };
+            if (safePairs.length === 1) {
+                const messagePath = `${userBaseUri}/messages/${safePairs[0].safeId}`;
+                if (params.PermanentDelete) {
+                    await client.api(messagePath).delete();
+                } else {
+                    await client.api(`${messagePath}/move`).post({ destinationId: deletedItemsFolder });
+                }
+                LogStatus(`Message ${safePairs[0].id} deleted via MS Graph`);
+                return { Success: true, DeletedCount: 1 };
+            }
+
+            const failures: BatchMessageOperationFailure[] = [];
+            let firstStructured: CommunicationStructuredError | undefined;
+            let deletedCount = 0;
+
+            await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
+                try {
+                    const messagePath = `${userBaseUri}/messages/${safeId}`;
+                    if (params.PermanentDelete) {
+                        await client.api(messagePath).delete();
+                    } else {
+                        await client.api(`${messagePath}/move`).post({ destinationId: deletedItemsFolder });
+                    }
+                    deletedCount++;
+                } catch (itemErr) {
+                    const structured = NormalizeProviderError({
+                        ProviderSlug: 'microsoft365',
+                        Operation: 'DeleteMessage',
+                        Channel: 'Mail',
+                        Error: itemErr,
+                        RequiredScopes: ['Mail.ReadWrite']
+                    });
+                    if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+                        firstStructured = structured;
+                    }
+                    failures.push({
+                        MessageID: id,
+                        ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+                    });
+                }
+            });
+
+            if (failures.length > 0 && deletedCount === 0) {
+                return {
+                    Success: false,
+                    DeletedCount: 0,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: `Error deleting messages: ${failures[0].ErrorMessage}`,
+                    StructuredError: firstStructured
+                };
+            }
+            LogStatus(`Deleted ${deletedCount}/${safePairs.length} message(s) via MS Graph`);
+            return {
+                Success: failures.length === 0,
+                DeletedCount: deletedCount,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to delete ${failures.length} of ${safePairs.length} message(s).` } : {}),
+                ...(firstStructured ? { StructuredError: firstStructured } : {})
+            };
         } catch (ex) {
             LogError('Error deleting message via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'DeleteMessage',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error deleting message: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error deleting message: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
 
     /**
-     * Moves a message to a different folder using MS Graph.
+     * Resolves a destination folder by ID or display name/path (`Parent/Child`), optionally creating
+     * missing folder segments when `createIfMissing` is true.
+     */
+    private async resolveDestinationFolder(
+        params: MoveMessageParams,
+        credentials?: MSGraphCredentials
+    ): Promise<{ Folder?: MessageFolder; FolderID?: string; ErrorResult?: MoveMessageResult }> {
+        if (params.DestinationFolderID?.trim()) {
+            return { FolderID: params.DestinationFolderID.trim() };
+        }
+        const rawName = params.DestinationFolderName?.trim();
+        if (!rawName) {
+            return {
+                ErrorResult: {
+                    Success: false,
+                    ErrorMessage: 'MoveMessage requires DestinationFolderID or DestinationFolderName.'
+                }
+            };
+        }
+
+        const segments = rawName.split('/').map((s) => s.trim()).filter(Boolean);
+        let parentId: string | undefined;
+        let currentFolder: MessageFolder | undefined;
+
+        for (const segment of segments) {
+            const listRes = await this.ListFolders(
+                { ParentFolderID: parentId, ContextData: params.ContextData },
+                credentials
+            );
+            if (!listRes.Success) {
+                return {
+                    ErrorResult: {
+                        Success: false,
+                        ErrorMessage: listRes.ErrorMessage ?? `Failed to list folders while resolving '${rawName}'.`,
+                        StructuredError: listRes.StructuredError
+                    }
+                };
+            }
+            const match = (listRes.Folders ?? []).find((f) => f.Name.trim().toLowerCase() === segment.toLowerCase());
+            if (match) {
+                currentFolder = match;
+                parentId = match.ID;
+                continue;
+            }
+            if (params.CreateFolderIfMissing) {
+                const created = await this.CreateFolder(
+                    {
+                        FolderName: segment,
+                        ParentFolderID: parentId,
+                        IfNotExists: true,
+                        ContextData: params.ContextData as Record<string, unknown> | undefined
+                    },
+                    credentials
+                );
+                if (!created.Success || !created.Folder) {
+                    return {
+                        ErrorResult: {
+                            Success: false,
+                            ErrorMessage: created.ErrorMessage ?? `Failed to create folder '${segment}'.`,
+                            StructuredError: created.StructuredError ?? created.ErrorInfo
+                        }
+                    };
+                }
+                currentFolder = created.Folder;
+                parentId = created.Folder.ID;
+                continue;
+            }
+            const structured: CommunicationStructuredError = {
+                Code: 'FOLDER_NOT_FOUND',
+                Message: `Mail folder '${rawName}' was not found in Microsoft 365 mailbox.`,
+                UserActionMessage: `Folder '${rawName}' does not exist. Create it first or pass CreateFolderIfMissing=true.`,
+                ProviderSlug: 'microsoft365',
+                AccountTypeCode: 'microsoft365',
+                HttpStatus: 404
+            };
+            return {
+                ErrorResult: {
+                    Success: false,
+                    ErrorMessage: structured.Message,
+                    StructuredError: structured
+                }
+            };
+        }
+
+        return { Folder: currentFolder, FolderID: currentFolder?.ID };
+    }
+
+    /**
+     * Moves one or more messages to a different folder using MS Graph.
+     * Supports single `MessageID` or batch `MessageIDs[]` (bounded concurrency) and resolving
+     * `DestinationFolderName` (with optional `CreateFolderIfMissing`).
      *
-     * @requires MS Graph Scope: Mail.ReadWrite (Application)
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
      */
     public override async MoveMessage(
         params: MoveMessageParams,
         credentials?: MSGraphCredentials
     ): Promise<MoveMessageResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'MoveMessage requires MessageID or MessageIDs.' };
+            }
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('MoveMessage', creds, (params.ContextData?.Email as string));
+            const safePairs = messageIds.map((id) => ({
+                id,
+                safeId: this.encodeSafeGraphSegment(id, 'MessageID')
+            }));
 
-            // Use email address directly in API path
-            const movePath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages/${params.MessageID}/move`;
-            const result = await client.api(movePath).post({
-                destinationId: params.DestinationFolderID
+            const resolvedDest = await this.resolveDestinationFolder(params, credentials);
+            if (resolvedDest.ErrorResult || !resolvedDest.FolderID) {
+                return resolvedDest.ErrorResult ?? { Success: false, ErrorMessage: 'Could not resolve destination folder.' };
+            }
+            const destinationFolderId = resolvedDest.FolderID;
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
+
+            if (safePairs.length === 1) {
+                const movePath = `${userBaseUri}/messages/${safePairs[0].safeId}/move`;
+                const result = await client.api(movePath).post({
+                    destinationId: destinationFolderId
+                });
+                LogStatus(`Message ${safePairs[0].id} moved to folder ${destinationFolderId}`);
+                return {
+                    Success: true,
+                    NewMessageID: result?.id,
+                    MovedCount: 1,
+                    DestinationFolder: resolvedDest.Folder,
+                    Result: result
+                };
+            }
+
+            const failures: BatchMessageOperationFailure[] = [];
+            let firstStructured: CommunicationStructuredError | undefined;
+            let movedCount = 0;
+
+            await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
+                try {
+                    const movePath = `${userBaseUri}/messages/${safeId}/move`;
+                    await client.api(movePath).post({ destinationId: destinationFolderId });
+                    movedCount++;
+                } catch (itemErr) {
+                    const structured = NormalizeProviderError({
+                        ProviderSlug: 'microsoft365',
+                        Operation: 'MoveMessage',
+                        Channel: 'Mail',
+                        Error: itemErr,
+                        RequiredScopes: ['Mail.ReadWrite']
+                    });
+                    if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+                        firstStructured = structured;
+                    }
+                    failures.push({
+                        MessageID: id,
+                        ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+                    });
+                }
             });
 
-            LogStatus(`Message ${params.MessageID} moved to folder ${params.DestinationFolderID}`);
+            if (failures.length > 0 && movedCount === 0) {
+                return {
+                    Success: false,
+                    MovedCount: 0,
+                    DestinationFolder: resolvedDest.Folder,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: `Error moving messages: ${failures[0].ErrorMessage}`,
+                    StructuredError: firstStructured
+                };
+            }
+
+            LogStatus(`Moved ${movedCount}/${safePairs.length} message(s) to folder ${destinationFolderId}`);
             return {
-                Success: true,
-                NewMessageID: result?.id,
-                Result: result
+                Success: failures.length === 0,
+                MovedCount: movedCount,
+                DestinationFolder: resolvedDest.Folder,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to move ${failures.length} of ${safePairs.length} message(s).` } : {}),
+                ...(firstStructured ? { StructuredError: firstStructured } : {})
             };
         } catch (ex) {
             LogError('Error moving message via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'MoveMessage',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error moving message: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error moving message: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
+            };
+        }
+    }
+
+    /**
+     * Creates a mail folder (root or nested child folder) using MS Graph.
+     * When `IfNotExists` is true (default), checks `ListFolders` first and returns the existing folder
+     * with `AlreadyExisted: true` instead of failing.
+     *
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
+     */
+    public override async CreateFolder(
+        params: CreateFolderParams,
+        credentials?: MSGraphCredentials
+    ): Promise<CreateFolderResult> {
+        try {
+            const folderName = (params.FolderName ?? '').trim();
+            if (!folderName) {
+                return { Success: false, ErrorMessage: 'CreateFolder requires a non-empty FolderName.' };
+            }
+            const creds = this.resolveCredentials(credentials);
+            const client = this.getGraphClient(creds);
+            const emailToUse = this.resolveMailbox(
+                'CreateFolder',
+                creds,
+                params.MailboxEmail ?? (params.ContextData?.Email as string | undefined)
+            );
+            const ifNotExists = params.IfNotExists !== false;
+            const listContext = params.ContextData ?? (emailToUse ? { Email: emailToUse } : undefined);
+
+            let parentFolderId = params.ParentFolderID?.trim() || undefined;
+            if (!parentFolderId && params.ParentFolderName?.trim()) {
+                const parentList = await this.ListFolders({ ContextData: listContext }, credentials);
+                if (!parentList.Success) {
+                    return {
+                        Success: false,
+                        ErrorMessage: parentList.ErrorMessage ?? `Failed to look up parent folder '${params.ParentFolderName}'.`,
+                        StructuredError: parentList.StructuredError,
+                        ErrorInfo: parentList.StructuredError
+                    };
+                }
+                const matchedParent = (parentList.Folders ?? []).find(
+                    (f) => f.Name.trim().toLowerCase() === params.ParentFolderName!.trim().toLowerCase()
+                );
+                if (!matchedParent) {
+                    const notFound: CommunicationStructuredError = {
+                        Code: 'FOLDER_NOT_FOUND',
+                        Message: `Parent folder '${params.ParentFolderName}' was not found in Microsoft 365 mailbox.`,
+                        UserActionMessage: `Parent folder '${params.ParentFolderName}' does not exist.`,
+                        ProviderSlug: 'microsoft365',
+                        AccountTypeCode: 'microsoft365',
+                        HttpStatus: 404
+                    };
+                    return {
+                        Success: false,
+                        ErrorMessage: notFound.Message,
+                        StructuredError: notFound,
+                        ErrorInfo: notFound
+                    };
+                }
+                parentFolderId = matchedParent.ID;
+            }
+
+            if (ifNotExists) {
+                const existingRes = await this.ListFolders(
+                    { ParentFolderID: parentFolderId, ContextData: listContext },
+                    credentials
+                );
+                if (!existingRes.Success) {
+                    return {
+                        Success: false,
+                        ErrorMessage: existingRes.ErrorMessage ?? 'Failed to check existing mail folders.',
+                        StructuredError: existingRes.StructuredError,
+                        ErrorInfo: existingRes.StructuredError
+                    };
+                }
+                const existing = (existingRes.Folders ?? []).find(
+                    (f) => f.Name.trim().toLowerCase() === folderName.toLowerCase()
+                );
+                if (existing) {
+                    return {
+                        Success: true,
+                        Folder: existing,
+                        AlreadyExisted: true
+                    };
+                }
+            }
+
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
+            const foldersPath = parentFolderId
+                ? `${userBaseUri}/mailFolders/${this.encodeSafeGraphSegment(parentFolderId, 'ParentFolderID')}/childFolders`
+                : `${userBaseUri}/mailFolders`;
+
+            let created: Record<string, unknown>;
+            try {
+                created = (await client.api(foldersPath).post({
+                    displayName: folderName
+                })) as Record<string, unknown>;
+            } catch (createErr) {
+                const errText = createErr instanceof Error ? createErr.message : String(createErr);
+                const errCode = (createErr as { code?: string; statusCode?: number })?.code;
+                const statusCode = (createErr as { statusCode?: number })?.statusCode;
+                if (ifNotExists && (statusCode === 409 || errCode === 'ErrorFolderExists' || /ErrorFolderExists/i.test(errText))) {
+                    const retryList = await this.ListFolders(
+                        { ParentFolderID: parentFolderId, ContextData: listContext },
+                        credentials
+                    );
+                    const existing = (retryList.Folders ?? []).find(
+                        (f) => f.Name.trim().toLowerCase() === folderName.toLowerCase()
+                    );
+                    if (existing) {
+                        return { Success: true, Folder: existing, AlreadyExisted: true };
+                    }
+                }
+                throw createErr;
+            }
+
+            const displayName = (created['displayName'] as string | undefined) ?? folderName;
+            const folder: MessageFolder = {
+                ID: String(created['id'] ?? ''),
+                Name: displayName,
+                ParentFolderID: (created['parentFolderId'] as string | undefined) ?? parentFolderId,
+                IsSystemFolder: this.isSystemFolder(displayName),
+                SystemFolderType: this.mapSystemFolderType(displayName)
+            };
+            LogStatus(`Created mail folder '${folder.Name}' (${folder.ID}) via MS Graph`);
+            return {
+                Success: true,
+                Folder: folder,
+                AlreadyExisted: false,
+                Result: created
+            };
+        } catch (ex) {
+            LogError('Error creating mail folder via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'CreateFolder',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
+            return {
+                Success: false,
+                ErrorMessage: `Error creating folder: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured,
+                ErrorInfo: structured
             };
         }
     }
@@ -1503,24 +2978,51 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('ListFolders', creds, (params.ContextData?.Email as string));
 
-            // Use email address directly in API path
+            // Use /me for per-user delegated tokens, or /users/{email} for app credentials
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
             let foldersPath: string;
             if (params.ParentFolderID) {
-                foldersPath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/mailFolders/${params.ParentFolderID}/childFolders`;
+                const safeParentFolderId = this.encodeSafeGraphSegment(params.ParentFolderID, 'ParentFolderID');
+                foldersPath = `${userBaseUri}/mailFolders/${safeParentFolderId}/childFolders`;
             } else {
-                foldersPath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/mailFolders`;
+                foldersPath = `${userBaseUri}/mailFolders`;
             }
 
-            const response = await client.api(foldersPath).get();
+            const allRawFolders: Record<string, unknown>[] = [];
+            const visitedNextLinks = new Set<string>();
+            let pageResponse: Record<string, unknown> | null = await client
+                .api(foldersPath)
+                .top(MSGRAPH_FOLDER_PAGE_SIZE)
+                .get();
+            let pagesFetched = 1;
 
-            if (!response?.value) {
+            while (pageResponse) {
+                const pageValues = pageResponse['value'];
+                if (Array.isArray(pageValues)) {
+                    for (const rawFolder of pageValues) {
+                        if (rawFolder && typeof rawFolder === 'object') {
+                            allRawFolders.push(rawFolder as Record<string, unknown>);
+                        }
+                    }
+                }
+                const nextLinkRaw = pageResponse['@odata.nextLink'];
+                const nextLink = typeof nextLinkRaw === 'string' ? nextLinkRaw.trim() : '';
+                if (!nextLink || pagesFetched >= MSGRAPH_MAX_FOLDER_PAGES || visitedNextLinks.has(nextLink)) {
+                    break;
+                }
+                visitedNextLinks.add(nextLink);
+                pageResponse = await client.api(nextLink).get();
+                pagesFetched++;
+            }
+
+            if (allRawFolders.length === 0) {
                 return {
                     Success: true,
                     Folders: []
                 };
             }
 
-            const folders: MessageFolder[] = response.value.map((folder: Record<string, unknown>) => ({
+            const folders: MessageFolder[] = allRawFolders.map((folder: Record<string, unknown>) => ({
                 ID: folder.id as string,
                 Name: folder.displayName as string,
                 ParentFolderID: folder.parentFolderId as string | undefined,
@@ -1533,69 +3035,137 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             return {
                 Success: true,
                 Folders: folders,
-                Result: response.value
+                Result: allRawFolders
             };
         } catch (ex) {
             LogError('Error listing folders via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'ListFolders',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.Read']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error listing folders: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error listing folders: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
 
     /**
-     * Marks messages as read or unread using MS Graph.
+     * Marks messages as read or unread using MS Graph with bounded concurrency.
      *
-     * @requires MS Graph Scope: Mail.ReadWrite (Application)
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
      */
     public override async MarkAsRead(
         params: MarkAsReadParams,
         credentials?: MSGraphCredentials
     ): Promise<MarkAsReadResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(undefined, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: true, UpdatedCount: 0 };
+            }
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('MarkAsRead', creds, (params.ContextData?.Email as string));
 
-            // Use email address directly in API path - update each message
-            const updatePromises = params.MessageIDs.map(async (messageId) => {
-                const updatePath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages/${messageId}`;
-                return client.api(updatePath).update({ isRead: params.IsRead });
+            // Use /me for per-user delegated tokens, or /users/{email} for app credentials
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
+            const safePairs = messageIds.map((id) => ({
+                id,
+                safeId: this.encodeSafeGraphSegment(id, 'MessageID')
+            }));
+
+            const failures: BatchMessageOperationFailure[] = [];
+            let firstStructured: CommunicationStructuredError | undefined;
+            let updatedCount = 0;
+
+            await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
+                try {
+                    const updatePath = `${userBaseUri}/messages/${safeId}`;
+                    await client.api(updatePath).update({ isRead: params.IsRead });
+                    updatedCount++;
+                } catch (itemErr) {
+                    const structured = NormalizeProviderError({
+                        ProviderSlug: 'microsoft365',
+                        Operation: 'MarkAsRead',
+                        Channel: 'Mail',
+                        Error: itemErr,
+                        RequiredScopes: ['Mail.ReadWrite']
+                    });
+                    if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+                        firstStructured = structured;
+                    }
+                    failures.push({
+                        MessageID: id,
+                        ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+                    });
+                }
             });
 
-            await Promise.all(updatePromises);
+            if (failures.length > 0 && updatedCount === 0) {
+                return {
+                    Success: false,
+                    UpdatedCount: 0,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: `Error marking messages: ${failures[0].ErrorMessage}`,
+                    StructuredError: firstStructured
+                };
+            }
 
-            LogStatus(`Marked ${params.MessageIDs.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
-            return { Success: true };
+            LogStatus(`Marked ${updatedCount}/${safePairs.length} message(s) as ${params.IsRead ? 'read' : 'unread'}`);
+            return {
+                Success: failures.length === 0,
+                UpdatedCount: updatedCount,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to update ${failures.length} of ${safePairs.length} message(s).` } : {}),
+                ...(firstStructured ? { StructuredError: firstStructured } : {})
+            };
         } catch (ex) {
             LogError('Error marking messages as read via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'MarkAsRead',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error marking messages: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error marking messages: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
 
     /**
-     * Archives a message by moving it to the Archive folder using MS Graph.
+     * Archives one or more messages by moving them to the Archive folder using MS Graph.
      *
-     * @requires MS Graph Scope: Mail.ReadWrite (Application)
+     * @requires MS Graph Scope: Mail.ReadWrite (Delegated or Application)
      */
     public override async ArchiveMessage(
         params: ArchiveMessageParams,
         credentials?: MSGraphCredentials
     ): Promise<ArchiveMessageResult> {
         try {
+            const messageIds = ResolveBatchMessageIDs(params.MessageID, params.MessageIDs);
+            if (messageIds.length === 0) {
+                return { Success: false, ErrorMessage: 'ArchiveMessage requires MessageID or MessageIDs.' };
+            }
             const creds = this.resolveCredentials(credentials);
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('ArchiveMessage', creds, (params.ContextData?.Email as string));
+            const safePairs = messageIds.map((id) => ({
+                id,
+                safeId: this.encodeSafeGraphSegment(id, 'MessageID')
+            }));
 
-            // Find or create the Archive folder - use email address directly
-            let archiveFolderId = await this.findSystemFolder(client, emailToUse, 'archive');
+            // Find or create the Archive folder using /me for delegated tokens or /users/{email} for app tokens
+            let archiveFolderId = await this.findSystemFolder(client, emailToUse, 'archive', creds);
             if (!archiveFolderId) {
-                // Try to create an Archive folder
-                archiveFolderId = await this.createMailFolder(client, emailToUse, 'Archive');
+                archiveFolderId = await this.createMailFolder(client, emailToUse, 'Archive', creds);
             }
 
             if (!archiveFolderId) {
@@ -1605,19 +3175,72 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                 };
             }
 
-            // Move the message to Archive - use email address directly in API path
-            const movePath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages/${params.MessageID}/move`;
-            await client.api(movePath).post({
-                destinationId: archiveFolderId
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
+
+            if (safePairs.length === 1) {
+                const movePath = `${userBaseUri}/messages/${safePairs[0].safeId}/move`;
+                await client.api(movePath).post({ destinationId: archiveFolderId });
+                LogStatus(`Message ${safePairs[0].id} archived`);
+                return { Success: true, ArchivedCount: 1 };
+            }
+
+            const failures: BatchMessageOperationFailure[] = [];
+            let firstStructured: CommunicationStructuredError | undefined;
+            let archivedCount = 0;
+
+            await RunBoundedConcurrency(safePairs, DEFAULT_MAILBOX_BATCH_CONCURRENCY, async ({ id, safeId }) => {
+                try {
+                    const movePath = `${userBaseUri}/messages/${safeId}/move`;
+                    await client.api(movePath).post({ destinationId: archiveFolderId });
+                    archivedCount++;
+                } catch (itemErr) {
+                    const structured = NormalizeProviderError({
+                        ProviderSlug: 'microsoft365',
+                        Operation: 'ArchiveMessage',
+                        Channel: 'Mail',
+                        Error: itemErr,
+                        RequiredScopes: ['Mail.ReadWrite']
+                    });
+                    if (!firstStructured && structured.Code !== 'PROVIDER_ERROR') {
+                        firstStructured = structured;
+                    }
+                    failures.push({
+                        MessageID: id,
+                        ErrorMessage: itemErr instanceof Error ? itemErr.message : String(itemErr)
+                    });
+                }
             });
 
-            LogStatus(`Message ${params.MessageID} archived`);
-            return { Success: true };
+            if (failures.length > 0 && archivedCount === 0) {
+                return {
+                    Success: false,
+                    ArchivedCount: 0,
+                    FailedMessageIDs: failures,
+                    ErrorMessage: `Error archiving messages: ${failures[0].ErrorMessage}`,
+                    StructuredError: firstStructured
+                };
+            }
+
+            LogStatus(`Archived ${archivedCount}/${safePairs.length} message(s) via MS Graph`);
+            return {
+                Success: failures.length === 0,
+                ArchivedCount: archivedCount,
+                ...(failures.length > 0 ? { FailedMessageIDs: failures, ErrorMessage: `Failed to archive ${failures.length} of ${safePairs.length} message(s).` } : {}),
+                ...(firstStructured ? { StructuredError: firstStructured } : {})
+            };
         } catch (ex) {
             LogError('Error archiving message via MS Graph', undefined, ex);
+            const structured = NormalizeProviderError({
+                ProviderSlug: 'microsoft365',
+                Operation: 'ArchiveMessage',
+                Channel: 'Mail',
+                Error: ex,
+                RequiredScopes: ['Mail.ReadWrite']
+            });
             return {
                 Success: false,
-                ErrorMessage: `Error archiving message: ${ex instanceof Error ? ex.message : String(ex)}`
+                ErrorMessage: `Error archiving message: ${ex instanceof Error ? ex.message : String(ex)}`,
+                StructuredError: structured
             };
         }
     }
@@ -1636,12 +3259,14 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('SearchMessages', creds, (params.ContextData?.Email as string));
 
-            // Build search path - use email address directly in API path
+            // Build search path — /me for per-user delegated tokens, /users/{email} for app credentials
+            const userBaseUri = this.getUserBaseUri(creds, emailToUse);
             let messagesPath: string;
             if (params.FolderID) {
-                messagesPath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/mailFolders/${params.FolderID}/messages`;
+                const safeFolderId = this.encodeSafeGraphSegment(params.FolderID, 'FolderID');
+                messagesPath = `${userBaseUri}/mailFolders/${safeFolderId}/messages`;
             } else {
-                messagesPath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages`;
+                messagesPath = `${userBaseUri}/messages`;
             }
 
             // Build filter conditions
@@ -1721,8 +3346,9 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('ListAttachments', creds, (params.ContextData?.Email as string));
 
-            // Use email address directly in API path
-            const attachmentsPath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages/${params.MessageID}/attachments`;
+            // Use /me for per-user delegated tokens, or /users/{email} for app credentials
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const attachmentsPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/attachments`;
             const response = await client.api(attachmentsPath).get();
 
             if (!response?.value) {
@@ -1769,8 +3395,10 @@ export class MSGraphProvider extends BaseCommunicationProvider {
             const client = this.getGraphClient(creds);
             const emailToUse = this.resolveMailbox('DownloadAttachment', creds, (params.ContextData?.Email as string));
 
-            // Use email address directly in API path
-            const attachmentPath = `${this.getApiUri()}/${encodeURIComponent(emailToUse)}/messages/${params.MessageID}/attachments/${params.AttachmentID}`;
+            // Use /me for per-user delegated tokens, or /users/{email} for app credentials
+            const safeMessageId = this.encodeSafeGraphSegment(params.MessageID, 'MessageID');
+            const safeAttachmentId = this.encodeSafeGraphSegment(params.AttachmentID, 'AttachmentID');
+            const attachmentPath = `${this.getUserBaseUri(creds, emailToUse)}/messages/${safeMessageId}/attachments/${safeAttachmentId}`;
             const response = await client.api(attachmentPath).get();
 
             if (!response) {
@@ -1810,21 +3438,31 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @private
      * @requires MS Graph Scope: Mail.Read (Application)
      */
-    private async findSystemFolder(client: Client, emailAddress: string, folderName: string): Promise<string | null> {
+    private async findSystemFolder(
+        client: Client,
+        emailAddress: string,
+        folderName: string,
+        creds?: ResolvedMSGraphCredentials
+    ): Promise<string | null> {
+        const userBaseUri = creds
+            ? this.getUserBaseUri(creds, emailAddress)
+            : `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
         try {
             // MS Graph well-known folder names (shared with the subscription resolver)
             const graphFolderName = this.resolveWellKnownFolder(folderName) || folderName.toLowerCase();
 
-            // Try well-known folder endpoint first - use email address directly
-            const folderPath = `${this.getApiUri()}/${encodeURIComponent(emailAddress)}/mailFolders/${graphFolderName}`;
+            // Try well-known folder endpoint first
+            const safeFolder = this.encodeSafeGraphSegment(graphFolderName, 'FolderName');
+            const folderPath = `${userBaseUri}/mailFolders/${safeFolder}`;
             const folder = await client.api(folderPath).get();
             return folder?.id || null;
         } catch {
             // Folder not found or access denied - try search
             try {
-                const foldersPath = `${this.getApiUri()}/${encodeURIComponent(emailAddress)}/mailFolders`;
+                const foldersPath = `${userBaseUri}/mailFolders`;
+                const escapedName = folderName.replace(/'/g, "''");
                 const response = await client.api(foldersPath)
-                    .filter(`displayName eq '${folderName}'`)
+                    .filter(`displayName eq '${escapedName}'`)
                     .get();
 
                 if (response?.value?.length > 0) {
@@ -1843,10 +3481,17 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @private
      * @requires MS Graph Scope: Mail.ReadWrite (Application)
      */
-    private async createMailFolder(client: Client, emailAddress: string, folderName: string): Promise<string | null> {
+    private async createMailFolder(
+        client: Client,
+        emailAddress: string,
+        folderName: string,
+        creds?: ResolvedMSGraphCredentials
+    ): Promise<string | null> {
         try {
-            // Use email address directly in API path
-            const foldersPath = `${this.getApiUri()}/${encodeURIComponent(emailAddress)}/mailFolders`;
+            const userBaseUri = creds
+                ? this.getUserBaseUri(creds, emailAddress)
+                : `${this.getApiUri()}/${encodeURIComponent(emailAddress)}`;
+            const foldersPath = `${userBaseUri}/mailFolders`;
             const result = await client.api(foldersPath).post({
                 displayName: folderName
             });
@@ -1885,6 +3530,415 @@ export class MSGraphProvider extends BaseCommunicationProvider {
     }
 
     /**
+     * Escapes single quotes inside an OData string literal (`'` -> `''`).
+     */
+    private escapeODataString(value: string): string {
+        return value.replace(/'/g, "''");
+    }
+
+    /**
+     * Builds the folder-index cache key for an app-credential mailbox, or null when caching
+     * should be skipped (per-request / delegated tokens where `/me` varies per caller).
+     */
+    private folderCacheKey(creds: ResolvedMSGraphCredentials, mailbox: string): string | null {
+        if (creds.useDelegatedMeEndpoint || creds.accessToken) {
+            return null;
+        }
+        return `${creds.tenantId}:${mailbox.toLowerCase()}`;
+    }
+
+    /**
+     * Returns an already-cached folder index for this mailbox without issuing any Graph request.
+     */
+    private getCachedFolderIndex(creds: ResolvedMSGraphCredentials, mailbox: string): MailboxFolderIndex | null {
+        const key = this.folderCacheKey(creds, mailbox);
+        if (!key) {
+            return null;
+        }
+        return this.folderIndexCache.Get(key) ?? null;
+    }
+
+    /**
+     * Registers a folder into all three lookup maps of a {@link MailboxFolderIndex}.
+     */
+    private indexGraphFolder(index: MailboxFolderIndex, folder: CachedGraphFolder, isRoot: boolean): void {
+        if (index.byId.has(folder.id)) {
+            return;
+        }
+        index.folders.push(folder);
+        index.byId.set(folder.id, folder);
+        index.byPathLower.set(folder.fullPath.toLowerCase(), folder);
+        const nameKey = folder.displayName.toLowerCase();
+        const existing = index.byDisplayNameLower.get(nameKey) ?? [];
+        if (isRoot) {
+            existing.unshift(folder);
+        } else {
+            existing.push(folder);
+        }
+        index.byDisplayNameLower.set(nameKey, existing);
+    }
+
+    /**
+     * Walks all pages of a Graph mailFolders or childFolders collection endpoint.
+     */
+    private async fetchGraphFolderPageItems(client: Client, initialUrl: string): Promise<Array<Record<string, unknown>>> {
+        const items: Array<Record<string, unknown>> = [];
+        let nextUrl: string | undefined = initialUrl;
+        for (let page = 0; page < MSGRAPH_MAX_FOLDER_PAGES && nextUrl; page++) {
+            const response = (await client.api(nextUrl).get()) as {
+                value?: Array<Record<string, unknown>>;
+                '@odata.nextLink'?: string;
+            } | null;
+            if (Array.isArray(response?.value)) {
+                items.push(...response.value);
+            }
+            nextUrl = typeof response?.['@odata.nextLink'] === 'string' ? response['@odata.nextLink'] : undefined;
+        }
+        return items;
+    }
+
+    /**
+     * Recursively loads top-level and nested child folders for a mailbox into a {@link MailboxFolderIndex}.
+     */
+    private async loadChildFoldersRecursive(
+        client: Client,
+        userBaseUri: string,
+        parentFolder: CachedGraphFolder,
+        index: MailboxFolderIndex,
+        visitedIds: Set<string>,
+        depth: number
+    ): Promise<void> {
+        if (depth >= MSGRAPH_MAX_FOLDER_DEPTH) {
+            return;
+        }
+        const safeParentId = this.encodeSafeGraphSegment(parentFolder.id, 'ParentFolderID');
+        const childUrl = `${userBaseUri}/mailFolders/${safeParentId}/childFolders?$top=${MSGRAPH_FOLDER_PAGE_SIZE}`;
+        const rawChildren = await this.fetchGraphFolderPageItems(client, childUrl);
+        for (const raw of rawChildren) {
+            const id = typeof raw.id === 'string' ? raw.id : '';
+            const displayName = typeof raw.displayName === 'string' ? raw.displayName : '';
+            if (!id || !displayName || visitedIds.has(id)) {
+                continue;
+            }
+            visitedIds.add(id);
+            const child: CachedGraphFolder = {
+                id,
+                displayName,
+                parentFolderId: typeof raw.parentFolderId === 'string' ? raw.parentFolderId : parentFolder.id,
+                fullPath: `${parentFolder.fullPath}/${displayName}`,
+            };
+            this.indexGraphFolder(index, child, false);
+            const childCount = typeof raw.childFolderCount === 'number' ? raw.childFolderCount : 0;
+            if (childCount > 0) {
+                await this.loadChildFoldersRecursive(client, userBaseUri, child, index, visitedIds, depth + 1);
+            }
+        }
+    }
+
+    /**
+     * Fetches (or returns cached) folder tree for a mailbox, including nested child folders.
+     */
+    private async getOrLoadFolderIndex(
+        client: Client,
+        userBaseUri: string,
+        creds: ResolvedMSGraphCredentials,
+        mailbox: string
+    ): Promise<MailboxFolderIndex> {
+        const cached = this.getCachedFolderIndex(creds, mailbox);
+        if (cached) {
+            return cached;
+        }
+
+        const index: MailboxFolderIndex = {
+            folders: [],
+            byId: new Map<string, CachedGraphFolder>(),
+            byPathLower: new Map<string, CachedGraphFolder>(),
+            byDisplayNameLower: new Map<string, CachedGraphFolder[]>(),
+        };
+        const visitedIds = new Set<string>();
+        const topUrl = `${userBaseUri}/mailFolders?$top=${MSGRAPH_FOLDER_PAGE_SIZE}`;
+        const rawRoots = await this.fetchGraphFolderPageItems(client, topUrl);
+
+        for (const raw of rawRoots) {
+            const id = typeof raw.id === 'string' ? raw.id : '';
+            const displayName = typeof raw.displayName === 'string' ? raw.displayName : '';
+            if (!id || !displayName || visitedIds.has(id)) {
+                continue;
+            }
+            visitedIds.add(id);
+            const folder: CachedGraphFolder = {
+                id,
+                displayName,
+                parentFolderId: typeof raw.parentFolderId === 'string' ? raw.parentFolderId : undefined,
+                fullPath: displayName,
+            };
+            this.indexGraphFolder(index, folder, true);
+            const childCount = typeof raw.childFolderCount === 'number' ? raw.childFolderCount : 0;
+            if (childCount > 0) {
+                await this.loadChildFoldersRecursive(client, userBaseUri, folder, index, visitedIds, 1);
+            }
+        }
+
+        const cacheKey = this.folderCacheKey(creds, mailbox);
+        if (cacheKey) {
+            this.folderIndexCache.Set(cacheKey, index);
+        }
+        return index;
+    }
+
+    /**
+     * Maps a well-known folder alias to the standard English display name returned by Graph.
+     */
+    private wellKnownDisplayName(wellKnownGraphName: string): string | undefined {
+        const map: Record<string, string> = {
+            'inbox': 'inbox',
+            'sentitems': 'sent items',
+            'drafts': 'drafts',
+            'deleteditems': 'deleted items',
+            'junkemail': 'junk email',
+            'archive': 'archive',
+        };
+        return map[wellKnownGraphName.toLowerCase()];
+    }
+
+    /**
+     * Fetches a single folder directly by Graph well-known alias or raw folder ID and adds it to the index.
+     */
+    private async fetchSingleGraphFolder(
+        client: Client,
+        userBaseUri: string,
+        segment: string,
+        index: MailboxFolderIndex
+    ): Promise<CachedGraphFolder | null> {
+        try {
+            const safeSegment = this.encodeSafeGraphSegment(segment, 'FolderID');
+            const raw = (await client.api(`${userBaseUri}/mailFolders/${safeSegment}`).get()) as {
+                id?: unknown;
+                displayName?: unknown;
+                parentFolderId?: unknown;
+            } | null;
+            if (typeof raw?.id === 'string' && raw.id.length > 0) {
+                const displayName = typeof raw.displayName === 'string' && raw.displayName.length > 0 ? raw.displayName : segment;
+                const folder: CachedGraphFolder = {
+                    id: raw.id,
+                    displayName,
+                    parentFolderId: typeof raw.parentFolderId === 'string' ? raw.parentFolderId : undefined,
+                    fullPath: displayName,
+                };
+                this.indexGraphFolder(index, folder, true);
+                return folder;
+            }
+        } catch {
+            // Folder does not exist or is inaccessible
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a single folder specifier (raw ID, path like `Inbox/GitHub`, well-known alias, or
+     * case-insensitive display name) to one or more concrete Graph folder IDs.
+     */
+    private async resolveFolderSpecifier(
+        specifier: string,
+        index: MailboxFolderIndex,
+        client: Client,
+        userBaseUri: string
+    ): Promise<string[]> {
+        const trimmed = specifier.trim();
+        if (!trimmed) {
+            return [];
+        }
+
+        const exactById = index.byId.get(trimmed);
+        if (exactById) {
+            return [exactById.id];
+        }
+
+        const normalizedPath = trimmed
+            .replace(/\\/g, '/')
+            .split('/')
+            .map((segment) => segment.trim())
+            .filter((segment) => segment.length > 0)
+            .join('/')
+            .toLowerCase();
+        const exactByPath = index.byPathLower.get(normalizedPath);
+        if (exactByPath) {
+            return [exactByPath.id];
+        }
+
+        // Handle path starting with a well-known alias (e.g. 'sent/sub' -> 'sent items/sub')
+        if (normalizedPath.includes('/')) {
+            const segments = normalizedPath.split('/');
+            const rootWellKnown = this.resolveWellKnownFolder(segments[0]);
+            const canonicalRoot = rootWellKnown ? this.wellKnownDisplayName(rootWellKnown) : undefined;
+            if (canonicalRoot) {
+                const rewritten = [canonicalRoot, ...segments.slice(1)].join('/');
+                const match = index.byPathLower.get(rewritten);
+                if (match) {
+                    return [match.id];
+                }
+            }
+            return [];
+        }
+
+        const wellKnown = this.resolveWellKnownFolder(trimmed);
+        if (wellKnown) {
+            const canonicalDisplay = this.wellKnownDisplayName(wellKnown);
+            if (canonicalDisplay) {
+                const displayMatches = index.byDisplayNameLower.get(canonicalDisplay);
+                if (displayMatches && displayMatches.length > 0) {
+                    return [displayMatches[0].id];
+                }
+            }
+            const fetched = await this.fetchSingleGraphFolder(client, userBaseUri, wellKnown, index);
+            return fetched ? [fetched.id] : [];
+        }
+
+        const byName = index.byDisplayNameLower.get(normalizedPath);
+        if (byName && byName.length > 0) {
+            return byName.map((f) => f.id);
+        }
+
+        // Last resort: try direct lookup in case caller supplied a hidden raw Graph folder ID
+        if (!trimmed.includes(' ')) {
+            const fetched = await this.fetchSingleGraphFolder(client, userBaseUri, trimmed, index);
+            if (fetched) {
+                return [fetched.id];
+            }
+        }
+        return [];
+    }
+
+    /**
+     * Resolves `IncludeFolders` and `ExcludeFolders` into the optimal Graph endpoint path and
+     * OData `$filter` clauses. Never falls back to an unfiltered mailbox query when
+     * `IncludeFolders` is supplied and none of the requested folders can be resolved.
+     */
+    private async buildFolderFilterPlan(
+        client: Client,
+        userBaseUri: string,
+        creds: ResolvedMSGraphCredentials,
+        mailbox: string,
+        includeFolders?: string[],
+        excludeFolders?: string[]
+    ): Promise<ResolvedFolderFilterPlan> {
+        const defaultPath = `${userBaseUri}/messages`;
+        const includeSpecs = (includeFolders ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+        const excludeSpecs = (excludeFolders ?? []).map((s) => s.trim()).filter((s) => s.length > 0);
+
+        if (includeSpecs.length === 0 && excludeSpecs.length === 0) {
+            return {
+                messagesPath: defaultPath,
+                odataClauses: [],
+                includeApplied: false,
+                excludeApplied: false,
+                effectiveIncludeIds: [],
+                shortCircuitEmpty: false,
+                folderIndex: null,
+            };
+        }
+
+        const folderIndex = await this.getOrLoadFolderIndex(client, userBaseUri, creds, mailbox);
+
+        const resolvedIncludeIds: string[] = [];
+        const includeSeen = new Set<string>();
+        const unresolvedIncludes: string[] = [];
+        for (const spec of includeSpecs) {
+            const ids = await this.resolveFolderSpecifier(spec, folderIndex, client, userBaseUri);
+            if (ids.length === 0) {
+                unresolvedIncludes.push(spec);
+            } else {
+                for (const id of ids) {
+                    if (!includeSeen.has(id)) {
+                        includeSeen.add(id);
+                        resolvedIncludeIds.push(id);
+                    }
+                }
+            }
+        }
+
+        if (includeSpecs.length > 0 && resolvedIncludeIds.length === 0) {
+            return {
+                messagesPath: defaultPath,
+                odataClauses: [],
+                includeApplied: false,
+                excludeApplied: false,
+                effectiveIncludeIds: [],
+                shortCircuitEmpty: false,
+                errorMessage: `Could not resolve requested IncludeFolders (${unresolvedIncludes.join(', ')}) in mailbox '${mailbox}'. Call ListFolders to inspect available folders.`,
+                folderIndex,
+            };
+        }
+
+        const resolvedExcludeIds: string[] = [];
+        const excludeSeen = new Set<string>();
+        for (const spec of excludeSpecs) {
+            const ids = await this.resolveFolderSpecifier(spec, folderIndex, client, userBaseUri);
+            for (const id of ids) {
+                if (!excludeSeen.has(id)) {
+                    excludeSeen.add(id);
+                    resolvedExcludeIds.push(id);
+                }
+            }
+        }
+
+        const effectiveIncludeIds = resolvedIncludeIds.filter((id) => !excludeSeen.has(id));
+        if (includeSpecs.length > 0 && effectiveIncludeIds.length === 0) {
+            return {
+                messagesPath: defaultPath,
+                odataClauses: [],
+                includeApplied: true,
+                excludeApplied: excludeSpecs.length > 0,
+                effectiveIncludeIds: [],
+                shortCircuitEmpty: true,
+                folderIndex,
+            };
+        }
+
+        if (effectiveIncludeIds.length === 1) {
+            const safeFolderId = this.encodeSafeGraphSegment(effectiveIncludeIds[0], 'FolderID');
+            return {
+                messagesPath: `${userBaseUri}/mailFolders/${safeFolderId}/messages`,
+                odataClauses: [],
+                includeApplied: true,
+                excludeApplied: excludeSpecs.length > 0,
+                effectiveIncludeIds,
+                shortCircuitEmpty: false,
+                folderIndex,
+            };
+        }
+
+        const odataClauses: string[] = [];
+        if (effectiveIncludeIds.length > 1) {
+            const orParts = effectiveIncludeIds.map((id) => `parentFolderId eq '${this.escapeODataString(id)}'`);
+            odataClauses.push(`(${orParts.join(' or ')})`);
+            return {
+                messagesPath: defaultPath,
+                odataClauses,
+                includeApplied: true,
+                excludeApplied: excludeSpecs.length > 0,
+                effectiveIncludeIds,
+                shortCircuitEmpty: false,
+                folderIndex,
+            };
+        }
+
+        // ExcludeFolders only (no IncludeFolders)
+        for (const id of resolvedExcludeIds) {
+            odataClauses.push(`(parentFolderId ne '${this.escapeODataString(id)}')`);
+        }
+        return {
+            messagesPath: defaultPath,
+            odataClauses,
+            includeApplied: false,
+            excludeApplied: excludeSpecs.length > 0,
+            effectiveIncludeIds: [],
+            shortCircuitEmpty: false,
+            folderIndex,
+        };
+    }
+
+    /**
      * Resolves a folder name to its Microsoft Graph well-known name when it is one,
      * matching case-insensitively against both friendly aliases and the canonical Graph
      * names. Graph accepts a well-known name directly in a resource path (no ID-resolution
@@ -1895,10 +3949,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
         const wellKnownNames: Record<string, string> = {
             'inbox': 'inbox',
             'sent': 'sentitems',
+            'sent items': 'sentitems',
             'sentitems': 'sentitems',
+            'draft': 'drafts',
             'drafts': 'drafts',
+            'deleted': 'deleteditems',
+            'deleted items': 'deleteditems',
             'deleteditems': 'deleteditems',
             'trash': 'deleteditems',
+            'junk': 'junkemail',
+            'junk email': 'junkemail',
             'junkemail': 'junkemail',
             'spam': 'junkemail',
             'archive': 'archive'

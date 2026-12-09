@@ -21,12 +21,14 @@ import { LocalCacheManager, InMemoryLocalStorageProvider, Metadata, SetProvider,
 import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { DiscoverMJConfig, LoadDynamicPackages } from '@memberjunction/dynamic-packages';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { UserCache, GetServerPrincipal, GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { ArmRLSStampingCensus, IsRLSStampingCensusEnabled } from './rls-census';
 import { InstrumentedLocalStorageProvider } from './instrumented-cache';
 import { LoadEnv, LoadDbConfig } from './config';
 import type { DbConfig } from './config';
 import {
     AssertOwnsProcess,
+    AssertIntegrationStartupSucceeded,
     GetActiveIntegrationBootstrap,
     SetActiveStorage,
     SetCurrentServerBootstrap,
@@ -84,7 +86,10 @@ export async function BootstrapIntegrationServer(opts: BootstrapServerOptions = 
 
     // FIRST-CALLER cache init — MUST precede any provider setup (load-bearing on both backends).
     const storage = new InstrumentedLocalStorageProvider(opts.SharedStorage ?? new InMemoryLocalStorageProvider());
-    await LocalCacheManager.Instance.Initialize(storage, { verboseLogging: opts.VerboseCacheLogging ?? false });
+    await LocalCacheManager.Instance.Initialize(storage, {
+        verboseLogging: opts.VerboseCacheLogging ?? false,
+        maxSizeBytes: 512 * 1024 * 1024
+    });
     SetActiveStorage(storage);
 
     const ctx = db.Platform === 'postgresql'
@@ -117,8 +122,20 @@ async function setupSqlServerProvider(
     if (opts.SharedStorage) {
         config.LocalStorageProvider = storage; // shared store from the first read
     }
-    const provider = await setupSQLServerClient(config);
+    const provider = await setupSQLServerClient(config, { awaitDeferred: true });
+    // Also flush in case Startup() had already completed earlier in this process without awaitDeferred.
+    const flushed = await StartupManager.Instance.FlushDeferredEngines();
+    AssertIntegrationStartupSucceeded('SQL Server', StartupManager.Instance.LastResult, flushed);
+    const censusScope = IsRLSStampingCensusEnabled() && provider instanceof GenericDatabaseProvider
+        ? ArmRLSStampingCensus(provider)
+        : null;
     await UserCache.Instance.Refresh(provider);
+    if (censusScope) {
+        const bootUnstamped = censusScope.DrainUniqueLabels();
+        if (bootUnstamped.length > 0) {
+            throw new Error(`RLS Stamping Census FAILED during SQL Server bootstrap: [${bootUnstamped.join(', ')}]`);
+        }
+    }
 
     const user = resolveContextUser(opts.ContextUserEmail);
     return {
@@ -150,12 +167,24 @@ async function setupPostgreSQLProvider(
         pgConfig.LocalStorageProvider = storage; // shared store from the first read
     }
     await provider.Config(pgConfig);
+    const censusScope = IsRLSStampingCensusEnabled() && provider instanceof GenericDatabaseProvider
+        ? ArmRLSStampingCensus(provider)
+        : null;
     SetProvider(provider as unknown as IMetadataProvider);
     await UserCache.Instance.Refresh(provider);
     // setupSQLServerClient runs the startup engines itself; the PostgreSQL provider does not, so
     // run them here as MJAPI does. Without this, engine-backed checks ran against unloaded engines.
-    const systemUser = UserCache.Instance.GetSystemUser() ?? UserCache.Instance.Users.find(u => u.IsActive && u.Type === 'Owner');
-    await StartupManager.Instance.Startup(false, systemUser, provider as unknown as IMetadataProvider);
+    const systemUser = GetServerPrincipal() ?? undefined;
+    const startupResult = await StartupManager.Instance.Startup(false, systemUser, provider as unknown as IMetadataProvider, { awaitDeferred: true });
+    // Also flush in case Startup() had already completed earlier in this process without awaitDeferred.
+    const flushed = await StartupManager.Instance.FlushDeferredEngines();
+    AssertIntegrationStartupSucceeded('PostgreSQL', startupResult, flushed);
+    if (censusScope) {
+        const bootUnstamped = censusScope.DrainUniqueLabels();
+        if (bootUnstamped.length > 0) {
+            throw new Error(`RLS Stamping Census FAILED during PostgreSQL bootstrap: [${bootUnstamped.join(', ')}]`);
+        }
+    }
 
     const user = resolveContextUser(opts.ContextUserEmail);
     return {

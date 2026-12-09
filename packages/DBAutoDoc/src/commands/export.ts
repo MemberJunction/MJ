@@ -2,7 +2,7 @@
  * Export command - Generate SQL and Markdown documentation
  */
 
-import { Command, Flags } from '@oclif/core';
+import { Command, Flags, Interfaces } from '@oclif/core';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import chalk from 'chalk';
@@ -15,11 +15,24 @@ import { ReportGenerator } from '../generators/ReportGenerator.js';
 import { HTMLGenerator } from '../generators/HTMLGenerator.js';
 import { CSVGenerator } from '../generators/CSVGenerator.js';
 import { MermaidGenerator } from '../generators/MermaidGenerator.js';
+import { ErdClusterer, ErdClusterPlan } from '../generators/ErdClusterer.js';
+import { ErdClusterGenerator } from '../generators/ErdClusterGenerator.js';
+import { ERD_DEFAULTS, ErdColumnMode, ErdConfig, ErdMode } from '../types/config.js';
 import { AdditionalSchemaInfoGenerator } from '../generators/AdditionalSchemaInfoGenerator.js';
+import { DataQualityReportGenerator } from '../generators/DataQualityReportGenerator.js';
+import { ResolveDataQualityConfig } from '../quality/DataQualityConfig.js';
 import { PluginManager } from '../plugins/PluginManager.js';
 import type { AutoDocExporter, AutoDocExporterOptions, AutoDocPluginConfigEntry } from '../plugins/types.js';
 import type { DatabaseDocumentation } from '../types/state.js';
 // DatabaseConnection is lazy-imported only when --apply is used (requires DB credentials)
+
+/** Sub-directory of the output directory that holds the subject-area diagrams. */
+const ERD_CLUSTER_DIR = 'erd';
+
+const ERD_MODES: ErdMode[] = ['full', 'clusters', 'both'];
+const ERD_COLUMN_MODES: ErdColumnMode[] = ['all', 'keys', 'none'];
+
+type ExportFlags = Interfaces.InferredFlags<typeof Export.flags>;
 
 export default class Export extends Command {
   static description = 'Export documentation in multiple formats (SQL, Markdown, HTML, CSV, Mermaid)';
@@ -31,7 +44,10 @@ export default class Export extends Command {
     '$ db-auto-doc export --html',
     '$ db-auto-doc export --csv',
     '$ db-auto-doc export --mermaid',
-    '$ db-auto-doc export --sql --markdown --html --csv --mermaid --apply'
+    '$ db-auto-doc export --data-quality',
+    '$ db-auto-doc export --sql --markdown --html --csv --mermaid --apply',
+    '$ db-auto-doc export --mermaid --erd-mode clusters',
+    '$ db-auto-doc export --html --mermaid --erd-mode clusters --erd-hub-min-inbound 12 --erd-page-size 40'
   ];
 
   static flags = {
@@ -44,11 +60,34 @@ export default class Export extends Command {
     mermaid: Flags.boolean({ description: 'Generate Mermaid ERD diagram files' }),
     report: Flags.boolean({ description: 'Generate analysis report' }),
     'schema-info': Flags.boolean({ description: 'Generate additionalSchemaInfo.json for CodeGen soft FK/PK support' }),
+    'data-quality': Flags.boolean({ description: 'Generate data-quality.md and data-quality.json from the findings in the state file' }),
     'schema-info-discovered-only': Flags.boolean({ description: 'Only include AI-discovered keys in schema info (exclude hard DB constraints)', default: false }),
     'schema-info-confirmed-only': Flags.boolean({ description: 'Only include confirmed candidates in schema info', default: false }),
     apply: Flags.boolean({ description: 'Apply SQL to database', default: false }),
     'approved-only': Flags.boolean({ description: 'Only export approved items', default: false }),
     'confidence-threshold': Flags.string({ description: 'Minimum confidence threshold', default: '0' }),
+    'erd-mode': Flags.custom<ErdMode>({ options: ERD_MODES })({
+      description: 'ERD layout: full (one diagram), clusters (one per subject area), both. Overrides output.erd.mode'
+    }),
+    'erd-columns': Flags.custom<ErdColumnMode>({ options: ERD_COLUMN_MODES })({
+      description: 'Columns drawn per entity: all, keys (PK/FK only), none. Overrides output.erd.columns'
+    }),
+    'erd-hub-min-inbound': Flags.integer({
+      min: 1,
+      description: `A table referenced by at least this many tables is a subject-area hub (default ${ERD_DEFAULTS.hubMinInbound})`
+    }),
+    'erd-lookup-max-rows': Flags.integer({
+      min: 1,
+      description: `A table that references nothing and has fewer rows than this is a reference table, listed not drawn (default ${ERD_DEFAULTS.lookupMaxRows})`
+    }),
+    'erd-page-size': Flags.integer({
+      min: 1,
+      description: `Tables per diagram page beyond the hub (default ${ERD_DEFAULTS.pageSize})`
+    }),
+    'erd-min-cluster-size': Flags.integer({
+      min: 1,
+      description: `Subject areas smaller than this fold into a neighbour (default ${ERD_DEFAULTS.minClusterSize})`
+    }),
     format: Flags.string({
       description: 'Plugin export format to generate (repeatable). See --list-formats.',
       multiple: true
@@ -112,7 +151,7 @@ export default class Export extends Command {
       }
 
       // Default to SQL + Markdown if no specific format flags provided
-      const anyFormatSpecified = flags.sql || flags.markdown || flags.html || flags.csv || flags.mermaid || flags.report || flags['schema-info'] || !!flags.format?.length;
+      const anyFormatSpecified = flags.sql || flags.markdown || flags.html || flags.csv || flags.mermaid || flags.report || flags['schema-info'] || flags['data-quality'] || !!flags.format?.length;
       const generateSQL = flags.sql || !anyFormatSpecified;
       const generateMarkdown = flags.markdown || !anyFormatSpecified;
       const generateHTML = flags.html;
@@ -181,11 +220,30 @@ export default class Export extends Command {
         spinner.succeed(`Markdown documentation saved to ${mdPath}`);
       }
 
+      // ERD options: export flags override config.output.erd, which overrides the defaults.
+      const erd = this.resolveErdConfig(config?.output?.erd, flags);
+      // The plan is built whenever an output needs it: the HTML's Subject Areas section links to the
+      // cluster pages, so requesting --html in clusters mode also writes them.
+      let clusterPlan: ErdClusterPlan | undefined = (generateMermaid || generateHTML) && erd.mode !== 'full'
+        ? new ErdClusterer().Plan(state, erd)
+        : undefined;
+      for (const warning of clusterPlan?.Warnings ?? []) {
+        this.warn(`ERD ${warning}`);
+      }
+      if (clusterPlan && clusterPlan.Clusters.length === 0) {
+        // Nothing is referenced often enough to anchor an area: fall back to the single diagram
+        // rather than leaving the documentation with no ERD at all.
+        this.warn(`ERD: no table is referenced by at least ${clusterPlan.Options.hubMinInbound} others, so there are no subject areas; `
+          + 'drawing the full diagram instead (lower --erd-hub-min-inbound to cluster)');
+        clusterPlan = undefined;
+        erd.mode = 'full';
+      }
+
       // Generate HTML
       if (generateHTML) {
         spinner.start('Generating HTML documentation');
         const htmlGen = new HTMLGenerator();
-        const html = htmlGen.generate(state, generatorOptions);
+        const html = htmlGen.generate(state, { ...generatorOptions, clusterPlan, clusterDir: ERD_CLUSTER_DIR });
 
         const htmlPath = path.join(outputDir, 'documentation.html');
         await fs.writeFile(htmlPath, html, 'utf-8');
@@ -207,20 +265,38 @@ export default class Export extends Command {
         spinner.succeed(`CSV exports saved to ${tablesPath} and ${columnsPath}`);
       }
 
-      // Generate Mermaid
+      // Generate Mermaid: the schema-wide diagram, the clustered subject areas, or both
       if (generateMermaid) {
-        spinner.start('Generating Mermaid diagram');
-        const mermaidGen = new MermaidGenerator();
-        const mermaidDiagram = mermaidGen.generate(state, generatorOptions);
-        const mermaidHtml = mermaidGen.generateHtml(state, generatorOptions);
+        if (erd.mode === 'full' || erd.mode === 'both') {
+          spinner.start('Generating Mermaid diagram');
+          const mermaidGen = new MermaidGenerator();
+          const fullOptions = { ...generatorOptions, columns: erd.columns === 'keys' || erd.columns === 'none' ? erd.columns : 'all' as const };
+          const mermaidDiagram = mermaidGen.generate(state, fullOptions);
+          const mermaidHtml = mermaidGen.generateHtml(state, fullOptions);
 
-        const mermaidPath = path.join(outputDir, 'erd.mmd');
-        const mermaidHtmlPath = path.join(outputDir, 'erd.html');
+          const mermaidPath = path.join(outputDir, 'erd.mmd');
+          const mermaidHtmlPath = path.join(outputDir, 'erd.html');
 
-        await fs.writeFile(mermaidPath, mermaidDiagram, 'utf-8');
-        await fs.writeFile(mermaidHtmlPath, mermaidHtml, 'utf-8');
+          await fs.writeFile(mermaidPath, mermaidDiagram, 'utf-8');
+          await fs.writeFile(mermaidHtmlPath, mermaidHtml, 'utf-8');
 
-        spinner.succeed(`Mermaid diagram saved to ${mermaidPath} and ${mermaidHtmlPath}`);
+          spinner.succeed(`Mermaid diagram saved to ${mermaidPath} and ${mermaidHtmlPath}`);
+        }
+      }
+      if (clusterPlan) {
+        spinner.start('Generating subject-area diagrams');
+        const clusterGen = new ErdClusterGenerator();
+        const output = clusterGen.Generate(state, clusterPlan, { columns: erd.columns ?? 'keys' });
+        const clusterDir = path.join(outputDir, ERD_CLUSTER_DIR);
+        await fs.mkdir(clusterDir, { recursive: true });
+        for (const file of output.Files) {
+          await fs.writeFile(path.join(clusterDir, `${file.BaseName}.mmd`), file.Mermaid, 'utf-8');
+          await fs.writeFile(path.join(clusterDir, `${file.BaseName}.html`), file.Html, 'utf-8');
+        }
+        await fs.writeFile(path.join(clusterDir, 'index.html'), output.IndexHtml, 'utf-8');
+        await fs.writeFile(path.join(clusterDir, 'index.md'), output.IndexMarkdown, 'utf-8');
+        const largest = output.Files.reduce((n, f) => Math.max(n, f.Mermaid.length), 0);
+        spinner.succeed(`${clusterPlan.Clusters.length} subject areas (${output.Files.length} diagram pages, largest ${largest.toLocaleString()} chars) saved to ${clusterDir}`);
       }
 
       // Generate Report
@@ -238,16 +314,34 @@ export default class Export extends Command {
       if (flags['schema-info']) {
         spinner.start('Generating additional schema info for CodeGen');
         const schemaInfoGen = new AdditionalSchemaInfoGenerator();
+        const qualityCfg = config ? ResolveDataQualityConfig(config.analysis?.dataQuality) : undefined;
         const schemaInfo = schemaInfoGen.generate(state, {
           ApprovedOnly: flags['approved-only'],
           ConfidenceThreshold: parseFloat(flags['confidence-threshold']),
           DiscoveredOnly: flags['schema-info-discovered-only'],
-          ConfirmedOnly: flags['schema-info-confirmed-only']
+          ConfirmedOnly: flags['schema-info-confirmed-only'],
+          ...(qualityCfg !== undefined
+            ? { FoldSpellingVariants: qualityCfg.Enabled && qualityCfg.Checks.CaseWhitespaceVariants && state.phases?.dataQuality?.Status !== 'skipped' }
+            : {})
         });
 
         const schemaInfoPath = path.join(outputDir, 'additionalSchemaInfo.json');
         await fs.writeFile(schemaInfoPath, schemaInfo, 'utf-8');
         spinner.succeed(`Additional schema info saved to ${schemaInfoPath}`);
+      }
+
+      // Data quality report
+      if (flags['data-quality']) {
+        const qualityGen = new DataQualityReportGenerator();
+        if (!qualityGen.HasReport(state)) {
+          throw new Error('The state file has no data quality findings. Run "db-auto-doc analyze" with analysis.dataQuality enabled (the default).');
+        }
+        spinner.start('Generating data quality report');
+        const mdPath = path.join(outputDir, 'data-quality.md');
+        const jsonPath = path.join(outputDir, 'data-quality.json');
+        await fs.writeFile(mdPath, qualityGen.GenerateMarkdown(state), 'utf-8');
+        await fs.writeFile(jsonPath, qualityGen.GenerateJson(state), 'utf-8');
+        spinner.succeed(`Data quality report saved to ${mdPath} and ${jsonPath}`);
       }
 
       this.log(chalk.green('\n✓ Export complete!'));
@@ -256,6 +350,19 @@ export default class Export extends Command {
       spinner.fail('Export failed');
       this.error((error as Error).message);
     }
+  }
+
+  /** Merge the ERD settings: defaults, then config.output.erd, then the export flags. */
+  private resolveErdConfig(configured: ErdConfig | undefined, flags: ExportFlags): ErdConfig & { mode: ErdMode } {
+    return {
+      ...configured,
+      mode: flags['erd-mode'] ?? configured?.mode ?? 'full',
+      columns: flags['erd-columns'] ?? configured?.columns,
+      hubMinInbound: flags['erd-hub-min-inbound'] ?? configured?.hubMinInbound,
+      lookupMaxRows: flags['erd-lookup-max-rows'] ?? configured?.lookupMaxRows,
+      pageSize: flags['erd-page-size'] ?? configured?.pageSize,
+      minClusterSize: flags['erd-min-cluster-size'] ?? configured?.minClusterSize,
+    };
   }
 
   /** Loads built-in plugins plus any external plugin modules named in the config. */

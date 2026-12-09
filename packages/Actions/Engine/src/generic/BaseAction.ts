@@ -1,4 +1,14 @@
-import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
+import {
+   ActionResultSimple,
+   CreateContractGovernedNamedPersonRequest,
+   RunActionParams,
+   SubmitContractGovernedWorkflow,
+   type HostGrantedWorkflowSubmissionPayload,
+   type HostGrantedWorkflowSubmissionResult,
+   type NamedPersonAgentRequestPayload,
+   type NamedPersonAgentRequestReceipt,
+   type SupportsAudienceContract
+} from "@memberjunction/actions-base";
  
 /**
  * Base class for all actions. All actions will derive from this class and be instantiated by the ClassFactory within the @memberjunctin/global package.
@@ -30,6 +40,29 @@ import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-bas
  */
 export abstract class BaseAction {
    /**
+    * Whether this action can bound what it returns to an audience (`RunActionParams.Audience`): everyone
+    * besides the caller who will see its output, such as the other participants of a shared conversation.
+    *
+    * `false` by default, and the engine enforces it: when a run's audience adds a reader beyond the caller,
+    * `ActionEngineServer.RunAction` refuses the action with result code `AUDIENCE_UNSUPPORTED`, without running
+    * it. Override to return `true` only when the action honours the audience in full — every record, snippet
+    * and count it returns is something every reader may see (pass the audience to the search engine, check each
+    * reader's entitlement to anything it scopes by, and leave out aggregates computed before that filtering).
+    */
+   public get SupportsAudience(): boolean {
+      return false;
+   }
+
+   /**
+    * Optional formalized SupportsAudience contract declaring supported audience modes,
+    * server-bound hidden scope parameters, receipt-only chat return shaping, and host-granted
+    * workflow / named-person request capabilities.
+    */
+   public get AudienceContract(): SupportsAudienceContract | undefined {
+      return undefined;
+   }
+
+   /**
     * True when the action authorizes its caller itself, so a public entry point such as the
     * `RunAction` mutation may run it for an authenticated user without an `MJ: Action
     * Authorizations` link. Set it only on an action that either checks an authorization the caller
@@ -50,6 +83,49 @@ export abstract class BaseAction {
     */
    public async Run(params: RunActionParams): Promise<ActionResultSimple> {
       return await this.InternalRunAction(params);
+   }
+
+   /**
+    * Dispatches a host-granted workflow after verifying this action's effective
+    * {@link SupportsAudienceContract.AllowsHostGrantedWorkflowSubmission} capability flag.
+    */
+   protected async SubmitHostGrantedWorkflow(
+      params: RunActionParams,
+      payload: HostGrantedWorkflowSubmissionPayload
+   ): Promise<HostGrantedWorkflowSubmissionResult> {
+      const contract = this.effectiveAudienceContract(params);
+      return SubmitContractGovernedWorkflow(contract, payload, params.Action?.Name);
+   }
+
+   /**
+    * Dispatches a named-person agent request after verifying this action's effective
+    * {@link SupportsAudienceContract.AllowsNamedPersonAgentRequests} capability flag.
+    */
+   protected async CreateNamedPersonAgentRequest(
+      params: RunActionParams,
+      payload: NamedPersonAgentRequestPayload
+   ): Promise<NamedPersonAgentRequestReceipt> {
+      const contract = this.effectiveAudienceContract(params);
+      return CreateContractGovernedNamedPersonRequest(contract, payload, params.Action?.Name);
+   }
+
+   private effectiveAudienceContract(params: RunActionParams): SupportsAudienceContract | undefined {
+      const instanceContract = this.AudienceContract;
+      const paramContract = params.AudienceContract;
+      if (!instanceContract) {
+         return paramContract;
+      }
+      if (!paramContract) {
+         return instanceContract;
+      }
+      return {
+         ...instanceContract,
+         ...paramContract,
+         HiddenScopeParams: [
+            ...(instanceContract.HiddenScopeParams ?? []),
+            ...(paramContract.HiddenScopeParams ?? []),
+         ],
+      };
    }      
  
    /**

@@ -84,8 +84,10 @@ describe('dataset reads and the ambient transaction (MJ#4514)', () => {
     });
 
     it('any other dataset keeps joining the ambient transaction', async () => {
-        await provider.GetDatasetByName('AI_Metadata', undefined, user);
-        await provider.GetDatasetStatusByName('AI_Metadata', undefined, user);
+        // No context user: this covers transaction routing, not per-user scope (dataset-caller-scope.test.ts).
+        await provider.GetDatasetByName('AI_Metadata', undefined, undefined);
+        await provider.GetDatasetStatusByName('AI_Metadata', undefined, undefined);
+        expect(provider.batchOptions).toHaveLength(2);
         expect(provider.sqlOptions.every(o => !o?.ignoreAmbientTransaction)).toBe(true);
         expect(provider.batchOptions.every(o => !o?.ignoreAmbientTransaction)).toBe(true);
     });
@@ -104,5 +106,22 @@ describe('dataset reads and the ambient transaction (MJ#4514)', () => {
         await provider.GetDatasetStatusByName('MJ_Metadata', undefined, user);
         expect(provider.sqlOptions.every(o => o?.ignoreAmbientTransaction === true)).toBe(true);
         expect(provider.batchOptions.every(o => o?.ignoreAmbientTransaction === true)).toBe(true);
+    });
+
+    it('PeerMetadataNoticeMustWait stays false during an unrelated ambient transaction while MetadataMemberRefreshMustWait stays true', () => {
+        const inspect = provider as unknown as {
+            CurrentTransactionDepth: number;
+            MetadataMemberRefreshMustWait: boolean;
+            PeerMetadataNoticeMustWait: boolean;
+            _metadataReadsJoinTransaction: boolean;
+        };
+        vi.spyOn(provider, 'CurrentTransactionDepth', 'get').mockReturnValue(1);
+        expect(inspect.MetadataMemberRefreshMustWait).toBe(true);
+        expect(inspect.PeerMetadataNoticeMustWait).toBe(false);
+
+        // When MetadataReadsJoinTransaction is active, peer notices must wait too.
+        inspect._metadataReadsJoinTransaction = true;
+        expect(inspect.PeerMetadataNoticeMustWait).toBe(true);
+        inspect._metadataReadsJoinTransaction = false;
     });
 });

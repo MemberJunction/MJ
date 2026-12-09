@@ -7,7 +7,8 @@
  * @module @memberjunction/sqlserver-dataprovider/types
  */
 
-import { ProviderConfigDataBase, UserInfo } from '@memberjunction/core';
+import { ProviderConfigDataBase, UserInfo, DiagnosticContext, RLSSessionStamp, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
+import type { SameBatchRLSStampResult } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
 
 /**
@@ -20,8 +21,15 @@ export interface ExecuteSQLOptions {
   ignoreLogging?: boolean;
   /** Whether this is a data mutation operation (INSERT/UPDATE/DELETE) */
   isMutation?: boolean;
+  /** Optional explicit per-statement user-audit stamping override (see core ExecuteSQLOptions). */
+  stampUserAudit?: boolean;
   /** Simple SQL fallback for loggers with logRecordChangeMetadata=false (only for Save/Delete operations) */
   simpleSQLFallback?: string;
+  /**
+   * The statement with its parameter values written in as literals. Set for saves and deletes,
+   * which run with typed parameters: logged in place of the query, and shown in error messages.
+   */
+  literalSQL?: string;
   /**
    * Optional connection source to use instead of the default pool.
    * Used by IS-A chain orchestration to execute SPs on a shared transaction.
@@ -62,6 +70,17 @@ export interface SQLExecutionContext {
   ) => Promise<void>;
   /** Function to clear transaction reference on EREQINPROG */
   clearTransaction?: () => void;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** When true, stamps `mj.*` SESSION_CONTEXT keys in the same batch before executing SQL. */
+  EnableRLSSessionStamping?: boolean;
+  /** Resolves the normalized RLS session stamp for the current SQL execution. */
+  ResolveRLSSessionStamp?: (contextUser?: UserInfo | null, callerLabel?: string) => RLSSessionStamp;
+  /** Generic same-batch RLS stamping template bound from `GenericDatabaseProvider`. */
+  PrepareSameBatchRLSStamp?: (
+    sql: string,
+    contextUser: UserInfo | null | undefined,
+    options?: object & { description?: string; isMutation?: boolean; stampUserAudit?: boolean },
+    inTransaction?: boolean
+  ) => SameBatchRLSStampResult;
 }
 
 /**
@@ -74,12 +93,18 @@ export interface InternalSQLOptions {
   ignoreLogging?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Whether this is a data mutation operation */
   isMutation?: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** Optional explicit per-statement user-audit stamping override (mirrors ExecuteSQLOptions). */
+  stampUserAudit?: boolean;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape and of ExecuteSQLOptions, which it mirrors
   /** Simple SQL fallback for loggers */
   simpleSQLFallback?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  /** The statement with its parameter values written in; logged and shown in errors instead of the query */
+  literalSQL?: string;  // case-violation-ok-legacy-back-compat: sits beside simpleSQLFallback in the same lower-case options shape
   /** User context for logging */
   contextUser?: UserInfo;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** The longest the statement may run, in milliseconds, before it is cancelled on the server */
   timeoutMs?: number;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape and of ExecuteSQLOptions, which it mirrors
+  /** Captured diagnostic context preserved across transaction queues */
+  diagnosticContext?: DiagnosticContext;  // case-violation-ok-legacy-back-compat: matches the lower-case members of this options shape
 }
 
 /**
@@ -99,6 +124,12 @@ export class SQLServerProviderConfigData extends ProviderConfigDataBase<SQLServe
   get CheckRefreshIntervalSeconds(): number {
     return this.Data.CheckRefreshIntervalSeconds;
   }
+
+  /**
+   * Optional database-level RLS rollout configuration applied immediately after provider metadata
+   * loads and BEFORE `StartupManager.Startup` runs (matching the PostgreSQL startup order).
+   */
+  public RLSEnforcementRolloutConfig?: RLSEnforcementRolloutConfig;
 
   constructor(
     connectionPool: sql.ConnectionPool,

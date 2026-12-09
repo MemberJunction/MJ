@@ -9,10 +9,18 @@
  */
 
 import { ResolvedLayoutConfig } from 'golden-layout';
+import type { DashboardProperty, DashboardWire } from './dashboard-properties';
+import type { CardGridLayoutConfig } from './card-grid-layout';
 
 // ========================================
 // Dashboard Configuration
 // ========================================
+
+/**
+ * Layout engine mode for a dashboard.
+ * Defaults to `'golden-layout'` when omitted to preserve 100% backward compatibility.
+ */
+export type DashboardLayoutMode = 'golden-layout' | 'card-grid';
 
 /**
  * Root configuration for a dashboard.
@@ -28,8 +36,26 @@ export interface DashboardConfig {
      * Stored as GL's native format for lossless persistence
      */
     layout: ResolvedLayoutConfig | null;
+    /** Optional layout mode ('golden-layout' | 'card-grid'). Defaults to 'golden-layout'. */
+    layoutMode?: DashboardLayoutMode;
+    /** Optional layered Card Grid layout configuration used when `layoutMode === 'card-grid'`. */
+    cardGrid?: CardGridLayoutConfig;
     /** Dashboard-level settings (not per-panel) */
     settings: DashboardSettings;
+    /**
+     * The dashboard's properties: values a host sets once (the viewer's `Properties` input) and each
+     * part maps onto its own inputs (`inputMappings` in the part's config). Absent: none.
+     */
+    Properties?: DashboardProperty[];
+    /** Wires: a part's event sets a dashboard property. Absent: none. */
+    Wires?: DashboardWire[];
+}
+
+/**
+ * Resolves the effective layout mode for a {@link DashboardConfig}, defaulting to `'golden-layout'`.
+ */
+export function ResolveDashboardLayoutMode(config: DashboardConfig | null | undefined): DashboardLayoutMode {
+    return config?.layoutMode === 'card-grid' ? 'card-grid' : 'golden-layout';
 }
 
 /**

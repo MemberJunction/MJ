@@ -6,63 +6,53 @@ It also provides two capability layers any agent can opt into:
 
 - **Skills** — reusable capability bundles (instructions + Actions + sub-agents) an agent activates mid-run via a progressive-disclosure catalog. Availability is gated per-agent (`AIAgent.AcceptsSkills`); *self*-activation additionally requires the **double activation gate** (`AISkill.ActivationMode` × `AIAgent.SkillActivationMode`, both defaulting to `RequestedOnly` so autonomous skill expansion is always a deliberate double opt-in — users can still `/skill`-request any available skill). Every activation is recorded with **provenance of authority** on `AIAgentRunStep.Skills` (activation type, gate values, agent-stated reason), and Prompt/Actions/Sub-Agent steps carry per-step skill attribution. Skills are shareable via the dedicated skill-permissions model and portable via **SKILL.md** import/export.
 - **Plan Mode** — a per-request human-in-the-loop gate (`ExecuteAgentParams.planMode`) that makes an agent present a plan and get it approved before executing any Actions or Sub-Agents, built on the existing `MJ: AI Agent Requests` pause/resume flow.
+- **Consult & Handoff** (*owner: `@AN-BC` / `@memberjunction/ai-agents` maintainers*) — **Consult** (`ChatHandlingOption = 'Consult'`, [`src/sub-agent-consult.ts`](./src/sub-agent-consult.ts)) routes a sub-agent's `Chat` step back to its parent Loop agent for up to `MaxSubAgentConsultRounds` (default 3) before escalating to the human caller via `MJ: AI Agent Requests`, and resumes the paused child run via `resumeRunId`. **Handoff** (`step = 'Handoff'`, [`src/handoff-target.ts`](./src/handoff-target.ts)) lets a general router agent (such as Sage) transfer a conversation turn to a discoverable, permitted specialist agent (up to `MAX_HANDOFF_HOPS = 3` with cycle detection and target preset resolution). See [Sub-Agents Guide](./docs/sub-agents-guide.md), [Human-in-the-Loop](./docs/HUMAN_IN_THE_LOOP.md), and the post-release review in [`plans/video-studio-ws3-consult-handoff-review.md`](../../../plans/video-studio-ws3-consult-handoff-review.md).
 
-**See the [Agent Skills & Plan Mode Guide](../../../guides/AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md)** for the full architecture, the three-layer gate, the SKILL.md format, and the plan-approval flow.
+**Canonical Agent Guides:**
+- [Agent Administrator Guide](../../../guides/AGENT_ADMINISTRATOR_GUIDE.md) — security & sandbox invariants, 3-table `IAgentConfiguration` cascade, `v6.x` → `v7.0` deprecation roadmap, sliding liveness watchdog, `undici` tuning, `AgentStuckDetector`, and `MJ: AI Agent Step Types`
+- [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md) — ~600-line `BaseAgent` facade + `AgentRunContext` + 13 pluggable helper seams, copy-paste recipes for all Four Extension Points, isolated helper testing, and prefix-cache discipline
+- [Agent End-User Guide](../../../guides/AGENT_END_USER_GUIDE.md) — personal instances, personas, presets, memory, Plan Mode, and long-running runs
+- [BaseAgent Rebase Map](../../../guides/BASE_AGENT_REBASE_MAP.md) — exhaustive 1-to-1 map of all 494 preserved `@deprecated` `BaseAgent` methods to their new `BaseAgent<Seam>Helper` classes
+- [Agent Skills & Plan Mode Guide](../../../guides/AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md) — full architecture, three-layer gate, SKILL.md format, and plan-approval flow
 
 ## Architecture
+
+`packages/AI/Agents/src/base-agent.ts` is a **~600-line** public execution facade decomposed into **13 strongly-typed, pluggable `BaseAgent*Helper` seams** (`packages/AI/Agents/src/helpers/`) sharing live per-run state via `AgentRunContext`, a pluggable step-type registry (`AgentStepTypeRegistry` + `BaseAgentStepHandler`), and a zero-breakage `v6.x` compatibility shim (`BaseAgentDeprecatedDelegates*`, scheduled for removal in `v7.0`).
 
 ```mermaid
 graph TD
     subgraph "@memberjunction/ai-agents"
-        BA["BaseAgent<br/>Core Execution Engine"]
-        style BA fill:#2d8659,stroke:#1a5c3a,color:#fff
+        AR["AgentRunner\nOrchestration Entry Point"]
+        BA["BaseAgent (~600L Facade)\nLifecycle · Permanent Hooks · 13 Seam Resolvers"]
+        CTX["AgentRunContext\nLive Per-Run State + SubclassHooks"]
+        RES["ResolveAgentHelper / AgentHelperCache\n1. Configuration.helperPlugins (Admin-Only)\n2. Global @RegisterClass\n3. Built-in Default"]
+        STEPREG["AgentStepTypeRegistry (BaseSingleton)\n14 Built-in BaseAgentStepHandlers\n+ MJ: AI Agent Step Types"]
 
-        AR["AgentRunner<br/>Orchestration Entry Point"]
-        style AR fill:#2d8659,stroke:#1a5c3a,color:#fff
+        subgraph "13 Pluggable Helper Seams (helpers/)"
+            H_CORE["Metadata-Pluggable Seams (Admin-Only)\nmessaging · payload · compaction · realtime\niteration · skills · prompt"]
+            H_SEC["CODE-ONLY Security & Invariant Seams (@RegisterClass only)\nlimits · actionPolicy · setup · steps · actions · subAgents"]
+        end
 
         subgraph "Agent Types"
             BAT["BaseAgentType"]
-            style BAT fill:#7c5295,stroke:#563a6b,color:#fff
-            LAT["LoopAgentType"]
-            style LAT fill:#7c5295,stroke:#563a6b,color:#fff
-            FAT["FlowAgentType"]
-            style FAT fill:#7c5295,stroke:#563a6b,color:#fff
-        end
-
-        subgraph "Support Systems"
-            PM["PayloadManager<br/>Data Flow Between Steps"]
-            style PM fill:#b8762f,stroke:#8a5722,color:#fff
-            PCA["PayloadChangeAnalyzer"]
-            style PCA fill:#b8762f,stroke:#8a5722,color:#fff
-            PFM["PayloadFeedbackManager"]
-            style PFM fill:#b8762f,stroke:#8a5722,color:#fff
-            ACI["AgentContextInjector<br/>Notes, Examples, Data Sources"]
-            style ACI fill:#b8762f,stroke:#8a5722,color:#fff
-            ADP["AgentDataPreloader<br/>Batch Metadata Loading"]
-            style ADP fill:#b8762f,stroke:#8a5722,color:#fff
-            MMA["MemoryManagerAgent<br/>Note/Example Management"]
-            style MMA fill:#b8762f,stroke:#8a5722,color:#fff
+            LAT["LoopAgentType / HarnessAgentType"]
+            FAT["FlowAgentType / RealtimeAgentType"]
         end
     end
 
-    BA --> BAT
-    BA --> PM
-    BA --> ACI
-    BA --> ADP
     AR --> BA
+    BA --> CTX
+    BA --> RES
+    BA --> STEPREG
+    BA --> BAT
+    RES --> H_CORE
+    RES --> H_SEC
 
     subgraph Dependencies
-        AIP["@memberjunction/ai-prompts<br/>AIPromptRunner"]
-        style AIP fill:#2d6a9f,stroke:#1a4971,color:#fff
-
-        AIE["@memberjunction/aiengine<br/>AIEngine"]
-        style AIE fill:#2d6a9f,stroke:#1a4971,color:#fff
-
-        ACT["@memberjunction/actions<br/>ActionEngineServer"]
-        style ACT fill:#2d6a9f,stroke:#1a4971,color:#fff
-
-        RR["@memberjunction/ai-reranker<br/>RerankerService"]
-        style RR fill:#2d6a9f,stroke:#1a4971,color:#fff
+        AIP["@memberjunction/ai-prompts (AIPromptRunner)"]
+        AIE["@memberjunction/aiengine (AIEngine)"]
+        ACT["@memberjunction/actions (ActionEngineServer)"]
+        RR["@memberjunction/ai-reranker (RerankerService)"]
     end
 
     AIP --> BA
@@ -79,19 +69,32 @@ npm install @memberjunction/ai-agents
 
 ## Key Components
 
-### BaseAgent
+### BaseAgent, `AgentRunContext` & 13 Pluggable Helper Seams
 
-The core execution engine that all agents use. Handles:
+`BaseAgent` (`src/base-agent.ts`, ~600 lines) orchestrates every agent run by resolving 13 pluggable helper seams via `ResolveAgentHelper` / `AgentHelperCache` (`src/helpers/AgentHelperResolver.ts`) and sharing live per-run state through `AgentRunContext` (`src/helpers/AgentRunContext.ts`):
 
-- Hierarchical prompt execution (agent type's system prompt as parent, agent's prompts as children)
-- Action execution through the MJ Actions framework
-- **Client tool invocation** for browser-side UI operations (navigate to records, switch tabs, show search results) via PubSub round-trip
-- Sub-agent orchestration with full context propagation
-- Conversation context management with automatic message compaction
-- Memory retrieval (notes and examples) with optional reranking
-- Payload data management across execution steps
-- ForEach and While loop operations
-- Comprehensive execution tracking (AIAgentRun, AIAgentRunStep records)
+| Seam Key (`AgentHelperSeamKey`) | Pluggable Base Class | Default Implementation | Per-Agent `helperPlugins`? |
+|---|---|---|---|
+| `'messaging'` | `BaseAgentMessagingHelper` | `AgentMessagingHelper` | Yes (Admin-Only) |
+| `'payload'` | `BaseAgentPayloadHelper` | `AgentPayloadHelper` | Yes (Admin-Only) |
+| `'compaction'` | `BaseAgentCompactionHelper` | `AgentCompactionHelper` | Yes (Admin-Only) |
+| `'realtime'` | `BaseAgentRealtimeHelper` | `AgentRealtimeHelper` | Yes (Admin-Only) |
+| `'iteration'` | `BaseAgentIterationHelper` | `AgentIterationHelper` | Yes (Admin-Only) |
+| `'skills'` | `BaseAgentSkillsHelper` | `AgentSkillsHelper` | Yes (Admin-Only) |
+| `'limits'` | `BaseAgentLimitsHelper` | `AgentLimitsHelper` | **No — Code-Only (`@RegisterClass`)** |
+| `'actionPolicy'` | `BaseAgentActionPolicyHelper` | `AgentActionPolicyHelper` | **No — Code-Only (`@RegisterClass`)** |
+| `'actions'` | `BaseAgentActionsHelper` | `AgentActionsHelper` | **No — Code-Only (`@RegisterClass`)** |
+| `'prompt'` | `BaseAgentPromptHelper` | `AgentPromptHelper` | Yes (Admin-Only) |
+| `'subAgents'` | `BaseAgentSubAgentHelper` | `AgentSubAgentHelper` | **No — Code-Only (`@RegisterClass`)** |
+| `'steps'` | `BaseAgentStepExecutionHelper` | `AgentStepExecutionHelper` | **No — Code-Only (`@RegisterClass`)** |
+| `'setup'` | `BaseAgentRunSetupHelper` | `AgentRunSetupHelper` | **No — Code-Only (`@RegisterClass`)** |
+
+- **Four Extension Points:** (1) `BaseAgentType`, (2) `AIAgentStepType` + `BaseAgentStepHandler` via `AgentStepTypeRegistry`, (3) `BaseAgent*Helper` global `@RegisterClass` or admin-only `AIAgent.Configuration.helperPlugins`, and (4) `BaseAgent` subclassing (`AIAgent.DriverClass`). See [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md).
+- **Pluggable Step-Type Registry (`AgentStepTypeRegistry`):** Replaces monolithic step `switch` blocks with 14 built-in `BaseAgentStepHandler` classes (`BuiltInAgentStepHandlers.ts`) plus metadata-driven (`MJ: AI Agent Step Types`) and programmatic OpenApp step handlers, each declaring `AllowedInUnapprovedPlanMode` and `CountsAgainstTreeBudget`.
+- **Sliding Liveness Watchdog & `AgentStuckDetector` (`helpers/limits/`):**
+  - `AgentLivenessWatchdog` replaces blunt wall-clock aborts with a sliding inactivity window (`Liveness.InactivityTimeoutMs`, default `900_000` ms = 15m) reset by streaming chunks (via an always-on headless liveness sink), step completions, and action/sub-agent heartbeats, suspended during external waits (`SuspendForExternalWait` / `ResumeFromExternalWait`), plus a 32-bit-safe outer ceiling (`Liveness.OuterMaxWallClockMs`, default `259_200_000` ms = 72h). Pair with `AITransportManager.Instance.Configure(...)` from `@memberjunction/ai` to avoid Node `undici`'s 300s `headersTimeout` on AI provider SDK requests without replacing the process-global dispatcher.
+  - `AgentStuckDetector` catches identical succeeding canonical tool-call loops (`IdenticalToolCallThreshold`, default `3` in `WindowSize = 10`) and consecutive read-only spirals (`ReadOnlyStepThreshold`, default `30` + `5` grace steps), injecting course-correction/wrap-up directives before escalating to a non-destructive checkpoint pause (`StuckToolCallLoop` / `ReadOnlySpiral`).
+- **Zero-Breakage `v6.x` Compatibility:** All 494 historical `protected` methods remain callable and overridable via logic-free `@deprecated` 1-line delegates in `helpers/compat/BaseAgentDeprecatedDelegates*.ts` (retiring in `v7.0`; see [BaseAgent Rebase Map](../../../guides/BASE_AGENT_REBASE_MAP.md)).
 
 ### AgentRunner
 
@@ -127,10 +130,12 @@ Abstract base that all agent types extend. Defines the `DetermineNextStep()` int
 | `Chat` | Send a message back to the user |
 | `Actions` | Execute one or more server-side actions |
 | `ClientTools` | Invoke browser-side tools (navigate, switch tabs, show results) |
-| `SubAgents` | Delegate to sub-agents |
+| `SubAgents` / `Sub-Agent` | Delegate to child, related, or runtime-granted sub-agents and receive their result in-run |
+| `Handoff` | Transfer a top-level interactive conversation to a directly discoverable peer agent (hosts that pass `handoffChain` only) |
+| `Tasks` | Submit a durable `TaskGraphSpec` to the task-graph dispatcher and detach |
 | `MoreInfo` | Ask the user for additional information |
 | `Retry` | Retry the current step (e.g., after validation failure) |
-| `End` | Complete execution |
+| `End` / `Success` / `Failed` | Complete execution |
 | `ForEach` | Iterate over a collection |
 | `While` | Loop while a condition is true |
 
@@ -140,7 +145,7 @@ Conversational agent that runs in a loop: prompt -> decide -> act -> repeat. Bes
 
 ##### Decision models
 
-An agent can ask a fast decision model typed questions in six places on its own. One master switch governs all of them: the Loop prompt param **`decisionsEnabled`**, `false` by default. Unless it is `true`, the agent never asks a decision model on its own, whatever the other settings say: their docs stay out of the prompt and the runtime refuses the call. With it `true`, each use still needs its own setting, and each of those is off by default too:
+An agent can ask a fast decision model typed questions in seven places on its own. One master switch governs all of them: the Loop prompt param **`decisionsEnabled`**, `false` by default. Unless it is `true`, the agent never asks a decision model on its own, whatever the other settings say: their docs stay out of the prompt and the runtime refuses the call. With it `true`, each use still needs its own setting, and each of those is off by default too, except the Memory Manager's two:
 
 | Use | Its own setting |
 |---|---|
@@ -148,10 +153,75 @@ An agent can ask a fast decision model typed questions in six places on its own.
 | `finishIf` gates on an Actions or Sub-Agent step | `finishIfMode: 'shadow'` or `'on'` |
 | Decision discovery (suggest an agent before the first prompt) | `decisionDiscovery: true` |
 | Payload change check | `payloadFeedbackCheck: true` |
-| Catalog narrowing | `maxActionsInPrompt` / `maxSubAgentsInPrompt` > 0 |
-| Memory Manager note gate | run `data.enableDecisionGate: true` |
+| Catalog narrowing | `maxActionsInPrompt` / `maxSubAgentsInPrompt` / `maxSkillsInPrompt` > 0 |
+| Memory Manager note gate | on by default; a run turns it off with `data.enableDecisionGate: false` |
+| Memory Manager dedupe and contradiction decisions | run `data.memoryDecisionMode`: `'Shadow'` by default, `'Prompt'` or `'Decision'` |
+
+The Memory Manager ships with `decisionsEnabled: true`, and Sage with `decisionsEnabled: true` and `decisionDiscovery: true` (`metadata/agents`). The Memory Manager's decisions ask its `decisionPromptName` on the run's execution scope.
 
 Set it in an agent's `AgentTypePromptParams` (`{"decisionsEnabled": true, "finishIfMode": "shadow"}`) or for one run in `data.__agentTypePromptParams`. Uses someone placed explicitly do not read it: a Flow or task-graph Decision step, the Run Decision action, and other direct callers of `AgentDecisionService`. See the [Decision Models guide](./docs/loop-agent-decisions.md).
+
+##### Skill Catalog Narrowing & Hybrid Prioritization (`maxSkillsInPrompt`)
+
+When an agent has access to a large library of skills (`AcceptsSkills = 'All'`), `LoopAgentPromptParams` supports capping the skills injected into the system prompt via `maxSkillsInPrompt` (default `25` when `decisionsEnabled: true` or when explicitly set) and `maxSkillDecisionCandidates` (default `60`).
+
+In [`catalog-narrowing.ts`](./src/catalog-narrowing.ts), [`AgentPromptCatalogAndNarrowingHelper.EnsureCatalogNarrowing`](./src/helpers/prompt/AgentPromptCatalogAndNarrowingHelper.ts) (via `BaseAgentPromptHelper`) runs a **two-stage narrowing pipeline**:
+1. **Stage 1 (`PreFilterSkillCandidatesForDecision` + `RankSkillsByHybridRelevance`)**: Ranks all available skills in-memory (`0ms`) using a weighted hybrid score combining lexical/semantic query fit across skill name, description, category, and bundled action names (`0.55`), log-normalized agent-specific + global usage frequency from recent `MJ: AI Agent Run Steps` (`0.25`), and exponential recency decay with a 7-day half-life (`0.20`), slicing the top `maxSkillDecisionCandidates` (60).
+2. **Stage 2 (`NarrowSkillsWithDecision`)**: When `decisionsEnabled: true`, passes the Stage 1 shortlist to `AgentDecisionService` (`selectRelevantCatalogItems`) to pick up to `maxSkillsInPrompt`. When `decisionsEnabled: false` (or if the decision call fails), deterministically slices the top `maxSkillsInPrompt` from Stage 1.
+3. **Pinned Skills & Discovery Guidance**: Any skill already activated in the run (`_activatedSkillIDs`) or requested via `requestedSkillIDs` is pinned (`pinnedSkillIDs`) so it is never dropped. When skills are narrowed and the agent holds `Find Candidate Skills`, `BuildCatalogNarrowingNote` appends guidance instructing the model to use `Find Candidate Skills` and `Get Skill Details` to discover omitted skills.
+
+##### Untrusted external data
+
+Some actions return content that nobody inside MJ wrote: web pages, search results, mail, feeds, arbitrary HTTP responses, MCP tool output. The loop agent wraps such a result in an `<untrusted_external_data source="…" trust="…" warning="…">` envelope (any closing tag inside the content is escaped first), drops the action's `AIDirectives`, and marks the run **tainted**. A tainted run's `memory_write` notes land with `Status = 'Pending'` and the sources named in `Comments`, so an instruction smuggled in a web page cannot become an active memory. A parent run absorbs its sub-agents' sources when the sub-agent step completes. `ExecuteAgentResult.taintedSources` carries them to the caller.
+
+How a result's trust level is decided, first match wins:
+
+| Precedence | Source |
+|---|---|
+| 1 | `actionTrustLevels: { "<action>": "Trusted" \| "SemiTrusted" \| "Untrusted" }` in the agent's `AgentTypePromptParams` or the run's `data.__agentTypePromptParams` |
+| 2 | `trustedActionNames` / `untrustedActionNames` lists in the same prompt params |
+| 3 | `Action.Config_Object?.outputTrustLevel` on the `MJ: Actions` metadata record (`IActionConfiguration` JSONType on `Action.Config`) |
+| 4 | `Trusted` |
+
+Client tools declare `TrustLevel` on their `ClientToolMetadata`; a browser DOM extractor should say `Untrusted`. In the `MJ: Actions` metadata catalog, `outputTrustLevel: "Untrusted"` is set on actions that ingest external content (web search and page content, inbox reader, HTTP request, URL metadata, RSS feeds, `Execute MCP Tool`), not on actions that send to an external system or list MJ's own MCP catalog.
+
+Trust labels propagate end to end across context-management and delegation boundaries:
+- **Spilled artifact tools (`ArtifactToolManager`)**: reads (`ExecuteSingleToolCall`), workspace listings (`list_workspace_artifacts`), refreshed artifacts (`refresh_and_snapshot_artifact`), source-link records (`follow_source_link`), mutations to existing workspace artifacts, and newly created or synthesized artifacts (`create_artifact`, `create_synthesized_artifact`) inherit the most restrictive `trustLevel`/`sourceName` of their source artifacts and the active run taint, and wrap returned content in `<untrusted_external_data>`.
+- **Sub-agent delegation (`ExportInputArtifacts`)**: parent artifacts passed to sub-agents preserve `trustLevel` and `sourceName`.
+- **Server-side pipelines (`Pipeline`)**: multi-stage pipelines taint and wrap their final output whenever any source stage reads from an untrusted or semi-trusted artifact or action.
+- **Compaction and emergency recovery**: `First N Chars` and `AI Summary` compaction as well as emergency context-recovery truncation (`TruncatePreservingUntrustedEnvelope`) preserve the outer `<untrusted_external_data>` XML boundary instead of slicing off the closing tag.
+- **Cross-run carry-forward**: `BuildPriorTurnToolResultsMessage` drops `Untrusted` and `SemiTrusted` artifact/action step outputs while preserving `Trusted` ones.
+
+##### Output Artifact Lifecycle (`artifactDirective`) & `_ARTIFACTS_ENABLED` Gating
+
+When an artifact-producing Loop agent finishes a turn (`taskComplete: true`), it controls whether its final payload creates a new artifact, versions an existing artifact in the conversation, or suppresses artifact creation via `artifactDirective: { behavior: 'create-new' | 'version-source' | 'suppress', targetArtifactId?, name?, description? }`:
+
+- **Default-on per-agent gating (`_ARTIFACTS_ENABLED`)**: `BaseAgent.isArtifactSupportEnabled(agent)` returns `true` unless `AIAgent.ArtifactCreationMode` is `'Never'` or `'System Only'`. The Loop Agent system prompt (`{% if _ARTIFACTS_ENABLED != false %}`) and `<mj-runtime-state>` automatically omit turn-end `artifactDirective` / automatic JSON payload creation for non-artifact agents (such as `Sage`), while keeping explicit workspace artifact tools (`create_artifact`, `open_artifact`, `list_workspace_artifacts`, `create_synthesized_artifact`) enabled whenever `includeArtifactToolsDocs !== false` and `contextUser` is present. Collaborative artifacts created or updated mid-run are reported in `ExecuteAgentResult.touchedArtifacts` (`GovernedRunArtifactSummary[]`), and server-side live presence + CoreAction governance run through `GovernedArtifactService`.
+- **Full-conversation artifact targeting (`targetArtifactId`)**: `AgentRunner` loads the conversation's prior output artifacts into `_CONVERSATION_ARTIFACTS` so the agent can version any earlier artifact by `targetArtifactId` (not just the immediately preceding turn's artifact).
+- **Clean payload reset on `create-new`**: When `artifactDirective.behavior === 'create-new'` and the current payload is still the unmodified inherited payload from the prior conversation turn (`payload === params.payload`, even after read-only action steps) or `replaceElements` is used, `BaseAgent.executePromptStep` applies `payloadChangeRequest` against a fresh `{}` object so fields from a prior artifact never bleed into the new artifact.
+
+See the [Artifact Tools & Output Lifecycle Guide](./docs/ARTIFACT_TOOLS_GUIDE.md#output-artifact-lifecycle-artifactdirective--_artifacts_enabled-prompt-gating).
+
+##### Single-Node Task Graph Folding (`foldSingleTaskStep`) vs. Multi-Step Durable Workflows
+
+When a Loop agent (such as `Sage`) emits `nextStep.type: 'Tasks'`, `LoopAgentType.foldSingleTaskStep` inspects the `taskGraph`:
+
+- **Single-node task graphs (1 task of kind `'Agent'` or `'Action'`)**: Automatically fold inline into a standard in-process `'Sub-Agents'` or `'Actions'` step — even when `taskGraph.continuation === 'reinvoke'` is specified (`terminateAfter: false` so the parent Loop agent gets another turn to synthesize the specialist's output). This avoids durable task-graph dispatch overhead for 1-step specialist delegations (e.g., `Query Builder`, `Visualization Agent`) and keeps live sub-agent streaming in the active chat turn.
+- **Multi-node task graphs (2+ tasks with `dependsOn` / `payloadMapping` or non-trivial scheduling)**: Dispatch as durable `MJ: Tasks` rows through [`@memberjunction/task-graph`](../../TaskGraph/README.md), broadcasting real-time step transitions via `TaskGraphFrameBroadcaster` and delivering synthesized continuation replies and artifacts back to the conversation via `TaskGraphContinuationDeliverer`.
+
+##### Execution Primitive Hierarchy & Native Tool-Calling JSON Envelope Bridge
+
+Loop agents choose from four structured execution primitives depending on dataflow, iteration, and durability needs:
+
+| Primitive | When to Use | Execution & Persistence |
+|---|---|---|
+| `Actions` / Native tool calls | 1–3 independent calls whose raw results the LLM needs in context | In-turn `Actions` / `Sub-Agents` run steps |
+| `Pipeline` (`nextStep.type = 'Pipeline'`) | Linear server-side tool chains (`tool`, `jsonpath`, `select`, `grep`, `slice`, `head`, `tail`, `count`, `unique`, `sort`, `parse_json`) where intermediate outputs stay out of context | Single `Tool` (`Pipeline: N step(s)`) run step; `StructureActionResult` automatically coerces structured JSON `ActionResult.Message` payloads when an action declares no `Output` params |
+| `ForEach` / `While` (`nextStep.type = 'ForEach' \| 'While'`) | In-turn batch iteration or bounded convergence, either with a single `action` / `subAgent` body or an ordered multi-step `steps?: LoopBodyActionStep[]` sequence chaining outputs via `{{steps.<id>.<field>}}` | Single `ForEach` / `While` run step plus linked child `Actions` / `Sub-Agents` steps |
+| `Tasks` (`nextStep.type = 'Tasks'`) | Durable DAGs (`Agent`, `Action`, `Human`, `Prompt`, `ForEach` including `steps[]`, `While`, `Decision`), conditional/XOR `exclusiveGroup` forks, or long-running sleep/wake (`continuation: 'reinvoke'`) | Persisted `StepType = 'TaskGraph'` run step; submitting `AIAgentRun` parks in `Paused` until `TaskGraphDispatcher` settles the graph to `Completed` |
+
+- **Native tool-calling JSON envelope bridge**: When a model runs in `Native` (hybrid) or `NativeImplicit` tool-calling mode (`ResolveNativeToolCalling`), it uses native tool calls for ordinary `Actions` / `Sub-Agent` / `ClientTools` turns, and bridges cleanly to `Pipeline`, `ForEach`, `While`, or `Tasks` by emitting **no native tool call on that turn** and replying with a `LoopAgentResponse` JSON envelope (`{ "taskComplete": false, "nextStep": { "type": "..." } }`).
+- **Sanitized tool-name normalization**: `PipelineToolRegistry`, `BaseAgent` (`Actions`, `Sub-Agent`, `ForEach`/`While`, and `validateTasksNextStep`), and `TaskGraphService` / `TaskGraphDispatcher` normalize sanitized native tool names (`calculate_expression` → `"Calculate Expression"`, `delegate_to_query_builder` → `"Query Builder"`) via `SanitizeToolName` so JSON envelopes work seamlessly whether the model writes canonical MJ names or native tool identifiers.
 
 #### FlowAgentType
 
@@ -166,6 +236,7 @@ Consequences worth knowing before you debug one:
 - **The mode is on the run.** A completed `Decision` step named "Workflow runs in this run" or "Workflow runs on the task-graph dispatcher" records which engine ran it and why.
 - **A dispatched `Sub-Agent` node starts its own `AIAgentRun`**, linked from `Task.AgentRunID` and parented to the submitting run. If that sub-agent is itself a Flow agent, it runs in-process and returns its result to the task.
 - **A `Decision` step routes the same way in both modes.** Paths read its answers only through `decisions.<key>.<question>`; its `stepResult.result` is the payload, which carries no answers. A flow with a Decision step is compiled and validated before its first step in-run too, so an incomplete Choice fork, a decision read before it can answer, or one read through the payload is refused in both modes. An answer below its `minConfidence` stops an in-run flow (the dispatcher holds the fork, and `Retry` on the step asks again). A failed decision call is a failed step: the paths that read its answers are passed over, and a recovery path such as `stepResult.Success === false` is taken whatever its rank.
+- **Multiple starting steps are supported.** A Flow agent with more than one active `StartingStep: true` step (for example, a workflow saved from a task graph with parallel wave-1 roots) compiles all active starting steps as root nodes (`dependsOn: []`) in dispatch mode, and walks all starting branches sequentially before entering any downstream join step in `inRun` mode.
 - **Answers live in the run, not the payload.** A run started with `startAtStep` past a Decision step has no answers from it, so every path that reads that decision stops the run with the reason. Start at or before the Decision step to route on it.
 
 See the **[Workflows and Task Graphs Guide](../../../guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md)** for the full model: node kinds, exclusive groups, payload mappings, loops, failure semantics, observability, and a worked configuration example.
@@ -231,7 +302,7 @@ Key pieces in this package:
 - **`RealtimeAgentType`** (`src/agent-types/realtime-agent-type.ts`) — the registered agent type (`@RegisterClass(BaseAgentType, "RealtimeAgentType")`). Its `IsSessionDriven` getter makes `BaseAgent.ExecuteAgent` branch into `executeRealtimeSession()` instead of the loop; the loop-oriented abstract methods are implemented defensively and should never be reached.
 - **`RealtimeSessionRunner`** (`src/realtime/realtime-session-runner.ts`) — dependency-injected orchestrator for the **server-bridged** topology: opens the `IRealtimeSession`, registers the stable tool set, persists transcript turns, checkpoints usage onto the single long-lived `AIPromptRun` on a debounced cadence (crash-safe — a janitor close finalizes from the last-persisted values), and aborts an in-flight delegated run on barge-in. It also **narrates** delegated work itself: each significant progress event is fed to the session's optional `SendContextNote`, and a built-in pacing engine (first spoken update ~5 s into a burst, ≥8 s session-global spacing, deduped multi-message digests, cancellation on completion/barge-in) drives `RequestSpokenUpdate` — both feature-detected, since providers may omit either capability. Fully unit-testable against a mock realtime model.
 - **`realtime-narration.ts`** (`src/realtime/realtime-narration.ts`) — the shared narration module both topologies use: `ResolveNarrationInstructionsTemplate()` resolves the DB-driven `Realtime Co-Agent - Progress Narration` prompt (with a deprecated fallback to the pre-rename `Voice Co-Agent - Progress Narration` seed name) from `AIEngine`'s cache, and `BuildServerNarrationInstructions()` substitutes its placeholders for the server-bridged runner (the browser host has its own richer builder that chains the model's actual prior narrations — only the browser can observe those).
-- **`RealtimeTurnModerator`** (`src/realtime/realtime-turn-moderator.ts`, exported as `RealtimeTurnModeratorDecision`) — the **multi-agent turn moderator** behind the bridge engine's `SetTurnModerator` seam. In a multi-agent voice room it decides, once per turn, which agent(s) (0+, ordered) should speak next — routing direct address *and* relevance, letting a productive agent↔agent exchange run, and going quiet on unproductive ping-pong. It runs as a fast **`AIPromptRun`** (not an agent run — a stateless who-speaks classification) via `AIPromptRunner`, tied to the co-agent's `AIAgentRun` for full observability, resolving its room-wide config from the **Realtime agent type's `DefaultConfiguration`** (`turnTaking.moderator` in `realtime-coagent-config.ts`) and the per-agent `mode` from the target agent's layer. The seeded `"Realtime: Turn Moderator"` prompt is bound to a small/fast model (GPT-OSS-120B on Cerebras, swappable in metadata) because it sits on the latency-critical path. Degrades to a name-contains safety net only when no prompt is configured; the engine itself falls back to the per-agent matcher broadcast when no moderator is wired. The engine-side mechanics (lookback, serialized floor queue, pre-staging, barge-in invalidation) and the config cascade are documented in the [Real-Time Co-Agents Guide §4](../../../guides/REALTIME_CO_AGENTS_GUIDE.md#turn-moderator-multi-agent-turn-taking) and the [Realtime Bridges Guide §9](../../../guides/REALTIME_BRIDGES_GUIDE.md#turn-moderator--room-level-who-speaks-next-engine-seam).
+- **`RealtimeTurnModerator`** (`src/realtime/realtime-turn-moderator.ts`, exported as `RealtimeTurnModeratorDecision`) — the **multi-agent turn moderator** behind the bridge engine's `SetTurnModerator` seam. In a multi-agent voice room it decides, once per turn, which agent(s) (0+, ordered) should speak next — routing direct address *and* relevance, letting a productive agent↔agent exchange run, and going quiet on unproductive ping-pong. It runs as a fast **`AIPromptRun`** (not an agent run — a stateless who-speaks classification) via `AIPromptRunner`, tied to the co-agent's `AIAgentRun` for full observability, resolving its room-wide config from the **Realtime agent type's `DefaultConfiguration`** (`turnTaking.moderator` in `realtime-coagent-config.ts`) and the per-agent `mode` from the target agent's layer. The seeded `"Realtime: Turn Moderator"` prompt is bound to a small/fast model (GPT-OSS-120B on Cerebras, swappable in metadata) because it sits on the latency-critical path. Beside the prompt it can ask one decision-model Likelihood per roster agent (`turnTaking.moderator.decisionMode`: `'Shadow'` by default, which records the comparison and adds no latency; `'Decision'` once a `realtime-turn-moderator` calibration ships; see [Decision Models in Agents](docs/loop-agent-decisions.md#realtime-turn-moderator)). Degrades to a name-contains safety net only when no prompt is configured; the engine itself falls back to the per-agent matcher broadcast when no moderator is wired. The engine-side mechanics (lookback, serialized floor queue, pre-staging, barge-in invalidation) and the config cascade are documented in the [Real-Time Co-Agents Guide §4](../../../guides/REALTIME_CO_AGENTS_GUIDE.md#turn-moderator-multi-agent-turn-taking) and the [Realtime Bridges Guide §9](../../../guides/REALTIME_BRIDGES_GUIDE.md#turn-moderator--room-level-who-speaks-next-engine-seam).
 
 - **`RealtimeToolBroker`** (`src/realtime/realtime-tool-broker.ts`) — the **topology-agnostic** tool-execution path both topologies share, so a tool call produces byte-for-byte identical results whether the provider socket lives on the server or in the browser. Routes the stable `invoke-target-agent` tool (the co-agent's one headline capability — the target rides *inside* the call, never as a per-target tool) to the delegation seam, everything else to the tool executor; owns the per-call `AbortController`; serializes failures as structured errors the model can *narrate*.
 - **`RealtimeClientSessionService`** (`src/realtime/realtime-client-session-service.ts`) — the server half of the **client-direct** topology (the shipped audio path: the browser opens its own provider socket with a server-minted ephemeral token, while the server keeps prompt/tool authority and executes every relayed tool call). `PrepareClientSession` resolves the Realtime model, assembles the companion system prompt + memory context (including a resumed session's prior-leg transcript when the caller threads one in), mints the `ClientRealtimeSessionConfig`, and creates the co-agent **observability run** (an `AIAgentRun` + linked `AIPromptRun` stamped with the co-agent's `AgentID`, plus a single `Prompt`-type `AIAgentRunStep` whose `TargetLogID` points at the prompt run — finalized with a `Success` stamp by `FinalizeCoAgentRun`). `ExecuteRelayedTool` runs relayed calls through the shared broker — registering each in a per-session **in-flight delegation registry** so `CancelInFlightDelegations(sessionId, callId?)` (the engine behind the `CancelRealtimeSessionTool` mutation) can abort them on explicit user cancel — including resuming a paused (`AwaitingFeedback`) interactive run and creating artifacts from delegated-run payloads.
@@ -255,7 +326,8 @@ The browser-side driver layer lives in [`@memberjunction/ai-realtime-client`](..
 Manages data flow through agent execution:
 
 - Stores key-value data accessible across all steps and sub-agents
-- Supports typed payload changes requested by the LLM
+- Supports typed payload changes requested by the LLM (`newElements`, `updateElements`, `replaceElements`, `removeElements`)
+- Auto-corrects LLM output shape errors (`autoCorrectStrayKeys`), moving stray sibling keys into `newElements`/`updateElements` and automatically unwrapping common LLM wrapper aliases (`setFields`, `setElements`, `createElements`, `addElements`, `modifyElements`, `patchElements`, `updates`, `fields`, `set`, `add`) when the wrapper key does not exist on the payload and is not in `allowedPaths`
 - Validates and applies changes through PayloadChangeAnalyzer
 - Provides feedback to the LLM about successful/failed changes via PayloadFeedbackManager
 
@@ -283,6 +355,17 @@ Optimizes agent startup by batch-loading all required metadata in parallel:
 - Sub-agent data
 - Prompt configurations
 
+### AgentRunWatchdog
+
+Process-wide guard that keeps an `AIAgentRun` from being left `Running` forever when its process dies or its final save fails. `BaseAgent` calls `Track()` once the run row exists and `Untrack()` as soon as the run leaves `Running` (Completed, Failed, Cancelled, AwaitingFeedback or Paused) — first thing in `Execute()`'s teardown, before any subclass `finalizeRun` hook.
+
+- **Heartbeat** — every `heartbeatIntervalMs` (30s) it stamps `LastHeartbeatAt` on this process's in-flight runs.
+- **Sweep** — every `sweepIntervalMs` (5 min) it force-fails `Running` runs whose heartbeat went stale (`staleThresholdMinutes`, 5) and drops finished runs from its tracked set. Once the process has tracked a run, the sweep keeps running even with nothing tracked, so it also closes runs that other, crashed instances left `Running`. The host also runs `SweepOrphanedRuns` once at startup.
+- **Stop relay** — every 3s it checks whether one of its runs was marked `Cancelled` (the Stop button) and aborts that run.
+- **Idle** — the heartbeat and the stop relay run only while at least one run is tracked: the last run leaving stops them, and the next `Track()` starts them again. With `sweepIntervalMs: 0` the sweep never starts either, so an idle process issues no periodic database statements; see the [Serverless Database Auto-Pause Guide](../../../guides/SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) for the trade-off.
+
+Tune it with `AgentRunWatchdog.Instance.Configure({ ... })`; MJServer passes its `agentRunWatchdog` settings through at startup. `sweepIntervalMs: 0` turns the periodic sweep off (the startup sweep still runs, and the tracked-set prune moves to the heartbeat). Other values must be greater than 0; an invalid value throws.
+
 > 📖 **Memory is a big topic.** For the complete architecture — the three-tier model, injection and scoping, the in-flight write pipeline, and the Memory Manager's hardening/consolidation/decay phases — see the **[Agent Memory Guide](../../../guides/AGENT_MEMORY_GUIDE.md)**. The sections below are component-level summaries.
 
 ### MemoryWriteManager (In-Flight Memory Writes)
@@ -297,9 +380,22 @@ The agent-facing surface is intentionally trivial ("remember this") — the fram
 - **Per-run cap** (default 5) and within-run idempotency hashing
 - **Provenance + TTL** — notes land with `Status='Provisional'`, `AuthorType='Agent'`, source run/conversation stamped, and a 7-day `ExpiresAt` safety net
 
-Provisional notes are **immediately injectable** into future runs — rendered first with `(provisional)` labels, per-note recorded dates (`[Preference, 2026-06-10] …`, so the policy's most-recent-wins tiebreaker is resolvable), and recency-wins precedence (a just-stated preference beats stale vetted memory) — and are later hardened or pruned by MemoryManagerAgent's hardening pass (below). Every write is recorded as a `Tool` run step, and outcomes are reported back to the agent in an expiring conversation message so it doesn't re-emit. Writes execute sequentially by design: each save syncs the in-memory vector store that the next write's dedupe check reads.
+Provisional notes are **immediately injectable** into future runs — rendered with `(provisional)` labels, per-note recorded dates (`[Preference, 2026-06-10] …`, so the policy's most-recent-wins tiebreaker is resolvable), and 5-tier `<memory_policy>` precedence — and are later hardened or pruned by MemoryManagerAgent's hardening pass (below). Every write is recorded as a `Tool` run step, and outcomes are reported back to the agent in an expiring conversation message so it doesn't re-emit. Writes execute sequentially by design: each save syncs the in-memory vector store that the next write's dedupe check reads.
 
 For the full design see [`plans/agent-inflight-memory-writes.md`](../../../plans/agent-inflight-memory-writes.md); end-to-end verification harness at [`scripts/memory-write-smoke.ts`](./scripts/memory-write-smoke.ts).
+
+### AgentContextInjector (Two-Lane Selection & 5-Tier Memory Precedence)
+
+`AgentContextInjector` ([`src/agent-context-injector.ts`](./src/agent-context-injector.ts)) retrieves and formats scoped `MJ: AI Agent Notes` using **Two-Lane Selection** (on both `getNotesViaSemanticSearch` and `queryNotesWithScoping`) and **5-Tier `<memory_policy>` Precedence** (preserving `SharedOnly`, `IsInjectableNoteStatus`, secondary scope filtering, and per-user FLS projection including `IsCanonical` and `AuthorType`):
+
+1. **Lane 1 — Canon Lane (`maxCanonNotes`, default `2`, bounded by `maxNotes`):** Reserves top-$K$ slots for in-scope `IsCanonical = true` notes clearing `minCanonSimilarity = 0.45`, plus always-on in-scope `IsCanonical = true` + `Type = 'Constraint'` notes scoped to `params.agentId`, preventing terse canonical rules from being crowded out by higher-similarity or newer preference notes.
+2. **Lane 2 — Dynamic Lane:** Fills remaining `maxNotes - canonSelected.length` slots (deduplicated against Lane 1) using authority-boosted scoring: `CosineSim + (IsCanonical ? 0.15 : 0) + (AuthorType === 'User' ? 0.05 : 0) + (Status === 'Provisional' && age < 24h ? 0.04 : 0)`.
+3. **5-Tier `<memory_policy>` Precedence (`FormatNotesForInjection`):**
+   - **Tier 1:** Canonical Constraints (`IsCanonical = true`, `Type = 'Constraint'`) — non-negotiable organizational rules
+   - **Tier 2:** Current User Message — overrides all non-constraint stored memory
+   - **Tier 3:** Canonical Context / Domain Canon (`IsCanonical = true`, non-Constraint)
+   - **Tier 4:** Provisional In-Flight Notes (`Status = 'Provisional'`, non-canonical) — outrank older non-canonical `AuthorType = 'User'` personal notes
+   - **Tier 5:** Established Non-Canonical Active Notes — ordered by `AuthorType` (`'User'` > `'MemoryManager'`), then 8-level scope specificity, then recency
 
 ### MemoryManagerAgent
 
@@ -311,7 +407,7 @@ Handles persistent memory operations for agents:
 - Consolidation, decay, and protection-tier maintenance over the agent note pool (see below)
 - **Hardening pass** over agent-authored provisional notes — runs unconditionally at the start of every cycle (before the consolidation-gated phases): LLM-dedupes each `Status='Provisional'` note against hardened notes (duplicates archived with `ConsolidatedIntoNoteID` lineage), and hardens survivors to `Status='Active'` with `ExpiresAt=NULL` so they join importance scoring, consolidation, contradiction detection, and decay in the same cycle
 
-**Session tuning & resilience (v5.49)**: the effective config's `realtime.session` section (`effortLevel` — MJ-normalized, `parallelToolCalls`, `mcpTools`, `inputTranscriptionModel`) flows into the driver Config bag on both topologies via `GetSessionTuningSettings`. The session runner observes the chained cancellation signal (`AbortSignal` dep), performs bounded transport reconnects on fatal drops (`MaxTransportReconnects`, default 1), and accumulates per-modality usage detail (`RealtimeUsage.Input/OutputTokenDetails`) that the checkpoint persists for multi-channel cost attribution. See `guides/REALTIME_CO_AGENTS_GUIDE.md` § "Session tuning, cost attribution & resilience".
+**Session tuning & resilience (v5.49)**: the effective config's `realtime.session` section (`effortLevel` — MJ-normalized, `parallelToolCalls`, `mcpTools`, `inputTranscriptionModel`, `transcriptionLanguages`) flows into the driver Config bag on both topologies via `GetSessionTuningSettings`. The session runner observes the chained cancellation signal (`AbortSignal` dep), performs bounded transport reconnects on fatal drops (`MaxTransportReconnects`, default 1), and accumulates per-modality usage detail (`RealtimeUsage.Input/OutputTokenDetails`) that the checkpoint persists for multi-channel cost attribution. See `guides/REALTIME_CO_AGENTS_GUIDE.md` § "Session tuning, cost attribution & resilience".
 
 #### Consolidation Pipeline
 
@@ -319,10 +415,10 @@ When invoked in maintenance mode, MemoryManagerAgent runs an end-to-end pipeline
 
 - **Clustering** — groups semantically similar notes by cosine similarity. The clustering threshold is `0.60` (intentionally broad — the LLM is the final arbiter for ambiguous clusters during the consolidate phase).
 - **Cluster splitting** — `splitOversizedCluster` breaks any cluster larger than 7 notes so the consolidation prompt stays focused.
-- **Drift prevention** — `maxConsolidationCount = 3` caps the number of times any one note can be folded into successor consolidations. When a cluster reaches the cap, anchored-mode drilling resolves the original sources via `DerivedFromNoteIDs` so consolidation operates on the underlying facts rather than re-summarizing summaries.
-- **Consolidate** — the LLM generates a merged note for each cluster. The pipeline records `DerivedFromNoteIDs`, increments `ConsolidationCount`, and revokes source notes with `ConsolidatedIntoNoteID` back-links to preserve provenance.
+- **Drift prevention & relational lineage** — `maxConsolidationCount = 3` caps the number of times any one note can be folded into successor consolidations. When a cluster reaches the cap, [`src/memory-note-sources.ts`](./src/memory-note-sources.ts) (`ResolveOriginalSources`) walks relational `MJ: AI Agent Note Sources` edges via batched `RunView` (`ResultType: 'simple'`, `IN (...)` queries) with visited-set cycle and depth guards (`MAX_SOURCE_RESOLUTION_DEPTH = 10`), falling back to legacy `DerivedFromNoteIDs` JSON only for notes without relational rows.
+- **Consolidate** — the LLM generates a merged note for each cluster. `PersistNoteSources` persists relational `MJ: AI Agent Note Sources` rows (`RelationshipType = 'Consolidated From'`, 0-based `Sequence`), while preserving legacy `DerivedFromNoteIDs` JSON compatibility, incrementing `ConsolidationCount`, and revoking source notes with `ConsolidatedIntoNoteID` back-links.
 - **Verify Consolidation Output** — post-check phase (`verifyConsolidationOutput`) confirms entity-attribute coverage hasn't been lost in the merge; reports `entitiesChecked` and `entitiesMissing`.
-- **Contradiction detection** — extracts entity-attribute-value triples across active notes, flags conflicting values, and resolves contradictions by revoking the older or lower-importance side.
+- **Contradiction detection & superseding** — extracts entity-attribute-value triples across active notes, flags conflicting values, and resolves contradictions by revoking the superseded note and persisting a relational `MJ: AI Agent Note Sources` row (`RelationshipType = 'Supersedes'`, also recorded when extraction-time `mergeWithExistingIds` revokes in-scope targets).
 - **Ebbinghaus decay archival** — applies a forgetting curve to the importance score over time; low-importance notes that haven't been retrieved are archived. `ProtectionTier` modulates the decay rate.
 - **Protection tiers** — `Immutable` / `Protected` / `Standard` / `Ephemeral`. Immutable notes are never modified; Protected notes are excluded from consolidation but still age normally; Ephemeral notes decay faster.
 - **Outlier auto-promotion** — notes whose semantic uniqueness lands in the 95th percentile are auto-promoted to `Protected` so they aren't swallowed by future consolidations.
@@ -337,6 +433,16 @@ Run-level payload fields added: `scoreDistribution`, `entityTriplesExtracted`, `
 Memory Cleanup Agent has been deprecated — its responsibilities are folded into MemoryManagerAgent's pipeline.
 
 For the full design (functional requirements, threshold rationale, decay curve, contradiction taxonomy), see [`specs/001-memory-consolidation/spec.md`](../../../specs/001-memory-consolidation/spec.md) and the implementation in [`src/memory-manager-agent.ts`](./src/memory-manager-agent.ts).
+
+### DuplicateReasoningAgentProvider
+
+The `'Agent'` reasoning mode for duplicate detection. It registers under the `'Agent'` key against
+`DuplicateReasoningProvider` (from `@memberjunction/ai-vector-dupe`) and runs the **Duplicate
+Resolution Agent** — or the entity document's `ReasoningAgentID` — over one matched set, returning the
+same per-candidate verdict, proposed survivor and field choices as the single-shot `'Prompt'` mode.
+The match rows record the run in `AIAgentRunID`. It lives here, not in the dupe package, because this
+package depends on that one. See the
+[Duplicate Management Guide](../../../guides/DUPLICATE_MANAGEMENT_GUIDE.md#6-the-llm-reasoning-layer).
 
 ## Usage
 
@@ -390,6 +496,24 @@ const result = await runner.ExecuteAgent({
 });
 ```
 
+### With Bound Action Parameters
+
+A host can fix some of an action's input parameters for the run, so the model can neither see nor change them. A bound parameter is left out of the action's description in the prompt, out of its native tool schema, out of the result echoed to the model and out of what Find Candidate Actions / Find Best Action report; at dispatch the bound value replaces whatever the model sent under that name, the override is logged with the run and step IDs, and the action's execution log marks the parameter `Bound`. Bindings reach every sub-agent run. A required parameter bound to nothing, or a binding that names a parameter the action does not have, refuses the action before it runs: the model is told only that the action is unavailable, and the action is locked out for the rest of the run. A binding keyed by anything other than a known Action ID fails the run at its start.
+
+```typescript
+const result = await runner.RunAgent({
+    agent: spaceAgent,
+    conversationMessages: messages,
+    contextUser: currentUser,
+    // Action ID → parameter name → value. The model is never told ChapterID exists.
+    boundActionParams: {
+        [listMembersActionId]: { ChapterID: space.ChapterID }
+    }
+});
+```
+
+**Limits.** Bindings are server-side only (no GraphQL input reaches them). A run with bindings has task graphs withheld, because a graph's action nodes are dispatched outside the agent's binding gate. A run stores its bindings on `MJ: AI Agent Runs.BoundActionParams`, and a run that continues another (`lastRunId`, including a resume from a stored request) applies them when its caller passes none; a prior run that cannot be read (missing, hidden from the context user, or holding bindings that do not parse to an object) fails the continuing run. `actionChanges` are not persisted, so a resumed run starts without them. Bindings hide a value from the model; they are not a boundary against the user, who can start an unbound run. The realtime client-direct action path and the `Execute Agent` action (along with Loop, Conditional, Retry and Parallel Execute when run without a `RunScope` that refuses them) dispatch without forwarding `boundActionParams`, so do not grant them to a bound agent. An action's own message text may mention a bound value. The rules are exported for hosts that dispatch actions themselves: `BindingsForAction`, `UnboundParams`, `IsBoundParamName`, `ApplyBoundActionParams`.
+
 ### With Memory Scope (Multi-Tenant)
 
 Multi-tenant deployments can isolate the agent's memory cohort (notes and examples) per request by passing scope fields on `ExecuteAgentParams`. The fields are top-level — there is no `userScope` wrapper:
@@ -409,6 +533,21 @@ const result = await runner.ExecuteAgent({
 
 See [`docs/AGENT_MEMORY_SCOPING.md`](./docs/AGENT_MEMORY_SCOPING.md) for the full model — built-in scopes, primary/secondary semantics, inheritance modes, and how scope propagates through sub-agent invocations.
 
+### For an Audience (Shared Conversations)
+
+When an agent answers in a conversation several people share, set `Audience` so the run shows only what the asker **and** every other participant may see. Set it from the host's own participant list, server-side; it is never read from `data`.
+
+```typescript
+const result = await new AgentRunner().RunAgent({
+    agent,
+    conversationMessages: messages,
+    contextUser: asker,
+    Audience: { Mode: 'Intersection', UserIDs: otherParticipantIDs }   // MJ: Users IDs
+});
+```
+
+The run fails before any prompt if the audience is malformed or names an ID no user has (the server's `UserCache` is refreshed once first). Under an audience that adds a reader besides the caller: pre-execution RAG checks every reader's scope permission and searches with `SearchParams.Audience`; only shared notes and examples are injected; data-source preloading and the previous turn's tool results are skipped; task graphs, client tools, the caller's app context, memory writes and realtime sessions are withheld or refused; no out-of-conversation request (`MJ: AI Agent Requests`) is raised, so the run is never resumed without the audience; and every action call carries `RunActionParams.Audience`, which the action engine refuses (`AUDIENCE_UNSUPPORTED`, locked out for the run under its own `'audience'` breaker reason) for any action that does not declare `SupportsAudience` — today only Search and Scoped Search do. Sub-agents inherit the audience. Limits (no persisted audience to resume with; per-reader scope expansion; no `Union` mode) and the full table are in [Searching for an audience](../../../guides/SEARCH_SCOPES_AND_RAG_GUIDE.md#searching-for-an-audience).
+
 ### With Message Lifecycle Management
 
 ```typescript
@@ -424,6 +563,36 @@ const result = await runner.ExecuteAgent({
     },
     onMessageLifecycle: (event) => {
         console.log(`${event.type}: ${event.reason} (saved ${event.tokensSaved} tokens)`);
+    }
+});
+```
+
+For action results specifically, expiration, compaction, and per-run execution limits follow a unified 3-tier precedence (`ActionLifecycleResolver`) shared identically across directly-attached (`AIAgentAction`) and skill-bundled (`AISkillAction`) actions:
+
+1. `ExecuteAgentParams.messageExpirationOverride` — runtime caller override (passing `{ expirationMode: 'None' }` explicitly disables expiration for the run).
+2. Active `AIAgentAction` metadata — agent-specific `ResultExpirationTurns` / `ResultExpirationMode` / `CompactMode` / `CompactLength` / `CompactPromptID` / `MaxExecutionsPerRun` when `ResultExpirationTurns` is non-null (to opt a specific agent out of an `Action.Config` default via `AIAgentAction`, set `ResultExpirationMode = 'None'` with `ResultExpirationTurns = 0`).
+3. `Action.Config_Object` (`IActionConfiguration` JSON on `MJ: Actions.Config`) + `Action.DefaultCompactPromptID` — action-level defaults that apply automatically whenever no active `AIAgentAction` row sets `ResultExpirationTurns`.
+
+Mid-loop pruning/compaction runs once the conversation reaches the agent's compaction trigger (`isMidLoopCompactionThresholdReached` — 75% of `ContextWindowMaxTokens`, e.g. 90k tokens on Sage) or whenever `messageExpirationOverride` is passed, preserving provider prompt-cache prefixes on routine short turns. Large or tabular action outputs use lazy artifact spillover (`ActionResultSpilloverManager`) into `ArtifactToolManager`: results remain inline in conversation history (without mutating `_ARTIFACT_MANIFEST`) until compaction, expiration removal, or emergency context recovery actually fires, at which point they materialize as queryable workspace artifacts and leave stub pointers in the compacted message.
+
+### With Post-Run Compaction, Scratchpad Pruning & Memory Extraction (`compactAfterRun`)
+
+Programmatic callers and multi-run workflows can opt into automatic post-run cleanup once an agent run settles via `ExecuteAgentParams.compactAfterRun`. When enabled (`true` or an `AgentPostRunCompactionConfig` object), `BaseAgent.finalizeAgentRun` executes a failure-isolated post-run compaction pass after pending step writes and the run record are saved:
+
+1. **Conversation Message Compaction** — When `params.conversationMessages.length >= messageCountThreshold` (default: `20`), older volatile result messages (`IsVolatileResultMessage`: `action-result`, `client-tool-result`, `tool-result`, `sub-agent-result`, `loop-result`) in `[1 .. length - preserveRecentCount - 1]` are compacted via `compactMessage()` while preserving the initial user goal (`index 0`), ordinary `user`/`assistant` conversational turns, turns carrying `toolCalls`, and the most recent turns.
+2. **Scratchpad Pruning** — When the loop scratchpad contains more notes or completed tasks than `maxScratchpadNotes` (default: `20`), `ScratchpadManager.PruneNotes()` and `ScratchpadManager.EnforceTaskLimit()` prune the oldest low-priority note lines first (preserving `[HIGH]` / `[IMPORTANT]` / `[PINNED]` / `❗` / `⚠️` notes) and trim excess completed tasks.
+3. **Background Memory Extraction** — When `extractMemories !== false` and `agentRun.Success` is `true`, triggers background memory extraction (`triggerPostRunMemoryExtraction`) to harvest durable learnings from the completed run without blocking the caller.
+
+```typescript
+const result = await runner.ExecuteAgent({
+    agentId: 'my-agent-id',
+    conversationMessages: messages,
+    contextUser: currentUser,
+    compactAfterRun: {
+        enabled: true,
+        messageCountThreshold: 12,
+        extractMemories: true,
+        maxScratchpadNotes: 20
     }
 });
 ```
@@ -446,10 +615,10 @@ In-memory caching is integrated into `AIEngine.EmbedText` to bypass redundant lo
 `AgentDataPreloader.PreloadAgentData` resolves agent data sources concurrently with a bounded concurrency cap (default 10 in-flight at once) so a long list of sources can't saturate the DB connection pool.
 
 ### 3. Non-blocking Observability DB Logging
-Observability writes (`AIAgentRunStep` records) are completely non-blocking:
-* Step creation and finalization `.Save()` operations are queued immediately into `_pendingSaves` promises.
-* Sequenced queueing via `_stepSavePromises` chains saves on the *same* step ID to prevent database write races (e.g. executing a step `UPDATE` before its initial `INSERT` completes).
-* All pending logging writes are drained with `Promise.allSettled` inside `finalizeAgentRun()` and the queues are cleared, so a reused agent instance doesn't leak settled promises. Save failures (rejected promises OR `Save()===false`) are logged via `LogError` and a summary is folded into `agentRun.ErrorMessage` for visibility.
+Observability writes (`AIAgentRunStep` and `AIPromptRun` records) are non-blocking during step execution and settled at terminal boundaries:
+* **Per-entity and cross-step save chaining (`AgentRunStepSaveQueue`)**: Step creation (`createStepEntity`, `createCompactionStep`) and finalization/updates (`finalizeStepEntity`, `updateCompactionStep`, `checkExecutionGuardrails`, `validateSuccessNextStep`, `handleFinalPayloadValidationFailure`) enqueue `INSERT` and `UPDATE` operations onto `_stepSaveQueue` without blocking the agent loop. Updates on a step are chained behind its initial `INSERT`, and `finalizeStepEntity` preserves pre-finalize step fields (such as `guardrailExceeded` in `OutputData` and `FinalPayloadValidationResult`/`FinalPayloadValidationMessages`) across post-INSERT reloads. Child steps (`ParentID`) are chained behind their parent step's `INSERT`.
+* **In-flight `PayloadAtStartSourceStepID` FK ordering (`FK_AIAgentRunStep_PayloadAtStartSourceStep`)**: `findPayloadAtStartSource` matches the latest non-`Running` step with `PayloadAtEnd` even when that source step's initial `INSERT` is still in flight (`!sourceStep.IsSaved`), avoiding redundant multi-kilobyte `PayloadAtStart` clones on fast sequential steps. When the matched source step is not yet saved, `createStepEntity` chains the new step's `INSERT` after `[parentStepEntity, payloadAtStartSource]` and attaches a `beforeInsert` safety fallback that restores inline `PayloadAtStart` (and clears `PayloadAtStartSourceStepID = null`) if the source step's `INSERT` failed.
+* **Complete terminal settlement**: `_stepSaveQueue.Flush()` and `_promptRunner.FlushPendingSaves()` are awaited across all terminal paths — normal completion (`finalizeAgentRun`), failure (`createFailureResult`), cancellation (`createCancelledResult`), and post-turn conversation compaction (`recordCompactionRunStep`) — before the final `agentRun.Save()` executes, ensuring no orphaned or `Running` steps/prompt runs remain in Flight when `ExecuteAgent()` resolves. Save failures are logged via `LogError` and folded into `agentRun.ErrorMessage` for visibility.
 
 ### 4. Concurrent Sub-Agent Execution
 Loop agents can request multiple sub-agents to run in parallel by returning a `subAgents` array in their `nextStep` decision:
@@ -518,14 +687,100 @@ Long conversations no longer grow the agent's context without bound. Two coopera
 
 A success clears both counters. A blocked call returns a `CircuitBreakerActionResult` (carrying `Reason`) in ~0 ms without reaching the action engine, and the model receives a `[CRITICAL/ACTION_UNAVAILABLE | REPEATED_IDENTICAL_CALL | ATTEMPTS_EXHAUSTED]` directive as a user message (a `[WARNING/ACTION_FAILURE]` with an "attempt N of 5" counter otherwise). Argument identity is `normalizeActionParams` (three protected layers: outer → per-entry → recursive value). The pipeline registry and the ForEach / While operators pass `{ skipCircuitBreaker: true }` and bypass every rule, leaving the history untouched. Evidence and thresholds: [Performance and Cost Briefing §4](./docs/PROMPT_CACHE_PERFORMANCE_BRIEFING.md).
 
+## Root-Tree Cumulative Budget Guards (`AgentTreeBudget`)
+
+Per-agent entity guardrails (`MaxIterationsPerRun`, `MaxTokensPerRun`, `MaxCostPerRun`, `MaxTimePerRun`) bound each `AIAgentRun` in isolation, which cannot stop multiplicative fan-out when a parent agent delegates to sequential or parallel sub-agents (for example, a depth-3 tree where each agent stays under a 10-step limit can still execute hundreds of steps across the tree).
+
+`BaseAgent` enforces **root-tree cumulative budget guards** via a single shared `AgentTreeBudget` instance initialized at the root run and passed by object reference (`params.treeBudget`) to every child, related, parallel, and realtime-delegated sub-agent run:
+
+| Ceiling on `ExecuteAgentParams` / `AgentTreeBudget` | Shared Counter | Breach Message |
+|---|---|---|
+| `maxTreeSteps` | `totalSteps` (incremented on every `createStepEntity`) | `Agent tree step budget exceeded (${totalSteps}/${maxTreeSteps} total steps across tree)` |
+| `maxTreeTokens` | `totalTokens` (accumulated after every prompt, decision, and compaction run) | `Agent tree token budget exceeded (${totalTokens}/${maxTreeTokens} total tokens across tree)` |
+| `maxTreeCost` | `totalCost` (accumulated USD cost across all prompt runs in the tree) | `Agent tree cost budget exceeded ($${totalCost.toFixed(4)}/$${maxTreeCost.toFixed(4)} across tree)` |
+| `maxTreeDurationMs` | `Date.now() - startedAtMs` (wall-clock elapsed time since root run started) | `Agent tree duration budget exceeded (${elapsedMs}ms/${maxTreeDurationMs}ms across tree)` |
+
+When any ceiling is reached:
+1. `budget.breachedReason` is stamped on the shared `AgentTreeBudget` instance.
+2. `hasExceededAgentRunGuardrails()` and `executeNextStep()` immediately return a terminal `{ step: 'Failed', terminate: true }` decision with the breach reason.
+3. Any parent or parallel sibling sharing the `AgentTreeBudget` observes `breachedReason` as soon as its in-flight step settles and halts the tree cleanly.
+
+```typescript
+const result = await runner.RunAgent({
+    agent: orchestratorAgent,
+    conversationMessages: messages,
+    contextUser: currentUser,
+    maxTreeSteps: 25,
+    maxTreeTokens: 100_000,
+    maxTreeCost: 1.50,
+    maxTreeDurationMs: 120_000
+});
+```
+
+## Event-Driven Agent Wakes (`AgentWakeTriggerService`)
+
+Self-scheduling agents such as the Chief of Staff normally wake on a cron or adaptive `MJ: User Routines` schedule guarded by the 3-tier wake gate (see [Built-In Agents Guide](../../../guides/BUILT_IN_AGENTS_GUIDE.md)). `AgentWakeTriggerService` (a `BaseSingleton`, exported from this package) adds the event-driven complement: when something happens that an agent should react to now, it writes a one-shot `AgentWake` routine for the right user so the agent runs on the dispatcher's next sweep instead of waiting for its next scheduled slot.
+
+**Delivery is a routine row, not a direct agent invocation.** Every trigger ends in `upsertImmediateWakeRoutine`, which finds (by `UserID` + `TargetID` + `WakeConfigurationObject.workstreamKey`) or creates an `MJ: User Routines` row with `RoutineType = 'AgentWake'`, `TargetType = 'Agent'`, `ScheduleMode = 'OneShot'`, `Status = 'Active'`, `NextRunAt = now`, and stores `{ workstreamKey, wakeReason, resumeState }` in `WakeConfigurationObject` (also mirrored into `StartingPayload` and `InitialMessage`). `resumeState` carries the latest event at its top level **and** every event since the last dispatcher claim in `resumeState.pendingEvents`: while the routine is still waiting (`Status = 'Active'` with a `NextRunAt`), a new event is appended rather than replacing the previous one, so two approvals clicked within one sweep both reach the agent; once the dispatcher has claimed the routine the list starts over. The same request in the same status is queued once. With more than one pending event, `wakeReason` / `InitialMessage` enumerate them. `UserRoutineDispatcherDriver` sweeps due routines once a minute, so "immediate" means **on the next sweep, within about a minute**. The dispatcher hands the agent `payload._wakeContext.resumeState` and runs it with `compactAfterRun: true`. A freshly created event routine carries no tier configuration, so `WakeGateEvaluator` fails open; an existing routine for the same workstream keeps whatever gate it already had.
+
+| Trigger | Fired by | Whose agent wakes | `workstreamKey` | `resumeState.triggerType` |
+|---|---|---|---|---|
+| `TriggerWakeOnAgentRequestResolution` | `MJAIAgentRequestEntityServer.Save()` when an action-created `MJ: AI Agent Requests` row (`OriginatingAgentRunID` and `OriginatingTaskID` both null) moves from `Requested` to `Approved`, `Rejected` or `Responded` | The request owner (`RequestForUserID`) and `AgentID` | `approval-resolution` | `AgentRequestResolution` — `requestID`, `status`, `request`, `response`, parsed `responseData` and `commentsData`, `respondedByUserID`, `respondedAt` |
+| Same method, inter-agent envelope | The resolved request's `Comments` is a `Send Inter-Agent Request` envelope (`interAgentCoordination: true`) | The **sender** user (`envelope.senderUserID`) and `senderAgentID` | envelope `workstreamKey`, else `inter-agent-resolution` | `InterAgentRequestResolved` — `requestID`, `status`, `subject`, `response`, `responseData`, `respondedByUserID`, `respondedAt`, `targetUserID`, `targetUserName` |
+| `TriggerWakeOnIncomingInterAgentRequest` | `MJAIAgentRequestEntityServer.Save()` on a **new** `Requested` row whose `Comments` is an inter-agent envelope (`interAgentCoordination: true`) | The **target** user (`envelope.targetUserID`) and the request's `AgentID` | envelope `workstreamKey`, else `inter-agent-inbox` | `InterAgentRequestReceived` — `requestID`, `senderUserID`, `senderUserName`, `senderAgentID`, `subject`, `messageBody` |
+| `TriggerWakeForWorkstream` | Generic programmatic entry point (`Trigger Agent Wake` action, `TaskType` `OnCreate` / `OnStatusChange` hooks, GitHub webhook handlers, Software Factory pipeline gates) passing `TriggerWorkstreamWakeInput` | Explicit `targetUserID` + `targetAgentID` (or `targetAgentName`) | Required `workstreamKey` (e.g., `task:<TaskID>`) | `ExternalWorkstreamEvent` (or caller's `resumeState.triggerType`) — `workstreamKey`, `wakeReason`, `triggeredAt`, and caller `resumeState` |
+| `RouteInboundUtilityMailboxWake` | An inbound-email ingestion path (none wired yet) passing an `InboundUtilityMailboxEmailInput` | The verified internal sender (`fromAddress` matches an active `MJ: Users` row) and the `AgentID` of the matching `MJ: AI Bridge Agent Identities` row (`IdentityType = 'Email'`, `IsActive`) | input `workstreamKey`, else identity `Configuration.defaultWorkstreamKey`, else `inbound-utility-mailbox` | `InboundUtilityMailboxEmail` — `identityID`, `utilityMailboxAddress`, `senderUserID`, `senderEmail`, `messageID`, `subject`, `bodyPreview`, `receivedAt` |
+
+Every `resumeState` also repeats the `workstreamKey`. Requests that carry `OriginatingAgentRunID` (a paused run) or `OriginatingTaskID` (a task graph) are skipped — those resume through the existing `lastRunId` path and the task dispatcher, not through a wake.
+
+**Policy checks.** `AgentUserPolicyEngine.GetPolicyForAgentAndUser` is consulted for the target user. A `Disabled` or `Paused` `MJ: AI Agent User Policies` row blocks every trigger; the incoming inter-agent trigger additionally requires an `Active` policy with `AllowInterAgentCoordination` not `false`; `RouteInboundUtilityMailboxWake` enforces `identity.UserID` when populated on the bridge identity (`SENDER_NOT_AUTHORIZED_FOR_IDENTITY` if the sender does not match), requires an existing `Active` onboarding policy row (`POLICY_DENIED` if missing or not `Active`), refuses `EmailChannelMode = 'Disabled'`, enforces the identity's optional `Configuration.allowedUserID` / `allowedEmailDomains`, and rejects any sender that is not an active internal user.
+
+**Result.** Each method returns an `AgentWakeTriggerResult` — `{ triggered, resultCode, reason, routineID, targetUserID, targetAgentID, workstreamKey, nextRunAtISO }` — and never throws for business outcomes. `resultCode` is one of `WAKE_SCHEDULED`, `SKIPPED_NOT_APPLICABLE`, `POLICY_DENIED`, `IDENTITY_NOT_FOUND`, `UNVERIFIED_EXTERNAL_SENDER`, `SENDER_NOT_AUTHORIZED_FOR_IDENTITY`, `SAVE_FAILED`.
+
+```typescript
+import { LogStatus } from '@memberjunction/core';
+import { AgentWakeTriggerService } from '@memberjunction/ai-agents';
+
+// Inside a server-side entity subclass or resolver, after the request has saved:
+const result = await AgentWakeTriggerService.Instance.TriggerWakeOnAgentRequestResolution(
+    request,                // MJAIAgentRequestEntity, Status already Approved/Rejected/Responded
+    contextUser,            // UserInfo the save ran under
+    this.ProviderToUse      // IMetadataProvider; defaults to Metadata.Provider when omitted
+);
+if (!result.triggered) {
+    LogStatus(`No wake scheduled (${result.resultCode}): ${result.reason}`);
+}
+```
+
+**Current limitations**
+
+- Routines are private to their owner (`MJUserRoutineEntityServer.validateOwnership`, plus row-level security on the lookup). A wake for the caller's own agent is saved in the caller's scope; a wake for another user (inter-agent arrival, or a resolution that wakes the sender) is saved as the scheduler's **system user** from `UserCache`, which the ownership gate exempts. If no system user is cached (unit tests, unusual hosts) the service falls back to the caller and logs that the save may be rejected.
+- The service's `InterAgentCoordinationEnvelopeShape` accepts both the `InterAgentCoordinationEnvelope` field names the action writes (`protocolVersion`, `message`) and the older `envelopeVersion` / `messageBody` names. The two shapes are still declared separately because `@memberjunction/core-actions` depends on this package, not the reverse.
+- Wakes are keyed by `UserID` + `TargetID` + `workstreamKey`; events for the same workstream that land between sweeps are queued in `resumeState.pendingEvents` (see above). The queue is at-least-once: an event that lands between the dispatcher's claim save and the service's save can be delivered twice, so the agent should treat `requestID` as idempotent and re-check the request's current status.
+- `RouteInboundUtilityMailboxWake` is wired through `InboundUtilityMailboxIngestionService` (supporting webhook delivery via `HandleWebhookMessage` and 1-minute poll sweeps via `PollActiveUtilityMailboxes` with `messageID` deduplication), and `resolveVerifiedInternalSender` resolves active internal senders through `UserCache.Instance.FindUser({ Email })` so role-hydrated `UserInfo` objects pass entity permission checks.
+- `TriggerWakeOnAgentChannelMessage` wakes peer participants in `AGENT_CHANNEL` conversations while enforcing `ConsecutiveAgentTurns <= MaxConsecutiveAgentTurns` (default 10) and `HourlyWakeCount <= MaxHourlyWakes` (default 6), automatically pausing channels to `'Paused For Human'` when either limit is reached.
+- The wake is a `OneShot` `MJ: User Routines` row picked up by the dispatcher, not a direct `AgentRunner` call, so delivery latency is bounded by the sweep interval and the dispatcher's concurrency limit.
+
 ## Documentation
 
-Detailed guides are available in the [`docs/`](./docs/) directory:
+### Canonical Repo-Level Agent Guides (`guides/`)
+
+| Guide | Audience & Scope |
+|---|---|
+| [Agent Administrator Guide](../../../guides/AGENT_ADMINISTRATOR_GUIDE.md) | Security & sandbox invariants, 3-table `IAgentConfiguration` cascade, `v6.x` → `v7.0` deprecation roadmap, sliding liveness watchdog, `undici` tuning, `AgentStuckDetector`, `MJ: AI Agent Step Types` |
+| [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md) | ~600L `BaseAgent` facade + `AgentRunContext` + 13 helper seams, copy-paste recipes for all Four Extension Points, isolated helper testing, prefix-cache discipline |
+| [Agent End-User Guide](../../../guides/AGENT_END_USER_GUIDE.md) | Personal instances, personas, presets, memory, Plan Mode, Handoff, long-running pause/resume, and personal policy controls |
+| [BaseAgent Rebase Map](../../../guides/BASE_AGENT_REBASE_MAP.md) | Exhaustive 1-to-1 map of all 494 preserved `@deprecated` `BaseAgent` methods → `BaseAgent<Seam>Helper` classes & rebase guide for `MJ#6878` |
+
+### Package Deep-Dive Guides (`docs/` & Related)
+
+Detailed topic guides are available in the [`docs/`](./docs/) directory:
 
 | Guide | Description |
 |---|---|
 | [Actions Guide](./docs/actions-guide.md) | Action discovery, execution, result lifecycle, expiration/compaction, context recovery |
-| [Decision Models](./docs/loop-agent-decisions.md) | The `decisionsEnabled` master switch, then each automatic use: inline decisions, finishIf gates, discovery, the payload change check, catalog narrowing, the Memory Manager note gate |
+| [Artifact Tools & Output Lifecycle Guide](./docs/ARTIFACT_TOOLS_GUIDE.md) | Inbound artifact routing (`Inline` vs `ToolsOnly`), tool libraries, output `artifactDirective` lifecycle (`create-new`, `version-source`, `suppress`), `_ARTIFACTS_ENABLED` prompt gating, full-conversation artifact targeting, and `ArtifactType.ExtractRules` |
+| [Decision Models](./docs/loop-agent-decisions.md) | The `decisionsEnabled` master switch, then each automatic use: inline decisions, finishIf gates, discovery, the payload change check, catalog narrowing, the Memory Manager note gate, dedupe and contradiction decisions, and the realtime turn moderator |
 | [Prompt-Cache Performance and Cost Briefing](./docs/PROMPT_CACHE_PERFORMANCE_BRIEFING.md) | Before/after cached share and cost per model and topology for the trailing runtime-state layout; the action circuit breaker's before/after; what to re-measure |
 | [Agent Prompt Caching Guide](../../../guides/AGENT_PROMPT_CACHING_GUIDE.md) | Repo-level guide: the trailing-state layout, the `PrefixPromptCache` flag from the model catalog, the Anthropic breakpoint seam, specialization placement, the circuit breaker |
 | [Client Tools Guide](./docs/CLIENT_TOOLS_GUIDE.md) | Browser-side tool invocation, runtime decoration, timeout config, prompt design, security |
@@ -533,7 +788,7 @@ Detailed guides are available in the [`docs/`](./docs/) directory:
 | [Human-in-the-Loop](./docs/HUMAN_IN_THE_LOOP.md) | Feedback requests, assignment strategies, request lifecycle |
 | [Agent Memory Scoping](./docs/AGENT_MEMORY_SCOPING.md) | Multi-tenant memory (notes/examples) with UserScope support |
 | [Iterative Operations](./docs/guide-to-iterative-operations-in-agents.md) | ForEach and While loop patterns, parallel execution |
-| [State Management](./docs/state-management.md) | Payload management, agent type state |
+| [State Management](./docs/state-management.md) | Payload management, agent type state, stray-key & wrapper-alias recovery |
 | [Expression Context (PRD)](./docs/prd-expression-context-phase1.md) | Expression evaluation in agent contexts |
 | [Agent Profiles (Proposal)](./docs/agent-profiles-proposal.md) | Proposed agent profile system |
 | [Code Refactoring Notes](./docs/code-refactoring.md) | Internal refactoring notes |
@@ -552,12 +807,6 @@ For backward compatibility, this package re-exports the following from `@memberj
 
 New code should import these directly from `@memberjunction/ai-reranker`.
 
-## Dependencies
-
-- `@memberjunction/ai-prompts` -- AIPromptRunner for prompt execution
-- `@memberjunction/aiengine` -- AIEngine for metadata and vector search
-- `@memberjunction/ai-core-plus` -- Shared types (ExecuteAgentParams, ExecuteAgentResult)
-- `@memberjunction/ai-engine-base` -- Base metadata cache and permissions
 ## Storage Account Resolution
 
 When agents create file-based artifacts (PDF, Excel, Word), the system resolves which `FileStorageAccount` to use via a hierarchical chain. The first non-null value wins:
@@ -572,7 +821,7 @@ When agents create file-based artifacts (PDF, Excel, Word), the system resolves 
 
 ### How it works
 
-- `BaseAgent.getStorageAccountID(params)` implements the resolution logic. It is `protected` so subclasses can override it for custom routing.
+- `BaseAgentRunSetupHelper.GetStorageAccountID(ctx, params)` (also accessible via the `@deprecated` `BaseAgent.getStorageAccountID(params)` delegate during `v6.x`) implements the resolution logic and can be customized via the `'setup'` helper seam.
 - The resolved ID is stored in `ExecuteAgentResult.resolvedStorageAccountId` and passed to `AgentRunner.ProcessFileArtifacts()` for upload routing.
 - `AgentRunner.uploadBase64ToStorage()` uses `FileStorageEngine.Instance.GetAccountWithProvider()` to get the account + provider, then `initializeDriverWithAccountCredentials()` for proper OAuth credential handling.
 
@@ -588,13 +837,38 @@ Set `DefaultStorageAccountID` at any level via the admin UI or metadata sync:
 - **Agent** -- per-agent override
 - **Runtime** -- `ExecuteAgentParams.override.storageAccountId` for programmatic callers
 
+## Agent Instances, Unified Persona & Primary Routing
+
+Derived agents (`BaseAgentID != null`) execute directly through `BaseAgent` and `AgentRunner` with full live prototype inheritance, unified text + voice persona injection, isolated per-instance memory, and primary-instance wake routing.
+
+| Component / Function | Responsibility |
+| --- | --- |
+| `BaseAgent` / `AgentRunner` / `CreateAgentInstance` | Resolves effective `TypeID`, `DriverClass`, prompts, actions, sub-agents, relationships, skills, presets, run limits, and user-policy ceilings across `BaseAgentID` chains. |
+| `BuildAgentPersonaAndInstructionsBlock` (`agent-persona-prompt.ts`) | Unifies text and Realtime voice persona by injecting `ResolveAgentPersona()` (`Tone`, `SpeakingStyle`, `StyleOverrideObject`) and `GetStackedAdditionalInstructions()` alongside the **Audience-Aware Tone Guardrail** (personal wit in 1:1 owner chat; professional on external emails, invites, and peer channels). |
+| `AgentContextInjector.filterNotesByScoping` | Inherits org/agent-wide notes (`UserID == null`) from `BaseAgentID` ancestors while keeping per-user notes (`UserID != null`) strictly isolated per sibling instance (*Pepper* vs *Cato*). |
+| `AgentWakeTriggerService.ResolvePrimaryUserAgentInstance` | Routes inbound utility mailbox wakes, colleague inter-agent requests, Agent Channels, and workstreams to the recipient's active `IsPrimaryInstance = true` derived instance (with oldest-active and base-template fallback). |
+| `RealtimeClientSessionService` | Inherits persona and stacked standing instructions when opening live voice/realtime sessions on derived instances. |
+
+Full architecture & diagrams: [Agent Permissions & Inheritance Guide](../../../guides/AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md).
+
 ## Dependencies
 
-- `@memberjunction/ai` -- Core AI abstractions
+- `@memberjunction/ai` -- Core AI abstractions (including `AITransportManager`, `BaseModel` transport/client caching, and `ThinkingStreamExtractor`)
+- `@memberjunction/ai-prompts` -- AIPromptRunner for prompt execution
+- `@memberjunction/aiengine` -- AIEngine for metadata and vector search
+- `@memberjunction/ai-core-plus` -- Shared types (`ExecuteAgentParams`, `ExecuteAgentResult`, `IAgentConfiguration`)
+- `@memberjunction/ai-engine-base` -- Base metadata cache, `ResolveEffectiveAgentProperties`, `AgentStepTypes`, and permissions
 - `@memberjunction/ai-reranker` -- Two-stage retrieval reranking
 - `@memberjunction/actions` -- Server-side action execution
 - `@memberjunction/actions-base` -- Action framework base types
-- `@memberjunction/core` -- MJ framework core
+- `@memberjunction/core` -- MJ framework core (Metadata, RunView, `LimitsConfigResolver`, UserInfo)
 - `@memberjunction/core-entities` -- Generated entity classes
-- `@memberjunction/global` -- Class factory and utilities
+- `@memberjunction/global` -- Class factory (`@RegisterClass`), `BaseSingleton`, and global utilities
 - `lodash` -- Utility functions
+
+## MemoryManagerAgent Reliability & Scope Guarantees
+
+- **Maintenance Window Accounting**: Daily/hourly maintenance cadence keys off the most recent completed run that actually performed maintenance (`maintenanceRan: true` in `FinalPayload` or completed `'Consolidate Related Notes'` step), preventing frequent extraction runs from starving daily maintenance.
+- **Strict `(UserID, CompanyID)` Boundaries**: Consolidation clusters and contradiction pairs group notes within strict nullable `UserID` and `CompanyID` equality buckets and short-circuit singleton buckets prior to vector similarity calls.
+- **Pending Note Routing & Expiration**: Tainted `Pending` notes (excluded from `AIEngine.AgentNotes`) are queried from storage directly to archive expired entries and idempotently route unreviewed entries to `MJ: AI Agent Requests` without auto-promoting them.
+- **Concurrent Extraction Guard & Rating Reconciliation**: `createNoteRecords` serializes writes under an in-process async lock with intra-batch/cache dedupe, and `loadConversationsWithNewActivity` reconciles direct `ConversationDetail.UserRating` / `UserFeedback` values alongside `ConversationDetailRating`.

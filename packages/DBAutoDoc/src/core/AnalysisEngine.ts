@@ -3,10 +3,20 @@
  * Coordinates the entire documentation generation workflow
  */
 
-import { DatabaseDocumentation, AnalysisRun, SchemaDefinition, TableDefinition, ColumnDefinition, ValueListVerdict } from '../types/state.js';
+import { DatabaseDocumentation, AnalysisRun, SchemaDefinition, TableDefinition, ColumnDefinition, ForeignKeyReference, ValueListVerdict } from '../types/state.js';
+import { ApplyBestPrimaryKeys } from '../discovery/ApplyPrimaryKeys.js';
+import type { RelationshipDiscoveryPhase } from '../types/discovery.js';
 import { EnsureArray } from "../utils/ensureArray.js";
+import type { BaseAutoDocDriver } from "../drivers/BaseAutoDocDriver.js";
+import { CheckPKProposal } from "./PKProposalGate.js";
+import { BuildIndexHints, FormatIndexHint, IsUniquelyIndexed } from "../utils/index-hints.js";
+import { SeedContextExcerpt } from "../utils/seed-context.js";
 import { TableNode, BackpropagationTrigger, TableAnalysisContext, TableGroundTruthContext, EnumCandidateContext } from '../types/analysis.js';
 import { EnumCandidateGate } from '../discovery/EnumCandidateGate.js';
+import type { DataQualityRunner } from '../quality/DataQualityRunner.js';
+import { ResolveDataQualityConfig } from '../quality/DataQualityConfig.js';
+import { ColumnQualityLines, OrphanEvidence, TableQualityLines } from '../quality/PromptFacts.js';
+import { KeyVerifier, StampFor, JoinProbeResult } from '../discovery/JoinProbe.js';
 import {
   TableAnalysisPromptResult,
   ColumnDescriptionPromptResult,
@@ -24,23 +34,72 @@ import { IterationTracker } from '../state/IterationTracker.js';
 import { BackpropagationEngine } from './BackpropagationEngine.js';
 import { ConvergenceDetector } from './ConvergenceDetector.js';
 import { GuardrailsManager } from './GuardrailsManager.js';
+import { IncrementalAnalysisTracker } from '../incremental/IncrementalAnalysisTracker.js';
+import { IsCatalogForeignKeyRef } from '../incremental/SchemaDiffer.js';
 
 export class AnalysisEngine {
   private backpropagationEngine: BackpropagationEngine;
   private convergenceDetector: ConvergenceDetector;
   private guardrailsManager: GuardrailsManager;
   private enumCandidateGate: EnumCandidateGate;
+  private readonly plainEnumCandidateGate = new EnumCandidateGate({ FoldSpellingVariants: false });
+  private readonly foldingEnumCandidateGate = new EnumCandidateGate({ FoldSpellingVariants: true });
   private startTime: number = 0;
   private currentRun?: AnalysisRun;
+  private incrementalTracker: IncrementalAnalysisTracker | null = null;
+  private graphNodes: Map<string, TableNode> | null = null;
 
   private onProgress: (message: string, data?: Record<string, unknown>) => void;
+
+  /**
+   * Verifies a proposed key against the data before it is confirmed. Optional: when
+   * absent, LLM-proposed FKs are still emitted but stamped `Unprobed` rather than
+   * silently presented as though someone had checked them.
+   */
+  private keyVerifier: KeyVerifier | null = null;
+
+  /**
+   * Supply the probe used to verify LLM-proposed foreign keys. Injected rather than
+   * constructed here because the engine has no driver of its own; the orchestrator owns
+   * the connection and passes ONE verifier so the per-run probe budget is shared with
+   * the organic-key path instead of each path getting its own allowance.
+   */
+  public SetKeyVerifier(verifier: KeyVerifier | null): void {
+    this.keyVerifier = verifier;
+  }
+
+  /** Attach an incremental subgraph tracker so unchanged tables skip LLM calls. */
+  public SetIncrementalTracker(
+    tracker: IncrementalAnalysisTracker | null,
+    nodes?: Map<string, TableNode>,
+  ): void {
+    this.incrementalTracker = tracker;
+    this.graphNodes = nodes ?? null;
+  }
+
+  /**
+   * Data quality findings shown to the model while it describes tables and prunes keys. Optional:
+   * without it the prompts carry no data quality facts.
+   */
+  private dataQuality: DataQualityRunner | null = null;
+
+  /** Supply the data quality runner whose findings the description and pruning prompts show. */
+  public SetDataQuality(runner: DataQualityRunner | null, state?: DatabaseDocumentation): void {
+    this.dataQuality = runner;
+    if (runner) {
+      const fold = (state ? runner.IsActive(state) : runner.Config.Enabled) && runner.Config.Checks.CaseWhitespaceVariants;
+      this.enumCandidateGate = fold ? this.foldingEnumCandidateGate : this.plainEnumCandidateGate;
+    }
+  }
 
   constructor(
     private config: DBAutoDocConfig,
     private promptEngine: PromptEngine,
     private stateManager: StateManager,
     private iterationTracker: IterationTracker,
-    onProgress?: (message: string, data?: Record<string, unknown>) => void
+    onProgress?: (message: string, data?: Record<string, unknown>) => void,
+    /** Database access for checks the LLM's proposals must pass (composite PK uniqueness). Optional: without it, composite PK proposals are rejected. */
+    private driver?: BaseAutoDocDriver
   ) {
     this.onProgress = onProgress || (() => {});
     this.backpropagationEngine = new BackpropagationEngine(
@@ -58,7 +117,10 @@ export class AnalysisEngine {
     );
 
     this.guardrailsManager = new GuardrailsManager(config.analysis.guardrails);
-    this.enumCandidateGate = new EnumCandidateGate();
+    // Value lists fold spellings that differ only by case or whitespace when the data quality
+    // check for them is on: 'Active', 'ACTIVE' and 'Active ' are one value written three ways.
+    const quality = ResolveDataQualityConfig(config.analysis.dataQuality);
+    this.enumCandidateGate = quality.Enabled && quality.Checks.CaseWhitespaceVariants ? this.foldingEnumCandidateGate : this.plainEnumCandidateGate;
 
     // Set up guardrail checking in PromptEngine
     this.promptEngine.setGuardrailCheck(() => {
@@ -161,11 +223,13 @@ export class AnalysisEngine {
    */
   public async PrunePrimaryKeys(
     state: DatabaseDocumentation,
-    run: AnalysisRun
+    run: AnalysisRun,
+    onlyTables?: ReadonlySet<string>
   ): Promise<{ removed: number; kept: number }> {
     const discoveryPhase = state.phases.keyDetection;
     if (!discoveryPhase) return { removed: 0, kept: 0 };
 
+    const onlyLower = onlyTables ? new Set(Array.from(onlyTables).map(t => t.toLowerCase())) : null;
     const override = this.config.ai.modelOverrides?.['pkPruning'] ?? this.config.ai.modelOverrides?.['fkPruning'];
     const effectiveModel = override?.model ?? this.config.ai.model;
 
@@ -192,13 +256,14 @@ export class AnalysisEngine {
     const allProposals: PKProposedRemoval[] = [];
 
     for (const [tableKey, tablePKs] of pksByTable.entries()) {
+      if (onlyLower && !onlyLower.has(tableKey.toLowerCase())) continue;
       const hasUnlocked = tablePKs.some(pk => pk.status !== 'confirmed');
       if (!hasUnlocked) continue;
 
       const [schemaName, tableName] = tableKey.split('.');
       const table = this.stateManager.findTable(state, schemaName, tableName);
       const candidates = tablePKs.map(pk => ({ columns: pk.columnNames, confidence: pk.confidence, locked: pk.status === 'confirmed' }));
-      const context = { sourceSchema: schemaName, sourceTable: tableName, tableDescription: table?.description || '', allTables, candidates, seedContext: state.seedContext ?? this.config.seedContext };
+      const context = { sourceSchema: schemaName, sourceTable: tableName, tableDescription: table?.description || '', allTables, candidates, existingIndexes: this.indexHintLines(table), seedContext: state.seedContext ?? this.config.seedContext, seedExcerpt: SeedContextExcerpt(state.seedContext ?? this.config.seedContext, [tableName]) };
 
       const result = await this.promptEngine.executePrompt<import('../types/prompts.js').PKPruningProposal[]>(
         'pk-pruning-table', context,
@@ -221,7 +286,7 @@ export class AnalysisEngine {
     if (allProposals.length === 0) return { removed: 0, kept: allPKs.length };
 
     this.onProgress('PK pruning pass 2: holistic review', { proposals: allProposals.length, model: effectiveModel });
-    const holisticContext = { allTables, proposals: allProposals.map(p => ({ sourceSchema: p.sourceSchema, sourceTable: p.sourceTable, columns: p.columns, confidence: p.confidence, reasoning: p.reasoning })), seedContext: state.seedContext ?? this.config.seedContext };
+    const holisticContext = { allTables, proposals: allProposals.map(p => ({ sourceSchema: p.sourceSchema, sourceTable: p.sourceTable, columns: p.columns, confidence: p.confidence, reasoning: p.reasoning })), seedContext: state.seedContext ?? this.config.seedContext, seedExcerpt: SeedContextExcerpt(state.seedContext ?? this.config.seedContext, []) };
 
     const holisticResult = await this.promptEngine.executePrompt<import('../types/prompts.js').PKPruningProposal[]>(
       'pk-pruning-holistic', holisticContext,
@@ -244,6 +309,12 @@ export class AnalysisEngine {
     }
 
     const kept = allPKs.length - removed;
+    // Pruning only changed candidate status; re-apply so a rejected candidate's columns are
+    // unflagged and each table keeps exactly its best surviving key.
+    if (removed > 0) {
+      const reapplied = ApplyBestPrimaryKeys(state, discoveryPhase.discovered.primaryKeys, this.primaryKeyFloor());
+      this.onProgress('PK flags re-applied after pruning', { tablesFlagged: reapplied.TablesFlagged, columnsCleared: reapplied.ColumnsCleared });
+    }
     console.log(`[AnalysisEngine] PK pruning complete: ${removed} removed, ${kept} kept (model: ${effectiveModel})`);
     this.onProgress('PK pruning complete', { removed, kept, model: effectiveModel });
     this.stateManager.updateSummary(state);
@@ -254,9 +325,10 @@ export class AnalysisEngine {
   /** @deprecated Use {@link PrunePrimaryKeys}. */
   public async prunePrimaryKeys(
     state: DatabaseDocumentation,
-    run: AnalysisRun
+    run: AnalysisRun,
+    onlyTables?: ReadonlySet<string>
   ): Promise<{ removed: number; kept: number }> {
-    return this.PrunePrimaryKeys(state, run);
+    return this.PrunePrimaryKeys(state, run, onlyTables);
   }
 
     /**
@@ -267,11 +339,13 @@ export class AnalysisEngine {
    */
   public async PruneForeignKeys(
     state: DatabaseDocumentation,
-    run: AnalysisRun
+    run: AnalysisRun,
+    onlyTables?: ReadonlySet<string>
   ): Promise<{ removed: number; kept: number }> {
     const discoveryPhase = state.phases.keyDetection;
     if (!discoveryPhase) return { removed: 0, kept: 0 };
 
+    const onlyLower = onlyTables ? new Set(Array.from(onlyTables).map(t => t.toLowerCase())) : null;
     const override = this.config.ai.modelOverrides?.['fkPruning'];
     const effectiveModel = override?.model ?? this.config.ai.model;
 
@@ -318,6 +392,7 @@ export class AnalysisEngine {
 
     for (const [tableKey, tableFKs] of fksByTable.entries()) {
       tableIdx++;
+      if (onlyLower && !onlyLower.has(tableKey.toLowerCase())) continue;
       // Skip tables where ALL FKs are locked
       const hasUnlocked = tableFKs.some(fk => fk.status !== 'confirmed');
       if (!hasUnlocked) continue;
@@ -329,14 +404,20 @@ export class AnalysisEngine {
       const [schemaName, tableName] = tableKey.split('.');
       const table = this.stateManager.findTable(state, schemaName, tableName);
 
-      const candidates = tableFKs.map(fk => ({
-        sourceColumn: fk.sourceColumn,
-        targetSchema: fk.targetSchema,
-        targetTable: fk.targetTable,
-        targetColumn: fk.targetColumn,
-        confidence: fk.confidence,
-        locked: fk.status === 'confirmed'
-      }));
+      const qualityFindings = table && this.dataQuality ? this.dataQuality.PruningTableFindings(state, schemaName, table) : [];
+      const candidates = tableFKs.map(fk => {
+        const orphans = OrphanEvidence(qualityFindings, fk.sourceColumn, fk.targetSchema, fk.targetTable);
+        return {
+          sourceColumn: fk.sourceColumn,
+          targetSchema: fk.targetSchema,
+          targetTable: fk.targetTable,
+          targetColumn: fk.targetColumn,
+          confidence: fk.confidence,
+          locked: fk.status === 'confirmed',
+          targetUniquelyIndexed: IsUniquelyIndexed(this.stateManager.findTable(state, fk.targetSchema, fk.targetTable), fk.targetColumn),
+          ...(orphans ? { orphanRate: orphans.OrphanRate, checkedRows: orphans.CheckedRows } : {})
+        };
+      });
 
       const context = {
         sourceSchema: schemaName,
@@ -344,7 +425,9 @@ export class AnalysisEngine {
         tableDescription: table?.description || '',
         allTables,
         candidates,
-        seedContext: state.seedContext ?? this.config.seedContext
+        existingIndexes: this.indexHintLines(table),
+        seedContext: state.seedContext ?? this.config.seedContext,
+        seedExcerpt: SeedContextExcerpt(state.seedContext ?? this.config.seedContext, [tableName])
       };
 
       const result = await this.promptEngine.executePrompt<import('../types/prompts.js').FKPruningProposal[]>(
@@ -411,7 +494,8 @@ export class AnalysisEngine {
         confidence: p.confidence,
         reasoning: p.reasoning
       })),
-      seedContext: state.seedContext ?? this.config.seedContext
+      seedContext: state.seedContext ?? this.config.seedContext,
+      seedExcerpt: SeedContextExcerpt(state.seedContext ?? this.config.seedContext, [])
     };
 
     const holisticResult = await this.promptEngine.executePrompt<import('../types/prompts.js').FKPruningFinalDecision[]>(
@@ -445,7 +529,14 @@ export class AnalysisEngine {
       }
     }
 
+    if (removed > 0) {
+      this.unflagRejectedForeignKeys(state, allFKs);
+    }
+
     const kept = allFKs.length - removed;
+    if (removed > 0) {
+      this.unflagRejectedForeignKeys(state, discoveryPhase.discovered.foreignKeys);
+    }
     console.log(`[AnalysisEngine] FK pruning complete: ${removed} removed, ${kept} kept (model: ${effectiveModel})`);
     this.onProgress('FK pruning complete', { removed, kept, model: effectiveModel });
 
@@ -456,12 +547,116 @@ export class AnalysisEngine {
     return { removed, kept };
   }
 
+  private unflagRejectedForeignKeys(
+    state: DatabaseDocumentation,
+    foreignKeys: import('../types/discovery.js').FKCandidate[]
+  ): void {
+    const bare = (name: string): string => (name.includes('.') ? (name.split('.').pop() ?? name) : name);
+    const rejected = foreignKeys.filter(fk => fk.status === 'rejected');
+    for (const fk of rejected) {
+      const srcTable = this.stateManager.findTable(state, fk.schemaName, fk.sourceTable);
+      if (srcTable) {
+        srcTable.dependsOn = srcTable.dependsOn.filter(dep => {
+          if (dep.constraintName || IsCatalogForeignKeyRef(state, fk.schemaName, fk.sourceTable, dep)) {
+            return true; // never drop a declared catalog constraint
+          }
+          const depTable = bare(dep.table);
+          const depRef = dep.referencedColumn || dep.column;
+          return !(
+            dep.column === fk.sourceColumn &&
+            dep.schema === fk.targetSchema &&
+            depTable === fk.targetTable &&
+            depRef === fk.targetColumn
+          );
+        });
+        const survivingEdge = srcTable.dependsOn.find(dep => dep.column === fk.sourceColumn);
+        const col = srcTable.columns.find(c => c.name === fk.sourceColumn);
+        if (col && !col.isCatalogForeignKey && !col.foreignKeyReferences?.constraintName) {
+          this.repointColumnReference(col, fk, survivingEdge);
+        }
+      }
+
+      const tgtTable = this.stateManager.findTable(state, fk.targetSchema, fk.targetTable);
+      if (tgtTable) {
+        if (!srcTable) {
+          // Source table not found: remove only the specific rejected edge instead of all dependents from that source table.
+          tgtTable.dependents = tgtTable.dependents.filter(dep => {
+            if (dep.schema !== fk.schemaName || bare(dep.table) !== fk.sourceTable) return true;
+            const matchesDiscovered =
+              dep.column === fk.sourceColumn && (dep.referencedColumn || dep.column) === fk.targetColumn;
+            const matchesIntrospected =
+              dep.column === fk.targetColumn && (dep.referencedColumn || dep.column) === fk.sourceColumn;
+            return !(matchesDiscovered || matchesIntrospected);
+          });
+          continue;
+        }
+        const remainingEdgesToTarget = srcTable.dependsOn.filter(
+          dep => dep.schema === fk.targetSchema && bare(dep.table) === fk.targetTable
+        );
+        if (remainingEdgesToTarget.length === 0) {
+          tgtTable.dependents = tgtTable.dependents.filter(
+            dep => !(dep.schema === fk.schemaName && bare(dep.table) === fk.sourceTable)
+          );
+        } else {
+          tgtTable.dependents = tgtTable.dependents.filter(dep => {
+            if (dep.schema !== fk.schemaName || bare(dep.table) !== fk.sourceTable) return true;
+            // Discovered/proposed dependents store `{ column: sourceColumn, referencedColumn: targetColumn }`;
+            // introspected dependents store `{ column: targetColumn, referencedColumn: sourceColumn }`.
+            return remainingEdgesToTarget.some(
+              edge =>
+                (dep.column === edge.column && dep.referencedColumn === (edge.referencedColumn || edge.column)) ||
+                (dep.column === (edge.referencedColumn || edge.column) && dep.referencedColumn === edge.column)
+            );
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * Bring a column's own foreign-key reference in line with the table's edges after a key on it was
+   * rejected. With no edge left the column is no longer a foreign key. When another key on the column
+   * survived and the reference still names the rejected target, it moves to the surviving edge;
+   * otherwise the outputs that read the column reference (additionalSchemaInfo.json, the description
+   * prompt) would keep reporting the key pruning removed.
+   */
+  private repointColumnReference(
+    col: ColumnDefinition,
+    rejected: import('../types/discovery.js').FKCandidate,
+    survivingEdge: ForeignKeyReference | undefined
+  ): void {
+    if (!survivingEdge) {
+      col.isForeignKey = false;
+      col.foreignKeyReferences = undefined;
+      return;
+    }
+    const ref = col.foreignKeyReferences;
+    const bareTable = (name: string): string => (name.includes('.') ? (name.split('.').pop() ?? name) : name);
+    const pointsAtRejected =
+      !ref ||
+      (ref.schema === rejected.targetSchema &&
+        bareTable(ref.table) === rejected.targetTable &&
+        (ref.referencedColumn || ref.column) === rejected.targetColumn);
+    if (!pointsAtRejected) return;
+    // Column references name the target column in both fields; dependsOn edges keep the source in `column`.
+    const targetColumn = survivingEdge.referencedColumn || survivingEdge.column;
+    col.isForeignKey = true;
+    col.foreignKeyReferences = {
+      schema: survivingEdge.schema,
+      table: bareTable(survivingEdge.table),
+      column: targetColumn,
+      referencedColumn: targetColumn,
+      ...(survivingEdge.constraintName ? { constraintName: survivingEdge.constraintName } : {})
+    };
+  }
+
   /** @deprecated Use {@link PruneForeignKeys}. */
   public async pruneForeignKeys(
     state: DatabaseDocumentation,
-    run: AnalysisRun
+    run: AnalysisRun,
+    onlyTables?: ReadonlySet<string>
   ): Promise<{ removed: number; kept: number }> {
-    return this.PruneForeignKeys(state, run);
+    return this.PruneForeignKeys(state, run, onlyTables);
   }
 
   /**
@@ -478,6 +673,9 @@ export class AnalysisEngine {
 
     for (let i = 0; i < tables.length; i++) {
       const tableNode = tables[i];
+      if (this.incrementalTracker && !this.incrementalTracker.ShouldAnalyzeTable(tableNode.fullName, run.iterationsPerformed)) {
+        continue;
+      }
 
       if (i % 5 === 0 || i === total - 1) {
         this.onProgress(`Level ${level}: analyzing table ${i + 1}/${total} (${tableNode.schema}.${tableNode.table})`);
@@ -580,6 +778,7 @@ export class AnalysisEngine {
           result.promptInput,
           result.promptOutput
         );
+        this.incrementalTracker?.RecordTableFailure(tableNode.fullName);
 
         return {};
       }
@@ -624,9 +823,11 @@ export class AnalysisEngine {
       // Persist enum/value-list verdicts from LLM response
       this.persistEnumVerdicts(table, result.result.columnDescriptions, run.modelUsed);
 
+      const dependsOnCountBefore = table.dependsOn.length;
+
       // Process structured FK insights from LLM and feed back to discovery phase
       if (state.phases.keyDetection && result.result.foreignKeys) {
-        this.processFKInsightsFromLLM(
+        await this.processFKInsightsFromLLM(
           state,
           tableNode.schema,
           tableNode.table,
@@ -636,12 +837,24 @@ export class AnalysisEngine {
 
       // Process PK proposal from LLM — verify eligibility deterministically
       if (state.phases.keyDetection && result.result.primaryKey) {
-        this.processPKInsightFromLLM(
+        await this.processPKInsightFromLLM(
           state,
           tableNode.schema,
           tableNode.table,
           result.result.primaryKey
         );
+      }
+
+      if (this.incrementalTracker) {
+        this.incrementalTracker.RecordTableOutcome({
+          TableKey: tableNode.fullName,
+          CurrentLevel: level,
+          HadPreviousDescription: previousDescription !== undefined && previousDescription.length > 0,
+          MateriallyChanged: descriptionChanged,
+          Confidence: result.result.confidence,
+          NewRelationshipProposed: table.dependsOn.length > dependsOnCountBefore,
+          Node: tableNode,
+        });
       }
 
       // Update inferred business domain
@@ -690,6 +903,7 @@ export class AnalysisEngine {
         result: 'error',
         message: (error as Error).message
       });
+      this.incrementalTracker?.RecordTableFailure(tableNode.fullName);
 
       return {};
     }
@@ -733,14 +947,25 @@ export class AnalysisEngine {
     // Build FK candidate stats from discovery phase for LLM context
     const fkCandidateStats = this.buildFKCandidateStats(state, tableNode.schema, tableNode.table);
 
-    // Evaluate columns for enum candidacy via deterministic pre-filter
+    // Evaluate columns for enum candidacy via deterministic pre-filter (respecting `--skip-data-quality`)
+    if (this.dataQuality) {
+      const fold = this.dataQuality.IsActive(state) && this.dataQuality.Config.Checks.CaseWhitespaceVariants;
+      this.enumCandidateGate = fold ? this.foldingEnumCandidateGate : this.plainEnumCandidateGate;
+    }
     const enumCandidates = this.enumCandidateGate.evaluateTable(table.columns, table.rowCount);
     const enumCandidateMap = new Map(enumCandidates.map(c => [c.columnName, c]));
+
+    // Data quality facts, derived from the current state so keys added or removed since the
+    // measurement pass are reflected.
+    const qualityFindings = this.dataQuality ? this.dataQuality.TableFindings(state, tableNode.schema, table) : [];
+    const columnQuality = ColumnQualityLines(qualityFindings, this.dataQuality?.Config.PromptMaxFindingsPerColumn ?? 0);
+    const tableQuality = TableQualityLines(qualityFindings);
 
     return {
       schema: tableNode.schema,
       table: tableNode.table,
       rowCount: table.rowCount,
+      dependencyLevel: tableNode.level,
       columns: table.columns.map(col => ({
         name: col.name,
         dataType: col.dataType,
@@ -752,7 +977,8 @@ export class AnalysisEngine {
         defaultValue: col.defaultValue,
         possibleValues: col.possibleValues,
         statistics: col.statistics,
-        enumCandidate: enumCandidateMap.get(col.name) ?? undefined
+        enumCandidate: enumCandidateMap.get(col.name) ?? undefined,
+        quality: columnQuality.get(col.name)
       })),
       dependsOn: table.dependsOn,
       dependents: table.dependents,
@@ -763,8 +989,17 @@ export class AnalysisEngine {
       allTables,
       groundTruth: groundTruthContext,
       fkCandidateStats,
-      enumCandidates: enumCandidates.length > 0 ? enumCandidates : undefined
+      enumCandidates: enumCandidates.length > 0 ? enumCandidates : undefined,
+      existingIndexes: this.indexHintLines(table),
+      dataQuality: tableQuality.length > 0 ? tableQuality : undefined,
+      hasDataQuality: columnQuality.size > 0 || tableQuality.length > 0
     };
+  }
+
+  /** The table's existing indexes as prompt lines, or undefined when there are none to show. */
+  private indexHintLines(table: TableDefinition | undefined): string[] | undefined {
+    const lines = BuildIndexHints(table).map(FormatIndexHint);
+    return lines.length > 0 ? lines : undefined;
   }
 
   /**
@@ -801,7 +1036,7 @@ export class AnalysisEngine {
    * Persist enum/value-list verdicts from LLM response onto ColumnDefinition.
    * Keeps the highest-confidence verdict across multiple iterations.
    */
-  private persistEnumVerdicts(
+  protected persistEnumVerdicts(
     table: TableDefinition,
     columnDescriptions: ColumnDescriptionPromptResult[] | undefined,
     modelUsed: string
@@ -820,11 +1055,16 @@ export class AnalysisEngine {
       // If sanitization drops all values below 2, skip the verdict
       if (sanitizedValues.length < 2 && vl.isEnum) continue;
 
+      // The prompt asks for a verdict only on enum candidates; enforce that here, and keep only
+      // values observed in the column, so a verdict on a non-candidate or an invented value is dropped.
+      const keptValues = this.enumCandidateGate.FilterVerdictValues(column, table.rowCount, sanitizedValues);
+      if (keptValues === null && vl.isEnum) continue;
+
       const newVerdict: ValueListVerdict = {
         isEnum: vl.isEnum,
         type: vl.type,
         confidence: vl.confidence,
-        values: sanitizedValues,
+        values: keptValues ?? sanitizedValues,
         reasoning: vl.reasoning,
         source: 'llm',
         cardinalityAtDecision: column.statistics
@@ -844,11 +1084,13 @@ export class AnalysisEngine {
   /**
    * Sanitize LLM-returned enum values: trim whitespace, drop empties and null sentinels.
    */
-  private sanitizeEnumValues(values: string[]): string[] {
+  private sanitizeEnumValues(values: string[] | undefined): string[] {
+    if (!Array.isArray(values)) return [];
     const sentinels = new Set(['', 'NULL', 'null', 'N/A', 'n/a', '-', '--']);
     const seen = new Set<string>();
     const result: string[] = [];
     for (const raw of values) {
+      if (typeof raw !== 'string') continue;
       const trimmed = raw.trim();
       if (sentinels.has(trimmed)) continue;
       if (seen.has(trimmed)) continue;
@@ -1296,7 +1538,10 @@ export class AnalysisEngine {
       return;
     }
 
-    await this.backpropagationEngine.execute(state, run, triggers);
+    const backpropResult = await this.backpropagationEngine.execute(state, run, triggers);
+    if (this.incrementalTracker && this.graphNodes && backpropResult.updatedTableKeys.length > 0) {
+      this.incrementalTracker.RecordBackpropagationRevisions(backpropResult.updatedTableKeys, this.graphNodes);
+    }
   }
 
   /** @deprecated Use {@link ExecuteBackpropagation}. */
@@ -1341,16 +1586,17 @@ export class AnalysisEngine {
   }
 
   /**
-   * Process PK proposal from LLM. The LLM can propose a PK, but ALL proposed columns
-   * must pass deterministic eligibility: zero nulls, zero blanks, 100% unique values.
-   * If any column fails, the entire proposal is rejected.
+   * Process PK proposal from LLM. The LLM can propose a PK, but it must pass deterministic
+   * eligibility: every column exists and has no nulls, and the key is unique — a single column
+   * by its own statistics, a composite key as a combination (checked in the database).
+   * If any check fails, the entire proposal is rejected.
    */
-  private processPKInsightFromLLM(
+  private async processPKInsightFromLLM(
     state: DatabaseDocumentation,
     schemaName: string,
     tableName: string,
     pkProposal: import('../types/prompts.js').PrimaryKeyPromptResult
-  ): void {
+  ): Promise<void> {
     const discoveryPhase = state.phases.keyDetection;
     if (!discoveryPhase || !pkProposal || !pkProposal.columns || pkProposal.columns.length === 0) return;
 
@@ -1395,61 +1641,34 @@ export class AnalysisEngine {
       existingCandidate.status = 'confirmed';
       existingCandidate.confidence = Math.min(existingCandidate.confidence + 20, 100);
       console.log(`[AnalysisEngine] LLM confirmed PK candidate: ${schemaName}.${tableName} (${columns.join(', ')}), confidence: ${existingCandidate.confidence}`);
-
-      // Update column flags
-      for (const colName of columns) {
-        const column = this.findColumnInState(state, schemaName, tableName, colName);
-        if (column) column.isPrimaryKey = true;
-      }
+      this.applyTablePrimaryKey(state, discoveryPhase, schemaName, tableName);
       return;
     }
 
-    // New PK proposal — verify ALL columns are PK-eligible deterministically
+    // New PK proposal — verify it deterministically
     const table = this.stateManager.findTable(state, schemaName, tableName);
     if (!table) return;
-
-    for (const colName of columns) {
-      const column = table.columns.find(c => c.name.toLowerCase() === colName.toLowerCase());
-      if (!column) {
-        console.log(`[AnalysisEngine] LLM PK rejected: ${schemaName}.${tableName} — column "${colName}" not found`);
-        return;
-      }
-
-      // Check PK eligibility from stats
-      const stats = column.statistics;
-      if (!stats) {
-        console.log(`[AnalysisEngine] LLM PK rejected: ${schemaName}.${tableName}.${colName} — no statistics available`);
-        return;
-      }
-
-      // Safety: prefer pre-computed uniquenessRatio if available (totalRows can be 0 due to field naming bug)
-      const uniqueness = stats.uniquenessRatio != null && stats.uniquenessRatio > 0
-        ? stats.uniquenessRatio
-        : (stats.totalRows > 0 ? stats.distinctCount / stats.totalRows : 0);
-      const hasNulls = (stats.nullCount || 0) > 0;
-
-      if (hasNulls) {
-        console.log(`[AnalysisEngine] LLM PK rejected: ${schemaName}.${tableName}.${colName} — has ${stats.nullCount} nulls`);
-        return;
-      }
-
-      if (uniqueness < 1.0) {
-        console.log(`[AnalysisEngine] LLM PK rejected: ${schemaName}.${tableName}.${colName} — uniqueness ${(uniqueness * 100).toFixed(1)}% (must be 100%)`);
-        return;
-      }
+    const sampleSize = this.config.analysis.relationshipDiscovery?.sampling?.maxRowsPerTable ?? 1000;
+    const driver = this.driver;
+    const verdict = await CheckPKProposal(table, columns,
+      driver ? (cols) => driver.checkColumnCombinationUniqueness(schemaName, tableName, cols, sampleSize) : undefined);
+    if (!verdict.Eligible) {
+      console.log(`[AnalysisEngine] LLM PK rejected: ${schemaName}.${tableName} ${verdict.Reason}`);
+      return;
     }
+    const pkColumns = verdict.Columns ?? columns;
 
     // All columns pass — create new PK candidate
     const newPK: import('../types/discovery.js').PKCandidate = {
       schemaName,
       tableName,
-      columnNames: columns,
+      columnNames: pkColumns,
       confidence,
       evidence: {
         uniqueness: 1.0,
         nullCount: 0,
         totalRows: table.rowCount || 0,
-        dataPattern: columns.length > 1 ? 'composite' : 'unknown',
+        dataPattern: pkColumns.length > 1 ? 'composite' : 'unknown',
         namingScore: 0.5,
         dataTypeScore: 0.8,
         warnings: ['Created from LLM proposal — passed deterministic eligibility']
@@ -1460,14 +1679,10 @@ export class AnalysisEngine {
     };
 
     discoveryPhase.discovered.primaryKeys.push(newPK);
+    this.applyTablePrimaryKey(state, discoveryPhase, schemaName, tableName);
+    this.incrementalTracker?.RecordLLMPKChange(`${schemaName}.${tableName}`);
 
-    // Update column flags
-    for (const colName of columns) {
-      const column = this.findColumnInState(state, schemaName, tableName, colName);
-      if (column) column.isPrimaryKey = true;
-    }
-
-    console.log(`[AnalysisEngine] Created PK from LLM: ${schemaName}.${tableName} (${columns.join(', ')}) confidence: ${confidence}`);
+    console.log(`[AnalysisEngine] Created PK from LLM: ${schemaName}.${tableName} (${pkColumns.join(', ')}) confidence: ${confidence}`);
   }
 
   /**
@@ -1476,12 +1691,52 @@ export class AnalysisEngine {
    * Uses the foreignKeys array from table-analysis prompt response instead of brittle regex parsing.
    * Per architectural decision: use LLM for language understanding, deterministic code for processing.
    */
-  private processFKInsightsFromLLM(
+  /**
+   * Probe an LLM-proposed foreign key.
+   *
+   * Returns `Unprobed` rather than throwing for every reason a probe can fail to run —
+   * no verifier injected, no such table or column in the analysed state, or the driver
+   * reporting that it could not evaluate the join. `Refuted` is reserved for a probe
+   * that RAN and measured containment below the floor, because only that is evidence
+   * the key is wrong.
+   */
+  private async verifyProposedFK(
+    childSchema: string,
+    childTable: string,
+    childColumn: string,
+    parentSchema: string,
+    parentTable: string,
+    parentColumn: string
+  ): Promise<JoinProbeResult> {
+    const now = new Date().toISOString();
+    if (!this.keyVerifier) {
+      return {
+        Status: 'Unprobed',
+        Containment: null,
+        Reason: 'no key verifier configured for this run',
+        ProbedAt: now
+      };
+    }
+    if (!parentColumn || !parentTable || !parentSchema) {
+      return {
+        Status: 'Unprobed',
+        Containment: null,
+        Reason: 'LLM did not name a complete target column',
+        ProbedAt: now
+      };
+    }
+    return this.keyVerifier.Verify({
+      Child: { Schema: childSchema, Table: childTable, Column: childColumn },
+      Parent: { Schema: parentSchema, Table: parentTable, Column: parentColumn }
+    });
+  }
+
+  private async processFKInsightsFromLLM(
     state: DatabaseDocumentation,
     schemaName: string,
     tableName: string,
     foreignKeys: import('../types/prompts.js').ForeignKeyPromptResult[]
-  ): void {
+  ): Promise<void> {
     const discoveryPhase = state.phases.keyDetection;
     if (!discoveryPhase || !foreignKeys || foreignKeys.length === 0) return;
 
@@ -1514,11 +1769,14 @@ export class AnalysisEngine {
         }
       };
 
-      // Check if this column is already a detected PK
+      // Check if this column is already a detected single-column PK (1:1 / is-a).
+      // Composite PK members (junction/history tables) routinely double as FKs.
       const existingPK = discoveryPhase.discovered.primaryKeys.find(pk =>
+        pk.status !== 'rejected' &&
         pk.schemaName === schemaName &&
         pk.tableName === tableName &&
-        pk.columnNames.includes(columnName)
+        pk.columnNames.length === 1 &&
+        pk.columnNames[0] === columnName
       );
 
       if (existingPK && existingPK.status === 'confirmed') {
@@ -1530,27 +1788,84 @@ export class AnalysisEngine {
         continue;
       }
 
+      // ── Verify the proposed join before anything is confirmed ────────────────
+      //
+      // This is the gate that was missing. The statistical path (FKDetector) probes
+      // and rejects below 75% containment at its GATE 6; this path never probed at
+      // all — it wrote a literal `valueOverlap: 0` placeholder, set
+      // `status: 'confirmed'`, and stamped `column.isForeignKey = true`. The
+      // additionalSchemaInfo generator then emits from BOTH
+      // `discovered.foreignKeys` (gated on confidence + status, never on overlap)
+      // and `column.foreignKeyReferences` (gated on nothing at all), so an
+      // LLM-proposed key reached the output through two independent unchecked doors.
+      //
+      // The shape this catches: a connector schema whose parent key is namespaced
+      // `<product>:<id>` while children store the bare id. "A foreign key points at
+      // the parent's primary key" is correct almost everywhere and unfalsifiable
+      // from schema shape, so the LLM proposes it for every child table and every
+      // one of them matches zero rows.
+      const probe = await this.verifyProposedFK(
+        schemaName, tableName, columnName,
+        referencesSchema, referencesTable, referencesColumn
+      );
+
+      if (probe.Status === 'Refuted') {
+        // Measured, not assumed: the probe ran and the join matches (near) nothing.
+        // Dropping it here is the only place it can be dropped — once the column is
+        // stamped, the introspected-FK path emits it with no gate to fail. It runs
+        // before the PK block below, so a refuted proposal is not evidence against a
+        // PK candidate either.
+        console.log(`[AnalysisEngine] Rejecting LLM FK — probe refuted: ${schemaName}.${tableName}.${columnName} -> ${referencesSchema}.${referencesTable}.${referencesColumn} (${probe.Reason})`);
+        this.onProgress(
+          `Rejected LLM-proposed FK ${schemaName}.${tableName}.${columnName} → ${referencesTable}.${referencesColumn}: ${probe.Reason}`,
+          { refutedKey: `${schemaName}.${tableName}.${columnName}` }
+        );
+        continue;
+      }
+
+      // Verified or Unprobed both proceed. Unprobed proceeds deliberately: refusing
+      // whenever the probe cannot run turns a permissions or timeout problem into
+      // total key loss with no signal. It proceeds STAMPED, so a consumer can tell a
+      // checked key from an unchecked one.
+      const verificationStamp = StampFor('LLM', probe);
+
       if (existingPK && existingPK.status !== 'confirmed') {
         // PK exists but isn't confirmed — LLM suggesting it's an FK is evidence
         // that the PK detection was wrong. Reject the PK.
         existingPK.status = 'rejected';
         feedback.affectedCandidates.push(`PK:${schemaName}.${tableName}.${columnName}`);
-        const column = this.findColumnInState(state, schemaName, tableName, columnName);
-        if (column) column.isPrimaryKey = false;
+        for (const pkColName of existingPK.columnNames) {
+          const coveredElsewhere = discoveryPhase.discovered.primaryKeys.some(
+            other =>
+              other !== existingPK &&
+              other.status !== 'rejected' &&
+              other.schemaName === schemaName &&
+              other.tableName === tableName &&
+              other.columnNames.includes(pkColName)
+          );
+          if (!coveredElsewhere) {
+            const pkCol = this.findColumnInState(state, schemaName, tableName, pkColName);
+            if (pkCol && !pkCol.isCatalogPrimaryKey) pkCol.isPrimaryKey = false;
+          }
+        }
         console.log(`[AnalysisEngine] FK from LLM: ${schemaName}.${tableName}.${columnName} -> ${referencesSchema}.${referencesTable}, rejecting unconfirmed PK`);
       }
 
-      // Check if we already have this FK - boost confidence
+      // Check if we already have this exact FK candidate - boost confidence
       const existingFK = discoveryPhase.discovered.foreignKeys.find(fk =>
         fk.schemaName === schemaName &&
         fk.sourceTable === tableName &&
-        fk.sourceColumn === columnName
+        fk.sourceColumn === columnName &&
+        fk.targetSchema === referencesSchema &&
+        fk.targetTable === referencesTable &&
+        fk.targetColumn === referencesColumn
       );
 
       if (existingFK && existingFK.status === 'candidate') {
         existingFK.validatedByLLM = true;
         existingFK.status = 'confirmed';
         existingFK.confidence = Math.min(existingFK.confidence + 20, 100);
+        existingFK.verification = verificationStamp;
         feedback.type = 'confidence_change';
         feedback.newConfidence = existingFK.confidence;
         feedback.affectedCandidates.push(`FK:${schemaName}.${tableName}.${columnName}`);
@@ -1582,20 +1897,30 @@ export class AnalysisEngine {
           confidence: Math.round(confidence * 100),
           evidence: {
             namingMatch: 0.9,
-            valueOverlap: 0,
+            // Real measurements where the probe ran. These were hardcoded 0 / 0 / 0,
+            // which is indistinguishable from a probe that ran and found nothing —
+            // the exact conflation that let a schema of zero-match keys be emitted
+            // with the same apparent confidence as a correct one.
+            valueOverlap: probe.Containment ? probe.Containment.Containment : 0,
             cardinalityRatio: 0,
             dataTypeMatch: true,
             nullPercentage: 0,
-            sampleSize: 0,
-            orphanCount: 0,
-            warnings: ['Created from structured LLM output']
+            sampleSize: probe.Containment ? probe.Containment.SampledValues : 0,
+            orphanCount: probe.Containment
+              ? probe.Containment.SampledValues - probe.Containment.MatchedValues
+              : 0,
+            warnings: probe.Status === 'Unprobed'
+              ? ['Created from structured LLM output', `Join NOT verified: ${probe.Reason}`]
+              : ['Created from structured LLM output', `Join verified: ${probe.Reason}`]
           },
           discoveredInIteration: 1,
           validatedByLLM: true,
-          status: 'confirmed'
+          status: 'confirmed',
+          verification: verificationStamp
         };
 
         discoveryPhase.discovered.foreignKeys.push(newFK);
+        this.incrementalTracker?.RecordLLMFKChange(`${schemaName}.${tableName}`);
         feedback.newConfidence = newFK.confidence;
         feedback.affectedCandidates.push(`FK:${schemaName}.${tableName}.${columnName}`);
 
@@ -1618,6 +1943,25 @@ export class AnalysisEngine {
 
       discoveryPhase.feedbackFromAnalysis.push(feedback);
     }
+  }
+
+  /** The primary-key confidence floor on the candidates' 0–100 scale. */
+  private primaryKeyFloor(): number {
+    return (this.config.analysis.relationshipDiscovery?.confidence?.primaryKeyMinimum ?? 0.7) * 100;
+  }
+
+  /**
+   * Re-applies one table's primary key after a candidate changed, so the table keeps exactly its
+   * best surviving candidate and the columns of the others are unflagged.
+   */
+  private applyTablePrimaryKey(
+    state: DatabaseDocumentation,
+    discoveryPhase: RelationshipDiscoveryPhase,
+    schemaName: string,
+    tableName: string
+  ): void {
+    const tableCandidates = discoveryPhase.discovered.primaryKeys.filter(pk => pk.schemaName === schemaName && pk.tableName === tableName);
+    ApplyBestPrimaryKeys(state, tableCandidates, this.primaryKeyFloor());
   }
 
   /**

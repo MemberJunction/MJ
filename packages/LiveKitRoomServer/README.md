@@ -75,7 +75,11 @@ bound on the bridge driver at deployment, per the realtime-bridge buildout plan.
 import { LiveKitEgressService } from '@memberjunction/livekit-room-server';
 
 const egress = new LiveKitEgressService();
-const rec = await egress.StartRoomRecording({ RoomName: 'support-42' });   // → { EgressID, Status }
+const rec = await egress.StartRoomRecording({
+  RoomName: 'support-42',
+  // Required: where the egress writes the MP4. 'S3' | 'GCP' | 'Azure' | 'ServerConfigured'
+  Storage: { Kind: 'S3', Bucket: 'recordings', Region: 'us-east-1', AccessKey: '…', Secret: '…' },
+});                                                                          // → { EgressID, Status }
 const done = await egress.StopRecording(rec.EgressID);
 // On stop/complete, RecordingInfo also surfaces the produced file:
 //   done.OutputLocation    – the file's path/key in the egress sink
@@ -85,7 +89,20 @@ const done = await egress.StopRecording(rec.EgressID);
 // (Conversation.RecordingFileID + EgressID). While recording is in progress they are undefined.
 ```
 
-Egress output storage (S3 / GCS / Azure / LiveKit Cloud) is configured on the LiveKit project.
+Every recording must name its storage sink (`Storage`). LiveKit resolves egress storage from the request first and
+from the egress server's own config last, and **LiveKit Cloud has no server config**: a request without a sink is
+refused there with `request has missing or invalid field: output`. Use `{ Kind: 'ServerConfigured' }` only for a
+self-hosted egress server whose own config names storage.
+
+In MJServer, `StartMeetingRoomRecording` (`packages/MJServer/src/resolvers/meetingRecordingStorage.ts`) builds the
+sink for you from the MJStorage account of the meeting recording provider (below), so the egress writes to the
+bucket, and under the object key, that registration later reads.
+
+The composite recording includes every participant's video, an agent's avatar among them: the avatar is a
+camera track (`agent-avatar`), so it is recorded as a participant tile, neither excluded nor badged. LiveKit's
+default composite template hides participant names, so nothing in the file marks that video as synthetic.
+Operators who deploy avatars in recorded rooms should tell participants that recordings include the agent's
+synthetic video. See `plans/realtime/livekit-recording-governance.md` §5.
 
 ## Meeting-recording registration (egress → MJStorage → Conversation)
 
@@ -98,14 +115,17 @@ When the browser stops a room recording, MJServer's `RealtimeBridgeResolver.Stop
    copy** — so playback streams straight from the sink.
 3. Stamps **`Conversation.RecordingFileID`** (+ `EgressID`) and returns the new file id on the result.
 
-This requires the egress sink and the MJStorage account to target the **same** bucket/container, configured
-via the provider:
+The egress sink and registration both use one MJStorage account: the first account of the provider named by
 
-- `MJ_MEETING_RECORDING_STORAGE_PROVIDER=<MJ: File Storage Providers ID>` (or
-  `meetingRecordingStorageProviderID` in `mj.config.cjs`).
+- `MJ_MEETING_RECORDING_STORAGE_PROVIDER=<MJ: File Storage Providers ID>`
+
+The provider must be `AWS S3 Storage`, `Google Cloud Storage` or `Azure Blob Storage`, and the account's credential
+must hold the bucket (or container) and keys, because the egress sink is built from it. A recording start fails
+with a message naming what is missing. When the variable is unset, recordings go to the egress server's own storage
+(self-hosted only; LiveKit Cloud refuses them) and are not registered.
 
 Optional **copy-to-canonical** ("copy into Box") — set a *different* canonical provider via
-`MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER` (or `meetingRecordingCanonicalStorageProviderID`) to read
+`MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER` to read
 the bytes out of the sink and re-upload them into a separate provider, pointing the Files row there. OFF by
 default.
 

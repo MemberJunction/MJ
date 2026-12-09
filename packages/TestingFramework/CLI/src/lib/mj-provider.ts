@@ -1,9 +1,9 @@
-import { SetProvider, Metadata, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { SetProvider, Metadata, StartupManager, UserInfo, type IMetadataProvider, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 // `UserCache` moved to generic-database-provider upstream (dialect-neutral Refresh); the rest of
 // this line is this branch's PG-parity work, which the merged body below still uses.
-import { UserCache, resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
+import { UserCache, resolveDbPlatformFromEnv, GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import sql from 'mssql';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -111,6 +111,8 @@ For security, use environment variables:
   }`);
     }
 
+    const rlsEnforcementRolloutConfig = resolveRLSEnforcementRolloutConfig(raw.config);
+
     // Which backend? mj.config.cjs wins; DB_PLATFORM is the fallback for configs predating the
     // key. Every other MJ entry point (MJCLI, MetadataSync, MJServer, CodeGenLib) resolves the
     // platform this way — until now the testing CLI was the one that did not, which is why
@@ -118,7 +120,7 @@ For security, use environment variables:
     const platform = config.dbPlatform ?? resolveDbPlatformFromEnv() ?? 'sqlserver';
 
     if (platform === 'postgresql') {
-      await initializePostgresProvider({ dbName, dbHost, dbPort, dbUsername, dbPassword, dbSchema });
+      await initializePostgresProvider({ dbName, dbHost, dbPort, dbUsername, dbPassword, dbSchema, rlsEnforcementRolloutConfig });
     } else {
       // Create SQL Server connection
       console.log(`Connecting to database: ${dbName} on ${dbHost || 'localhost'}`);
@@ -148,8 +150,10 @@ For security, use environment variables:
         dbSchema || '__mj',
         180000
       );
+      providerConfig.RLSEnforcementRolloutConfig = rlsEnforcementRolloutConfig;
 
-      await setupSQLServerClient(providerConfig);
+      const startupOptions = process.env.MJ_INTEGRATION_TEST === '1' ? { awaitDeferred: true } : undefined;
+      await setupSQLServerClient(providerConfig, startupOptions);
       activeProvider = Metadata.Provider; // global-provider-ok: CLI just installed this single provider
     }
 
@@ -219,7 +223,28 @@ type ResolvedDbConfig = {
   dbUsername?: string;
   dbPassword?: string;
   dbSchema?: string;
+  rlsEnforcementRolloutConfig: RLSEnforcementRolloutConfig;
 };
+
+interface RawRLSEnforcementSection {
+  mode?: RLSEnforcementRolloutConfig['Mode'];
+  entityOverrides?: Record<string, 'on' | 'off'>;
+  allowBootstrapEntities?: boolean;
+}
+
+/**
+ * Resolves the native RLS rollout config for the testing CLI from `mj.config.cjs`'s
+ * `rlsEnforcement` block, defaulting to `Mode: 'sensitive'` so CLI test runs stamp
+ * `SESSION_CONTEXT` / `set_config` on non-exempt logins just like MJServer.
+ */
+function resolveRLSEnforcementRolloutConfig(rawConfig: Record<string, unknown> | undefined): RLSEnforcementRolloutConfig {
+  const section = rawConfig?.rlsEnforcement as RawRLSEnforcementSection | undefined;
+  return {
+    Mode: section?.mode ?? 'sensitive',
+    EntityOverrides: section?.entityOverrides,
+    AllowBootstrapEntities: section?.allowBootstrapEntities ?? false,
+  };
+}
 
 /**
  * PostgreSQL provider setup for the testing CLI.
@@ -235,7 +260,7 @@ async function initializePostgresProvider(cfg: ResolvedDbConfig): Promise<void> 
   console.log(`Connecting to PostgreSQL database: ${cfg.dbName} on ${cfg.dbHost || 'localhost'}`);
 
   const provider = new PostgreSQLDataProvider();
-  await provider.Config(new PostgreSQLProviderConfigData(
+  const pgConfigData = new PostgreSQLProviderConfigData(
     {
       Host: cfg.dbHost || 'localhost',
       Port: typeof cfg.dbPort === 'string' ? parseInt(cfg.dbPort) : (cfg.dbPort || 5432),
@@ -247,12 +272,28 @@ async function initializePostgresProvider(cfg: ResolvedDbConfig): Promise<void> 
     },
     coreSchema,
     1, // must be > 0 or PostgreSQLDataProvider skips the initial metadata load
-  ));
+  );
+  pgConfigData.RLSEnforcementRolloutConfig = cfg.rlsEnforcementRolloutConfig;
+  await provider.Config(pgConfigData);
   activeProvider = provider as unknown as IMetadataProvider;
   SetProvider(activeProvider);
   pgProvider = provider as unknown as { Close?: () => Promise<void> };
 
   await refreshUserCacheFromPG(provider, coreSchema);
+  await runStartupEngines(provider);
+}
+
+/**
+ * Runs the registered startup engines against the PostgreSQL provider, as `setupSQLServerClient`
+ * does on SQL Server. Engines load once and stay bound to the provider they first load on, so
+ * without this they would first load later, on whatever provider is installed by then (in a
+ * client-transport run, the GraphQL provider), and every engine reload would go through MJAPI
+ * on PostgreSQL while it stays in this process on SQL Server.
+ */
+async function runStartupEngines(provider: IMetadataProvider): Promise<void> {
+  const systemUser = GetServerPrincipal() ?? undefined;
+  const startupOptions = process.env.MJ_INTEGRATION_TEST === '1' ? { awaitDeferred: true } : undefined;
+  await StartupManager.Instance.Startup(false, systemUser, provider, startupOptions);
 }
 
 /**
@@ -324,44 +365,20 @@ export async function closeMJProvider(): Promise<void> {
 
 /**
  * Get a context user for CLI operations
- * Tries to get the "System" user first, falls back to first available user
+ * Tries the user named "System" first, then the active system user, then the lowest-ID active Owner
  */
 export async function GetContextUser(): Promise<import('@memberjunction/core').UserInfo> {
   // Try to get the System user like other CLIs do
   let user = UserCache.Instance.UserByName("System", false);
 
-  // Then the well-known System ID, then the first active Owner. `Type` is space-padded in both
-  // ledgers (`'Owner          '`) and UserInfo never trims it, so trim before comparing. Ordering
-  // the fallbacks this way keeps the resolved user identical on both platforms, rather than
-  // depending on whatever row the database happens to return first.
+  // Then the active system user, else the lowest-ID active Owner (`Type` is space-padded in both
+  // ledgers; the shared ladder trims it). Never an arbitrary cached user.
   if (!user) {
-    user = UserCache.Instance.GetSystemUser();
-  }
-  if (!user) {
-    user = UserCache.Instance.Users?.find(u => u.IsActive && u.Type?.trim() === 'Owner');
+    user = GetServerPrincipal() ?? undefined;
   }
 
   if (!user) {
-    // Fallback to first available user if System user doesn't exist
-    if (!UserCache.Instance.Users || UserCache.Instance.Users.length === 0) {
-      throw new Error(`❌ No users found in UserCache
-
-Problem: UserCache is empty or not properly initialized
-Likely cause: Database connection or UserCache refresh issue
-
-Next steps:
-1. Verify database connection is working
-2. Check that Users table has data
-3. Ensure UserCache.Refresh() was called during initialization
-
-This is typically a configuration or database setup issue.`);
-    }
-
-    user = UserCache.Instance.Users[0];
-  }
-
-  if (!user) {
-    throw new Error('No valid user found for execution context');
+    throw new Error('No active system user or Owner found for the execution context');
   }
 
   return user;

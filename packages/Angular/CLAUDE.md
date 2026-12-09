@@ -68,7 +68,7 @@ Don't assume children will fall back to the global — they might, but you'd be 
 
 ### Migration Status
 
-There is a known multi-provider migration in flight — many existing Angular components in `packages/Angular/**` still call `new Metadata()` / `new RunView()` blindly and inherit the global provider. These are documented in [/plans/multi-provider-threading.md](../../plans/multi-provider-threading.md) and will be migrated together as part of phase 6 of that effort.
+There is a known multi-provider migration in flight — many existing Angular components in `packages/Angular/**` still call `new Metadata()` / `new RunView()` blindly and inherit the global provider. These are documented in [/plans/complete/multi-provider-threading.md](../../plans/complete/multi-provider-threading.md) and will be migrated together as part of phase 6 of that effort.
 
 **For new components and any component you touch:** apply the pattern above. Don't add to the migration debt.
 
@@ -345,7 +345,7 @@ These predate the mjButton directive. They use single-dash naming (`.mj-btn-prim
 
 ## Icon Libraries
 - **PRIMARY ICON LIBRARY: Font Awesome** - Use Font Awesome icons throughout all Angular components
-- **NEVER use Kendo icons** - Replace all Kendo icon references (k-icon, k-i-*) with Font Awesome equivalents
+- **NEVER use another icon set** - Font Awesome is the only icon library in MJ; there is no `k-icon`/`k-i-*` or other vendor icon font to fall back on
 - Font Awesome classes: `fa-solid`, `fa-regular`, `fa-light`, `fa-brands`
 - Use semantic icon names that clearly represent their function
 - Examples:
@@ -601,7 +601,7 @@ Write a standalone Angular component that extends `BaseFormPanel`, decorate it w
 
 To **replace** a related-entity grid (or supply one when another OpenApp's relationship was not baked into this form), add `relatedEntity` and optional `relatedJoinField` to the metadata bag. To **replace a field panel** (or drop a hero that is not a collapsible panel), set `slot: 'before-fields'` and `replacesSectionKey: 'details'` (the CodeGen `SectionKey`). The composer hides the baked panel and mounts yours. Highest ClassFactory `Priority` wins when two apps claim the same `contributionKey`.
 
-A contribution does not have to be compiled: a `MJ: Entity Form Contributions` row pointing at a `componentRole: 'form-panel'` Component mounts in the same slots, carries the same registration bag, and competes on the same `contributionKey` — with a compiled registration winning a tie. You do not need to do anything to support this; the collector merges both sources before the composer runs. See [PANELS.md](Generic/base-forms/PANELS.md), [Forms Architecture §7c](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7c-form-contributions--add-replace-or-fill-in-no-regen), and [`/plans/form-contributions.md`](../../plans/form-contributions.md).
+A contribution does not have to be compiled: a `MJ: Entity Form Contributions` row pointing at a `componentRole: 'form-panel'` Component mounts in the same slots, carries the same registration bag, and competes on the same `contributionKey` — with a compiled registration winning a tie. You do not need to do anything to support this; the collector merges both sources before the composer runs. See [PANELS.md](Generic/base-forms/PANELS.md), [Forms Architecture §7c](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7c-form-contributions--add-replace-or-fill-in-no-regen), and [`/plans/complete/form-contributions.md`](../../plans/complete/form-contributions.md).
 
 Related grids on a parent form follow the chrome stack in [Forms Architecture §7d](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7d-form-chrome--accordion-left-nav-and-more): L1 `EntityRelationship.Configuration.UI.inclusion` (`Primary` / `More` / `None`; omit = Auto), L2 ranker on Auto leftovers (`RelatedRolePolicy`, default `'smart'`), L3 `MJ: Form Chrome Rules` (admin, not app-synced; optional `Title` survives OpenApp upgrades), L4 user rail order. `None` is not a More item and never reaches the ranker. `BaseFormPolicy.DecorateChrome` is cosmetics only.
 
@@ -769,6 +769,15 @@ Lightweight scenarios where you genuinely don't need Record Changes / Tags / Lis
 #### Reference
 The canonical working example is `packages/Angular/Explorer/core-entity-forms/src/lib/custom/ContentSources/content-source-form.component.html`. The generated forms under `core-entity-forms/src/lib/generated/` also all follow this pattern — your custom form should too.
 
+### Extending or Overriding Form Toolbar Buttons (`BaseFormToolbarAction`)
+
+Instead of replacing an entire form or modifying `<mj-form-toolbar>` directly to add or customize a toolbar button, register a **`BaseFormToolbarAction`** plugin decorated with **`@RegisterFormToolbarAction(metadata, priority?)`** (from `@memberjunction/ng-base-forms`):
+
+- **Entity Scoping (`EntityScope`)**: Target `'*'` (global), an exact entity name (`'MJ_BizApps_Common: People'`), a glob pattern (`'MJ_BizApps_Orders:*'`), a schema (`'schema:common'`), or an array of patterns.
+- **Pin-Aware Lifecycle (`OnPrewarm`)**: Implement `OnPrewarm(ctx)` to prefetch badge counts, and check `if (!ctx.IsPinned) return;` so unpinned buttons in the overflow menu do not run background network queries until pinned (`OnPinStateChanged`) or clicked (`OnExecute`).
+- **Subclassing & Prototype Metadata Inheritance**: To customize an existing toolbar button (such as `RecordLinksToolbarAction`), subclass it and decorate with `@RegisterFormToolbarAction({ EntityScope: '...' })`. `ResolveFormToolbarActionsForEntity` automatically inherits `Key`, `Icon`, `Order`, `Pinnable`, and `Mode` from the superclass via the prototype chain and resolves the subclass as the winner for matching entities.
+- **Full guide & examples**: [Forms Architecture §7e](../../guides/FORMS_ARCHITECTURE_GUIDE.md#7e-pluggable-form-toolbar-actions-baseformtoolbaraction--registerformtoolbaraction).
+
 ---
 
 ## ClassFactory Registration Priority
@@ -842,7 +851,7 @@ Before a lazy chunk loads, the ClassFactory has **no registration** for classes 
 
 ## MJ UI Components (`@memberjunction/ng-ui-components`)
 
-- **All UI components** should use the MJ UI components package — NOT Kendo, PrimeNG, or Angular Material. **Never hand-roll a feature-specific equivalent of anything this package already provides** — check the catalog before building any control, layout region, overlay, or pattern.
+- **All UI components** should use the MJ UI components package — NOT PrimeNG, Angular Material, or any other third-party UI kit. **Never hand-roll a feature-specific equivalent of anything this package already provides** — check the catalog before building any control, layout region, overlay, or pattern.
 - **Canonical catalog with full APIs and usage examples: `packages/Angular/Generic/ui-components/README.md`**
 - Component overview:
   - **Controls**: `button[mjButton]`, `mj-dropdown`, `mj-combobox`, `mj-switch`, `mj-numeric-input`, `mj-datepicker`, `[mjClickable]`
@@ -931,6 +940,11 @@ Pay attention to GraphQL scalar types — match the schema exactly to avoid type
 - Group related components in dedicated directories
 - Export shared components (like dialogs) for reuse
 - Maintain clear separation between container and presentational components
+
+## Component & Engine Cache Lifecycle (No Arbitrary Count Caps)
+
+- **Post-`await` teardown guards**: Whenever an `async` lifecycle hook or loader (`ngOnInit`, `loadData`, polling refresh) awaits an async call before starting a `setInterval`/`setTimeout`, attaching manual subscriptions, or instantiating workers/plugins/blob URLs, check `isDestroyed` (or pipe through `takeUntil(this.destroy$)`, which on `BaseResourceComponent` emits immediately even for post-destroy subscribers) right after the `await` so tabs closed mid-load never leak background work.
+- **Session-scoped caches, never arbitrary `MAX_CACHED_*` caps**: Browser engines (`BaseEngine` subclasses) are scoped to the signed-in user session, kept coherent via `BaseEntity` events, and cleared on sign-out/environment switch (`ClearCache()`). Never add arbitrary `MAX_CACHED_* = 50` eviction caps to shared engines to work around server-side callers, and document any genuine UX numeric constant (debounce ms, preview length) with an inline rationale comment (`StaticNumericLiteralCompliance.test.ts`).
 
 ## Design tokens
 

@@ -107,6 +107,31 @@ describe('QueryParameterProcessor.validateParameters', () => {
     });
   });
 
+  describe('boolean type conversion - text forms', () => {
+    it.each([
+      ['1', 1], ['0', 0], [' TRUE ', 1], ['False', 0], [1, 1], [0, 0],
+    ])('should convert %j to its SQL Server bit', (value, expected) => {
+      const defs = [makeParamDef({ Name: 'isActive', Type: 'boolean' })];
+      const result = QueryParameterProcessor.validateParameters({ isActive: value }, defs as never[]);
+      expect(result.success).toBe(true);
+      expect(result.validatedParameters.isActive).toBe(expected);
+    });
+
+    it.each(['', '   '])('should treat %j as a value not given', (value) => {
+      const defs = [makeParamDef({ Name: 'isActive', Type: 'boolean' })];
+      const result = QueryParameterProcessor.validateParameters({ isActive: value }, defs as never[]);
+      expect(result.success).toBe(true);
+      expect(result.validatedParameters).not.toHaveProperty('isActive');
+    });
+
+    it.each(['yes', 'maybe', '2', 2])('should reject %j rather than read it as false', (value) => {
+      const defs = [makeParamDef({ Name: 'isActive', Type: 'boolean' })];
+      const result = QueryParameterProcessor.validateParameters({ isActive: value }, defs as never[]);
+      expect(result.success).toBe(false);
+      expect(result.errors).toContain("Parameter 'isActive' must be a boolean (true, false, 1 or 0)");
+    });
+  });
+
   describe('boolean type conversion - PostgreSQL', () => {
     beforeEach(() => {
       RunQuerySQLFilterManager.Instance.SetPlatform('postgresql');
@@ -306,6 +331,28 @@ describe('QueryParameterProcessor.validateParameters ValidationFilters enforceme
     it('accepts a well-formed address', () => {
       const result = QueryParameterProcessor.validateParameters({ p: 'a@b.co' }, defWithFilters([{ name: 'email' }]) as never[]);
       expect(result.success).toBe(true);
+    });
+    it.each([
+      ['a@b.co', true],
+      ['first.last@sub.example.org', true],
+      ['a@b.c.d', true],
+      ['a@.co', false],
+      ['a@b.', false],
+      ['a@bco', false],
+      ['@b.co', false],
+      ['a@b@c.co', false],
+      ['a b@c.co', false],
+      ['a@b.c o', false],
+    ])('treats %s as an address: %s', (address, valid) => {
+      const result = QueryParameterProcessor.validateParameters({ p: address }, defWithFilters([{ name: 'email' }]) as never[]);
+      expect(result.success).toBe(valid);
+    });
+    it('rejects a long crafted value in linear time', () => {
+      const started = Date.now();
+      const crafted = '!@!.' + '!.'.repeat(100_000) + ' ';
+      const result = QueryParameterProcessor.validateParameters({ p: crafted }, defWithFilters([{ name: 'email' }]) as never[]);
+      expect(result.success).toBe(false);
+      expect(Date.now() - started).toBeLessThan(500);
     });
   });
 
@@ -635,6 +682,31 @@ describe('QueryParameterProcessor.processQueryTemplate forceTemplateProcessing',
     expect(result.processedSQL).not.toContain('{%');
     expect(result.processedSQL).not.toContain('WHERE');
     expect(result.processedSQL).toContain('SELECT * FROM T');
+  });
+
+  it.each(['', '   '])('treats a boolean parameter given as %j as no value when force-processing, so default() applies', (value) => {
+    const query = {
+      SQL: 'SELECT {{ Flag | default(false) | sqlBoolean }} AS F FROM T {% if Flag %}WHERE A = 1{% endif %}',
+      UsesTemplate: true,
+      Parameters: [makeParamDef({ Name: 'Flag', Type: 'boolean' })],
+    };
+    const result = QueryParameterProcessor.processQueryTemplate(query as never, { Flag: value }, undefined, true);
+    expect(result.success).toBe(true);
+    expect(result.processedSQL).toContain('SELECT 0 AS F FROM T');
+    expect(result.processedSQL).not.toContain('WHERE');
+  });
+
+  it('treats a null value of a declared parameter as no value when force-processing, so default() applies', () => {
+    const query = {
+      SQL: 'SELECT * FROM T WHERE S >= {{ Lo | default(30) | sqlNumber }}',
+      UsesTemplate: true,
+      Parameters: [{ Name: 'Lo', Type: 'number', IsRequired: false, IsServerSet: false, ValidationFilters: null }],
+    };
+    const forced = QueryParameterProcessor.processQueryTemplate(query as never, { Lo: null }, undefined, true);
+    const plain = QueryParameterProcessor.processQueryTemplate(query as never, { Lo: null }, undefined, false);
+    expect(forced.success).toBe(true);
+    expect(forced.processedSQL).toBe('SELECT * FROM T WHERE S >= 30');
+    expect(plain.processedSQL).toBe(forced.processedSQL);
   });
 
   it('should merge extra params not in query.Parameters into render context', () => {

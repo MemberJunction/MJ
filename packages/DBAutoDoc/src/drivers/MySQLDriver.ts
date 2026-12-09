@@ -5,8 +5,15 @@
 
 import mysql from 'mysql2/promise';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseAutoDocDriver } from './BaseAutoDocDriver.js';
-import { MYSQL_INDEX_QUERY, MySQLIndexRow, MapMySQLIndexRows } from './IndexCatalog.js';
+import { BaseAutoDocDriver, DriverProbeOutcome, ProbeNormalization, ProbeNormalizationPair } from './BaseAutoDocDriver.js';
+import { DescribeProbeFailure, ExtractSqlState } from './probeErrors.js';
+import {
+  MYSQL_INDEX_CATALOG_QUERY,
+  MapMySQLIndexCatalogRows,
+  type MySQLIndexCatalogRow,
+} from '@memberjunction/sql-dialect';
+import { CatalogIndexesToAutoDocIndexes } from './IndexCatalog.js';
+import type { BoundedQueryOutcome } from '../types/data-quality.js';
 import {
   AutoDocSchema,
   AutoDocTable,
@@ -278,11 +285,11 @@ export class MySQLDriver extends BaseAutoDocDriver {
    * Get every existing index on the tables of one schema (primary-key indexes included).
    */
   public async GetIndexes(schemaName: string): Promise<AutoDocIndex[]> {
-    const result = await this.executeQuery<MySQLIndexRow>(MYSQL_INDEX_QUERY, 3, [schemaName]);
+    const result = await this.executeQuery<MySQLIndexCatalogRow>(MYSQL_INDEX_CATALOG_QUERY, 3, [schemaName]);
     if (!result.success) {
       throw new Error(`Failed to read indexes for schema ${schemaName}: ${result.errorMessage}`);
     }
-    return MapMySQLIndexRows(result.data ?? []);
+    return CatalogIndexesToAutoDocIndexes(MapMySQLIndexCatalogRows(result.data ?? []));
   }
 
   public async getExistingDescriptions(
@@ -635,15 +642,16 @@ export class MySQLDriver extends BaseAutoDocDriver {
 
     if (result.success && result.data && result.data.length > 0) {
       const row = result.data[0];
-      const totalCount = Number(row.total_count) || 1;
-      const distinctCount = Number(row.distinct_count);
-      const nullCount = Number(row.null_count);
+      // An empty table has 0 rows, not 1: the old `|| 1` made every empty table look like a one-row table.
+      const totalCount = Number(row.total_count) || 0;
+      const distinctCount = Number(row.distinct_count) || 0;
+      const nullCount = Number(row.null_count) || 0;
 
       return {
         distinctCount,
-        uniquenessRatio: distinctCount / totalCount,
+        uniquenessRatio: totalCount > 0 ? distinctCount / totalCount : 0,
         nullCount,
-        nullPercentage: (nullCount / totalCount) * 100,
+        nullPercentage: totalCount > 0 ? (nullCount / totalCount) * 100 : 0,
         totalCount
       };
     }
@@ -864,6 +872,111 @@ export class MySQLDriver extends BaseAutoDocDriver {
       return matchingCount / totalSource;
     } catch (error) {
       return 0;
+    }
+  }
+
+  /**
+   * Probe whether a candidate key's child values exist in the parent column.
+   *
+   * Returns two integers and nothing else. Both sides are cast to `CHAR` so the
+   * comparison is consistent with the other two drivers rather than subject to
+   * MySQL's own coercion rules, and `MAX_EXECUTION_TIME` bounds the probe
+   * server-side. Each side is normalized as the key will be at match time (see
+   * {@link probeValueExpression}).
+   */
+  public async ProbeJoinContainment(
+    child: { Schema: string; Table: string; Column: string },
+    parent: { Schema: string; Table: string; Column: string },
+    sampleSize: number,
+    timeoutMs: number,
+    normalization: ProbeNormalizationPair = { Child: 'ExactMatch', Parent: 'ExactMatch' }
+  ): Promise<DriverProbeOutcome> {
+    try {
+      if (!this.pool) {
+        await this.connect();
+      }
+      if (!this.pool) {
+        return { Ok: false, Reason: 'no MySQL connection pool available' };
+      }
+
+      const childCol = this.escapeIdentifier(child.Column);
+      const parentCol = this.escapeIdentifier(parent.Column);
+      const query = `
+        SELECT /*+ MAX_EXECUTION_TIME(${Math.max(1, Math.floor(timeoutMs))}) */
+               COUNT(*) AS sampled_values,
+               COUNT(p.v) AS matched_values
+        FROM (
+          SELECT DISTINCT ${this.probeValueExpression(childCol, normalization.Child)} AS v
+          FROM ${this.escapeIdentifier(child.Schema)}.${this.escapeIdentifier(child.Table)}
+          WHERE ${childCol} IS NOT NULL
+          LIMIT ${Math.max(1, Math.floor(sampleSize))}
+        ) c
+        LEFT JOIN (
+          SELECT DISTINCT ${this.probeValueExpression(parentCol, normalization.Parent)} AS v
+          FROM ${this.escapeIdentifier(parent.Schema)}.${this.escapeIdentifier(parent.Table)}
+          WHERE ${parentCol} IS NOT NULL
+        ) p ON c.v = p.v
+      `;
+
+      const [rows] = await this.pool.query(query);
+      const list = Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
+      const row = list.length > 0 ? list[0] : undefined;
+      if (!row) {
+        return { Ok: false, Reason: 'probe returned no rows' };
+      }
+      return {
+        Ok: true,
+        SampledValues: Number(row.sampled_values),
+        MatchedValues: Number(row.matched_values)
+      };
+    } catch (error) {
+      return { Ok: false, Reason: DescribeProbeFailure(error), Code: ExtractSqlState(error) };
+    }
+  }
+
+  /**
+   * Run one read-only statement for the data quality probes on a dedicated connection with the
+   * session's `max_execution_time` set, which MySQL enforces server-side for `SELECT`, then reset
+   * it before the connection goes back to the pool.
+   */
+  public override async ExecuteBounded<T extends Record<string, unknown>>(sqlText: string, timeoutMs: number): Promise<BoundedQueryOutcome<T>> {
+    let connection: mysql.PoolConnection | null = null;
+    try {
+      if (!this.pool) {
+        await this.connect();
+      }
+      if (!this.pool) {
+        return { Ok: false, Reason: 'no MySQL connection pool available' };
+      }
+      connection = await this.pool.getConnection();
+      await connection.query(`SET SESSION max_execution_time = ${Math.max(1, Math.floor(timeoutMs))}`);
+      const [rows] = await connection.query(sqlText);
+      const list = Array.isArray(rows) ? (rows as T[]) : [];
+      return { Ok: true, Rows: list };
+    } catch (error) {
+      return { Ok: false, Reason: DescribeProbeFailure(error), Code: ExtractSqlState(error) };
+    } finally {
+      if (connection) {
+        try {
+          await connection.query('SET SESSION max_execution_time = 0');
+        } catch {
+          // The result is already decided; a failed reset must not mask it.
+        }
+        connection.release();
+      }
+    }
+  }
+
+  /** A probe side's value as `CHAR`, with the key's match-time normalization applied. */
+  private probeValueExpression(column: string, normalization: ProbeNormalization): string {
+    const asText = `CAST(${column} AS CHAR)`;
+    switch (normalization) {
+      case 'LowerCaseTrim':
+        return `LOWER(TRIM(${asText}))`;
+      case 'Trim':
+        return `TRIM(${asText})`;
+      case 'ExactMatch':
+        return asText;
     }
   }
 

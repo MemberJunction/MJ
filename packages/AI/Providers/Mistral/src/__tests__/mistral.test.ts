@@ -1,8 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as actualChatTypes from '../../../../Core/src/generic/chat.types';
+import { ThinkingStreamExtractor } from '../../../../Core/src/generic/thinkingStreamExtractor';
 
 // Hoisted mock variables
 const mockComplete = vi.hoisted(() => vi.fn());
 const mockStream = vi.hoisted(() => vi.fn());
+const mockCustomFetch = vi.hoisted(
+    () => vi.fn<() => ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined>(() => undefined)
+);
 const MockMistral = vi.hoisted(() => vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     this.chat = {
         complete: mockComplete,
@@ -12,7 +17,13 @@ const MockMistral = vi.hoisted(() => vi.fn().mockImplementation(function (this: 
 
 // Mock the Mistral SDK
 vi.mock('@mistralai/mistralai', () => ({
-    Mistral: MockMistral
+    Mistral: MockMistral,
+    HTTPClient: class MockHTTPClient {
+        public options: unknown;
+        constructor(options?: unknown) {
+            this.options = options;
+        }
+    },
 }));
 
 // Mock @memberjunction/global
@@ -25,13 +36,60 @@ vi.mock('@memberjunction/global', () => ({
 vi.mock('@memberjunction/ai', () => {
     class BaseModel {
         protected _apiKey: string;
+        protected _additionalSettings: Record<string, unknown> = {};
         constructor(apiKey: string) {
             this._apiKey = apiKey;
         }
+        protected get CustomFetch() {
+            return mockCustomFetch();
+        }
+        protected BuildTransportClientOptions() {
+            const customFetch = this.CustomFetch;
+            return customFetch ? { fetch: customFetch } : {};
+        }
     }
     class BaseLLM extends BaseModel {
-        protected _additionalSettings: Record<string, unknown> = {};
+        protected _thinkingExtractor: ThinkingStreamExtractor | null = null;
         public get SupportsStreaming(): boolean { return false; }
+        protected getThinkingTagFormat(): { open: string; close: string } {
+            return { open: '<think>', close: '</think>' };
+        }
+        protected CreateThinkingStreamExtractor(tags?: { open: string; close: string }): ThinkingStreamExtractor {
+            return new ThinkingStreamExtractor(tags ?? this.getThinkingTagFormat());
+        }
+        protected get thinkingStreamState() {
+            if (!this._thinkingExtractor) return null;
+            return {
+                accumulatedThinking: this._thinkingExtractor.AccumulatedThinking,
+                inThinkingBlock: this._thinkingExtractor.InThinkingBlock,
+                pendingContent: this._thinkingExtractor.PendingContent,
+                thinkingComplete: this._thinkingExtractor.ThinkingComplete,
+            };
+        }
+        protected initializeThinkingStreamState(): void {
+            this._thinkingExtractor = this.CreateThinkingStreamExtractor();
+        }
+        protected resetThinkingStreamState(): void {
+            this._thinkingExtractor?.Reset();
+            this._thinkingExtractor = null;
+        }
+        protected resetStreamingState(): void {
+            this.resetThinkingStreamState();
+        }
+        protected processStreamChunkWithThinking(rawContent: string): string {
+            return this._thinkingExtractor ? this._thinkingExtractor.ProcessChunk(rawContent).contentDelta : rawContent;
+        }
+        protected extractThinkingFromContent(content: string): { content: string; thinking: string | undefined } {
+            const trimmed = content.trim();
+            if (trimmed.startsWith('<think>') && trimmed.includes('</think>')) {
+                const thinkEnd = trimmed.indexOf('</think>');
+                return {
+                    thinking: trimmed.substring('<think>'.length, thinkEnd).trim(),
+                    content: trimmed.substring(thinkEnd + '</think>'.length).trim()
+                };
+            }
+            return { content: trimmed, thinking: undefined };
+        }
     }
     class ModelUsage {
         promptTokens: number;
@@ -81,7 +139,8 @@ vi.mock('@memberjunction/ai', () => {
         SummarizeResult: class {},
         ClassifyParams: ChatParams,
         ClassifyResult: class {},
-        ErrorAnalyzer: { analyzeError: vi.fn() }
+        ErrorAnalyzer: { analyzeError: vi.fn() },
+        NormalizeFinishReason: actualChatTypes.NormalizeFinishReason
     };
 });
 
@@ -106,6 +165,18 @@ describe('MistralLLM', () => {
             expect(instance.Client).toBeDefined();
             expect(instance.Client.chat).toBeDefined();
         });
+
+        it('should forward BaseModel.CustomFetch via HTTPClient when configured (R2-9)', () => {
+            const scopedFetch = vi.fn<() => Promise<Response>>();
+            mockCustomFetch.mockReturnValueOnce(scopedFetch);
+            MockMistral.mockClear();
+
+            new MistralLLM('scoped-key');
+            expect(MockMistral).toHaveBeenCalledTimes(1);
+            const opts = MockMistral.mock.calls[0][0] as { apiKey: string; httpClient?: unknown };
+            expect(opts.apiKey).toBe('scoped-key');
+            expect(opts.httpClient).toBeDefined();
+        });
     });
 
     describe('SupportsStreaming', () => {
@@ -115,24 +186,19 @@ describe('MistralLLM', () => {
     });
 
     describe('resetStreamingState', () => {
-        it('should reset all streaming state fields', () => {
+        it('should reset ThinkingStreamExtractor state cleanly', () => {
+            const initMethod = (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState'].bind(instance);
+            const processChunk = (instance as ReturnType<typeof Object.create>)['processStreamingChunk'].bind(instance);
             const resetMethod = (instance as ReturnType<typeof Object.create>)['resetStreamingState'].bind(instance);
-            const getState = () => (instance as ReturnType<typeof Object.create>)['_streamingState'];
+            const getState = () => (instance as ReturnType<typeof Object.create>)['thinkingStreamState'];
 
-            // Modify state first
-            const state = getState();
-            state.accumulatedThinking = 'deep thoughts';
-            state.inThinkingBlock = true;
-            state.pendingContent = 'pending stuff';
-            state.thinkingComplete = true;
+            initMethod();
+            processChunk({ data: { choices: [{ delta: { content: '<think>deep thoughts' } }] } });
+            expect(getState().accumulatedThinking).toBe('deep thoughts');
+            expect(getState().inThinkingBlock).toBe(true);
 
-            // Reset and verify
             resetMethod();
-            const resetState = getState();
-            expect(resetState.accumulatedThinking).toBe('');
-            expect(resetState.inThinkingBlock).toBe(false);
-            expect(resetState.pendingContent).toBe('');
-            expect(resetState.thinkingComplete).toBe(false);
+            expect(getState()).toBeNull();
         });
     });
 
@@ -187,42 +253,36 @@ describe('MistralLLM', () => {
         });
     });
 
-    describe('processThinkingInStreamingContent', () => {
-        const callMethod = (): string => {
-            return (instance as ReturnType<typeof Object.create>)['processThinkingInStreamingContent']();
+    describe('streaming thinking extraction via BaseLLM ThinkingStreamExtractor', () => {
+        const callChunk = (rawText: string): string => {
+            const res = (instance as ReturnType<typeof Object.create>)['processStreamingChunk']({
+                data: { choices: [{ delta: { content: rawText } }] }
+            });
+            return res.content;
         };
-        const getState = () => (instance as ReturnType<typeof Object.create>)['_streamingState'];
-        const resetState = () => (instance as ReturnType<typeof Object.create>)['resetStreamingState']();
+        const getState = () => (instance as ReturnType<typeof Object.create>)['thinkingStreamState'];
+        const initState = () => (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState']();
 
         it('should pass through content when thinking is already complete', () => {
-            resetState();
-            const state = getState();
-            state.thinkingComplete = true;
-            state.pendingContent = 'Hello world';
-
-            const result = callMethod();
+            initState();
+            callChunk('<think>plan</think>');
+            const result = callChunk('Hello world');
             expect(result).toBe('Hello world');
-            expect(getState().pendingContent).toBe('');
+            expect(getState().thinkingComplete).toBe(true);
         });
 
         it('should detect and enter thinking block', () => {
-            resetState();
-            const state = getState();
-            state.pendingContent = '<think>starting to think';
-
-            const result = callMethod();
+            initState();
+            const result = callChunk('<think>starting to think');
             expect(result).toBe('');
             expect(getState().inThinkingBlock).toBe(true);
             expect(getState().accumulatedThinking).toBe('starting to think');
         });
 
         it('should accumulate thinking and extract content after close tag', () => {
-            resetState();
-            const state = getState();
-            state.inThinkingBlock = true;
-            state.pendingContent = 'more thinking</think>actual output';
-
-            const result = callMethod();
+            initState();
+            callChunk('<think>more thinking');
+            const result = callChunk('</think>actual output');
             expect(result).toBe('actual output');
             expect(getState().accumulatedThinking).toBe('more thinking');
             expect(getState().thinkingComplete).toBe(true);
@@ -230,43 +290,30 @@ describe('MistralLLM', () => {
         });
 
         it('should continue accumulating when still in thinking block with no close tag', () => {
-            resetState();
-            const state = getState();
-            state.inThinkingBlock = true;
-            state.pendingContent = 'still thinking about it';
-
-            const result = callMethod();
+            initState();
+            callChunk('<think>');
+            const result = callChunk('still thinking about it');
             expect(result).toBe('');
             expect(getState().accumulatedThinking).toBe('still thinking about it');
-            expect(getState().pendingContent).toBe('');
         });
 
         it('should output regular content when no thinking tags found', () => {
-            resetState();
-            const state = getState();
-            state.pendingContent = 'regular content here';
-
-            const result = callMethod();
+            initState();
+            const result = callChunk('regular content here');
             expect(result).toBe('regular content here');
             expect(getState().pendingContent).toBe('');
         });
 
         it('should hold back content that might be a partial tag', () => {
-            resetState();
-            const state = getState();
-            state.pendingContent = 'some content<';
-
-            const result = callMethod();
+            initState();
+            const result = callChunk('some content<');
             expect(result).toBe('some content');
             expect(getState().pendingContent).toBe('<');
         });
 
         it('should hold back partial <thin tag', () => {
-            resetState();
-            const state = getState();
-            state.pendingContent = 'hello<thin';
-
-            const result = callMethod();
+            initState();
+            const result = callChunk('hello<thin');
             expect(result).toBe('hello');
             expect(getState().pendingContent).toBe('<thin');
         });
@@ -437,10 +484,7 @@ describe('MistralLLM', () => {
         };
 
         it('should extract content from streaming chunk', () => {
-            // Reset streaming state and set thinkingComplete
-            (instance as ReturnType<typeof Object.create>)['resetStreamingState']();
-            const state = (instance as ReturnType<typeof Object.create>)['_streamingState'];
-            state.thinkingComplete = true;
+            (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState']();
 
             const chunk = {
                 data: {
@@ -455,7 +499,7 @@ describe('MistralLLM', () => {
         });
 
         it('should detect finish reason', () => {
-            (instance as ReturnType<typeof Object.create>)['resetStreamingState']();
+            (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState']();
             const chunk = {
                 data: {
                     choices: [{
@@ -469,15 +513,13 @@ describe('MistralLLM', () => {
         });
 
         it('should return empty content for null chunk', () => {
-            (instance as ReturnType<typeof Object.create>)['resetStreamingState']();
+            (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState']();
             const result = callMethod(null);
             expect(result.content).toBe('');
         });
 
         it('should extract usage information when present', () => {
-            (instance as ReturnType<typeof Object.create>)['resetStreamingState']();
-            const state = (instance as ReturnType<typeof Object.create>)['_streamingState'];
-            state.thinkingComplete = true;
+            (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState']();
 
             const chunk = {
                 data: {
@@ -545,27 +587,12 @@ describe('MistralLLM', () => {
             expect(mockStream.mock.calls[0][1]).toEqual({ signal: controller.signal });
         });
 
-        it('returns a cancelled ChatResult without calling the SDK when pre-aborted', async () => {
-            const controller = new AbortController();
-            controller.abort();
-
-            const result = await callNonStreaming(controller.signal);
-
-            expect(mockComplete).not.toHaveBeenCalled();
-            expect(result.success).toBe(false);
-            expect(result.statusText).toBe('Cancelled');
-        });
-
-        it('maps the SDK RequestAbortedError to a cancelled ChatResult', async () => {
+        it('rethrows an SDK abort for BaseLLM to report as a cancellation', async () => {
             const abortError = new Error('Request aborted by client');
             abortError.name = 'RequestAbortedError';
             mockComplete.mockRejectedValue(abortError);
 
-            const result = await callNonStreaming(new AbortController().signal);
-
-            expect(result.success).toBe(false);
-            expect(result.statusText).toBe('Cancelled');
-            expect(result.exception).toBe(abortError);
+            await expect(callNonStreaming(new AbortController().signal)).rejects.toBe(abortError);
         });
 
         it('still throws non-cancellation errors (unchanged behavior)', async () => {
@@ -573,16 +600,141 @@ describe('MistralLLM', () => {
 
             await expect(callNonStreaming(undefined)).rejects.toThrow('boom');
         });
+    });
 
-        it('finalizeStreamingResponse reports cancellation when the stream was aborted mid-flight', () => {
-            const controller = new AbortController();
-            (instance as ReturnType<typeof Object.create>)['_streamingCancellationToken'] = controller.signal;
-            controller.abort();
+    describe('ContentChunk[] extraction', () => {
+        const buildNonStreamingParams = () => ({
+            model: 'mistral-large-latest',
+            messages: [{ role: 'user', content: 'Return JSON' }],
+        });
 
-            const result: ChatResultLike = (instance as ReturnType<typeof Object.create>)['finalizeStreamingResponse']('partial', null, null);
+        it('extracts text and structured ThinkChunk reasoning without [object Object] in non-streaming responses', async () => {
+            mockComplete.mockResolvedValue({
+                id: 'resp-chunks',
+                object: 'chat.completion',
+                model: 'mistral-large-latest',
+                created: 1,
+                choices: [
+                    {
+                        index: 0,
+                        finishReason: 'stop',
+                        message: {
+                            role: 'assistant',
+                            content: [
+                                {
+                                    type: 'thinking',
+                                    thinking: [
+                                        { type: 'text', text: 'Plan carefully. ' },
+                                        { type: 'reference', referenceIds: [1] },
+                                        { type: 'text', text: 'Emit valid JSON.' },
+                                    ],
+                                },
+                                { type: 'text', text: '{"message":' },
+                                { type: 'image_url', imageUrl: 'https://example.com/ignored.png' },
+                                { type: 'text', text: '"ok"}' },
+                            ],
+                        },
+                    },
+                ],
+                usage: { promptTokens: 12, completionTokens: 8 },
+            });
 
-            expect(result.success).toBe(false);
-            expect(result.statusText).toBe('Cancelled');
+            const res = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](buildNonStreamingParams()) as {
+                data: { choices: Array<{ message: { content: string; thinking?: string } }> };
+            };
+            expect(res.data.choices[0].message.content).toBe('{"message":"ok"}');
+            expect(res.data.choices[0].message.content).not.toContain('[object Object]');
+            expect(res.data.choices[0].message.thinking).toBe('Plan carefully. Emit valid JSON.');
+        });
+
+        it('extracts inline <think> tags inside TextChunk arrays alongside structured ThinkChunks', async () => {
+            mockComplete.mockResolvedValue({
+                id: 'resp-mixed-think',
+                object: 'chat.completion',
+                model: 'magistral-medium-latest',
+                created: 1,
+                choices: [
+                    {
+                        index: 0,
+                        finishReason: 'stop',
+                        message: {
+                            role: 'assistant',
+                            content: [
+                                { type: 'thinking', thinking: [{ type: 'text', text: 'Structured thought' }] },
+                                { type: 'text', text: '<think>Tag thought</think>Final JSON answer' },
+                            ],
+                        },
+                    },
+                ],
+                usage: { promptTokens: 5, completionTokens: 6 },
+            });
+
+            const res = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](buildNonStreamingParams()) as {
+                data: { choices: Array<{ message: { content: string; thinking?: string } }> };
+            };
+            expect(res.data.choices[0].message.content).toBe('Final JSON answer');
+            expect(res.data.choices[0].message.thinking).toBe('Structured thought\n\nTag thought');
+        });
+
+        it('extracts streaming ContentChunk[] text and ThinkChunk deltas cleanly', () => {
+            (instance as ReturnType<typeof Object.create>)['initializeThinkingStreamState']();
+            const processChunk = (instance as ReturnType<typeof Object.create>)['processStreamingChunk'].bind(instance);
+
+            const c1 = processChunk({
+                data: {
+                    choices: [
+                        {
+                            delta: {
+                                content: [{ type: 'thinking', thinking: [{ type: 'text', text: 'Step 1. ' }] }],
+                            },
+                        },
+                    ],
+                },
+            }) as { content: string };
+            expect(c1.content).toBe('');
+
+            const c2 = processChunk({
+                data: {
+                    choices: [
+                        {
+                            delta: {
+                                content: [
+                                    { type: 'thinking', thinking: [{ type: 'text', text: 'Step 2.' }] },
+                                    { type: 'text', text: '{"status":' },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            }) as { content: string };
+            expect(c2.content).toBe('{"status":');
+
+            const c3 = processChunk({
+                data: {
+                    choices: [
+                        {
+                            delta: {
+                                content: [
+                                    { type: 'text', text: '"done"}' },
+                                    { type: 'reference', referenceIds: [2] },
+                                ],
+                            },
+                            finishReason: 'stop',
+                        },
+                    ],
+                    usage: { promptTokens: 9, completionTokens: 4 },
+                },
+            }) as { content: string; finishReason?: string };
+            expect(c3.content).toBe('"done"}');
+            expect(c3.finishReason).toBe('stop');
+
+            const finalized = (instance as ReturnType<typeof Object.create>)['finalizeStreamingResponse'](
+                `${c1.content}${c2.content}${c3.content}`,
+                null,
+                null,
+            ) as { data: { choices: Array<{ message: { content: string; thinking?: string } }> } };
+            expect(finalized.data.choices[0].message.content).toBe('{"status":"done"}');
+            expect(finalized.data.choices[0].message.thinking).toBe('Step 1. Step 2.');
         });
     });
 });

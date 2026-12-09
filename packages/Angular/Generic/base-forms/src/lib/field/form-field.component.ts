@@ -1,13 +1,32 @@
 import { Component, Input, Output, EventEmitter, ChangeDetectionStrategy, ChangeDetectorRef, inject, OnChanges, SimpleChanges, OnDestroy, ElementRef, Renderer2, HostBinding} from '@angular/core';
+import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { BaseEntity, EntityInfo, EntityFieldInfo, EntityFieldTSType, CompositeKey, KeyValuePair, RunView, LogError, CoerceImageSrc, IsInlineImageDataUri, CoerceRawImageBase64ToDataUri, MaxStoredImageChars, MaxInlineImageBytes, FormatByteSize, ParseCssHexColor, PrettyPrintJson, IsDateOnlySQLType, FormatDateOnly } from '@memberjunction/core';
+import { HtmlEditorComponent, HtmlEditorConfig, HtmlEditorContentChangeEvent, HtmlEditorPasteImageEvent } from '@memberjunction/ng-html-editor';
+import { ViewToggleOption } from '@memberjunction/ng-ui-components';
+import { BaseEntity, EntityInfo, EntityFieldInfo, EntityFieldTSType, CompositeKey, KeyValuePair, RunView, LogError, CoerceImageSrc, IsInlineImageDataUri, CoerceRawImageBase64ToDataUri, MaxStoredImageChars, MaxInlineImageBytes, FormatByteSize, ParseCssHexColor, PrettyPrintJson, IsDateOnlySQLType, FormatDateOnly, DocumentNumberingEngine } from '@memberjunction/core';
 import { BaseEngineRegistry } from '@memberjunction/core';
 import { ValidationErrorInfo, HighlightSearchMatches, detectRichTextFormat, RichTextFormat, UUIDsEqual } from '@memberjunction/global';
 import { FormContext } from '../types/form-types';
 import { FormNavigationEvent } from '../types/navigation-events';
 import { FORM_SECTION_FIELD_HOST, SectionRelevantFormContextChanged } from '../section-indicators/form-section-field-host';
 import { FormFieldEditCoordinator } from '../form-field-edit.coordinator';
-import { FormatFKCell, FilterCachedFKRows, QuoteSqlIdList } from './fk-search-utils';
+import {
+  FormRecordRefreshCoordinator,
+  type FormFieldConflict,
+  type FormVersionPreviewFieldDiff,
+  type FormVersionPreviewState
+} from '../form-record-refresh.coordinator';
+import {
+  type RecordPreviewAnchorRect,
+  type RecordPreviewUpdatedEvent
+} from '../preview-popover/record-preview-popover.component';
+import { MjRecordPreviewPopoverService } from '../preview-popover/record-preview-popover.service';
+import { FormRecordCommentsCoordinatorService } from '../comments/form-record-comments-coordinator.service';
+import {
+  ApplyQuickEditToHostRecord,
+  ResolveRecordLinkTarget
+} from '../links/record-link-utils';
+import { FormatFKCell, FilterCachedFKRows, QuoteSqlIdList, FKSearchTimeoutError, WithFKSearchTimeout } from './fk-search-utils';
 import { LinkedFieldOptionsStore } from './linked-field-options';
 import {
   FKLookupStrategy,
@@ -28,12 +47,35 @@ import { CombineFilters, DefaultFKLookupStrategy } from './default-fk-lookup-str
 const FK_DB_SEARCH_LIMIT = 20;
 
 /**
+ * How long the dropdown waits on a lookup before it shows an error with Retry. A lookup normally
+ * answers in well under a second; this bounds the wait when a request is never answered at all
+ * (a gateway timeout, a dropped connection), which otherwise left the field on "Searching…".
+ */
+const FK_SEARCH_TIMEOUT_MS = 20_000;
+
+/** What one lookup produced: rows to render, or the message for the error row. */
+type FKLookupOutcome = { Groups: FKLookupGroup[]; Recent: FKLookupRow[] } | { Failure: string };
+
+/**
  * How a field's value should be rendered/edited beyond a plain input.
  * - `markdown` / `html`: render formatted in read mode, code editor in edit mode
  * - `code`: source code (uses the field's CodeType as the editor language)
  * - `plain`: standard text rendering (default)
  */
 export type FieldRichTextMode = 'markdown' | 'html' | 'code' | 'plain';
+
+/** How an HTML field is edited: a WYSIWYG surface, or the raw markup in a code editor. */
+export type HtmlEditorMode = 'visual' | 'source';
+
+/**
+ * Markup a WYSIWYG editor should not silently normalize by default: whole documents
+ * (`<!DOCTYPE>`, `<html>`, `<head>`, `<body>`), fragments carrying embedded `<style>`
+ * blocks, and template expressions (`{{`, `{%`, `{#`) whose operators (e.g. `<`) would
+ * be HTML-escaped on first edit. Opening these in Source mode by default keeps author
+ * markup intact.
+ */
+const SOURCE_DEFAULT_HTML_PATTERN =
+  /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]|<style[\s>]|\{\{|\{%|\{#/i;
 
 /**
  * One extra (non-name, non-PK) column rendered in an FK suggestion row.
@@ -203,6 +245,77 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    * rendered outside a record form.
    */
   private fieldEdits = inject(FormFieldEditCoordinator, { optional: true });
+  private recordRefresh = inject(FormRecordRefreshCoordinator, { optional: true });
+  private previewPopoverService = inject(MjRecordPreviewPopoverService, { optional: true });
+  private commentsCoordinator = inject(FormRecordCommentsCoordinatorService, { optional: true });
+  private _coordinatorSubs: Subscription[] = [];
+  private _remoteHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+  private _lastPolymorphicEntityRef: string | null | undefined = undefined;
+
+  /**
+   * Brief visual highlight applied when this field's value was updated remotely
+   * (e.g. saved in another browser tab) and auto-refreshed on the open form.
+   */
+  @HostBinding('class.mj-forms-field--remotely-updated')
+  public IsRemotelyUpdated = false;
+
+  /**
+   * Host class applied when this field has an unresolved remote edit conflict.
+   */
+  @HostBinding('class.mj-forms-field--conflict')
+  public get HasActiveConflict(): boolean {
+    return this.ActiveConflict !== null;
+  }
+
+  /** Whether the original-value popover is currently open */
+  public ShowOriginalValuePopover = false;
+
+  /** Whether the fixed original-value popover is flipped above its trigger button */
+  public OriginalValuePopoverAbove = false;
+
+  /** Inline `position: fixed` viewport coordinates for the original-value popover */
+  public OriginalValuePopoverStyle: Record<string, string> = {};
+
+  private static readonly HISTORY_POPOVER_GAP_PX = 6; // Visual spacing between rewind trigger and fixed popover
+  private static readonly HISTORY_POPOVER_ESTIMATED_HEIGHT_PX = 120; // Height threshold to flip popover above trigger near viewport bottom
+  private static readonly HISTORY_POPOVER_MAX_WIDTH_PX = 300; // Matches .mj-forms-field__history-popover max-width for horizontal clamping
+  private static readonly HISTORY_POPOVER_VIEWPORT_MARGIN_PX = 8; // Minimum clearance from viewport edges for fixed popover
+  private static readonly HISTORY_POPOVER_CLOSE_DELAY_MS = 120; // Grace period so pointer can move from trigger into fixed popover without closing
+
+  private _historyPopoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  private _historyPopoverDismissCleanup: (() => void) | null = null;
+  private _historyPopoverPinned = false;
+  private _portaledHistoryPopoverEl: HTMLElement | null = null;
+
+  /** Previous server value when this clean field was auto-merged live during edit mode */
+  public AutoMergedPreviousValue: unknown = undefined;
+
+  /** Active remote edit conflict for this field, if any */
+  public ActiveConflict: FormFieldConflict | null = null;
+
+  /** Active In-Form Time-Travel version preview state, if any */
+  public ActiveVersionPreview: FormVersionPreviewState | null = null;
+
+  /**
+   * Host class applied when this field's value in the previewed historical version
+   * differs from the current live record value.
+   */
+  @HostBinding('class.mj-forms-field--time-travel-diff')
+  public get HasTimeTravelDiff(): boolean {
+    return this.VersionPreviewDiff !== null && this.VersionPreviewDiff.IsChanged !== false;
+  }
+
+  /** Whether the FK record hover preview popover is currently open */
+  public ShowFKHoverPreview = false;
+
+  /** Viewport anchor rectangle for the FK record hover preview popover */
+  public FKHoverAnchorRect: RecordPreviewAnchorRect | null = null;
+
+  /** Target CompositeKey for the FK record hover preview popover */
+  public FKHoverTargetKey: CompositeKey | null = null;
+
+  private _hoverPreviewOpenTimer: ReturnType<typeof setTimeout> | null = null;
+  private _hoverPreviewCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     super();
@@ -210,6 +323,158 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // bindings read its field set during the first update pass, and a registration landing
     // mid-pass would change an already-checked binding.
     this.sectionHost?.RegisterField(this);
+
+    if (this.fieldEdits) {
+      this._coordinatorSubs.push(
+        this.fieldEdits.Edited$.subscribe(edit => {
+          const entityIdField = this.FieldInfo?.EntityIDFieldName?.trim();
+          if (entityIdField && edit.FieldName.trim().toLowerCase() === entityIdField.toLowerCase()) {
+            this.onPolymorphicSiblingEntityChanged();
+          }
+        })
+      );
+    }
+
+    if (this.recordRefresh) {
+      this.ActiveVersionPreview = this.recordRefresh.ActiveVersionPreview;
+      this._coordinatorSubs.push(
+        this.recordRefresh.RemoteUpdated$.subscribe(evt => {
+          if (!this.Record || evt.record !== this.Record) return;
+          // Invalidate cached FK label & rich-text format so refreshed values render immediately
+          this._resolvedFKName = undefined;
+          this._resolvedFKValue = undefined;
+          this._resolvedFKEntityRef = undefined;
+          this._detectCacheValue = null;
+          this.sectionHost?.NotifyFieldChanged(this);
+          const ownFieldLower = (this.FieldName || '').trim().toLowerCase();
+          const fieldInfoNameLower = (this.FieldInfo?.Name || '').trim().toLowerCase();
+          const siblingEntityFieldLower = (this.FieldInfo?.EntityIDFieldName || '').trim().toLowerCase();
+
+          // Check for auto-merged clean field baseline
+          if (evt.autoMergedPreviousValues) {
+            if (ownFieldLower && evt.autoMergedPreviousValues.has(ownFieldLower)) {
+              this.AutoMergedPreviousValue = evt.autoMergedPreviousValues.get(ownFieldLower);
+            } else if (fieldInfoNameLower && evt.autoMergedPreviousValues.has(fieldInfoNameLower)) {
+              this.AutoMergedPreviousValue = evt.autoMergedPreviousValues.get(fieldInfoNameLower);
+            }
+          }
+
+          // Check for dirty-field conflict
+          if (evt.conflicts) {
+            const conflict =
+              (ownFieldLower ? evt.conflicts.get(ownFieldLower) : undefined) ??
+              (fieldInfoNameLower ? evt.conflicts.get(fieldInfoNameLower) : undefined);
+            if (conflict) {
+              this.ActiveConflict = conflict;
+              this.closeOriginalValuePopover();
+            }
+          }
+
+          if (
+            (ownFieldLower && evt.changedFieldNames.has(ownFieldLower)) ||
+            (fieldInfoNameLower && evt.changedFieldNames.has(fieldInfoNameLower)) ||
+            (siblingEntityFieldLower && evt.changedFieldNames.has(siblingEntityFieldLower))
+          ) {
+            this.triggerRemoteUpdateHighlight();
+          } else {
+            this.cdr.detectChanges();
+          }
+        }),
+        this.recordRefresh.ConflictsChanged$.subscribe(conflicts => {
+          const ownFieldLower = (this.FieldName || '').trim().toLowerCase();
+          const fieldInfoNameLower = (this.FieldInfo?.Name || '').trim().toLowerCase();
+          const current =
+            (ownFieldLower ? conflicts.get(ownFieldLower) : undefined) ??
+            (fieldInfoNameLower ? conflicts.get(fieldInfoNameLower) : undefined) ??
+            null;
+          if (this.ActiveConflict !== current) {
+            this.ActiveConflict = current;
+            if (current) {
+              this.closeOriginalValuePopover();
+            }
+            this.cdr.markForCheck();
+          }
+        }),
+        this.recordRefresh.VersionPreviewChanged$.subscribe(preview => {
+          this.ActiveVersionPreview = preview;
+          this._resolvedFKName = undefined;
+          this._resolvedFKValue = undefined;
+          this._resolvedFKEntityRef = undefined;
+          this._detectCacheValue = null;
+          this.sectionHost?.NotifyFieldChanged(this);
+          this.cdr.markForCheck();
+        })
+      );
+    }
+
+    if (this.commentsCoordinator) {
+      this._coordinatorSubs.push(
+        this.commentsCoordinator.Changed$.subscribe(() => {
+          this.sectionHost?.NotifyFieldChanged(this);
+          this.cdr.markForCheck();
+        })
+      );
+    }
+  }
+
+  /** Total number of open (unresolved) anchored threads (notes + suggestions) targeting this field. */
+  public get FieldOpenCommentCount(): number {
+    return this.commentsCoordinator?.GetFieldOpenCommentCount(this.FieldName) ?? 0;
+  }
+
+  /** Number of open non-suggestion note threads targeting this field. */
+  public get FieldOpenNoteCount(): number {
+    return this.commentsCoordinator?.GetFieldOpenNoteCount(this.FieldName) ?? 0;
+  }
+
+  /** Number of open `FIELD_SUGGESTION` threads targeting this field. */
+  public get FieldOpenSuggestionCount(): number {
+    return this.commentsCoordinator?.GetFieldOpenSuggestionCount(this.FieldName) ?? 0;
+  }
+
+  /** Whether inline field commenting is available on this field. */
+  public get CanCommentOnField(): boolean {
+    return Boolean(
+      this.commentsCoordinator &&
+      this.Record?.IsSaved &&
+      this.Record?.EntityInfo?.AllowRecordComments !== false &&
+      this.IsFieldReadableByUser &&
+      this.FieldName
+    );
+  }
+
+  /** Opens the inline anchored comment popover (or drawer) targeted at this field. */
+  public OnOpenFieldComments(event: MouseEvent, preferredTypeFilter?: string): void {
+    event.stopPropagation();
+    event.preventDefault();
+    if (!this.commentsCoordinator || !this.FieldName) return;
+
+    const btn = event.currentTarget as HTMLElement | null;
+    const rect = btn?.getBoundingClientRect();
+    const hostPanel = this.sectionHost as { SectionKey?: string; SectionName?: string } | null;
+    // Never snapshot restricted (FLS) or encrypted field values into plain AnchorMetadata JSON
+    const isProtectedField = Boolean(this.FieldInfo?.HasFieldPermissions || this.FieldInfo?.Encrypt);
+    const formattedVal = isProtectedField ? '' : this.FormatValue();
+
+    this.commentsCoordinator.OpenPopoverForTarget({
+      AnchorType: 'Field',
+      AnchorKey: this.FieldName,
+      Label: this.DisplayName,
+      QuotedValue: formattedVal && formattedVal.trim().length > 0 ? formattedVal : undefined,
+      SectionKey: hostPanel?.SectionKey || undefined,
+      SectionDisplayName: hostPanel?.SectionName || undefined,
+      PreferredTypeFilter: preferredTypeFilter ?? null,
+      AnchorRect: rect
+        ? {
+            top: rect.top,
+            left: rect.left,
+            right: rect.right,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height
+          }
+        : undefined
+    });
   }
 
   /** This component's host element — what a section uses to confirm the field is inside it. */
@@ -242,13 +507,13 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    * The control type to render in edit mode.
    * Determines which input component is used.
    *
-   * Also accepts deprecated Kendo-style type names for backward compatibility:
+   * Also accepts these deprecated legacy type names for backward compatibility:
    * - `'dropdownlist'` → `'select'`
    * - `'numerictextbox'` → `'number'`
    */
   @Input()
   set Type(value: 'textbox' | 'textarea' | 'number' | 'datepicker' | 'checkbox' | 'select' | 'autocomplete' | 'code' | 'dropdownlist' | 'numerictextbox') {
-    // Normalize deprecated Kendo type names to modern equivalents
+    // Normalize deprecated legacy type names to modern equivalents
     switch (value) {
       case 'dropdownlist':  this._type = 'select'; break;
       case 'numerictextbox': this._type = 'number'; break;
@@ -256,6 +521,13 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     }
   }
   get Type(): 'textbox' | 'textarea' | 'number' | 'datepicker' | 'checkbox' | 'select' | 'autocomplete' | 'code' {
+    // Polymorphic FK columns (where EntityField.EntityIDFieldName is populated) are often
+    // wide nvarchar(450..700) columns so they can store composite keys; CodeGen emits
+    // Type="textarea" for wide strings, but a polymorphic FK should render as a single-line
+    // FK picker / smart link rather than a multi-line textarea.
+    if (this._type === 'textarea' && this.IsPolymorphicFK) {
+      return 'textbox';
+    }
     return this._type;
   }
   private _type: 'textbox' | 'textarea' | 'number' | 'datepicker' | 'checkbox' | 'select' | 'autocomplete' | 'code' = 'textbox';
@@ -335,8 +607,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    * `GetDeniedReadFields` walks every field on the entity and aggregates permissions across the
    * user's roles. `ngOnChanges` clears the memo when `Record` or `FieldName` changes.
    *
-   * Fails OPEN — on a missing entity, missing user, or an entity with field security switched
-   * off — matching `BaseEntity`'s own gate. A form that hid fields because no user had resolved
+   * Fails OPEN — on a missing entity, missing user, or an entity field security does not apply
+   * to (its own flag off and, for an IS-A child, every ancestor's flag off too) — matching
+   * `BaseEntity`'s own gate. A form that hid fields because no user had resolved
    * yet would be worse than one that shows them, since the server is the real boundary.
    */
   get IsFieldReadableByUser(): boolean {
@@ -348,7 +621,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   private computeIsFieldReadableByUser(): boolean {
     const entityInfo = this.Record?.EntityInfo;
-    if (!entityInfo?.EnableFieldLevelSecurity) {
+    if (!entityInfo?.FieldLevelSecurityApplies) {
       return true; // one boolean for the overwhelming majority of entities
     }
     const user = this.ProviderToUse?.CurrentUser;
@@ -384,26 +657,95 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     return HighlightSearchMatches(this.DisplayName, this.FormContext?.sectionFilter ?? '', 'mj-forms-search-highlight');
   }
 
-  /** Current field value */
+  /** Current field value (or historical snapshot value when in Time-Travel version preview mode) */
   get Value(): unknown {
+    if (this.ActiveVersionPreview) {
+      const snapshot = this.ActiveVersionPreview.SnapshotValues ?? this.ActiveVersionPreview.Snapshot;
+      if (snapshot) {
+        const fieldInfoName = this.FieldInfo?.Name;
+        if (fieldInfoName && Object.prototype.hasOwnProperty.call(snapshot, fieldInfoName)) {
+          return snapshot[fieldInfoName];
+        }
+        if (fieldInfoName && Object.prototype.hasOwnProperty.call(snapshot, fieldInfoName.toLowerCase())) {
+          return snapshot[fieldInfoName.toLowerCase()];
+        }
+        if (this.FieldName && Object.prototype.hasOwnProperty.call(snapshot, this.FieldName)) {
+          return snapshot[this.FieldName];
+        }
+        if (this.FieldName && Object.prototype.hasOwnProperty.call(snapshot, this.FieldName.toLowerCase())) {
+          return snapshot[this.FieldName.toLowerCase()];
+        }
+      }
+      const diff = this.VersionPreviewDiff;
+      if (diff) {
+        return diff.HistoricalValue;
+      }
+    }
     return this.Record?.Get(this.FieldName);
   }
 
   /** Set field value, mark touched, run validation, and emit change event */
   set Value(newValue: unknown) {
-    if (!this.Record) return;
+    if (!this.Record || this.ActiveVersionPreview) return;
     const oldValue = this.Record.Get(this.FieldName);
     this.Record.Set(this.FieldName, newValue);
+    this.AutoMergedPreviousValue = undefined;
     this.markTouched();
     this.runFieldValidation();
     this.ValueChange.emit({ FieldName: this.FieldName, OldValue: oldValue, NewValue: newValue });
     this.fieldEdits?.Notify({ FieldName: this.FieldName });
+    this.cdr.markForCheck();
   }
 
-  /** Whether this field is read-only based on entity metadata */
+  /** Whether this field is read-only based on entity metadata or active Time-Travel preview */
   get IsFieldReadOnly(): boolean {
+    if (this.ActiveVersionPreview !== null) return true;
     if (!this.FieldInfo) return false;
     return this.FieldInfo.ReadOnly || !this.IsFieldWritableByUser;
+  }
+
+  /**
+   * Diff descriptor for this field when In-Form Time-Travel version preview is active.
+   */
+  public get VersionPreviewDiff(): FormVersionPreviewFieldDiff | null {
+    const preview = this.ActiveVersionPreview;
+    const diffMap = preview?.FieldDiffs ?? preview?.ChangedFields;
+    if (!diffMap) return null;
+    const ownLower = (this.FieldName || '').trim().toLowerCase();
+    const infoLower = (this.FieldInfo?.Name || '').trim().toLowerCase();
+    return (ownLower ? diffMap.get(ownLower) : undefined)
+      ?? (infoLower ? diffMap.get(infoLower) : undefined)
+      ?? null;
+  }
+
+  /**
+   * Formatted representation of the current live record value (shown in the Time-Travel comparison bar).
+   */
+  public get FormattedCurrentLiveValue(): string {
+    const diff = this.VersionPreviewDiff;
+    if (!diff) return 'Empty';
+    return this.FormatFieldValue(diff.CurrentLiveValue);
+  }
+
+  /**
+   * Request restoring only this single field from the active Time-Travel historical version.
+   */
+  public OnRestoreSingleFieldFromPreview(event: Event): void {
+    event.stopPropagation();
+    event.preventDefault();
+    const preview = this.ActiveVersionPreview;
+    const diff = this.VersionPreviewDiff;
+    if (!preview || !diff || !this.recordRefresh) {
+      return;
+    }
+    this.recordRefresh.RequestRestoreSingleField({
+      FieldName: this.FieldInfo?.Name || this.FieldName,
+      HistoricalValue: diff.HistoricalValue,
+      SourceChangeID: preview.ChangeID,
+      ChangeID: preview.ChangeID,
+      ChangedAt: preview.ChangedAt,
+      ChangedByUser: preview.ChangedByUser ?? preview.UserName ?? ''
+    });
   }
 
   /**
@@ -443,7 +785,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   private computeIsFieldWritableByUser(): boolean {
     const entityInfo = this.Record?.EntityInfo;
-    if (!entityInfo?.EnableFieldLevelSecurity) {
+    if (!entityInfo?.FieldLevelSecurityApplies) {
       return true; // one boolean for the overwhelming majority of entities
     }
     const user = this.ProviderToUse?.CurrentUser;
@@ -458,13 +800,419 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /** Whether this field has been modified (dirty). Only shown for saved records (not new). */
   get IsDirty(): boolean {
     if (!this.Record || !this.Record.IsSaved) return false;
-    const field = this.Record.Fields?.find(f => f.Name === this.FieldName);
+    return this.IsFieldDirty;
+  }
+
+  /**
+   * Whether the underlying EntityField is currently marked dirty (modified compared to its baseline `OldValue`).
+   */
+  public get IsFieldDirty(): boolean {
+    const field = this.getEntityField();
     return field?.Dirty ?? false;
   }
 
-  /** Whether this field is required (not nullable) */
+  /**
+   * Formatted representation of the field's baseline `OldValue` (or `'Empty'` when null/empty).
+   */
+  public get FormattedOriginalValue(): string {
+    const field = this.getEntityField();
+    return this.FormatFieldValue(field?.OldValue);
+  }
+
+  /**
+   * Formatted representation of `AutoMergedPreviousValue` (when a clean field was updated live during Edit Mode).
+   */
+  public get FormattedAutoMergedPreviousValue(): string {
+    return this.FormatFieldValue(this.AutoMergedPreviousValue);
+  }
+
+  /**
+   * Formats an arbitrary field value cleanly for display in original-value popovers and conflict cards.
+   * Returns `'Empty'` when the value is null, undefined, or blank string.
+   */
+  public FormatFieldValue(val: unknown): string {
+    if (val === null || val === undefined) {
+      return 'Empty';
+    }
+    if (val instanceof Date) {
+      if (isNaN(val.getTime())) {
+        return 'Empty';
+      }
+      return this.isDateOnlyField ? FormatDateOnly(val) : val.toLocaleString();
+    }
+    const str = String(val);
+    return str.trim() === '' ? 'Empty' : str;
+  }
+
+  private get canShowOriginalValuePopover(): boolean {
+    return this.EditMode && this.IsDirty && this.ActiveConflict === null;
+  }
+
+  /**
+   * Open the floating Original Value popover when hovering the rewind trigger button.
+   */
+  public OnOriginalValueMouseEnter(triggerEl?: HTMLElement): void {
+    if (!this.canShowOriginalValuePopover) {
+      return;
+    }
+    this.cancelHistoryPopoverCloseTimer();
+    this.openOriginalValuePopover(triggerEl ?? this.findHistoryTriggerElement());
+  }
+
+  /**
+   * Schedule closing the Original Value popover when the pointer leaves the trigger button.
+   */
+  public OnOriginalValueMouseLeave(): void {
+    if (this._historyPopoverPinned) {
+      return;
+    }
+    this.scheduleHistoryPopoverClose();
+  }
+
+  /**
+   * Keep the floating Original Value popover open while the pointer is over it.
+   */
+  public OnOriginalValuePopoverMouseEnter(): void {
+    this.cancelHistoryPopoverCloseTimer();
+  }
+
+  /**
+   * Schedule closing the Original Value popover when the pointer leaves the popover.
+   */
+  public OnOriginalValuePopoverMouseLeave(): void {
+    if (this._historyPopoverPinned) {
+      return;
+    }
+    this.scheduleHistoryPopoverClose();
+  }
+
+  /**
+   * Toggle (pin or dismiss) the floating Original Value popover on a modified saved-record field.
+   */
+  public ToggleOriginalValuePopover(event?: Event, triggerEl?: HTMLElement): void {
+    event?.stopPropagation();
+    if (!this.canShowOriginalValuePopover) {
+      this.closeOriginalValuePopover();
+      return;
+    }
+    if (this.ShowOriginalValuePopover && this._historyPopoverPinned) {
+      this.closeOriginalValuePopover();
+      return;
+    }
+    this._historyPopoverPinned = true;
+    this.cancelHistoryPopoverCloseTimer();
+    const anchor =
+      triggerEl ??
+      (event?.currentTarget instanceof HTMLElement ? event.currentTarget : this.findHistoryTriggerElement());
+    this.openOriginalValuePopover(anchor);
+  }
+
+  private openOriginalValuePopover(triggerEl: HTMLElement | null): void {
+    this.updateOriginalValuePopoverPosition(triggerEl);
+    this.ShowOriginalValuePopover = true;
+    this.startHistoryPopoverDismissListeners();
+    this.cdr.markForCheck();
+    this.portalHistoryPopoverToBody();
+  }
+
+  private closeOriginalValuePopover(): void {
+    this.cancelHistoryPopoverCloseTimer();
+    this.stopHistoryPopoverDismissListeners();
+    this._historyPopoverPinned = false;
+    if (
+      this._portaledHistoryPopoverEl &&
+      typeof document !== 'undefined' &&
+      this._portaledHistoryPopoverEl.parentElement === document.body
+    ) {
+      this.renderer.removeChild(document.body, this._portaledHistoryPopoverEl);
+    }
+    this._portaledHistoryPopoverEl = null;
+    if (this.ShowOriginalValuePopover) {
+      this.ShowOriginalValuePopover = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Relocate the fixed-position original-value popover to `document.body` while open so
+   * transformed overlay ancestors (`<mj-form-window>`, `<mj-slide-panel Mode="dialog">`)
+   * do not trap its containing block or clip it at the window boundary.
+   */
+  private portalHistoryPopoverToBody(): void {
+    if (typeof document === 'undefined' || !document.body) {
+      return;
+    }
+    if (this._portaledHistoryPopoverEl?.isConnected) {
+      return;
+    }
+    const tryPortal = (retriesLeft: number): void => {
+      if (this._destroyed || !this.ShowOriginalValuePopover) {
+        return;
+      }
+      const host = this.hostRef?.nativeElement;
+      if (!host) {
+        return;
+      }
+      const popover = host.querySelector('.mj-forms-field__history-popover') as HTMLElement | null;
+      if (popover) {
+        if (popover.parentElement !== document.body) {
+          this.renderer.appendChild(document.body, popover);
+        }
+        this._portaledHistoryPopoverEl = popover;
+      } else if (retriesLeft > 0) {
+        setTimeout(() => tryPortal(retriesLeft - 1), 0);
+      }
+    };
+    Promise.resolve().then(() => tryPortal(5));
+  }
+
+  private findHistoryTriggerElement(): HTMLElement | null {
+    return (this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-trigger') as HTMLElement | null) ?? null;
+  }
+
+  private updateOriginalValuePopoverPosition(triggerEl: HTMLElement | null): void {
+    const viewportWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024;
+    const viewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768;
+    const gap = MjFormFieldComponent.HISTORY_POPOVER_GAP_PX;
+    const margin = MjFormFieldComponent.HISTORY_POPOVER_VIEWPORT_MARGIN_PX;
+    const effectiveMaxWidth = Math.min(
+      MjFormFieldComponent.HISTORY_POPOVER_MAX_WIDTH_PX,
+      Math.max(160, viewportWidth - margin * 2)
+    );
+    const rect = triggerEl?.getBoundingClientRect() ?? { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+
+    const spaceBelow = viewportHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const openAbove =
+      spaceBelow < MjFormFieldComponent.HISTORY_POPOVER_ESTIMATED_HEIGHT_PX && spaceAbove > spaceBelow;
+    this.OriginalValuePopoverAbove = openAbove;
+
+    const maxLeft = Math.max(margin, viewportWidth - effectiveMaxWidth - margin);
+    const clampedLeft = Math.min(Math.max(rect.left, margin), maxLeft);
+
+    if (openAbove) {
+      this.OriginalValuePopoverStyle = {
+        position: 'fixed',
+        top: 'auto',
+        bottom: `${Math.max(margin, viewportHeight - rect.top + gap)}px`,
+        left: `${clampedLeft}px`,
+        'z-index': '10000'
+      };
+    } else {
+      this.OriginalValuePopoverStyle = {
+        position: 'fixed',
+        top: `${Math.max(margin, rect.bottom + gap)}px`,
+        bottom: 'auto',
+        left: `${clampedLeft}px`,
+        'z-index': '10000'
+      };
+    }
+  }
+
+  private scheduleHistoryPopoverClose(): void {
+    this.cancelHistoryPopoverCloseTimer();
+    this._historyPopoverCloseTimer = setTimeout(() => {
+      this._historyPopoverCloseTimer = null;
+      this.closeOriginalValuePopover();
+    }, MjFormFieldComponent.HISTORY_POPOVER_CLOSE_DELAY_MS);
+  }
+
+  private cancelHistoryPopoverCloseTimer(): void {
+    if (this._historyPopoverCloseTimer) {
+      clearTimeout(this._historyPopoverCloseTimer);
+      this._historyPopoverCloseTimer = null;
+    }
+  }
+
+  private startHistoryPopoverDismissListeners(): void {
+    this.stopHistoryPopoverDismissListeners();
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return;
+    }
+
+    const onScroll = (e: Event): void => {
+      const target = e.target as Node | null;
+      const popoverEl =
+        this._portaledHistoryPopoverEl ??
+        (this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-popover') as HTMLElement | null);
+      if (popoverEl && target && popoverEl.contains(target)) {
+        return;
+      }
+      this.closeOriginalValuePopover();
+    };
+    const onResize = (): void => {
+      this.closeOriginalValuePopover();
+    };
+    // Listen on window in capture phase so Escape is consumed before document-level
+    // dialog/window/slide-in Escape handlers close the parent overlay.
+    const onKeydown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && this.ShowOriginalValuePopover) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeOriginalValuePopover();
+      }
+    };
+    const onMouseDown = (e: Event): void => {
+      const target = e.target as Node | null;
+      if (!target) {
+        return;
+      }
+      if (this._portaledHistoryPopoverEl?.contains(target)) {
+        return;
+      }
+      const wrapEl = this.hostRef?.nativeElement?.querySelector('.mj-forms-field__history-wrap') as HTMLElement | null;
+      if (wrapEl?.contains(target)) {
+        return;
+      }
+      this.closeOriginalValuePopover();
+    };
+
+    document.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('keydown', onKeydown, true);
+    document.addEventListener('mousedown', onMouseDown, true);
+
+    this._historyPopoverDismissCleanup = () => {
+      document.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('keydown', onKeydown, true);
+      document.removeEventListener('mousedown', onMouseDown, true);
+    };
+  }
+
+  private stopHistoryPopoverDismissListeners(): void {
+    if (this._historyPopoverDismissCleanup) {
+      this._historyPopoverDismissCleanup();
+      this._historyPopoverDismissCleanup = null;
+    }
+  }
+
+  /**
+   * Restore this field's value back to its baseline `OldValue`, clearing its dirty state
+   * and notifying the form's field-edit coordinator.
+   */
+  public RestoreOriginalValue(event?: Event): void {
+    event?.stopPropagation();
+    event?.preventDefault();
+    const field = this.getEntityField();
+    if (!field) {
+      return;
+    }
+    const previousCurrentValue = this.Record?.Get ? this.Record.Get(this.FieldName) : field.Value;
+    const originalValue = field.OldValue;
+    if (typeof this.Record?.Set === 'function') {
+      this.Record.Set(this.FieldName, originalValue);
+    }
+    field.Value = originalValue;
+    this._fkInputText = null;
+    this._resolvedFKName = undefined;
+    this._resolvedFKValue = undefined;
+    this.closeOriginalValuePopover();
+    this.runFieldValidation();
+    this.ValueChange.emit({
+      FieldName: this.FieldName,
+      OldValue: previousCurrentValue,
+      NewValue: originalValue
+    });
+    this.fieldEdits?.Notify({ FieldName: this.FieldName });
+    this.sectionHost?.NotifyFieldChanged(this);
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Resolve an active conflict by keeping the user's local edit (`localEditedValue`) while
+   * ensuring the field's baseline `OldValue` matches the incoming server value.
+   */
+  public AcceptLocalConflictValue(event?: Event): void {
+    event?.stopPropagation();
+    const conflict = this.ActiveConflict;
+    if (!conflict) {
+      return;
+    }
+    const field = this.getEntityField();
+    const localValue = conflict.localEditedValue;
+    if (field) {
+      field.Value = conflict.incomingServerValue;
+      field.ResetOldValue?.();
+      field.Value = localValue;
+    }
+    if (typeof this.Record?.Set === 'function') {
+      this.Record.Set(this.FieldName, localValue);
+    }
+    this.ActiveConflict = null;
+    this.recordRefresh?.ResolveConflict(this.FieldName);
+    this.sectionHost?.NotifyFieldChanged(this);
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Resolve an active conflict by adopting the new server value (`incomingServerValue`),
+   * resetting the field's baseline `OldValue`, and notifying the field-edit coordinator.
+   */
+  public AcceptRemoteConflictValue(event?: Event): void {
+    event?.stopPropagation();
+    const conflict = this.ActiveConflict;
+    if (!conflict) {
+      return;
+    }
+    const previousLocal = conflict.localEditedValue;
+    const incomingVal = conflict.incomingServerValue;
+    const field = this.getEntityField();
+    if (typeof this.Record?.Set === 'function') {
+      this.Record.Set(this.FieldName, incomingVal);
+    }
+    if (field) {
+      field.Value = incomingVal;
+      field.ResetOldValue?.();
+    }
+    this._fkInputText = null;
+    this._resolvedFKName = undefined;
+    this._resolvedFKValue = undefined;
+    this.ActiveConflict = null;
+    this.runFieldValidation();
+    this.ValueChange.emit({
+      FieldName: this.FieldName,
+      OldValue: previousLocal,
+      NewValue: incomingVal
+    });
+    this.fieldEdits?.Notify({ FieldName: this.FieldName });
+    this.recordRefresh?.ResolveConflict(this.FieldName);
+    this.sectionHost?.NotifyFieldChanged(this);
+    this.cdr.markForCheck();
+  }
+
+  private getEntityField(): { Name: string; Value: unknown; OldValue: unknown; Dirty: boolean; ResetOldValue?: () => void } | undefined {
+    if (!this.Record || !this.FieldName) {
+      return undefined;
+    }
+    const recWithGetter = this.Record as BaseEntity & {
+      GetFieldByName?: (name: string) => { Name: string; Value: unknown; OldValue: unknown; Dirty: boolean; ResetOldValue?: () => void } | undefined;
+    };
+    if (typeof recWithGetter.GetFieldByName === 'function') {
+      const byMethod = recWithGetter.GetFieldByName(this.FieldName);
+      if (byMethod) {
+        return byMethod;
+      }
+    }
+    return this.Record.Fields?.find(
+      f => f.Name.trim().toLowerCase() === this.FieldName.trim().toLowerCase()
+    );
+  }
+
+  /**
+   * Whether this field is required (not nullable). A field an AutoNumber policy fills (#4001, the
+   * document numbering added in #6203) is not required on a new record: the number is assigned
+   * during Save(), and `BaseEntity.Validate()` already accepts it blank until then.
+   */
   get IsRequired(): boolean {
-    return this.FieldInfo?.AllowsNull === false;
+    if (this.FieldInfo?.AllowsNull !== false) return false;
+    return !this.IsAutoNumberedOnCreate;
+  }
+
+  /** True on a new (unsaved) record when an AutoNumber policy assigns this field during Save(). */
+  get IsAutoNumberedOnCreate(): boolean {
+    if (!this.Record || this.Record.IsSaved || !this.FieldName) return false;
+    return DocumentNumberingEngine.Instance.WillAutoPopulateOnCreate(this.Record.EntityInfo, this.FieldName);
   }
 
   /**
@@ -613,9 +1361,22 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     return claimed.includes(this.FieldName);
   }
 
+  /**
+   * Whether the field metadata is marked `Deprecated` or `Disabled`.
+   *
+   * Accessing a deprecated or disabled field via `BaseEntity.Get()` emits a runtime
+   * console warning (or throws for disabled fields), so `ShouldHideField` and the
+   * template short-circuit before reading `Value`.
+   */
+  get IsFieldDeprecatedOrDisabled(): boolean {
+    const status = this.FieldInfo?.Status;
+    return status === 'Deprecated' || status === 'Disabled';
+  }
+
   /** Whether this field should be hidden (empty in read-only mode) */
   get ShouldHideField(): boolean {
     if (this.IsClaimedByContribution) return true;
+    if (this.IsFieldDeprecatedOrDisabled) return true;
     // A read-denied field is always hidden. This must run before Value is touched: the
     // template's own @if guards rendering behind IsFieldReadableByUser, but programmatic
     // callers (MjCollapsiblePanelComponent.hasRenderableContent sweeps ShouldHideField to
@@ -624,7 +1385,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // denied collapse away instead of rendering an empty card.
     if (!this.IsFieldReadableByUser) return true;
     if (this.FormContext?.hiddenFieldNames?.includes(this.FieldName)) return true;
-    if (this.EditMode) return false;
+    if (this.HasTimeTravelDiff) return false;
+    if (this.FieldOpenCommentCount > 0) return false;
+    if (this.EditMode && !this.ActiveVersionPreview) return false;
     if (!this.HideWhenEmptyInReadOnlyMode) return false;
     if (this.FormContext?.showEmptyFields) return false;
     const val = this.Value;
@@ -641,14 +1404,108 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     return [];
   }
 
-  /** Whether this field has a related entity (foreign key) */
-  get HasRelatedEntity(): boolean {
-    const re = this.FieldInfo?.RelatedEntity;
-    return re != null && re.length > 0;
+  /**
+   * Whether this field is a polymorphic foreign key (configured via the hard metadata link
+   * `EntityField.EntityIDFieldName` pointing at a sibling column on the same entity that
+   * stores the target `EntityID` or entity name). Never falls back to field-name heuristics.
+   */
+  get IsPolymorphicFK(): boolean {
+    const entityIdField = this.FieldInfo?.EntityIDFieldName;
+    return typeof entityIdField === 'string' && entityIdField.trim().length > 0;
   }
 
   /**
-   * For FK fields, returns the human-readable name to display instead of the raw ID.
+   * Reads the raw value of the sibling `EntityIDFieldName` column on the bound record.
+   */
+  private get polymorphicEntityRefValue(): string | null {
+    const entityIdFieldName = this.FieldInfo?.EntityIDFieldName?.trim();
+    if (!entityIdFieldName || !this.Record) return null;
+    const snap = this.ActiveVersionPreview?.SnapshotValues ?? this.ActiveVersionPreview?.Snapshot;
+    const raw = snap && Object.prototype.hasOwnProperty.call(snap, entityIdFieldName)
+      ? snap[entityIdFieldName]
+      : this.Record.Get(entityIdFieldName);
+    if (raw == null) return null;
+    const str = String(raw).trim();
+    return str.length > 0 ? str : null;
+  }
+
+  /**
+   * Resolves the target `EntityInfo` for a polymorphic FK field using the sibling
+   * `EntityIDFieldName` value (supports both UUID `EntityID` and entity `Name`).
+   */
+  private resolvePolymorphicTargetEntityInfo(): EntityInfo | undefined {
+    const entityRef = this.polymorphicEntityRefValue;
+    if (!entityRef) return undefined;
+    const md = this.ProviderToUse;
+    if (!md) return undefined;
+    return md.EntityByID(entityRef) ?? md.EntityByName(entityRef);
+  }
+
+  /** Effective related entity name (static FK `RelatedEntity` or polymorphic target entity name). */
+  get EffectiveRelatedEntityName(): string | null {
+    const re = this.FieldInfo?.RelatedEntity;
+    if (re != null && re.trim().length > 0) return re;
+    return this.resolvePolymorphicTargetEntityInfo()?.Name ?? null;
+  }
+
+  /** Effective related entity icon for polymorphic FK link rendering. */
+  get EffectiveRelatedEntityIcon(): string | null {
+    const targetEntity = this.getRelatedEntityInfo();
+    return targetEntity?.Icon || null;
+  }
+
+  public CopiedRawID = false;
+  private copyRawIDTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Whether to show the subtle copy-ID button beside a resolved FK / polymorphic FK link. */
+  get ShowPolymorphicRawIDBadge(): boolean {
+    if (!this.HasRelatedEntity) return false;
+    const displayName = this.FKDisplayName;
+    const rawVal = this.FormatValue().trim();
+    return !!displayName && !!rawVal && displayName !== rawVal;
+  }
+
+  /** Compact display string for the raw polymorphic RecordID badge (e.g., `44FA6C…1E324C`). */
+  get CompactPolymorphicRawID(): string {
+    const rawVal = this.FormatValue().trim();
+    if (rawVal.length <= 16) return rawVal;
+    return `${rawVal.slice(0, 6)}…${rawVal.slice(-6)}`;
+  }
+
+  public OnCopyRawID(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const rawVal = this.FormatValue().trim();
+    if (!rawVal) return;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(rawVal);
+      }
+    } catch {
+      // Ignore clipboard errors in restricted environments
+    }
+    this.CopiedRawID = true;
+    this.cdr.markForCheck();
+    if (this.copyRawIDTimer) {
+      clearTimeout(this.copyRawIDTimer);
+    }
+    this.copyRawIDTimer = setTimeout(() => {
+      this.copyRawIDTimer = null;
+      this.CopiedRawID = false;
+      this.cdr.markForCheck();
+    }, 1500);
+  }
+
+  /** Whether this field has a related entity (static foreign key or resolved polymorphic foreign key) */
+  get HasRelatedEntity(): boolean {
+    const re = this.FieldInfo?.RelatedEntity;
+    if (re != null && re.length > 0) return true;
+    return this.IsPolymorphicFK && this.resolvePolymorphicTargetEntityInfo() != null;
+  }
+
+  /**
+   * For FK fields (including polymorphic FK fields via `EntityIDFieldName`), returns the
+   * human-readable name to display instead of the raw ID.
    *
    * Resolution order:
    * 1. If `RelatedEntityNameFieldMap` exists, read the name from the joined field on the record (sync).
@@ -671,8 +1528,28 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // right: that path reads the related record, which has its own permissions.
     const nameFieldMap = this.FieldInfo?.RelatedEntityNameFieldMap;
     if (nameFieldMap && this.Record.EntityInfo?.IsFieldReadableByUser(nameFieldMap, this.ProviderToUse?.CurrentUser)) {
-      const val = this.Record.Get(nameFieldMap);
-      if (val != null && val !== '') return String(val);
+      if (this.ActiveVersionPreview) {
+        const snap = this.ActiveVersionPreview.SnapshotValues ?? this.ActiveVersionPreview.Snapshot;
+        if (snap && Object.prototype.hasOwnProperty.call(snap, nameFieldMap)) {
+          const snapVal = snap[nameFieldMap];
+          if (snapVal != null && snapVal !== '') return String(snapVal);
+        } else if (!this.HasTimeTravelDiff) {
+          const val = this.Record.Get(nameFieldMap);
+          if (val != null && val !== '') return String(val);
+        }
+      } else {
+        const val = this.Record.Get(nameFieldMap);
+        if (val != null && val !== '') return String(val);
+      }
+    }
+
+    const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
+    const valueChanged = !this.sameFKValue(this._resolvedFKValue, fkValue) ||
+      (this.IsPolymorphicFK && !this.sameFKValue(this._resolvedFKEntityRef, currentEntityRef));
+
+    if (valueChanged) {
+      this._resolvedFKName = undefined;
+      this._fkNameLoading = false;
     }
 
     // Async fallback: resolved via GetEntityRecordName
@@ -686,11 +1563,18 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   }
 
   /**
-   * Whether this FK field should display the related entity name
-   * with a hyperlink instead of the raw ID value.
+   * Whether this FK field should display the related entity name (or polymorphic target link)
+   * with a hyperlink instead of plain text.
    */
   get IsFKWithNameField(): boolean {
-    return this.HasRelatedEntity && this.FKDisplayName != null;
+    if (!this.HasRelatedEntity) return false;
+    const displayName = this.FKDisplayName;
+    if (displayName != null) return true;
+    if (this.IsPolymorphicFK) {
+      const val = this.Value;
+      return val != null && String(val).trim().length > 0;
+    }
+    return false;
   }
 
   // ---- Async FK name resolution ----
@@ -701,12 +1585,28 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   /** Tracks which FK value we resolved so we can invalidate on record change */
   private _resolvedFKValue: unknown = undefined;
 
+  /** Tracks which polymorphic sibling EntityID value we resolved against */
+  private _resolvedFKEntityRef: string | null | undefined = undefined;
+
   /** Whether an async lookup is in flight */
   private _fkNameLoading = false;
 
+  /** Monotonic request sequence so out-of-order FK name completions never overwrite newer values */
+  private _fkResolveSeq = 0;
+
+  private sameFKValue(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (a == null && b == null) return true;
+    if (a == null || b == null) return false;
+    if (typeof a === 'string' && typeof b === 'string') {
+      return UUIDsEqual(a, b) || a.trim().toLowerCase() === b.trim().toLowerCase();
+    }
+    return String(a) === String(b);
+  }
+
   /**
-   * Asynchronously resolves the display name for an FK field that lacks
-   * a RelatedEntityNameFieldMap by calling Metadata.GetEntityRecordName.
+   * Asynchronously resolves the display name for an FK field (or polymorphic FK field)
+   * that lacks a RelatedEntityNameFieldMap by calling Metadata.GetEntityRecordName.
    */
   private resolveFKNameAsync(): void {
     if (this._fkNameLoading) return;
@@ -715,27 +1615,100 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     if (fkValue == null || fkValue === '') return;
 
     const fieldInfo = this.FieldInfo;
-    if (!fieldInfo?.RelatedEntity || !fieldInfo?.RelatedEntityFieldName) return;
+    if (!fieldInfo) return;
 
+    const relatedEntity = this.getRelatedEntityInfo();
+    const relatedEntityName = relatedEntity?.Name || fieldInfo.RelatedEntity;
+    if (!relatedEntityName) return;
+
+    let pk: CompositeKey;
+    if (this.IsPolymorphicFK) {
+      pk = CompositeKey.FromURLSegment(relatedEntity, String(fkValue));
+    } else {
+      const pkFieldName = fieldInfo.RelatedEntityFieldName || relatedEntity?.FirstPrimaryKey?.Name; // first-pk-ok: foreign-key target, single-column by design (polymorphic FKs take the FromURLSegment branch)
+      if (!pkFieldName) return;
+      pk = new CompositeKey([{
+        FieldName: pkFieldName,
+        Value: fkValue
+      }]);
+    }
+
+    const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
+    const seq = ++this._fkResolveSeq;
     this._fkNameLoading = true;
     this._resolvedFKValue = fkValue;
-
-    const pk = new CompositeKey([{
-      FieldName: fieldInfo.RelatedEntityFieldName,
-      Value: fkValue
-    }]);
+    this._resolvedFKEntityRef = currentEntityRef;
 
     const md = this.ProviderToUse;
-    md.GetEntityRecordName(fieldInfo.RelatedEntity, pk)
+    md.GetEntityRecordName(relatedEntityName, pk)
       .then(name => {
+        if (this._destroyed || seq !== this._fkResolveSeq) return;
         this._resolvedFKName = name || null;
         this._fkNameLoading = false;
         this.cdr.markForCheck();
+        Promise.resolve().then(() => {
+          if (!this._destroyed) {
+            this.cdr.detectChanges();
+          }
+        });
       })
       .catch(() => {
+        if (this._destroyed || seq !== this._fkResolveSeq) return;
         this._resolvedFKName = null;
         this._fkNameLoading = false;
       });
+  }
+
+  /**
+   * Called when the sibling `EntityIDFieldName` field is edited on the form.
+   * Re-scopes the polymorphic FK picker to the newly selected target entity.
+   */
+  private onPolymorphicSiblingEntityChanged(): void {
+    const newRef = this.polymorphicEntityRefValue;
+    const prevRef = this._lastPolymorphicEntityRef;
+    this._lastPolymorphicEntityRef = newRef;
+
+    this._fkColumnPlan = null;
+    this._fkStrategy = null;
+    this._fkStrategyIsRegistered = false;
+    this._fkPrefKey = null;
+    this._fkColWidths = {};
+    this._resolvedFKName = undefined;
+    this._resolvedFKValue = undefined;
+    this._resolvedFKEntityRef = undefined;
+    this._fkNameLoading = false;
+    this.FKSuggestions = [];
+    this._fkSuggestionsNatural = [];
+    this.FKGroups = [];
+    this.FKSearchableFields = [];
+    this.closeFKDropdown();
+
+    if (this.EditMode && prevRef !== undefined && prevRef !== newRef) {
+      this._fkInputText = null;
+      this.FKIsMatched = false;
+      if (this.Value != null && this.Value !== '') {
+        this.Value = null;
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Briefly illuminates this field when its value was updated by a remote/cross-tab save.
+   */
+  private triggerRemoteUpdateHighlight(): void {
+    if (this._remoteHighlightTimer) {
+      clearTimeout(this._remoteHighlightTimer);
+    }
+    this.IsRemotelyUpdated = true;
+    this.cdr.detectChanges();
+    this._remoteHighlightTimer = setTimeout(() => {
+      this._remoteHighlightTimer = null;
+      if (!this._destroyed) {
+        this.IsRemotelyUpdated = false;
+        this.cdr.detectChanges();
+      }
+    }, 2600);
   }
 
   // ============================================
@@ -793,6 +1766,12 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /** Rows requested from a lookup. */
   @Input() FKMaxRows = FK_DB_SEARCH_LIMIT;
+
+  /**
+   * Milliseconds a lookup may take before the dropdown shows an error with Retry. Zero or less
+   * waits indefinitely.
+   */
+  @Input() FKSearchTimeoutMs = FK_SEARCH_TIMEOUT_MS;
 
   /**
    * Opaque options handed to the resolved {@link FKLookupStrategy} — e.g.
@@ -966,6 +1945,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this.FKActiveIndex = -1;
     this.FKLoading = false;
     this.FKNoMatches = false;
+    this.FKSearchError = null;
     this._portaledDropdownEl = null;
     this.ShowValueListDropdown = false;
     this.ShowSelectDropdown = false;
@@ -1051,6 +2031,13 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /** True when a search completed with zero results (drives the "No matches" row). */
   FKNoMatches = false;
+
+  /**
+   * Set when the last lookup failed or timed out (drives the error row with Retry). Kept apart
+   * from {@link FKNoMatches}: "No matches" tells the user the record does not exist, which a
+   * failed request does not establish.
+   */
+  FKSearchError: string | null = null;
 
   /** Index of the keyboard-highlighted active suggestion (-1 = none). */
   FKActiveIndex = -1;
@@ -1159,13 +2146,18 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   }
 
   /**
-   * Resolves the related `EntityInfo` for this FK field via the instance provider
-   * (multi-provider safe — never the global `Metadata`).
+   * Resolves the related `EntityInfo` for this FK field (or polymorphic FK field)
+   * via the instance provider (multi-provider safe — never the global `Metadata`).
    */
   private getRelatedEntityInfo(): EntityInfo | undefined {
     const relatedName = this.FieldInfo?.RelatedEntity;
-    if (!relatedName) return undefined;
-    return this.ProviderToUse.EntityByName(relatedName);
+    if (relatedName && relatedName.trim().length > 0) {
+      return this.ProviderToUse.EntityByName(relatedName);
+    }
+    if (this.IsPolymorphicFK) {
+      return this.resolvePolymorphicTargetEntityInfo();
+    }
+    return undefined;
   }
 
   /**
@@ -1175,10 +2167,11 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    */
   private resolveStrategy(): FKLookupStrategy {
     if (!this._fkStrategy) {
+      const relatedName = this.getRelatedEntityInfo()?.Name ?? this.FieldInfo?.RelatedEntity ?? '';
       const registered = ResolveFKLookupStrategy(
         this.Record?.EntityInfo?.Name ?? '',
         this.FieldName,
-        this.FieldInfo?.RelatedEntity ?? ''
+        relatedName
       );
       this._fkStrategyIsRegistered = registered !== null;
       this._fkStrategy = registered ?? new DefaultFKLookupStrategy();
@@ -1247,7 +2240,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    * cannot honour it, and the answer must not depend on which engines a page happened to load.
    */
   private getCachedRecordsForRelatedEntity(): BaseEntity[] | null {
-    const relatedName = this.FieldInfo?.RelatedEntity;
+    const relatedName = this.getRelatedEntityInfo()?.Name ?? this.FieldInfo?.RelatedEntity;
     if (!relatedName || this.hasCustomStrategy() || this.hasFKScoping()) return null;
     const registry = BaseEngineRegistry.Instance;
     const records = registry.TryGetCachedRecords<BaseEntity>(relatedName, { unfilteredOnly: true });
@@ -1548,6 +2541,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this.FKHasIconColumn = (this.FKSelectedSuggestion?.Icon != null) || suggestions.some(s => s.Icon != null);
     this.FKSuggestions = this.sortSuggestions(suggestions);
     this.FKActiveIndex = this.FKSuggestions.length > 0 ? 0 : -1;
+    this.FKSearchError = null;
     this.FKNoMatches = suggestions.length === 0 && !this.FKSelectedSuggestion;
 
     // Show the dropdown for rows, a "no matches" state, or just the pinned selection.
@@ -2072,6 +3066,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this._fkInputText = suggestion.DisplayName;
     this.Value = suggestion.PrimaryKeyValue;
     this.FKIsMatched = true;
+    this._resolvedFKName = suggestion.DisplayName;
+    this._resolvedFKValue = suggestion.PrimaryKeyValue;
+    this._resolvedFKEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
     this.closeFKDropdown();
 
     // Update virtual name field for visual consistency after save
@@ -2123,7 +3120,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   OnFKCreateNew(event: MouseEvent): void {
     event.preventDefault(); // don't blur the input before we capture the query
     const plan = this.buildColumnPlan();
-    const relatedEntity = this.FieldInfo?.RelatedEntity;
+    const relatedEntity = this.getRelatedEntityInfo()?.Name || this.FieldInfo?.RelatedEntity;
     if (!plan || !relatedEntity) return;
 
     const query = this._fkQuery.trim();
@@ -2162,6 +3159,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this._fkInputText = name;
     this.Value = pk;
     this.FKIsMatched = true;
+    this._resolvedFKName = name;
+    this._resolvedFKValue = pk;
+    this._resolvedFKEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
     const nameFieldMap = this.FieldInfo?.RelatedEntityNameFieldMap;
     if (nameFieldMap) this.Record.Set(nameFieldMap, name);
     this.rememberPick(pk);
@@ -2197,6 +3197,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this.ShowFKDropdown = false;
     this.FKLoading = false;
     this.FKNoMatches = false;
+    this.FKSearchError = null;
     this.FKActiveIndex = -1;
     this.FKSelectedSuggestion = null;
     this._portaledDropdownEl = null;
@@ -2211,13 +3212,14 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
    */
   private async searchRelatedEntity(query: string): Promise<void> {
     const plan = this.buildColumnPlan();
-    const fieldInfo = this.FieldInfo;
-    if (!plan || !fieldInfo?.RelatedEntity) return;
+    const relatedEntity = this.getRelatedEntityInfo();
+    if (!plan || !relatedEntity) return;
 
     this._fkQuery = query;
     const seq = ++this._fkSearchSeq;
     this.FKLoading = true;
     this.FKNoMatches = false;
+    this.FKSearchError = null;
     this.ShowFKDropdown = true;
     if (this._lastFKInputEl) {
       this.updateDropdownPosition(this._lastFKInputEl);
@@ -2229,37 +3231,17 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     const context = this.buildLookupContext(plan, query);
     if (!context) { this.FKLoading = false; return; }
 
-    const strategy = this.resolveStrategy();
-
-    // Everything from here to the results is third-party code: this seam exists so an app can
-    // supply its own lookup. A strategy that throws must not leave the field spinning forever on
-    // an unhandled rejection, so contain it, say so, and fall back to MJ's own rows.
-    let groups: FKLookupGroup[];
-    let recent: FKLookupRow[];
-    try {
-      this.FKScopeLabels = strategy.ScopeLabels(context);
-
-      // Recent picks only make sense on the browse list; once the user types, what they typed is
-      // the better signal than what they picked last week.
-      [groups, recent] = await Promise.all([
-        strategy.Lookup(context),
-        query.trim() ? Promise.resolve<FKLookupRow[]>([]) : this.loadRecentPicks(context),
-      ]);
-    } catch (err) {
-      // Stale: a newer keystroke fired, or the panel was dismissed while this was in flight.
-      if (seq !== this._fkSearchSeq) return;
-      LogError(
-        `FK lookup strategy failed for ${this.Record?.EntityInfo?.Name ?? '?'}.${this.FieldName}: ` +
-          `${err instanceof Error ? err.message : String(err)}`
-      );
-      [groups, recent] = [await this.fallbackLookup(context), []];
-      this.FKScopeLabels = null;
-    }
+    const outcome = await this.runLookup(context, query, seq);
 
     // Stale: a newer keystroke fired, or the panel was dismissed while this was in flight. A
     // dismissed panel stays dismissed — this result must not reopen it.
-    if (seq !== this._fkSearchSeq) return;
+    if (!outcome || seq !== this._fkSearchSeq) return;
     this.FKLoading = false;
+    if ('Failure' in outcome) {
+      this.showFKSearchFailure(outcome.Failure);
+      return;
+    }
+    const { Groups: groups, Recent: recent } = outcome;
 
     // A recent pick the strategy also returned renders once, in the strategy's group.
     const pkOf = (r: FKLookupRow): string => String(r.Values[plan.PkFieldName] ?? '').toLowerCase();
@@ -2279,17 +3261,80 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   }
 
   /**
+   * Run the resolved strategy under the field's timeout. Everything inside is third-party code:
+   * the seam exists so an app can supply its own lookup. A registered strategy that throws falls
+   * back to MJ's own rows; a timeout, or a failure of MJ's own lookup, becomes the error row.
+   * Null when a newer lookup superseded this one before it failed.
+   */
+  private async runLookup(context: FKLookupContext, query: string, seq: number): Promise<FKLookupOutcome | null> {
+    const strategy = this.resolveStrategy();
+    try {
+      this.FKScopeLabels = strategy.ScopeLabels(context);
+      // Recent picks only make sense on the browse list; once the user types, what they typed is
+      // the better signal than what they picked last week.
+      const [groups, recent] = await WithFKSearchTimeout(
+        Promise.all([
+          strategy.Lookup(context),
+          query.trim() ? Promise.resolve<FKLookupRow[]>([]) : this.loadRecentPicks(context),
+        ]),
+        this.FKSearchTimeoutMs
+      );
+      return { Groups: groups, Recent: recent };
+    } catch (err) {
+      if (seq !== this._fkSearchSeq) return null;
+      LogError(
+        `FK lookup failed for ${this.Record?.EntityInfo?.Name ?? '?'}.${this.FieldName}: ` +
+          `${err instanceof Error ? err.message : String(err)}`
+      );
+      if (err instanceof FKSearchTimeoutError || !this.hasCustomStrategy()) {
+        return { Failure: this.describeFKSearchFailure(err) };
+      }
+      this.FKScopeLabels = null;
+      return this.fallbackLookup(context);
+    }
+  }
+
+  /** The error row's text: a timeout says so, anything else is a plain failure. */
+  private describeFKSearchFailure(err: unknown): string {
+    return err instanceof FKSearchTimeoutError ? 'The search took too long.' : 'The search failed.';
+  }
+
+  /** Replace the dropdown's rows with the error row. The pinned current selection stays. */
+  private showFKSearchFailure(message: string): void {
+    this.FKSuggestions = [];
+    this.FKGroups = [];
+    this.FKNoMatches = false;
+    this.FKActiveIndex = -1;
+    this.FKSearchError = message;
+    this.ShowFKDropdown = true;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Re-run the query that failed. `mousedown` with `preventDefault`, like the clear button, so
+   * the input keeps focus and the blur grace period never closes the panel under the click.
+   */
+  OnFKRetryClick(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.cancelPendingFKBlur();
+    void this.searchRelatedEntity(this._fkQuery);
+  }
+
+  /**
    * MJ's own rows, used when a registered strategy threw. Contained in turn: if the default
    * cannot answer either, the dropdown shows "no matches" rather than propagating.
    */
-  private async fallbackLookup(context: FKLookupContext): Promise<FKLookupGroup[]> {
+  private async fallbackLookup(context: FKLookupContext): Promise<FKLookupOutcome> {
     try {
-      return await new DefaultFKLookupStrategy().Lookup(context);
+      const groups = await WithFKSearchTimeout(new DefaultFKLookupStrategy().Lookup(context), this.FKSearchTimeoutMs);
+      return { Groups: groups, Recent: [] };
     } catch (err) {
       LogError(`Default FK lookup also failed for ${this.FieldName}: ${err instanceof Error ? err.message : String(err)}`);
-      return [];
+      return { Failure: this.describeFKSearchFailure(err) };
     }
   }
+
 
   /**
    * Hydrate the user's last picks for this field into rows. Run through the related entity's
@@ -2592,6 +3637,118 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this.Value = value;
   }
 
+  /** Backing snapshot for {@link HtmlEditorMode}; null until first computed for the session. */
+  private _htmlEditorMode: HtmlEditorMode | null = null;
+
+  /** Stable engine config for `<mj-html-editor>`: uses the `'email'` load profile so stored
+   *  Outlook/template markup (`<!--[if mso]>`, `<o:p>`, `<style>`, `target="_blank"`) survives. */
+  readonly HtmlEditorConfig: HtmlEditorConfig = { SanitizeProfile: 'email' };
+
+  /** The Visual / Source options for `<mj-view-toggle>`. */
+  readonly HtmlEditorModeOptions: ViewToggleOption[] = [
+    { key: 'visual', icon: 'fa-solid fa-eye', label: 'Visual', title: 'Edit visually' },
+    { key: 'source', icon: 'fa-solid fa-code', label: 'Source', title: 'Edit the HTML source' },
+  ];
+
+  /**
+   * Visual or Source for an HTML field, snapshotted when edit mode is entered like
+   * {@link EditRichTextMode}. Opens in Visual by default only for fields explicitly declared
+   * `ExtendedType = 'HTML'` whose value is a body fragment without embedded `<style>` blocks
+   * or template delimiters (`{{`, `{%`, `{#`). Whole documents, `<style>`-bearing or
+   * template-bearing fragments, and auto-detected long-text fields open in Source by default
+   * so opening or editing never silently rewrites markup. Users can still toggle either way.
+   */
+  get HtmlEditorMode(): HtmlEditorMode {
+    if (this._htmlEditorMode === null) {
+      const isExplicitHtml = this.FieldInfo?.ExtendedType === 'HTML';
+      this._htmlEditorMode =
+        !isExplicitHtml || SOURCE_DEFAULT_HTML_PATTERN.test(this.FormatValue())
+          ? 'source'
+          : 'visual';
+    }
+    return this._htmlEditorMode;
+  }
+
+  SetHtmlEditorMode(mode: string): void {
+    if (mode !== 'visual' && mode !== 'source') return;
+    if (this._htmlEditorMode === mode) return;
+    this.imageUploadError = null;
+    this._htmlEditorMode = mode;
+    this.cdr.markForCheck();
+  }
+
+  /** Handle content changes from the WYSIWYG editor. Programmatic writes are not edits. */
+  OnHtmlEditorChange(event: HtmlEditorContentChangeEvent): void {
+    if (!event.IsUserChange) return;
+    this.imageUploadError = null;
+    this.Value = event.Html;
+  }
+
+  /**
+   * Handle an image pasted into `<mj-html-editor>`: validate MIME type, cap against the field's
+   * remaining character budget via `MaxStoredImageChars`, compress to fit when needed, and
+   * insert into the editor engine — reusing the same guardrails as the Image field branch.
+   */
+  async OnHtmlEditorPasteImage(
+    event: HtmlEditorPasteImageEvent,
+    editor: HtmlEditorComponent,
+  ): Promise<void> {
+    const file = event.File;
+    this.imageUploadError = null;
+    if (!file) return;
+
+    const allowed = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/svg+xml']);
+    if (file.type && !allowed.has(file.type)) {
+      this.imageUploadError = 'That file is not a supported image type (PNG, JPEG, GIF, WebP, or SVG).';
+      this.markTouched();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const absoluteReadCap = 8 * 1024 * 1024;
+    if (file.size > absoluteReadCap) {
+      this.imageUploadError = `File is too large to read (max ${FormatByteSize(absoluteReadCap)}).`;
+      this.markTouched();
+      this.cdr.markForCheck();
+      return;
+    }
+
+    try {
+      const fieldCap = MaxStoredImageChars(this.FieldInfo?.MaxLength ?? 0);
+      const remainingBudget = fieldCap - this.FormatValue().length;
+      if (remainingBudget <= 0) {
+        this.imageUploadError = `Image is too large for this field (max ${this.ImageMaxSizeLabel}). Try a smaller file or paste an image URL.`;
+        this.markTouched();
+        this.cdr.markForCheck();
+        return;
+      }
+      const dataUri = await this.readFileAsDataUri(file);
+      if (!IsInlineImageDataUri(dataUri)) {
+        this.imageUploadError = 'That file is not a supported image type (PNG, JPEG, GIF, WebP, or SVG).';
+        this.markTouched();
+        this.cdr.markForCheck();
+        return;
+      }
+      if (dataUri.length <= remainingBudget) {
+        editor.Engine?.InsertImage(dataUri, file.name);
+        this.cdr.markForCheck();
+        return;
+      }
+      const compressed = await this.compressImageDataUriToFit(dataUri, remainingBudget);
+      if (compressed) {
+        editor.Engine?.InsertImage(compressed, file.name);
+        this.cdr.markForCheck();
+        return;
+      }
+      this.imageUploadError = `Image is too large for this field (max ${this.ImageMaxSizeLabel}). Try a smaller file or paste an image URL.`;
+      this.markTouched();
+    } catch {
+      this.imageUploadError = 'Could not read that image.';
+      this.markTouched();
+    }
+    this.cdr.markForCheck();
+  }
+
   /** Format a value for display */
   /**
    * Whether this field holds a DATE with no time, as opposed to a timestamp.
@@ -2607,7 +3764,9 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   FormatValue(): string {
     const val = this.Value;
-    if (val === null || val === undefined) return '';
+    if (val === null || val === undefined || val === '') {
+      return this.HasTimeTravelDiff ? '(Empty in this version)' : '';
+    }
     if (val instanceof Date) {
       /**
        * A DATE-ONLY VALUE IS NOT AN INSTANT, AND toLocaleString() TREATS IT AS ONE.
@@ -2617,7 +3776,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
        * Greenwich: a stored 2026-11-20 rendered as `11/19/2026, 7:00:00 PM` in America/New_York,
        * and 2026-01-01 rendered as `12/31/2025` — the wrong YEAR.
        *
-       * The edit path does not have this bug: `DateInputValue` uses `toISOString()`, which is UTC.
+       * The edit path does not have this bug: for a date-only field `DateInputValue` uses
+       * `toISOString()`, which is UTC.
        * So the two modes DISAGREED — a rep opened a record and saw 19 November, clicked Edit and
        * saw the 20th, on the same field, with no invalid data anywhere. Read mode was simply wrong.
        *
@@ -2668,6 +3828,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this.FKActiveIndex = -1;
         this.FKLoading = false;
         this.FKNoMatches = false;
+        this.FKSearchError = null;
         this.FKColumnHeaders = [];
         this.FKColumnFields = [];
         this.FKSortField = null;
@@ -2690,6 +3851,8 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this.FKScope = 'primary';
         this._resolvedFKName = undefined;
         this._resolvedFKValue = undefined;
+        this._resolvedFKEntityRef = undefined;
+        this._lastPolymorphicEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : undefined;
         this._fkNameLoading = false;
         // Reset validation state for new record
         this._touched = false;
@@ -2698,15 +3861,21 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
         this._detectCacheValue = null;
         this._detectCacheResult = 'plain';
         this._editRichTextMode = null;
+        this._htmlEditorMode = null;
+        this.closeOriginalValuePopover();
       }
       // Reset validation state when exiting edit mode
       if (changes['EditMode'] && !this.EditMode) {
         this._touched = false;
         this._fieldErrors = [];
+        this.closeOriginalValuePopover();
+        this.AutoMergedPreviousValue = undefined;
+        this.ActiveConflict = null;
       }
       // Re-snapshot the edit-mode rendering decision whenever edit mode toggles
       if (changes['EditMode']) {
         this._editRichTextMode = null;
+        this._htmlEditorMode = null;
       }
       this.cdr.markForCheck();
     }
@@ -2714,6 +3883,16 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   ngOnDestroy(): void {
     this._destroyed = true;
+    for (const sub of this._coordinatorSubs) {
+      sub.unsubscribe();
+    }
+    this._coordinatorSubs = [];
+    if (this._remoteHighlightTimer) {
+      clearTimeout(this._remoteHighlightTimer);
+      this._remoteHighlightTimer = null;
+    }
+    this.clearHoverPreviewTimers();
+    this.closeOriginalValuePopover();
     this.sectionHost?.UnregisterField(this);
     // Retire the sequence too, not just the debounce: a lookup still in flight would otherwise
     // land on a destroyed component, reopen the panel and re-arm document listeners with no
@@ -2734,29 +3913,123 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
   // ---- Navigation Handlers ----
 
   /**
-   * Handle click on a record FK link in read-only mode.
+   * Handle click on a record FK link (or polymorphic FK link) in read-only mode.
    */
   OnRecordLinkClick(event: MouseEvent): void {
     event.preventDefault();
     event.stopPropagation();
 
-    if (!this.FieldInfo || !this.Record) return;
-    const relatedEntityName = this.FieldInfo.RelatedEntity;
-    if (!relatedEntityName) return;
-
-    const fkValue = this.Value;
-    if (!fkValue) return;
-
-    // Build a CompositeKey for the FK target record using the related entity's PK field
-    const relatedFieldName = this.FieldInfo.RelatedEntityFieldName || 'ID';
-    const targetKey = new CompositeKey([new KeyValuePair(relatedFieldName, fkValue)]);
+    const target = ResolveRecordLinkTarget({
+      Record: this.Record,
+      FieldName: this.FieldName,
+      Provider: this.ProviderToUse
+    });
+    if (!target) return;
 
     this.Navigate.emit({
       Kind: 'record',
-      EntityName: relatedEntityName,
-      PrimaryKey: targetKey,
+      EntityName: target.EntityName,
+      PrimaryKey: target.PrimaryKey,
       OpenInNewTab: event.ctrlKey || event.metaKey
     });
+  }
+
+  /**
+   * Propagate inline Quick Edit updates from the linked record preview popover back onto this field's
+   * resolved display name and companion virtual name field on `this.Record`.
+   */
+  public OnLinkedRecordQuickEdited(event: RecordPreviewUpdatedEvent): void {
+    const target = ResolveRecordLinkTarget({
+      Record: this.Record,
+      FieldName: this.FieldName,
+      Provider: this.ProviderToUse
+    });
+    const updatedName = ApplyQuickEditToHostRecord(this.Record, target, event.UpdatedFields);
+    if (updatedName) {
+      this._resolvedFKName = updatedName;
+    }
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Open the `<mj-record-preview-popover>` hover card via the shared `MjRecordPreviewPopoverService`.
+   */
+  public OnFKLinkMouseEnter(event: MouseEvent): void {
+    if (!this.RecordLinksEnabled || !this.FieldInfo || !this.Record) return;
+    const anchorEl = event.currentTarget as HTMLElement | null;
+    if (!anchorEl) return;
+
+    const target = ResolveRecordLinkTarget({
+      Record: this.Record,
+      FieldName: this.FieldName,
+      DisplayName: this.FKDisplayName || this.FormatValue(),
+      Provider: this.ProviderToUse
+    });
+    if (!target) return;
+
+    const r = anchorEl.getBoundingClientRect();
+    this.FKHoverAnchorRect = {
+      top: r.top,
+      bottom: r.bottom,
+      left: r.left,
+      right: r.right,
+      width: r.width,
+      height: r.height
+    };
+    this.FKHoverTargetKey = target.PrimaryKey;
+    this.ShowFKHoverPreview = true;
+
+    this.previewPopoverService?.RequestOpen({
+      SourceID: `form-field-${this.FieldName}`,
+      EntityName: target.EntityName,
+      PrimaryKey: target.PrimaryKey,
+      RecordID: target.RecordID,
+      DisplayName: target.DisplayName || this.FKDisplayName || this.FormatValue(),
+      AnchorElement: anchorEl,
+      AnchorRect: this.FKHoverAnchorRect,
+      Provider: this.ProviderToUse,
+      OnNavigate: (navEvent: FormNavigationEvent) => this.OnPreviewCardNavigate(navEvent),
+      OnRecordUpdated: (updatedEvent: RecordPreviewUpdatedEvent) => this.OnLinkedRecordQuickEdited(updatedEvent)
+    });
+  }
+
+  /**
+   * Schedule closing the FK hover preview popover when the pointer leaves the link.
+   */
+  public OnFKLinkMouseLeave(): void {
+    this.ShowFKHoverPreview = false;
+    this.previewPopoverService?.RequestClose(`form-field-${this.FieldName}`);
+  }
+
+  /** Keep the hover preview card open while the pointer is inside the card. */
+  public OnPreviewCardMouseEnter(): void {
+    this.clearHoverPreviewTimers();
+  }
+
+  /** Close the hover preview card when the pointer leaves the card. */
+  public OnPreviewCardMouseLeave(): void {
+    this.OnFKLinkMouseLeave();
+  }
+
+  /** Forward navigation from the hover preview card and close it. */
+  public OnPreviewCardNavigate(navEvent: FormNavigationEvent): void {
+    this.clearHoverPreviewTimers();
+    this.ShowFKHoverPreview = false;
+    this.previewPopoverService?.CloseImmediately(`form-field-${this.FieldName}`);
+    this.Navigate.emit(navEvent);
+    this.cdr.markForCheck();
+  }
+
+  private clearHoverPreviewTimers(): void {
+    if (this._hoverPreviewOpenTimer) {
+      clearTimeout(this._hoverPreviewOpenTimer);
+      this._hoverPreviewOpenTimer = null;
+    }
+    if (this._hoverPreviewCloseTimer) {
+      clearTimeout(this._hoverPreviewCloseTimer);
+      this._hoverPreviewCloseTimer = null;
+    }
+    this.previewPopoverService?.CloseImmediately(`form-field-${this.FieldName}`);
   }
 
   /**
@@ -2936,10 +4209,40 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Handle value change from a date input.
+   *
+   * The picker hands back a bare `YYYY-MM-DD`, and what that day MEANS depends on the column.
+   *
+   * A `date` column is a calendar day stored as UTC midnight, so `new Date('YYYY-MM-DD')` (which
+   * the spec parses as UTC) is exactly right for it.
+   *
+   * A `datetime` / `datetimeoffset` is an instant, and read mode shows it in the reader's local
+   * zone. Parsing the picked day as UTC midnight there stores an instant that is still the
+   * PREVIOUS local day for everyone west of Greenwich: a rep picks 26 November, saves, and reads
+   * `Nov 25, 7:00 PM`. So a timestamp takes the picked day in LOCAL time, and keeps the time of
+   * day it already had, because a control that cannot show the time has no business erasing it.
    */
   OnDateChange(event: Event): void {
     const input = event.target as HTMLInputElement;
-    this.Value = input.value ? new Date(input.value) : null;
+    if (!input.value) {
+      this.Value = null;
+      return;
+    }
+    this.Value = this.isDateOnlyField ? new Date(input.value) : this.localTimestampForPickedDay(input.value);
+  }
+
+  /**
+   * The instant a timestamp field should hold after the user picks `day` (`YYYY-MM-DD`): that day
+   * in the browser's zone, at the field's current local time of day, or local midnight when the
+   * field is empty or unreadable.
+   */
+  private localTimestampForPickedDay(day: string): Date {
+    const [year, month, dayOfMonth] = day.split('-').map(Number);
+    const current = this.Value;
+    const prior = current instanceof Date && !isNaN(current.getTime()) ? current : null;
+    const picked = prior ? new Date(prior.getTime()) : new Date(2000, 0, 1, 0, 0, 0, 0);
+    // setFullYear, not the Date constructor: the constructor maps years 0-99 onto 1900-1999.
+    picked.setFullYear(year, month - 1, dayOfMonth);
+    return picked;
   }
 
   /**
@@ -2952,13 +4255,19 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /**
    * Get date value formatted for HTML date input.
+   *
+   * The day shown must be the day read mode shows, or Edit appears to change the value by itself:
+   * a `date` column's day is its UTC day, and a timestamp's day is the reader's local day (see
+   * `FormatValue` and `OnDateChange`).
    */
   get DateInputValue(): string {
     const val = this.Value;
     if (!val) return '';
     const date = val instanceof Date ? val : new Date(String(val));
     if (isNaN(date.getTime())) return '';
-    return date.toISOString().split('T')[0];
+    if (this.isDateOnlyField) return date.toISOString().split('T')[0];
+    const pad = (n: number, width = 2): string => String(n).padStart(width, '0');
+    return `${pad(date.getFullYear(), 4)}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
   }
 
   /**

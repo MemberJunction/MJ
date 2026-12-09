@@ -1,0 +1,17 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_EXTENDS$",
+        "$TURBO_ROOT$/migrations/**",
+        "$TURBO_ROOT$/SQL Scripts/MJ_BASE_BEFORE_SQL.sql",
+        "$TURBO_ROOT$/metadata/row-level-security-filters/**",
+        "$TURBO_ROOT$/metadata/entity-permissions/**"
+      ]
+    }
+  }
+}

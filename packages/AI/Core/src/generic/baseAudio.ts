@@ -6,6 +6,48 @@ import type { BaseSpeechToText } from "./baseSpeechToText";
 import type { BaseTextToSpeech } from "./baseTextToSpeech";
 
 /**
+ * Word-level timing emitted inside a diarized or timestamped {@link SpeechTranscriptSegment}.
+ */
+export interface SpeechTranscriptWord {
+    /** Transcribed token text. */
+    Word: string;
+    /** Start offset in milliseconds from the beginning of the audio. */
+    StartMs: number;
+    /** End offset in milliseconds from the beginning of the audio. */
+    EndMs: number;
+    /** Optional word-level recognition confidence in `[0, 1]`. */
+    Confidence?: number;
+}
+
+/**
+ * One speaker-attributed, time-bounded utterance produced by {@link BaseSpeechToText}.
+ */
+export interface SpeechTranscriptSegment {
+    /** Start offset in milliseconds from the beginning of the audio. */
+    StartMs: number;
+    /** End offset in milliseconds from the beginning of the audio (`>= StartMs`). */
+    EndMs: number;
+    /** Stable machine speaker key emitted by diarization (e.g. `SPEAKER_00`, `SPEAKER_01`). */
+    SpeakerKey?: string;
+    /** Human-readable speaker display label when known. */
+    SpeakerLabel?: string;
+    /** Utterance text. */
+    Text: string;
+    /** Optional segment confidence in `[0, 1]`. */
+    Confidence?: number;
+    /** Optional word-level timings within this segment. */
+    Words?: SpeechTranscriptWord[];
+    /** Whether this utterance is finalized (defaults to `true` for batch STT). */
+    IsFinal?: boolean;
+}
+
+/** Speaker attribution strategy reported by a speech-to-text driver. */
+export type SpeechDiarizationMethod = 'CloudDiarization' | 'LocalDiarization' | 'None';
+
+/** Execution location reported by a speech-to-text driver (`Local` for on-host/loopback inference, `Cloud` for remote APIs). */
+export type SpeechExecutionLocation = 'Local' | 'Cloud';
+
+/**
  * One piece of a transcription: the text, plus the audio duration the provider reported for it.
  *
  * `durationSeconds` is the billable quantity for per-minute/per-hour transcription pricing. It is
@@ -15,6 +57,7 @@ import type { BaseTextToSpeech } from "./baseTextToSpeech";
 export type TranscriptionPiece = {
     text: string;
     durationSeconds?: number;
+    segments?: SpeechTranscriptSegment[];
 };
 
 /**
@@ -52,7 +95,9 @@ export abstract class BaseAudioGenerator extends BaseModel implements BaseTextTo
      * @param splitTargetBytes Target piece size, below the ceiling to leave room for multipart framing
      * @param splitter Splitter to use for oversized audio; may be null, in which case oversized audio fails
      * @param providerLabel Provider name, used in the size-limit error messages
-     * @param transcribeOne Transcribes a single piece already known to be within the ceiling
+     * @param transcribeOne Transcribes a single piece already known to be within the ceiling, and is
+     * handed `cancellationToken` to forward to its request
+     * @param cancellationToken Cancels the transcription: no further piece is sent once it aborts
      */
     protected async TranscribeWithSplitting(
         audio: Buffer,
@@ -60,10 +105,122 @@ export abstract class BaseAudioGenerator extends BaseModel implements BaseTextTo
         splitTargetBytes: number,
         splitter: AudioSplitter | null,
         providerLabel: string,
-        transcribeOne: (piece: Buffer) => Promise<TranscriptionPiece>
+        transcribeOne: (piece: Buffer, cancellationToken?: AbortSignal) => Promise<TranscriptionPiece>,
+        cancellationToken?: AbortSignal
     ): Promise<TranscriptionPiece> {
-        return TranscribeAudioWithSplitting(audio, maxUploadBytes, splitTargetBytes, splitter, providerLabel, transcribeOne);
+        return TranscribeAudioWithSplitting(audio, maxUploadBytes, splitTargetBytes, splitter, providerLabel, transcribeOne, cancellationToken);
     }
+}
+
+/**
+ * Character-level timing alignment returned by a text-to-speech provider when
+ * `TextToSpeechParams.IncludeTimestamps` is requested and supported by the driver.
+ *
+ * All three arrays are parallel and indexed by character position:
+ * `Characters[i]` is spoken from `StartSeconds[i]` to `EndSeconds[i]`.
+ */
+export interface SpeechAlignment {
+    /** Characters in the synthesized text, in spoken order. */
+    Characters: string[];
+    /** Start timestamp (in seconds from clip start) for each entry in `Characters`. */
+    StartSeconds: number[];
+    /** End timestamp (in seconds from clip start) for each entry in `Characters`. */
+    EndSeconds: number[];
+}
+
+/**
+ * Word-level timing derived from character-level {@link SpeechAlignment}.
+ */
+export interface WordTiming {
+    /** Non-whitespace token (with adjacent punctuation preserved). */
+    Word: string;
+    /** Start time in seconds of the first character in `Word`. */
+    StartSeconds: number;
+    /** End time in seconds of the last character in `Word`. */
+    EndSeconds: number;
+}
+
+/**
+ * Aggregates character-level {@link SpeechAlignment} into word-level timings.
+ *
+ * A "word" is defined as a contiguous run of non-whitespace characters (`!/^\s+$/`),
+ * so punctuation attached to a token remains part of that word (for example, `"Hello,"`
+ * or `"world!"`). Any whitespace entry (`' '`, `'\t'`, `'\n'`, `'\r'`, etc.) acts as a
+ * word boundary and is not emitted as a token.
+ *
+ * Edge cases:
+ * - Null, undefined, or empty `Characters` returns `[]`.
+ * - Leading, trailing, or consecutive whitespace characters are skipped cleanly.
+ * - Mismatched array lengths (`Characters.length !== StartSeconds.length` or
+ *   `Characters.length !== EndSeconds.length`) return `[]` rather than throwing or
+ *   emitting partial timings.
+ *
+ * @param alignment Character-level alignment from `SpeechResult.Alignment`
+ * @returns Ordered word timings with start and end seconds
+ */
+export function DeriveWordTimings(alignment: SpeechAlignment | null | undefined): WordTiming[] {
+    if (
+        !alignment ||
+        !Array.isArray(alignment.Characters) ||
+        !Array.isArray(alignment.StartSeconds) ||
+        !Array.isArray(alignment.EndSeconds)
+    ) {
+        return [];
+    }
+
+    const { Characters, StartSeconds, EndSeconds } = alignment;
+    if (
+        Characters.length === 0 ||
+        Characters.length !== StartSeconds.length ||
+        Characters.length !== EndSeconds.length
+    ) {
+        return [];
+    }
+
+    const words: WordTiming[] = [];
+    let currentWord = '';
+    let currentStart = 0;
+    let currentEnd = 0;
+    let inWord = false;
+
+    for (let i = 0; i < Characters.length; i++) {
+        const ch = Characters[i];
+        const start = StartSeconds[i];
+        const end = EndSeconds[i];
+
+        if (ch.length === 0 || /^\s+$/.test(ch)) {
+            if (inWord) {
+                words.push({
+                    Word: currentWord,
+                    StartSeconds: currentStart,
+                    EndSeconds: currentEnd,
+                });
+                currentWord = '';
+                inWord = false;
+            }
+            continue;
+        }
+
+        if (!inWord) {
+            inWord = true;
+            currentWord = ch;
+            currentStart = start;
+            currentEnd = end;
+        } else {
+            currentWord += ch;
+            currentEnd = end;
+        }
+    }
+
+    if (inWord) {
+        words.push({
+            Word: currentWord,
+            StartSeconds: currentStart,
+            EndSeconds: currentEnd,
+        });
+    }
+
+    return words;
 }
 
 /**
@@ -104,6 +261,38 @@ export class SpeechResult {
      * `errorMessage`.
      */
     errorInfo?: AIErrorInfo;  // case-violation-ok-legacy-back-compat: named as BaseResult.errorInfo, which the failover loop reads
+
+    /**
+     * Optional character-level timestamp alignment for synthesized speech when
+     * `TextToSpeechParams.IncludeTimestamps` was set and the driver supports alignment.
+     * Drivers that do not support timestamp alignment leave this `undefined`.
+     */
+    Alignment?: SpeechAlignment;
+
+    /**
+     * Optional speaker-attributed, timestamped transcript segments returned by
+     * `BaseSpeechToText.SpeechToText` when the driver returns structured segments or
+     * diarization (`SpeechToTextParams.Diarize`).
+     */
+    Segments?: SpeechTranscriptSegment[];
+
+    /**
+     * Speaker attribution strategy applied by the driver (`CloudDiarization`, `LocalDiarization`, or `None`).
+     */
+    DiarizationMethod?: SpeechDiarizationMethod;
+
+    /**
+     * Execution locality reported by the speech-to-text driver (`'Local'` for loopback/local inference
+     * such as `LocalWhisperSpeechToText`, or `'Cloud'` for remote cloud APIs).
+     */
+    ExecutionLocation?: SpeechExecutionLocation;
+
+    /**
+     * Optional audio duration in seconds reported by the speech-to-text driver.
+     * Populated by token-billed multimodal STT drivers (such as `GeminiSpeechToText`) whose
+     * {@link usage} carries token counts rather than `ModelUsage.ForMedia('Seconds', ...)`.
+     */
+    DurationSeconds?: number;
 }
 
 export class SpeechToTextParams extends BaseParams {
@@ -141,6 +330,25 @@ export class SpeechToTextParams extends BaseParams {
      * would otherwise mis-transcribe. Should be in the same language as the audio.
      */
     prompt?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
+
+    /**
+     * Optional signal for cancelling the request. The driver is responsible for honoring it: it
+     * passes the signal to the provider's SDK or HTTP call, so an aborted request is torn down
+     * rather than left running. A driver that stops because the signal fired reports the failure
+     * classified as `Cancelled` (see `BuildCancellationErrorInfo`), which is never failed over.
+     */
+    CancellationToken?: AbortSignal;
+
+    /**
+     * When `true`, requests speaker diarization and structured {@link SpeechResult.Segments}.
+     * Drivers that do not support diarization ignore this flag or return un-diarized segments.
+     */
+    Diarize?: boolean;
+
+    /**
+     * Optional hint for the expected number of distinct speakers when `Diarize` is `true`.
+     */
+    SpeakerCountHint?: number;
 }
 
 /**
@@ -212,6 +420,21 @@ export interface TextToSpeechParams {
     pronunciation_dictionary_locators?: any[];
     /** Special instructions for the voice generation */
     instructions?: string;
+
+    /**
+     * Optional signal for cancelling the request. The driver is responsible for honoring it: it
+     * passes the signal to the provider's SDK or HTTP call, so an aborted request is torn down
+     * rather than left running. A driver that stops because the signal fired reports the failure
+     * classified as `Cancelled` (see `BuildCancellationErrorInfo`), which is never failed over.
+     */
+    CancellationToken?: AbortSignal;
+
+    /**
+     * When `true`, requests character-level timestamp alignment alongside the synthesized audio
+     * (`SpeechResult.Alignment`). Drivers that do not support timestamp alignment ignore this flag
+     * and leave `SpeechResult.Alignment` `undefined`.
+     */
+    IncludeTimestamps?: boolean;
 }
 
 /**

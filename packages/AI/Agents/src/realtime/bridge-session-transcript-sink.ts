@@ -14,7 +14,8 @@
  */
 
 import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
-import { MJConversationDetailEntity } from '@memberjunction/core-entities';
+import { MJConversationDetailEntityExtended } from '@memberjunction/core-entities';
+import { StampConversationDetailSourceProvenance } from '../turn-source-provenance';
 import type { BridgeRoomTranscriptSink, BridgeTranscriptLineInput } from './bridge-room-transcript-sink';
 
 /** What identifies the conversation a session's transcript belongs to. */
@@ -28,6 +29,12 @@ export interface BridgeSessionTranscriptSinkOptions {
      * passes the TARGET agent instead, since that is the persona the caller believes they are talking to.
      */
     AgentID?: string;
+    /** Optional `MJ: Conversation Detail Source Types.ID` (e.g., `Phone`) stamped on every transcript row. */
+    SourceTypeID?: string | null;
+    /** Optional polymorphic `Entity.ID` of the source record (e.g., `MJ: AI Agent Sessions`). */
+    SourceEntityID?: string | null;
+    /** Optional polymorphic record ID of the source record. */
+    SourceRecordID?: string | null;
 }
 
 const CONVERSATION_DETAIL_ENTITY = 'MJ: Conversation Details';
@@ -60,8 +67,9 @@ async function WriteSessionTurn(
     provider: IMetadataProvider,
 ): Promise<void> {
     try {
-        const detail = await provider.GetEntityObject<MJConversationDetailEntity>(CONVERSATION_DETAIL_ENTITY, contextUser);
+        const detail = await provider.GetEntityObject<MJConversationDetailEntityExtended>(CONVERSATION_DETAIL_ENTITY, contextUser);
         detail.NewRecord();
+        detail.MarkServerAuthoredReply(); // the agent's lines are the server's to write
         detail.ConversationID = options.ConversationID;
         detail.Role = line.IsAgentSpeech ? 'AI' : 'User';
         detail.Message = line.Text;
@@ -71,6 +79,11 @@ async function WriteSessionTurn(
         if (line.IsAgentSpeech && agentID) {
             detail.AgentID = agentID;
         }
+        StampConversationDetailSourceProvenance(detail, {
+            sourceTypeId: options.SourceTypeID,
+            sourceEntityId: options.SourceEntityID,
+            sourceRecordId: options.SourceRecordID,
+        });
         if (!(await detail.Save())) {
             LogError(`CreateBridgeSessionTranscriptSink: failed to write a transcript turn for session ${options.AgentSessionID}: ${detail.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }

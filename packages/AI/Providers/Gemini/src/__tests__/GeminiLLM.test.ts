@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
+import * as actualChatTypes from '../../../../Core/src/generic/chat.types';
+import { ApiError } from '@google/genai';
 
 /* ------------------------------------------------------------------ */
 /*  Hoisted mocks                                                     */
@@ -22,6 +24,18 @@ vi.mock('@google/genai', () => ({
     NONE: 'NONE',
     VALIDATED: 'VALIDATED',
   },
+  ThinkingLevel: {
+    THINKING_LEVEL_UNSPECIFIED: 'THINKING_LEVEL_UNSPECIFIED',
+    MINIMAL: 'MINIMAL',
+    LOW: 'LOW',
+    MEDIUM: 'MEDIUM',
+    HIGH: 'HIGH',
+  },
+  // Shaped like the SDK's ApiError: an Error carrying the HTTP status.
+  ApiError: class extends Error {
+    status: number;
+    constructor(options: { message: string; status: number }) { super(options.message); this.status = options.status; }
+  },
 }));
 
 vi.mock('@memberjunction/global', () => ({
@@ -36,6 +50,11 @@ vi.mock('@memberjunction/ai', () => {
     constructor(apiKey: string) { this._apiKey = apiKey; }
     get apiKey() { return this._apiKey; }
     get SupportsStreaming() { return true; }
+    // Cancellation itself is covered against the real BaseLLM in GeminiLLM.cancellation.test.ts.
+    protected IsCancellationError(_error: unknown, signal?: AbortSignal | null): boolean { return signal?.aborted === true; }
+    protected isVolatileStateMessage(message?: { metadata?: { volatileState?: boolean } }): boolean {
+      return message?.metadata?.volatileState === true;
+    }
   }
   class MockChatResult {
     success: boolean;
@@ -94,6 +113,7 @@ vi.mock('@memberjunction/ai', () => {
     CHAT_FINISH_REASON_TOOL_CALLS: 'tool_calls',
     ErrorAnalyzer: { analyzeError: vi.fn().mockReturnValue({ category: 'unknown' }) },
     BaseImageGenerator: MockBaseImageGenerator,
+    BaseRealtimeSession: class {},
     ImageGenerationParams: class {},
     ImageGenerationResult: class {},
     ImageEditParams: class {},
@@ -102,10 +122,16 @@ vi.mock('@memberjunction/ai', () => {
     GeneratedImage: MockGeneratedImage,
     BaseRealtimeModel: MockBaseRealtimeModel,
     BaseEmbeddings: class {},
+    // GeminiDecision and GeminiSpeechToText (re-exported from ../index) extend these; this suite never calls them.
+    BaseDecision: class {},
+    BaseHostedSystemOneDecision: class {},
+    BaseSpeechToText: class {},
+    NormalizeFinishReason: actualChatTypes.NormalizeFinishReason,
   };
 });
 
-import { GeminiLLM } from '../index';
+import { GeminiLLM, GEMINI_USER_TURN_SEPARATOR_TEXT } from '../index';
+import { WithoutCacheAnchor } from './cache-anchor-test-helpers';
 
 /* ------------------------------------------------------------------ */
 /*  Tests                                                              */
@@ -145,7 +171,7 @@ describe('GeminiLLM', () => {
 
   /* ---- geminiMessageSpacing ---- */
   describe('geminiMessageSpacing', () => {
-    it('should combine consecutive messages with same role', () => {
+    it('keeps consecutive user text turns apart with a separator model turn, so each is a cache boundary', () => {
       const fn = (llm as unknown as Record<string, (...args: unknown[]) => unknown>)['geminiMessageSpacing']
         .bind(llm);
       const messages = [
@@ -154,10 +180,38 @@ describe('GeminiLLM', () => {
         { role: 'model', parts: [{ text: 'Hi!' }] },
       ];
       const result = fn(messages) as Array<{ role: string; parts: Array<{ text: string }> }>;
-      expect(result).toHaveLength(2);
-      expect(result[0].parts).toHaveLength(2);
-      expect(result[0].parts[0].text).toBe('Hello');
-      expect(result[0].parts[1].text).toBe('World');
+      expect(result.map((c) => c.role)).toEqual(['user', 'model', 'user', 'model']);
+      expect(result[1].parts).toEqual([{ text: GEMINI_USER_TURN_SEPARATOR_TEXT }]);
+      expect(result[2].parts[0].text).toBe('World');
+    });
+
+    it('still combines consecutive model turns', () => {
+      const fn = (llm as unknown as Record<string, (...args: unknown[]) => unknown>)['geminiMessageSpacing']
+        .bind(llm);
+      const messages = [
+        { role: 'user', parts: [{ text: 'Q' }] },
+        { role: 'model', parts: [{ text: 'A' }] },
+        { role: 'model', parts: [{ text: 'B' }] },
+      ];
+      const result = fn(messages) as Array<{ role: string; parts: Array<{ text: string }> }>;
+      expect(result.map((c) => c.role)).toEqual(['user', 'model']);
+      expect(result[1].parts.map((p) => p.text)).toEqual(['A', 'B']);
+    });
+
+    it('never separates a function-response turn from the call turn before it', () => {
+      const fn = (llm as unknown as Record<string, (...args: unknown[]) => unknown>)['geminiMessageSpacing']
+        .bind(llm);
+      const messages = [
+        { role: 'user', parts: [{ text: 'Q' }] },
+        { role: 'model', parts: [{ functionCall: { id: 'c1', name: 'f', args: {} } }, { functionCall: { id: 'c2', name: 'g', args: {} } }] },
+        { role: 'user', parts: [{ functionResponse: { id: 'c1', name: 'f', response: {} } }] },
+        { role: 'user', parts: [{ functionResponse: { id: 'c2', name: 'g', response: {} } }] },
+        { role: 'user', parts: [{ text: 'Turn 2 of 10.' }] },
+      ];
+      const result = fn(messages) as Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+      // Both responses in one turn right after the calls; the text after them stays its own turn, as before.
+      expect(result.map((c) => c.role)).toEqual(['user', 'model', 'user', 'user']);
+      expect(result[2].parts.every((p) => !!p.functionResponse)).toBe(true);
     });
 
     it('should return empty array for empty input', () => {
@@ -481,32 +535,6 @@ describe('GeminiLLM', () => {
       expect(config.abortSignal).toBe(controller.signal);
     });
 
-    it('returns a cancelled ChatResult without calling the SDK when pre-aborted', async () => {
-      const controller = new AbortController();
-      controller.abort();
-      const mocks = await getChatMocks();
-
-      const result = await callNonStreaming(controller.signal);
-
-      expect(mocks.sendMessage).not.toHaveBeenCalled();
-      expect(result.success).toBe(false);
-      expect(result.statusText).toBe('Cancelled');
-    });
-
-    it('maps a mid-flight AbortError to a cancelled ChatResult (not a generic error)', async () => {
-      const controller = new AbortController();
-      const abortError = new Error('The operation was aborted');
-      abortError.name = 'AbortError';
-      const mocks = await getChatMocks();
-      mocks.sendMessage.mockRejectedValue(abortError);
-
-      const result = await callNonStreaming(controller.signal);
-
-      expect(result.success).toBe(false);
-      expect(result.statusText).toBe('Cancelled');
-      expect(result.exception).toBe(abortError);
-    });
-
     it('still reports non-cancellation failures as normal errors', async () => {
       const mocks = await getChatMocks();
       mocks.sendMessage.mockRejectedValue(new Error('boom'));
@@ -515,18 +543,6 @@ describe('GeminiLLM', () => {
 
       expect(result.success).toBe(false);
       expect(result.statusText).toBe('boom');
-    });
-
-    it('finalizeStreamingResponse reports cancellation when the stream was aborted mid-flight', () => {
-      const controller = new AbortController();
-      (llm as unknown as Record<string, AbortSignal | null>)['_streamingCancellationToken'] = controller.signal;
-      controller.abort();
-
-      const fn = (llm as unknown as Record<string, (...a: unknown[]) => ChatResultLike>)['finalizeStreamingResponse'].bind(llm);
-      const result = fn('partial text', null, null);
-
-      expect(result.success).toBe(false);
-      expect(result.statusText).toBe('Cancelled');
     });
   });
 });
@@ -556,7 +572,7 @@ describe('GeminiLLM — native tool calling', () => {
 
   /** The history the driver handed chats.create(). */
   let create: Mock;
-  const sentHistory = (): Array<Record<string, unknown>> => create.mock.calls[0][0].history;
+  const sentHistory = (): Array<Record<string, unknown>> => WithoutCacheAnchor(create.mock.calls[0][0].history as Array<Record<string, unknown>>);
 
   /**
    * The parts of the CURRENT turn. Gemini splits the conversation: everything but the last turn is
@@ -801,11 +817,11 @@ describe('GeminiLLM — native tool calling', () => {
       expect(String(result.errorMessage)).toContain('No output received from model');
     });
 
-    it('leaves toolCalls undefined and finish_reason untouched on an ordinary turn', async () => {
+    it("leaves toolCalls undefined and normalizes Gemini's STOP to 'stop' on an ordinary turn", async () => {
       const result = await run({ messages: [{ role: 'user', content: 'x' }] });
 
       expect(result.data.choices[0].message.toolCalls).toBeUndefined();
-      expect(result.data.choices[0].finish_reason).toBe('STOP');
+      expect(result.data.choices[0].finish_reason).toBe('stop');
     });
   });
 });
@@ -815,6 +831,19 @@ describe('GeminiLLM — native tool calling', () => {
 /*  Google is retiring temperature/topP/topK (ignored since Gemini    */
 /*  3.6, rejected by upcoming models) and thinkingBudget.             */
 /* ------------------------------------------------------------------ */
+/** The parts of a ChatResult these tests read; @memberjunction/ai is mocked in this file. */
+interface ChatResultShape {
+  success: boolean;
+  statusText?: string;
+  errorMessage?: string;
+  errorInfo?: { canFailover?: boolean; severity?: string; errorType?: string };
+  modelSpecificResponseDetails?: Record<string, unknown>;
+  data: {
+    usage: Record<string, number>;
+    choices: Array<{ message: { content: string; thinking?: string } }>;
+  };
+}
+
 describe('GeminiLLM — generation config by model version', () => {
   let llm: GeminiLLM;
   let sendMessage: Mock;
@@ -822,9 +851,9 @@ describe('GeminiLLM — generation config by model version', () => {
   let create: Mock;
   let warn: ReturnType<typeof vi.spyOn>;
 
-  const run = async (params: Record<string, unknown>): Promise<void> => {
+  const run = async (params: Record<string, unknown>): Promise<ChatResultShape> => {
     const fn = (llm as unknown as Record<string, (p: unknown) => Promise<unknown>>)['nonStreamingChatCompletion'].bind(llm);
-    await fn({ messages: [{ role: 'user', content: 'hi' }], ...params });
+    return await fn({ messages: [{ role: 'user', content: 'hi' }], ...params }) as ChatResultShape;
   };
 
   const runStreaming = async (params: Record<string, unknown>): Promise<void> => {
@@ -848,8 +877,11 @@ describe('GeminiLLM — generation config by model version', () => {
     create = vi.fn().mockReturnValue({ sendMessage, sendMessageStream });
     (llm as unknown as Record<string, unknown>)['_gemini'] = { chats: { create } };
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    // The warn-once set is static (per process); clear it so each test sees its own warnings.
-    (GeminiLLM as unknown as { _warnedUnsupportedSampling: Set<string> })._warnedUnsupportedSampling.clear();
+    // The warn-once and rejected-model sets are static (per process); clear them so each test starts clean.
+    const statics = GeminiLLM as unknown as Partial<Record<'_warnedUnsupportedSampling' | '_warnedThinking' | '_thinkingReplacements', { clear(): void }>>;
+    statics._warnedUnsupportedSampling?.clear();
+    statics._warnedThinking?.clear();
+    statics._thinkingReplacements?.clear();
   });
 
   afterEach(() => {
@@ -910,23 +942,333 @@ describe('GeminiLLM — generation config by model version', () => {
     });
   });
 
-  describe('thinking stays off the wire', () => {
-    it.each(['gemini-2.5-pro', 'gemini-3-pro-preview', 'gemini-3.8-flash', 'gemini-flash-latest'])(
-      '%s sends no thinkingConfig, with or without an effort level', async (model) => {
-        await run({ model, effortLevel: '90' });
+  describe('thinking reaches the request (per-request config, not the chat session)', () => {
+    const thinkingConfig = (call = 0): unknown => (sendMessage.mock.calls[call][0].config as Record<string, unknown>).thinkingConfig;
+    const badRequest = (): ApiError => new ApiError({ message: 'thinking_level MINIMAL is not supported', status: 400 });
+
+    it.each(['gemini-2.5-pro', 'gemini-3.8-flash', 'gemini-flash-latest'])(
+      '%s sends no thinkingConfig without an effort level', async (model) => {
         await run({ model });
-        for (const call of sendMessage.mock.calls) {
-          expect(call[0].config).not.toHaveProperty('thinkingConfig');
-        }
-        for (const call of create.mock.calls) {
-          expect(call[0].config).toBeUndefined();
-        }
+        expect(requestConfig()).not.toHaveProperty('thinkingConfig');
+        expect(create.mock.calls[0][0].config).toBeUndefined();
       });
 
-    it('sends no thinkingConfig on the streaming path', async () => {
-      await runStreaming({ model: 'gemini-2.5-pro', effortLevel: '90' });
-      expect(sendMessageStream.mock.calls[0][0].config).not.toHaveProperty('thinkingConfig');
+    it.each([
+      ['1', 'LOW'], ['33', 'LOW'], ['34', 'MEDIUM'], ['66', 'MEDIUM'], ['67', 'HIGH'], ['100', 'HIGH'],
+    ])('gemini-3.8-flash at effort %s sends thinkingLevel %s, never MINIMAL', async (effortLevel, level) => {
+      await run({ model: 'gemini-3.8-flash', effortLevel });
+      expect(thinkingConfig()).toEqual({ thinkingLevel: level, includeThoughts: true });
+    });
+
+    it('an unversioned Gemini id gets a thinking level', async () => {
+      await run({ model: 'gemini-flash-latest', effortLevel: '50' });
+      expect(thinkingConfig()).toEqual({ thinkingLevel: 'MEDIUM', includeThoughts: true });
+    });
+
+    it('a named level is sent as that level, including MINIMAL when asked for by name', async () => {
+      await run({ model: 'gemini-3-flash-preview', effortLevel: 'minimal' });
+      expect(thinkingConfig()).toEqual({ thinkingLevel: 'MINIMAL', includeThoughts: true });
+    });
+
+    it('Gemini 2.5 gets a thinking budget, never a level', async () => {
+      await run({ model: 'gemini-2.5-pro', effortLevel: '90' });
+      expect(thinkingConfig()).toEqual({ thinkingBudget: 24576, includeThoughts: true });
+    });
+
+    it.each(['gemini-2.0-flash', 'gemma-3-27b-it'])('%s gets no thinking setting, with one warning', async (model) => {
+      await run({ model, effortLevel: '90' });
+      await run({ model, effortLevel: '90' });
+      expect(thinkingConfig(0)).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('an unrecognized effort sends nothing and warns once', async () => {
+      await run({ model: 'gemini-3.8-flash', effortLevel: 'turbo' });
+      expect(thinkingConfig()).toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends the thinking setting on the streaming path too', async () => {
+      await runStreaming({ model: 'gemini-3.8-flash', effortLevel: '90' });
+      expect(sendMessageStream.mock.calls[0][0].config.thinkingConfig).toEqual({ thinkingLevel: 'HIGH', includeThoughts: true });
       expect(create.mock.calls[0][0].config).toBeUndefined();
+    });
+
+    it('merges modelSpecificResponseFormat (e.g. thinkingConfig) alongside responseFormat JSON, not Text', async () => {
+      await run({
+        model: 'gemini-3.6-flash',
+        responseFormat: 'JSON',
+        modelSpecificResponseFormat: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
+      });
+      expect(requestConfig().responseMimeType).toBe('application/json');
+      expect(thinkingConfig(0)).toEqual({ thinkingLevel: 'MINIMAL' });
+
+      await run({
+        model: 'gemini-3.6-flash',
+        responseFormat: 'Text',
+        modelSpecificResponseFormat: { thinkingConfig: { thinkingLevel: 'MINIMAL' } },
+      });
+      expect(thinkingConfig(1)).toBeUndefined();
+    });
+
+    it('a rejected thinkingConfig carried in modelSpecificResponseFormat is replaced on later calls, not re-sent', async () => {
+      const carried = { responseFormat: 'JSON', modelSpecificResponseFormat: { thinkingConfig: { thinkingLevel: 'MINIMAL' } } };
+      sendMessage.mockRejectedValueOnce(badRequest());
+      await run({ model: 'gemini-3.8-flash', ...carried });
+      expect(thinkingConfig(1)).toEqual({ thinkingLevel: 'LOW' });
+
+      await run({ model: 'gemini-3.8-flash', ...carried });
+      expect(sendMessage).toHaveBeenCalledTimes(3);
+      expect(thinkingConfig(2)).toEqual({ thinkingLevel: 'LOW' });
+    });
+
+    it('keeps the caller\'s own thinkingConfig when the effort-derived setting was rejected with no fallback', async () => {
+      sendMessage.mockRejectedValueOnce(badRequest());
+      await run({ model: 'gemini-3.8-flash', effortLevel: 'high' });
+      expect(thinkingConfig(1)).toBeUndefined();
+
+      await run({
+        model: 'gemini-3.8-flash',
+        effortLevel: 'high',
+        responseFormat: 'JSON',
+        modelSpecificResponseFormat: { thinkingConfig: { thinkingLevel: 'LOW' } },
+      });
+      expect(thinkingConfig(2)).toEqual({ thinkingLevel: 'LOW' });
+    });
+
+    it('remembers a rejected setting whatever order its keys arrive in', async () => {
+      sendMessage.mockRejectedValueOnce(badRequest());
+      await run({ model: 'gemini-3.8-flash', effortLevel: 'minimal' });
+      await run({
+        model: 'gemini-3.8-flash',
+        responseFormat: 'JSON',
+        modelSpecificResponseFormat: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'MINIMAL' } },
+      });
+      expect(sendMessage).toHaveBeenCalledTimes(3);
+      expect(thinkingConfig(2)).toEqual(expect.objectContaining({ thinkingLevel: 'LOW' }));
+    });
+
+    it('responseFormat JSON keeps application/json when modelSpecificResponseFormat names another mime type', async () => {
+      await run({ model: 'gemini-3.6-flash', responseFormat: 'JSON', modelSpecificResponseFormat: { responseMimeType: 'text/plain' } });
+      expect(requestConfig().responseMimeType).toBe('application/json');
+    });
+
+    it('retries a rejected MINIMAL with LOW, then sends LOW for MINIMAL and still sends the other levels', async () => {
+      sendMessage.mockRejectedValueOnce(badRequest());
+      const first = await run({ model: 'gemini-3.8-flash', effortLevel: 'minimal' });
+      expect(first.success).toBe(true);
+      expect(thinkingConfig(0)).toEqual({ thinkingLevel: 'MINIMAL', includeThoughts: true });
+      expect(thinkingConfig(1)).toEqual({ thinkingLevel: 'LOW', includeThoughts: true });
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      await run({ model: 'gemini-3.8-flash', effortLevel: 'minimal' });
+      expect(sendMessage).toHaveBeenCalledTimes(3);
+      expect(thinkingConfig(2)).toEqual({ thinkingLevel: 'LOW', includeThoughts: true });
+
+      await run({ model: 'gemini-3.8-flash', effortLevel: '90' });
+      expect(thinkingConfig(3)).toEqual({ thinkingLevel: 'HIGH', includeThoughts: true });
+    });
+
+    it('retries any other rejected setting without one, and only that setting is dropped afterwards', async () => {
+      sendMessage.mockRejectedValueOnce(new ApiError({ message: 'thinking_level HIGH is not supported', status: 400 }));
+      await run({ model: 'gemini-3-pro-preview', effortLevel: '90' });
+      expect(thinkingConfig(1)).toBeUndefined();
+
+      await run({ model: 'gemini-3-pro-preview', effortLevel: '90' });
+      expect(sendMessage).toHaveBeenCalledTimes(3);
+      expect(thinkingConfig(2)).toBeUndefined();
+
+      await run({ model: 'gemini-3-pro-preview', effortLevel: '10' });
+      expect(thinkingConfig(3)).toEqual({ thinkingLevel: 'LOW', includeThoughts: true });
+    });
+
+    it('a rejection through one driver class does not change what another sends', async () => {
+      class OtherGeminiDriver extends GeminiLLM {}
+      sendMessage.mockRejectedValueOnce(badRequest());
+      await run({ model: 'gemini-3.8-flash', effortLevel: 'minimal' });
+
+      const other = new OtherGeminiDriver('test-gemini-key');
+      (other as unknown as Record<string, unknown>)['_gemini'] = { chats: { create } };
+      const fn = (other as unknown as Record<string, (p: unknown) => Promise<unknown>>)['nonStreamingChatCompletion'].bind(other);
+      await fn({ messages: [{ role: 'user', content: 'hi' }], model: 'gemini-3.8-flash', effortLevel: 'minimal' });
+      expect(thinkingConfig(2)).toEqual({ thinkingLevel: 'MINIMAL', includeThoughts: true });
+    });
+
+    it('the streaming path retries the same way', async () => {
+      sendMessageStream.mockRejectedValueOnce(badRequest());
+      await runStreaming({ model: 'gemini-3.8-flash', effortLevel: 'minimal' });
+      expect(sendMessageStream).toHaveBeenCalledTimes(2);
+      expect(sendMessageStream.mock.calls[1][0].config.thinkingConfig).toEqual({ thinkingLevel: 'LOW', includeThoughts: true });
+    });
+
+    it('when the retry also fails, reports the original error and remembers nothing', async () => {
+      sendMessage.mockRejectedValueOnce(badRequest()).mockRejectedValueOnce(new ApiError({ message: 'contents is empty', status: 400 }));
+      const result = await run({ model: 'gemini-3.8-flash', effortLevel: '90' });
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('thinking_level MINIMAL is not supported');
+
+      await run({ model: 'gemini-3.8-flash', effortLevel: '90' });
+      expect(thinkingConfig(2)).toEqual({ thinkingLevel: 'HIGH', includeThoughts: true });
+    });
+
+    it.each([
+      ['a non-400 error', () => new ApiError({ message: 'overloaded', status: 503 })],
+      ['a non-API error', () => new TypeError('fetch failed')],
+    ])('does not retry on %s', async (_label, error) => {
+      sendMessage.mockRejectedValueOnce(error());
+      const result = await run({ model: 'gemini-3.8-flash', effortLevel: '90' });
+      expect(result.success).toBe(false);
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry a request that carried no thinking setting', async () => {
+      sendMessage.mockRejectedValueOnce(badRequest());
+      await run({ model: 'gemini-3.8-flash' });
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('thinking output and usage', () => {
+    it('counts thinking tokens in completion tokens', async () => {
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{ content: { parts: [{ text: 'answer' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 40, candidatesTokenCount: 20, thoughtsTokenCount: 300 },
+      });
+      const result = await run({ model: 'gemini-3.8-flash', effortLevel: '90' });
+      expect(result.data.usage).toMatchObject({ promptTokens: 60, completionTokens: 320, cacheReadTokens: 40 });
+    });
+
+    it('keeps every thought part, not only the first', async () => {
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{ content: { parts: [{ text: 'first. ', thought: true }, { text: 'second.', thought: true }, { text: 'answer' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+      });
+      const result = await run({ model: 'gemini-3.8-flash', effortLevel: '90' });
+      expect(result.data.choices[0].message).toMatchObject({ content: 'answer', thinking: 'first. second.' });
+    });
+
+    it('counts streamed thinking tokens in completion tokens', () => {
+      const process = (llm as unknown as Record<string, (c: unknown) => { usage: Record<string, number> | null }>)['processStreamingChunk'].bind(llm);
+      const { usage } = process({ usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 7 } });
+      expect(usage).toMatchObject({ promptTokens: 10, completionTokens: 12 });
+    });
+
+    it('fails with retriable diagnostics when non-streaming response contains only thought parts (zero visible text, zero tool calls)', async () => {
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{
+          content: { parts: [{ text: 'internal reasoning only', thought: true }] },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 37586, candidatesTokenCount: 0, thoughtsTokenCount: 576 },
+      });
+
+      const result = await run({ model: 'gemini-4-hydrogen' });
+
+      expect(result.success).toBe(false);
+      expect(result.statusText).toBe('No output received');
+      expect(result.errorMessage).toContain('No output received from model');
+      expect(result.errorMessage).toContain('thought-only response');
+      expect(result.errorMessage).toContain('finishReason: STOP');
+      expect(result.errorMessage).toContain('thoughtsTokens: 576');
+      expect(result.errorInfo).toBeDefined();
+      expect(result.data.usage).toMatchObject({ promptTokens: 37586, completionTokens: 576 });
+      expect(result.modelSpecificResponseDetails).toMatchObject({
+        provider: 'google',
+        model: 'gemini-4-hydrogen',
+        finishReason: 'STOP',
+        thinkingOnly: true,
+        promptTokenCount: 37586,
+        candidatesTokenCount: 0,
+        thoughtsTokenCount: 576,
+      });
+    });
+
+    it('fails when non-streaming response contains only inline <think>...</think> or whitespace', async () => {
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{
+          content: { parts: [{ text: '<think>reasoning only</think>   ' }] },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 40 },
+      });
+      const thinkOnlyResult = await run({ model: 'gemini-4-hydrogen' });
+      expect(thinkOnlyResult.success).toBe(false);
+      expect(thinkOnlyResult.errorMessage).toContain('No output received from model');
+      expect(thinkOnlyResult.modelSpecificResponseDetails).toMatchObject({ thinkingOnly: true });
+
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{
+          content: { parts: [{ text: '   \n\t  ' }] },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 2 },
+      });
+      const whitespaceResult = await run({ model: 'gemini-4-hydrogen' });
+      expect(whitespaceResult.success).toBe(false);
+      expect(whitespaceResult.errorMessage).toContain('No output received from model');
+    });
+
+    it('fails with retriable diagnostics when streaming response emits only thought chunks (zero visible text)', async () => {
+      await runStreaming({ model: 'gemini-4-hydrogen' });
+      const process = (llm as unknown as Record<string, (c: unknown) => { content: string; usage: Record<string, number> | null }>)['processStreamingChunk'].bind(llm);
+      const finalize = (llm as unknown as Record<string, (acc: string, chunk: unknown, usage: unknown) => ChatResultShape>)['finalizeStreamingResponse'].bind(llm);
+
+      const thoughtChunk = {
+        candidates: [{ content: { parts: [{ text: 'thinking step 1...', thought: true }] } }],
+      };
+      const finalChunk = {
+        candidates: [{ content: { parts: [{ text: 'thinking step 2...', thought: true }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 37586, candidatesTokenCount: 0, thoughtsTokenCount: 576 },
+      };
+
+      expect(process(thoughtChunk).content).toBe('');
+      const processedFinal = process(finalChunk);
+      expect(processedFinal.content).toBe('');
+
+      const result = finalize('', finalChunk, processedFinal.usage);
+
+      expect(result.success).toBe(false);
+      expect(result.statusText).toBe('No output received');
+      expect(result.errorMessage).toContain('No output received from model in streaming response');
+      expect(result.errorMessage).toContain('thought-only response');
+      expect(result.errorMessage).toContain('finishReason: STOP');
+      expect(result.errorMessage).toContain('promptTokens: 37586');
+      expect(result.errorMessage).toContain('thoughtsTokens: 576');
+      expect(result.errorInfo).toBeDefined();
+      expect(result.data.usage).toMatchObject({ promptTokens: 37586, completionTokens: 576 });
+      expect(result.modelSpecificResponseDetails).toMatchObject({
+        provider: 'google',
+        model: 'gemini-4-hydrogen',
+        streaming: true,
+        finishReason: 'STOP',
+        thinkingOnly: true,
+        thoughtsTokenCount: 576,
+      });
+    });
+
+    it('populates modelSpecificResponseDetails on successful streaming responses', async () => {
+      await runStreaming({ model: 'gemini-4-hydrogen' });
+      const process = (llm as unknown as Record<string, (c: unknown) => { content: string; usage: Record<string, number> | null }>)['processStreamingChunk'].bind(llm);
+      const finalize = (llm as unknown as Record<string, (acc: string, chunk: unknown, usage: unknown) => ChatResultShape>)['finalizeStreamingResponse'].bind(llm);
+
+      const finalChunk = {
+        candidates: [{ content: { parts: [{ text: 'thinking...', thought: true }, { text: 'visible reply' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 15, thoughtsTokenCount: 50 },
+      };
+      const processed = process(finalChunk);
+      const result = finalize(processed.content, finalChunk, processed.usage);
+
+      expect(result.success).toBe(true);
+      expect(result.data.choices[0].message).toMatchObject({ content: 'visible reply', thinking: 'thinking...' });
+      expect(result.modelSpecificResponseDetails).toMatchObject({
+        provider: 'google',
+        model: 'gemini-4-hydrogen',
+        streaming: true,
+        finishReason: 'STOP',
+        promptTokenCount: 200,
+        candidatesTokenCount: 15,
+        thoughtsTokenCount: 50,
+      });
     });
   });
 });

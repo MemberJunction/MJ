@@ -115,41 +115,43 @@ const COST_COLORS = [
             </div>
         } @else {
             <!-- Stats Bar -->
-            <div class="stats-grid">
-                <div class="stat-card accent-brand">
-                    <div class="stat-label">Total Runs</div>
-                    <div class="stat-value">{{ Stats.TotalRuns | number }}</div>
+            <mj-surface class="stats-surface" Level="bare" [Frameless]="true" Padding="none">
+                <div class="stats-grid">
+                    <mj-card class="stat-card accent-brand" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Total Runs</div>
+                        <div class="stat-value">{{ Stats.TotalRuns | number }}</div>
+                    </mj-card>
+                    <mj-card class="stat-card accent-brand" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Total Cost</div>
+                        <div class="stat-value">{{ FormatCurrency(Stats.TotalCost) }}</div>
+                        @if (Stats.CoverageSubtitle) {
+                            <div class="stat-subtitle">{{ Stats.CoverageSubtitle }}</div>
+                        }
+                    </mj-card>
+                    <mj-card class="stat-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Prompt Runs</div>
+                        <div class="stat-value">{{ Stats.PromptRuns | number }}</div>
+                    </mj-card>
+                    <mj-card class="stat-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Avg Cost/Run</div>
+                        <div class="stat-value">{{ FormatCurrency(Stats.AvgCostPerRun, 4) }}</div>
+                    </mj-card>
+                    <mj-card class="stat-card accent-success" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Success Rate</div>
+                        <div class="stat-value">{{ Stats.SuccessRate | number:'1.1-1' }}%</div>
+                    </mj-card>
+                    <mj-card class="stat-card" Level="elevated" Elevation="sm" Padding="md" Gap="xs">
+                        <div class="stat-label">Avg Duration</div>
+                        <div class="stat-value">{{ Stats.AvgDurationSeconds | number:'1.1-1' }}s</div>
+                        @if (Stats.DurationSampleSize > 0 && Stats.DurationSampleSize < Stats.TotalRuns) {
+                            <div class="stat-subtitle">last {{ Stats.DurationSampleSize }} completed runs</div>
+                        }
+                    </mj-card>
                 </div>
-                <div class="stat-card accent-brand">
-                    <div class="stat-label">Total Cost</div>
-                    <div class="stat-value">{{ FormatCurrency(Stats.TotalCost) }}</div>
-                    @if (Stats.CoverageSubtitle) {
-                        <div class="stat-subtitle">{{ Stats.CoverageSubtitle }}</div>
-                    }
-                </div>
-                <div class="stat-card">
-                    <div class="stat-label">Prompt Runs</div>
-                    <div class="stat-value">{{ Stats.PromptRuns | number }}</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-label">Avg Cost/Run</div>
-                    <div class="stat-value">{{ FormatCurrency(Stats.AvgCostPerRun, 4) }}</div>
-                </div>
-                <div class="stat-card accent-success">
-                    <div class="stat-label">Success Rate</div>
-                    <div class="stat-value">{{ Stats.SuccessRate | number:'1.1-1' }}%</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-label">Avg Duration</div>
-                    <div class="stat-value">{{ Stats.AvgDurationSeconds | number:'1.1-1' }}s</div>
-                    @if (Stats.DurationSampleSize > 0 && Stats.DurationSampleSize < Stats.TotalRuns) {
-                        <div class="stat-subtitle">last {{ Stats.DurationSampleSize }} completed runs</div>
-                    }
-                </div>
-            </div>
+            </mj-surface>
 
             <!-- Cost Attribution Panel -->
-            <div class="panel">
+            <mj-card class="panel" Level="base" Padding="md" Gap="sm">
                 <div class="panel-header">
                     <div class="panel-header__title">
                         <i class="fa-solid fa-chart-bar panel-header__icon"></i>
@@ -188,10 +190,10 @@ const COST_COLORS = [
                         </div>
                     }
                 </div>
-            </div>
+            </mj-card>
 
             <!-- Recent Agent Runs Table -->
-            <div class="panel">
+            <mj-card class="panel" Level="base" Padding="md" Gap="sm">
                 <div class="panel-header">
                     <div class="panel-header__title">
                         <i class="fa-solid fa-list panel-header__icon"></i>
@@ -223,7 +225,17 @@ const COST_COLORS = [
                             @for (run of RecentRuns; track run.ID) {
                                 <tr>
                                     <td class="cell-agent">{{ run.Agent }}</td>
-                                    <td><span class="status-pill" [class]="run.StatusClass">{{ run.Status }}</span></td>
+                                    <td>
+                                        <mj-badge
+                                            class="status-pill"
+                                            [class.status-completed]="run.Status === 'Completed'"
+                                            [class.status-failed]="run.Status === 'Failed'"
+                                            [class.status-running]="run.Status === 'Running'"
+                                            [Tone]="run.Status === 'Completed' ? 'success' : (run.Status === 'Failed' ? 'error' : 'info')"
+                                            Variant="subtle"
+                                            Size="xs"
+                                            Pill>{{ run.Status }}</mj-badge>
+                                    </td>
                                     <td class="cell-numeric">{{ run.StepCount }}</td>
                                     <td class="cell-numeric">{{ run.Duration }}</td>
                                     <td class="cell-numeric">{{ run.Cost }}</td>
@@ -233,7 +245,7 @@ const COST_COLORS = [
                         </tbody>
                     </table>
                 </div>
-            </div>
+            </mj-card>
         }
     `,
     styles: [`
@@ -730,9 +742,9 @@ export class AnalyticsAgentRunsComponent extends BaseAngularComponent implements
                 console.error(`Agent Run Analysis: run counts failed to load. ${totalResult.ErrorMessage ?? successResult.ErrorMessage}`);
             }
             this.agentRuns = agentResult.Success ? (agentResult.Results as AgentRunRecord[]) ?? [] : [];
-            this.totalRunCount = totalResult.Success ? totalResult.TotalRowCount : this.agentRuns.length;
+            this.totalRunCount = totalResult.Success ? totalResult.TotalRowCount ?? 0 : this.agentRuns.length;
             this.successRunCount = successResult.Success
-                ? successResult.TotalRowCount
+                ? successResult.TotalRowCount ?? 0
                 : this.agentRuns.filter(r => r.Success === true).length;
             const agentIds = new Set(this.Filters.Agents.map(a => a.toLowerCase()));
             const usage: UsageRow[] = usageRows;

@@ -16,7 +16,8 @@
  *
  * @module @memberjunction/ai-core-plus
  */
-import type { MJAIAgentStepEntity } from '@memberjunction/core-entities';
+import type { TaskGraphIsolationLevel } from '@memberjunction/core';
+import type { MJAIAgentEntity, MJAIAgentStepEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { RewriteDecisionReferences } from './decision-conditions';
 import { ReadFlowDecisionStepConfiguration } from './flow-decision-step';
@@ -24,13 +25,14 @@ import { DetectCycle, type TaskGraphEdge, type TaskGraphNode } from './graph-alg
 import {
     TaskNode,
     type TaskGraphDependency,
+    type TaskGraphNodeConfigMap,
     type TaskGraphSpec,
     type TaskGraphSpecNode,
     type NodeExecutionPolicy,
     type NodeLayout,
     type TaskNodeBase,
 } from './task-graph-spec';
-import type { ForEachOperation } from '../foreach-operation';
+import type { ForEachEnqueueOperation, ForEachOperation, LoopBodyActionStep } from '../foreach-operation';
 import type { WhileOperation } from '../while-operation';
 
 /**
@@ -98,6 +100,8 @@ export type FlowCompilerOptions = {
     TraversalMode?: 'sequential' | 'parallel';
     /** Fan-in rule in parallel mode. `'all'` (AND-join) is the default. */
     JoinMode?: 'all' | 'any';
+    /** Execution isolation level carried from the owning Flow agent onto the compiled graph. */
+    Isolation?: MJAIAgentEntity['Isolation'] | TaskGraphIsolationLevel;
 };
 
 /** Why a flow could not be compiled, in workflow vocabulary (D18 — never graph/DAG/node). */
@@ -131,7 +135,7 @@ export type FlowCompileResult = {
  * Compiles a flow's steps and paths into a `TaskGraphSpec`.
  *
  * The order of the phases below is load-bearing and is the plan's §7:
- * exclusion → single entry → reachability prune → cycle rejection → emission.
+ * exclusion → entry points → reachability prune → cycle rejection → emission.
  */
 export function CompileFlowToTaskGraph(
     steps: readonly FlowCompilerStep[],
@@ -151,45 +155,25 @@ export function CompileFlowToTaskGraph(
     const activeIDs = new Set(active.map((s) => s.ID));
     const livePaths = paths.filter((p) => activeIDs.has(p.OriginStepID) && activeIDs.has(p.DestinationStepID));
 
-    // ── 2. Single entry ──────────────────────────────────────────────────────
-    // The walker starts at ONE step: `getStartingSteps` sorts by Name and takes the first. Other
-    // steps flagged StartingStep are not entries, and compiling them as additional roots would run
-    // work the flow never ran.
+    // ── 2. Entry points ──────────────────────────────────────────────────────
+    // Every active step marked StartingStep is an entry root of the compiled graph. Multiple
+    // starting steps compile as parallel wave-1 roots (dependsOn: []), matching task graphs
+    // saved via ConvertTaskGraphToAgentSpec and multi-entry workflows that fan in at a join.
     const startingSteps = active.filter((s) => s.StartingStep === true).sort((a, b) => a.Name.localeCompare(b.Name));
     if (startingSteps.length === 0) {
         errors.push({
             Code: 'NoStartingStep',
-            Message: 'This workflow has no active first step, so there is nothing to run. Mark one step as the starting step and make sure it is active.',
+            Message: 'This workflow has no active first step, so there is nothing to run. Mark at least one step as a starting step and make sure it is active.',
         });
         return { Success: false, Errors: errors, Excluded: excluded };
     }
-    const entry = startingSteps[0];
 
     // ── 3. Reachability prune ────────────────────────────────────────────────
-    // Anything the walker can never reach from the entry must not become a second root.
-    const reachable = computeReachable(entry.ID, livePaths);
+    // Anything reachable from any starting step is compiled; disconnected non-starting islands
+    // are pruned rather than becoming implicit roots.
+    const reachable = computeReachable(startingSteps.map((s) => s.ID), livePaths);
     const compiledSteps = active.filter((s) => reachable.has(s.ID));
     for (const s of active) if (!reachable.has(s.ID)) excluded.push({ StepID: s.ID, Reason: 'Unreachable' });
-
-    // A step the author explicitly marked as a STARTING step, dropped for being unreachable, is
-    // reported rather than quietly excluded. Everything else pruned here was simply not wired up;
-    // this one was wired up *as an entry point* and the single-entry rule overruled it. Staying
-    // silent is how a workflow ships with half its work missing while looking correct on the canvas
-    // — which is exactly what happened to the Content Pipeline demo: its second research step was
-    // pruned, the join it fed had one input instead of two, and every draft was written from half
-    // the evidence. Nothing anywhere said so.
-    for (const s of startingSteps) {
-        if (reachable.has(s.ID)) continue;
-        errors.push({
-            Code: 'UnreachableStartingStep',
-            Message:
-                `Step "${s.Name}" is marked as a starting step, but this workflow begins at ` +
-                `"${entry.Name}" and nothing leads from there to it, so it would never run. ` +
-                `A workflow has ONE starting step: connect "${s.Name}" into the flow, or make it ` +
-                `the starting step instead.`,
-            StepID: s.ID,
-        });
-    }
 
     const compiledIDs = new Set(compiledSteps.map((s) => s.ID));
     const compiledPaths = livePaths.filter((p) => compiledIDs.has(p.OriginStepID) && compiledIDs.has(p.DestinationStepID));
@@ -239,6 +223,7 @@ export function CompileFlowToTaskGraph(
             // evaluates its paths with the failure in context, and a satisfied one is a recovery
             // path. The dispatcher's default is the opposite, so every compiled flow says so.
             failureSemantics: 'edges',
+            ...(options.Isolation ? { isolation: options.Isolation } : {}),
         },
         Errors: [],
         Excluded: excluded,
@@ -332,15 +317,15 @@ function withDecisionStepIDs(
     };
 }
 
-/** Everything reachable from the entry by following paths forward. */
-function computeReachable(entryID: string, paths: readonly FlowCompilerPath[]): Set<string> {
+/** Everything reachable from any starting step by following paths forward. */
+function computeReachable(entryIDs: readonly string[], paths: readonly FlowCompilerPath[]): Set<string> {
     const forward = new Map<string, string[]>();
     for (const p of paths) {
         const list = forward.get(p.OriginStepID);
         if (list) list.push(p.DestinationStepID); else forward.set(p.OriginStepID, [p.DestinationStepID]);
     }
-    const seen = new Set<string>([entryID]);
-    const stack = [entryID];
+    const seen = new Set<string>(entryIDs);
+    const stack = [...entryIDs];
     while (stack.length > 0) {
         for (const next of forward.get(stack.pop()!) ?? []) {
             if (seen.has(next)) continue;
@@ -474,6 +459,41 @@ function emitNode(
                     typeof config['expiresInHours'] === 'number' && config['expiresInHours'] > 0
                         ? config['expiresInHours']
                         : undefined,
+                // Which human-task provider raises the step. Absent = the built-in inbox.
+                ...(typeof config['provider'] === 'string' && config['provider'].trim()
+                    ? { provider: config['provider'].trim() }
+                    : {}),
+                ...(isPlainObject(config['providerConfiguration'])
+                    ? { providerConfiguration: config['providerConfiguration'] }
+                    : {}),
+            });
+        }
+        case 'External': {
+            // Completed by a signal from outside the graph (or via an Enqueue WorkQueue round-trip).
+            const config = parseJSONObject(step.Configuration);
+            if (config['stepKind'] === 'Enqueue' || isPlainObject(config['enqueue'])) {
+                const rawEnqueue = isPlainObject(config['enqueue']) ? config['enqueue'] : config;
+                return TaskNode.Enqueue(base, parseEnqueueConfig(rawEnqueue));
+            }
+            return TaskNode.External(base, {
+                domain: typeof config['domain'] === 'string' && config['domain'].trim() ? config['domain'].trim() : 'external',
+                ...(typeof config['ref'] === 'string' ? { ref: config['ref'] } : {}),
+                ...(typeof config['correlationKey'] === 'string' && config['correlationKey'].trim()
+                    ? { correlationKey: config['correlationKey'].trim() }
+                    : {}),
+                ...(typeof config['expiresInHours'] === 'number' && config['expiresInHours'] > 0
+                    ? { expiresInHours: config['expiresInHours'] }
+                    : {}),
+            });
+        }
+        case 'Wait': {
+            // Waits for a moment in time. Whatever the configuration holds is passed through, and the
+            // validator refuses it at submit — with the step's name — when it is not exactly one of
+            // `until` / `durationSeconds`, rather than this compiler guessing.
+            const config = parseJSONObject(step.Configuration);
+            return TaskNode.Wait(base, {
+                ...(typeof config['until'] === 'string' ? { until: config['until'] } : {}),
+                ...(typeof config['durationSeconds'] === 'number' ? { durationSeconds: config['durationSeconds'] } : {}),
             });
         }
         case 'ForEach':
@@ -594,14 +614,34 @@ function parseLoopConfig(step: FlowCompilerStep, errors: FlowCompileError[]): Lo
     }
 }
 
-/** Loop body → the operation's `action` / `subAgent` arm, shared by ForEach and While. */
+/** Loop body -> the operation's `action` / `steps` / `subAgent` / `prompt` / `enqueue` arm, shared by ForEach and While. */
 function buildLoopBody(
     step: FlowCompilerStep,
     options: FlowCompilerOptions,
     errors: FlowCompileError[],
-): Pick<ForEachOperation, 'action' | 'subAgent' | 'prompt'> {
+): Pick<ForEachOperation, 'action' | 'steps' | 'subAgent' | 'prompt' | 'enqueue'> {
+    const stepConfig = parseJSONObject(step.Configuration);
+    if (step.StepType === 'ForEach' && isPlainObject(stepConfig['enqueue'])) {
+        return { enqueue: parseEnqueueLoopBody(stepConfig['enqueue']) };
+    }
     switch (step.LoopBodyType) {
         case 'Action': {
+            const rawConfig = parseJSONObject(step.Configuration);
+            if (Array.isArray(rawConfig['steps']) && rawConfig['steps'].length > 0) {
+                const parsedSteps = rawConfig['steps'].filter(
+                    (entry): entry is LoopBodyActionStep =>
+                        Boolean(
+                            entry &&
+                            typeof entry === 'object' &&
+                            !Array.isArray(entry) &&
+                            typeof (entry as Record<string, unknown>)['name'] === 'string' &&
+                            ((entry as Record<string, unknown>)['name'] as string).trim().length > 0,
+                        ),
+                );
+                if (parsedSteps.length > 0) {
+                    return { steps: parsedSteps };
+                }
+            }
             const actionName = step.ActionID ? options.ResolveActionName(step.ActionID) : null;
             if (!actionName) break;
             return {
@@ -677,4 +717,42 @@ function buildWhile(step: FlowCompilerStep, options: FlowCompilerOptions, errors
         delayBetweenIterationsMs: config.delayBetweenIterationsMs,
         ...buildLoopBody(step, options, errors),
     };
+}
+
+function parseEnqueueConfig(raw: Record<string, unknown>): TaskGraphNodeConfigMap['Enqueue'] {
+    return {
+        ...(typeof raw['topic'] === 'string' && raw['topic'].trim() ? { topic: raw['topic'].trim() } : {}),
+        ...(typeof raw['domain'] === 'string' && raw['domain'].trim() ? { domain: raw['domain'].trim() } : {}),
+        ...(typeof raw['handlerKey'] === 'string' && raw['handlerKey'].trim() ? { handlerKey: raw['handlerKey'].trim() } : {}),
+        ...(typeof raw['actionName'] === 'string' && raw['actionName'].trim() ? { actionName: raw['actionName'].trim() } : {}),
+        ...(isPlainObject(raw['payload']) ? { payload: raw['payload'] } : {}),
+        ...(typeof raw['correlationKey'] === 'string' && raw['correlationKey'].trim() ? { correlationKey: raw['correlationKey'].trim() } : {}),
+        ...(typeof raw['expiresInHours'] === 'number' && raw['expiresInHours'] > 0 ? { expiresInHours: raw['expiresInHours'] } : {}),
+        ...(typeof raw['maxRetries'] === 'number' && Number.isInteger(raw['maxRetries']) && raw['maxRetries'] >= 0 ? { maxRetries: raw['maxRetries'] } : {}),
+    };
+}
+
+function parseEnqueueLoopBody(raw: Record<string, unknown>): ForEachEnqueueOperation {
+    return {
+        ...(typeof raw['topic'] === 'string' && raw['topic'].trim() ? { topic: raw['topic'].trim() } : {}),
+        ...(typeof raw['handlerKey'] === 'string' && raw['handlerKey'].trim() ? { handlerKey: raw['handlerKey'].trim() } : {}),
+        ...(typeof raw['actionName'] === 'string' && raw['actionName'].trim() ? { actionName: raw['actionName'].trim() } : {}),
+        ...(typeof raw['subAgentName'] === 'string' && raw['subAgentName'].trim() ? { subAgentName: raw['subAgentName'].trim() } : {}),
+        ...(isPlainObject(raw['payloadTemplate']) ? { payloadTemplate: raw['payloadTemplate'] } : {}),
+        ...(typeof raw['correlationKey'] === 'string' && raw['correlationKey'].trim() ? { correlationKey: raw['correlationKey'].trim() } : {}),
+        ...(typeof raw['publishConcurrency'] === 'number' && Number.isInteger(raw['publishConcurrency']) && raw['publishConcurrency'] >= 1
+            ? { publishConcurrency: raw['publishConcurrency'] }
+            : {}),
+        ...(typeof raw['maxActiveRunners'] === 'number' && Number.isInteger(raw['maxActiveRunners']) && raw['maxActiveRunners'] >= 1
+            ? { maxActiveRunners: raw['maxActiveRunners'] }
+            : {}),
+        ...(typeof raw['maxRetries'] === 'number' && Number.isInteger(raw['maxRetries']) && raw['maxRetries'] >= 0
+            ? { maxRetries: raw['maxRetries'] }
+            : {}),
+        ...(typeof raw['expiresInHours'] === 'number' && raw['expiresInHours'] > 0 ? { expiresInHours: raw['expiresInHours'] } : {}),
+    };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return !!value && typeof value === 'object' && !Array.isArray(value);
 }

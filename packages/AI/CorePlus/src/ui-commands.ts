@@ -38,7 +38,8 @@ export type ActionableCommand =
     | OpenResourceCommand
     | OpenURLCommand
     | CaptureDataSnapshotCommand
-    | ComposeEmailCommand;
+    | ComposeEmailCommand
+    | InvokeUICommand;
 
 /**
  * Command to open a resource in the MemberJunction UI.
@@ -137,7 +138,13 @@ export type ResourceType =
     | 'Dashboard'   // Dashboard view
     | 'Report'      // Report view
     | 'Form'        // Form view
-    | 'View';       // Saved view
+    | 'View'        // Saved or dynamic view
+    | 'App'         // Application (e.g., "data-explorer", "Data Explorer")
+    | 'NavItem'     // Application navigation item (e.g., "Queries", "Conversations")
+    | 'Artifact'    // Conversation or standalone artifact
+    | 'File'        // File or document artifact
+    | 'Query'       // Saved query
+    | 'Search';     // Universal search
 
 /**
  * Command to open an external URL.
@@ -458,6 +465,68 @@ export interface ComposeEmailCommand {
      * and it is also what keeps the draft reachable after the turn has moved on.
      */
     artifactId?: string;
+}
+
+/**
+ * Generic, pluggable UI command that dispatches to a client-side handler registered via
+ * MemberJunction's `@RegisterClass(BaseActionableCommandHandler, '<handler>')` pattern.
+ *
+ * Keeps `ActionableCommand` and generic chat UI components 100% domain-agnostic: any app,
+ * feature, or OpenApp can register interactive workflows (OAuth consent popups, wizards,
+ * confirmation dialogs, integrations) under a namespaced `handler` key without modifying
+ * `@memberjunction/ai-core-plus` or `@memberjunction/ng-conversations`.
+ *
+ * @example
+ * ```json
+ * {
+ *   "type": "invoke:handler",
+ *   "handler": "connected-accounts:oauth-consent",
+ *   "label": "Grant Microsoft 365 Permissions",
+ *   "icon": "fa-key",
+ *   "variant": "primary",
+ *   "params": {
+ *     "accountTypeCode": "microsoft365",
+ *     "requestedScopes": ["Mail.ReadWrite"]
+ *   },
+ *   "onSuccessPrompt": "Permissions granted — please retry organizing my inbox."
+ * }
+ * ```
+ */
+export interface InvokeUICommand {
+    /** Command type identifier */
+    type: 'invoke:handler';
+
+    /**
+     * Namespaced handler registration key matched against
+     * `@RegisterClass(BaseActionableCommandHandler, handler)` (e.g. `'connected-accounts:oauth-consent'`).
+     */
+    handler: string;
+
+    /**
+     * Button label shown to the user.
+     */
+    label: string;
+
+    /**
+     * Optional Font Awesome icon class to display on the button (e.g., `'fa-key'`).
+     */
+    icon?: string;
+
+    /**
+     * Visual prominence hint for rendering the action button.
+     */
+    variant?: 'primary' | 'secondary' | 'outline';
+
+    /**
+     * Domain-specific parameters forwarded to the registered handler.
+     */
+    params?: Record<string, unknown>;
+
+    /**
+     * Optional follow-up message offered or sent to the conversation when the handler
+     * succeeds and signals `shouldTriggerFollowUp: true`.
+     */
+    onSuccessPrompt?: string;
 }
 
 /**

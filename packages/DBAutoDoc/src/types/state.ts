@@ -6,7 +6,10 @@
 import { RelationshipDiscoveryPhase, CachedColumnStats } from './discovery.js';
 import { SampleQuery, SampleQueryGenerationSummary } from './sample-queries.js';
 import { OrganicKeyCluster, OrganicKeyDetectionPhase } from './organic-keys.js';
+import type { IncrementalPhaseReport } from './incremental.js';
 import type { AutoDocPluginStateSection } from '../plugins/types.js';
+import type { AutoDocIndex } from './driver.js';
+import type { DataQualityFinding, DataQualityPhase } from './data-quality.js';
 
 export interface DatabaseDocumentation {
   version: string;
@@ -21,7 +24,14 @@ export interface DatabaseDocumentation {
    * detection phase. Empty/absent when that phase didn't run.
    */
   organicKeyClusters?: OrganicKeyCluster[];
+  /**
+   * Deliverable: data quality findings, derived from statistics, the catalog and the probe
+   * measurements in `phases.dataQuality`. Absent when the phase did not run.
+   */
+  dataQuality?: DataQualityFinding[]; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
   resumedFromFile?: string; // Path to the state file this analysis resumed from
+  /** Path to the baseline state file when produced via an incremental schema-change run. */
+  incrementalFromFile?: string; // case-violation-ok-legacy-back-compat: persisted alongside camelCase siblings in state.json
   /**
    * Per-plugin sections, keyed by plugin registration name. Each holds the plugin's hook-run
    * history and whatever data the plugin chose to persist. Absent in state files from runs
@@ -66,6 +76,8 @@ export interface SeedContext {
   businessDomains?: string[];
   customInstructions?: string;
   industryContext?: string;
+  /** See SeedContextConfig.keyPassMaxChars. */
+  keyPassMaxChars?: number;
 }
 
 /**
@@ -74,10 +86,28 @@ export interface SeedContext {
  * Phases describe HOW deliverables were generated (process history)
  */
 export interface AnalysisPhases {
+  dataSampling?: DataSamplingPhase; // Table data sampling (statistics and sample values); absent on states older than this field
   keyDetection?: RelationshipDiscoveryPhase; // Primary key and foreign key detection
   descriptionGeneration: AnalysisRun[]; // Table and column description analysis
   queryGeneration?: QueryGenerationPhase; // Metadata about query generation process
   organicKeyDetection?: OrganicKeyDetectionPhase; // Optional organic-key cluster detection (runs after description + PK/FK)
+  /** Present when this state was produced by an incremental schema-evolution run. */
+  incremental?: IncrementalPhaseReport; // case-violation-ok-legacy-back-compat: persisted alongside camelCase siblings in AnalysisPhases
+  // Data quality measurements and phase status (findings are in `dataQuality` at the root)
+  dataQuality?: DataQualityPhase; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
+}
+
+/**
+ * Data sampling phase metadata. `skipped` is honoured by a later resume (the run opted out, so a
+ * resume does not start the pass); `partial` means the pass was interrupted and a resume finishes it.
+ */
+export interface DataSamplingPhase {
+  status: 'completed' | 'partial' | 'skipped';
+  startedAt: string;
+  completedAt?: string;
+  /** Tables sampled by the runs that produced this state, cumulative across resumes. */
+  sampledTables: number;
+  totalTables: number;
 }
 
 /**
@@ -119,11 +149,20 @@ export interface SchemaDefinition {
 
 export interface TableDefinition {
   name: string;
+  /** Row count. Read from catalog estimates at introspection; the data quality phase replaces it with the exact count. */
   rowCount: number;
+  /** The catalog's estimate, kept when the data quality phase replaced `rowCount` with an exact count that differed. */
+  rowCountEstimate?: number; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
   dependencyLevel?: number;
   dependsOn: ForeignKeyReference[];
   dependents: ForeignKeyReference[];
   columns: ColumnDefinition[];
+  /**
+   * Indexes that exist on the table in the database, read during introspection and shown to the
+   * LLM as key evidence. Absent when they were not read (`analysis.useExistingIndexes: false`, an
+   * older state file, or a catalog read that failed); an empty array means the table has none.
+   */
+  indexes?: AutoDocIndex[];
   description?: string;
   descriptionIterations: DescriptionIteration[];
   userNotes?: string;
@@ -137,7 +176,16 @@ export interface ColumnDefinition {
   isNullable: boolean;
   isPrimaryKey: boolean;
   isForeignKey: boolean;
+  /** True when the primary key was declared in the database catalog (as opposed to AI-inferred). */
+  isCatalogPrimaryKey?: boolean; // case-violation-ok-legacy-back-compat: persisted alongside camelCase siblings in ColumnDefinition
+  /** True when the foreign key was declared in the database catalog (as opposed to AI-inferred). */
+  isCatalogForeignKey?: boolean; // case-violation-ok-legacy-back-compat: persisted alongside camelCase siblings in ColumnDefinition
   foreignKeyReferences?: ForeignKeyReference;
+  /**
+   * Declared maximum length, in characters, of a character column. Undefined when unknown or
+   * unbounded (varchar(max), PostgreSQL varchar without a length).
+   */
+  maxLength?: number;
   checkConstraint?: string;
   defaultValue?: string;
   possibleValues?: any[];
@@ -180,6 +228,16 @@ export interface ForeignKeyReference {
   table: string;
   column: string;
   referencedColumn: string;
+  /** The constraint this column pair belongs to, when introspected. Groups the columns of a composite key. */
+  constraintName?: string;
+  /**
+   * Declared constraints only: false when the database does not guarantee existing rows satisfy
+   * the constraint (SQL Server WITH NOCHECK, PostgreSQL NOT VALID, MySQL engines that do not
+   * enforce foreign keys). Undefined when unknown (older state files, discovered keys).
+   */
+  isTrusted?: boolean; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
+  /** Declared constraints only: true when the constraint is disabled and checks nothing. */
+  isDisabled?: boolean; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
 }
 
 /**

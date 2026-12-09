@@ -420,12 +420,12 @@ function restPublish(user: UserInfo, topicName: string, apiKeyHash: string | und
 async function withRestServer<T>(payload: WorkQueueRequestPayload, work: (baseUrl: string) => Promise<T>): Promise<T> {
     const app = express();
     app.use((req: Request, _res: Response, next: NextFunction) => {
-        (req as Request & { userPayload?: WorkQueueRequestPayload }).userPayload = payload;
+        (req as Omit<Request, 'userPayload'> & { userPayload?: WorkQueueRequestPayload }).userPayload = payload;
         next();
     });
     app.use('/work-queue', CreateWorkQueuePublishRouter(restDependencies()));
     const server = await new Promise<Server>(resolve => {
-        const listening = app.listen(0, () => resolve(listening));
+        const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
     });
     try {
         return await work(`http://127.0.0.1:${(server.address() as AddressInfo).port}/work-queue`);

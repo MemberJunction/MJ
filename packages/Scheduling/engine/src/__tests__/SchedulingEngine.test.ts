@@ -8,6 +8,11 @@ vi.mock('os', () => ({
 
 vi.mock('@memberjunction/core', () => ({
     UserInfo: class UserInfo { ID = 'user-1' },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     Metadata: vi.fn().mockImplementation(() => ({
         GetEntityObject: vi.fn().mockResolvedValue({
             ScheduledJobID: '',
@@ -83,7 +88,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 const singletonStore: Record<string, unknown> = {};
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -100,7 +105,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         // nothing, and a hand-rolled copy would drift from the contract MJGlobal's own
         // util.toEpochMs.test.ts pins. importOriginal only evaluates the module; the
         // singletons this mock replaces are created lazily, so none are instantiated.
-        ToEpochMs,
+        ToEpochMs, UUIDSet,
         MJGlobal: {
             Instance: {
                 ClassFactory: {
@@ -117,9 +122,10 @@ vi.mock('@memberjunction/scheduling-base-types', () => ({
     NotificationChannel: {}
 }));
 
-vi.mock('@memberjunction/scheduling-engine-base', async () => {
-    // Real rxjs Subject so JobsChanged$ is genuinely subscribable and the wake-on-
-    // activation path can be exercised by tests via the __emitJobsChanged() helper.
+// The scheduling engine base the engine reads jobs and its provider from (the mocked module's Instance). Hoisted so
+// the tests read the same typed object. A real rxjs Subject so JobsChanged$ is genuinely subscribable and the
+// wake-on-activation path can be exercised via __emitJobsChanged().
+const { fakeBase } = await vi.hoisted(async () => {
     const { Subject } = await import('rxjs');
     const jobsChanged = new Subject<void>();
     const fakeBase = {
@@ -149,12 +155,14 @@ vi.mock('@memberjunction/scheduling-engine-base', async () => {
         RunViewProviderToUse: {}
     };
 
-    return {
-        SchedulingEngineBase: {
-            get Instance() { return fakeBase; }
-        }
-    };
+    return { fakeBase };
 });
+
+vi.mock('@memberjunction/scheduling-engine-base', () => ({
+    SchedulingEngineBase: {
+        get Instance() { return fakeBase; }
+    }
+}));
 
 vi.mock('../CronExpressionHelper', () => ({
     CronExpressionHelper: {
@@ -171,13 +179,12 @@ vi.mock('../NotificationManager', () => ({
 }));
 
 import { SchedulingEngine } from '../ScheduledJobEngine';
-import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 import { CronExpressionHelper } from '../CronExpressionHelper';
 
 describe('SchedulingEngine', () => {
     let engine: SchedulingEngine;
     // Access the mock base for setting up test state
-    const mockBase = SchedulingEngineBase.Instance as Record<string, unknown>;
+    const mockBase = fakeBase;
 
     beforeEach(() => {
         vi.clearAllMocks();

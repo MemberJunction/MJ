@@ -55,6 +55,12 @@ class StubSafeRichHtmlPipe implements PipeTransform {
   }
 }
 
+@Component({ standalone: true, selector: 'mj-field-override-badge', template: '' })
+class StubFieldOverrideBadgeComponent {
+  @Input() FieldName = '';
+  @Input() Record: BaseEntity | null = null;
+}
+
 // ---- Fixtures ----
 
 class TestOrderEntity extends BaseEntity {}
@@ -172,7 +178,7 @@ function renderFK(inputs: Record<string, unknown> = {}): ComponentFixture<MjForm
   const provider = fkProvider();
   return renderComponentFixture(MjFormFieldComponent, {
     declarations: [MjFormFieldComponent],
-    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe],
+    imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs: {
       Record: makeOrder(),
       FieldName: 'PartyID',
@@ -337,6 +343,25 @@ describe('mj-form-field FK lookup strategy', () => {
       expect(f.componentInstance.FKGroups.map(g => g.Key)).toEqual(['results']);
       expect(f.componentInstance.FKSuggestions.map(x => x.DisplayName)).toEqual(['Northwind Institute']);
       expect(f.componentInstance.FKScopeLabels).toBeNull();
+    } finally {
+      boom.mockRestore();
+    }
+  });
+
+  it('shows the error row when a strategy throws and MJ\'s own lookup fails too', async () => {
+    const boom = vi
+      .spyOn(GroupedTestStrategy.prototype, 'Lookup')
+      .mockRejectedValue(new Error('strategy exploded'));
+    const provider = fkProvider();
+    (provider as unknown as { RunView: () => Promise<{ Success: boolean; ErrorMessage: string; Results: [] }> }).RunView =
+      async () => ({ Success: false, ErrorMessage: 'Gateway Timeout', Results: [] });
+    try {
+      const f = renderFK({ Provider: provider });
+      await openDropdown(f);
+
+      expect(f.componentInstance.FKLoading).toBe(false);
+      expect(f.componentInstance.FKNoMatches).toBe(false);
+      expect(text(f, '.mj-fk-status--error')).toContain('The search failed.');
     } finally {
       boom.mockRestore();
     }

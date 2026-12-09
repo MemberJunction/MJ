@@ -1,5 +1,5 @@
 import { RegisterClass } from '@memberjunction/global';
-import { BaseCliHarnessAdapter, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
+import { BaseCliHarnessAdapter, ExceedsInlinePromptArgLimit, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
 import { BaseHarnessAdapter } from './BaseHarnessAdapter.js';
 import { HarnessCapabilities, HarnessTurnEvent } from '../types.js';
 
@@ -56,8 +56,13 @@ export class CodexAdapter extends BaseCliHarnessAdapter {
         if (this.config?.Model) {
             args.push('--model', this.config.Model);
         }
-        args.push(input);
+        // Large prompts go on stdin (`-`) so they can never overflow argv (`spawn E2BIG`).
+        args.push(ExceedsInlinePromptArgLimit(input) ? '-' : input);
         return args;
+    }
+
+    protected override BuildTurnStdin(input: string, _isFirstTurn: boolean): string | null {
+        return ExceedsInlinePromptArgLimit(input) ? input : null;
     }
 
     protected MapEvent(raw: HarnessCliRawEvent): HarnessTurnEvent | null {

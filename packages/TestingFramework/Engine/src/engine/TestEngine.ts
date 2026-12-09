@@ -54,6 +54,7 @@ import {
 } from '../utils/execution-context';
 import { VariableResolver, VariableResolutionError } from '../utils/variable-resolver';
 import { MeanExecutedScore } from '../utils/result-formatter';
+import { AssignTestsToShard, EstimateTestWeightSeconds, FilterTestsByTransport } from '../utils/suite-sharding';
 
 /**
  * Main testing engine that orchestrates test execution.
@@ -603,9 +604,10 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         // Get tags from options
         const tags = options.tags;
 
-        // Check RepeatCount and branch to repeated execution if needed
-        if (test.RepeatCount && test.RepeatCount > 1) {
-            return await this.runRepeatedTest(test, test.RepeatCount, options, contextUser, suiteRunId, suiteTestSequence, startTime, tags, suiteVariablesJson, workerIndex, suiteContext);
+        // Check RepeatCount (honoring repeatCountOverride from --flaky-check, G-F1) and branch if needed
+        const effectiveRepeatCount = options.repeatCountOverride ?? test.RepeatCount ?? 1;
+        if (effectiveRepeatCount > 1) {
+            return await this.runRepeatedTest(test, effectiveRepeatCount, options, contextUser, suiteRunId, suiteTestSequence, startTime, tags, suiteVariablesJson, workerIndex, suiteContext);
         }
 
         // Single execution
@@ -821,6 +823,39 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             this.log(`Filtered to ${filteredTests.length} tests by sequence numbers [${options.sequence.join(', ')}]`, options.verbose);
         }
 
+        // Filter by transport ('server' | 'client' | 'all') if provided
+        if (options.transport && options.transport !== 'all') {
+            filteredTests = FilterTestsByTransport(filteredTests, options.transport);
+            this.log(`Filtered to ${filteredTests.length} tests by transport '${options.transport}'`, options.verbose);
+        }
+
+        // Partition by deterministic LPT shard if provided
+        if (options.shard) {
+            // Canonicalize tied-Sequence ordering by Name then ID before sharding so separate
+            // worker processes connected to different database clones always see the identical
+            // candidate order regardless of SQL row scan order.
+            filteredTests.sort((a, b) => {
+                const seqA = testSequenceMap.get(a.ID) ?? Number.MAX_SAFE_INTEGER;
+                const seqB = testSequenceMap.get(b.ID) ?? Number.MAX_SAFE_INTEGER;
+                if (seqA !== seqB) {
+                    return seqA - seqB;
+                }
+                const nameCmp = (a.Name ?? '').localeCompare(b.Name ?? '');
+                if (nameCmp !== 0) {
+                    return nameCmp;
+                }
+                return (a.ID ?? '').localeCompare(b.ID ?? '');
+            });
+
+            const beforeShardCount = filteredTests.length;
+            filteredTests = AssignTestsToShard(filteredTests, options.shard);
+            const estSeconds = filteredTests.reduce((sum, t) => sum + EstimateTestWeightSeconds(t), 0);
+            this.log(
+                `Shard ${options.shard.index}/${options.shard.total}: selected ${filteredTests.length}/${beforeShardCount} test(s) (est. weight ~${estSeconds}s)`,
+                false
+            );
+        }
+
         return filteredTests;
     }
 
@@ -834,7 +869,8 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRunId?: string | null,
         sequence?: number | null,
         tags?: string | null,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        runContextExtras?: Record<string, unknown>
     ): Promise<MJTestRunEntity> {
         const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
         const testRun = await md.GetEntityObject<MJTestRunEntity>('MJ: Test Runs', contextUser);
@@ -864,7 +900,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         testRun.MachineID = GetMachineIdentifier() || null;
         testRun.RunByUserName = contextUser.Name;
         testRun.RunByUserEmail = contextUser.Email;
-        testRun.RunContextDetails = JSON.stringify(GatherExecutionContext());
+        testRun.RunContextDetails = JSON.stringify(GatherExecutionContext(runContextExtras));
 
         const saved = await testRun.Save();
         if (!saved) {
@@ -906,7 +942,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRun.MachineID = GetMachineIdentifier() || null;
         suiteRun.RunByUserName = contextUser.Name;
         suiteRun.RunByUserEmail = contextUser.Email;
-        suiteRun.RunContextDetails = JSON.stringify(GatherExecutionContext());
+        suiteRun.RunContextDetails = JSON.stringify(GatherExecutionContext(options?.RunContextExtras));
 
         const saved = await suiteRun.Save();
         if (!saved) {
@@ -1211,7 +1247,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         }
 
         // Create TestRun entity
-        const testRun = await this.createTestRun(test, contextUser, suiteRunId, sequence, tags);
+        const testRun = await this.createTestRun(test, contextUser, suiteRunId, sequence, tags, undefined, options.RunContextExtras);
 
         // Set up log accumulation
         const logMessages: TestLogMessage[] = [];

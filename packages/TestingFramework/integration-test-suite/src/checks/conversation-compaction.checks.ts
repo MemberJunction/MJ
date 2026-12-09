@@ -31,6 +31,7 @@ import {
     MJConversationEntity,
     MJConversationBranchEntity,
     MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJAIAgentSessionEntity,
     MJArtifactEntity,
     MJArtifactVersionEntity,
@@ -40,8 +41,11 @@ import type { ConversationBranchRow, ForkKind } from '@memberjunction/core-entit
 import { MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended } from '@memberjunction/ai-core-plus';
 import { BaseAgent, ConversationToolManager, ConversationSearchHit, ConversationToolMessage, PriorTurnToolResultCache } from '@memberjunction/ai-agents';
 import type { CarryForwardStepRecord } from '@memberjunction/ai-agents';
+import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
+import { EscapeSQLString } from '@memberjunction/global';
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
+import { PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers.js';
 import { NamedCheck, IntegrationCheckContext, ConversationCompactionFixture } from '@memberjunction/testing-integration';
 
 const FIXTURE_TAG = '(mj-integration-test — safe to delete)';
@@ -72,7 +76,8 @@ async function CreateConversationFixture(
 
     const details: MJConversationDetailEntity[] = [];
     for (const message of messages) {
-        const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+        const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', ctx.User);
+        detail.MarkServerAuthoredReply(); // an 'AI' row stands in for an agent reply, which only the server writes
         detail.ConversationID = conversation.ID;
         detail.Role = message.role;
         detail.Message = message.text;
@@ -202,7 +207,8 @@ async function CreateBranchedConversationFixture(
     Assert(await branch.Save(), `branch fixture save: ${branch.LatestResult?.CompleteMessage}`);
     fixture.WindowRoots.push(branch);   // after its details, before its conversation
 
-    const branchRow = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+    const branchRow = await ctx.Provider.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', ctx.User);
+    branchRow.MarkServerAuthoredReply(); // an 'AI' row stands in for an agent reply, which only the server writes
     branchRow.ConversationID = conversationId;
     branchRow.Role = 'AI';
     branchRow.Message = `${label}-3`;
@@ -416,7 +422,10 @@ async function SaveDetailFixture(
     role: 'User' | 'AI',
     text: string
 ): Promise<MJConversationDetailEntity> {
-    const row = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', ctx.User);
+    const row = await ctx.Provider.GetEntityObject<MJConversationDetailEntityExtended>('MJ: Conversation Details', ctx.User);
+    if (role === 'AI') {
+        row.MarkServerAuthoredReply(); // stands in for an agent reply, which only the server writes
+    }
     row.ConversationID = conversationId;
     row.BranchID = branchId;
     row.Role = role;
@@ -832,9 +841,10 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             const entry = fixture.Conversations[fixture.Conversations.length - 1];
 
             for (let i = 2; i <= 10; i++) {
-                const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>(
+                const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntityExtended>(
                     'MJ: Conversation Details', ctx.User
                 );
+                detail.MarkServerAuthoredReply(); // stands in for an agent reply, which only the server writes
                 detail.ConversationID = conversationId;
                 detail.Role = 'AI';
                 detail.Message = `w${i}`;
@@ -997,7 +1007,7 @@ export const ConversationCompactionChecks: NamedCheck[] = [
     },
     {
         Id: 'conversation-compaction.CC22',
-        Name: 'CC22: deleting a conversation with nested forks deletes its forks and messages',
+        Name: 'CC22: soft-deleting a conversation with nested forks keeps its forks and messages stored, hides the conversation from reads, and restores cleanly',
         Fn: async (ctx): Promise<void> => {
             const fixture = requireFixture(ctx);
             const entry = await CreateConversationFixture(ctx, [{ role: 'User', text: 'nd-1' }, { role: 'AI', text: 'nd-2' }]);
@@ -1010,20 +1020,67 @@ export const ConversationCompactionChecks: NamedCheck[] = [
             const nested = await SaveForkFixture(ctx, conversationId, outer.ID, outerRows[1].Sequence, 'Fork');
             const nestedRows = [await SaveDetailFixture(ctx, conversationId, nested.ID, 'User', 'nd-5')];
             entry.Details.push(...outerRows, ...nestedRows);
+            fixture.WindowRoots.push(outer, nested); // reverse order on teardown deletes nested fork before outer fork
 
             const deleted = await entry.Conversation.Delete();
-            if (!deleted) {
-                fixture.WindowRoots.push(outer, nested);   // reverse order on teardown deletes the nested fork first
-            }
-            Assert(deleted, `conversation delete: ${entry.Conversation.LatestResult?.CompleteMessage}`);
-            fixture.Conversations.splice(fixture.Conversations.indexOf(entry), 1);
+            Assert(deleted, `conversation soft-delete: ${entry.Conversation.LatestResult?.CompleteMessage}`);
 
-            // conversation-scope: whole-conversation control reads after the delete
-            const details = await new RunView().RunView<{ ID: string }>({ EntityName: 'MJ: Conversation Details', ExtraFilter: `ConversationID='${conversationId}'`, ResultType: 'count_only' }, ctx.User);
-            const forks = await new RunView().RunView<{ ID: string }>({ EntityName: 'MJ: Conversation Branches', ExtraFilter: `ConversationID='${conversationId}'`, ResultType: 'count_only' }, ctx.User);
-            Assert(details.Success && forks.Success, `post-delete reads: ${details.ErrorMessage ?? ''} ${forks.ErrorMessage ?? ''}`);
-            AssertEqual(details.TotalRowCount, 0, 'no message of the conversation remains');
-            AssertEqual(forks.TotalRowCount, 0, 'no fork of the conversation remains');
+            // True soft-delete (DeleteType = 'Soft', CascadeDeletes = false):
+            // 1. Conversation is hidden from vwConversations reads
+            const convRead = await new RunView().RunView<{ ID: string }>(
+                { EntityName: 'MJ: Conversations', ExtraFilter: `ID='${conversationId}'`, ResultType: 'count_only' },
+                ctx.User
+            );
+            Assert(convRead.Success, `post-soft-delete conversation read: ${convRead.ErrorMessage ?? ''}`);
+            AssertEqual(convRead.TotalRowCount, 0, 'soft-deleted conversation is hidden from normal reads');
+
+            // 2. Forks and messages survive intact in storage for observability & restore
+            const details = await new RunView().RunView<{ ID: string }>(
+                { EntityName: 'MJ: Conversation Details', ExtraFilter: `ConversationID='${conversationId}'`, ResultType: 'count_only' },
+                ctx.User
+            );
+            const forks = await new RunView().RunView<{ ID: string }>(
+                { EntityName: 'MJ: Conversation Branches', ExtraFilter: `ConversationID='${conversationId}'`, ResultType: 'count_only' },
+                ctx.User
+            );
+            Assert(details.Success && forks.Success, `post-soft-delete child reads: ${details.ErrorMessage ?? ''} ${forks.ErrorMessage ?? ''}`);
+            AssertEqual(details.TotalRowCount, 5, 'all 5 messages survive soft-delete intact');
+            AssertEqual(forks.TotalRowCount, 2, 'both nested forks survive soft-delete intact');
+
+            // 3. Restoring (__mj_DeletedAt -> NULL) brings the conversation, forks, and messages back cleanly
+            Assert(ctx.Provider instanceof GenericDatabaseProvider, 'CC22 requires a GenericDatabaseProvider to test restore');
+            const provider = ctx.Provider as GenericDatabaseProvider;
+            const isPG = provider.PlatformKey === 'postgresql';
+            const coreSchema = provider.ConfigData.MJCoreSchemaName || '__mj';
+            const restoreSQL = isPG
+                ? `UPDATE "${coreSchema}"."Conversation" SET "__mj_DeletedAt" = NULL WHERE "ID" = '${EscapeSQLString(conversationId)}'::uuid`
+                : `UPDATE [${coreSchema}].[Conversation] SET [__mj_DeletedAt] = NULL WHERE [ID] = '${EscapeSQLString(conversationId)}'`;
+            await provider.ExecuteSQL(
+                restoreSQL,
+                undefined,
+                { description: 'CC22 restore soft-deleted conversation', isMutation: true, ignoreLogging: true },
+                ctx.User
+            );
+
+            const restoredConv = await new RunView().RunView<{ ID: string }>(
+                { EntityName: 'MJ: Conversations', ExtraFilter: `ID='${conversationId}'`, ResultType: 'count_only' },
+                ctx.User
+            );
+            const restoredDetails = await new RunView().RunView<{ ID: string }>(
+                { EntityName: 'MJ: Conversation Details', ExtraFilter: `ConversationID='${conversationId}'`, ResultType: 'count_only' },
+                ctx.User
+            );
+            const restoredForks = await new RunView().RunView<{ ID: string }>(
+                { EntityName: 'MJ: Conversation Branches', ExtraFilter: `ConversationID='${conversationId}'`, ResultType: 'count_only' },
+                ctx.User
+            );
+            Assert(
+                restoredConv.Success && restoredDetails.Success && restoredForks.Success,
+                `post-restore reads: ${restoredConv.ErrorMessage ?? ''} ${restoredDetails.ErrorMessage ?? ''} ${restoredForks.ErrorMessage ?? ''}`
+            );
+            AssertEqual(restoredConv.TotalRowCount, 1, 'restored conversation reappears in normal reads');
+            AssertEqual(restoredDetails.TotalRowCount, 5, 'all 5 messages are present after restore');
+            AssertEqual(restoredForks.TotalRowCount, 2, 'both nested forks are present after restore');
         }
     },
     {
@@ -1104,6 +1161,23 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('conversation-compaction', {
         }
         for (const entry of fixture.Conversations) {
             try { await entry.Conversation.Delete(); } catch (e) { console.error('Conversation fixture cleanup failed:', e); }
+            if (ctx.Provider instanceof GenericDatabaseProvider && entry.Conversation.ID) {
+                const isPG = ctx.Provider.PlatformKey === 'postgresql';
+                const schema = ctx.Provider.ConfigData.MJCoreSchemaName || '__mj';
+                const idCol = ctx.Provider.QuoteIdentifier('ID');
+                const delCol = ctx.Provider.QuoteIdentifier('__mj_DeletedAt');
+                try {
+                    await PurgeSoftDeletedTestConversations(
+                        ctx.Provider,
+                        ctx.User,
+                        isPG,
+                        schema,
+                        `${idCol} = '${EscapeSQLString(entry.Conversation.ID)}' AND ${delCol} IS NOT NULL`
+                    );
+                } catch (e) {
+                    console.error('Soft-deleted conversation purge failed:', e);
+                }
+            }
         }
         ctx.CompactionFixture = undefined;
     }

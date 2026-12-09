@@ -25,8 +25,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Entities&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-10-06T20:21:58.365Z",
-            "checksum": "eeedb7c9bee8f7303174cfe0cad8e6ba6b14f14efc6245cb23ac9000df6d564f"
+            "lastModified": "2026-12-02T00:02:24.785Z",
+            "checksum": "98f9bf415330e8a083aa9ab5233d0e488e95e645e50aa3b8bfc515df287f6e66"
           }
         }
       ]

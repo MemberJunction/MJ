@@ -29,7 +29,9 @@ import { TagEngineBase } from '@memberjunction/tag-engine-base';
 import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
 import { MJLeftNavItem, MJLeftNavSection, TabConfig, MJConfirmService } from '@memberjunction/ng-ui-components';
-import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
+import { GraphQLDataProvider, GraphQLAIClient, type CanonSoleSourceWarningClientResult } from '@memberjunction/graphql-dataprovider';
+import { EvaluateContentSourceCanonDeleteWarning } from '../autotagging/tabs/canon-source-delete-warning.helper';
+import type { CanonSoleSourceConceptItem } from '../../../KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.helpers';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { WordCloudItem } from '@memberjunction/ng-word-cloud';
@@ -406,6 +408,15 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     // ── Global state ──
     public IsLoading = true;
+    /** D43 interactive pre-delete warning state for Content Sources (Findings 599, 1011, 1012, 1017). */
+    public ShowCanonDeleteWarning = false;
+    public PendingDeleteSourceCard: SourceCard | null = null;
+    public PendingDeleteAffectedConcepts: CanonSoleSourceConceptItem[] = [];
+    public PendingDeleteUnreadableCount = 0;
+    public PendingDeleteCheckError: string | null = null;
+    protected CheckCanonSoleSourceHandler:
+        | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
+        | null = null;
 
     // ── Accurate total counts from TotalRowCount (not capped by MaxRows) ──
     private totalContentItemCount = 0;
@@ -1085,8 +1096,9 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         this.cdr.detectChanges();
 
         // Tags dashboard's default landing is the Tag Library — load that data
-        // (and the entity-record-document cache used by drill-down) up front.
-        await Promise.all([this.loadTagLibraryData(), this.loadEntityRecordDocCache()]);
+        // first, then populate the entity-record-document cache for referenced items.
+        await this.loadTagLibraryData();
+        await this.loadEntityRecordDocCache();
         this.tabDataLoaded.add('tags');
 
         // If preferences/config set a non-default initial tab, load it eagerly.
@@ -1438,8 +1450,8 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             const [sourcesResult, itemsResult, runsResult, tagsResult, sourceTypesResult, contentTypesResult] = await rv.RunViews([
                 { EntityName: 'MJ: Content Sources', OrderBy: 'Name', ResultType: 'simple' },
                 { EntityName: 'MJ: Content Items', OrderBy: '__mj_UpdatedAt DESC', MaxRows: 200, ResultType: 'simple', Fields: ['ID', 'Name', 'ContentSourceID', 'ContentSourceTypeID', 'ContentSource', 'ContentSourceType', 'ContentType', 'ContentFileType', 'URL', 'Text', 'Checksum', 'EntityRecordDocumentID', '__mj_CreatedAt', '__mj_UpdatedAt'] },
-                { EntityName: 'MJ: Content Process Runs', OrderBy: 'StartTime DESC', MaxRows: 100, ResultType: 'simple' },
-                { EntityName: 'MJ: Content Item Tags', ResultType: 'simple', Fields: ['ID', 'ItemID', 'Item', 'Tag', 'TagID', 'Weight', '__mj_CreatedAt'] },
+                { EntityName: 'MJ: Content Process Runs', OrderBy: 'StartTime DESC', MaxRows: 100, ResultType: 'simple', Fields: ['ID', 'SourceID', 'Source', 'Status', 'StartTime', 'EndTime', 'ProcessedItems', 'ErrorCount'] },
+                { EntityName: 'MJ: Content Item Tags', MaxRows: 2000, ResultType: 'simple', Fields: ['ID', 'ItemID', 'Item', 'Tag', 'TagID', 'Weight', '__mj_CreatedAt'] },
                 { EntityName: 'MJ: Content Source Types', ResultType: 'simple' },
                 { EntityName: 'MJ: Content Types', ResultType: 'simple' }
             ]);
@@ -1453,8 +1465,8 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
             // Use TotalRowCount for accurate KPI/badge counts (the Results arrays are
             // capped by MaxRows for feed display, but TotalRowCount reflects the full DB count)
-            this.totalContentItemCount = itemsResult.Success ? itemsResult.TotalRowCount : 0;
-            this.totalContentTagCount = tagsResult.Success ? tagsResult.TotalRowCount : 0;
+            this.totalContentItemCount = itemsResult.Success ? itemsResult.TotalRowCount ?? 0 : 0;
+            this.totalContentTagCount = tagsResult.Success ? tagsResult.TotalRowCount ?? 0 : 0;
 
             // Load Scheduled Job entities referenced by sources so cron descriptions are available
             await this.loadScheduledJobsForSources();
@@ -2201,8 +2213,54 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     }
 
     public async DeleteSource(card: SourceCard): Promise<void> {
+        const evalRes = await EvaluateContentSourceCanonDeleteWarning({
+            SourceID: card.ID,
+            Provider: this.ProviderToUse,
+            CheckHandler: this.CheckCanonSoleSourceHandler,
+        });
+        if (evalRes.ShouldShowWarningDialog) {
+            this.PendingDeleteSourceCard = card;
+            this.PendingDeleteAffectedConcepts = evalRes.AffectedConcepts;
+            this.PendingDeleteUnreadableCount = evalRes.UnreadableAffectedConceptCount;
+            this.PendingDeleteCheckError = evalRes.CheckError;
+            this.ShowCanonDeleteWarning = true;
+            this.cdr.detectChanges();
+            return;
+        }
         if (!(await this.confirmService.ConfirmDelete({ title: 'Delete Source', message: `Delete source "${card.Name}"?`, detail: 'This action cannot be undone.' }))) return;
+        await this.executeDeleteSource(card);
+    }
 
+    /** Proceeds with Content Source deletion after acknowledging the D43 warning (never blocks deletion). */
+    public async ConfirmCanonWarningDelete(): Promise<void> {
+        const card = this.PendingDeleteSourceCard;
+        this.resetCanonDeleteWarningState();
+        if (card) {
+            await this.executeDeleteSource(card);
+        }
+    }
+
+    /** Cancels Content Source deletion from the D43 warning dialog. */
+    public CancelCanonWarningDelete(): void {
+        this.resetCanonDeleteWarningState();
+    }
+
+    public OnOpenCanonConcept(event: { EntityName: string; RecordID: string }): void {
+        if (this.navigationService && event.EntityName && event.RecordID) {
+            this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromID(event.RecordID)); // first-pk-ok: MJ: Graph Concepts single PK ID
+        }
+    }
+
+    private resetCanonDeleteWarningState(): void {
+        this.ShowCanonDeleteWarning = false;
+        this.PendingDeleteSourceCard = null;
+        this.PendingDeleteAffectedConcepts = [];
+        this.PendingDeleteUnreadableCount = 0;
+        this.PendingDeleteCheckError = null;
+        this.cdr.detectChanges();
+    }
+
+    private async executeDeleteSource(card: SourceCard): Promise<void> {
         try {
             const md = this.ProviderToUse;
             const entity = await md.GetEntityObject<BaseEntity>('MJ: Content Sources');
@@ -2403,6 +2461,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
             Fields: ['ID'],
             ResultType: 'simple',
             MaxRows: 1,
+            SkipTotalRowCount: true,
         });
         if (result.Success && result.Results.length > 0) {
             return result.Results[0].ID;
@@ -3236,12 +3295,23 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     /** Cache: EntityRecordDocument ID → RecordID */
     private entityRecordDocCache = new Map<string, string>();
 
-    /** Load ERD RecordIDs for entity-sourced content items */
+    /** Load ERD RecordIDs for entity-sourced content items referenced by loaded items */
     private async loadEntityRecordDocCache(): Promise<void> {
-        if (this.entityRecordDocCache.size > 0) return;
+        const erdIds = Array.from(
+            new Set(
+                this.contentItemsRaw
+                    .map(item => item['EntityRecordDocumentID'] as string | null)
+                    .filter((id): id is string => !!id)
+                    .map(id => NormalizeUUID(id))
+                    .filter(id => !this.entityRecordDocCache.has(id))
+            )
+        );
+        if (erdIds.length === 0) return;
         const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const filter = erdIds.map(id => `'${id.replace(/'/g, "''")}'`).join(',');
         const result = await rv.RunView<{ ID: string; RecordID: string }>({
             EntityName: 'MJ: Entity Record Documents',
+            ExtraFilter: `ID IN (${filter})`,
             ResultType: 'simple',
             Fields: ['ID', 'RecordID'],
         });
@@ -3546,7 +3616,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const [taggedItemsResult, auditResult] = await rv.RunViews([
-                { EntityName: 'MJ: Tagged Items', ResultType: 'simple' },
+                { EntityName: 'MJ: Tagged Items', Fields: ['ID', 'TagID'], MaxRows: 5000, ResultType: 'simple' },
                 { EntityName: 'MJ: Tag Audit Logs', OrderBy: '__mj_CreatedAt DESC', MaxRows: 200, ResultType: 'simple' }
             ]);
 
@@ -4401,36 +4471,20 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     public async MergeTags(sourceTagId: string, targetTagId: string, sourceName: string, targetName: string): Promise<void> {
         if (this.IsMerging) return; // Prevent duplicate calls from button spam
+        const provider = this.ProviderToUse as GraphQLDataProvider;
+        if (!provider) return;
         this.IsMerging = true;
         this.cdr.detectChanges();
 
         try {
-            // Re-parent tagged items from source to target
-            const itemsToMove = this.taggedItemsRaw.filter(ti => (ti['TagID'] as string) === sourceTagId);
-            const md = this.ProviderToUse;
-            for (const ti of itemsToMove) {
-                const entity = await md.GetEntityObject<BaseEntity>('MJ: Tagged Items');
-                await entity.InnerLoad(CompositeKey.FromID(ti['ID'] as string));
-                entity.Set('TagID', targetTagId);
-                await entity.Save();
+            const aiClient = new GraphQLAIClient(provider);
+            const res = await aiClient.MergeTags({
+                sourceTagIDs: [sourceTagId],
+                survivingTagID: targetTagId,
+            });
+            if (!res.Success) {
+                throw new Error(res.ErrorMessage ?? 'Merge failed');
             }
-
-            // Re-parent children of source under target
-            const childTags = this.TagsRaw.filter(t => (t['ParentID'] as string) === sourceTagId);
-            for (const child of childTags) {
-                const entity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
-                await entity.InnerLoad(CompositeKey.FromID(child['ID'] as string));
-                entity.Set('ParentID', targetTagId);
-                await entity.Save();
-            }
-
-            // Clean up co-occurrence records before delete (FK constraint)
-            await this.cleanupTagReferences(sourceTagId);
-
-            // Delete source tag (original behavior — hard delete)
-            const sourceEntity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
-            await sourceEntity.InnerLoad(CompositeKey.FromID(sourceTagId));
-            await sourceEntity.Delete();
 
             this.addTaxAuditEntry('merged', `${sourceName} into ${targetName}`);
             MJNotificationService.Instance.CreateSimpleNotification(`Merged "${sourceName}" into "${targetName}"`, 'success', 3000);
@@ -4784,6 +4838,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 let deletedCount = 0;
                 for (const orphan of this.TaxOrphans) {
                     try {
+                        await this.cleanupTagReferences(orphan.ID);
                         const entity = await md.GetEntityObject<BaseEntity>('MJ: Tags');
                         await entity.InnerLoad(CompositeKey.FromID(orphan.ID));
                         if (await entity.Delete()) {

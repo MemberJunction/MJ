@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="testDefinition"
         SectionName="Test Definition"
-        Icon="fa fa-file-alt"
+        Icon="fa-solid fa-file-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -57,7 +57,7 @@
     <mj-collapsible-panel
         SectionKey="testLogic"
         SectionName="Test Logic"
-        Icon="fa fa-code"
+        Icon="fa-solid fa-code"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -99,7 +99,7 @@
     <mj-collapsible-panel
         SectionKey="executionSettings"
         SectionName="Execution Settings"
-        Icon="fa fa-sliders-h"
+        Icon="fa-solid fa-sliders"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -157,7 +157,7 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -176,7 +176,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -208,7 +208,7 @@
     <mj-collapsible-panel
         SectionKey="mJTestRuns"
         SectionName="Test Runs"
-        Icon="fa fa-flask"
+        Icon="fa-solid fa-flask"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -233,7 +233,7 @@
     <mj-collapsible-panel
         SectionKey="mJTestSuiteTests"
         SectionName="Test Suite Tests"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -248,6 +248,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJTestSuiteTests', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Feature Pipeline Versions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJFeaturePipelineVersions"
+        SectionName="Feature Pipeline Versions"
+        Icon="fa-solid fa-code-branch"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJFeaturePipelineVersions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Feature Pipeline Versions','GoldenSetTestID')"
+                [NewRecordValues]="NewRecordValues('MJ: Feature Pipeline Versions','GoldenSetTestID')"
+                [AllowLoad]="IsSectionExpanded('mJFeaturePipelineVersions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJFeaturePipelineVersions', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

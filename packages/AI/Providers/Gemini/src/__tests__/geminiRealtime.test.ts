@@ -20,7 +20,7 @@ import type {
     RealtimeUsage,
 } from '@memberjunction/ai';
 
-import { GeminiRealtime, type GeminiLiveSession, type GeminiConnectArgs } from '../geminiRealtime';
+import { GeminiRealtime, GEMINI_INTERACTION_IDLE_BACKSTOP_MS, type GeminiLiveSession, type GeminiConnectArgs } from '../geminiRealtime';
 import { ResolveGeminiLiveProfile } from '../geminiLiveProfiles';
 import { ConfirmGeminiSetup } from './live-session-test-helpers';
 
@@ -117,6 +117,13 @@ describe('GeminiRealtime client-direct (CreateClientSession)', () => {
         expect(expires).toBeLessThanOrEqual(after + 30 * 60 * 1000);
     });
 
+    it('carries the effective session cap: 1800 by default, the smaller host cap otherwise', async () => {
+        const driver = new ClientDirectTestable('k');
+        expect((await driver.CreateClientSession(makeParams())).MaxSessionSeconds).toBe(1800);
+        expect((await driver.CreateClientSession(makeParams({ MaxSessionSeconds: 900 }))).MaxSessionSeconds).toBe(900);
+        expect((await driver.CreateClientSession(makeParams({ MaxSessionSeconds: 5000 }))).MaxSessionSeconds).toBe(1800);
+    });
+
     it('locks the server-built connect config into the token via liveConnectConstraints', async () => {
         const driver = new ClientDirectTestable('k');
         await driver.CreateClientSession(makeParams({
@@ -129,13 +136,14 @@ describe('GeminiRealtime client-direct (CreateClientSession)', () => {
 
         const mintConfig = driver.MintParams?.config;
         expect(mintConfig).toBeDefined();
-        expect(mintConfig?.uses).toBe(1);
         expect(mintConfig?.lockAdditionalFields).toEqual([]);
         expect(typeof mintConfig?.expireTime).toBe('string');
-        expect(typeof mintConfig?.newSessionExpireTime).toBe('string');
-        // The new-session window precedes the token expiry.
-        expect(new Date(mintConfig!.newSessionExpireTime!).getTime())
-            .toBeLessThan(new Date(mintConfig!.expireTime!).getTime());
+        // Gemini ends a Live connection after about 10 minutes, and the browser resumes on the SAME token, which Gemini
+        // counts as a new session (live runs: a single-use token is refused "Token has been used too many times", a
+        // 10-minute new-session window "new_session_expire_time deadline exceeded"). So the token must open new
+        // sessions until it expires, and allow at least one connection per 10 minutes of the cap the mint reports.
+        expect(mintConfig?.newSessionExpireTime).toBe(mintConfig?.expireTime);
+        expect(mintConfig?.uses).toBeGreaterThanOrEqual(Math.ceil(1800 / 600));
 
         const constraints = mintConfig?.liveConnectConstraints;
         expect(constraints?.model).toBe('gemini-live-2.5-flash-preview');
@@ -148,6 +156,41 @@ describe('GeminiRealtime client-direct (CreateClientSession)', () => {
         expect(locked.tools).toBeUndefined();
         expect(locked.inputAudioTranscription).toBeUndefined();
         expect(locked.outputAudioTranscription).toBeUndefined();
+    });
+
+    // The token is a credential the browser holds: it must not outlive the session cap the host set, or a guest with
+    // a 5-minute cap could keep talking to Gemini directly for the token's full 30 minutes.
+    it('bounds the token by the session cap: expiry and connection count follow a short host cap', async () => {
+        const driver = new ClientDirectTestable('k');
+        const before = Date.now();
+        const cfg = await driver.CreateClientSession(makeParams({ MaxSessionSeconds: 300 }));
+        const mintConfig = driver.MintParams!.config!;
+        const expiresMs = new Date(mintConfig.expireTime!).getTime();
+        expect(cfg.MaxSessionSeconds).toBe(300);
+        expect(expiresMs).toBeLessThanOrEqual(Date.now() + (300 + 60) * 1000);
+        expect(expiresMs).toBeGreaterThanOrEqual(before + 300 * 1000);
+        expect(mintConfig.newSessionExpireTime).toBe(mintConfig.expireTime);
+        expect(cfg.ExpiresAt).toBe(mintConfig.expireTime);
+        expect(mintConfig.uses).toBeLessThan(6);
+        expect(mintConfig.uses).toBeGreaterThanOrEqual(2);
+    });
+
+    // Each connection the browser opens spends one use, and it opens one per effective connection length (the catalog's
+    // connectionMaxSeconds), not one per Gemini's 10-minute ceiling. Live: a 45 s cap ran out after 6 opens and the 7th
+    // connection was refused "Token has been used too many times".
+    it('sizes the token uses from the effective connection length, not the 10-minute provider ceiling', async () => {
+        const driver = new ClientDirectTestable('k');
+        const cfg = await driver.CreateClientSession(makeParams({ MaxSessionSeconds: 1800, Config: { connectionMaxSeconds: 45 } }));
+        expect(cfg.ConnectionMaxSeconds).toBe(45);
+        expect(driver.MintParams!.config!.uses).toBeGreaterThanOrEqual(Math.ceil(1800 / 45));
+    });
+
+    // The browser counts the opens it spends on the token and refreshes before the last one is gone, which covers what
+    // no mint-time formula can bound (dropped connections, the 120 s uncompressed-video cap). It needs the minted count.
+    it('tells the browser how many connections the token opens', async () => {
+        const driver = new ClientDirectTestable('k');
+        const cfg = await driver.CreateClientSession(makeParams({ Config: { connectionMaxSeconds: 45 } }));
+        expect((cfg.SessionConfig as Record<string, unknown>)['tokenUses']).toBe(driver.MintParams!.config!.uses);
     });
 
     it('carries the same model + config in SessionConfig for the client to pass at connect', async () => {
@@ -1207,6 +1250,102 @@ describe('C7: agnostic voice → Gemini speechConfig (issue #3721)', () => {
     });
 });
 
+describe('C8: transcriptionLanguages → caption language hints', () => {
+    it('hints both caption streams and consumes the neutral key without a scrub warning', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const driver = new TestGeminiRealtime('k');
+            await driver.StartSession(makeParams({ Config: { transcriptionLanguages: [' en-US ', ''] } }));
+            const config = driver.LastConnectArgs!.Config as LiveConnectConfig & Record<string, unknown>;
+            expect(config.inputAudioTranscription).toEqual({ languageCodes: ['en-US'] });
+            expect(config.outputAudioTranscription).toEqual({ languageCodes: ['en-US'] });
+            expect(config.transcriptionLanguages).toBeUndefined();
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('lets a provider-native transcription config in the bag win', async () => {
+        const driver = new TestGeminiRealtime('k');
+        await driver.StartSession(makeParams({
+            Config: { transcriptionLanguages: ['en-US'], inputAudioTranscription: { languageCodes: ['fr-FR'] } },
+        }));
+        const config = driver.LastConnectArgs!.Config as LiveConnectConfig;
+        expect(config.inputAudioTranscription).toEqual({ languageCodes: ['fr-FR'] });
+        expect(config.outputAudioTranscription).toEqual({ languageCodes: ['en-US'] });
+    });
+
+    it('warns on a value with no codes and keeps auto-detection', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const driver = new TestGeminiRealtime('k');
+            await driver.StartSession(makeParams({ Config: { transcriptionLanguages: 'en-US' } }));
+            const config = driver.LastConnectArgs!.Config as LiveConnectConfig & Record<string, unknown>;
+            expect(config.inputAudioTranscription).toEqual({});
+            expect(config.outputAudioTranscription).toEqual({});
+            expect(config.transcriptionLanguages).toBeUndefined();
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('holds no language codes'));
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('keeps the hint out of the token lock (transcription keys 400 the mint) but in SessionConfig', async () => {
+        const driver = new ClientDirectTestable('k');
+        const cfg = await driver.CreateClientSession(makeParams({ Config: { transcriptionLanguages: ['en-US'] } }));
+        const locked = driver.MintParams?.config?.liveConnectConstraints?.config as LiveConnectConfig;
+        expect(locked.inputAudioTranscription).toBeUndefined();
+        expect(locked.outputAudioTranscription).toBeUndefined();
+        const sessionConfig = (cfg.SessionConfig as { config: LiveConnectConfig & Record<string, unknown> }).config;
+        expect(sessionConfig.inputAudioTranscription).toEqual({ languageCodes: ['en-US'] });
+    });
+});
+
+/**
+ * From @google/genai 2.11, `live.connect` resolves only on the server's setupComplete frame and never
+ * rejects when the socket closes first. These drive the REAL connect seam with a fake SDK client.
+ */
+describe('C9: connect fails fast when the socket closes during setup', () => {
+    type FakeCallbacks = {
+        onmessage: (m: LiveServerMessage) => void;
+        onclose: (e: { code: number; reason: string }) => void;
+        onerror: (e: { message: string }) => void;
+    };
+    const withClient = (connect: (p: { callbacks: FakeCallbacks }) => Promise<unknown>): GeminiRealtime =>
+        Object.assign(new GeminiRealtime('k'), { geminiClient: { live: { connect } } });
+
+    it('rejects with the close code and reason instead of hanging', async () => {
+        const driver = withClient(({ callbacks }) => {
+            setTimeout(() => callbacks.onclose({ code: 1008, reason: 'model not found' }));
+            return new Promise(() => undefined); // what the SDK does: never settles
+        });
+        await expect(driver.StartSession(makeParams())).rejects.toThrow('closed during setup (code 1008: model not found)');
+    });
+
+    it('rejects on a websocket error before setup completes', async () => {
+        const driver = withClient(({ callbacks }) => {
+            setTimeout(() => callbacks.onerror({ message: 'boom' }));
+            return new Promise(() => undefined);
+        });
+        await expect(driver.StartSession(makeParams())).rejects.toThrow('connection failed: boom');
+    });
+
+    it('a close after a successful connect reaches the session, not the connect', async () => {
+        let callbacks: FakeCallbacks | null = null;
+        const driver = withClient((p) => {
+            callbacks = p.callbacks;
+            ConfirmGeminiSetup({ OnMessage: p.callbacks.onmessage });
+            return Promise.resolve(new FakeLiveSession());
+        });
+        const session = await driver.StartSession(makeParams());
+        const errors: string[] = [];
+        session.OnError((e) => errors.push(e.Message));
+        callbacks!.onclose({ code: 1011, reason: 'server restart' });
+        expect(errors.length).toBe(1);
+    });
+});
+
 /* ------------------------------------------------------------------ */
 /*  Per-model Live legality (plan §6 tasks C1-C4)                     */
 /*                                                                    */
@@ -1554,7 +1693,8 @@ describe('per-model Live legality', () => {
                 const resp = d.Fake.ToolResponses[0].functionResponses;
                 const item = Array.isArray(resp) ? resp[0] : resp;
                 expect(item.scheduling).toBeUndefined();
-                expect(warn).toHaveBeenCalledWith(expect.stringContaining('scheduling is only supported on gemini-3.8-live'));
+                expect(warn).toHaveBeenCalledWith(expect.stringContaining('not supported by this session'));
+                expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('only supported on gemini-3.8-live'));
             } finally {
                 warn.mockRestore();
             }
@@ -1879,10 +2019,11 @@ class PactProbe extends EnterpriseClientDirect {
 }
 
 describe('SessionPactFor: the pact a client-direct mint returns', () => {
-    it('is what CreateClientSession mints: the full config by default, with the model facts', async () => {
+    it('is what CreateClientSession mints: the full config by default, with the model facts (plus the token uses)', async () => {
         const driver = new PactProbe('k');
         const params = makeParams({ Model: 'gemini-3.8-live', Avatar: BEN });
-        const minted = (await driver.CreateClientSession(params)).SessionConfig;
+        const { tokenUses, ...minted } = (await driver.CreateClientSession(params)).SessionConfig as Record<string, unknown>;
+        expect(typeof tokenUses).toBe('number');
         expect(driver.Pact('gemini-3.8-live', driver.Config(params))).toEqual(minted);
     });
 
@@ -1951,5 +2092,164 @@ describe("live avatars: the mint says whether the avatar shows, and why not", ()
         expect(enterprise.SupportsAvatarOutput('gemini-3.1-flash-live-preview')).toBe(false);
         expect(developer.SupportsAvatarOutput('gemini-3.8-live')).toBe(false);
         expect(developer.SupportsAvatarOutput('gemini-3.1-flash-live-preview')).toBe(false);
+    });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Gemini 4 Live: legality that depends on the thinking level         */
+/*                                                                    */
+/*  Probed live 2026-12-02: BLOCKING + thinkingLevel HIGH closes the   */
+/*  setup with 1007; above minimal the server marks idle with          */
+/*  interactionStatus, and its first turnComplete is not idle.         */
+/* ------------------------------------------------------------------ */
+describe('Gemini 4 Live: the session follows its thinking level', () => {
+    const lookup = { Name: 'lookup', Description: 'Look something up', ParametersSchema: { type: 'object' } };
+    const behaviorsOf = (config: LiveConnectConfig): unknown[] =>
+        (config.tools ?? []).flatMap((group) => ('functionDeclarations' in group ? (group.functionDeclarations ?? []).map((fn) => fn.behavior) : []));
+
+    beforeEach(() => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+
+    it('sends the configured thinking level, forces NON_BLOCKING above minimal, and mints interactionStatus', () => {
+        const driver = new PactProbe('k');
+        const config = driver.Config(makeParams({ Model: 'gemini-4-live', Tools: [lookup], Config: { reasoning: { Level: 'high' }, toolBehavior: 'BLOCKING' } }));
+        expect(config.thinkingConfig).toEqual({ thinkingLevel: 'HIGH' });
+        expect(behaviorsOf(config)).toEqual(['NON_BLOCKING']);
+        expect(driver.Pact('gemini-4-live', config)).toMatchObject({ idleSignal: 'interactionStatus', supportsBlocking: false, supportsScheduling: false });
+    });
+
+    it('at the default thinking level keeps BLOCKING and turnComplete, as 3.8 Live did', () => {
+        const driver = new PactProbe('k');
+        const config = driver.Config(makeParams({ Model: 'gemini-4-live', Tools: [lookup], Config: { toolBehavior: 'BLOCKING' } }));
+        expect(config.thinkingConfig).toBeUndefined();
+        expect(behaviorsOf(config)).toEqual(['BLOCKING']);
+        expect(driver.Pact('gemini-4-live', config)).toMatchObject({ idleSignal: 'turnComplete', supportsBlocking: true, supportsInboundVideo: true });
+    });
+
+    it('a server-bridged session reports asynchronous reasoning when it thinks above minimal', async () => {
+        const deep = await new TestGeminiRealtime('k').StartSession(makeParams({ Model: 'gemini-4-live', Config: { reasoning: { Level: 'low' } } }));
+        const shallow = await new TestGeminiRealtime('k').StartSession(makeParams({ Model: 'gemini-4-live' }));
+        expect(deep.Capabilities?.SupportsAsynchronousReasoning).toBe(true);
+        expect(shallow.Capabilities?.SupportsAsynchronousReasoning).toBe(false);
+    });
+});
+
+describe('keys no current Live model accepts never reach Google', () => {
+    beforeEach(() => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+
+    it('drops enableAffectiveDialog for a model the profile table does not know', async () => {
+        const d = new TestGeminiRealtime('k');
+        await d.StartSession(makeParams({ Model: 'gemini-9-live', Config: { enableAffectiveDialog: true } }));
+        expect((d.LastConnectArgs?.Config as LiveConnectConfig).enableAffectiveDialog).toBeUndefined();
+    });
+
+    it('drops proactiveAudio:false on every model: a no-op where proactive audio is opt-in, a 1007 where it is always on', async () => {
+        for (const model of ['gemini-3.1-flash-live-preview', 'gemini-9-live']) {
+            const d = new TestGeminiRealtime('k');
+            await d.StartSession(makeParams({ Model: model, Config: { proactivity: { proactiveAudio: false } } }));
+            expect((d.LastConnectArgs?.Config as LiveConnectConfig).proactivity).toBeUndefined();
+        }
+    });
+});
+
+/* ------------------------------------------------------------------ */
+/*  Review of PR #7155: the server-bridged session's idle signal,      */
+/*  tool mapping at a thinking level, and kept proactivity keys.       */
+/* ------------------------------------------------------------------ */
+describe('a server-bridged session ends a turn on the idle signal its thinking level uses', () => {
+    const audio = { serverContent: { modelTurn: { role: 'model', parts: [{ inlineData: { data: Buffer.from(new Uint8Array([1])).toString('base64'), mimeType: 'audio/pcm;rate=24000' } }] } } } as LiveServerMessage;
+    const turnComplete = (interactionStatus?: 'IN_PROGRESS' | 'IDLE'): LiveServerMessage =>
+        ({ serverContent: { turnComplete: true, ...(interactionStatus ? { interactionStatus } : {}) } }) as LiveServerMessage;
+
+    beforeEach(() => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    });
+
+    it('holds the turn at turnComplete + IN_PROGRESS and ends it at IDLE (deep thinking)', async () => {
+        const d = new TestGeminiRealtime('k');
+        const session = await d.StartSession(makeParams({ Model: 'gemini-4-live', Config: { reasoning: { Level: 'high' } } }));
+        d.Fake.Emit(audio);
+        session.SendContextNote?.('note while the model works');
+
+        d.Fake.Emit(turnComplete('IN_PROGRESS'));
+        expect(d.Fake.ClientContents).toHaveLength(0); // Google is still working: a send now would interrupt it
+
+        d.Fake.Emit(turnComplete('IDLE'));
+        expect(d.Fake.ClientContents).toHaveLength(1);
+    });
+
+    it('also ends a held turn when IDLE comes without turnComplete', async () => {
+        const d = new TestGeminiRealtime('k');
+        const session = await d.StartSession(makeParams({ Model: 'gemini-4-live', Config: { reasoning: { Level: 'low' } } }));
+        d.Fake.Emit(audio);
+        session.SendContextNote?.('note');
+        d.Fake.Emit(turnComplete('IN_PROGRESS'));
+        d.Fake.Emit({ serverContent: { interactionStatus: 'IDLE' } } as LiveServerMessage);
+        expect(d.Fake.ClientContents).toHaveLength(1);
+    });
+
+    it('releases a held turn after the backstop when IDLE never comes', async () => {
+        vi.useFakeTimers();
+        try {
+            const d = new TestGeminiRealtime('k');
+            const session = await d.StartSession(makeParams({ Model: 'gemini-4-live', Config: { reasoning: { Level: 'high' } } }));
+            d.Fake.Emit(audio);
+            session.SendContextNote?.('note');
+            d.Fake.Emit(turnComplete('IN_PROGRESS'));
+            vi.advanceTimersByTime(GEMINI_INTERACTION_IDLE_BACKSTOP_MS - 1);
+            expect(d.Fake.ClientContents).toHaveLength(0);
+            vi.advanceTimersByTime(1);
+            expect(d.Fake.ClientContents).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('a tool call on a held turn restarts the wait for IDLE', async () => {
+        vi.useFakeTimers();
+        try {
+            const d = new TestGeminiRealtime('k');
+            const session = await d.StartSession(makeParams({ Model: 'gemini-4-live', Config: { reasoning: { Level: 'high' } } }));
+            d.Fake.Emit(audio);
+            session.SendContextNote?.('note');
+            d.Fake.Emit(turnComplete('IN_PROGRESS'));
+            vi.advanceTimersByTime(GEMINI_INTERACTION_IDLE_BACKSTOP_MS - 1000);
+            d.Fake.Emit({ toolCall: { functionCalls: [{ id: 'c1', name: 'lookup', args: {} }] } } as LiveServerMessage);
+            vi.advanceTimersByTime(GEMINI_INTERACTION_IDLE_BACKSTOP_MS - 1000);
+            expect(d.Fake.ClientContents).toHaveLength(0); // the model is still working: the tool call says so
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('at minimal thinking still ends the turn at turnComplete', async () => {
+        const d = new TestGeminiRealtime('k');
+        const session = await d.StartSession(makeParams({ Model: 'gemini-4-live' }));
+        d.Fake.Emit(audio);
+        session.SendContextNote?.('note');
+        d.Fake.Emit(turnComplete());
+        expect(d.Fake.ClientContents).toHaveLength(1);
+    });
+});
+
+describe('MapToolsToFunctionDeclarations at a thinking level', () => {
+    const lookup = { Name: 'lookup', Description: 'Look something up', ParametersSchema: { type: 'object' } };
+
+    it('forces NON_BLOCKING on gemini-4-live above minimal thinking, and keeps BLOCKING at minimal', () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        expect(GeminiRealtime.MapToolsToFunctionDeclarations([lookup], 'gemini-4-live', 'BLOCKING', 'high')[0].behavior).toBe('NON_BLOCKING');
+        expect(GeminiRealtime.MapToolsToFunctionDeclarations([lookup], 'gemini-4-live', 'BLOCKING', 'minimal')[0].behavior).toBe('BLOCKING');
+    });
+});
+
+describe('dropping proactiveAudio:false keeps the other proactivity keys', () => {
+    it('sends proactiveVideo on when the bag asks for it beside proactiveAudio:false', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const d = new TestGeminiRealtime('k');
+        await d.StartSession(makeParams({ Model: 'gemini-4-live', Config: { proactivity: { proactiveAudio: false, proactiveVideo: true } } }));
+        expect(d.LastConnectArgs?.Config.proactivity).toEqual({ proactiveVideo: true });
     });
 });

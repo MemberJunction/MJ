@@ -11,21 +11,35 @@
  */
 
 import { MJAIAgentTypeEntity,  } from '@memberjunction/core-entities';
-import { ChatMessage, ChatToolCall } from '@memberjunction/ai';
+import { ChatMessage, ChatReasoningBlock, ChatToolCall } from '@memberjunction/ai';
 import {  } from '@memberjunction/core-entities';
-import { UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, UserInfo, IMetadataProvider, type MJLimitsOverride } from '@memberjunction/core';
+import type { MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
+import type { LimitsDiagnosticsSnapshot } from './limits-diagnostics';
+import type { WorkflowBudgetBreachDiagnostic } from './workflow-budget';
+import type {
+    BudgetBreachDetail,
+    FastConvergenceJudgeResult,
+    HumanResumeApproval,
+    OwnerPauseNotificationPayload,
+    ProgressEvaluationResult,
+    RunawayCheckpointState,
+    RunawayPauseReason,
+} from './runaway-governance';
 import { AgentPayloadChangeRequest } from './agent-payload-change-request';
 import { AgentScratchpad } from './agent-scratchpad';
 import { AgentDecisionRequest, AgentDecisionResult, AgentFinishIf } from './agent-decisions';
 import { AIAPIKey, AICredentialScope } from '@memberjunction/ai';
 import { AgentResponseForm } from './response-forms';
-import { ActionParam } from '@memberjunction/actions-base';
+import { ActionParam, type ActionOutputTrustLevel } from '@memberjunction/actions-base';
 import { ActionableCommand, AutomaticCommand } from './ui-commands';
 import { AgentRequestAssignmentStrategy } from './assignment-strategy';
 import { MJAIAgentRunEntityExtended } from './MJAIAgentRunEntityExtended';
+import type { TaskSecurityEnvelope } from './task-graph/task-security-envelope';
 import { MJAIAgentEntityExtended } from './MJAIAgentEntityExtended';
 import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended';
 import { MediaModality } from './prompt.types';
+import type { AgentHelperPluginEntry } from './agent-instantiation';
 
 /**
  * Value type for secondary scope dimensions.
@@ -181,6 +195,12 @@ export interface MediaOutput {
     /** Base64 encoded data (only if NOT from prompt run) */
     data?: string;
 
+    /**
+     * `MJ: Files` ID set once the media bytes are in MJStorage; downstream consumers
+     * reuse it instead of uploading the same bytes again.
+     */
+    fileId?: string;
+
     /** URL if available (some providers return URLs) */
     url?: string;
 
@@ -313,6 +333,20 @@ export type AgentAction = {
  * or a dedicated entity. The LLM sees Name + Description + InputSchema
  * in its system prompt to know how to invoke the tool.
  */
+/**
+ * One external or semi-trusted source a run ingested: which step, what produced it, and how far it is
+ * trusted. A run with any of these is tainted — its memory writes land `Pending`, and a parent run
+ * absorbs its sub-agents' sources so delegation cannot launder external content.
+ */
+export interface AgentTaintedSource {
+    /** The step that ingested the source, numbered as the run's steps are. */
+    stepNumber: number;
+    /** `action:<name>`, `client-tool:<name>`, or `sub-agent:<name>/<the child's source>`. */
+    sourceName: string;
+    /** How far the source is trusted; `'Trusted'` sources are not recorded. */
+    trustLevel: Exclude<ActionOutputTrustLevel, 'Trusted'>;
+}
+
 export interface ClientToolMetadata {
     /** Unique identifier for this tool */
     Name: string;
@@ -326,6 +360,8 @@ export interface ClientToolMetadata {
     Category?: string;
     /** Default timeout in ms for this specific tool (overrides agent default) */
     DefaultTimeoutMs?: number;
+    /** Optional output trust classification; when 'Untrusted' or 'SemiTrusted', tool output is wrapped in <untrusted_external_data> */
+    TrustLevel?: ActionOutputTrustLevel;
 }
 
 /**
@@ -405,6 +441,8 @@ export interface ClientToolResultSummary {
     Media?: ClientToolMediaItem[];
     /** Error message if the tool failed */
     ErrorMessage?: string;
+    /** Optional output trust classification; when 'Untrusted' or 'SemiTrusted', tool output is wrapped in <untrusted_external_data> */
+    TrustLevel?: ActionOutputTrustLevel;
 }
 
 /**
@@ -442,6 +480,17 @@ export type AgentSubAgentRequest<TContext = any> = {
     message: string;
     /** Whether to terminate the parent agent after sub-agent completes */
     terminateAfter: boolean;
+    /**
+     * The ID of this sub-agent's earlier run that ended with a question to this agent;
+     * set it only to answer that question; the framework resumes that run (its payload,
+     * its question, then your message).
+     */
+    resumeRunId?: string;
+    /**
+     * Optional configuration preset of the target sub-agent, by name (or display name).
+     * Overrides the relationship's default `ConfigurationPresetID` and the parent's `configurationId`.
+     */
+    presetName?: string;
     /** The native tool call (ChatToolCall.id) this dispatch answers — set only on native turns. */
     toolCallId?: string;
     /** Optional template parameters for sub-agent invocation */
@@ -576,6 +625,58 @@ export type ArtifactDirective = {
     description?: string;
 };
 
+/** A native call to one of an agent's own tools, as the loop carries it from the turn to execution. */
+export interface AgentToolCallRequest {
+    /** The provider's call id, answered by the call's tool result. */
+    toolCallId: string;
+    /** The declared tool name. */
+    toolName: string;
+    /** The parsed arguments the model sent. */
+    arguments: Record<string, unknown>;
+}
+
+/**
+ * Maximum number of agent-to-agent handoffs allowed within a single user turn.
+ * Shared across `BaseAgent` handoff validation/execution and messaging adapters.
+ */
+export const MAX_HANDOFF_HOPS = CODE_FALLBACK_LIMITS.ResourceGuards.MaxHandoffHops;
+
+/** Resolves the effective handoff hop ceiling from `LimitsConfigResolver.Instance`. */
+export function GetMaxHandoffHops(): number {
+    return LimitsConfigResolver.Resolve().Limits.ResourceGuards.MaxHandoffHops;
+}
+
+/**
+ * Request emitted by an agent to transfer the conversation turn to another agent (`step === 'Handoff'`).
+ * The target agent runs as itself in the same conversation rather than as a nested sub-agent.
+ */
+export type AgentHandoffRequest = {
+    /** Name of the target agent to transfer the conversation to. */
+    agentName: string;
+    /** Self-contained brief carrying the context and requirements the target agent needs to handle the turn. */
+    brief: string;
+    /** Explanation of why the source agent is transferring the turn to the target agent. */
+    reason: string;
+};
+
+/**
+ * Outcome recorded when a run ends with a `'Handoff'` step, read by the host to execute the transfer.
+ */
+export type AgentHandoffResult = {
+    /** Resolved ID of the target agent receiving the handoff. */
+    targetAgentId: string;
+    /** Canonical Name of the target agent receiving the handoff. */
+    targetAgentName: string;
+    /** ID of the source agent that initiated the handoff. */
+    sourceAgentId: string;
+    /** Self-contained brief passed from the source agent to the target agent. */
+    brief: string;
+    /** Explanation of why the turn was transferred. */
+    reason: string;
+    /** ID of the recorded `AIAgentRunStep` row (`StepType = 'Handoff'`). */
+    runStepId: string;
+};
+
 /**
  * Represents the next step determination from an agent type.
  * 
@@ -588,6 +689,55 @@ export type ArtifactDirective = {
  *                      This ensures type safety when passing context to sub-agents.
  *                      Defaults to any for backward compatibility.
  */
+/**
+ * All 14 built-in next-step keys recognized by `BaseAgent` and `AgentStepTypeRegistry`.
+ * Combines the terminal `MJAIAgentRun.FinalStep` values with non-terminal control steps.
+ */
+export type BuiltInAgentNextStepKey =
+    | NonNullable<MJAIAgentRunEntityExtended['FinalStep']>
+    | 'Skill'
+    | 'Plan'
+    | 'Tasks'
+    | 'Handoff'
+    | 'ClientTools'
+    | 'Decision';
+
+/**
+ * Next-step key emitted by an agent type or custom pluggable step handler.
+ * Preserves IDE autocomplete for all 14 built-in keys while accepting OpenApp step keys
+ * registered in `MJ: AI Agent Step Types` / `AgentStepTypeRegistry` without cast hacks.
+ */
+export type AgentNextStepKey = BuiltInAgentNextStepKey | (string & {});
+
+/**
+ * Converts a runtime {@link AgentNextStepKey} into a valid schema-backed
+ * `MJAIAgentRun.FinalStep` value (`null` for custom/non-terminal step keys).
+ */
+export function ToAgentRunFinalStep(
+    step: AgentNextStepKey | null | undefined
+): MJAIAgentRunEntityExtended['FinalStep'] {
+    switch (step) {
+        case 'Actions':
+            return 'Actions';
+        case 'Chat':
+            return 'Chat';
+        case 'Failed':
+            return 'Failed';
+        case 'ForEach':
+            return 'ForEach';
+        case 'Retry':
+            return 'Retry';
+        case 'Sub-Agent':
+            return 'Sub-Agent';
+        case 'Success':
+            return 'Success';
+        case 'While':
+            return 'While';
+        default:
+            return null;
+    }
+}
+
 export type BaseAgentNextStep<P = any, TContext = any> = {
     /** Whether to terminate the agent execution after this step */
     terminate: boolean;
@@ -610,12 +760,19 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      * - 'Decision': non-terminal in the same way. Runs {@link decisions} as `Decision` run steps with
      *   no LLM turn, and returns a 'Retry' carrying {@link decisionResults}. A Flow agent's Decision
      *   step emits it.
+     * - 'Handoff': detaches by recording a `Handoff` run step, storing {@link AgentHandoffResult} on
+     *   `ExecuteAgentResult.handoff`, and concluding the source agent's run with `'Success'`. Use
+     *   `'Handoff' as typeof nextStep.step` at assignment and switch sites.
      *
      * Note: To expand a compacted message, set step to 'Retry', set messageIndex to the message to expand,
      * and optionally set expandReason to explain why expansion is needed. The framework will expand the message
      * and then continue with the retry.
      */
-    step: MJAIAgentRunEntityExtended['FinalStep']
+    step: AgentNextStepKey;
+    /** Optional foreign key referencing `MJ: AI Agent Step Types` when executing a registered/custom step type. */
+    stepTypeID?: string;
+    /** Optional structured input payload carried for custom pluggable step handlers. */
+    customStepData?: Record<string, unknown>;
     /** Result from the prior step, useful for retry or sub-agent context */
     priorStepResult?: any;
     /** 
@@ -658,9 +815,32 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
         toolCalls: ChatToolCall[];
         /** Whether results go back as native tool-result turns — the runner's recorded decision. */
         sendResultsNatively: boolean;
+        /**
+         * The provider's reasoning blocks from the turn, replayed with the call turn so the model
+         * keeps its reasoning across the tool loop. Opaque to the loop.
+         */
+        reasoning?: ChatReasoningBlock[];
     };
     /** On the payload-only Retry, the call id of the `payload_change_request` being answered. */
     payloadToolCallId?: string;
+    /**
+     * When a native loop step-transition tool (`run_foreach`, `run_while`, `run_pipeline`,
+     * `activate_skill`, `submit_task_graph`, `handoff_conversation`, `submit_plan`,
+     * `run_client_tools`, `expand_message`) initiated this step, carries the tool call's
+     * identity so step execution answers it with a `tool_result` block rather than leaving it unanswered.
+     */
+    stepToolCall?: { toolCallId: string; toolName: string };
+    /**
+     * Native calls to the agent's own tools on this turn, in the order the model made them. The
+     * loop runs them before the step itself, each as a `Tool` run step, and answers each call with
+     * its result. Can accompany any step a tool-call turn produces.
+     */
+    agentToolCalls?: AgentToolCallRequest[];
+    /**
+     * Native calls on this turn the loop chose not to run, each answered with an error result
+     * carrying its reason, so the model can make the call again on a later turn.
+     */
+    declinedToolCalls?: Array<{ toolCallId: string; toolName: string; reason: string }>;
     /** Message to send to user when step is 'chat' */
     message?: string;
     /**
@@ -688,6 +868,16 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      * @since 6.1.0
      */
     artifactDirective?: ArtifactDirective;
+    /**
+     * Artifact type ID (`MJ: Artifact Types.ID`) to use when persisting this step's payload as an
+     * artifact. Propagated on `ParentID` child (and folded 1-node task-graph) `Sub-Agent` steps
+     * when terminating the parent run — preferring the child's `payloadArtifactTypeID`, else the
+     * child agent's `DefaultArtifactTypeID` (unless `ArtifactCreationMode === 'Never'`) — so a
+     * router/orchestrator whose own `DefaultArtifactTypeID` differs from the specialist's does not
+     * overwrite the specialist's artifact type. Not stamped on `AgentRelationships` related-agent
+     * merges (where the payload retains the parent's shape) or parallel `subAgents` fan-out.
+     */
+    payloadArtifactTypeID?: string;
     /** Index of the message to expand when step is 'expand-message' */
     messageIndex?: number;
     /** Reason for expanding the message when step is 'expand-message' */
@@ -746,6 +936,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      */
     conversationToolCalls?: { tool: string; input: Record<string, unknown> }[];
     /**
+     * In-flight memory search & graph expansion tool calls from the agent's response.
+     * Processed inline (zero turn cost) alongside conversation tool calls; only honored
+     * when the agent has `AllowInFlightMemorySearch` enabled (Wave 6 / Slice 6.3).
+     */
+    memoryToolCalls?: { tool: string; input: Record<string, unknown> }[];
+    /**
      * Durable memory writes from the agent's response. Each entry records a
      * fact/preference that persists across runs as a provisional agent note.
      * Processed inline (zero turn cost) alongside artifact tool calls; only
@@ -801,6 +997,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
         /** Why it folded. Absent when it did not. */
         foldReason?: string;
     };
+    /**
+     * Request to transfer the conversation turn to another agent when `step` is `'Handoff'`.
+     * Records a `Handoff` run step and terminates the current agent run with `Success` so the
+     * host can invoke the target agent in the same conversation.
+     */
+    handoff?: AgentHandoffRequest;
     /**
      * When true, the agent should terminate after executing the current step.
      * Used by ClientTools: the main loop needs `terminate: false` so it continues
@@ -933,6 +1135,19 @@ export type ExecuteAgentResult<P = any> = {
     feedbackRequestId?: string;
 
     /**
+     * The untrusted and semi-trusted sources this run ingested, when there were any. A parent run
+     * folds these into its own taint when the sub-agent step completes, so a run that delegated web
+     * search is as tainted as one that searched itself.
+     */
+    taintedSources?: AgentTaintedSource[];
+
+    /**
+     * Populated when the run concluded with a `'Handoff'` step. Carries the resolved target agent
+     * and brief so the conversation host can execute the transfer in the same conversation.
+     */
+    handoff?: AgentHandoffResult;
+
+    /**
      * The resolved FileStorageAccount ID for file artifact storage, determined during
      * agent execution via the hierarchical resolution chain:
      * Runtime → Agent → Category tree → Type → system fallback.
@@ -942,6 +1157,89 @@ export type ExecuteAgentResult<P = any> = {
      * @since 5.24.0
      */
     resolvedStorageAccountId?: string;
+
+    /**
+     * Collaborative governed `MJ: Artifacts` (Docs, Slides, Sheets, Whiteboards) created,
+     * synthesized, or mutated mid-run via `artifact_tool` or `GovernedArtifactService` actions.
+     * Ensures `AgentRunner` and realtime delegation link these artifacts even when `payload` is empty.
+     */
+    touchedArtifacts?: GovernedRunArtifactSummary[];
+
+    /**
+     * Structured diagnostic snapshot of the resolved 5-tier limits and tier provenance
+     * active for this agent run.
+     */
+    limitsSnapshot?: LimitsDiagnosticsSnapshot;
+
+    /**
+     * True when the run paused non-destructively (e.g. budget exhaustion or progress stall)
+     * awaiting human approval/extension to resume.
+     */
+    paused?: boolean;
+
+    /**
+     * True when a non-destructive pause was triggered and its safe-point checkpoint is retained
+     * in memory awaiting storage recovery to persist `Status = 'Paused'`.
+     */
+    pausePersistencePending?: boolean;
+
+    /**
+     * Categorized reason the run paused non-destructively.
+     */
+    pausedReason?: RunawayPauseReason;
+
+    /**
+     * Persisted resumable checkpoint captured at pause time.
+     */
+    runawayCheckpoint?: RunawayCheckpointState;
+
+    /**
+     * Budget breach details when paused due to dollar or wall-clock budget exhaustion.
+     */
+    budgetBreach?: BudgetBreachDetail;
+
+    /**
+     * Latest deterministic progress detector (and optional fast judge) evaluation result.
+     */
+    progressEvaluation?: ProgressEvaluationResult;
+
+    /**
+     * ID of the `MJ: User Notifications` record emitted to notify the run owner of pause.
+     */
+    ownerNotificationId?: string;
+
+    /**
+     * Optional ID of the `MJ: AI Agent Requests` record created for human pause approval.
+     */
+    approvalRequestId?: string;
+
+    /**
+     * Structured whole-workflow or root-tree limit-exceeded diagnostics populated when execution
+     * halts or pauses due to a USD cost, wall-clock duration, token, or step ceiling breach.
+     */
+    limitExceeded?: WorkflowBudgetBreachDiagnostic;
+}
+
+/**
+ * Summary of a governed `MJ: Artifacts` record touched during an agent run via workspace tools
+ * or governed CoreActions. Carried on {@link ExecuteAgentResult.touchedArtifacts} so conversation
+ * detail links and realtime delegation channels can surface collaborative Docs/Slides/Sheets.
+ */
+export interface GovernedRunArtifactSummary {
+    /** `MJ: Artifacts` primary key UUID. */
+    ArtifactID: string;
+    /** Latest `MJ: Artifact Versions` primary key UUID produced or updated during the run. */
+    ArtifactVersionID: string;
+    /** Monotonic version number corresponding to {@link ArtifactVersionID}. */
+    VersionNumber: number;
+    /** Display name of the artifact. */
+    Name: string;
+    /** Canonical `MJ: Artifact Types` Name (e.g. `'Markdown Document'`, `'Presentation'`, `'Excel Spreadsheet'`). */
+    ArtifactTypeName: string;
+    /** Optional `DriverClass` from `MJ: Artifact Types` (used for channel partitioning). */
+    DriverClass?: string;
+    /** Highest-precedence operation performed on this artifact during the run. */
+    Operation: 'created' | 'mutated' | 'synthesized';
 }
 
 /**
@@ -1029,6 +1327,14 @@ export interface InputArtifact {
     name: string;
     typeName: string;
     content: string | Buffer;
+    /** Optional MJ: Artifacts record ID (UUID) when backed by a persisted artifact. */
+    artifactId?: string;
+    /** Optional MJ: Artifact Versions record ID (UUID) when backed by a persisted artifact version. */
+    versionId?: string;
+    /** Optional 1-based version number on the parent artifact (e.g., 1, 2, 3). */
+    versionNumber?: number;
+    /** Optional human-readable description of the artifact or version. */
+    description?: string;
     /** MIME type of the artifact content (e.g., 'application/pdf').
      *  Populated for file-backed artifacts from ArtifactVersion.MimeType. */
     mimeType?: string;
@@ -1047,6 +1353,195 @@ export interface InputArtifact {
     deliveryMode?: 'Inline' | 'ToolsOnly';
     /** Per-instance override that forces ToolsOnly regardless of type default. */
     forceToolsOnly?: boolean;
+    /** Optional output trust classification when the artifact originated from an action or external source. */
+    trustLevel?: ActionOutputTrustLevel;
+    /** Provenance identifier (e.g. `'action:Web Search'`) used when wrapping untrusted tool reads. */
+    sourceName?: string;
+}
+
+/**
+ * How a run's audience bounds what the run may show. See {@link ExecuteAgentParams.Audience}.
+ * - `'Caller'` — the caller's own reach, exactly as if no audience were set. `UserIDs` must be empty.
+ * - `'Intersection'` — only what the caller **and** every user in `UserIDs` may see.
+ * - `'ScopeCommonReach'` — structural common-reach mode: the host asserts the run scope
+ *   (`PrimaryScopeEntityName` / `PrimaryScopeRecordID` / `SecondaryScopes` / `SearchScopeIDs`)
+ *   is already the common reach of all readers, enabling O(1) startup without enumerating `UserIDs`
+ *   while keeping all audience restrictions (classification, tool/artifact boundaries, policy checks)
+ *   unconditionally enforced.
+ *
+ * Union, anchor and narrowing modes are not offered: a run bounded by a shared record or a tenant
+ * uses `PrimaryScope*` / `SecondaryScopes`.
+ *
+ * @since 6.2.0
+ */
+export type AgentAudienceMode = 'Caller' | 'Intersection' | 'ScopeCommonReach';
+
+/**
+ * Caller-only audience (`Mode: 'Caller'`): behaves as if no audience were set.
+ */
+export interface AgentCallerAudience {
+    /** Caller-only reach. */
+    Mode: 'Caller';
+    /** Must be absent or empty for `'Caller'`. */
+    UserIDs?: string[];
+}
+
+/**
+ * Enumerated-reader audience (`Mode: 'Intersection'`): only what the caller and every user in
+ * `UserIDs` may see.
+ */
+export interface AgentIntersectionAudience {
+    /** Enumerated intersection reach. */
+    Mode: 'Intersection';
+    /**
+     * `MJ: Users` IDs of everyone besides the caller who will see the output — for a shared
+     * conversation, its other participants. Required and non-empty, with no blank entry, for
+     * `'Intersection'`. Listing the caller, or an ID twice, is harmless. Each ID must name an
+     * existing user: a run whose audience names an unknown ID is refused.
+     */
+    UserIDs: string[];
+}
+
+/**
+ * Structural common-reach audience (`Mode: 'ScopeCommonReach'`): the host asserts the run scope
+ * is already the common reach of every eligible reader. Starts in O(1) time without enumerating
+ * or hydrating a reader `UserIDs` list while unconditionally enforcing all audience restrictions.
+ *
+ * Explicitly distinct from `{ Mode: 'Intersection', UserIDs: [] }`, which remains fail-closed
+ * and rejected so an empty enumerated reader array can never silently imply common reach.
+ */
+export interface AgentScopeCommonReachAudience {
+    /** Structural scope common-reach assertion. */
+    Mode: 'ScopeCommonReach';
+    /**
+     * Optional explicit confirmation flag (`true` when supplied; `false` is rejected). Omitting
+     * it is valid because `Mode: 'ScopeCommonReach'` itself asserts scope common reach.
+     */
+    ScopeAsserted?: true;
+    /** Disallowed on `'ScopeCommonReach'`: structural mode never enumerates reader IDs. */
+    UserIDs?: never;
+}
+
+/**
+ * The people, besides the caller, who will see a run's output. See {@link ExecuteAgentParams.Audience}.
+ *
+ * Backwards-compatible discriminated union across `'Caller'`, `'Intersection'`, and `'ScopeCommonReach'`.
+ *
+ * @since 6.2.0
+ */
+export type AgentRunAudience =
+    | AgentCallerAudience
+    | AgentIntersectionAudience
+    | AgentScopeCommonReachAudience;
+
+/** Own-key lookup table so inherited Object.prototype names (`'toString'`, `'__proto__'`, ...) are never accepted. */
+const AGENT_AUDIENCE_MODES: Record<AgentAudienceMode, true> = {
+    Caller: true,
+    Intersection: true,
+    ScopeCommonReach: true,
+};
+
+/**
+ * Runtime value accepted by {@link ValidateAgentRunAudience} and {@link IsStructuralCommonReachAudience}
+ * when validating host-assembled audience payloads without resorting to `unknown`.
+ */
+export type AgentRunAudienceInput =
+    | AgentRunAudience
+    | object
+    | string
+    | number
+    | boolean
+    | null
+    | undefined;
+
+interface AgentAudienceCandidateShape {
+    Mode?: AgentAudienceMode | string | number | boolean | object | null;
+    UserIDs?: ReadonlyArray<string | number | boolean | object | null | undefined> | string | number | boolean | object | null;
+    ScopeAsserted?: boolean | string | number | object | null;
+}
+
+type AgentAudienceCandidateValue =
+    | ReadonlyArray<string | number | boolean | object | null | undefined>
+    | string
+    | number
+    | boolean
+    | object
+    | null
+    | undefined;
+
+/**
+ * Type guard for {@link AgentScopeCommonReachAudience} (`Mode === 'ScopeCommonReach'`).
+ */
+export function IsStructuralCommonReachAudience(audience: AgentRunAudienceInput): audience is AgentScopeCommonReachAudience {
+    if (audience === null || typeof audience !== 'object' || Array.isArray(audience)) {
+        return false;
+    }
+    const candidate = audience as AgentAudienceCandidateShape;
+    return 'Mode' in candidate && candidate.Mode === 'ScopeCommonReach';
+}
+
+/**
+ * Builds a well-formed structural common-reach audience (`Mode: 'ScopeCommonReach'`).
+ */
+export function CreateScopeCommonReachAudience(): AgentScopeCommonReachAudience {
+    return { Mode: 'ScopeCommonReach', ScopeAsserted: true };
+}
+
+/**
+ * Validates a run's audience, returning `null` when absent or well formed and a diagnostic error
+ * string otherwise. Shared single source of truth across `@memberjunction/ai-core-plus` and
+ * `@memberjunction/ai-agents`.
+ */
+export function ValidateAgentRunAudience(audience: AgentRunAudienceInput): string | null {
+    if (audience === undefined) return null;
+    if (audience === null || typeof audience !== 'object' || Array.isArray(audience)) {
+        return `expected { Mode, UserIDs }, got ${describeAudienceValue(audience)}. Omit Audience for a run with no audience.`;
+    }
+    const candidate = audience as AgentAudienceCandidateShape;
+    const mode = 'Mode' in candidate ? candidate.Mode : undefined;
+    if (typeof mode !== 'string' || !Object.prototype.hasOwnProperty.call(AGENT_AUDIENCE_MODES, mode)) {
+        return `Mode must be 'Caller' or 'Intersection', got ${typeof mode === 'string' ? `'${mode}'` : describeAudienceValue(mode)} (or use 'ScopeCommonReach').`;
+    }
+    const ids = 'UserIDs' in candidate ? candidate.UserIDs : undefined;
+    if (mode === 'Caller') {
+        return callerAudienceIDsProblem(ids);
+    }
+    if (mode === 'ScopeCommonReach') {
+        return structuralAudienceProblem(candidate, ids);
+    }
+    return intersectionAudienceIDsProblem(ids);
+}
+
+function callerAudienceIDsProblem(ids: AgentAudienceCandidateValue): string | null {
+    if (ids === undefined || (Array.isArray(ids) && ids.length === 0)) return null;
+    return `Mode 'Caller' takes no UserIDs (got ${Array.isArray(ids) ? `${ids.length} ID(s)` : describeAudienceValue(ids)}); use 'Intersection' to name readers.`;
+}
+
+function intersectionAudienceIDsProblem(ids: AgentAudienceCandidateValue): string | null {
+    if (!Array.isArray(ids)) {
+        return `Mode 'Intersection' needs UserIDs, an array of MJ: Users IDs; got ${describeAudienceValue(ids)}.`;
+    }
+    if (ids.length === 0) {
+        return "Mode 'Intersection' needs at least one ID in UserIDs; use 'Caller' (or omit Audience) for a run with no other readers.";
+    }
+    const blank = ids.findIndex(id => typeof id !== 'string' || id.trim() === '');
+    return blank === -1 ? null : `UserIDs[${blank}] is blank or not a string — every reader must be an MJ: Users ID.`;
+}
+
+function structuralAudienceProblem(audience: AgentAudienceCandidateShape, ids: AgentAudienceCandidateValue): string | null {
+    if (ids !== undefined) {
+        return "Mode 'ScopeCommonReach' takes no UserIDs; omit UserIDs when asserting structural common reach.";
+    }
+    if ('ScopeAsserted' in audience && audience.ScopeAsserted !== undefined && audience.ScopeAsserted !== true) {
+        return "Mode 'ScopeCommonReach' requires ScopeAsserted to be true when provided.";
+    }
+    return null;
+}
+
+function describeAudienceValue(value: AgentAudienceCandidateValue): string {
+    if (value === null) return 'null';
+    if (Array.isArray(value)) return 'an array';
+    return typeof value;
 }
 
 /**
@@ -1061,6 +1556,35 @@ export interface InputArtifact {
  * `ExecuteAgentParams.stopContinuationMode` only to choose `'summary'`.
  */
 export type StopContinuationMode = 'full_stack' | 'summary';
+
+/**
+ * Configuration for background post-run conversation compaction, memory extraction,
+ * and scratchpad pruning after an agent run completes (`finalizeAgentRun`), so the
+ * next user turn starts with a pre-compacted message window and zero compaction latency.
+ *
+ * When enabled via {@link ExecuteAgentParams.compactAfterRun}, `BaseAgent.finalizeAgentRun`
+ * runs post-run maintenance after flushing step saves and persisting the run record:
+ * 1. **Message Window Pre-Compaction**: Compacts older conversation messages when the
+ *    conversation length reaches {@link messageCountThreshold} (default: `20`), preserving
+ *    the initial goal message (`index 0`) and the most recent messages.
+ * 2. **Scratchpad Pruning**: When {@link maxScratchpadNotes} is specified, prunes excess
+ *    low-priority scratchpad note lines and completed tasks down to the configured limit.
+ * 3. **Memory Extraction Trigger**: When {@link extractMemories} is enabled (default: `true`)
+ *    and the run succeeded, triggers asynchronous memory extraction via `MemoryManagerAgent`.
+ *
+ * All post-run maintenance runs inside defensive error boundaries so failures are logged
+ * diagnostically without ever failing a completed agent run.
+ */
+export interface AgentPostRunCompactionConfig {
+    /** Whether post-run compaction is enabled */
+    enabled: boolean;
+    /** Minimum conversation message count before post-run compaction triggers (default: 20) */
+    messageCountThreshold?: number;
+    /** Whether to trigger async note/example extraction via MemoryManager (default: true) */
+    extractMemories?: boolean;
+    /** Maximum number of scratchpad notes to retain after pruning expired/excess notes (optional) */
+    maxScratchpadNotes?: number;
+}
 
 /**
  * Parameters required to execute an AI Agent.
@@ -1100,6 +1624,7 @@ export type StopContinuationMode = 'full_stack' | 'summary';
  *   agent: myFlowAgent,
  *   conversationMessages: messages,
  *   agentTypeParams: {
+ *     executionMode: 'inRun',       // startAtStep and skipSteps are honoured only in-run
  *     startAtStep: someStepEntity,  // Start at a specific step
  *     skipSteps: [stepToSkip]       // Skip certain steps
  *   }
@@ -1153,6 +1678,24 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * ```
      */
     SecondaryScopes?: Record<string, SecondaryScopeValue>;
+
+    /**
+     * Search scopes the HOST assigns to this run (for example the space a conversation belongs to). Scoped Search,
+     * called by this agent or any sub-agent it runs, then searches only these (the first when the model names none),
+     * and the host's assignment stands in for the agent's own `SearchScopeAccess` and assigned-scope list, so any agent
+     * the host runs can search what the host allows. It never grants: the acting user's own permission on the scope,
+     * the scope's dimension rules and row-level security still apply. Server code sets it; it is never read from `data`.
+     *
+     * What it covers: the Scoped Search action, in this run and in every agent it starts (sub-agents, `Execute Agent`,
+     * realtime delegation, runtime actions). The plain Search action refuses in such a run. A task graph the run submits
+     * carries them in its security envelope (`TaskSecurityEnvelope.RunScope.SearchScopeIDs`) to every node; on a host
+     * whose submitter does not enforce envelopes the run is not offered graphs. Pre-execution RAG still uses only the agent's own `PreExecution`
+     * scopes. It is not written to the run row, so a continuation (`lastRunId`) must pass it again, as with `actionChanges`.
+     *
+     * An empty list means not assigned: the agent's own search access applies. To forbid search in a run, remove Scoped
+     * Search (and Search) with `actionChanges`.
+     */
+    SearchScopeIDs?: string[];
     /** Optional cancellation token to abort the agent execution */
     cancellationToken?: AbortSignal;
     /** Optional callback for receiving execution progress updates */
@@ -1192,8 +1735,58 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * Scoped Search binding its skill principal to the run. Set by `ExecuteSubAgent`; hosts need not.
      */
     parentActivatedSkillIDs?: readonly string[];
-    /** Optional data for template rendering and prompt execution, passed to the agent's prompt as well as all sub-agents */
+    /**
+     * Ancestor agent IDs whose narrowed `MJ: AI Agent User Policies` apply as strict policy ceilings
+     * for this sub-agent run (for example Chief of Staff delegating to `Align Strategic Planning Coach`).
+     * Set automatically by `BaseAgent.ExecuteSubAgent`; enforced by both `BaseAgent.checkUserActionPolicy`
+     * and `TypedActionPolicyGuard`.
+     */
+    policyCeilingAgentIDs?: readonly string[];
+    /**
+     * Set when the PARENT run was tainted (had read untrusted content) when it invoked this sub-agent and
+     * runs outside any task graph. It starts this run tainted, so its memory writes land `Pending` and any
+     * graph it submits carries the taint, but unlike a tainted {@link SecurityEnvelope} it does not turn on
+     * the `disallowWhenTainted` egress gate: a sub-agent of a run outside a graph is held to what its parent
+     * is. Set by `ExecuteSubAgent`; hosts need not. It only ever adds a constraint.
+     */
+    ParentRunTainted?: boolean;
+    /**
+     * Set when the turn originated from an unverified external sender (`senderTrustLevel === 'untrusted_external'`)
+     * or observed third-party content. Enforced in code (never prompt text alone): governed, outbound,
+     * and state-mutating actions are refused without explicit owner approval regardless of channel mode,
+     * and the flag propagates monotonically to child sub-agents.
+     */
+    UntrustedExternalSender?: boolean;
+    /**
+     * Optional data for template rendering and prompt execution, passed to the agent's prompt as well as all sub-agents.
+     *
+     * Its reserved keys (`RESERVED_AGENT_RUN_DATA_KEYS`: `PrimaryScopeEntityName`, `PrimaryScopeEntityID`,
+     * `PrimaryScopeRecordID`, `SecondaryScopes`, `__agentTypePromptParams`) are read only when
+     * {@link TrustReservedRunData} is set; otherwise `BaseAgent.Execute` removes them. Set a run's scope with
+     * {@link PrimaryScopeEntityName}, {@link PrimaryScopeRecordID} and {@link SecondaryScopes} instead.
+     */
     data?: Record<string, any>;
+    /**
+     * **Server-only — never set it from client input.** Lets this run read the reserved keys of {@link data}: the
+     * fallbacks for the run's scope (`PrimaryScopeEntityName`, `PrimaryScopeEntityID`, `PrimaryScopeRecordID`,
+     * `SecondaryScopes`) and its highest-precedence agent-type parameters (`__agentTypePromptParams`, which can turn
+     * on capabilities such as the Loop type's `enableTaskGraphs`).
+     *
+     * Without it, `BaseAgent.Execute` removes those keys from `data` before the run starts and logs their names
+     * (never their values). So whatever reaches `data` from a browser, an action call (Execute Agent, including one a
+     * model makes inside a run), an MCP or A2A request or a Runtime Action script cannot choose a run's tenant, the
+     * memory it reads or what it may do — whichever entry point started it.
+     *
+     * Server code sets a run's scope with the first-class fields — {@link PrimaryScopeEntityName},
+     * {@link PrimaryScopeRecordID}, {@link SecondaryScopes} — which need no marker. Set this only when `data` itself
+     * comes from a caller the server has authenticated as trusted: MJServer's agent-run resolvers set it for the
+     * system user and for an API key that holds the `agent:trusted` scope (never for a widget guest), and a sub-agent
+     * inherits its parent's value
+     * (the model-authored `templateParameters` merged into the child's `data` lose the reserved keys regardless).
+     *
+     * @since 6.2.0
+     */
+    TrustReservedRunData?: boolean;
     /**
      * Optional input artifacts for this run. Consumed by the agent's
      * ArtifactToolManager: each artifact is registered, surfaced in the
@@ -1292,6 +1885,61 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      */
     CredentialScope?: AICredentialScope;
     /**
+     * Everyone besides the caller who will see this run's output — a shared conversation's other
+     * participants. With `Mode: 'Intersection'` the run may show only what the caller **and** every
+     * reader may see: the caller's reach is the ceiling, each reader's reach lowers it. Omitted (or
+     * `'Caller'`), the run is bounded by the caller alone, as before.
+     *
+     * **Server-only.** Set it from the host's own record of who is in the room (the conversation's
+     * participants), never from client input: it is a typed field and is never read from `data`, so
+     * nothing a client sends through GraphQL, MCP or A2A (whose agent runners pass named fields and put
+     * client JSON in `data`) can set or clear it.
+     *
+     * **Validation fails the run** before any prompt, as a refused permission does: an unknown `Mode`
+     * (including a name `Object.prototype` carries, such as `'toString'`); `'Intersection'` whose
+     * `UserIDs` is empty, not an array, or holds a blank entry; `'Caller'` with any `UserIDs`; or an ID
+     * no user has (after one refresh of the server's user cache). An inactive user is accepted: a reader
+     * only narrows what the run may show. Every gate below fires only when the audience adds a reader
+     * **other than the caller**, so an `'Intersection'` whose only reader is the caller behaves exactly
+     * as `'Caller'`.
+     *
+     * **What it bounds.** Each run (sub-agents included — they inherit it and re-hydrate the IDs) loads
+     * the readers from the user cache and then:
+     * - pre-execution RAG checks every reader's scope permission (a refused reader skips that scope and
+     *   writes a `Forbidden` search-log row naming them) and passes the readers to the search, which
+     *   keeps only results every reader may read;
+     * - agent notes and examples are injected only when shared (`UserID` empty); scope matching still applies;
+     * - agent data-source preloading and the previous turn's tool-result carry-forward are skipped;
+     * - every action call carries `RunActionParams.Audience`. Only the Search and Scoped Search actions
+     *   declare they can honour it; any other action is refused (`AUDIENCE_UNSUPPORTED`) without running
+     *   and is locked out for the run (the model is told it is unavailable in a shared conversation), so an
+     *   agent with other actions is limited to search in a shared room. A malformed audience on an action
+     *   call refuses every action;
+     * - a task graph the run submits carries the audience (and a tenant-scoped run's scope) in its security
+     *   envelope to every node; where the registered submitter does not enforce envelopes
+     *   (`TaskGraphSubmitter.SupportsSecurityEnvelope`), graphs are not offered and one the model writes is refused;
+     * - client tools are not offered and a client-tools step is refused (they run in the caller's browser),
+     *   and the caller's app context (`data.appContext`) is not injected into the prompt;
+     * - memory writes are not saved (a write's reply is read against the caller's own notes);
+     * - no out-of-conversation `MJ: AI Agent Requests` row is raised for a Chat or Plan step: answered on
+     *   the dashboard or through the API, it would resume the run without the audience. The room answers in
+     *   the conversation, where the host starts the next run with the audience;
+     * - session-driven (realtime / voice / bridge) agent types are refused.
+     *
+     * **Not covered (documented limits).**
+     * - Scope expansion queries and `ServerDerived` dimensions resolve for the caller only
+     *   (`ScopeDimensionResolver` binds one `UserID`); the per-reader result filter covers scopes whose
+     *   lanes carry per-user row filters.
+     * - A run is never resumed with its audience (`MJAIAgentRequestEntityServer.resumeAgent` has no field to
+     *   read it from), so a run with one raises no request to resume from (above); persisting the audience
+     *   needs a column, an open design point shared with bound action parameters. An agent with
+     *   `RequirePlanMode` therefore cannot have a plan approved in a shared conversation.
+     * - The conversation history and artifacts the host passes in are the host's to choose.
+     *
+     * @since 6.2.0
+     */
+    Audience?: AgentRunAudience;
+    /**
      * Optional ID of the last run in a run chain.
      * When provided, this links the new run to a previous run, allowing
      * agents to maintain context across multiple interactions.
@@ -1348,6 +1996,15 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     ConversationBranchID?: string;
 
     /**
+     * Ordered list of agent IDs that have already handed this user turn on, oldest first.
+     *
+     * A host that carries out handoffs sets this property, even to `[]` on the initial run.
+     * When absent (`undefined`), this host does not carry out handoffs (e.g., MCP, scheduled jobs,
+     * evals, or API-key callers), so the run is not offered the `Handoff` step type.
+     */
+    handoffChain?: string[];
+
+    /**
      * Optional flag to automatically populate the payload from the last run.
      * When true and lastRunId is provided, the framework will:
      * 1. Load the last run's FinalPayload
@@ -1386,7 +2043,20 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * `paused: true` is start-paused — nothing is claimed until Resume/Step.
      * Must travel with the submit; Pause-after-submit races the first dispatcher poll.
      */
-    taskGraphDebug?: { paused?: boolean };
+    taskGraphDebug?: { paused?: boolean; breakpointStepIDs?: string[] };
+
+    /**
+     * The security envelope of the task-graph node this run executes, set by the task-graph agent runner
+     * (MJServer's `TaskGraphAgentRunner`) and nowhere else: server-side only, no GraphQL input reaches it.
+     * It only ever adds constraints. A tainted envelope (`IsRunTainted`) starts the run tainted, and a
+     * graph this run submits carries the envelope merged with the run's own bindings, audience and scope
+     * (`MergeTaskSecurityEnvelopes`, which keeps the stricter of each). Whether the run may submit a graph
+     * at all is decided by the registered `TaskGraphSubmitter` (`SupportsSecurityEnvelope`), never by this.
+     *
+     * @since 6.2.0
+     */
+    SecurityEnvelope?: TaskSecurityEnvelope;
+
 
     /**
      * Skills the caller (typically an end user via a `/skill-name` mention in the composer)
@@ -1406,8 +2076,9 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     /**
      * Optional AI Configuration ID to use for this agent execution.
      * When provided, this configuration will be passed to all prompts executed
-     * by this agent and its sub-agents, enabling environment-specific model
-     * selection (e.g., Prod vs Dev configurations).
+     * by this agent, enabling environment-specific model selection (e.g., Prod vs Dev configurations).
+     * Sub-agents inherit this configuration ID by default unless overridden by a
+     * per-call `presetName` or the relationship's `ConfigurationPresetID`.
      * 
      * The configuration ID filters which AI models are available for prompt
      * execution and can provide configuration parameters for dynamic behavior.
@@ -1592,6 +2263,49 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     testRunId?: string;
 
     /**
+     * Optional per-run helper plugin overrides (Extension Point #3).
+     * Merged after any admin-configured `helperPlugins` on the agent's configuration JSON.
+     * Code-only security/invariant seams (`limits`, `actionPolicy`, `setup`, `steps`, `actions`, `subAgents`)
+     * are always rejected regardless of source.
+     */
+    helperPlugins?: ReadonlyArray<AgentHelperPluginEntry>;
+
+    /**
+     * Optional per-run opt-out for the unified `CanonContextResolver` (Wave 4, Slice 4.3 / Findings 485 & 504).
+     * May ONLY turn the resolver OFF (`false`); setting `true` or omitting it defers to the single
+     * host setting `canon.contextResolver.enabled` (Knowledge Hub application setting or
+     * `MJ_CANON_CONTEXT_RESOLVER_ENABLED`, **OFF by default**).
+     */
+    useCanonContextResolver?: boolean;
+
+    /**
+     * Optional settings forwarded to `CanonContextResolver` when enabled.
+     */
+    canonContextOptions?: {
+        graphName?: string;
+        graphNames?: readonly string[];
+        /**
+         * SERVER-CALLER-ONLY explicit graph seed references. Never expose as a model-facing tool
+         * input or populate from test/fixture answer keys; question-driven runs must omit `seeds`.
+         */
+        seeds?: ReadonlyArray<{ entityName: string; recordId: string; entityId?: string }>;
+        maxDepth?: number;
+        maxNodes?: number;
+        includeProposed?: boolean;
+        asOfDate?: Date | string;
+        includeSynonymsInPrompt?: boolean;
+        recordRetrievedTelemetry?: boolean;
+        emitGapAlerts?: boolean;
+        gapAlertPolicy?: 'all-unknown' | 'hidden-only';
+        maxTotalItems?: number;
+        maxTotalChars?: number;
+        maxConcepts?: number;
+        maxNotes?: number;
+        maxExamples?: number;
+        maxSearchResults?: number;
+    };
+
+    /**
      * Optional flag to convert UI markup (@{...} syntax) in user messages to plain text
      * before passing to the agent.
      *
@@ -1720,13 +2434,59 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     subAgentChanges?: SubAgentChange[];
 
     /**
+     * Optional values the caller fixes for actions' input parameters, keyed by Action ID and then by
+     * parameter name (IDs compare as UUIDs, names case-insensitively).
+     *
+     * A bound parameter is **hidden from the model**: it is left out of the action's description in the
+     * prompt catalog and out of its native tool schema. At dispatch the bound value is used whatever the
+     * model (or a Flow step's input mapping) sent under that name; a value the model wrote is discarded
+     * and the override is logged with the run and step IDs. A required parameter bound to `null` or
+     * `undefined` refuses the action; an optional one bound to nothing is hidden and the action gets no
+     * value for it. A name that is not one of the action's input parameters refuses the action too, so a
+     * misspelled binding fails loudly instead of leaving the parameter open to the model, and a key that
+     * is not a known Action ID fails the run at its start. A refused action is locked out for the rest of
+     * the run and the model is told only that it is unavailable. Bindings reach every sub-agent run
+     * unchanged, the way {@link actionChanges} do; the action's execution log marks each bound parameter
+     * (`ActionParam.Bound`); and the action `Context` carries them as `BoundActionParams`, so the actions
+     * that describe other actions hide the same names.
+     *
+     * This is how a host fixes *which record* an action acts on (a space's chapter, a tenant, a folder)
+     * so the model can neither see nor choose it, within these **limits**. Server-side only: no GraphQL
+     * input reaches this field. A task graph the run submits carries the bindings in its security envelope
+     * and every action node applies them; where the registered submitter does not enforce envelopes, a run
+     * with bindings has task graphs withheld (`enableTaskGraphs` is ignored). A run
+     * stores its bindings on `MJ: AI Agent Runs.BoundActionParams`, and a run that continues another
+     * (`lastRunId`, including a resume from a stored request) applies them when its caller passes none;
+     * a prior run that cannot be read (missing, hidden from the context user, or holding bindings that do
+     * not parse to an object) fails the continuing run. {@link actionChanges} are not persisted, so a
+     * resumed run starts without them. The realtime client-direct action path and the `Execute Agent`
+     * action (along with Loop, Conditional, Retry and Parallel Execute when run without a `RunScope` that
+     * refuses them) dispatch without forwarding `boundActionParams`, so do not grant them to a bound
+     * agent. An action's own message text may mention a bound value.
+     *
+     * @example
+     * ```typescript
+     * const params: ExecuteAgentParams = {
+     *   agent,
+     *   conversationMessages,
+     *   boundActionParams: { [listMembersActionID]: { ChapterID: space.ChapterID } }
+     * };
+     * ```
+     *
+     * @since 6.2.0
+     */
+    boundActionParams?: BoundActionParams;  // case-violation-ok-legacy-back-compat: named to match its siblings actionChanges and subAgentChanges, which predate the rule, and the plan (#4789 § 2) that names it
+
+    /**
      * Optional agent-type-specific execution parameters.
      *
      * Different agent types can define their own parameter interfaces for
      * type-specific configuration that doesn't belong in the general ExecuteAgentParams.
      *
      * Examples:
-     * - Flow agents: FlowAgentExecuteParams with startAtStep, skipSteps
+     * - Flow agents: FlowAgentExecuteParams with executionMode, startAtStep, skipSteps. A Flow run
+     *   on the task-graph dispatcher (the default for a top-level run) refuses startAtStep and a
+     *   non-empty skipSteps; set executionMode to 'inRun' to use them.
      * - Loop agents: Could define LoopAgentExecuteParams with custom iteration controls
      *
      * The type is determined by the TAgentTypeParams generic parameter.
@@ -1740,6 +2500,7 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      *   agent: myFlowAgent,
      *   conversationMessages: messages,
      *   agentTypeParams: {
+     *     executionMode: 'inRun',
      *     startAtStep: AIEngine.Instance.GetAgentSteps(agentId).find(s => s.Name === 'Approval'),
      *     skipSteps: [debugStep, testStep]
      *   }
@@ -1826,7 +2587,252 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      */
     maxExecutionTimeMs?: number;
 
+    /**
+     * Shared cumulative budget and live usage counters across an entire root-to-leaf
+     * agent execution tree (including sequential child/related sub-agents and parallel
+     * sub-agent fan-outs).
+     *
+     * When omitted on a root agent run, `BaseAgent.Execute()` automatically initializes
+     * a root `AgentTreeBudget` instance (seeding any limits from `maxTreeSteps`,
+     * `maxTreeTokens`, `maxTreeCost`, and `maxTreeDurationMs`) and propagates the
+     * shared object reference to every sub-agent invocation via `ExecuteAgentParams.treeBudget`.
+     *
+     * Because the budget object is passed by reference in-process, all agents in the
+     * hierarchy increment and evaluate the exact same live counters (`totalSteps`,
+     * `totalTokens`, `totalCost`, `startedAtMs`, `breachedReason`), preventing deep or
+     * wide sub-agent trees from multiplying per-agent guardrails without bound.
+     *
+     * @example
+     * ```typescript
+     * const treeBudget: AgentTreeBudget = {
+     *   maxTreeSteps: 25,
+     *   maxTreeTokens: 100_000,
+     *   maxTreeCost: 2.50,
+     *   maxTreeDurationMs: 120_000,
+     *   totalSteps: 0,
+     *   totalTokens: 0,
+     *   totalCost: 0,
+     *   startedAtMs: Date.now()
+     * };
+     * const result = await runner.RunAgent({
+     *   agent: rootAgent,
+     *   conversationMessages: messages,
+     *   contextUser,
+     *   treeBudget
+     * });
+     * ```
+     */
+    treeBudget?: AgentTreeBudget;
+
+    /**
+     * Convenience top-level limit for the maximum total steps allowed across the entire
+     * root-to-leaf agent execution tree (root agent + all sequential and parallel sub-agents).
+     *
+     * Unlike per-agent `MaxIterationsPerRun` (which applies independently to each individual
+     * agent run), `maxTreeSteps` caps the cumulative number of steps created across the
+     * whole hierarchy. When `treeBudget` is not pre-initialized by the caller, `BaseAgent`
+     * copies this value into `treeBudget.maxTreeSteps`.
+     */
+    maxTreeSteps?: number;
+
+    /**
+     * Convenience top-level limit for the maximum cumulative tokens (prompt + completion)
+     * allowed across the entire root-to-leaf agent execution tree.
+     *
+     * Unlike per-agent `MaxTokensPerRun`, `maxTreeTokens` caps the combined token consumption
+     * across the root agent and all descendant sub-agents. When `treeBudget` is not
+     * pre-initialized by the caller, `BaseAgent` copies this value into `treeBudget.maxTreeTokens`.
+     */
+    maxTreeTokens?: number;
+
+    /**
+     * Convenience top-level limit for the maximum cumulative LLM cost (in USD) allowed
+     * across the entire root-to-leaf agent execution tree.
+     *
+     * Unlike per-agent `MaxCostPerRun`, `maxTreeCost` caps the combined cost accumulated
+     * across the root agent and all descendant sub-agents. When `treeBudget` is not
+     * pre-initialized by the caller, `BaseAgent` copies this value into `treeBudget.maxTreeCost`.
+     */
+    maxTreeCost?: number;
+
+    /**
+     * Convenience top-level limit for the maximum wall-clock duration (in milliseconds)
+     * allowed across the entire root-to-leaf agent execution tree, measured from the
+     * root run's `startedAtMs` timestamp.
+     *
+     * When `treeBudget` is not pre-initialized by the caller, `BaseAgent` copies this
+     * value into `treeBudget.maxTreeDurationMs`.
+     */
+    maxTreeDurationMs?: number;
+
+    /**
+     * Optional whole-workflow USD cost ceiling across the entire root agent + sub-agent
+     * execution (and parent TaskGraph when invoked from a workflow node). Synchronized
+     * with `treeBudget.workflowMaxCostUsd` / `maxTreeCost`.
+     */
+    workflowMaxCostUsd?: number;
+
+    /**
+     * Optional whole-workflow wall-clock duration cap in milliseconds measured from
+     * `workflowStartedAtMs` (or the root run's start timestamp). Synchronized with
+     * `treeBudget.workflowMaxDurationMs` / `maxTreeDurationMs`.
+     */
+    workflowMaxDurationMs?: number;
+
+    /**
+     * Optional epoch timestamp (`Date.now()`) marking when the enclosing workflow started.
+     */
+    workflowStartedAtMs?: number;
+
+    /**
+     * Optional post-run conversation compaction, memory extraction, and scratchpad pruning
+     * configuration.
+     *
+     * When set to `true` or an {@link AgentPostRunCompactionConfig} with `enabled: true`,
+     * `BaseAgent.finalizeAgentRun` executes post-run maintenance after flushing step saves
+     * and saving the completed `AIAgentRun` record:
+     * - Compacts older messages in `conversationMessages` when the message count reaches
+     *   `messageCountThreshold` (default: `20`), preserving the initial goal message
+     *   (`index 0`) and the most recent messages.
+     * - Prunes excess scratchpad notes and completed tasks down to `maxScratchpadNotes`
+     *   when specified.
+     * - Triggers asynchronous memory extraction via `MemoryManagerAgent` when
+     *   `extractMemories` is enabled (default: `true`) and the run succeeded.
+     *
+     * Moving compaction to the end of `finalizeAgentRun` shifts maintenance off the
+     * critical user-waiting path so the next user turn starts with a pre-compacted
+     * message window and zero pre-turn compaction latency. Errors during post-run
+     * maintenance are caught and logged diagnostically without ever failing the run.
+     *
+     * @example
+     * ```typescript
+     * // Enable with defaults (messageCountThreshold: 20, extractMemories: true)
+     * const result = await agent.Execute({
+     *   agent: myAgent,
+     *   conversationMessages: messages,
+     *   compactAfterRun: true
+     * });
+     *
+     * // Fine-grained post-run compaction and scratchpad pruning
+     * const result = await agent.Execute({
+     *   agent: myAgent,
+     *   conversationMessages: messages,
+     *   compactAfterRun: {
+     *     enabled: true,
+     *     messageCountThreshold: 12,
+     *     extractMemories: true,
+     *     maxScratchpadNotes: 10
+     *   }
+     * });
+     * ```
+     */
+    compactAfterRun?: boolean | AgentPostRunCompactionConfig;
+
+    /**
+     * Optional Tier 5 (`RunOverride`) limits override for this specific agent run.
+     */
+    limitsOverride?: MJLimitsOverride;
+
+    /**
+     * Optional scheduled routine / recurring workstream identifier for `PerRoutine` budget tracking.
+     */
+    routineId?: string;
+
+    /**
+     * Optional `MJ: Scheduled Job Runs.ID` associated with this run.
+     */
+    scheduledJobRunId?: string;
+
+    /**
+     * Optional user-agent policy entity contributing Tier 4 (`UserAgentPolicy`) limits.
+     */
+    userPolicy?: MJAIAgentUserPolicyEntity | null;
+
+    /**
+     * Optional structured Tier 4 (`UserAgentPolicy`) limits override.
+     */
+    userPolicyLimitsOverride?: MJLimitsOverride | null;
+
+    /**
+     * Optional ID of a paused `MJ: AI Agent Runs` record to resume non-destructively from its
+     * persisted {@link RunawayCheckpointState}.
+     */
+    resumeCheckpointRunId?: string;
+
+    /**
+     * Optional human approval & budget extension grant authorizing resumption of a paused run.
+     */
+    humanResumeApproval?: HumanResumeApproval;
+
+    /**
+     * Optional custom evaluator callback for the sub-200ms `FastConvergenceJudge` when
+     * `DeterministicProgressDetector` classifies a window as `Ambiguous`.
+     */
+    fastConvergenceJudgeEvaluator?: (input: {
+        StateSummary: string;
+        Iteration: number;
+        Signal?: AbortSignal;
+    }) => Promise<FastConvergenceJudgeResult>;
+
+    /**
+     * Optional callback invoked when a run pauses non-destructively and emits an owner notification.
+     */
+    onOwnerPauseNotification?: (payload: OwnerPauseNotificationPayload) => Promise<void> | void;
+
+    /**
+     * Explicit switch enabling or disabling Slice 3 non-destructive runaway governance pause
+     * for agent-level limits (`MaxCostPerRun`, `MaxTimePerRun`) in addition to 5-tier `Budgets`.
+     */
+    enableRunawayGovernance?: boolean;
+
 }
+
+/**
+ * Shared cumulative budget and live usage counters across an entire root-to-leaf
+ * agent execution tree (including sequential and parallel sub-agents).
+ *
+ * A single `AgentTreeBudget` instance is created at the root of an agent execution
+ * (or supplied by the caller on `ExecuteAgentParams.treeBudget`) and passed by
+ * reference into every child, related, and parallel sub-agent invocation. Every
+ * agent in the hierarchy increments the shared counters (`totalSteps`, `totalTokens`,
+ * `totalCost`) and checks the shared ceilings (`maxTreeSteps`, `maxTreeTokens`,
+ * `maxTreeCost`, `maxTreeDurationMs`) before and after executing steps.
+ */
+export interface AgentTreeBudget {
+    /** Maximum total steps allowed across the entire root-to-leaf agent tree */
+    maxTreeSteps?: number;
+    /** Maximum total tokens (prompt + completion) allowed across the entire agent tree */
+    maxTreeTokens?: number;
+    /** Maximum cumulative LLM cost (in USD) allowed across the entire agent tree */
+    maxTreeCost?: number;
+    /** Maximum wall-clock duration (in milliseconds) allowed for the entire agent tree */
+    maxTreeDurationMs?: number;
+    /** Whole-workflow USD cost ceiling propagated across root and nested sub-agent invocations */
+    workflowMaxCostUsd?: number;
+    /** Whole-workflow wall-clock duration cap in milliseconds propagated from workflow start */
+    workflowMaxDurationMs?: number;
+    /** Authoritative epoch timestamp (Date.now()) when the enclosing workflow started */
+    workflowStartedAtMs?: number;
+    /** Live cumulative step counter shared by reference across the agent tree (initialized to 0) */
+    totalSteps: number;
+    /** Live cumulative token counter shared by reference across the agent tree (initialized to 0) */
+    totalTokens: number;
+    /** Live cumulative cost accumulator shared by reference across the agent tree (initialized to 0) */
+    totalCost: number;
+    /** Mirror of cumulative USD cost across the workflow/tree for explicit workflow budget readers */
+    cumulativeCostUsd?: number;
+    /** Epoch timestamp (Date.now()) when the root agent run started */
+    startedAtMs: number;
+    /** Epoch timestamp of the latest usage update on this shared budget tracker */
+    lastUpdatedAtMs?: number;
+    /** Shared AbortController fired immediately when any concurrent branch breaches the budget */
+    abortController?: AbortController;
+    /** Set to the breach reason once any tree limit is exceeded */
+    breachedReason?: string;
+    /** Structured breach diagnostics stamped atomically when any workflow/tree cap is breached */
+    breachDiagnostic?: WorkflowBudgetBreachDiagnostic;
+}
+
 
 /**
  * Context data provided to agent prompts during execution.
@@ -1846,6 +2852,10 @@ export type AgentContextData = {
     subAgentCount: number;
     /** Markdown formatted list of sub-agent names and descriptions */
     subAgentDetails: string;
+    /** Number of directly discoverable, user-runnable top-level agents preloaded into context */
+    availableAgentCount?: number;
+    /** Compact markdown formatted directory of user-runnable top-level agents (name + 1-line summary) */
+    availableAgentDetails?: string;
     /** Number of actions available to this agent */
     actionCount: number;
     /** Markdown formatted details of available actions (name, params, result codes) */
@@ -1864,6 +2874,12 @@ export type AgentContextData = {
     planModeActive?: boolean;
     /** Whether Plan Mode's gate has already been satisfied (a prior plan was approved on this run chain) */
     planApproved?: boolean;
+    /** Whether ChatHandlingOption='Consult' is active for at least one listed sub-agent */
+    subAgentConsultEnabled?: boolean;
+    /** Whether this sub-agent's parent resolves ChatHandlingOption='Consult' for this pairing */
+    parentConsults?: boolean;
+    /** Whether at least one listed sub-agent has one or more active configuration presets */
+    subAgentPresetsAvailable?: boolean;
     /** Markdown formatted snapshot of the user's current application context */
     appContext?: string;
 }
@@ -1914,10 +2930,10 @@ export type AgentChatMessageMetadata = {
     /** Whether this message has expired */
     isExpired?: boolean;
     /** Type of message (for lifecycle management and logging) */
-    messageType?: 'action-result' | 'client-tool-result' | 'tool-result' | 'loop-result' | 'sub-agent-result' | 'skill-activation' | 'skill-activation-refused' | 'chat' | 'system' | 'user';
-    /** Name of the sub-agent (only for sub-agent-result messages) */
+    messageType?: 'action-result' | 'client-tool-result' | 'tool-result' | 'loop-result' | 'sub-agent-result' | 'sub-agent-consult' | 'skill-activation' | 'skill-activation-refused' | 'chat' | 'system' | 'user';
+    /** Name of the sub-agent (only for sub-agent-result and sub-agent-consult messages) */
     subAgentName?: string;
-    /** ID of the sub-agent (only for sub-agent-result messages) */
+    /** ID of the sub-agent (only for sub-agent-result and sub-agent-consult messages) */
     subAgentId?: string;
     /**
      * `ConversationDetail.Sequence` of the row this message came from. Stamped by
@@ -1933,6 +2949,32 @@ export type AgentChatMessageMetadata = {
     isConversationSummary?: boolean;
     /** On the summary message: the boundary row's Sequence — the summary covers all rows below it */
     summaryBoundarySequence?: number;
+    /** ID of the user who wrote this message, when populated on `ConversationDetail` */
+    userId?: string | null;
+    /** Display name of the user who wrote this message, when available */
+    userName?: string | null;
+    /** ID of the AI agent that wrote this message, when populated on `ConversationDetail` */
+    agentId?: string | null;
+    /** Display name of the AI agent that wrote this message, when available */
+    agentName?: string | null;
+    /** Parent `ConversationDetail.ID` when this message replies to an earlier row */
+    parentId?: string | null;
+    /** Un-prefixed `ConversationDetail.Message` text when speaker attribution formatted `content` */
+    rawContent?: string;
+    /** True when this persisted message originated from an unverified/untrusted external sender (P1b). */
+    isUntrustedExternal?: boolean;
+    /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
+    senderTrustLevel?: 'verified_owner' | 'untrusted_external';
+    /** True when raw untrusted external content was withheld from a subsequent trusted turn's LLM history (P1b-2). */
+    contentWithheld?: boolean;
+    /**
+     * Alpha-sequence artifact IDs (e.g. `['A']`, `['A', 'B']`) registered in `ArtifactToolManager`
+     * for this action/tool result message's large or expirable outputs. Preserved across message
+     * compaction and removal so the compacted or stubbed message can remind the model which
+     * artifact handle(s) hold the full queryable data (`get_rows`, `search_rows`, `filter`,
+     * `aggregate`, `grep`, `get_lines`, `json_path`, `json_iterate`, `get_full`).
+     */
+    artifactIds?: string[];
     /**
      * True on the framework-authored trailing message that carries the loop agent's volatile
      * per-iteration state (date/time, Scratchpad, Payload, and a relocated specialization) as the
@@ -2008,6 +3050,14 @@ export interface ExpandMessageRequest {
     /** Optional reason for expanding the message */
     reason?: string;
 }
+
+/**
+ * Values fixed by the caller for actions' input parameters: Action ID → parameter name → value.
+ * {@link ExecuteAgentParams.boundActionParams} states the rules the agent applies to them.
+ *
+ * @since 6.2.0
+ */
+export type BoundActionParams = Record<string, Record<string, unknown>>;
 
 /**
  * Scope options for runtime action changes.

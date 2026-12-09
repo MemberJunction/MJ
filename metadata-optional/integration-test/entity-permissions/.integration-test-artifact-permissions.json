@@ -1,0 +1,94 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Artifacts",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Collaborative Artifacts",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Artifacts",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Artifacts - Create Own or Editable Delegate",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Artifacts - Editable Rows",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Artifacts - Deletable Rows"
+    },
+    "primaryKey": {
+      "ID": "6A1E2F3B-4C5D-4E6F-8A9B-0C1D2E3F4A51"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Artifact Versions",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Collaborative Artifacts",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Artifact Versions",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Writable Artifact Versions",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Writable Artifact Versions",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Writable Artifact Versions"
+    },
+    "primaryKey": {
+      "ID": "6A1E2F3B-4C5D-4E6F-8A9B-0C1D2E3F4A52"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Artifact Types",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Collaborative Artifacts",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "6A1E2F3B-4C5D-4E6F-8A9B-0C1D2E3F4A53"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Artifact Permissions",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Collaborative Artifacts",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Artifact Permissions",
+      "CreateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Sharable Artifact Permissions",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Sharable Artifact Permissions",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Deletable Artifact Permissions - Sharer or Self-Leave"
+    },
+    "primaryKey": {
+      "ID": "6A1E2F3B-4C5D-4E6F-8A9B-0C1D2E3F4A54"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Artifact Version Attributes",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Collaborative Artifacts",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Artifact Version Attributes"
+    },
+    "primaryKey": {
+      "ID": "64F2ACBE-A2A7-4252-BCEF-1DB958B4C57E"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Collection Artifacts",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Collaborative Artifacts",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Collection Artifacts"
+    },
+    "primaryKey": {
+      "ID": "19A0C169-BA9C-4D89-BB65-9616579B04DA"
+    }
+  }
+]

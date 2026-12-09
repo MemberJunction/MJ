@@ -7,7 +7,7 @@ import { By } from '@angular/platform-browser';
 import { renderComponentFixture, clearOverlayContainers, overlayQueryAll } from '@memberjunction/ng-test-utils';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { GraphQLLiveKitClient, type RealtimeModelVoices } from '@memberjunction/graphql-dataprovider';
+import { GraphQLLiveKitClient, GraphQLMeetingClient, type RealtimeModelVoices } from '@memberjunction/graphql-dataprovider';
 import { LiveKitRoomComponent, LIVEKIT_ROOM_CONTROLLER_FACTORY } from '@memberjunction/ng-livekit-room';
 import { LOCAL_MEDIA_CONTROLLER_FACTORY } from '@memberjunction/ng-realtime-media';
 import {
@@ -444,19 +444,76 @@ describe('MJLiveKitRoomComponent: the preview room (DOM)', () => {
     const f = await render();
     f.componentInstance.ResolvedRoomName = 'preview-room';
     const button = (title: string) => f.nativeElement.querySelector(`button[title="${title}"]`) as HTMLButtonElement | null;
-    button('Let the agent see your camera and screen')?.click();
+    button('Let the agent, and any agent that joins later, see your camera and screen')?.click();
     f.detectChanges();
     expect(roomOf(f).State.LocalMedia.AgentVisionOn).toBe(true);
-    button('Stop letting the agent see your camera and screen')?.click();
+    button('Stop letting the agent, and any agent that joins later, see your camera and screen')?.click();
     f.detectChanges();
     expect(roomOf(f).State.LocalMedia.AgentVisionOn).toBe(false);
-    expect(button('Let the agent see your camera and screen')).not.toBeNull();
+    expect(button('Let the agent, and any agent that joins later, see your camera and screen')).not.toBeNull();
     expect(set).not.toHaveBeenCalled();
   });
 
   it('offers no switch when the host turns it off', async () => {
     const f = await render({ EnableAgentVisionControl: false });
-    expect(f.nativeElement.querySelector('button[title="Let the agent see your camera and screen"]')).toBeNull();
+    expect(f.nativeElement.querySelector('button[title="Let the agent, and any agent that joins later, see your camera and screen"]')).toBeNull();
+  });
+});
+
+describe('MJLiveKitRoomComponent: End meeting for everyone (DOM)', () => {
+  beforeEach(() => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearOverlayContainers();
+  });
+
+  /** A joined room, optionally for a scheduled meeting. */
+  const render = (meetingID: string | null) => {
+    const f = renderComponentFixture(MJLiveKitRoomComponent, {
+      providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
+      inputs: { AutoStart: false, Mode: 'join', ShowPreJoin: false, MeetingID: meetingID },
+    });
+    f.componentInstance.ServerUrl = 'wss://example.test';
+    f.componentInstance.Token = 'token';
+    f.componentInstance.ResolvedRoomName = 'room-1';
+    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+    f.detectChanges();
+    return f;
+  };
+
+  it('ends the meeting record, not only the room, when the room belongs to a meeting (#7091)', async () => {
+    const endMeeting = vi.spyOn(GraphQLMeetingClient.prototype, 'EndMeeting').mockResolvedValue({ Success: true });
+    const endRoom = vi.spyOn(GraphQLLiveKitClient.prototype, 'EndRoom').mockResolvedValue(true);
+    const f = render('mtg-1');
+    await f.componentInstance.EndMeeting();
+    expect(endMeeting).toHaveBeenCalledWith('mtg-1');
+    // EndMeeting stops the room's agents on the server, so the room-only call is not made as well.
+    expect(endRoom).not.toHaveBeenCalled();
+  });
+
+  it('ends only the room when it belongs to no meeting', async () => {
+    const endMeeting = vi.spyOn(GraphQLMeetingClient.prototype, 'EndMeeting');
+    const endRoom = vi.spyOn(GraphQLLiveKitClient.prototype, 'EndRoom').mockResolvedValue(true);
+    const f = render(null);
+    await f.componentInstance.EndMeeting();
+    expect(endRoom).toHaveBeenCalledWith('room-1');
+    expect(endMeeting).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed end, still stops the room's agents, and still takes the user out of the room", async () => {
+    vi.spyOn(GraphQLMeetingClient.prototype, 'EndMeeting').mockResolvedValue({ Success: false, ErrorMessage: 'Unauthorized: only the host or co-host may end this meeting.' });
+    const endRoom = vi.spyOn(GraphQLLiveKitClient.prototype, 'EndRoom').mockResolvedValue(true);
+    const f = render('mtg-1');
+    const errors: string[] = [];
+    f.componentInstance.ErrorOccurred.subscribe((e: { Kind: string; Message: string }) => errors.push(`${e.Kind}: ${e.Message}`));
+    await f.componentInstance.EndMeeting();
+    expect(errors).toEqual(["end-meeting: Couldn't end the meeting: Unauthorized: only the host or co-host may end this meeting."]);
+    // The meeting record did not end, but its agents must not keep running in an empty room.
+    expect(endRoom).toHaveBeenCalledWith('room-1');
+    expect(f.componentInstance.EndingMeeting).toBe(false);
   });
 });
 
@@ -466,7 +523,7 @@ describe('MJLiveKitRoomComponent: the preview room (DOM)', () => {
  * controller whose agent watches; MJAPI is a stand-in for `GraphQLLiveKitClient.SetAgentVision`.
  */
 describe('MJLiveKitRoomComponent: what the agent sees, in a meeting (DOM)', () => {
-  const LET = 'button[title="Let the agent see your camera and screen"]';
+  const LET = 'button[title="Let the agent, and any agent that joins later, see your camera and screen"]';
 
   beforeEach(() => {
     vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
@@ -511,7 +568,7 @@ describe('MJLiveKitRoomComponent: what the agent sees, in a meeting (DOM)', () =
   it('asks MJAPI to withdraw it when the user turns the switch off', async () => {
     const set = vi.spyOn(GraphQLLiveKitClient.prototype, 'SetAgentVision').mockResolvedValue({ Success: true });
     const f = render({ LocalMedia: { MicrophoneEnabled: false, CameraEnabled: false, ScreenShareEnabled: false, AgentVisionOn: true } });
-    await flip(f, 'button[title="Stop letting the agent see your camera and screen"]');
+    await flip(f, 'button[title="Stop letting the agent, and any agent that joins later, see your camera and screen"]');
     expect(set).toHaveBeenCalledWith('room-1', false);
   });
 
@@ -530,7 +587,7 @@ describe('MJLiveKitRoomComponent: what the agent sees, in a meeting (DOM)', () =
     vi.spyOn(GraphQLLiveKitClient.prototype, 'SetAgentVision').mockResolvedValue({ Success: false, ErrorMessage: 'You are not in this room.' });
     vi.spyOn(LiveKitRoomComponent.prototype, 'AgentCount', 'get').mockReturnValue(2);
     const f = render();
-    await flip(f, 'button[title="Let agents in this room see your camera and screen"]');
+    await flip(f, 'button[title="Let every agent in this room, including any that join later, see your camera and screen"]');
     expect(notice(f)?.textContent).toContain("Couldn't change what agents see: You are not in this room.");
   });
 

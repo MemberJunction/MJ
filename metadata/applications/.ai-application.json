@@ -66,13 +66,56 @@
     ]
   },
   "relatedEntities": {
-    "MJ: Application Entities": []
+    "MJ: Application Entities": [],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "AIAgentActivityWidget",
+          "Namespace": "MJ/AI",
+          "Version": "1.0.0",
+          "Title": "AI Agent Activity",
+          "Description": "Live summary of recent AI agent runs, completion rate, active agents, and token volume.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "AIAgentActivityWidget",
+          "Icon": "fa-solid fa-robot",
+          "Category": "AI Operations",
+          "SupportedSurfaces": "home,dashboard,companion",
+          "Specification": {
+            "name": "AIAgentActivityWidget",
+            "namespace": "MJ/AI",
+            "version": "1.0.0",
+            "title": "AI Agent Activity",
+            "description": "Live summary of recent AI agent runs, completion rate, active agents, and token volume.",
+            "type": "widget",
+            "driverClass": "AIAgentActivityWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard",
+              "companion"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "FF2A131F-B9FC-4730-A737-D833E7116834"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.205Z",
+          "checksum": "832bf99b91375e54793f0d5387b1eb53736c5d91362c6e7402704176377271d7"
+        }
+      }
+    ]
   },
   "primaryKey": {
     "ID": "7ACD423E-F36B-1410-8DAC-00021F8B792E"
   },
   "sync": {
-    "lastModified": "2026-04-20T23:56:11.823Z",
+    "lastModified": "2026-10-28T00:36:03.347Z",
     "checksum": "c97bc373ed9953f54092fb940f0aa926584b550fdc97c8251e3e89ab45c39b00"
   }
 }

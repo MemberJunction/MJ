@@ -96,6 +96,15 @@ describe('PayloadManager', () => {
             const result = pm.deepMerge(dest, src);
             expect(result.x).toEqual({ now: 'object' });
         });
+
+        it('should skip __proto__, constructor and prototype keys from parsed JSON', () => {
+            const src = JSON.parse('{"__proto__":{"polluted":1},"a":{"__proto__":{"polluted":1},"constructor":{"prototype":{"polluted":1}},"ok":true}}');
+            const result = pm.DeepMerge<Record<string, unknown>>({ a: { b: 1 } }, src);
+            expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
+            expect(Object.getPrototypeOf(result.a)).toBe(Object.prototype);
+            expect(result).toEqual({ a: { b: 1, ok: true } });
+            expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+        });
     });
 
     // ════════════════════════════════════════════════════════════════════
@@ -369,6 +378,27 @@ describe('PayloadManager', () => {
             // No warning about reasoning being stray
             expect(result.warnings.every(w => !w.includes('reasoning'))).toBe(true);
         });
+
+        it('should unwrap LLM wrapper aliases like setFields into newElements/updateElements', () => {
+            const result = pm.applyAgentChangeRequest(
+                {} as Record<string, unknown>,
+                {
+                    setFields: {
+                        name: 'Migration Sequence Validator',
+                        description: 'Validates EntityField sequence numbers',
+                        skillMd: '---\nname: migration-sequence-validator\n---',
+                    },
+                } as Record<string, unknown>,
+                {
+                    allowedPaths: ['name', 'description', 'skillMd', 'scripts', 'references', 'assets'],
+                },
+            );
+            expect(result.result.name).toBe('Migration Sequence Validator');
+            expect(result.result.description).toBe('Validates EntityField sequence numbers');
+            expect(result.result.skillMd).toContain('migration-sequence-validator');
+            expect('setFields' in result.result).toBe(false);
+            expect(result.blockedOperations ?? []).toHaveLength(0);
+        });
     });
 
     // ════════════════════════════════════════════════════════════════════
@@ -639,6 +669,803 @@ describe('PayloadManager', () => {
             const merged = pm.mergeUpstreamPayload<MixedPayload>('sub', parent, subAgent, ['rows.*']);
 
             expect(merged.result.untouched).toEqual([{ real: 1 }]);
+        });
+
+        it('accurately counts additions, updates, and deletions against parentPayload rather than upstreamPaths', () => {
+            interface AccountingPayload {
+                existingUpdated: string;
+                existingUnchanged: string;
+                existingRemoved?: string;
+                newlyAdded?: string;
+                nested: {
+                    count: number;
+                    addedNested?: boolean;
+                };
+            }
+            const parent: AccountingPayload = {
+                existingUpdated: 'before',
+                existingUnchanged: 'same',
+                existingRemoved: 'to-delete',
+                nested: {
+                    count: 1,
+                },
+            };
+            const subAgent: Partial<AccountingPayload> = {
+                existingUpdated: 'after',
+                existingUnchanged: 'same',
+                newlyAdded: 'brand-new',
+                nested: {
+                    count: 2,
+                    addedNested: true,
+                },
+            };
+
+            const merged = pm.mergeUpstreamPayload<AccountingPayload>(
+                'sub',
+                parent,
+                subAgent,
+                ['existingUpdated', 'existingUnchanged', 'existingRemoved', 'newlyAdded', 'nested.*']
+            );
+
+            // 2 additions: newlyAdded + nested.addedNested
+            // 2 updates: existingUpdated + nested.count (existingUnchanged was not modified)
+            // 1 deletion: existingRemoved
+            expect(merged.applied.additions).toBe(2);
+            expect(merged.applied.updates).toBe(2);
+            expect(merged.applied.deletions).toBe(1);
+            expect(merged.result).toEqual({
+                existingUpdated: 'after',
+                existingUnchanged: 'same',
+                newlyAdded: 'brand-new',
+                nested: {
+                    count: 2,
+                    addedNested: true,
+                },
+            });
+        });
+
+        it('reuses cached pattern regexes and parsed path specs across repeated path/operation checks', () => {
+            interface SpecPayload {
+                metrics: {
+                    revenue: number;
+                    forecast?: number;
+                };
+                notes?: string;
+            }
+            const initial: SpecPayload = {
+                metrics: { revenue: 100 },
+            };
+
+            const allowedSpecs = ['metrics.*:add,update', 'notes:add,update'];
+
+            const first = pm.applyAgentChangeRequest<SpecPayload>(
+                initial,
+                {
+                    newElements: { metrics: { forecast: 120 } as SpecPayload['metrics'], notes: 'Q1' },
+                    updateElements: { metrics: { revenue: 110 } },
+                },
+                { allowedPaths: allowedSpecs }
+            );
+            expect(first.result).toEqual({
+                metrics: { revenue: 110, forecast: 120 },
+                notes: 'Q1',
+            });
+
+            // Second call hits the static caches for the same specs and enforces blocked delete on metrics.revenue
+            const second = pm.applyAgentChangeRequest<SpecPayload>(
+                first.result,
+                {
+                    removeElements: { metrics: { revenue: '__DELETE__' as unknown as number } },
+                    updateElements: { notes: 'Q2' },
+                },
+                { allowedPaths: allowedSpecs }
+            );
+            expect(second.result.metrics.revenue).toBe(110);
+            expect(second.result.notes).toBe('Q2');
+            expect(second.blockedOperations?.some((b) => b.path === 'metrics.revenue' && b.operation === 'delete')).toBe(true);
+        });
+    });
+
+    // ════════════════════════════════════════════════════════════════════
+    // Keys containing '.' or '[' (WS2-A) and Empty Arrays in MergeUpstreamPayload (WS2-C)
+    // ════════════════════════════════════════════════════════════════════
+
+    describe('keys containing dots or brackets (WS2-A)', () => {
+        interface BundlePayload {
+            bundle: {
+                targets: Record<string, {
+                    files: Record<string, string>;
+                    tags?: string[];
+                }>;
+            };
+        }
+
+        it('ApplyAgentChangeRequest preserves keys containing dots and colons in newElements, updateElements, and removeElements', () => {
+            const initial: BundlePayload = {
+                bundle: {
+                    targets: {},
+                },
+            };
+
+            const added = pm.ApplyAgentChangeRequest<BundlePayload>(
+                initial,
+                {
+                    updateElements: {
+                        bundle: {
+                            targets: {
+                                'web:desktop': {
+                                    files: {
+                                        'index.html': '<!doctype html><html><body>v1</body></html>',
+                                        'styles/main.min.css': 'body{margin:0}',
+                                        'chunk[0].js': 'console.log(1);',
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+                { allowedPaths: ['bundle.*'] }
+            );
+
+            expect(added.result.bundle.targets['web:desktop'].files).toEqual({
+                'index.html': '<!doctype html><html><body>v1</body></html>',
+                'styles/main.min.css': 'body{margin:0}',
+                'chunk[0].js': 'console.log(1);',
+            });
+
+            const updated = pm.ApplyAgentChangeRequest<BundlePayload>(
+                added.result,
+                {
+                    updateElements: {
+                        bundle: {
+                            targets: {
+                                'web:desktop': {
+                                    files: {
+                                        'index.html': '<!doctype html><html><body>v2</body></html>',
+                                    },
+                                },
+                            },
+                        },
+                    },
+                    removeElements: {
+                        bundle: {
+                            targets: {
+                                'web:desktop': {
+                                    files: {
+                                        'chunk[0].js': '__DELETE__',
+                                    },
+                                },
+                            },
+                        },
+                    },
+                },
+                { allowedPaths: ['bundle.*'] }
+            );
+
+            expect(updated.result.bundle.targets['web:desktop'].files).toEqual({
+                'index.html': '<!doctype html><html><body>v2</body></html>',
+                'styles/main.min.css': 'body{margin:0}',
+            });
+        });
+
+        it('MergeUpstreamPayload preserves literal keys containing dots without splitting them into nested objects', () => {
+            const parent: BundlePayload = {
+                bundle: {
+                    targets: {},
+                },
+            };
+            const subAgent: BundlePayload = {
+                bundle: {
+                    targets: {
+                        '16:9': {
+                            files: {
+                                'index.html': '<!doctype html><html></html>',
+                                'app.bundle.js': 'export default 1;',
+                            },
+                        },
+                    },
+                },
+            };
+
+            const merged = pm.MergeUpstreamPayload<BundlePayload>(
+                'BuilderSubAgent',
+                parent,
+                subAgent,
+                ['bundle.targets.*']
+            );
+
+            expect(merged.result.bundle.targets['16:9'].files).toEqual({
+                'index.html': '<!doctype html><html></html>',
+                'app.bundle.js': 'export default 1;',
+            });
+            expect(merged.result.bundle.targets['16:9'].files['index']).toBeUndefined();
+        });
+    });
+
+    describe('empty arrays in MergeUpstreamPayload (WS2-C)', () => {
+        interface PipelinePayload {
+            config: {
+                tracks?: string[];
+                captions?: string[];
+                filters: string[];
+            };
+        }
+
+        it('copies newly added empty arrays [] from sub-agent payload on allowed paths', () => {
+            const parent: PipelinePayload = {
+                config: {
+                    filters: ['normalize'],
+                },
+            };
+            const subAgent: PipelinePayload = {
+                config: {
+                    tracks: [],
+                    captions: [],
+                    filters: ['normalize'],
+                },
+            };
+
+            const merged = pm.MergeUpstreamPayload<PipelinePayload>(
+                'AudioSubAgent',
+                parent,
+                subAgent,
+                ['config.*']
+            );
+
+            expect(merged.result.config.tracks).toEqual([]);
+            expect(merged.result.config.captions).toEqual([]);
+            expect(merged.applied.additions).toBe(2);
+        });
+
+        it('clears a non-empty array to [] when element deletes are allowed (config.* and config.filters.*)', () => {
+            const parent: PipelinePayload = {
+                config: {
+                    filters: ['eq', 'limiter'],
+                },
+            };
+            const subAgent: PipelinePayload = {
+                config: {
+                    filters: [],
+                },
+            };
+
+            const wildcardMerged = pm.MergeUpstreamPayload<PipelinePayload>(
+                'AudioSubAgent',
+                parent,
+                subAgent,
+                ['config.*']
+            );
+            expect(wildcardMerged.result.config.filters).toEqual([]);
+            expect(wildcardMerged.applied.deletions).toBe(2);
+            expect(wildcardMerged.applied.updates).toBe(0);
+
+            const fieldWildcardMerged = pm.MergeUpstreamPayload<PipelinePayload>(
+                'AudioSubAgent',
+                parent,
+                subAgent,
+                ['config.filters.*']
+            );
+            expect(fieldWildcardMerged.result.config.filters).toEqual([]);
+            expect(fieldWildcardMerged.applied.deletions).toBe(2);
+            expect(fieldWildcardMerged.applied.updates).toBe(0);
+        });
+
+        it('adds a brand-new [] under an exact allowed path when parent lacked the key', () => {
+            const parent: PipelinePayload = { config: {} };
+            const subAgent: PipelinePayload = { config: { tracks: [] } };
+
+            const exactAdded = pm.MergeUpstreamPayload<PipelinePayload>(
+                'AudioSubAgent',
+                parent,
+                subAgent,
+                ['config.tracks']
+            );
+            expect(exactAdded.result.config.tracks).toEqual([]);
+            expect(exactAdded.applied.additions).toBe(1);
+        });
+    });
+
+    describe('Adversarial edge cases: prototype pollution, dotted keys, and container traversal', () => {
+        it('rejects __proto__, constructor, and prototype in MergeUpstreamPayload', () => {
+            const parent: Record<string, unknown> = { data: { safe: 1 } };
+            const maliciousSubAgent = JSON.parse(
+                '{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"data":{"safe":2,"__proto__":{"polluted":true}}}'
+            );
+
+            const merged = pm.MergeUpstreamPayload(
+                'AttackerSubAgent',
+                parent,
+                maliciousSubAgent,
+                ['*']
+            );
+
+            expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+            expect(Object.prototype.hasOwnProperty('polluted')).toBe(false);
+            expect((merged.result as { data: { safe: number } }).data.safe).toBe(2);
+        });
+
+        it('rejects __proto__, constructor, and prototype in ApplyAgentChangeRequest', () => {
+            const original = { data: { safe: 1 } };
+            const maliciousChangeRequest = JSON.parse(
+                '{"updateElements":{"__proto__":{"polluted":true},"data":{"safe":3}},"newElements":{"constructor":{"prototype":{"polluted":true}}}}'
+            );
+
+            const result = pm.ApplyAgentChangeRequest(original, maliciousChangeRequest, {
+                allowedPaths: ['*'],
+            });
+
+            expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+            expect(Object.prototype.hasOwnProperty('polluted')).toBe(false);
+            expect(result.result.data.safe).toBe(3);
+            expect(result.warnings.length).toBeGreaterThan(0);
+        });
+
+        it('merges dotted file names under wildcard paths (Output.Source.*)', () => {
+            const parent = {
+                Output: {
+                    Source: {
+                        '16:9': {
+                            Files: {
+                                'index.html': '<html>v1</html>',
+                            },
+                        },
+                    },
+                },
+            };
+
+            const subAgent = {
+                Output: {
+                    Source: {
+                        '16:9': {
+                            Files: {
+                                'index.html': '<html>v2</html>',
+                                'styles.v2.css': 'body { margin: 0; }',
+                                'bundle[0].chunk.js': 'console.log(0);',
+                            },
+                        },
+                        '9:16': {
+                            Files: {
+                                'index.html': '<html>vertical</html>',
+                            },
+                        },
+                    },
+                    Forbidden: 'should not be copied',
+                },
+            };
+
+            const merged = pm.MergeUpstreamPayload(
+                'MotionEngineer',
+                parent,
+                subAgent,
+                ['Output.Source.*']
+            );
+
+            expect(merged.result.Output.Source['16:9'].Files).toEqual({
+                'index.html': '<html>v2</html>',
+                'styles.v2.css': 'body { margin: 0; }',
+                'bundle[0].chunk.js': 'console.log(0);',
+            });
+            expect(merged.result.Output.Source['9:16'].Files).toEqual({
+                'index.html': '<html>vertical</html>',
+            });
+            expect((merged.result.Output as Record<string, unknown>).Forbidden).toBeUndefined();
+            expect(merged.blockedOperations.some(b => b.path.includes('Forbidden'))).toBe(true);
+        });
+
+        it('handles new objects containing empty arrays without pruning them', () => {
+            const parent = {
+                Status: 'Draft',
+            };
+
+            const subAgent = {
+                Status: 'Storyboarded',
+                Assets: {
+                    Approved: [],
+                    Required: [],
+                    NeverInvent: [],
+                },
+                DataBindings: [],
+            };
+
+            const merged = pm.MergeUpstreamPayload(
+                'Storyboard',
+                parent,
+                subAgent,
+                ['*']
+            );
+
+            expect(merged.result.Status).toBe('Storyboarded');
+            expect(merged.result.Assets).toEqual({
+                Approved: [],
+                Required: [],
+                NeverInvent: [],
+            });
+            expect(merged.result.DataBindings).toEqual([]);
+        });
+
+        it('handles nested arrays of objects where an inner array is emptied', () => {
+            const parent = {
+                Beats: [
+                    {
+                        Id: 'b1',
+                        Layers: [
+                            { Name: 'L1', Filters: ['blur', 'fade'] },
+                        ],
+                    },
+                ],
+            };
+
+            const subAgent = {
+                Beats: [
+                    {
+                        Id: 'b1',
+                        Layers: [
+                            { Name: 'L1', Filters: [] },
+                        ],
+                    },
+                ],
+            };
+
+            const merged = pm.MergeUpstreamPayload(
+                'MotionEngineer',
+                parent,
+                subAgent,
+                ['Beats.*']
+            );
+
+            expect(merged.result.Beats[0].Layers[0].Filters).toEqual([]);
+            expect(merged.result.Beats[0].Layers[0].Name).toBe('L1');
+        });
+
+        it.each([
+            ['items.*:add,update'],
+            ['items:add,update'],
+            ['items:update'],
+            ['items.*:update'],
+            ['items'],
+        ])('blocks emptying a non-empty array when element delete is not permitted (%s)', (upstreamRule) => {
+            const parent = { items: ['a', 'b'] };
+            const subAgent = { items: [] };
+
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                subAgent,
+                [upstreamRule]
+            );
+
+            expect(merged.result.items).toEqual(['a', 'b']);
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(0);
+            expect(merged.blockedOperations).toHaveLength(2);
+            expect(merged.blockedOperations.every((op) => op.operation === 'delete')).toBe(true);
+        });
+
+        it('counts only deletions when emptying a non-empty array with full permissions (*)', () => {
+            const merged = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { items: ['a', 'b'] },
+                { items: [] },
+                ['*']
+            );
+
+            expect(merged.result.items).toEqual([]);
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(2);
+            expect(merged.blockedOperations).toEqual([]);
+        });
+
+        it.each([
+            ['analysis.*:add,update'],
+            ['analysis:add,update'],
+            ['analysis:update'],
+            ['analysis.*:update'],
+            ['analysis'],
+        ])('blocks emptying a non-empty object when property delete is not permitted (%s)', (upstreamRule) => {
+            const parent = { analysis: { x: 'keep-me', y: 'also-keep' } };
+            const subAgent = { analysis: {} };
+
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                subAgent,
+                [upstreamRule]
+            );
+
+            expect(merged.result.analysis).toEqual({ x: 'keep-me', y: 'also-keep' });
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(0);
+            expect(merged.blockedOperations).toHaveLength(2);
+            expect(merged.blockedOperations.every((op) => op.operation === 'delete')).toBe(true);
+        });
+
+        it('counts only deletions when emptying a non-empty object with delete permission (analysis.*)', () => {
+            const merged = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { analysis: { x: 'drop-me' } },
+                { analysis: {} },
+                ['analysis.*']
+            );
+
+            expect(merged.result.analysis).toEqual({});
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(1);
+            expect(merged.blockedOperations).toEqual([]);
+        });
+
+        it.each([
+            ['null', null],
+            ['scalar string', 'wiped'],
+            ['scalar number', 0],
+            ['empty array', []],
+            ['non-empty array', ['replaced']],
+        ])('blocks replacing a non-empty object with %s when child delete is not permitted (analysis.*:add,update)', (_label, replacement) => {
+            const parent = { analysis: { x: 'keep-me', y: 'also-keep' } };
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                { analysis: replacement } as Record<string, unknown>,
+                ['analysis.*:add,update']
+            );
+
+            expect(merged.result.analysis).toEqual({ x: 'keep-me', y: 'also-keep' });
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(0);
+            expect(merged.blockedOperations.filter((op) => op.operation === 'delete')).toHaveLength(2);
+        });
+
+        it.each([
+            ['empty object', {}],
+            ['non-empty object', { item: 'replaced' }],
+            ['null', null],
+            ['scalar string', 'wiped'],
+        ])('blocks replacing a non-empty array with %s when element delete is not permitted (items.*:add,update)', (_label, replacement) => {
+            const parent = { items: ['a', 'b'] };
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                { items: replacement } as Record<string, unknown>,
+                ['items.*:add,update']
+            );
+
+            expect(merged.result.items).toEqual(['a', 'b']);
+            expect(merged.applied.updates).toBe(0);
+            expect(merged.applied.deletions).toBe(0);
+            expect(merged.blockedOperations.filter((op) => op.operation === 'delete')).toHaveLength(2);
+        });
+
+        it('permits replacing a non-empty object or array with null/primitive/switched container when deletes and writes are granted', () => {
+            const objToNull = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { analysis: { x: 'drop' } },
+                { analysis: null } as Record<string, unknown>,
+                ['analysis.*']
+            );
+            expect(objToNull.result.analysis).toBeNull();
+            expect(objToNull.applied.deletions).toBe(1);
+            expect(objToNull.blockedOperations).toEqual([]);
+
+            const objToArr = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { analysis: { x: 'drop' } },
+                { analysis: ['first'] } as Record<string, unknown>,
+                ['analysis.*']
+            );
+            expect(objToArr.result.analysis).toEqual(['first']);
+            expect(objToArr.applied.deletions).toBe(1);
+            expect(objToArr.applied.additions).toBe(1);
+            expect(objToArr.blockedOperations).toEqual([]);
+
+            const arrToObj = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { items: ['a', 'b'] },
+                { items: { label: 'converted' } } as Record<string, unknown>,
+                ['items.*']
+            );
+            expect(arrToObj.result.items).toEqual({ label: 'converted' });
+            expect(arrToObj.applied.deletions).toBe(2);
+            expect(arrToObj.applied.additions).toBe(1);
+            expect(arrToObj.blockedOperations).toEqual([]);
+        });
+
+        it('skips deletion checks for parent paths omitted from childStartPayload while still blocking deletes of received keys and preserving unseen siblings', () => {
+            const parent = {
+                customer: { name: 'Acme' },
+                analysis: { seen: 'visible', hidden: 'parent-only' },
+                __marker: 'm1',
+            };
+            const childStartPayload = {
+                customer: { name: 'Acme' },
+                analysis: { seen: 'visible' },
+            };
+
+            // 1. Child returns only what it received with no changes -> zero false delete violations on __marker or analysis.hidden
+            const untouched = pm.MergeUpstreamPayload(
+                'ScopedChild',
+                parent,
+                { customer: { name: 'Acme' }, analysis: { seen: 'visible' } },
+                ['analysis.*:add,update'],
+                false,
+                childStartPayload
+            );
+            expect(untouched.blockedOperations).toEqual([]);
+            expect(untouched.result).toEqual(parent);
+
+            // 2. Child tries to wipe `analysis` with null under full grant -> deletes `seen`, preserves unseen `hidden`
+            const partialReplace = pm.MergeUpstreamPayload(
+                'ScopedChild',
+                parent,
+                { customer: { name: 'Acme' }, analysis: null } as Record<string, unknown>,
+                ['analysis.*'],
+                false,
+                childStartPayload
+            );
+            expect(partialReplace.result.analysis).toEqual({ hidden: 'parent-only' });
+            expect(partialReplace.blockedOperations.some((op) => op.path === 'analysis' && op.operation === 'update')).toBe(true);
+
+            // 3. Allowed delete of only received key leaves `{}` in child -> deletes `seen`, preserves unseen `hidden`, zero false `update` violations (1384)
+            const allowedEmptyAfterDelete = pm.MergeUpstreamPayload(
+                'ScopedChild',
+                parent,
+                { customer: { name: 'Acme' }, analysis: {} },
+                ['analysis.*'],
+                false,
+                childStartPayload
+            );
+            expect(allowedEmptyAfterDelete.result.analysis).toEqual({ hidden: 'parent-only' });
+            expect(allowedEmptyAfterDelete.applied.deletions).toBe(1);
+            expect(allowedEmptyAfterDelete.blockedOperations).toEqual([]);
+        });
+
+        it('suppresses duplicate container update violations when a blocked child delete sits under an array element path', () => {
+            const parent = { items: [{ sub: { a: 'keep' } }] };
+            const merged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                parent,
+                { items: [{ sub: 'wiped' }] } as Record<string, unknown>,
+                ['items.*:add,update']
+            );
+
+            expect(merged.result).toEqual(parent);
+            expect(merged.blockedOperations).toHaveLength(1);
+            expect(merged.blockedOperations[0].operation).toBe('delete');
+            expect(merged.blockedOperations[0].path).toBe('items.[0].sub.a');
+
+            // Root-level array should likewise suppress duplicate update blocks on [0].sub
+            const rootParent = [{ sub: { a: 'keep' } }];
+            const rootMerged = pm.MergeUpstreamPayload(
+                'RestrictedSubAgent',
+                rootParent as unknown as Record<string, unknown>,
+                [{ sub: 'wiped' }] as unknown as Record<string, unknown>,
+                ['*:add,update']
+            );
+            expect(rootMerged.result).toEqual(rootParent);
+            expect(rootMerged.blockedOperations).toHaveLength(1);
+            expect(rootMerged.blockedOperations[0].operation).toBe('delete');
+            expect(rootMerged.blockedOperations[0].path).toBe('[0].sub.a');
+        });
+
+        it.each([
+            ['null', { items: [{ a: 1 }, { b: 2 }] }, { items: [null, { b: 2 }] }],
+            ['primitive string', { items: [{ a: 1 }, { b: 2 }] }, { items: ['replaced', { b: 2 }] }],
+            ['empty array', { items: [{ a: 1 }, { b: 2 }] }, { items: [[], { b: 2 }] }],
+            ['object replacing inner array', { items: [['a'], ['b']] }, { items: [{ k: 'v' }, ['b']] }],
+        ])('preserves non-last array element slot when replacing element 0 with %s under full grant', (_label, parent, child) => {
+            const merged = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                parent as Record<string, unknown>,
+                child as Record<string, unknown>,
+                ['items.*']
+            );
+
+            expect(merged.result).toEqual(child);
+            expect(merged.blockedOperations).toEqual([]);
+        });
+
+        it('keeps later deferred replacement slot aligned when an earlier element is emptied and pruned', () => {
+            const merged = pm.MergeUpstreamPayload(
+                'FullSubAgent',
+                { items: [{ a: 1 }, { b: 2 }] },
+                { items: [{}, null] } as Record<string, unknown>,
+                ['items.*']
+            );
+
+            expect(merged.result.items).toEqual([null]);
+            expect(merged.blockedOperations).toEqual([]);
+        });
+
+        it('ApplyAgentChangeRequest updates, adds, and removes dotted keys in nested objects under deep allowedPaths', () => {
+            const original = {
+                Output: {
+                    Source: {
+                        '16:9': {
+                            Files: {
+                                'index.html': '<html>v1</html>',
+                                'old.css': 'body{}',
+                            },
+                        },
+                    },
+                },
+            };
+
+            const changeReq = {
+                updateElements: {
+                    Output: {
+                        Source: {
+                            '16:9': {
+                                Files: {
+                                    'index.html': '<html>v2</html>',
+                                    'styles.v2.css': 'h1{}',
+                                },
+                            },
+                        },
+                    },
+                },
+                removeElements: {
+                    Output: {
+                        Source: {
+                            '16:9': {
+                                Files: {
+                                    'old.css': '__DELETE__',
+                                },
+                            },
+                        },
+                    },
+                },
+            };
+
+            const res = pm.ApplyAgentChangeRequest(original, changeReq, {
+                allowedPaths: ['Output.Source.*'],
+            });
+
+            expect(res.result.Output.Source['16:9'].Files).toEqual({
+                'index.html': '<html>v2</html>',
+                'styles.v2.css': 'h1{}',
+            });
+            expect(res.result.Output.Source['16:9'].Files['old.css']).toBeUndefined();
+            expect(res.result.Output.Source['16:9'].Files['index']).toBeUndefined();
+            expect(res.applied.updates).toBe(1);
+            expect(res.applied.additions).toBe(1);
+            expect(res.applied.deletions).toBe(1);
+        });
+
+        it('blocks modifications outside allowedPaths when dotted keys are present', () => {
+            const original = {
+                Output: {
+                    Source: {
+                        '16:9': {
+                            Files: {
+                                'index.html': '<html>v1</html>',
+                            },
+                        },
+                    },
+                    Forbidden: 'original',
+                },
+            };
+
+            const subAgent = {
+                Output: {
+                    Source: {
+                        '16:9': {
+                            Files: {
+                                'index.html': '<html>v2</html>',
+                            },
+                        },
+                    },
+                    Forbidden: 'hacked',
+                },
+            };
+
+            const merged = pm.MergeUpstreamPayload(
+                'SubAgent',
+                original,
+                subAgent,
+                ['Output.Source.*']
+            );
+
+            expect(merged.result.Output.Source['16:9'].Files['index.html']).toBe('<html>v2</html>');
+            expect(merged.result.Output.Forbidden).toBe('original');
+            expect(merged.blockedOperations.length).toBeGreaterThan(0);
         });
     });
 });

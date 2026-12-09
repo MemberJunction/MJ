@@ -23,7 +23,7 @@ import type { DatabasePlatform, IMetadataProvider, QueryDependencySpec, RunQuery
 import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { QueryEngine } from '@memberjunction/core-entities';
 import type { MJQueryPermissionEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import {
@@ -413,6 +413,11 @@ const PARAM_CASES: ParamCase[] = [
     { Label: 'sqlIn numbers', Parameters: { Ids: [3, 5, 7, 240] }, Matches: i => new Set([3, 5, 7, 240]).has(i.ID) },
     { Label: 'sqlDate', Parameters: { Since: '2026-02-15' }, Matches: i => i.CreatedOn >= '2026-02-15' },
     { Label: 'sqlBoolean', Parameters: { OnlyActive: true }, Matches: i => i.IsActive },
+    { Label: 'boolean from text 1', Parameters: { OnlyActive: '1' }, Matches: i => i.IsActive },
+    { Label: 'boolean from text TRUE, padded', Parameters: { OnlyActive: ' TRUE ' }, Matches: i => i.IsActive },
+    { Label: 'boolean from text 0', Parameters: { OnlyActive: '0' }, Matches: () => true },
+    { Label: 'boolean from text false', Parameters: { OnlyActive: 'false' }, Matches: () => true },
+    { Label: 'boolean blank text is not given', Parameters: { OnlyActive: '   ' }, Matches: () => true },
     { Label: 'apostrophes', Parameters: { Exact: "O'Brien's note" }, Matches: i => i.Notes === "O'Brien's note" },
     { Label: 'percent sign', Parameters: { Exact: '100% sure' }, Matches: i => i.Notes === '100% sure' },
     { Label: 'underscore', Parameters: { Exact: 'under_score' }, Matches: i => i.Notes === 'under_score' },
@@ -664,6 +669,7 @@ const COMPOSED_CASES: RenderCase[] = [
     },
     {
         Name: 'RR Comp Token In String Literal',
+        BreaksSaveRules: true,
         SQL: `SELECT b.ID, '{{query:"Nowhere/Nothing"}}' AS Note FROM {{query:"{P}/RR Dep Base"}} b WHERE b.ID <= 4 ORDER BY b.ID`,
         Columns: ['ID', 'Note'], Ordered: true,
         Expect: items => items.filter(i => i.ID <= 4).map(i => ({ ID: i.ID, Note: '{{query:"Nowhere/Nothing"}}' }))
@@ -790,11 +796,14 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-rendering.RR3',
-        Name: 'RR3: a required parameter that is missing fails the run; a template default applies when its parameter is omitted',
+        Name: 'RR3: a required parameter that is missing, or a boolean that is not true / false / 1 / 0, fails the run; a template default applies when its parameter is omitted',
         Fn: async (ctx): Promise<void> => {
             const items = BuildRenderItems();
             const missing = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Required') }, ctx.User);
             AssertEqual(missing.Success, false, 'a required parameter that is omitted must fail the run');
+            const unreadable = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Filters'), Parameters: { OnlyActive: 'yes' } }, ctx.User);
+            Assert(!unreadable.Success && /'OnlyActive' must be a boolean \(true, false, 1 or 0\)/.test(unreadable.ErrorMessage ?? ''),
+                `a boolean parameter given 'yes' must fail the run, not read as false; got ${unreadable.Success ? 'success' : unreadable.ErrorMessage}`);
             const supplied = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Required'), Parameters: { Category: 'Beta' } }, ctx.User);
             const failures = compareRows('required supplied', supplied, ids(items.filter(i => i.Category === 'Beta')), ['ID'], true);
             const defaulted = await new RunQuery().RunQuery({ QueryID: savedQueryID('RR Param Default') }, ctx.User);
@@ -818,10 +827,10 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
         Fn: async (ctx): Promise<void> => {
             const fixtures = requireFixtures();
             const path = RenderCategoryPath(fixtures);
-            const missing = await CreateRenderQuery(fixtures, { Name: 'RR Comp Missing', SQL: `SELECT ID FROM {{query:"${path}/RR Nonexistent"}}` }, ctx.User);
-            const notReusable = await CreateRenderQuery(fixtures, { Name: 'RR Comp Not Reusable', SQL: `SELECT ID FROM {{query:"${path}/RR Dep Not Reusable"}}` }, ctx.User);
-            const cycleA = await CreateRenderQuery(fixtures, { Name: 'RR Cycle A', Reusable: true, SQL: `SELECT ID FROM {{query:"${path}/RR Cycle B"}}` }, ctx.User);
-            await CreateRenderQuery(fixtures, { Name: 'RR Cycle B', Reusable: true, SQL: `SELECT ID FROM {{query:"${path}/RR Cycle A"}}` }, ctx.User);
+            const missing = await CreateRenderQuery(fixtures, { Name: 'RR Comp Missing', BreaksSaveRules: true, SQL: `SELECT ID FROM {{query:"${path}/RR Nonexistent"}}` }, ctx.User);
+            const notReusable = await CreateRenderQuery(fixtures, { Name: 'RR Comp Not Reusable', BreaksSaveRules: true, SQL: `SELECT ID FROM {{query:"${path}/RR Dep Not Reusable"}}` }, ctx.User);
+            const cycleA = await CreateRenderQuery(fixtures, { Name: 'RR Cycle A', Reusable: true, BreaksSaveRules: true, SQL: `SELECT ID FROM {{query:"${path}/RR Cycle B"}}` }, ctx.User);
+            await CreateRenderQuery(fixtures, { Name: 'RR Cycle B', Reusable: true, BreaksSaveRules: true, SQL: `SELECT ID FROM {{query:"${path}/RR Cycle A"}}` }, ctx.User);
             await RefreshRenderQueries(ctx.User);
             await expectFailure(missing.ID, /not found/i, 'missing dependency', ctx.User);
             await expectFailure(notReusable.ID, /not marked as Reusable/i, 'non-reusable dependency', ctx.User);
@@ -862,7 +871,7 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
     },
     {
         Id: 'runquery-rendering.RR8',
-        Name: 'RR8: the spec path (ExecuteFromSpec) applies MaxRows, parameters and inline dependencies',
+        Name: 'RR8: the spec path (ExecuteFromSpec) applies MaxRows, parameters (sqlBoolean reading their text) and inline dependencies',
         Fn: async (ctx): Promise<void> => {
             const items = BuildRenderItems();
             const rq = new RunQuery();
@@ -875,6 +884,19 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
                 MaxRows: 1000
             }, ctx.User);
             failures.push(...compareRows('parameter', templated, ids(items.filter(i => i.Category === 'Gamma')), ['ID'], true));
+            for (const [text, active] of [['false', false], ['0', false], ['True', true], ['1', true]] as const) {
+                const flagged = await rq.ExecuteFromSpec({
+                    SQL: `SELECT ID FROM ${T} WHERE IsActive = {{ Active | sqlBoolean }} ORDER BY ID`,
+                    UsesTemplate: true,
+                    Parameters: { Active: text },
+                    MaxRows: 1000
+                }, ctx.User);
+                failures.push(...compareRows(`sqlBoolean text '${text}'`, flagged, ids(items.filter(i => i.IsActive === active)), ['ID'], true));
+            }
+            const unreadable = await rq.ExecuteFromSpec({ SQL: `SELECT ID FROM ${T} WHERE IsActive = {{ Active | sqlBoolean }}`, UsesTemplate: true, Parameters: { Active: 'yes' }, MaxRows: 10 }, ctx.User);
+            if (unreadable.Success || !/Invalid boolean/i.test(unreadable.ErrorMessage ?? '')) {
+                failures.push(`sqlBoolean text 'yes' must fail the run, got ${unreadable.Success ? 'success' : unreadable.ErrorMessage}`);
+            }
             const dependency: QueryDependencySpec = {
                 Name: 'Inline Dep', CategoryPath: '/Inline/', SQL: `SELECT ID, Category FROM ${T} WHERE ID <= 40`
             };
@@ -884,7 +906,7 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
                 MaxRows: 1000
             }, ctx.User);
             failures.push(...compareRows('inline dependency', composed, ids(items.filter(i => i.ID <= 40 && i.Category === 'Delta')), ['ID'], true));
-            FailOnMismatches('RR8', failures, 3);
+            FailOnMismatches('RR8', failures, 8);
         }
     },
     {
@@ -904,12 +926,12 @@ export const RunQueryRenderingChecks: NamedCheck[] = [
 
             if (platform !== 'postgresql') return;
             const changed = await rq.ExecuteFromSpec({ SQL: "SELECT set_config('statement_timeout', '3s', false) AS Changed", MaxRows: 1 }, ctx.User);
-            Assert(changed.Success, `set_config call failed: ${changed.ErrorMessage}`);
+            Assert(!changed.Success, `caller SQL set_config must be refused on PostgreSQL, got success`);
             const failures: string[] = [];
             for (let i = 0; i < 10; i++) {
                 const read = await rq.ExecuteFromSpec({ SQL: "SELECT current_setting('statement_timeout') AS StatementTimeout", MaxRows: 1 }, ctx.User);
                 const value = read.Success ? String(ProjectRows(read.Results, ['StatementTimeout'])[0]?.StatementTimeout) : `error: ${read.ErrorMessage}`;
-                if (value === '3s') failures.push(`spec call ${i + 1} saw the 3s statement_timeout set by an earlier call`);
+                if (value === '3s') failures.push(`spec call ${i + 1} saw the 3s statement_timeout`);
             }
             FailOnMismatches('RR9 session isolation', failures, 10);
         }
@@ -1003,7 +1025,9 @@ async function expectDeniedDependencyFailure(fixtures: RenderFixtures, path: str
     Assert(await permission.Save(), `restricting the dependency failed: ${permission.LatestResult?.CompleteMessage}`);
     try {
         await RefreshRenderQueries(user);
-        await expectFailure(composed.ID, /does not have permission to run query 'RR Comp Restricted'/i, `dependency restricted to role '${role.Name}'`, user);
+        // Run by ID, so the refusal echoes the ID (never the query's name).
+        const unavailable = new RegExp(`^Query '${composed.ID}' does not exist or you do not have permission to run it\\.$`, 'i');
+        await expectFailure(composed.ID, unavailable, `dependency restricted to role '${role.Name}'`, user);
     } finally {
         if (!await permission.Delete()) console.error(`runquery-rendering: removing the dependency restriction failed: ${permission.LatestResult?.CompleteMessage}`);
         await RefreshRenderQueries(user);
@@ -1015,7 +1039,8 @@ async function roleNotHeldBy(user: UserInfo): Promise<{ ID: string; Name: string
     const roles = await new RunView().RunView<{ ID: string; Name: string }>({
         EntityName: 'MJ: Roles', Fields: ['ID', 'Name'], ResultType: 'simple'
     }, user);
-    return roles.Results.find(r => !user.UserRoles.some(ur => UUIDsEqual(ur.RoleID, r.ID)));
+    const held = new UUIDSet(user.UserRoles.map(ur => ur.RoleID));
+    return roles.Results.find(r => !held.Has(r.ID));
 }
 
 async function expectFailure(queryID: string, pattern: RegExp, label: string, user: UserInfo): Promise<void> {

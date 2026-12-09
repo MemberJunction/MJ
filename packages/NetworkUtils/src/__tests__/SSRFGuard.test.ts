@@ -28,7 +28,7 @@ vi.mock('node:dns', () => {
   };
 });
 
-import { AssertPublicUrl, IsBlockedIPAddress, SSRFError } from '../SSRFGuard.js';
+import { AssertPublicUrl, IsBlockedIPAddress, SafeFetch, SSRFError } from '../SSRFGuard.js';
 
 beforeEach(() => {
   resolutions.clear();
@@ -142,5 +142,140 @@ describe('AssertPublicUrl', () => {
 
   it('fails closed when a hostname does not resolve', async () => {
     await expect(AssertPublicUrl('https://nxdomain.example.com/')).rejects.toBeInstanceOf(SSRFError);
+  });
+});
+
+// =====================================================================
+// SafeFetch — credentials across redirects
+// =====================================================================
+describe('SafeFetch cross-origin redirects', () => {
+  function redirectThenOk(location: string) {
+    const calls: { url: string; headers: unknown }[] = [];
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, headers: init.headers });
+      return calls.length === 1
+        ? new Response(null, { status: 302, headers: { location } })
+        : new Response('ok', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return calls;
+  }
+
+  beforeEach(() => {
+    resolutions.set('source.example.com', ['93.184.216.34']);
+    resolutions.set('elsewhere.example.net', ['93.184.216.35']);
+  });
+
+  it('keeps headers across a redirect by default, as before', async () => {
+    const calls = redirectThenOk('https://elsewhere.example.net/page');
+    await SafeFetch('https://source.example.com/a', { headers: { 'x-api-key': 'secret' } });
+    expect(calls[1].headers).toEqual({ 'x-api-key': 'secret' });
+    vi.unstubAllGlobals();
+  });
+
+  it('drops them when the redirect leaves the origin and the caller asked', async () => {
+    const calls = redirectThenOk('https://elsewhere.example.net/page');
+    await SafeFetch('https://source.example.com/a', {
+      headers: { 'x-api-key': 'secret' },
+      StripHeadersOnCrossOriginRedirect: true,
+    });
+    expect(calls[0].headers).toEqual({ 'x-api-key': 'secret' });
+    expect(calls[1].headers).toBeUndefined();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps them on a same-origin redirect even when asked to strip', async () => {
+    const calls = redirectThenOk('/b');
+    await SafeFetch('https://source.example.com/a', {
+      headers: { 'x-api-key': 'secret' },
+      StripHeadersOnCrossOriginRedirect: true,
+    });
+    expect(calls[1].headers).toEqual({ 'x-api-key': 'secret' });
+    vi.unstubAllGlobals();
+  });
+});
+
+describe('SafeFetch OnRedirect', () => {
+  beforeEach(() => {
+    resolutions.set('source.example.com', ['93.184.216.34']);
+    resolutions.set('elsewhere.example.net', ['93.184.216.35']);
+  });
+
+  it('lets the caller see each hop and change the next request (a 303 POST becomes a GET with a cookie)', async () => {
+    const calls: { url: string; method?: string; body?: unknown; headers: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, method: init.method, body: init.body, headers: init.headers });
+      return calls.length === 1
+        ? new Response(null, { status: 303, headers: { location: '/home', 'set-cookie': 'sid=1' } })
+        : new Response('ok', { status: 200 });
+    }));
+    const hops: string[] = [];
+    await SafeFetch('https://source.example.com/login', {
+      method: 'POST',
+      body: 'user=a',
+      OnRedirect: (hop) => {
+        hops.push(`${hop.From.pathname}->${hop.To.pathname} ${hop.Method} ${hop.Response.headers.getSetCookie().join()}`);
+        return { Method: 'GET', Body: null, Headers: { Cookie: 'sid=1' } };
+      },
+    });
+    expect(hops).toEqual(['/login->/home POST sid=1']);
+    expect(calls[1]).toMatchObject({ url: 'https://source.example.com/home', method: 'GET', body: null, headers: { Cookie: 'sid=1' } });
+    vi.unstubAllGlobals();
+  });
+
+  it('releases the redirect body before the hook runs, so a hook that throws leaks no socket', async () => {
+    const response = new Response('redirect body', { status: 307, headers: { location: 'https://elsewhere.example.net/x' } });
+    const cancel = vi.spyOn(response.body!, 'cancel');
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+    await expect(
+      SafeFetch('https://source.example.com/a', {
+        OnRedirect: () => {
+          throw new Error('refused');
+        },
+      }),
+    ).rejects.toThrow('refused');
+    expect(cancel).toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it('sends the headers the hook chose for a cross-origin hop even when asked to strip the caller\'s', async () => {
+    const calls: { url: string; headers: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, headers: init.headers });
+      return calls.length === 1
+        ? new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.net/b' } })
+        : new Response('ok', { status: 200 });
+    }));
+    await SafeFetch('https://source.example.com/a', {
+      headers: { Cookie: 'sid=source' },
+      StripHeadersOnCrossOriginRedirect: true,
+      OnRedirect: () => ({ Headers: { Cookie: 'sid=elsewhere' } }),
+    });
+    expect(calls[1].headers).toEqual({ Cookie: 'sid=elsewhere' });
+    vi.unstubAllGlobals();
+  });
+
+  it("does not carry the headers the hook chose for B back to A on A -> B -> A", async () => {
+    const calls: { url: string; headers: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, headers: init.headers });
+      if (calls.length === 1) return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example.net/b' } });
+      if (calls.length === 2) return new Response(null, { status: 302, headers: { location: 'https://source.example.com/c' } });
+      return new Response('ok', { status: 200 });
+    }));
+    await SafeFetch('https://source.example.com/a', {
+      headers: { Cookie: 'sid=source' },
+      StripHeadersOnCrossOriginRedirect: true,
+      OnRedirect: (hop) => (hop.To.hostname === 'elsewhere.example.net' ? { Headers: { Cookie: 'sid=elsewhere' } } : undefined),
+    });
+    expect(calls[1].headers).toEqual({ Cookie: 'sid=elsewhere' });
+    expect(calls[2].headers).toBeUndefined();
+    vi.unstubAllGlobals();
+  });
+
+  it('still checks every hop: a redirect to a private address is refused whatever the hook says', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/' } })));
+    await expect(SafeFetch('https://source.example.com/a', { OnRedirect: () => undefined })).rejects.toBeInstanceOf(SSRFError);
+    vi.unstubAllGlobals();
   });
 });

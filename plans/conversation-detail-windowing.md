@@ -573,7 +573,7 @@ Handle these before calling the feature done. Each is a real chat-area path toda
 | Empty conversation | No sentinel. Existing empty state (`showEmptyFill`) unchanged. |
 | Conversation shorter than page size | Load all rows. `HasMoreAbove = false`. No sentinel. |
 | User switches conversation mid-load | Generation counter / existing `loadToken` discards the result. No flash of the wrong transcript. |
-| Streaming token updates | Still mutate the last item in place. Do **not** call `LoadLatest` per token. See `plans/mjexplorer-performance-regression-2026-07.md` — do not re-run `BuildConversationTimeline` on every token if you can avoid it. |
+| Streaming token updates | Still mutate the last item in place. Do **not** call `LoadLatest` per token. See `plans/complete/mjexplorer-performance-regression-2026-07.md` — do not re-run `BuildConversationTimeline` on every token if you can avoid it. |
 | In-progress reconnect | `inProgressMessageIds` from the loaded tail is enough. |
 | Delete a message | Remove from `LoadedDetails` by ID; recompute timeline. |
 | Edit a message | `ApplyLocalDetail` replace by ID. |
@@ -741,5 +741,5 @@ At any point, these are true:
 - Keyset guide (why PK seek is the wrong tool here): `guides/KEYSET_PAGINATION_GUIDE.md`
 - Conversations layering: `guides/CONVERSATIONS_UX_STACK_GUIDE.md`
 - Generic Angular constraints: `packages/Angular/Generic/CLAUDE.md`
-- Existing streaming / list-rebuild performance notes: `plans/mjexplorer-performance-regression-2026-07.md`
+- Existing streaming / list-rebuild performance notes: `plans/complete/mjexplorer-performance-regression-2026-07.md`
 - Entity field `Sequence`: `packages/MJCoreEntities/src/generated/entity_subclasses.ts` (`MJConversationDetailEntity`)

@@ -4,7 +4,7 @@ import { ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { BehaviorSubject, Subject } from 'rxjs';
 import type { EngineDataChangeEvent, EntityInfo, IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { DashboardFavoritesService, NavigationService } from '@memberjunction/ng-shared';
 import type { DashboardNavigationOptions } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
@@ -12,7 +12,8 @@ import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { RecentAccessItem } from '@memberjunction/ng-shared-generic';
 import { DashboardEngine, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
-import type { DashboardUserPermissions, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardEntity } from '@memberjunction/core-entities';
+import type { DashboardUserPermissions, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardEntity, MJDashboardUserStateEntity } from '@memberjunction/core-entities';
+import { DASHBOARD_USER_STATES_ENTITY_NAME, MergeLastRenderThumbnailJson } from '../DashboardEditor/dashboard-user-state-storage';
 import {
   MJLeftNavComponent,
   MJLeftNavContentComponent,
@@ -38,6 +39,12 @@ import type {
 import { RenderComponentFixture, CreateFakeProvider, Click, Query, QueryAll, Text, TypeInto } from '@memberjunction/ng-test-utils';
 import type { DashboardOwnerRow } from '../shared/dashboard-owner-names';
 import { DashboardBrowserResourceComponent } from './dashboard-browser-resource.component';
+import { ExpectConsoleLines } from '@memberjunction/ng-test-utils';
+
+/** The lines these tests log on purpose: the resource's load status line. Any other line fails its test. */
+ExpectConsoleLines({
+  debug: [/^\[DashboardBrowserResource\] Loaded from DashboardEngine:/],
+});
 
 /**
  * DOM coverage for the Library page of the Dashboards app (<mj-dashboard-browser-resource>). Every
@@ -128,6 +135,7 @@ interface EngineState {
   dashboards: MJDashboardEntity[];
   categories: MJDashboardCategoryEntity[];
   links: MJDashboardCategoryLinkEntity[];
+  userStates: MJDashboardUserStateEntity[];
 }
 
 /**
@@ -135,7 +143,7 @@ interface EngineState {
  * what it holds and emits the change, as the engine does after a save or delete made anywhere.
  */
 function stubDashboardEngine(dashboards: MJDashboardEntity[], categories: MJDashboardCategoryEntity[], links: MJDashboardCategoryLinkEntity[]) {
-  const state: EngineState = { dashboards, categories, links };
+  const state: EngineState = { dashboards, categories, links, userStates: [] };
   const changes = new Subject<EngineDataChangeEvent>();
   const engine = {
     Config: vi.fn(async (_forceRefresh?: boolean) => undefined),
@@ -143,6 +151,9 @@ function stubDashboardEngine(dashboards: MJDashboardEntity[], categories: MJDash
     GetAccessibleCategories: vi.fn(() => state.categories),
     get DashboardCategoryLinks(): MJDashboardCategoryLinkEntity[] {
       return state.links;
+    },
+    get DashboardUserStates(): MJDashboardUserStateEntity[] {
+      return state.userStates;
     },
     GetDashboardPermissions: vi.fn((id: string) => permissionsFor(state.dashboards.find(d => d.ID === id), id)),
     GetDashboardShares: vi.fn(() => []),
@@ -1260,6 +1271,31 @@ describe('DashboardBrowserResourceComponent (DOM)', () => {
       const context = lastAgentContext(navigation);
       expect(context?.['LibraryCounts']).toEqual({ all: 5, mine: 3, shared: 2, favorites: 2, recent: 2 });
       expect(context?.['RecentlyOpenedNames']).toEqual(['Board Pack', 'Quota']);
+    });
+
+    it('reads per-user lastRenderThumbnail overrides from MJ: Dashboard User States and refreshes on DataChange$', async () => {
+      const { fixture, engine } = await renderLibrary();
+      expect(fixture.componentInstance.UserThumbnailOverrides.size).toBe(0);
+
+      engine.Change(
+        {
+          userStates: [
+            {
+              DashboardID: REVENUE.ID,
+              UserID: USER_ID,
+              UserState: MergeLastRenderThumbnailJson(null, {
+                dataUrl: 'data:image/jpeg;base64,REVENUETHUMB',
+                capturedAt: '2026-11-30T12:00:00.000Z',
+              }),
+            } as unknown as MJDashboardUserStateEntity,
+          ],
+        },
+        DASHBOARD_USER_STATES_ENTITY_NAME,
+      );
+      await settle();
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.UserThumbnailOverrides.get(NormalizeUUID(REVENUE.ID))).toBe('data:image/jpeg;base64,REVENUETHUMB');
     });
   });
 });

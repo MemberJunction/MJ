@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="chunkDetails"
         SectionName="Chunk Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -75,6 +75,38 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentChunkIDDepth"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentChunkIDPath"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentChunkIDIsLeaf"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ParentChunkIDChildCount"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -82,7 +114,7 @@
     <mj-collapsible-panel
         SectionKey="chunkContent"
         SectionName="Chunk Content"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -109,6 +141,14 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="Decorator"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -116,7 +156,7 @@
     <mj-collapsible-panel
         SectionKey="vectorIntegration"
         SectionName="Vector Integration"
-        Icon="fa fa-info-circle"
+        Icon="fa-solid fa-circle-info"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -134,7 +174,7 @@
     <mj-collapsible-panel
         SectionKey="lifecycleStatus"
         SectionName="Lifecycle Status"
-        Icon="fa fa-flag"
+        Icon="fa-solid fa-flag"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -168,7 +208,7 @@
     <mj-collapsible-panel
         SectionKey="lifecycleTimestamps"
         SectionName="Lifecycle Timestamps"
-        Icon="fa fa-calendar"
+        Icon="fa-solid fa-calendar-days"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -202,7 +242,7 @@
     <mj-collapsible-panel
         SectionKey="provenance"
         SectionName="Provenance"
-        Icon="fa fa-map-marked-alt"
+        Icon="fa-solid fa-map-marked-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -245,45 +285,37 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="FieldConfidence"
+            Type="textarea"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
-    <!-- Details Section -->
+    <!-- Processing State Section -->
     <mj-collapsible-panel
-        SectionKey="details"
-        SectionName="Details"
-        Icon="fa fa-align-left"
+        SectionKey="processingState"
+        SectionName="Processing State"
+        Icon="fa-solid fa-redo"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="ParentChunkIDDepth"
-            Type="textbox"
+            FieldName="RetryCount"
+            Type="number"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
-            FieldName="ParentChunkIDPath"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ParentChunkIDIsLeaf"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="ParentChunkIDChildCount"
-            Type="textbox"
+            FieldName="RetryAfter"
+            Type="datepicker"
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
@@ -294,7 +326,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -326,7 +358,7 @@
     <mj-collapsible-panel
         SectionKey="mJContentItemChunks"
         SectionName="Content Item Chunks"
-        Icon="fa fa-layer-group"
+        Icon="fa-solid fa-layer-group"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

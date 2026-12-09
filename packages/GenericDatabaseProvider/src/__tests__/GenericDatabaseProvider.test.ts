@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GenericDatabaseProvider, DoomedTransactionError } from '../GenericDatabaseProvider';
+import { NamedQueryParameter, TypedQueryParameter } from '../typedQueryParameter';
+import type { RowFilterParameterBinder } from '@memberjunction/core';
 import { SqlLoggingSessionImpl } from '../SqlLogger';
 import { SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
 
@@ -42,12 +44,17 @@ import {
     ProviderConfigDataBase,
     InMemoryLocalStorageProvider,
     LocalCacheManager,
+    SQLMaxLength,
+    QueryResultEnricherBase,
 } from '@memberjunction/core';
-import type { PostCommitToken, QueryExecutionSpec, RunViewParams } from '@memberjunction/core';
-import type { MJEntityAIActionEntity } from '@memberjunction/core-entities';
+import type { PostCommitToken, QueryExecutionSpec, RunQueryParams, RunViewParams } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
+import type { MJEntityAIActionEntity, MJQueryCategoryEntity, MJQueryEntityExtended } from '@memberjunction/core-entities';
+import { QueryEngine } from '@memberjunction/core-entities';
 import { EntityActionDispatchGuard, EntityActionEngineServer } from '@memberjunction/actions';
 import { AIEngine } from '@memberjunction/aiengine';
 import { TransactionFrameTracker } from '../TransactionFrameTracker';
+import { SystemUserID } from '../systemUser';
 import type { ExecuteSQLBatchOptions } from '../GenericDatabaseProvider';
 import type { SaveCoercedValue, SaveCallBinding, SaveSQLFragment } from '../saveTypes.js';
 
@@ -97,8 +104,18 @@ class TestGenericProvider extends GenericDatabaseProvider {
     public testBuildTotalRowCountSQL(entityInfo: EntityInfo, usingPagination: boolean, maxRowsForQuery: number): string | null {
         return this.BuildTotalRowCountSQL(entityInfo, usingPagination, maxRowsForQuery);
     }
-    public testGetEffectiveBaseView(entityInfo: EntityInfo, params: { DataSource?: 'Live' | 'Materialized' }): string {
+    public testGetEffectiveBaseView(entityInfo: EntityInfo, params: { DataSource?: 'Live' | 'Materialized'; AlternateBaseView?: string }): string {
         return this.GetEffectiveBaseView(entityInfo, params as unknown as RunViewParams);
+    }
+    public async testResolveEffectiveBaseViewTarget(
+        entityInfo: EntityInfo,
+        params: RunViewParams,
+        user?: UserInfo
+    ): Promise<{ schemaName: string; viewName: string }> {
+        return this.resolveEffectiveBaseViewTarget(entityInfo, params, user);
+    }
+    public testAssertExternalRunViewParamsSupported(params: RunViewParams, entityName: string): void {
+        this.assertExternalRunViewParamsSupported(params, entityName);
     }
 
     // Expose protected methods for testing
@@ -133,6 +150,10 @@ class TestGenericProvider extends GenericDatabaseProvider {
 
     public testResolveCategoryPath(categoryPath: string): string | null {
         return this.resolveCategoryPath(categoryPath);
+    }
+
+    public testEnrichQueryResults(rows: Record<string, unknown>[], params: RunQueryParams, query: MJQueryEntityExtended): Promise<Record<string, unknown>[]> {
+        return this.enrichQueryResults(rows, params, query);
     }
 
     public testGetColumnsForDatasetItem(item: Record<string, unknown>, datasetName: string): string | null {
@@ -192,6 +213,9 @@ class TestGenericProvider extends GenericDatabaseProvider {
         throw new Error('Not supported in test double — GenerateSaveSQL is stubbed and never delegates here.');
     }
     protected WrapSaveCallForResult(): SaveSQLFragment {
+        throw new Error('Not supported in test double — GenerateSaveSQL is stubbed and never delegates here.');
+    }
+    protected ProjectSaveCallToDatestamps(): SaveSQLFragment {
         throw new Error('Not supported in test double — GenerateSaveSQL is stubbed and never delegates here.');
     }
     protected WrapSaveCallWithRecordChange(): SaveSQLFragment {
@@ -390,6 +414,64 @@ describe('GenericDatabaseProvider', () => {
             // which does not exist — the minted CodeName differs from the query-derived view name.
             expect(provider.testGetEffectiveBaseView(queryMatEntity, { DataSource: 'Materialized' })).toBe('materialized_vwE2E_Sales_By_Region');
         });
+
+        it('AlternateBaseView routes to the registered alternate view (including custom schema) and rejects Disabled/Materialized', async () => {
+            const abvEntity = new EntityInfo({
+                ID: '11111111-1111-4111-8111-111111111111',
+                Name: 'Customers',
+                SchemaName: '__mj',
+                BaseTable: 'Customer',
+                BaseView: 'vwCustomers',
+                EntityAlternateBaseViews: [
+                    {
+                        ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                        EntityID: '11111111-1111-4111-8111-111111111111',
+                        Name: 'Active',
+                        ViewName: 'vwActiveCustomers',
+                        SchemaName: 'crm_ext',
+                        Description: 'Active customers only',
+                        Status: 'Active',
+                        CachePolicy: 'Default',
+                        Sequence: 1,
+                    },
+                    {
+                        ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                        EntityID: '11111111-1111-4111-8111-111111111111',
+                        Name: 'Legacy',
+                        ViewName: 'vwLegacyCustomers',
+                        SchemaName: null,
+                        Description: 'Disabled legacy view',
+                        Status: 'Disabled',
+                        CachePolicy: 'Default',
+                        Sequence: 2,
+                    },
+                ],
+            });
+
+            expect(provider.testGetEffectiveBaseView(abvEntity, { AlternateBaseView: 'Active' })).toBe('vwActiveCustomers');
+
+            const target = await provider.testResolveEffectiveBaseViewTarget(abvEntity, {
+                EntityName: 'Customers',
+                AlternateBaseView: 'active',
+            });
+            expect(target).toEqual({ schemaName: 'crm_ext', viewName: 'vwActiveCustomers' });
+
+            // Disabled fails loudly
+            expect(() => provider.testGetEffectiveBaseView(abvEntity, { AlternateBaseView: 'Legacy' })).toThrow(/disabled/i);
+
+            // Materialized + AlternateBaseView fails loudly
+            expect(() =>
+                provider.testGetEffectiveBaseView(abvEntity, { AlternateBaseView: 'Active', DataSource: 'Materialized' })
+            ).toThrow(/Materialized/);
+
+            // External data source rejects AlternateBaseView
+            expect(() =>
+                provider.testAssertExternalRunViewParamsSupported(
+                    { EntityName: 'Customers', AlternateBaseView: 'Active' },
+                    'Customers'
+                )
+            ).toThrow(/AlternateBaseView is not supported for external-data-source/);
+        });
     });
 
     describe('UUID / Default function patterns (inherited)', () => {
@@ -463,11 +545,18 @@ describe('GenericDatabaseProvider', () => {
 
     describe('resolveCategoryPath', () => {
         beforeEach(() => {
-            provider.setQueryCategories([
-                { ID: 'cat-1', Name: 'MJ', ParentID: null } as QueryCategoryInfo,
-                { ID: 'cat-2', Name: 'AI', ParentID: 'cat-1' } as QueryCategoryInfo,
-                { ID: 'cat-3', Name: 'Agents', ParentID: 'cat-2' } as QueryCategoryInfo,
+            // The categories are in QueryEngine; the provider's deprecated getter is empty, as it is
+            // unless the provider loads query metadata.
+            provider.setQueryCategories([]);
+            vi.spyOn(QueryEngine.Instance, 'QueryCategories', 'get').mockReturnValue([
+                { ID: 'cat-1', Name: 'MJ', ParentID: null } as MJQueryCategoryEntity,
+                { ID: 'cat-2', Name: 'AI', ParentID: 'cat-1' } as MJQueryCategoryEntity,
+                { ID: 'cat-3', Name: 'Agents', ParentID: 'cat-2' } as MJQueryCategoryEntity,
             ]);
+        });
+
+        afterEach(() => {
+            vi.restoreAllMocks();
         });
 
         it('resolves a valid hierarchical path', () => {
@@ -492,6 +581,35 @@ describe('GenericDatabaseProvider', () => {
 
         it('resolves case-insensitively', () => {
             expect(provider.testResolveCategoryPath('/mj/ai/agents/')).toBe('cat-3');
+        });
+    });
+
+    describe('enrichQueryResults', () => {
+        type EnrichOptions = Parameters<QueryResultEnricherBase['EnrichResults']>[0];
+        const seen: EnrichOptions[] = [];
+
+        class CapturingEnricher extends QueryResultEnricherBase {
+            public async EnrichResults(opts: EnrichOptions): Promise<Record<string, unknown>[]> {
+                seen.push(opts);
+                return opts.rows;
+            }
+        }
+
+        beforeEach(() => {
+            seen.length = 0;
+            MJGlobal.Instance.ClassFactory.Register(QueryResultEnricherBase, CapturingEnricher, 'GDPTestCapturingEnricher');
+        });
+
+        it('hands the enricher the query ID, and no QueryInfo when the provider does not load query metadata', async () => {
+            const rows = [{ Total: 1 }];
+            const params = { QueryID: 'q-1', Enrichment: { EnricherKey: 'GDPTestCapturingEnricher' } } as RunQueryParams;
+
+            const result = await provider.testEnrichQueryResults(rows, params, { ID: 'q-1' } as MJQueryEntityExtended);
+
+            expect(result).toBe(rows);
+            expect(seen).toHaveLength(1);
+            expect(seen[0].queryID).toBe('q-1');
+            expect(seen[0].query).toBeUndefined();
         });
     });
 
@@ -809,9 +927,10 @@ describe('GenericDatabaseProvider', () => {
          */
         interface RLSAccess {
             CheckRecordRLS: (e: BaseEntity, u: UserInfo, t: EntityPermissionType) => Promise<boolean>;
+            CheckCreateRLS: (e: BaseEntity, u: UserInfo) => Promise<boolean>;
             CheckUpdateRLSPostImage: (e: BaseEntity, u: UserInfo) => Promise<boolean>;
             TryExtractSimpleFilterColumns: (clause: string) => string[] | null;
-            BuildRLSSyntheticRowProjections: (e: BaseEntity, ei: EntityInfo, includeNulls: boolean) => string;
+            BuildRLSSyntheticRowProjections: (e: BaseEntity, ei: EntityInfo) => string;
         }
         const RLS = (): RLSAccess => provider as unknown as RLSAccess;
 
@@ -850,12 +969,8 @@ describe('GenericDatabaseProvider', () => {
                 Length: f.Length ?? 0,
                 Precision: f.Precision ?? 0,
                 Scale: f.Scale ?? 0,
-                // Mirrors EntityFieldInfo.MaxLength: the n-types halve the byte length.
-                MaxLength: f.MaxLength ?? (
-                    ['nvarchar', 'nchar', 'ntext'].includes((f.Type ?? '').toLowerCase())
-                        ? ((f.Length ?? 0) > 0 ? (f.Length ?? 0) / 2 : 0)
-                        : ((f.Length ?? 0) > 0 ? (f.Length ?? 0) : 0)
-                ),
+                // The helper EntityFieldInfo.MaxLength calls, so the fixture cannot drift from it.
+                MaxLength: f.MaxLength ?? SQLMaxLength(f.Type ?? '', f.Length ?? 0),
             }));
             const entityInfo = {
                 Name: 'TestEntity',
@@ -1008,7 +1123,7 @@ describe('GenericDatabaseProvider', () => {
         });
 
         describe('BuildRLSSyntheticRowProjections', () => {
-            it('includeNulls=true emits a typed CAST(NULL AS <type>) for null fields', () => {
+            it('emits a typed CAST(NULL AS <type>) for null fields', () => {
                 // No dialect on this test provider (`getDialect()` returns null), so the code takes
                 // its documented fallback and emits `SQLFullType` verbatim — the exact string it
                 // emitted before dialect mapping existed.
@@ -1017,7 +1132,7 @@ describe('GenericDatabaseProvider', () => {
                     fields: [{ Name: 'Notes', NeedsQuotes: true, Type: 'nvarchar', Length: 200, SQLFullType: 'nvarchar(100)', Value: null }],
                 });
 
-                const projections = RLS().BuildRLSSyntheticRowProjections(entity, entityInfo, true);
+                const projections = RLS().BuildRLSSyntheticRowProjections(entity, entityInfo);
 
                 expect(projections).toBe('CAST(NULL AS nvarchar(100)) AS "Notes"');
             });
@@ -1039,9 +1154,25 @@ describe('GenericDatabaseProvider', () => {
                     (provider as unknown as { getDialect(): unknown }).getDialect = () => dialect;
 
                     expect(
-                        provider.BuildRLSSyntheticRowProjections(entity, entityInfo, true),
+                        provider.BuildRLSSyntheticRowProjections(entity, entityInfo),
                         `${dialect.constructor.name}: byte length must be halved to characters`,
                     ).toBe(expected);
+                }
+            });
+
+            it('keeps the byte length of a fixed binary column (VARBINARY(16), never VARBINARY(0))', () => {
+                // `MaxLength` is a character count and is 0 for the binary types; SQL Server rejects a
+                // zero length, so a NULL varbinary(n) used to fail the save.
+                for (const Type of ['varbinary', 'binary']) {
+                    const { entity, entityInfo } = MakeRLSEntity({
+                        rlsClause: '',
+                        fields: [{ Name: 'Hash', NeedsQuotes: true, Type, Length: 16, SQLFullType: `${Type}(16)`, Value: null }],
+                    });
+                    const provider = RLS();
+                    (provider as unknown as { getDialect(): unknown }).getDialect = () => new SQLServerDialect();
+
+                    expect(provider.BuildRLSSyntheticRowProjections(entity, entityInfo))
+                        .toBe(`CAST(NULL AS ${Type.toUpperCase()}(16)) AS "Hash"`);
                 }
             });
 
@@ -1053,32 +1184,36 @@ describe('GenericDatabaseProvider', () => {
                 const provider = RLS();
                 (provider as unknown as { getDialect(): unknown }).getDialect = () => new SQLServerDialect();
 
-                expect(provider.BuildRLSSyntheticRowProjections(entity, entityInfo, true))
+                expect(provider.BuildRLSSyntheticRowProjections(entity, entityInfo))
                     .toBe('CAST(NULL AS NVARCHAR(MAX)) AS "Body"');
             });
 
-            it('includeNulls=true throws for a null field with no resolvable SQLFullType', () => {
+            it('throws for a null field with no resolvable SQLFullType', () => {
                 const { entity, entityInfo } = MakeRLSEntity({
                     rlsClause: '',
                     fields: [{ Name: 'Notes', NeedsQuotes: true, SQLFullType: '', Value: null }],
                 });
 
-                expect(() => RLS().BuildRLSSyntheticRowProjections(entity, entityInfo, true))
+                expect(() => RLS().BuildRLSSyntheticRowProjections(entity, entityInfo))
                     .toThrow(/no resolvable SQL type/i);
             });
 
-            it('includeNulls=false skips null fields instead of projecting them', () => {
-                const { entity, entityInfo } = MakeRLSEntity({
-                    rlsClause: '',
+            it('CheckCreateRLS projects a null field as a typed NULL, so a filter on it evaluates instead of failing to bind', async () => {
+                // A shared folder leaves OwnerUserID NULL. Skipping the column made any create filter
+                // that mentions it fail with `Invalid column name` instead of evaluating.
+                const { entity } = MakeRLSEntity({
+                    rlsClause: "OwnerUserID IS NULL OR OwnerUserID = 'u1'",
                     fields: [
-                        { Name: 'Notes', NeedsQuotes: true, SQLFullType: 'nvarchar(100)', Value: null },
-                        { Name: 'Name', NeedsQuotes: true, Value: 'Keep' },
+                        { Name: 'Name', NeedsQuotes: true, Value: 'Shared folder' },
+                        { Name: 'OwnerUserID', NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Value: null },
                     ],
                 });
+                provider.executeSQLResults = [[{ pass: 1 }]];
 
-                const projections = RLS().BuildRLSSyntheticRowProjections(entity, entityInfo, false);
+                const result = await RLS().CheckCreateRLS(entity, mockUser);
 
-                expect(projections).toBe('\'Keep\' AS "Name"');
+                expect(result).toBe(true);
+                expect(provider.executeSQLCalls[0].sql).toContain('CAST(NULL AS uniqueidentifier) AS "OwnerUserID"');
             });
 
             it('throws for a non-numeric string in a numeric (NeedsQuotes=false) field instead of interpolating it', () => {
@@ -1087,7 +1222,7 @@ describe('GenericDatabaseProvider', () => {
                     fields: [{ Name: 'Amount', NeedsQuotes: false, Value: 'abc' }],
                 });
 
-                expect(() => RLS().BuildRLSSyntheticRowProjections(entity, entityInfo, true))
+                expect(() => RLS().BuildRLSSyntheticRowProjections(entity, entityInfo))
                     .toThrow(/does not parse as a number/i);
             });
 
@@ -1101,7 +1236,7 @@ describe('GenericDatabaseProvider', () => {
                     ],
                 });
 
-                const projections = RLS().BuildRLSSyntheticRowProjections(entity, entityInfo, true);
+                const projections = RLS().BuildRLSSyntheticRowProjections(entity, entityInfo);
 
                 expect(projections).toContain('42 AS "Amount"');
                 expect(projections).toContain('1 AS "IsActive"');
@@ -1117,7 +1252,7 @@ describe('GenericDatabaseProvider', () => {
                     ],
                 });
 
-                const projections = RLS().BuildRLSSyntheticRowProjections(entity, entityInfo, true);
+                const projections = RLS().BuildRLSSyntheticRowProjections(entity, entityInfo);
 
                 expect(projections).toBe('\'abc\' AS "OrganizationID"');
             });
@@ -1158,6 +1293,7 @@ describe('GenericDatabaseProvider', () => {
                     AllowCreateAPI: true,
                     TrackRecordChanges: false,
                     Fields: entityInfoFields,
+                    BinaryFields: [],
                     FieldByName: (name: string) => entityInfoFields.find(f => f.Name === name),
                     GetEffectiveRowFilterWhereClause: () => "OrganizationID = 'org-A'",
                 } as unknown as EntityInfo;
@@ -1170,7 +1306,7 @@ describe('GenericDatabaseProvider', () => {
                     EntityInfo: entityInfo,
                     IsSaved: false,
                     Dirty: true,
-                    Fields: entityInfoFields.map(f => ({ Name: f.Name, Dirty: false })),
+                    Fields: entityInfoFields.map(f => ({ Name: f.Name, Dirty: false, get Value() { return state[f.Name]; } })),
                     ResultHistory: [],
                     RegisterResultHistoryEntry: vi.fn(),
                     PrimaryKeys: [{ Name: 'ID', Value: 'rec-1' }],
@@ -1199,24 +1335,334 @@ describe('GenericDatabaseProvider', () => {
                 expect(hookProvider.executeSQLCalls.length).toBe(2);
                 // The post-hook synthetic row reflects the HOOK'S value, not the original — this
                 // is the assertion that matters: the mutation was actually seen by the SECOND call.
-                expect(hookProvider.executeSQLCalls[1].sql).toContain("'org-B-not-mine' AS \"OrganizationID\"");
-                expect(hookProvider.executeSQLCalls[1].sql).not.toContain("'org-A' AS \"OrganizationID\"");
+                const call1Params = (hookProvider.executeSQLCalls[1].params as NamedQueryParameter[] | undefined) ?? [];
+                expect(call1Params.some(p => p.Value === 'org-B-not-mine')).toBe(true);
+                expect(call1Params.some(p => p.Value === 'org-A')).toBe(false);
             });
 
             it('allows the save when the hook leaves a new record inside the Create RLS filter', async () => {
                 const hookProvider = new NonMutatingHookProvider();
                 const entity = makeCreateEntity();
-                hookProvider.executeSQLResults = [[{ pass: 1 }], [{ pass: 1 }]];
+                hookProvider.executeSQLResults = [[{ pass: 1 }], []];
 
-                // No RLS rejection — Save() proceeds past both RLS gates to the actual (stubbed,
-                // empty-SQL) insert attempt and fails there instead — a 3rd SQL call, proving
-                // both RLS gates passed rather than short-circuiting.
+                // No RLS rejection — Save() proceeds past RLS gate to the actual (stubbed,
+                // empty-SQL) insert attempt and fails there instead. Since no hook mutated fields,
+                // the redundant second CheckCreateRLS is skipped, resulting in 2 SQL calls (RLS check + insert attempt).
                 await expect(
                     hookProvider.Save(entity, mockUser, new EntitySaveOptions())
                 ).rejects.toThrow();
 
-                expect(hookProvider.executeSQLCalls.length).toBe(3);
-                expect(hookProvider.executeSQLCalls[1].sql).toContain("'org-A' AS \"OrganizationID\"");
+                expect(hookProvider.executeSQLCalls.length).toBe(2);
+                const call0Params = (hookProvider.executeSQLCalls[0].params as NamedQueryParameter[] | undefined) ?? [];
+                expect(call0Params.some(p => p.Value === 'org-A')).toBe(true);
+            });
+        });
+
+        describe('Outer table-qualified self-anchored RLS predicates across view and newrow paths', () => {
+            function makeSelfAnchoredFixtures() {
+                const artifactFields = [
+                    { Name: 'ID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Value: 'art-1', Dirty: false },
+                    { Name: 'UserID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Value: 'u1', Dirty: false },
+                    { Name: 'DelegateEntityID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Value: 'ent-1', Dirty: true },
+                    { Name: 'DelegateRecordUUID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Value: 'rec-1', Dirty: true },
+                ];
+                const artifactClause =
+                    `([UserID] = 'u1' OR EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+                    `WHERE [rag].[EntityID] = [Artifact].[DelegateEntityID] AND [rag].[RecordUUID] = [Artifact].[DelegateRecordUUID] AND [rag].[CanRead] = 1))`;
+                const artifactEntityInfo = {
+                    ID: 'ent-artifact',
+                    Name: 'MJ: Artifacts',
+                    SchemaName: '__mj',
+                    BaseTable: 'Artifact',
+                    BaseView: 'vwArtifacts',
+                    Fields: artifactFields.map(f => ({
+                        Name: f.Name,
+                        IsVirtual: f.IsVirtual,
+                        NeedsQuotes: f.NeedsQuotes,
+                        Type: f.Type,
+                        SQLFullType: f.SQLFullType,
+                        Length: 0,
+                        Precision: 0,
+                        Scale: 0,
+                        MaxLength: 0,
+                    })),
+                    FieldByName: (name: string) =>
+                        artifactEntityInfo.Fields.find(f => f.Name.toLowerCase() === name.toLowerCase()),
+                    GetEffectiveRowFilterWhereClause: () => artifactClause,
+                } as unknown as EntityInfo;
+                const artifactValues = new Map(artifactFields.map(f => [f.Name, f.Value]));
+                const artifactEntity = {
+                    EntityInfo: artifactEntityInfo,
+                    PrimaryKeys: [{ Name: 'ID', Value: 'art-1' }],
+                    Fields: artifactFields.map(f => ({ Name: f.Name, Dirty: f.Dirty })),
+                    Get: (name: string) => artifactValues.get(name),
+                } as unknown as BaseEntity;
+
+                const conversationParentInfo = {
+                    ID: 'ent-conv',
+                    Name: 'MJ: Conversations',
+                    SchemaName: '__mj',
+                    BaseTable: 'Conversation',
+                    BaseView: 'vwConversations',
+                    FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true },
+                    PrimaryKeys: [{ Name: 'ID', NameLower: 'id', NeedsQuotes: true }],
+                    Fields: [
+                        { Name: 'ID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier' },
+                        { Name: 'UserID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier' },
+                        { Name: 'LinkedEntityID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier' },
+                        { Name: 'LinkedRecordUUID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier' },
+                    ],
+                } as unknown as EntityInfo;
+                const commentClause =
+                    `([UserID] = 'u1' OR EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+                    `WHERE [rag].[EntityID] = [Conversation].[LinkedEntityID] AND [rag].[RecordUUID] = [Conversation].[LinkedRecordUUID]))`;
+                const commentEntityInfo = {
+                    ID: 'ent-comment',
+                    Name: 'MJ: Comments',
+                    SchemaName: '__mj',
+                    BaseTable: 'Comment',
+                    BaseView: 'vwComments',
+                    ParentID: 'ent-conv',
+                    ParentEntityInfo: conversationParentInfo,
+                    Fields: [
+                        { Name: 'ID', IsVirtual: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 0, Precision: 0, Scale: 0, MaxLength: 0 },
+                        { Name: 'UserID', IsVirtual: true, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 0, Precision: 0, Scale: 0, MaxLength: 0 },
+                        { Name: 'LinkedEntityID', IsVirtual: true, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 0, Precision: 0, Scale: 0, MaxLength: 0 },
+                        { Name: 'LinkedRecordUUID', IsVirtual: true, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 0, Precision: 0, Scale: 0, MaxLength: 0 },
+                    ],
+                    ParentEntityFieldNames: new Set(['UserID', 'LinkedEntityID', 'LinkedRecordUUID']),
+                    FieldByName: (name: string) =>
+                        commentEntityInfo.Fields.find(f => f.Name.toLowerCase() === name.toLowerCase()),
+                    GetEffectiveRowFilterWhereClause: () => commentClause,
+                } as unknown as EntityInfo;
+                const commentEntity = {
+                    EntityInfo: commentEntityInfo,
+                    PrimaryKeys: [{ Name: 'ID', Value: 'cmt-1' }],
+                    Fields: [
+                        { Name: 'ID', Dirty: false },
+                        { Name: 'LinkedEntityID', Dirty: true },
+                        { Name: 'LinkedRecordUUID', Dirty: true },
+                    ],
+                    Get: (name: string) => (name === 'ID' ? 'cmt-1' : 'val-1'),
+                } as unknown as BaseEntity;
+
+                return { artifactEntity, artifactEntityInfo, commentEntity, commentEntityInfo };
+            }
+
+            it('rewrites [Artifact].* to newrow in CheckCreateRLS and CheckUpdateRLSPostImage (preserving qualification)', async () => {
+                const { artifactEntity } = makeSelfAnchoredFixtures();
+                provider.executeSQLResults = [[{ pass: 1 }], [{ pass: 1 }]];
+
+                await RLS().CheckCreateRLS(artifactEntity, mockUser);
+                await RLS().CheckUpdateRLSPostImage(artifactEntity, mockUser);
+
+                const createSql = provider.executeSQLCalls[0].sql;
+                const updateSql = provider.executeSQLCalls[1].sql;
+                for (const sql of [createSql, updateSql]) {
+                    expect(sql).toContain('"newrow"."DelegateEntityID"');
+                    expect(sql).toContain('"newrow"."DelegateRecordUUID"');
+                    expect(sql).not.toContain('[Artifact].[DelegateEntityID]');
+                    expect(sql).not.toContain('[Artifact].[DelegateRecordUUID]');
+                }
+            });
+
+            it('rewrites parent [Conversation].* to newrow on IS-A child Comment in CheckCreateRLS and vwComments in CheckRecordRLS', async () => {
+                const { commentEntity } = makeSelfAnchoredFixtures();
+                provider.executeSQLResults = [[{ pass: 1 }], [{ cnt: 1 }]];
+
+                await RLS().CheckCreateRLS(commentEntity, mockUser);
+                await RLS().CheckRecordRLS(commentEntity, mockUser, EntityPermissionType.Read);
+
+                const createSql = provider.executeSQLCalls[0].sql;
+                const recordSql = provider.executeSQLCalls[1].sql;
+                expect(createSql).toContain('"newrow"."LinkedEntityID"');
+                expect(createSql).toContain('"newrow"."LinkedRecordUUID"');
+                expect(createSql).not.toContain('[Conversation].');
+                expect(recordSql).toContain('"vwComments"."LinkedEntityID"');
+                expect(recordSql).toContain('"vwComments"."LinkedRecordUUID"');
+                expect(recordSql).not.toContain('[Conversation].');
+            });
+
+            it('rewrites parent [Conversation].* to vwComments in InternalRunView and BuildRelatedRowsLoadSQL', async () => {
+                const { commentEntityInfo } = makeSelfAnchoredFixtures();
+                (provider as unknown as {
+                    EntityByName: (name: string) => EntityInfo | undefined;
+                    EntityByID: (id: string) => EntityInfo | undefined;
+                }).EntityByName = (name: string) => (name === 'MJ: Comments' ? commentEntityInfo : undefined);
+                (commentEntityInfo as unknown as { GetUserPermisions: () => { CanRead: boolean } }).GetUserPermisions = () => ({ CanRead: true });
+                Object.assign(commentEntityInfo, {
+                    PrimaryKeys: [{ Name: 'ID', NeedsQuotes: true }],
+                    RelatedEntities: [],
+                    FieldLevelSecurityApplies: false,
+                    UserViewMaxRows: 0,
+                    RowLevelSecurityFilters: [],
+                    Permissions: [],
+                    Fields: commentEntityInfo.Fields,
+                });
+
+                provider.executeSQLResults = [[]];
+                await provider.RunView({ EntityName: 'MJ: Comments' }, mockUser);
+
+                const runViewSql = provider.executeSQLCalls[0].sql;
+                expect(runViewSql).toContain('"vwComments"."LinkedEntityID"');
+                expect(runViewSql).toContain('"vwComments"."LinkedRecordUUID"');
+                expect(runViewSql).not.toContain('[Conversation].');
+
+                const relSql = (provider as unknown as {
+                    BuildRelatedRowsLoadSQL: (
+                        relInfo: unknown,
+                        relEntityInfo: EntityInfo,
+                        pkValue: unknown,
+                        pkNeedsQuotes: boolean,
+                        user: UserInfo | undefined
+                    ) => string | null;
+                }).BuildRelatedRowsLoadSQL(
+                    {
+                        Type: 'One To Many',
+                        RelatedEntityJoinField: 'ParentID',
+                        RelatedEntityBaseView: 'vwComments',
+                    },
+                    commentEntityInfo,
+                    'parent-1',
+                    true,
+                    mockUser
+                );
+                expect(relSql).toContain('"vwComments"."LinkedRecordUUID"');
+                expect(relSql).not.toContain('[Conversation].');
+            });
+
+            it('includes IsVirtual+IsComputed *RecordUUID fields in newrow and computes canonical UUIDs from raw/ID| sibling *RecordID values', async () => {
+                const rawUuid = '11111111-2222-4333-8444-555555555555';
+                const updatedUuid = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
+                const convFields = [
+                    { Name: 'ID', IsVirtual: false, IsComputed: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 16, Precision: 0, Scale: 0, MaxLength: 16 },
+                    { Name: 'UserID', IsVirtual: false, IsComputed: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 16, Precision: 0, Scale: 0, MaxLength: 16 },
+                    { Name: 'LinkedEntityID', IsVirtual: false, IsComputed: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 16, Precision: 0, Scale: 0, MaxLength: 16 },
+                    { Name: 'LinkedRecordID', IsVirtual: false, IsComputed: false, NeedsQuotes: true, Type: 'nvarchar', SQLFullType: 'nvarchar(500)', Length: 1000, Precision: 0, Scale: 0, MaxLength: 500 },
+                    { Name: 'LinkedRecordUUID', IsVirtual: true, IsComputed: true, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 16, Precision: 0, Scale: 0, MaxLength: 16 },
+                    { Name: 'JoinedDisplayName', IsVirtual: true, IsComputed: false, NeedsQuotes: true, Type: 'nvarchar', SQLFullType: 'nvarchar(255)', Length: 510, Precision: 0, Scale: 0, MaxLength: 255 },
+                ];
+                const convClause = `([UserID] = 'u1' OR [Conversation].[LinkedRecordUUID] IS NOT NULL)`;
+                const convEntityInfo = {
+                    ID: 'ent-conv',
+                    Name: 'MJ: Conversations',
+                    SchemaName: '__mj',
+                    BaseTable: 'Conversation',
+                    BaseView: 'vwConversations',
+                    Fields: convFields,
+                    FieldByName: (name: string) => convFields.find(f => f.Name.toLowerCase() === name.toLowerCase()),
+                    GetEffectiveRowFilterWhereClause: () => convClause,
+                } as unknown as EntityInfo;
+
+                // 1. New Conversation with LinkedRecordID='ID|<uuid>' and LinkedRecordUUID=null in memory -> computes canonical UUID!
+                const newValues = new Map<string, unknown>([
+                    ['ID', 'conv-1'],
+                    ['UserID', 'u1'],
+                    ['LinkedEntityID', 'ent-target'],
+                    ['LinkedRecordID', `ID|${rawUuid}`],
+                    ['LinkedRecordUUID', null],
+                    ['JoinedDisplayName', 'ShouldStayExcluded'],
+                ]);
+                const newConv = {
+                    EntityInfo: convEntityInfo,
+                    PrimaryKeys: [{ Name: 'ID', Value: 'conv-1' }],
+                    Fields: [
+                        { Name: 'LinkedRecordID', Dirty: true },
+                    ],
+                    Get: (name: string) => newValues.get(name),
+                } as unknown as BaseEntity;
+
+                provider.executeSQLResults = [[{ pass: 1 }], [{ pass: 1 }], [{ pass: 1 }]];
+                const createPass = await RLS().CheckCreateRLS(newConv, mockUser);
+                expect(createPass).toBe(true);
+                const createCall = provider.executeSQLCalls[0];
+                expect(createCall.sql).toContain('AS "LinkedRecordUUID"');
+                expect(createCall.sql).toContain('"newrow"."LinkedRecordUUID"');
+                expect(createCall.sql).not.toContain('JoinedDisplayName');
+                expect(createCall.params?.some(p => p.Value === rawUuid)).toBe(true);
+
+                // 2. Dirty Update where stale LinkedRecordUUID still holds old UUID, while LinkedRecordID moved to updatedUuid -> uses updatedUuid!
+                newValues.set('LinkedRecordID', updatedUuid);
+                newValues.set('LinkedRecordUUID', rawUuid);
+                await RLS().CheckUpdateRLSPostImage(newConv, mockUser);
+                const updateCall = provider.executeSQLCalls[1];
+                expect(updateCall.params?.some(p => p.Value === updatedUuid.toLowerCase())).toBe(true);
+                expect(updateCall.params?.some(p => p.Value === rawUuid)).toBe(false);
+
+                // 3. EvaluateSyntheticRowWhereClause allows IsComputed field (LinkedRecordUUID) and rejects non-computed view field (JoinedDisplayName)
+                const evalComputedPass = await provider.EvaluateSyntheticRowWhereClause(
+                    newConv,
+                    '([LinkedRecordUUID] IS NOT NULL)',
+                    mockUser
+                );
+                expect(evalComputedPass).toBe(true);
+                const evalVirtualRejected = await provider.EvaluateSyntheticRowWhereClause(
+                    newConv,
+                    '([JoinedDisplayName] IS NOT NULL)',
+                    mockUser
+                );
+                expect(evalVirtualRejected).toBe(false);
+
+                // 4. Composite non-UUID key projects typed NULL for LinkedRecordUUID without crashing
+                newValues.set('LinkedRecordID', 'OrderID|42|Line|9');
+                provider.executeSQLResults = [[{ pass: 1 }]];
+                await RLS().CheckCreateRLS(newConv, mockUser);
+                const compCall = provider.executeSQLCalls[3];
+                expect(compCall.sql).toContain('AS "LinkedRecordUUID"');
+                expect(compCall.sql).toContain('CAST(NULL AS uniqueidentifier) AS "LinkedRecordUUID"');
+            });
+
+            it('computes IS-A parent IsComputed LinkedRecordUUID from child FieldSuggestion.LinkedRecordID in CheckCreateRLS', async () => {
+                const targetUuid = '99999999-8888-4777-8666-555555555555';
+                const convFields = [
+                    { Name: 'ID', IsVirtual: false, IsComputed: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 16, Precision: 0, Scale: 0, MaxLength: 16 },
+                    { Name: 'LinkedRecordID', IsVirtual: false, IsComputed: false, NeedsQuotes: true, Type: 'nvarchar', SQLFullType: 'nvarchar(500)', Length: 1000, Precision: 0, Scale: 0, MaxLength: 500 },
+                    { Name: 'LinkedRecordUUID', IsVirtual: true, IsComputed: true, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 16, Precision: 0, Scale: 0, MaxLength: 16 },
+                ];
+                const convInfo = {
+                    ID: 'ent-conv',
+                    Name: 'MJ: Conversations',
+                    SchemaName: '__mj',
+                    BaseTable: 'Conversation',
+                    BaseView: 'vwConversations',
+                    Fields: convFields,
+                    FieldByName: (name: string) => convFields.find(f => f.Name.toLowerCase() === name.toLowerCase()),
+                } as unknown as EntityInfo;
+
+                const suggFields = [
+                    { Name: 'ID', IsVirtual: false, IsComputed: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 16, Precision: 0, Scale: 0, MaxLength: 16 },
+                    { Name: 'LinkedRecordID', IsVirtual: true, IsComputed: false, NeedsQuotes: true, Type: 'nvarchar', SQLFullType: 'nvarchar(500)', Length: 1000, Precision: 0, Scale: 0, MaxLength: 500 },
+                    { Name: 'LinkedRecordUUID', IsVirtual: true, IsComputed: false, NeedsQuotes: true, Type: 'uniqueidentifier', SQLFullType: 'uniqueidentifier', Length: 16, Precision: 0, Scale: 0, MaxLength: 16 },
+                ];
+                const suggInfo = {
+                    ID: 'ent-sugg',
+                    Name: 'MJ: Field Suggestions',
+                    SchemaName: '__mj',
+                    BaseTable: 'FieldSuggestion',
+                    BaseView: 'vwFieldSuggestions',
+                    ParentEntityInfo: convInfo,
+                    ParentEntityFieldNames: new Set(['LinkedRecordID', 'LinkedRecordUUID']),
+                    Fields: suggFields,
+                    FieldByName: (name: string) => suggFields.find(f => f.Name.toLowerCase() === name.toLowerCase()),
+                    GetEffectiveRowFilterWhereClause: () => `([Conversation].[LinkedRecordUUID] IS NOT NULL)`,
+                } as unknown as EntityInfo;
+
+                const values = new Map<string, unknown>([
+                    ['ID', 'fs-1'],
+                    ['LinkedRecordID', `id|${targetUuid}`],
+                    ['LinkedRecordUUID', null],
+                ]);
+                const suggEntity = {
+                    EntityInfo: suggInfo,
+                    PrimaryKeys: [{ Name: 'ID', Value: 'fs-1' }],
+                    Fields: [{ Name: 'LinkedRecordID', Dirty: true }],
+                    Get: (name: string) => values.get(name),
+                } as unknown as BaseEntity;
+
+                provider.executeSQLResults = [[{ pass: 1 }]];
+                const ok = await RLS().CheckCreateRLS(suggEntity, mockUser);
+                expect(ok).toBe(true);
+                expect(provider.executeSQLCalls[0].params?.some(p => p.Value === targetUuid)).toBe(true);
             });
         });
     });
@@ -1753,6 +2199,9 @@ describe('SqlLoggingSessionImpl', () => {
 
 describe('RenderedSQL in ExecuteQueryFromSpec', () => {
     let provider: TestGenericProvider;
+    // These tests cover rendering, over views that are not seeded entities, so they run as the
+    // system user; what a caller may read through this path is covered in adhocSQL.executedRender.test.ts.
+    const specRunner = { ...mockUser, ID: SystemUserID } as UserInfo;
 
     beforeEach(() => {
         provider = new TestGenericProvider();
@@ -1770,7 +2219,7 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
             SQL: 'SELECT ID FROM [dbo].[vwMembers]',
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(true);
         expect(result.RenderedSQL).toBeDefined();
@@ -1787,7 +2236,7 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
             Parameters: { Status: 'Active' },
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(true);
         expect(result.RenderedSQL).toBeDefined();
@@ -1810,7 +2259,7 @@ describe('RenderedSQL in ExecuteQueryFromSpec', () => {
             Parameters: { Status: 'Active' },
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toContain('ORDER BY');
@@ -1840,7 +2289,7 @@ ORDER BY Cnt DESC`,
             Parameters: { StartDate: '2024-01-01' },
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
         // RenderedSQL reveals the cap transformation that the error message alone cannot
@@ -1862,7 +2311,7 @@ ORDER BY Cnt DESC`,
             SQL: `SELECT * FROM {{query:"NonExistent/Query"}}`,
             MaxRows: 10,
         };
-        const result = await provider.ExecuteQueryFromSpec(spec, mockUser);
+        const result = await provider.ExecuteQueryFromSpec(spec, specRunner);
 
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toBeTruthy();
@@ -2983,6 +3432,39 @@ describe('GenericDatabaseProvider after-save dispatch captures the token before 
         await dispatched;
         expect(p.aiTokens).toEqual([expected]);
     });
+
+    it('entity actions when Loaded is true: runs Active actions without calling Config, and short-circuits when only Disabled actions exist', async () => {
+        const engine = EntityActionEngineServer.Instance;
+        const configSpy = vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(engine, 'Loaded', 'get').mockReturnValue(true);
+        vi.spyOn(engine, 'InvocationTypes', 'get').mockReturnValue([afterCreate] as never);
+        const byNameSpy = vi
+            .spyOn(engine, 'GetActionsByEntityName')
+            .mockImplementation((_name: string, status?: string) =>
+                status === 'Active' ? ([{ ID: 'ea-1', Status: 'Active' }] as never) : ([] as never),
+            );
+        vi.spyOn(engine, 'GetActionsByEntityNameAndInvocationType').mockReturnValue([{ ID: 'ea-1' }] as never);
+        vi.spyOn(EntityActionDispatchGuard.Instance, 'Dispatch').mockImplementation(async (_key, run) => {
+            await run();
+            return 'Ran';
+        });
+        const runSpy = vi.spyOn(engine, 'RunEntityAction').mockResolvedValue({ Success: true } as never);
+
+        const p = new DispatchProvider();
+        const results = await p.DispatchAfterSave();
+        expect(configSpy).not.toHaveBeenCalled();
+        expect(byNameSpy).toHaveBeenCalledWith('Widgets', 'Active');
+        expect(runSpy).toHaveBeenCalledTimes(1);
+        expect(results).toHaveLength(1);
+
+        runSpy.mockClear();
+        byNameSpy.mockImplementation((_name: string, status?: string) =>
+            status === 'Disabled' ? ([{ ID: 'ea-disabled', Status: 'Disabled' }] as never) : ([] as never),
+        );
+        const emptyResults = await p.DispatchAfterSave();
+        expect(emptyResults).toEqual([]);
+        expect(runSpy).not.toHaveBeenCalled();
+    });
 });
 
 describe('TransactionFrameTracker', () => {
@@ -3085,5 +3567,487 @@ describe('GenericDatabaseProvider RunView dedup scope follows transaction member
         await p.BeginTransaction();
         expect(p.CallerDedupScope).not.toBe(memberScope);
         await p.RollbackTransaction();
+    });
+});
+
+describe('GenericDatabaseProvider SaveReturnContext & ProjectSaveCallToDatestamps abstraction', () => {
+    function makeMockEntity(saveReturnMode: 'full' | 'datestamps_only'): BaseEntity {
+        const datestampFields = [
+            { Name: 'ID', IsPrimaryKey: true },
+            { Name: '__mj_CreatedAt', IsPrimaryKey: false },
+            { Name: '__mj_UpdatedAt', IsPrimaryKey: false },
+        ] as unknown as EntityFieldInfo[];
+        return {
+            EntityInfo: {
+                Name: 'Widgets',
+                SchemaName: '__mj',
+                BaseTable: 'Widget',
+                SaveReturnMode: saveReturnMode,
+                DatestampReturnFields: datestampFields,
+                PrimaryKeys: [datestampFields[0]],
+                Fields: [],
+            },
+        } as unknown as BaseEntity;
+    }
+
+    it('GetDatestampSelectColumnsSQL quotes identifiers using the provider QuoteIdentifier implementation', () => {
+        const pgLike = new TestGenericProvider(); // QuoteIdentifier -> "col"
+        const entity = makeMockEntity('full');
+        const cols = (pgLike as unknown as { GetDatestampSelectColumnsSQL: (info: EntityInfo) => string }).GetDatestampSelectColumnsSQL(entity.EntityInfo);
+        expect(cols).toBe('"ID", "__mj_CreatedAt", "__mj_UpdatedAt"');
+    });
+
+    it('ResolveSaveReturnContext sets needsDatestampProjection only when compiled SP is full and runtime option is datestamps_only', () => {
+        const p = new TestGenericProvider();
+        const resolve = (e: BaseEntity, opts?: EntitySaveOptions) =>
+            (p as unknown as { ResolveSaveReturnContext: (ent: BaseEntity, o?: EntitySaveOptions) => Record<string, unknown> }).ResolveSaveReturnContext(e, opts);
+
+        const fullDefault = resolve(makeMockEntity('full'));
+        expect(fullDefault).toMatchObject({
+            spReturnMode: 'full',
+            effectiveReturnMode: 'full',
+            spReturnsDatestampsOnly: false,
+            needsDatestampProjection: false,
+            routineSelectColumnsSQL: '*',
+            finalSelectColumnsSQL: '*',
+        });
+
+        const runtimeProjected = resolve(makeMockEntity('full'), { SaveReturnMode: 'datestamps_only' } as EntitySaveOptions);
+        expect(runtimeProjected).toMatchObject({
+            spReturnMode: 'full',
+            effectiveReturnMode: 'datestamps_only',
+            spReturnsDatestampsOnly: false,
+            needsDatestampProjection: true,
+            routineSelectColumnsSQL: '"ID", "__mj_CreatedAt", "__mj_UpdatedAt"',
+            finalSelectColumnsSQL: '"ID", "__mj_CreatedAt", "__mj_UpdatedAt"',
+        });
+
+        const compiledDatestamps = resolve(makeMockEntity('datestamps_only'));
+        expect(compiledDatestamps).toMatchObject({
+            spReturnMode: 'datestamps_only',
+            effectiveReturnMode: 'datestamps_only',
+            spReturnsDatestampsOnly: true,
+            needsDatestampProjection: false,
+            routineSelectColumnsSQL: '*',
+            finalSelectColumnsSQL: '"ID", "__mj_CreatedAt", "__mj_UpdatedAt"',
+        });
+    });
+});
+
+describe('GenericDatabaseProvider RunViewCore single-batch execution (MJ-CORE-6)', () => {
+    it('batches [viewSQL, countSQL] into a single ExecuteSQLBatch call when pagination is used, and uses ExecuteSQL for a single query', async () => {
+        const p = new TestGenericProvider();
+        const entityInfo = {
+            ID: 'entity-1',
+            Name: 'Widgets',
+            SchemaName: '__mj',
+            BaseView: 'vwWidgets',
+            BaseTable: 'Widget',
+            AllowAllRowsAPI: true,
+            TrackRecordChanges: false,
+            PrimaryKeys: [{ Name: 'ID', CodeName: 'ID', NeedsQuotes: true }],
+            Fields: [{ Name: 'ID', CodeName: 'ID', NeedsQuotes: true, AllowInView: true, DefaultInView: true, IsBinaryFieldType: false }],
+            DatetimeFields: [],
+            BinaryFields: [],
+            RelatedEntities: [],
+            UserExemptFromRowLevelSecurity: () => true,
+            GetEffectiveRowFilterWhereClause: () => '',
+            CanUserRead: () => true,
+            CheckPermissions: () => true,
+        } as unknown as EntityInfo;
+
+        Object.defineProperty(p, 'Entities', {
+            get: () => [entityInfo],
+            configurable: true,
+        });
+        vi.spyOn(p, 'EntityByName').mockReturnValue(entityInfo);
+        vi.spyOn(p, 'CheckUserReadPermissions').mockImplementation(() => undefined);
+
+        const batchSpy = vi.spyOn(p, 'ExecuteSQLBatch').mockResolvedValue([
+            [{ ID: 'row-1' }, { ID: 'row-2' }],
+            [{ TotalRowCount: 42 }],
+        ]);
+        const singleSpy = vi.spyOn(p, 'ExecuteSQL').mockResolvedValue([{ ID: 'row-1' }]);
+
+        const runViewCore = (params: RunViewParams) =>
+            (p as unknown as { RunViewCore: (prm: RunViewParams, u?: UserInfo) => Promise<{ Success: boolean; Results: unknown[]; TotalRowCount: number }> }).RunViewCore(params, mockUser);
+
+        // Paginated RunView -> generates [viewSQL, countSQL] -> must call ExecuteSQLBatch once
+        const paginatedResult = await runViewCore({
+            EntityName: 'Widgets',
+            StartRow: 0,
+            MaxRows: 2,
+            ResultType: 'simple',
+        });
+        expect(paginatedResult.Success).toBe(true);
+        expect(paginatedResult.Results).toHaveLength(2);
+        expect(paginatedResult.TotalRowCount).toBe(42);
+        expect(batchSpy).toHaveBeenCalledTimes(1);
+        expect(batchSpy.mock.calls[0][0]).toHaveLength(2);
+        expect(singleSpy).not.toHaveBeenCalled();
+
+        batchSpy.mockClear();
+        singleSpy.mockClear();
+
+        // Non-paginated unbounded RunView -> generates [viewSQL] -> must call ExecuteSQL directly
+        const singleResult = await runViewCore({
+            EntityName: 'Widgets',
+            ResultType: 'simple',
+        });
+        expect(singleResult.Success).toBe(true);
+        expect(singleResult.Results).toHaveLength(1);
+        expect(singleSpy).toHaveBeenCalledTimes(1);
+        expect(batchSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('GenericDatabaseProvider AlternateBaseView resolution and ClientClauseScreen collisions', () => {
+    it('resolves AlternateBaseView target, honors "" BaseView override over ViewEntity pin, and rejects Materialized + AlternateBaseView', async () => {
+        const p = new TestGenericProvider();
+        const entityInfo = new EntityInfo({
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'Widgets',
+            CodeName: 'Widgets',
+            SchemaName: '__mj',
+            BaseView: 'vwWidgets',
+            BaseTable: 'Widget',
+            Status: 'Active',
+            EntityAlternateBaseViews: [
+                {
+                    ID: '22222222-2222-4222-8222-222222222222',
+                    EntityID: '11111111-1111-4111-8111-111111111111',
+                    Name: 'Active',
+                    ViewName: 'vwWidgetsActive',
+                    SchemaName: 'analytics',
+                    CachePolicy: 'Default',
+                    Status: 'Active',
+                    Sequence: 10,
+                },
+                {
+                    ID: '33333333-3333-4333-8333-333333333333',
+                    EntityID: '11111111-1111-4111-8111-111111111111',
+                    Name: 'Archived',
+                    ViewName: 'vwWidgetsArchived',
+                    SchemaName: null,
+                    CachePolicy: 'Default',
+                    Status: 'Disabled',
+                    Sequence: 20,
+                },
+            ],
+        });
+
+        const resolveTarget = (params: RunViewParams) =>
+            (
+                p as unknown as {
+                    resolveEffectiveBaseViewTarget: (
+                        e: EntityInfo,
+                        prm: RunViewParams,
+                        u?: UserInfo,
+                    ) => Promise<{ schemaName: string; viewName: string }>;
+                }
+            ).resolveEffectiveBaseViewTarget(entityInfo, params, mockUser);
+
+        // 1. Explicit AlternateBaseView with custom SchemaName
+        await expect(resolveTarget({ EntityName: 'Widgets', AlternateBaseView: 'Active' })).resolves.toEqual({
+            schemaName: 'analytics',
+            viewName: 'vwWidgetsActive',
+        });
+
+        // 2. Pinned ViewEntity DisplayState vs explicit "" override back to BaseView
+        const pinnedViewEntity = {
+            AlternateBaseView: 'Active',
+            Get: (f: string) => (f === 'DisplayState' ? JSON.stringify({ alternateBaseView: 'Active' }) : null),
+        } as unknown as RunViewParams['ViewEntity'];
+
+        await expect(resolveTarget({ EntityName: 'Widgets', ViewEntity: pinnedViewEntity })).resolves.toEqual({
+            schemaName: 'analytics',
+            viewName: 'vwWidgetsActive',
+        });
+        await expect(
+            resolveTarget({ EntityName: 'Widgets', ViewEntity: pinnedViewEntity, AlternateBaseView: '' }),
+        ).resolves.toEqual({
+            schemaName: '__mj',
+            viewName: 'vwWidgets',
+        });
+
+        // 3. Disabled or Materialized + AlternateBaseView throws
+        await expect(resolveTarget({ EntityName: 'Widgets', AlternateBaseView: 'Archived' })).rejects.toThrow(
+            /is disabled and cannot be used/,
+        );
+        await expect(
+            resolveTarget({ EntityName: 'Widgets', AlternateBaseView: 'Active', DataSource: 'Materialized' }),
+        ).rejects.toThrow(/cannot be combined with DataSource: 'Materialized'/);
+    });
+});
+
+describe('GenericDatabaseProvider PK and FK parameterization', () => {
+    it('parameterizes Load() PKs on SQL Server with declared column types (uniqueidentifier, varchar, int, composite) and offsets after RLS parameters', async () => {
+        const provider = new TestGenericProvider();
+        let activeDialect: SQLServerDialect | PostgreSQLDialect = new SQLServerDialect();
+        (provider as unknown as { getDialect(): SQLServerDialect | PostgreSQLDialect }).getDialect = () => activeDialect;
+        const execSpy = vi.spyOn(provider, 'ExecuteSQL').mockResolvedValue([]);
+        vi.spyOn(provider as unknown as { PostProcessRows: (rows: unknown[]) => Promise<unknown[]> }, 'PostProcessRows').mockImplementation(
+            async (rows) => rows
+        );
+
+        const makeVarcharEntity = () => {
+            const pk = {
+                Name: 'Code',
+                CodeName: 'Code',
+                NeedsQuotes: true,
+                Type: 'varchar',
+                Length: 50,
+                MaxLength: 50,
+                Precision: 0,
+                Scale: 0,
+                IsPrimaryKey: true,
+                IsVirtual: false,
+            } as unknown as EntityFieldInfo;
+            return {
+                ID: 'ent-varchar',
+                Name: 'LookupCodes',
+                SchemaName: 'dbo',
+                BaseView: 'vwLookupCodes',
+                PrimaryKeys: [pk],
+                FirstPrimaryKey: pk,
+                Fields: [pk],
+                RelatedEntities: [],
+                FieldLevelSecurityApplies: false,
+                FieldByName: (n: string) => (n === 'Code' ? pk : undefined),
+                GetEffectiveRowFilterWhereClause: (_u: UserInfo, _t: EntityPermissionType, _p: string, binder?: RowFilterParameterBinder) => {
+                    const placeholder = binder?.Bind('TenantID', 't-1') ?? "'t-1'";
+                    return `TenantID = ${placeholder}`;
+                },
+            } as unknown as EntityInfo;
+        };
+
+        const varcharInfo = makeVarcharEntity();
+        const varcharKey = new CompositeKey([{ FieldName: 'Code', Value: 'ALPHA' }]);
+        await provider.Load({ EntityInfo: varcharInfo } as unknown as BaseEntity, varcharKey, null, mockUser);
+
+        expect(execSpy).toHaveBeenCalledTimes(1);
+        const [ssSql, ssParams] = execSpy.mock.calls[0] as [string, unknown[]];
+        expect(ssSql).toContain('WHERE "Code"=@mj_p1 AND (TenantID = @p0)');
+        expect(ssParams).toHaveLength(2);
+        expect(ssParams[0]).toBeInstanceOf(NamedQueryParameter);
+        expect(ssParams[1]).toBeInstanceOf(TypedQueryParameter);
+        expect((ssParams[1] as TypedQueryParameter).SQLType).toBe('VARCHAR(50)');
+        expect((ssParams[1] as TypedQueryParameter).Value).toBe('ALPHA');
+
+        // Switch to PostgreSQL dialect and verify positional non-collision ($1 RLS + $2::UUID PK)
+        execSpy.mockClear();
+        activeDialect = new PostgreSQLDialect();
+        const uuidPk = {
+            Name: 'ID',
+            CodeName: 'ID',
+            NeedsQuotes: true,
+            Type: 'uniqueidentifier',
+            Length: 16,
+            MaxLength: 16,
+            Precision: 0,
+            Scale: 0,
+            IsPrimaryKey: true,
+            IsVirtual: false,
+        } as unknown as EntityFieldInfo;
+        const uuidInfo = {
+            ID: 'ent-uuid',
+            Name: 'Items',
+            SchemaName: '__mj',
+            BaseView: 'vwItems',
+            PrimaryKeys: [uuidPk],
+            FirstPrimaryKey: uuidPk,
+            Fields: [uuidPk],
+            RelatedEntities: [],
+            FieldLevelSecurityApplies: false,
+            FieldByName: (n: string) => (n === 'ID' ? uuidPk : undefined),
+            GetEffectiveRowFilterWhereClause: (_u: UserInfo, _t: EntityPermissionType, _p: string, binder?: RowFilterParameterBinder) => {
+                const placeholder = binder?.Bind('OwnerID', 'u-1') ?? "'u-1'";
+                return `OwnerID = ${placeholder}`;
+            },
+        } as unknown as EntityInfo;
+        const uuidVal = '11111111-2222-4333-8444-555555555555';
+        await provider.Load(
+            { EntityInfo: uuidInfo } as unknown as BaseEntity,
+            CompositeKey.FromID(uuidVal),
+            null,
+            mockUser
+        );
+
+        const [pgSql, pgParams] = execSpy.mock.calls[0] as [string, unknown[]];
+        expect(pgSql).toContain('WHERE "ID"=$2::UUID AND (OwnerID = $1)');
+        expect(pgParams).toHaveLength(2);
+        expect((pgParams[0] as NamedQueryParameter).Name).toBe('$1');
+        expect((pgParams[1] as TypedQueryParameter).Name).toBe('$2');
+        expect((pgParams[1] as TypedQueryParameter).SQLType).toBe('UUID');
+        expect((pgParams[1] as TypedQueryParameter).Value).toBe(uuidVal);
+    });
+
+    it('parameterizes CheckRecordRLS and related-row One-To-Many / Many-To-Many FK lookups with numeric validation & bigint safety', async () => {
+        const provider = new TestGenericProvider();
+        (provider as unknown as { getDialect(): SQLServerDialect }).getDialect = () => new SQLServerDialect();
+        const execSpy = vi.spyOn(provider, 'ExecuteSQL');
+
+        const intPk = {
+            Name: 'OrderID',
+            CodeName: 'OrderID',
+            NeedsQuotes: false,
+            Type: 'int',
+            Length: 4,
+            MaxLength: 4,
+            Precision: 10,
+            Scale: 0,
+            IsPrimaryKey: true,
+            IsVirtual: false,
+        } as unknown as EntityFieldInfo;
+        const linePk = {
+            Name: 'LineNo',
+            CodeName: 'LineNo',
+            NeedsQuotes: false,
+            Type: 'int',
+            Length: 4,
+            MaxLength: 4,
+            Precision: 10,
+            Scale: 0,
+            IsPrimaryKey: true,
+            IsVirtual: false,
+        } as unknown as EntityFieldInfo;
+        const orderLinesInfo = {
+            ID: 'ent-ol',
+            Name: 'Order Lines',
+            SchemaName: 'sales',
+            BaseView: 'vwOrderLines',
+            PrimaryKeys: [intPk, linePk],
+            FirstPrimaryKey: intPk,
+            Fields: [intPk, linePk],
+            RelatedEntities: [],
+            FieldLevelSecurityApplies: false,
+            FieldByName: (n: string) => (n === 'OrderID' ? intPk : n === 'LineNo' ? linePk : undefined),
+            GetEffectiveRowFilterWhereClause: () => 'IsActive = 1',
+        } as unknown as EntityInfo;
+
+        const orderLineEntity = {
+            EntityInfo: orderLinesInfo,
+            PrimaryKeys: [
+                { Name: 'OrderID', Value: '101' },
+                { Name: 'LineNo', Value: 3 },
+            ],
+        } as unknown as BaseEntity;
+
+        execSpy.mockResolvedValueOnce([{ cnt: 1 }]);
+        const checkRls = (
+            provider as unknown as {
+                CheckRecordRLS: (e: BaseEntity, u: UserInfo, t: EntityPermissionType) => Promise<boolean>;
+            }
+        ).CheckRecordRLS.bind(provider);
+        expect(await checkRls(orderLineEntity, mockUser, EntityPermissionType.Read)).toBe(true);
+        const [rlsSql, rlsParams] = execSpy.mock.calls[0] as [string, unknown[]];
+        expect(rlsSql).toContain('WHERE "OrderID"=@mj_p0 AND "LineNo"=@mj_p1 AND (IsActive = 1)');
+        expect(rlsParams).toHaveLength(2);
+        expect((rlsParams[0] as TypedQueryParameter).SQLType).toBe('INT');
+        expect((rlsParams[0] as TypedQueryParameter).Value).toBe(101);
+        expect((rlsParams[1] as TypedQueryParameter).Value).toBe(3);
+
+        // Non-numeric rejection for NeedsQuotes=false
+        const badEntity = {
+            EntityInfo: orderLinesInfo,
+            PrimaryKeys: [
+                { Name: 'OrderID', Value: '101 OR 1=1' },
+                { Name: 'LineNo', Value: 3 },
+            ],
+        } as unknown as BaseEntity;
+        await expect(checkRls(badEntity, mockUser, EntityPermissionType.Read)).rejects.toThrow(
+            /Invalid non-numeric value/
+        );
+
+        // Oversized bigint (> MAX_SAFE_INTEGER) preserves exact string via NamedQueryParameter fallback
+        const bigField = {
+            Name: 'BigID',
+            CodeName: 'BigID',
+            NeedsQuotes: false,
+            Type: 'bigint',
+            Length: 8,
+            MaxLength: 8,
+            Precision: 19,
+            Scale: 0,
+            IsPrimaryKey: true,
+        } as unknown as EntityFieldInfo;
+        const bigBound = (
+            provider as unknown as {
+                BindTypedOrNamedKeyParameter: (
+                    d: SQLServerDialect,
+                    f: EntityFieldInfo,
+                    v: unknown,
+                    nq: boolean,
+                    fn: string,
+                    en: string,
+                    idx: number,
+                ) => { placeholder: string; parameter: unknown };
+            }
+        ).BindTypedOrNamedKeyParameter(new SQLServerDialect(), bigField, '9007199254740993', false, 'BigID', 'BigTable', 0);
+        expect(bigBound.placeholder).toBe('@p0');
+        expect(bigBound.parameter).toBeInstanceOf(NamedQueryParameter);
+        expect((bigBound.parameter as NamedQueryParameter).Value).toBe('9007199254740993');
+
+        // BuildParameterizedRelatedRowsLoadSQL parameterizes FK + RLS for One-To-Many & Many-To-Many
+        const relBuilder = (
+            provider as unknown as {
+                BuildParameterizedRelatedRowsLoadSQL: (
+                    rel: unknown,
+                    relInfo: EntityInfo,
+                    pkVal: unknown,
+                    nq: boolean,
+                    u: UserInfo,
+                    pkField?: EntityFieldInfo,
+                ) => { sql: string; parameters: unknown[] } | null;
+            }
+        ).BuildParameterizedRelatedRowsLoadSQL.bind(provider);
+        const childEntityInfo = {
+            ID: 'ent-child',
+            Name: 'Order Notes',
+            SchemaName: 'sales',
+            PrimaryKeys: [intPk],
+            Fields: [intPk],
+            FieldLevelSecurityApplies: false,
+            GetUserPermisions: () => ({ CanRead: true }),
+            GetEffectiveRowFilterWhereClause: (_u: UserInfo, _t: EntityPermissionType, _p: string, binder?: RowFilterParameterBinder) => {
+                const ph = binder?.Bind('UserID', 'u-99') ?? "'u-99'";
+                return `AuthorID = ${ph}`;
+            },
+        } as unknown as EntityInfo;
+
+        const oneToMany = relBuilder(
+            {
+                Type: 'One To Many',
+                RelatedEntityBaseView: 'vwOrderNotes',
+                RelatedEntityJoinField: 'OrderID',
+            },
+            childEntityInfo,
+            101,
+            false,
+            mockUser,
+            intPk,
+        );
+        expect(oneToMany?.sql).toContain('WHERE "OrderID" = @mj_p1 AND (AuthorID = @p0)');
+        expect(oneToMany?.parameters).toHaveLength(2);
+        expect((oneToMany?.parameters[1] as TypedQueryParameter).Value).toBe(101);
+
+        const manyToMany = relBuilder(
+            {
+                Type: 'Many To Many',
+                RelatedEntityBaseView: 'vwOrderTags',
+                RelatedEntityJoinField: 'TagID',
+                JoinView: 'vwOrderTagLinks',
+                JoinEntityJoinField: 'OrderID',
+                JoinEntityInverseJoinField: 'TagID',
+            },
+            childEntityInfo,
+            101,
+            false,
+            mockUser,
+            intPk,
+        );
+        expect(manyToMany?.sql).toContain('WHERE _jv."OrderID" = @mj_p1');
+        expect(manyToMany?.sql).toContain('WHERE (AuthorID = @p0)');
+        expect(manyToMany?.parameters).toHaveLength(2);
     });
 });

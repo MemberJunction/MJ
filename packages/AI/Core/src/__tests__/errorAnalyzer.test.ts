@@ -298,10 +298,18 @@ describe('ErrorAnalyzer', () => {
             expect(ErrorAnalyzer.AnalyzeError(error).errorType).toBe('NetworkError');
         });
 
-        it('does not treat a plain AbortError as a network failure, since a caller cancellation looks the same', () => {
+        it('classifies a plain AbortError as Cancelled — Fatal and never failed over — not as a network failure', () => {
             const error = Object.assign(new Error('This operation was aborted'), { name: 'AbortError', code: 20 });
 
-            expect(ErrorAnalyzer.AnalyzeError(error).errorType).toBe('Unknown');
+            expect(ErrorAnalyzer.AnalyzeError(error)).toMatchObject({ errorType: 'Cancelled', severity: 'Fatal', canFailover: false });
+        });
+
+        it('classifies an SDK abort class (APIUserAbortError, RequestAbortedError) as Cancelled by its class name', () => {
+            class APIUserAbortError extends Error {}
+            class RequestAbortedError extends Error {}
+
+            expect(ErrorAnalyzer.AnalyzeError(new APIUserAbortError('Request was aborted.')).errorType).toBe('Cancelled');
+            expect(ErrorAnalyzer.AnalyzeError(new RequestAbortedError('Request aborted by client')).errorType).toBe('Cancelled');
         });
 
         it('does not treat an unrelated TypeError as a network failure', () => {
@@ -397,6 +405,22 @@ describe('ErrorAnalyzer', () => {
             const authError = { message: 'Invalid API key' };
             const authInfo = ErrorAnalyzer.analyzeError(authError);
             expect(authInfo.canFailover).toBe(true);
+        });
+
+        it('classifies Node undici UND_ERR_HEADERS_TIMEOUT and UND_ERR_BODY_TIMEOUT fetch failures as retriable NetworkError', () => {
+            const headersCause = Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' });
+            const headersErr = new TypeError('fetch failed', { cause: headersCause });
+            const headersInfo = ErrorAnalyzer.AnalyzeError(headersErr, 'Google');
+            expect(headersInfo.errorType).toBe('NetworkError');
+            expect(headersInfo.severity).toBe('Retriable');
+            expect(headersInfo.canFailover).toBe(true);
+
+            const bodyCause = Object.assign(new Error('Body Timeout Error'), { code: 'UND_ERR_BODY_TIMEOUT' });
+            const bodyErr = new TypeError('fetch failed', { cause: bodyCause });
+            const bodyInfo = ErrorAnalyzer.AnalyzeError(bodyErr, 'Anthropic');
+            expect(bodyInfo.errorType).toBe('NetworkError');
+            expect(bodyInfo.severity).toBe('Retriable');
+            expect(bodyInfo.canFailover).toBe(true);
         });
     });
 });

@@ -20,10 +20,14 @@ import {
   TemplateRef
 } from '@angular/core';
 import { MJConversationDetailEntity, MJConversationEntity, RatingJSON } from '@memberjunction/core-entities';
-import { UserInfo, CompositeKey } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { Observable, Subscription, merge } from 'rxjs';
+import { debounceTime, filter, map, skip } from 'rxjs/operators';
+import { BaseEntity, BaseEntityEvent, UserInfo, CompositeKey } from '@memberjunction/core';
+import { MJEvent, MJEventType, MJGlobal, NormalizeUUID, UUIDMap, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MessageItemComponent, MessageAttachment, MessageArtifactRef, MessagePendingArtifactRef } from './message-item.component';
+import type { MJChatCitationTransform } from '../slots/slot-interfaces';
 import {
   BeforeResponseFormSubmittedEventArgs,
   AfterResponseFormSubmittedEventArgs,
@@ -31,7 +35,10 @@ import {
 } from '../../events/chat-events';
 import { RealtimeSessionTimelineCardComponent } from '../realtime/realtime-session-timeline-card.component';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
-import { SelectDistinctLatestArtifacts } from '../../utils/distinct-artifacts';
+import {
+  DeduplicateRepeatedArtifactVersionsAcrossMessages,
+  SelectDistinctLatestArtifacts,
+} from '../../utils/distinct-artifacts';
 import {
   BuildConversationTimeline,
   ConversationTimelineItem,
@@ -46,6 +53,11 @@ import {
     type DateJumpOutcome
 } from '../../utils/date-jump';
 import { EMPTY_FORK_CHIPS, type ForkChipOpenRequest, type ForkViewLayout, type LatestTurn, type MessageForkChip } from '../../utils/conversation-forks';
+import type { MessageHandoffInfo } from './agent-handoff-card.component';
+import {
+  LookupHandoffByDetailId,
+  ResolveHandedOffFromForMessage,
+} from '../../utils/agent-handoff-map';
 
 /** Context handed to the `messageRenderer` slot template per message. */
 interface MessageRendererContext {
@@ -69,15 +81,15 @@ interface MessageRendererContext {
  * Discriminated by the `kind` tag for ergonomic narrowing.
  */
 type RenderedMessageEntry =
-  | { kind: 'component'; ref: ComponentRef<MessageItemComponent> }
-  | { kind: 'embedded'; ref: EmbeddedViewRef<MessageRendererContext> }
-  | { kind: 'realtime-session'; ref: ComponentRef<RealtimeSessionTimelineCardComponent> }
+  | { kind: 'component'; ref: ComponentRef<MessageItemComponent>; subs?: Subscription[] }
+  | { kind: 'embedded'; ref: EmbeddedViewRef<MessageRendererContext>; subs?: Subscription[] }
+  | { kind: 'realtime-session'; ref: ComponentRef<RealtimeSessionTimelineCardComponent>; subs?: Subscription[] }
   /**
    * A timeline item that has been UNMOUNTED to keep the DOM bounded — replaced by a
    * fixed-height div so the scroll range is unchanged. Stored under the item's own
    * timeline key so it can be swapped back for the real view on scroll-back.
    */
-  | { kind: 'spacer'; ref: EmbeddedViewRef<SpacerContext> };
+  | { kind: 'spacer'; ref: EmbeddedViewRef<SpacerContext>; subs?: Subscription[] };
 
 /** Context for the spacer template — the height the unmounted item occupied. */
 interface SpacerContext {
@@ -231,6 +243,76 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
   @Input() public ShowMessageRating: boolean = true;
 
+  /** Show the Cited Sources footer bar beneath AI messages containing citations. */
+  @Input()
+  public set ShowCitedSources(value: boolean) {
+    if (value === this._showCitedSources) {
+      return;
+    }
+    this._showCitedSources = value;
+    this.restampAssistantIdentity();
+  }
+  public get ShowCitedSources(): boolean {
+    return this._showCitedSources;
+  }
+  private _showCitedSources = true;
+
+  /** Transform `[[Entity|ID|Label]]` tokens into inline clickable chips inside message text. */
+  @Input()
+  public set EnableInlineCitations(value: boolean) {
+    if (value === this._enableInlineCitations) {
+      return;
+    }
+    this._enableInlineCitations = value;
+    this.restampAssistantIdentity();
+  }
+  public get EnableInlineCitations(): boolean {
+    return this._enableInlineCitations;
+  }
+  private _enableInlineCitations = true;
+
+  /** Optional per-message hook to filter, reorder, relabel, or append custom citations. */
+  @Input()
+  public set CitationTransform(value: MJChatCitationTransform | undefined) {
+    if (value === this._citationTransform) {
+      return;
+    }
+    this._citationTransform = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitationTransform(): MJChatCitationTransform | undefined {
+    return this._citationTransform;
+  }
+  private _citationTransform?: MJChatCitationTransform;
+
+  /** Optional slot template replacing `<mj-cited-sources-bar>` (forwarded from `mjChatSlot="citedSources"`). */
+  @Input()
+  public set CitedSourcesTemplate(value: TemplateRef<unknown> | null) {
+    if (value === this._citedSourcesTemplate) {
+      return;
+    }
+    this._citedSourcesTemplate = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitedSourcesTemplate(): TemplateRef<unknown> | null {
+    return this._citedSourcesTemplate;
+  }
+  private _citedSourcesTemplate: TemplateRef<unknown> | null = null;
+
+  /** Optional slot template customizing individual source pills (forwarded from `mjChatSlot="citedSourcePill"`). */
+  @Input()
+  public set CitedSourcePillTemplate(value: TemplateRef<unknown> | null) {
+    if (value === this._citedSourcePillTemplate) {
+      return;
+    }
+    this._citedSourcePillTemplate = value;
+    this.restampAssistantIdentity();
+  }
+  public get CitedSourcePillTemplate(): TemplateRef<unknown> | null {
+    return this._citedSourcePillTemplate;
+  }
+  private _citedSourcePillTemplate: TemplateRef<unknown> | null = null;
+
   /** @deprecated Use {@link ShowMessageRating}. */
   @Input() public set showMessageRating(value: boolean) {
     this.ShowMessageRating = value;
@@ -305,6 +387,51 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     return this._inFlightCount;
   }
   private _inFlightCount = 0;
+
+  /**
+   * The in-flight replies the viewer may stop (the host decides: its own runs, or every run when
+   * it owns the conversation). An in-flight reply outside this set shows no Stop. Changes as runs
+   * start and finish, so it is restamped onto rendered items.
+   */
+  @Input()
+  public set StoppableDetailIds(value: string[] | null | undefined) {
+    const next = value ? new UUIDSet(value) : null;
+    const prev = this._stoppableDetailIds;
+    const same = prev === next || (!!prev && !!next && prev.Size === next.Size && value!.every((id) => prev.Has(id)));
+    if (same) {
+      return;
+    }
+    this._stoppableDetailIds = next;
+    this.restampAssistantIdentity();
+  }
+  public get StoppableDetailIds(): string[] {
+    return this._stoppableDetailIds ? [...this._stoppableDetailIds] : [];
+  }
+  /** Null until the host binds the input: then every in-flight reply is stoppable, as before. */
+  private _stoppableDetailIds: UUIDSet | null = null;
+
+  /** Whether the host lets the viewer stop this reply's run. */
+  private stopAllowedFor(detailId: string): boolean {
+    return this._stoppableDetailIds?.Has(detailId) ?? true;
+  }
+
+  /**
+   * Whether inline markdown links in messages open in a new browser tab (`target="_blank"`).
+   * In-page fragment links (`#heading`) and `mailto:` / `tel:` / `sms:` links stay in the
+   * current tab. Default `true`.
+   */
+  @Input()
+  public set OpenLinksInNewTab(value: boolean) {
+    if (value === this._openLinksInNewTab) {
+      return;
+    }
+    this._openLinksInNewTab = value;
+    this.restampAssistantIdentity();
+  }
+  public get OpenLinksInNewTab(): boolean {
+    return this._openLinksInNewTab;
+  }
+  private _openLinksInNewTab = true;
 
   // ── Windowed-transcript paging state ────────────────────────────────────────
   // The list renders only the LOADED window, not the whole conversation. These two
@@ -458,6 +585,18 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   public get agentRunMap(): Map<string, MJAIAgentRunEntityExtended> {
     return this.AgentRunMap;
   }
+
+  /** Map of source ConversationDetail.ID -> MessageHandoffInfo for rendering handoff cards and target provenance. */
+  @Input()
+  public set HandoffMap(value: ReadonlyMap<string, MessageHandoffInfo> | null) {
+    this._handoffMap = value ?? new Map<string, MessageHandoffInfo>();
+    this.applyHandoffs();
+  }
+  public get HandoffMap(): ReadonlyMap<string, MessageHandoffInfo> {
+    return this._handoffMap;
+  }
+  private _handoffMap: ReadonlyMap<string, MessageHandoffInfo> = new Map();
+
   @Input() public RatingsMap: Map<string, RatingJSON[]> = new Map();
 
   /** @deprecated Use {@link RatingsMap}. */
@@ -712,6 +851,18 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() public afterResponseFormSubmitted = this.AfterResponseFormSubmitted;
+  @Output() public TaskGraphPanelRequested = new EventEmitter<{
+    parentTaskId: string;
+    workflowTitle: string;
+    workflowName?: string;
+    isRunning?: boolean;
+  }>();
+  /** @deprecated Use {@link TaskGraphPanelRequested}. */
+  @Output() public taskGraphPanelRequested = this.TaskGraphPanelRequested;
+
+  @Output() public ScrollToMessageRequested = new EventEmitter<string>();
+  /** @deprecated Use {@link ScrollToMessageRequested}. */
+  @Output() public scrollToMessageRequested = this.ScrollToMessageRequested;
 
   /**
    * Asks the host to load the next older page. Fired when the "earlier messages"
@@ -981,7 +1132,10 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
    * back to the full path for that one update. A spacer or a session card standing in for the
    * message is a no-op: the entity holds the text and a remount renders it.
    */
-  public RefreshRenderedMessage(message: MJConversationDetailEntity): boolean {
+  public RefreshRenderedMessage(
+    message: MJConversationDetailEntity,
+    options?: { markStreaming?: boolean }
+  ): boolean {
     const existing = this._renderedMessages.get(this.getMessageKey(message));
     if (!existing) {
       return false;
@@ -996,7 +1150,10 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
         return true;
       case 'component':
         existing.ref.instance.message = message;
-        existing.ref.instance.IsStreaming = true;
+        existing.ref.instance.agentRun = this.AgentRunMap?.get(message.ID) || null;
+        if (options?.markStreaming !== false) {
+          existing.ref.instance.IsStreaming = true;
+        }
         if (!this.isViewDestroyed(existing.ref.changeDetectorRef)) {
           existing.ref.changeDetectorRef.detectChanges();
         }
@@ -1051,9 +1208,11 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
 
   // Track whether initial render has happened
   private _initialRenderComplete = false;
+  private _agentAvatarChangesSub: Subscription | null = null;
 
   ngOnInit() {
     // Initial render will happen in ngAfterViewInit when ViewContainerRef is available
+    this.subscribeToAgentAvatarChanges();
   }
 
   ngAfterViewInit() {
@@ -1083,7 +1242,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // While artifacts are pre-loaded during initial peripheral data load,
     // new artifacts can be created mid-conversation (e.g., by agent runs)
     // This ensures artifact cards appear in messages immediately without requiring a refresh
-    if (changes['artifactMap'] && this.messages && this.MessageContainerRef) {
+    if ((changes['ArtifactMap'] || changes['artifactMap']) && this.messages && this.MessageContainerRef) {
       this.updateMessages(this.messages);
     }
 
@@ -1254,6 +1413,52 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
         entry.ref.changeDetectorRef.markForCheck();
       }
     }
+  }
+
+  private subscribeToAgentAvatarChanges(): void {
+    const entityEvents$ = MJGlobal.Instance.GetEventListener(false).pipe(
+      filter((event: MJEvent) => {
+        if (
+          event.event !== MJEventType.ComponentEvent ||
+          event.eventCode !== BaseEntity.BaseEventCode ||
+          !event.args
+        ) {
+          return false;
+        }
+        const args = event.args as BaseEntityEvent;
+        const entityName =
+          args.type === 'remote-invalidate'
+            ? args.entityName
+            : args.baseEntity?.EntityInfo?.Name;
+        const norm = entityName?.trim().toLowerCase() ?? '';
+        return norm === 'mj: ai agents' || norm === 'mj: ai agent personas';
+      })
+    );
+
+    const engine = AIEngineBase.Instance;
+    const streams: Observable<void>[] = [entityEvents$.pipe(map(() => undefined))];
+    if (typeof engine?.ObserveProperty === 'function') {
+      streams.push(
+        engine.ObserveProperty('_agents').pipe(skip(1), map(() => undefined)),
+        engine.ObserveProperty('_agentPersonas').pipe(skip(1), map(() => undefined))
+      );
+    }
+
+    this._agentAvatarChangesSub = merge(...streams)
+      .pipe(debounceTime(40))
+      .subscribe(() => {
+        this.refreshRenderedAgentAvatars();
+      });
+  }
+
+  private refreshRenderedAgentAvatars(): void {
+    for (const entry of this._renderedMessages.values()) {
+      if (entry.kind === 'component') {
+        entry.ref.instance.AssistantAvatarFailed = false;
+        entry.ref.changeDetectorRef.markForCheck();
+      }
+    }
+    this.cdRef.markForCheck();
   }
 
   ngAfterViewChecked() {
@@ -1501,6 +1706,9 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
 
   ngOnDestroy() {
+    this._agentAvatarChangesSub?.unsubscribe();
+    this._agentAvatarChangesSub = null;
+    this.detachScrollListener();
     this._olderObserver?.disconnect();
     this._olderObserver = undefined;
     this._spacerObserver?.disconnect();
@@ -1513,7 +1721,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // Clean up all dynamically created components AND embedded views (both have destroy()).
     this._renderedMessages.forEach((entry) => {
       if (entry) {
-        entry.ref.destroy();
+        this.destroyRenderedEntry(entry);
       }
     });
     this._renderedMessages.clear();
@@ -1521,6 +1729,20 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     if (this.MessageContainerRef) {
       this.MessageContainerRef.clear();
     }
+  }
+
+  /**
+   * Unsubscribes all dynamic `@Output()` EventEmitter subscriptions attached to a
+   * rendered timeline entry before destroying its underlying `ComponentRef` or `EmbeddedViewRef`.
+   */
+  private destroyRenderedEntry(entry: RenderedMessageEntry): void {
+    if (entry.subs) {
+      for (const sub of entry.subs) {
+        sub?.unsubscribe();
+      }
+      entry.subs.length = 0;
+    }
+    entry.ref.destroy();
   }
 
   /**
@@ -1559,6 +1781,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       // See `BuildConversationTimeline` in `utils/realtime-session-timeline`.
       const timeline = BuildConversationTimeline(messages);
 
+      // Build cross-message deduped artifact map ONLY across visible non-session messages so a
+      // collapsed realtime-session row can never suppress an artifact card on a later visible reply.
+      const orderedMessageIds: string[] = [];
+      for (const item of timeline) {
+        if (item.Kind !== 'session' && item.Detail.ID) {
+          orderedMessageIds.push(item.Detail.ID);
+        }
+      }
+      this.dedupedArtifactMap = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+        orderedMessageIds,
+        this.ArtifactMap ?? new Map()
+      );
+
       // Remove rendered items (messages AND session blocks) that no longer exist
       const currentKeys = new Set(timeline.map(item => this.getTimelineKey(item)));
       const editingBefore = this.editingDetailId;
@@ -1567,7 +1802,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
           if (entry.kind === 'component' && this.editingDetailId != null && UUIDsEqual(entry.ref.instance.message?.ID, this.editingDetailId)) {
             this.editingDetailId = null;
           }
-          entry.ref.destroy();
+          this.destroyRenderedEntry(entry);
           this._renderedMessages.delete(key);
         }
       });
@@ -1797,7 +2032,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     }
     if (existing) {
       this.rememberHeight(key, existing);
-      existing.ref.destroy();
+      this.destroyRenderedEntry(existing);
       this._renderedMessages.delete(key);
     }
 
@@ -1830,11 +2065,38 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
       this._scrollFrame = requestAnimationFrame(() => {
         this._scrollFrame = null;
         if (this.messages?.length) {
-          this.updateMessages(this.messages);
+          this.syncMountedWindowOnScroll();
         }
       });
     };
     root.addEventListener('scroll', this._onScroll, { passive: true });
+  }
+
+  /**
+   * Re-evaluates the virtualized mount window after a scroll frame, skipping
+   * {@link updateMessages} completely when no timeline entry needs to mount or
+   * unmount. Without this guard, every scroll frame re-stamps and runs synchronous
+   * `detectChanges()` across every mounted bubble (including actively streaming
+   * replies with diagrams).
+   */
+  private syncMountedWindowOnScroll(): void {
+    if (!this.messages?.length || !this.MessageContainerRef) {
+      return;
+    }
+    const timeline = BuildConversationTimeline(this.messages);
+    const range = this.computeMountedRange(timeline);
+
+    for (let i = 0; i < timeline.length; i++) {
+      const item = timeline[i];
+      const key = this.getTimelineKey(item);
+      const shouldBeMounted = (i >= range.start && i <= range.end)
+        || this.mustStayMounted(item, i, timeline.length);
+      const existing = this._renderedMessages.get(key);
+      if (shouldBeMounted ? (!existing || existing.kind === 'spacer') : (existing && existing.kind !== 'spacer')) {
+        this.updateMessages(this.messages);
+        return;
+      }
+    }
   }
 
   private detachScrollListener(): void {
@@ -1968,7 +2230,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
 
     // Different kind at this key (e.g. mode changed) — drop the old entry, fall through to create.
     if (existing) {
-      existing.ref.destroy();
+      this.destroyRenderedEntry(existing);
       this._renderedMessages.delete(key);
     }
 
@@ -1981,8 +2243,8 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // The card says "You" on the viewer's own call and names the caller on anyone else's, which is
     // why it takes the viewer's id rather than their name.
     componentRef.instance.CurrentUserID = this.CurrentUser?.ID ?? null;
-    componentRef.instance.OpenRequested.subscribe((sessionId: string) => this.RealtimeSessionOpenRequested.emit(sessionId));
-    this._renderedMessages.set(key, { kind: 'realtime-session', ref: componentRef });
+    const openSub = componentRef.instance.OpenRequested.subscribe((sessionId: string) => this.RealtimeSessionOpenRequested.emit(sessionId));
+    this._renderedMessages.set(key, { kind: 'realtime-session', ref: componentRef, subs: [openSub] });
   }
 
   /**
@@ -2023,7 +2285,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     if (existing) {
       // Rendering kind changed (e.g. component↔embedded, or a session block was
       // overwritten with a message). Destroy + recreate.
-      existing.ref.destroy();
+      this.destroyRenderedEntry(existing);
       this._renderedMessages.delete(key);
     }
 
@@ -2045,6 +2307,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const instance = ref.instance;
     const previousMessage = instance.message;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     // Streaming ends with the message. It is deliberately NOT cleared on an in-progress full
     // render (an artifact landing mid-stream): that would snap the status cap back on for a frame.
@@ -2055,12 +2318,15 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     instance.isProcessing = this.IsProcessing;
     instance.userAvatarMap = this.UserAvatarMap;
     instance.isLastMessage = (index === messages.length - 1);
+    instance.IsLatestMessage = (index === messages.length - 1);
     instance.messageExtraTemplate = this.MessageExtraTemplate;
     this.applyMessageItemFeatureFlags(instance);
 
     instance.agentRun = this.AgentRunMap.get(message.ID) || null;
     instance.ratings = this.RatingsMap.get(message.ID);
     instance.attachments = this.AttachmentsMap.get(message.ID) || [];
+    instance.Handoff = LookupHandoffByDetailId(this._handoffMap, message.ID);
+    instance.HandedOffFrom = ResolveHandedOffFromForMessage(message, this._handoffMap);
     instance.ForkChips = this.chipsFor(message.ID);
     instance.ForkRail = this.railFor(message.ID);
     instance.ForkMarkerText = this.markerFor(message.ID);
@@ -2072,9 +2338,36 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // ratings and attachments.
     this.applyArtifactsToInstance(instance, message.ID, ref.changeDetectorRef);
 
-    // Status change requires explicit markForCheck on the OnPush dynamic child.
+    // Status or in-place entity mutations (e.g. message.Load() in handleMessageCompletion)
+    // require explicit detectChanges on the dynamically created MessageItemComponent child.
     if (previousMessage && previousMessage.Status !== message.Status) {
       ref.changeDetectorRef.markForCheck();
+    }
+    if (!this.isViewDestroyed(ref.changeDetectorRef)) {
+      ref.changeDetectorRef.detectChanges();
+    }
+  }
+
+  /** Pushes updated handoff cards and target provenance onto already-rendered message items. */
+  private applyHandoffs(): void {
+    for (const entry of this._renderedMessages.values()) {
+      if (entry.kind !== 'component') {
+        continue;
+      }
+      const instance = entry.ref.instance;
+      const msg = instance.message;
+      if (!msg?.ID) {
+        continue;
+      }
+      const nextHandoff = LookupHandoffByDetailId(this._handoffMap, msg.ID);
+      const nextHandedOffFrom = ResolveHandedOffFromForMessage(msg, this._handoffMap);
+      if (instance.Handoff !== nextHandoff || instance.HandedOffFrom !== nextHandedOffFrom) {
+        instance.Handoff = nextHandoff;
+        instance.HandedOffFrom = nextHandedOffFrom;
+        if (!this.isViewDestroyed(entry.ref.changeDetectorRef)) {
+          entry.ref.changeDetectorRef.detectChanges();
+        }
+      }
     }
   }
 
@@ -2095,12 +2388,20 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     instance.showAgentRunDetails = this.ShowAgentRunDetails;
     instance.showReactions = this.ShowReactions;
     instance.showMessageRating = this.ShowMessageRating;
+    instance.ShowCitedSources = this.ShowCitedSources;
+    instance.EnableInlineCitations = this.EnableInlineCitations;
+    instance.CitationTransform = this.CitationTransform;
+    instance.CitedSourcesTemplate = this.CitedSourcesTemplate;
+    instance.CitedSourcePillTemplate = this.CitedSourcePillTemplate;
     instance.allowPinning = this.AllowPinning;
     instance.allowMessageEdit = this.AllowMessageEdit;
     instance.allowMessageDelete = this.AllowMessageDelete;
     instance.ReadOnly = this.ReadOnly;
     instance.AllowStopRun = this.AllowStopRun;
     instance.InFlightCount = this.InFlightCount;
+    // `message` is set after the flags on the create path (and absent in prototype-built specs).
+    instance.StopAllowed = instance.message ? this.stopAllowedFor(instance.message.ID) : true;
+    instance.OpenLinksInNewTab = this.OpenLinksInNewTab;
     instance.CanFork = this.CanFork;
     instance.assistantDisplayName = this.AssistantDisplayName;
     instance.assistantAvatarUrl = this.AssistantAvatarUrl;
@@ -2139,6 +2440,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const componentRef = this.MessageContainerRef.createComponent(MessageItemComponent, { index: timelineIndex });
     const instance = componentRef.instance;
 
+    instance.Provider = this.Provider;
     instance.message = message;
     instance.conversation = this.Conversation;
     instance.currentUser = this.CurrentUser;
@@ -2146,48 +2448,56 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     instance.isProcessing = this.IsProcessing;
     instance.userAvatarMap = this.UserAvatarMap;
     instance.isLastMessage = (index === messages.length - 1);
+    instance.IsLatestMessage = (index === messages.length - 1);
     instance.messageExtraTemplate = this.MessageExtraTemplate;
     this.applyMessageItemFeatureFlags(instance);
 
     instance.agentRun = this.AgentRunMap.get(message.ID) || null;
     instance.ratings = this.RatingsMap.get(message.ID);
     instance.attachments = this.AttachmentsMap.get(message.ID) || [];
+    instance.Handoff = LookupHandoffByDetailId(this._handoffMap, message.ID);
+    instance.HandedOffFrom = ResolveHandedOffFromForMessage(message, this._handoffMap);
     instance.ForkChips = this.chipsFor(message.ID);
     instance.ForkRail = this.railFor(message.ID);
     instance.ForkMarkerText = this.markerFor(message.ID);
     instance.InPlaceRole = this.inPlaceRoleFor(message.ID);
     this.applyRowTurnState(instance, isLatestTurn);
-    instance.EditingChanged.subscribe((open: boolean) => this.onRowEditingChanged(instance.message.ID, open));
-    instance.EditResendRequested.subscribe((e) => this.EditResendRequested.emit(e));
-    instance.ForkOpenRequested.subscribe((e: ForkChipOpenRequest) => this.ForkOpenRequested.emit(e));
-    instance.ForkRequested.subscribe((m: MJConversationDetailEntity) => this.ForkRequested.emit(m));
-    instance.ResendInPlaceRequested.subscribe((m: MJConversationDetailEntity) => this.ResendInPlaceRequested.emit(m));
-
-    instance.editClicked.subscribe((msg: MJConversationDetailEntity) => this.EditMessage.emit(msg));
-    instance.deleteClicked.subscribe((msg: MJConversationDetailEntity) => this.DeleteMessage.emit(msg));
-    instance.RegenerateRequested.subscribe((msg: MJConversationDetailEntity) => {
-      this.RegenerateRequested.emit(msg);
-      this.RetryMessage.emit(msg);
-    });
-    instance.BeforeStopClicked.subscribe((e: BeforeStopClickedEventArgs) => this.BeforeStopClicked.emit(e));
-    instance.StopRequested.subscribe((msg: MJConversationDetailEntity) => this.StopMessage.emit(msg));
-    instance.testFeedbackClicked.subscribe((msg: MJConversationDetailEntity) => this.TestFeedbackMessage.emit(msg));
-    instance.artifactClicked.subscribe((data: {artifactId: string; versionId?: string}) => this.ArtifactClicked.emit(data));
-    instance.messageEdited.subscribe((msg: MJConversationDetailEntity) => this.MessageEdited.emit(msg));
-    instance.openEntityRecord.subscribe((data: {entityName: string; compositeKey: CompositeKey}) => this.OpenEntityRecord.emit(data));
-    instance.suggestedResponseSelected.subscribe((data: {text: string; customInput?: string}) => this.SuggestedResponseSelected.emit(data));
-    instance.attachmentClicked.subscribe((attachment: MessageAttachment) => this.AttachmentClicked.emit(attachment));
-    instance.diagnosticRequested.subscribe((messageId: string) => this.DiagnosticRequested.emit(messageId));
-    instance.LivenessCheckRequested.subscribe((messageId: string) => this.LivenessCheckRequested.emit(messageId));
-    instance.messagePinToggled.subscribe((msg: MJConversationDetailEntity) => this.MessagePinToggled.emit(msg));
-    instance.beforeResponseFormSubmitted.subscribe((e: BeforeResponseFormSubmittedEventArgs) => this.BeforeResponseFormSubmitted.emit(e));
-    instance.afterResponseFormSubmitted.subscribe((e: AfterResponseFormSubmittedEventArgs) => this.AfterResponseFormSubmitted.emit(e));
+    const subs: Subscription[] = [
+      instance.EditingChanged.subscribe((open: boolean) => this.onRowEditingChanged(instance.message.ID, open)),
+      instance.EditResendRequested.subscribe((e) => this.EditResendRequested.emit(e)),
+      instance.ForkOpenRequested.subscribe((e: ForkChipOpenRequest) => this.ForkOpenRequested.emit(e)),
+      instance.ForkRequested.subscribe((m: MJConversationDetailEntity) => this.ForkRequested.emit(m)),
+      instance.ResendInPlaceRequested.subscribe((m: MJConversationDetailEntity) => this.ResendInPlaceRequested.emit(m)),
+      instance.editClicked.subscribe((msg: MJConversationDetailEntity) => this.EditMessage.emit(msg)),
+      instance.deleteClicked.subscribe((msg: MJConversationDetailEntity) => this.DeleteMessage.emit(msg)),
+      instance.RegenerateRequested.subscribe((msg: MJConversationDetailEntity) => {
+        this.RegenerateRequested.emit(msg);
+        this.RetryMessage.emit(msg);
+      }),
+      instance.BeforeStopClicked.subscribe((e: BeforeStopClickedEventArgs) => this.BeforeStopClicked.emit(e)),
+      instance.StopRequested.subscribe((msg: MJConversationDetailEntity) => this.StopMessage.emit(msg)),
+      instance.testFeedbackClicked.subscribe((msg: MJConversationDetailEntity) => this.TestFeedbackMessage.emit(msg)),
+      instance.artifactClicked.subscribe((data: {artifactId: string; versionId?: string}) => this.ArtifactClicked.emit(data)),
+      instance.messageEdited.subscribe((msg: MJConversationDetailEntity) => this.MessageEdited.emit(msg)),
+      instance.openEntityRecord.subscribe((data: {entityName: string; compositeKey: CompositeKey}) => this.OpenEntityRecord.emit(data)),
+      instance.suggestedResponseSelected.subscribe((data: {text: string; customInput?: string}) => this.SuggestedResponseSelected.emit(data)),
+      instance.attachmentClicked.subscribe((attachment: MessageAttachment) => this.AttachmentClicked.emit(attachment)),
+      instance.diagnosticRequested.subscribe((messageId: string) => this.DiagnosticRequested.emit(messageId)),
+      instance.LivenessCheckRequested.subscribe((messageId: string) => this.LivenessCheckRequested.emit(messageId)),
+      instance.messagePinToggled.subscribe((msg: MJConversationDetailEntity) => this.MessagePinToggled.emit(msg)),
+      instance.beforeResponseFormSubmitted.subscribe((e: BeforeResponseFormSubmittedEventArgs) => this.BeforeResponseFormSubmitted.emit(e)),
+      instance.afterResponseFormSubmitted.subscribe((e: AfterResponseFormSubmittedEventArgs) => this.AfterResponseFormSubmitted.emit(e)),
+      instance.TaskGraphPanelRequested.subscribe((data: { parentTaskId: string; workflowTitle: string; workflowName?: string; isRunning?: boolean }) => this.TaskGraphPanelRequested.emit(data)),
+      instance.ScrollToMessageRequested.subscribe((messageId: string) => this.ScrollToMessageRequested.emit(messageId)),
+    ];
 
     if (instance.artifactActionPerformed) {
-      instance.artifactActionPerformed.subscribe((data: {action: string; artifactId: string}) => {
-        // Parent can handle artifact actions (save, fork, history, share)
-        console.log('Artifact action:', data);
-      });
+      subs.push(
+        instance.artifactActionPerformed.subscribe((data: {action: string; artifactId: string}) => {
+          // Parent can handle artifact actions (save, fork, history, share)
+          console.log('Artifact action:', data);
+        })
+      );
     }
 
     // LAST, deliberately. It publishes the pending-artifact list and forces the child's first
@@ -2197,7 +2507,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     // first paint showed the rating control on an already-rated message.
     this.applyArtifactsToInstance(instance, message.ID, componentRef.changeDetectorRef);
 
-    this._renderedMessages.set(key, { kind: 'component', ref: componentRef });
+    this._renderedMessages.set(key, { kind: 'component', ref: componentRef, subs });
     // Preserve the existing back-ref pattern from the skip-chat performance design.
     (message as unknown as { _componentRef?: ComponentRef<MessageItemComponent> })._componentRef = componentRef;
   }
@@ -2317,11 +2627,19 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Cross-message deduplicated artifact map rebuilt on every `updateMessages` pass.
+   * Suppresses legacy repeated links to an already-displayed artifact version on later turns.
+   */
+  private dedupedArtifactMap: UUIDMap<LazyArtifactInfo[]> | null = null;
+
+  /**
    * Groups a message's artifact list by artifactId, keeping the highest version of
-   * each. Multiple versions of the SAME artifact collapse to one card (latest wins),
-   * while genuinely distinct artifacts are all retained.
+   * each, while omitting unchanged artifact versions already rendered on an earlier message.
    */
   private resolveDistinctArtifacts(messageId: string): LazyArtifactInfo[] {
+    if (this.dedupedArtifactMap) {
+      return this.dedupedArtifactMap.Get(messageId) ?? [];
+    }
     const list = this.ArtifactMap.get(messageId);
     if (!list || list.length === 0) {
       return [];
@@ -2396,7 +2714,7 @@ export class MessageListComponent extends BaseAngularComponent implements OnInit
     const key = this.getMessageKey(message);
     const entry = this._renderedMessages.get(key);
     if (entry) {
-      entry.ref.destroy();
+      this.destroyRenderedEntry(entry);
       this._renderedMessages.delete(key);
     }
   }

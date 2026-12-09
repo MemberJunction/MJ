@@ -1,6 +1,6 @@
 /**
  * MJ Timeline Component Styles
- * Kendo-inspired design with vertical alternating and horizontal layouts
+ * Vertical alternating and horizontal layouts
  */
 
 /* ============================================================================
@@ -321,7 +321,7 @@ mj-timeline {
 }
 
 /* ============================================================================
-   EVENT CARD - Clean design matching Kendo
+   EVENT CARD
    ============================================================================ */
 
 .mj-timeline__card {
@@ -679,7 +679,7 @@ mj-timeline {
 .mj-timeline__action--danger {
   background: var(--mj-status-error);
   border-color: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .mj-timeline__action--link {

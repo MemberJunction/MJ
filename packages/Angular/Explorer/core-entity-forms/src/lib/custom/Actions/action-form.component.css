@@ -389,7 +389,7 @@
     gap: 4px;
     padding: 4px 10px;
     background: var(--mj-status-warning);
-    color: var(--mj-color-warning-800);
+    color: var(--mj-status-on-warning);
     border-radius: var(--mj-radius-full);
     font-size: var(--mj-text-xs);
     font-weight: var(--mj-font-medium);
@@ -563,7 +563,7 @@
 
 .required-badge {
     background: var(--mj-status-warning);
-    color: var(--mj-color-warning-800);
+    color: var(--mj-status-on-warning);
     padding: 2px 6px;
     border-radius: var(--mj-radius-sm);
     font-size: var(--mj-text-xs);
@@ -620,6 +620,13 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
     gap: 16px;
+}
+
+/* Phone: one full-width column, so a card can never be wider than the form. */
+@media (max-width: 768px) {
+    .result-codes-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 
 .result-code-card {
@@ -686,7 +693,7 @@
 
 .result-delete-btn:hover {
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     border-color: var(--mj-status-error);
 }
 
@@ -949,3 +956,52 @@
     }
 }
 
+/* Hero header row: title block left, actions right; on a phone the actions drop under the title. */
+.hero-header-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+}
+
+.action-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-items: flex-end;
+}
+
+@media (max-width: 768px) {
+    .hero-header-row {
+        flex-direction: column;
+    }
+
+    .action-buttons {
+        width: 100%;
+        align-items: stretch;
+    }
+
+    .action-buttons > div {
+        display: flex;
+        gap: 8px;
+    }
+
+    .action-buttons > div > button {
+        flex: 1;
+    }
+}
+
+/* Phone: sections sit on the page's 12px gutter, so the container and the inline-padded body
+   wrappers drop their side padding (they would indent every section twice). */
+@media (max-width: 768px) {
+    .configuration-sections {
+        padding: 12px 0 !important;
+        border-top: 0 !important;
+        background: transparent !important;
+    }
+
+    .phone-flush-x {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+    }
+}

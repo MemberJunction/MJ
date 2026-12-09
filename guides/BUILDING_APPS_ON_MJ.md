@@ -437,7 +437,7 @@ Security isn't an add-on you wire up per screen — it's generated into the data
 
 - **Row-level security & field permissions** — defined in metadata, baked into generated views/stored procedures, enforced at the data layer regardless of tier.
 - **Audit trail / Record Changes** — every `BaseEntity.Save()` and `Delete()` is tracked automatically. You get built-in version history without writing any of it. See *Entity Version Control* in [`.claude/rules/data-access.md`](../.claude/rules/data-access.md).
-- **Authentication** — Auth0, Azure AD (MSAL), and Okta supported out of the box via [auth-services](../packages/Angular/Explorer/auth-services/README.md) on the client and [MJServer](../packages/MJServer/README.md) on the server.
+- **Authentication** — Auth0, Azure AD (MSAL), and Okta supported out of the box via [auth-services](../packages/Angular/Generic/auth-services/README.md) on the client and [MJServer](../packages/MJServer/README.md) on the server.
 - **API authorization** — [APIKeys README](../packages/APIKeys/README.md) for scoped, key-based access.
 - **Field-level encryption** — [Encryption README](../packages/Encryption/README.md) for AES-256 encryption of sensitive columns.
 
@@ -458,7 +458,7 @@ So the UI story is: a great default app (Explorer) + reusable Angular components
 - **[Angular CLAUDE.md](../packages/Angular/CLAUDE.md)** — Conventions: standalone vs NgModule, change detection, custom forms, naming, the MJ UI components.
 - **[Explorer README](../packages/Angular/Explorer/README.md)** — The Explorer application: shell, routing, generated entity forms, custom forms, lists, dashboards.
 - **[MJExplorer README](../packages/MJExplorer/README.md)** — The runnable Explorer app itself.
-- **[Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md)** — Building dashboards the MJ way: page chrome, state management, engine classes, permissions.
+- **[Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md)** — Building dashboards and composable dashboard parts the MJ way: the unified 1-Platform / 2-Canvas dashboard platform (`Card Grid` + `Golden Layout`), publishing app parts into the Central `MJ: Components` Part Registry (`metadata/applications/` `relatedEntities["MJ: Components"]`) so they appear in the Unified Part Gallery, `MJ: Dashboard User States` layering, page chrome, state management, engine classes, and permissions.
 - **[Navigation and Routing Guide](NAVIGATION_AND_ROUTING_GUIDE.md)** — URL state, deep links, sub-navigation.
 - **[Lazy Loading Guide](LAZY_LOADING_GUIDE.md)** — Code-split your dashboards/features for fast startup.
 - **[Theming](THEMING.md)** & **[App Color Architecture](APP_COLOR_ARCHITECTURE.md)** — Design tokens, dark mode, white-labeling. No hardcoded colors.
@@ -589,13 +589,12 @@ MemberJunction's full source code is public on GitHub (Business Source License 1
 
 ### Build your application on MJ
 
-You're encouraged to build on MJ, whether your app is **commercial or community-driven**. The platform gives you the data layer, API, security, UI, Actions, and AI; you bring the domain. Several **apps in the MemberJunction org** show this in practice and are worth studying as references (and reusing):
+You're encouraged to build on MJ, whether your app is **commercial or community-driven**. The platform gives you the data layer, API, security, UI, Actions, and AI; you bring the domain. The **BizApps** in the MemberJunction org show this in practice and are worth studying as references (and reusing): accounting, orders, sales, contracts, tasks, forms, committees and more, each an MJ Open App that other apps build on. Start with the foundations:
 
 - **[BizApps Common](https://github.com/MemberJunction/bizapps-common)** — a production-ready, schema-complete, fully-typed set of **foundational business entities** (people, organizations, addresses, relationships) packaged as an MJ Open App, so applications share these core entities instead of reinventing them.
 - **[BizApps Tasks](https://github.com/MemberJunction/bizapps-tasks)** — a complete, reusable **task-management system** as an MJ Open App: multi-person assignment, sub-task hierarchies, dependency tracking, and templating that any MJ app can integrate without building its own.
-- **[Committees](https://github.com/MemberJunction/committees)** — a **governance platform** built on MJ that unifies committee structure, membership, meetings, motions and voting, action tracking, and document linking.
 
-These are real, working examples of the patterns in this guide — clone them, read how they're structured, and build on or alongside them.
+**[MemberJunction BizApps](BIZAPPS_GUIDE.md)** lists every one of them, generated from each app's `mj-app.json`, with a map of how they build on each other. These are real, working examples of the patterns in this guide — clone them, read how they're structured, and build on or alongside them.
 
 ### Help shape the platform
 
@@ -614,6 +613,7 @@ And of course, because MJ's source is fully public, you can always **read, fork,
 These apply no matter which layer you're working in. The **[guides/ index](README.md)** is the full list; the essentials:
 
 - **[UUID Comparison Guide](UUID_COMPARISON_GUIDE.md)** — Always use `UUIDsEqual()`; SQL Server and PostgreSQL case UUIDs differently.
+- **[Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md)** — Expose multiple governed SQL views (`Active`, `OpenBalance`, `OpenPipeline`, `DueNow`) on an entity with 100% column parity across `RunView`, `BaseEngine`, User Views, Stored Queries, and AI Agents.
 - **[Caching & Real-Time Synchronization Guide](CACHING_AND_PUBSUB_GUIDE.md)** — Server cache + reactive `BaseEngine` patterns for live UIs.
 - **[BaseEntity Server-Side Patterns](BASE_ENTITY_SERVER_PATTERNS.md)** — The right way to extend entities on the server.
 - The foundational **[CLAUDE.md](../CLAUDE.md)** at the repo root — coding standards, type-safety rules, naming conventions, and the architectural guardrails that keep an MJ app maintainable.

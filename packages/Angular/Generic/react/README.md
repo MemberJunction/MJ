@@ -85,15 +85,29 @@ componentProps = {
 
 | Component | Selector | Purpose |
 |-----------|----------|---------|
-| `MJReactComponent` | `mj-react-component` | Renders a React component inside Angular |
+| `MJReactComponent` | `mj-react-component` | Renders a React component inside Angular (`in-realm` default or opt-in `iframe-opaque`) |
+| `ComponentFrameHost` | `mj-component-frame-host` | Hosts untrusted interactive components inside an opaque-origin `<iframe sandbox="allow-scripts">` |
 
 ### MJReactComponent Inputs
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `ComponentCode` | `string` | `''` | JSX/React code to transpile and render |
-| `Props` | `Record<string, unknown>` | `{}` | Props passed to the React component |
-| `EnableDebug` | `boolean` | `false` | Enable debug logging |
+| `Component` | `ComponentSpec` | — | Interactive component specification to render |
+| `ComponentProps` | `object` | `{}` | Props passed to the React component |
+| `EnableLogging` | `boolean` | `false` | Enable debug logging |
+| `SandboxMode` | `'in-realm' \| 'iframe-opaque'` | `'in-realm'` | Opt-in opaque-origin iframe sandbox isolation mode |
+| `SandboxFrameConfig` | `SandboxFrameConfigOptions` | `undefined` | HTTPS and `app://` CSP origins & nonces for `'iframe-opaque'` mode |
+| `SandboxOperationExecutor` | `SandboxHostOperationExecutor` | `undefined` | Custom host executor for allowlisted `utilities.ops.Execute` calls |
+
+### Opaque-Origin Sandbox Host (`lib/sandbox/`)
+
+When `[SandboxMode]="'iframe-opaque'"` is enabled on `<mj-react-component>` (or `<mj-component-frame-host>` is mounted directly):
+
+- **Strict Isolation (`SandboxFrameConfig`)**: Always emits `sandbox="allow-scripts"` (never `allow-same-origin`, `allow-top-navigation`, or `allow-forms`) and locks CSP down (`default-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'`) while supporting `https://` and packaged `app://` Desktop/Mobile origins, plus an automatic internal `BootstrapScriptNonce` for the `MessagePort` port-transfer listener even when no caller `ScriptNonce` is supplied.
+- **Multi-Window Electron Safety (`ComponentFrameHost`)**: Uses `inject(DOCUMENT)` and `doc.defaultView` (`MessageChannel`, `MessagePort`, `crypto`) with zero bare global `document`/`window` references.
+- **Versioned RPC & Pluggable Transports (`SandboxProtocol`)**: Versioned (`v1`) discriminated messages (`init`, `ready`, `rpc-request`, `rpc-response`, `event`, `height`, `error`, `destroy`) over `MessagePortSandboxTransport` (Web/Electron) or `WebViewSandboxTransport` (Mobile WebView JSON bridge).
+- **Fail-Closed Governance (`ComponentAccessPolicy`)**: Enforces `ComponentDataRequirements` for entity CRUD, stored query names, and `utilities.ops` (`ComponentOperationDataRequirement` exact-key allowlist with default-deny), plus `AssertClientInputWritableForUser` field-level security checks before applying bridged `SaveEntity` mutations.
+- **P11 Data Bridge Parity (`BridgeDataProvider` / `BridgeHostDispatcher`)**: Uniformly deserializes `RunView` simple-mode date/datetime fields into `Date` instances from entity metadata while preserving `RunQuery` date columns as ISO strings, and routes `utilities.ops.Execute` strictly through `ComponentAccessPolicy`.
 
 ### MJReactComponent Outputs
 
@@ -107,6 +121,17 @@ componentProps = {
 ### MJReactComponent Methods
 
 Hosts that drive a component from outside (an agent operating it through a realtime channel, a toolbar) call the standard component methods on the `MJReactComponent` instance: `InvokeMethod(name, ...args)`, `HasMethod(name)`, `GetCurrentDataState()`, `Refresh()` (the component's own `refresh()` when it registered one, otherwise a re-render), `Print()`, `validate()`, `IsDirty()`, `Reset()`, `ScrollTo(target)` and `Focus(target?)`. Each is a no-op (or `undefined`/`false`) until the component has initialized (`Initialized` fires). A new `Component` input is a new version: the component reinitializes in place and `Initialized` fires again.
+
+### PDF Export
+
+`CapturePDF(orientation = 'portrait', title?)` downloads the rendered component as an A4 PDF named `<title>_<date>.pdf` (the title defaults to the spec's title or name). The artifact viewer offers it from its header as **PDF – Portrait** / **PDF – Landscape**.
+
+- The component is laid out at the page's printable width (718 CSS px portrait, 1047 landscape) so it prints the same whatever the viewer's size; content wider than that (a wide table) is laid out wider and scaled down to fit. The host page around the component is not changed.
+- Content behind inner scrollbars is included, Chart.js charts are re-rendered at 3x, and `data-export-control="true"` elements (export buttons) are left out.
+- Page breaks avoid splitting charts, rows, form fields and text blocks, keep a table's lead-in (title, search box, header row) with its first row and headings with what follows, and shrink a page by up to 20% when that keeps it from being left mostly empty.
+- Content rendered in portals (antd modals, drawers) is outside the component and not included. Each page is one image, so text in the PDF is not selectable.
+
+The pieces are exported for reuse: `ExportComponentToPDF(element, title, orientation)`, `PlanPdfPages`, `EnterPrintMode`, and `BuildImagePdf` (a minimal JPEG-per-page PDF writer).
 
 ## Services
 
@@ -141,3 +166,4 @@ ReactDebugConfig.logLevel = 'verbose';
 - [@memberjunction/global](../../../MJGlobal/README.md) -- Global utilities
 - React and ReactDOM (loaded at runtime from CDN)
 - Babel standalone (loaded at runtime for JSX transpilation)
+- [html-to-image](https://github.com/bubkoo/html-to-image) -- DOM capture for PDF export

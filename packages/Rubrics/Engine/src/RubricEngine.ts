@@ -1,4 +1,5 @@
 import { ConversationEngine, type ConversationScope } from '@memberjunction/core-entities';
+import { GetGlobalObjectStore } from '@memberjunction/global';
 import { SnapshotFromRows, type RubricAnswer, type RubricNodeSnapshot, type RubricScoreResult, type RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import type { EvaluationAgentRunner } from './AgentRubricEvaluator.js';
 import { ShapeContent, type RubricSubjectContent } from './content.js';
@@ -109,6 +110,8 @@ export interface EvaluateRecordResult {
     criteria: { key: string; normalizedScore: number | null; rationale?: string }[];
     /** Score mapped onto the version's display range. Null when the normalized score is null. */
     displayScore: number | null;
+    /** Total judge prompt cost in USD when reported by the evaluator (G-I). */
+    costUSD?: number | null;
 }
 
 /**
@@ -129,12 +132,21 @@ const unsetEvaluations: RubricEvaluationStore = {
 };
 
 export class RubricEngine {
-    private static singleton: RubricEngine | undefined;
+    private static readonly _globalStoreKey = '___SINGLETON__RubricEngine';
 
-    /** The process-wide engine. Constructing another engine does not rebind this one. */
+    /**
+     * The process-wide engine, backed by the Global Object Store so bundler duplication
+     * across execution paths cannot split it. Constructing another engine does not rebind this one.
+     */
     public static get Instance(): RubricEngine {
-        if (!RubricEngine.singleton) RubricEngine.singleton = new RubricEngine();
-        return RubricEngine.singleton;
+        const g = GetGlobalObjectStore();
+        if (g) {
+            if (!g[RubricEngine._globalStoreKey]) {
+                g[RubricEngine._globalStoreKey] = new RubricEngine();
+            }
+            return g[RubricEngine._globalStoreKey] as RubricEngine;
+        }
+        return new RubricEngine();
     }
 
     /**
@@ -259,6 +271,8 @@ export class RubricEngine {
         }
         const result = done.output?.result;
         const answers = done.output?.answers ?? [];
+        const runCost = done.output?.metadata?.CostUSD;
+        const costUSD = typeof runCost === 'number' && Number.isFinite(runCost) && runCost > 0 ? runCost : undefined;
         return {
             evaluationId: done.evaluation.id,
             score: result?.normalizedScore ?? null,
@@ -270,6 +284,7 @@ export class RubricEngine {
                     : { key: node.key, normalizedScore: node.normalizedScore };
             }),
             displayScore: result?.normalizedScore == null ? null : version.scoreDisplayMin + result.normalizedScore * (version.scoreDisplayMax - version.scoreDisplayMin),
+            ...(costUSD !== undefined ? { costUSD } : {}),
         };
     }
 

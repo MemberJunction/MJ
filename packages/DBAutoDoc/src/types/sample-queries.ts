@@ -16,7 +16,7 @@ export interface QueryPlan {
   complexity: QueryComplexity;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
   primaryEntities: EntityReference[];  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
   relatedEntities: EntityReference[];  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
-  RelatedQueryIds: string[];  // For alignment tracking
+  relatedQueryIds: string[];  // case-violation-ok-legacy-back-compat: wire-format key returned by query-planning.md and read by single-query-generation.md / query-fix.md
   confidence: number;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
   reasoning?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
