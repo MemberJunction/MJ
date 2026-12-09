@@ -19,7 +19,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
-import { BaseEntity, EntityInfo, FieldPermissionAccess } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, FieldPermissionAccess, TransactionGroupBase, TransactionResult, TransactionVariable } from '@memberjunction/core';
 import { MJEntityEntityServer } from '../custom/MJEntityEntityServer.server';
 
 const ENTITY_ID = 'E0000000-0000-0000-0000-000000000001';
@@ -139,5 +139,63 @@ describe('MJEntityEntityServer — who may change field-level security', () => {
 
     it('lets an Owner turn field-level security on', () => {
         expect(validateAs({ ID: 'owner-1', Type: 'Owner          ' }).Success).toBe(true);
+    });
+
+    it('refuses a non-Owner creating an entity with field-level security already on', () => {
+        const { entity } = buildEntity({ Success: true, Results: [] });
+        Object.defineProperty(entity, 'IsSaved', { value: false, configurable: true });
+        Object.defineProperty(entity, 'ContextCurrentUser', { value: { ID: 'user-1', Type: 'User' }, configurable: true });
+        entity.GetFieldByName = vi.fn().mockReturnValue({ Dirty: false }) as unknown as MJEntityEntityServer['GetFieldByName'];
+        vi.spyOn(Object.getPrototypeOf(MJEntityEntityServer.prototype), 'Validate').mockReturnValue({ Success: true, Errors: [] });
+
+        expect(entity.Validate().Success).toBe(false);
+    });
+
+    it('refuses a non-Owner ReplayOnly save that changes the flag, before it writes', async () => {
+        const { entity } = buildEntity({ Success: true, Results: [] });
+        Object.defineProperty(entity, 'ContextCurrentUser', { value: { ID: 'user-1', Type: 'User' }, configurable: true });
+        const history: Array<{ Message: string }> = [];
+        entity.RegisterResultHistoryEntry = vi.fn((r: { Message: string }) => { history.push(r); }) as unknown as MJEntityEntityServer['RegisterResultHistoryEntry'];
+
+        expect(await entity.Save({ ReplayOnly: true })).toBe(false);
+        expect(BaseEntity.prototype.Save).not.toHaveBeenCalled();
+        expect(history[0].Message).toContain('Only an Owner may turn field-level security on or off');
+    });
+});
+
+/** Exposes the step that applies `Use` variables, which a provider's group runs at Submit(). */
+class VariableApplyingGroup extends TransactionGroupBase {
+    protected async HandleSubmit(): Promise<TransactionResult[]> {
+        return [];
+    }
+    public ApplyVariables(entity: BaseEntity): number {
+        return this.SetEntityValuesFromVariables(entity);
+    }
+}
+
+describe('MJEntityEntityServer — field-level security set through a transaction variable', () => {
+    it('refuses a non-Owner when the group applies a variable that turns the flag on', () => {
+        // The entity validates at Save() with the flag untouched; only the variable turns it on.
+        const { entity } = buildEntity({ Success: true, Results: [] });
+        let flagDirty = false;
+        Object.defineProperty(entity, 'EnableFieldLevelSecurity', { value: false, configurable: true, writable: true });
+        Object.defineProperty(entity, 'ContextCurrentUser', { value: { ID: 'user-1', Type: 'User' }, configurable: true });
+        Object.defineProperty(entity, 'EntityInfo', { value: staleEntityInfo(), configurable: true });
+        entity.GetFieldByName = vi.fn(() => ({ Dirty: flagDirty })) as unknown as MJEntityEntityServer['GetFieldByName'];
+        entity.Set = vi.fn((_field: string, value: boolean) => {
+            entity.EnableFieldLevelSecurity = value;
+            flagDirty = true;
+        }) as unknown as MJEntityEntityServer['Set'];
+        vi.spyOn(Object.getPrototypeOf(MJEntityEntityServer.prototype), 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        expect(entity.Validate().Success).toBe(true);
+
+        const group = new VariableApplyingGroup();
+        const source = Object.create(BaseEntity.prototype) as BaseEntity;
+        const define = new TransactionVariable('flag', source, 'EnableFieldLevelSecurity', 'Define');
+        define.ProcessedValue = true;
+        group.AddVariable(define);
+        group.AddVariable(new TransactionVariable('flag', entity, 'EnableFieldLevelSecurity', 'Use'));
+
+        expect(() => group.ApplyVariables(entity)).toThrow('Only an Owner may turn field-level security on or off');
     });
 });

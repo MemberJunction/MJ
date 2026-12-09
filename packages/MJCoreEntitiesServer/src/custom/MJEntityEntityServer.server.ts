@@ -3,7 +3,10 @@ import { MJEntityEntityExtended } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { ReconcileFieldPermissions } from './fieldPermissionReconciler';
 import { ExistingFieldPermissionRow } from './fieldPermissionDelta';
-import { CallerIsOwner } from './ownerOnlyWrites';
+import { CallerIsOwner, RecordOwnerOnlyRefusal } from './ownerOnlyWrites';
+
+/** The refusal for a non-Owner who sets or clears `EnableFieldLevelSecurity`. */
+const FIELD_SECURITY_OWNER_ONLY = 'Only an Owner may turn field-level security on or off. It decides whether per-field rules apply to every role.';
 
 /**
  * Server-side `MJ: Entities` entity — the runtime half of field-security lifecycle management.
@@ -22,6 +25,15 @@ import { CallerIsOwner } from './ownerOnlyWrites';
 @RegisterClass(BaseEntity, 'MJ: Entities')
 export class MJEntityEntityServer extends MJEntityEntityExtended {
     /**
+     * The flag check reads the field's value and dirty state, and a transaction variable (`Use`) can
+     * set the flag at `Submit()`, after `Save()` validated. Opting in makes the group run `Validate()`
+     * again once variables are applied, so a non-Owner cannot set the flag that way.
+     */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    /**
      * Only an Owner may turn field-level security on or off. Turning it on writes per-field rules
      * as the caller and turning it off stops every rule applying, so the flag is an access decision
      * like the rules themselves, which are Owner-only (see `ownerOnlyWrites.ts`). Refusing the flag
@@ -32,7 +44,7 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
         if (this.isChangingFieldSecurity() && !CallerIsOwner(this.ActiveUser)) {
             result.Errors.push(new ValidationErrorInfo(
                 'EnableFieldLevelSecurity',
-                'Only an Owner may turn field-level security on or off. It decides whether per-field rules apply to every role.',
+                FIELD_SECURITY_OWNER_ONLY,
                 this.EnableFieldLevelSecurity,
                 ValidationErrorType.Failure
             ));
@@ -50,6 +62,10 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
     }
 
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        // ReplayOnly skips Validate(), so the flag rule is checked here for that path.
+        if (options?.ReplayOnly && this.isChangingFieldSecurity() && !CallerIsOwner(this.ActiveUser)) {
+            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', FIELD_SECURITY_OWNER_ONLY);
+        }
         if (!this.isTurningFieldSecurityOn()) {
             return super.Save(options);
         }
