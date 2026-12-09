@@ -11,7 +11,7 @@ This plan adds a connector payload to the telemetry system that MemberJunction a
 
 ## The problem
 
-We do not know how connectors work in the field. The sync engine makes a structured event for each step of a run, but the events go to the console log of the install and stay there. The numbers in the connector docs are written by hand and go out of date.
+We do not know how connectors work in the field. The sync engine writes one row for each run and one row for each entity map, but these rows have only a status, an error log and a record count. The structured event for each step of a run goes to the console log of the install and stays there. The numbers in the connector docs are written by hand and go out of date.
 
 | Question | Today | With this plan |
 |---|---|---|
@@ -66,7 +66,9 @@ This plan uses the consent model of the MJ share layer with no change. An instal
 
 ### The local view
 
-A new "Connector analytics" view in MJ Explorer, under Integrations, shows the run records. It is useful with sharing off. A "Preview what sharing sends" button uses the package preview that the share layer already has, so the admin reads the real document before they select a tier.
+A "Connector analytics" view in the Integration dashboard of MJ Explorer shows the run records. It is useful with sharing off. A "Preview what sharing sends" button uses the package preview that the share layer already has, so the admin reads the real document before they select a tier.
+
+The view and the preview have the same access rule as the health operations of the share layer: an Owner user, or a user with the `Diagnostics: Run Sessions` or `System Administrator` authorization. The error log of a run can contain vendor record data, so other users do not see the view.
 
 Example rows:
 
@@ -87,6 +89,22 @@ One recorder object exists for each run. Three parts of the engine write to it. 
 | Schema steps | Source fields the connector does not declare. Objects declared against objects found. Declared fields that the source no longer returns. | Where is the connector metadata behind the vendor? |
 
 The recorder also covers connection tests and schema discovery, because many failures occur before the first run. A connector can add its own facts through one optional method that accepts counts and values from a fixed list.
+
+### Where the local record is stored
+
+The local record extends the run tables that the engine already writes. This plan adds no new table for it.
+
+| Table | Today | With this plan |
+|---|---|---|
+| `MJ: Company Integration Runs` | One row for each run: status, start and end time, total records, error log | One new column, `AnalyticsJSON`, with the run summary: connector version, trigger, HTTP counts, status code counts, response times, the failure cause, and one entry for each object |
+| `MJ: Company Integration Run Details` | One row for each entity map: success flag and processed count | No change. The entry for each object is in the run summary. |
+| `MJ: Company Integration Run API Logs` | Exists. Nothing writes it. | Not written. It stores one row for each call with the URL and the parameters, which is more detail than this plan needs and can contain record data. |
+
+- **The summary has a typed shape.** The column has a JSON type definition in the metadata, so the generated entity has a typed property.
+- **The summary stores no URL, record ID or query text.** Error messages stay in the error log column that exists. Names of undeclared fields and objects are in the summary, and they stay in the install.
+- **Retention.** The engine already removes old run rows for each connection. The summary is removed with its row.
+- **One migration.** The column needs a migration with its PostgreSQL counterpart, made with the `pg-migrate-v2` skill.
+- **UI layers.** The run table is a widget with no Router import, so other surfaces can use it. The view in the Integration dashboard is the Explorer surface that hosts it, as `guides/UI_LAYERING_GUIDE.md` requires.
 
 ### The cause of a failure
 
@@ -181,7 +199,7 @@ If this is refused, the fallback is one rollup each day for each connector and v
 
 | Open item | Proposal |
 |---|---|
-| Address | One address: `telemetry.memberjunction.org`, as in the share layer plan and the config table default. No sink has a default address: each sink class takes the address as a necessary option. |
+| Address | One address: `telemetry.memberjunction.org`, as in the share layer plan and the config table default. No sink defaults to an MJ address. The MJ Central sink requires an address, and the OTLP sink defaults to a local collector. |
 | Sink for the connector payload | The Blue Cypress product sink, which is not built. It sends to the one address. An MJ Central environment uses the same sink, so the connector payload has one path for all installs. |
 | Repo for the receiver | Its own repo. It is deployed apart from MJ releases, it is not part of MJ Central, and it holds no connector code. |
 | Consent storage | Build the config, watermark, queue and audit tables before any sink can send. The explicit address requirement on the MJ Central sink stays until then. |
@@ -198,6 +216,7 @@ If this is refused, the fallback is one rollup each day for each connector and v
 - One row for each run at the main tier.
 - Counts of undeclared fields and objects.
 - The setup record: time on each step and the one-tap answer.
+- Who can read the stored rows, and who can connect an install key to a customer. See "Access to the rows".
 - Not in this release: a channel for comments that people write in setup. The schema refuses free text, so a comment needs its own reviewed path.
 
 ## What the receiver and the store need for connectors
@@ -208,6 +227,7 @@ This plan does not design the receiver. It states what the connector payload nee
 |---|---|
 | Connector catalog | A file from the Integrations repo with each connector, object and declared field ID, its name, and the released versions. The receiver refuses an ID or a version that is not in it. |
 | Trust level on each row | `verified` or `anonymous`, set when the signature is checked. The two levels are kept apart in every aggregate. |
+| Install key on each row | An opaque key, so that one install has one vote. The store has no table that connects a key to an environment or a customer. |
 | Rows kept as rows | Run rows and object rows are stored as received, by day and payload section, with their schema version. |
 | Daily aggregate | One job writes the numbers for each connector and version: rates by failure cause, medians, objects with rows, drift counts. |
 | Reader access | The docs workflow of the Integrations repo reads the aggregate only, as a file. It does not read rows and has no access to the store. |
@@ -219,7 +239,7 @@ AIDP Next is the Blue Cypress application built on MemberJunction. It runs on AW
 
 **What it gives**
 
-- Each payload section becomes an MJ entity. Staff read the rows in MJ Explorer with queries, dashboards and Skip, with the sign-in they already have.
+- Each payload section becomes an MJ entity. Staff with a named telemetry role read the rows in MJ Explorer with queries, dashboards and Skip.
 - MJ scheduled jobs run the load and the daily aggregate.
 - A reviewed path for schema changes: a migration in a pull request, checked in CI, applied by a workflow.
 - It runs connectors from the Integrations repo, so it is also the first verified install that reports.
@@ -241,6 +261,15 @@ AIDP Next is the Blue Cypress application built on MemberJunction. It runs on AW
 - **The bucket is the record.** If AIDP Next is down, packages wait in the bucket. If a table is wrong, the rows can be loaded again.
 - **A new payload section does not block the receiver.** The receiver accepts any section the schema allows. AIDP Next loads a section when it has a table for it.
 - **The store can change.** If the volume becomes too large for AIDP Next, a different store reads the same bucket.
+
+### Access to the rows
+
+A row of a verified install is not anonymous. It has a stable install key, and MJ Central knows which environment registered that key. A person with the rows and the registry can connect a row to a customer. A row of a self-hosted install has a stable key that no registry connects to a name.
+
+- **The rows have a named role.** The telemetry entities in AIDP Next have entity permissions for one telemetry role only. The usual staff sign-in does not open them.
+- **The registry stays in MJ Central.** The receiver asks MJ Central if a key is registered and gets yes or no. The store keeps the trust level and the opaque key, and no environment or customer name.
+- **A join needs two permissions.** Only a person with the telemetry role and with access to the MJ Central registry can connect a verified row to a customer. Who can have both is a decision for the security and consent review.
+- **The docs pages get aggregates only.** They have no install key.
 
 ### What the Integrations repo supplies
 
@@ -348,7 +377,7 @@ The docs generator builds each connector page from three inputs: the daily aggre
 | Before you install | Install notes | Staff | Set for each note |
 | Schema drift | Run rows, both trust levels | Staff | Staff |
 
-The minimum of 5 verified installs applies to numbers shown outside staff. At the staff level the pages show all counts, also anonymous counts and counts from one install. No row has a customer name or an install name. The rule for how staff can use these counts is an open point.
+The minimum of 5 verified installs applies to numbers shown outside staff. At the staff level the pages show all counts, also anonymous counts and counts from one install. The pages have no install key, customer name or install name. The rule for how staff can use these counts is an open point.
 
 "What changed", "Known defects" and "Objects proven with real rows" are the first sections expected to open, because the changesets are public already.
 
@@ -409,9 +438,9 @@ Phases A and F need no agreement on the share layer and can start now. Phases B,
 
 | Phase | What ships | Repo | Can start |
 |---|---|---|---|
-| A | The recorder, the failure cause, the local run records and the "Connector analytics" view. Nothing is shared. | MJ | Now |
+| A | The recorder, the failure cause, the `AnalyticsJSON` column on the run table with its migration for SQL Server and PostgreSQL, and the "Connector analytics" view in the Integration dashboard. Nothing is shared. | MJ | Now |
 | F | The changeset block, its CI check, the release script that writes `docs/changes.json`, the install notes file, and a staff build of the docs with "What changed", "Known defects" and "Before you install". | Integrations | Now |
-| B | The connector payload on the share layer: the provider, its schema, the `Integration` category, the safe-list additions and the preview. The Blue Cypress product sink. The consent step in MJ Explorer and in MJ Central. | MJ, MJ Central | After agreement |
+| B | The connector payload on the share layer: the provider, its schema, the `Integration` category, the safe-list additions and the preview. The Blue Cypress product sink. The consent tables, with their migration for SQL Server and PostgreSQL. The consent step in MJ Explorer and in MJ Central. | MJ, MJ Central | After agreement |
 | C | The connector needs of the receiver: the catalog build script, the checks against the catalog, the trust level, the landing bucket, the load job and the daily aggregate. | Integrations, receiver repo, AIDP Next | After agreement |
 | G | The wizard writes the setup record and shows the one-tap prompt. | MJ Central, MJ | After agreement |
 | D | The docs generator reads the aggregate and writes the six analytics sections: objects proven, results in the field, vendor API behavior, fixes checked, setup and schema drift. All at the staff level. | Integrations | After B and C |
@@ -426,7 +455,7 @@ Phases A and F need no agreement on the share layer and can start now. Phases B,
 - **The failure cause mapping** is a first proposal. A rate limit can be a vendor limit or a connector that does not wait, and the rule to tell them apart is not written.
 - **Legal check.** Vendor API terms can limit what we publish about response times and error rates. This is part of the legal review before the analytics sections open.
 - **Owners for published numbers** are not named.
-- **Staff use of small counts.** Staff see counts with no minimum, so a count from one or two installs can point to one customer. Decide who can read the staff pages and if a lower minimum applies to them.
+- **Staff use of small counts and rows.** Staff pages show counts with no minimum, so a count from one or two installs can point to one customer. The stored rows have more detail than the pages. Decide who gets the telemetry role, who can also read the MJ Central key registry, and if a lower minimum applies to the staff pages.
 - **Connector version at run time.** Check that the engine can read the version of the installed connector package. If it cannot, phase A must add it.
 - **Connectors that are not REST** (database and file sources) get run, object and drift data, and no HTTP data.
 - **A new connector has no changeset.** The Integrations repo requires a changeset only when the connector version is already on npm. Decide if the first version needs a block.
