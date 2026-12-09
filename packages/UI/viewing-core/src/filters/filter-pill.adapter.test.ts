@@ -201,4 +201,35 @@ describe('FilterPillAdapter & PR #7481 Discriminated Unions', () => {
     };
     expect(HasExtendedFilterNodes(withRelative)).toBe(true);
   });
+
+  it('formats singular relative date, polymorphic related pills, and preserves related leaf where against parent FLS sets', () => {
+    const entity = makeEntity(['Status']);
+    const user = new UserInfo({ ID: 'U1', Name: 'Restricted', Email: 'r@test.com' });
+    const ast: ExtendedCompositeFilterDescriptor = {
+      logic: 'and',
+      filters: [
+        { field: 'CreatedAt', operator: 'gte', value: { relative: 'last', amount: 1, unit: 'days' } },
+        {
+          related: {
+            kind: 'polymorphic',
+            relatedEntity: 'Tasks',
+            recordIdField: 'RecordID',
+            entityIdField: 'EntityID',
+          },
+          quantifier: 'none',
+          where: { field: 'Status', operator: 'eq', value: 'Open' },
+        },
+      ],
+    };
+
+    const pills = FilterPillAdapter.ToPills(ast, {
+      EntityInfo: entity,
+      User: user,
+      AllowedFields: new Set(['CreatedAt']),
+    });
+    expect(pills).toHaveLength(2);
+    expect(pills[0].Label).toBe('Created At >= last 1 day');
+    expect(pills[1].Kind).toBe('related');
+    expect(pills[1].Label).toBe('No Tasks (Status = Open)');
+  });
 });

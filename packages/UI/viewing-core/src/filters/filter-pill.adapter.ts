@@ -419,7 +419,7 @@ export class FilterPillAdapter {
       const prefix = node.quantifier === 'none' ? 'No' : 'Has';
       const relEntity = node.related.relatedEntity;
       const whereSummary = node.where
-        ? this.summarizeNestedWhere(node.where, options, deniedSet, allowedSet)
+        ? this.summarizeNestedWhere(node.where, options)
         : '';
       const label = whereSummary
         ? `${prefix} ${relEntity} (${whereSummary})`
@@ -479,20 +479,24 @@ export class FilterPillAdapter {
 
   private static summarizeNestedWhere(
     where: ExtendedCompositeFilterDescriptor | FilterAstNode,
-    options: FilterPillAdapterOptions | undefined,
-    deniedSet: ReadonlySet<string>,
-    allowedSet: ReadonlySet<string> | null
+    options: FilterPillAdapterOptions | undefined
   ): string {
+    // Nested `where` targets `relatedEntity` fields rather than root `EntityInfo` fields,
+    // so clear root entity metadata and root FLS sets when formatting nested summaries.
+    const nestedOptions: FilterPillAdapterOptions | undefined = options
+      ? { ...options, EntityInfo: undefined }
+      : undefined;
+    const emptyDenied = new Set<string>();
     if (IsExtendedCompositeFilter(where)) {
       const joiner = where.logic.toUpperCase();
       const parts = where.filters
         .map((child, idx) =>
-          this.nodeToPill(child, [idx], { ...options, EntityInfo: undefined }, new Set<string>(), null)?.Label
+          this.nodeToPill(child, [idx], nestedOptions, emptyDenied, null)?.Label
         )
         .filter((s): s is string => Boolean(s));
       return parts.join(` ${joiner} `);
     }
-    const pill = this.nodeToPill(where, [0], { ...options, EntityInfo: undefined }, deniedSet, allowedSet);
+    const pill = this.nodeToPill(where, [0], nestedOptions, emptyDenied, null);
     return pill?.Label ?? '';
   }
 

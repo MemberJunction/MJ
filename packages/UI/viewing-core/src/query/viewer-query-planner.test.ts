@@ -226,6 +226,11 @@ describe('ViewerQueryPlanner', () => {
     });
     expect(compositePlan.PaginationMode).toBe('offset');
     expect(compositePlan.DataParams.AfterKey).toBeUndefined();
+
+    // Fallback 3: non-orderable PK type (varbinary) and multi-column OrderBy
+    const binaryPkEntity = makeEntity({ pkType: 'varbinary' });
+    expect(ViewerQueryPlanner.IsAfterKeyPaginationEligible(binaryPkEntity, 'ID ASC')).toBe(false);
+    expect(ViewerQueryPlanner.IsAfterKeyPaginationEligible(singlePkEntity, 'ID ASC, Name ASC')).toBe(false);
   });
 
   it('memoizes total row count across page and sort changes and invalidates on filter changes', () => {

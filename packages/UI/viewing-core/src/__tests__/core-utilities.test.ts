@@ -65,7 +65,7 @@ describe('Zero framework coupling guard (@memberjunction/viewing-core L0 runtime
 });
 
 describe('ViewTypeRegistryCore', () => {
-  it('filters view type rows using descriptor IsAvailableFor()', () => {
+  it('filters view type rows using descriptor IsAvailableFor() and ignores inactive rows', () => {
     const orders = { Name: 'Orders' } as EntityInfo;
     const rows = [
       { ID: '1', DriverClass: 'Grid', IsActive: true } as unknown as MJViewTypeEntity,
@@ -80,6 +80,29 @@ describe('ViewTypeRegistryCore', () => {
     const available = ViewTypeRegistryCore.ResolveAvailableRows(rows, orders, resolver);
     expect(available).toHaveLength(1);
     expect(available[0].Descriptor.Name).toBe('Grid');
+    expect(ViewTypeRegistryCore.ResolveAvailableRows(rows, null, resolver)).toEqual([]);
+  });
+
+  it('PrepareAvailabilityData deduplicates by DriverClass and isolates failing preload hooks', async () => {
+    let calls = 0;
+    const okDescriptor = new MockViewTypeDescriptor('Grid', null);
+    okDescriptor.EnsureAvailabilityData = async () => {
+      calls++;
+    };
+    const failingDescriptor = new MockViewTypeDescriptor('Broken', null);
+    failingDescriptor.EnsureAvailabilityData = async () => {
+      throw new Error('preload failed');
+    };
+
+    const rows = [
+      { ID: '1', DriverClass: 'Grid', IsActive: true } as unknown as MJViewTypeEntity,
+      { ID: '2', DriverClass: 'Grid', IsActive: true } as unknown as MJViewTypeEntity,
+      { ID: '3', DriverClass: 'Broken', IsActive: true } as unknown as MJViewTypeEntity,
+    ];
+    const resolver = (dc: string) => (dc === 'Grid' ? okDescriptor : failingDescriptor);
+
+    await expect(ViewTypeRegistryCore.PrepareAvailabilityData(rows, resolver)).resolves.toBeUndefined();
+    expect(calls).toBe(1);
   });
 });
 
