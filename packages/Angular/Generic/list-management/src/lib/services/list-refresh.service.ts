@@ -349,7 +349,11 @@ export function ToHistoryEntry(row: AuditRow): ListRefreshHistoryEntry {
 
 /** A view's fingerprinted filter fields as readable text, one field per block. */
 export function DescribeViewDefinition(view: Partial<Record<(typeof VIEW_DEFINITION_FIELDS)[number], unknown>>): string {
-  const includeFilterState = UserViewRequiresRuntimeFilterCompilation(view);
+  // Mirrors runtimeFilterStatePart in approvals.ts, which hashes runtime FilterState
+  // without gating on CustomWhereClause or SmartFilterEnabled.
+  const includeFilterState = UserViewRequiresRuntimeFilterCompilation({
+    FilterState: typeof view.FilterState === 'string' ? view.FilterState : null,
+  });
   return VIEW_DEFINITION_FIELDS
     .map((f) => {
       if (f === 'FilterState' && !includeFilterState) return null;
