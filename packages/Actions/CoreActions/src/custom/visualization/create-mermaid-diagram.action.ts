@@ -141,10 +141,16 @@ export class CreateMermaidDiagramAction extends BaseAction {
             }
 
             // Sanitize SVG (XSS prevention) — the source is model output, so never trust the markup.
+            const svg = SVGUtils.SanitizeSVG(rendered.Svg);
+            params.Params.push({
+                Name: 'SVG',
+                Type: 'Output',
+                Value: svg,
+            });
             return {
                 Success: true,
                 ResultCode: "SUCCESS",
-                Message: SVGUtils.SanitizeSVG(rendered.Svg)
+                Message: `${svg}\n\n<!-- Note: Create Mermaid Diagram returns raw SVG text for server/pipeline/file use and does NOT display anything in the user's chat UI. To show a Mermaid diagram to the user in chat, include a \`\`\`mermaid fenced code block directly in your message (or create an artifact via Create Governed Artifact). -->`
             };
 
         } catch (error) {

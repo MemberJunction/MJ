@@ -2185,18 +2185,27 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
                 Narrow: (acc, next) => narrowSkillMode(acc, next),
             }) ?? 'RequestedOnly';
 
-        // ModelSelectionMode: if leaf owns active prompts use leaf's mode; otherwise inherit from
-        // the nearest prompt-owning ancestor (or root), falling back to category/type default.
+        // ModelSelectionMode: if leaf owns active prompts AND explicitly configured its mode (or is not a
+        // non-instantiable derived instance carrying the untouched SQL default 'Agent Type'), use leaf's mode;
+        // otherwise inherit from the nearest prompt-owning ancestor (or root), falling back to category/type default.
         const activePromptAgentIds = new UUIDSet(
             this._agentPrompts.filter(ap => ap.Status === 'Active').map(ap => ap.AgentID)
         );
         const leafHasOwnPrompts = leaf ? activePromptAgentIds.Has(leaf.ID) : false;
-        const leafModelMode = (nodes.length > 0 ? nodeConfigs[nodes.length - 1]?.execution?.modelSelectionMode : null) ?? leaf?.ModelSelectionMode;
+        const leafExplicitModelMode = nodes.length > 0 ? nodeConfigs[nodes.length - 1]?.execution?.modelSelectionMode : null;
+        const leafIsNonInstantiableDerived =
+            Boolean(leaf?.BaseAgentID) && (leaf?.InstantiationMode ?? 'None') === 'None';
+        const leafHasUntouchedDefaultModelMode =
+            leafExplicitModelMode == null && leafIsNonInstantiableDerived && leaf?.ModelSelectionMode === 'Agent Type';
+        const leafModelMode = leafExplicitModelMode ?? leaf?.ModelSelectionMode;
         let effectiveModelSelectionMode: MJAIAgentEntity['ModelSelectionMode'] =
             leafModelMode ?? defaultsLayer.execution?.modelSelectionMode ?? 'Agent Type';
-        if (!leafHasOwnPrompts && nodes.length > 1) {
+        if ((!leafHasOwnPrompts || leafHasUntouchedDefaultModelMode) && nodes.length > 1) {
             for (let i = nodes.length - 1; i >= 0; i--) {
                 const candidate = nodes[i];
+                if (i === nodes.length - 1 && leafHasUntouchedDefaultModelMode) {
+                    continue;
+                }
                 if (activePromptAgentIds.Has(candidate.ID)) {
                     effectiveModelSelectionMode =
                         nodeConfigs[i]?.execution?.modelSelectionMode ??
@@ -5121,18 +5130,19 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
      * // Fall back to null-config models if no match in chain
      */
     public GetConfigurationChain(configurationId: string): MJAIConfigurationEntity[] {
+        const cacheKey = NormalizeUUID(configurationId);
         // Check cache first
-        if (this._configurationChainCache.has(configurationId)) {
-            return this._configurationChainCache.get(configurationId)!;
+        if (this._configurationChainCache.has(cacheKey)) {
+            return this._configurationChainCache.get(cacheKey)!;
         }
 
         const chain: MJAIConfigurationEntity[] = [];
-        const visitedIds = new Set<string>();
+        const visitedIds = new UUIDSet();
         let currentId: string | null = configurationId;
 
         while (currentId) {
             // Cycle detection
-            if (visitedIds.has(currentId)) {
+            if (visitedIds.Has(currentId)) {
                 const chainNames = chain.map(c => c.Name).join(' -> ');
                 throw new Error(
                     `Circular reference detected in AI Configuration hierarchy. ` +
@@ -5144,13 +5154,13 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
             const config = this._configurations.find(c => UUIDsEqual(c.ID, currentId));
             if (!config) break;
 
-            visitedIds.add(currentId);
+            visitedIds.Add(currentId);
             chain.push(config);
             currentId = config.ParentID; // Will be null for root configs
         }
 
         // Cache the result
-        this._configurationChainCache.set(configurationId, chain);
+        this._configurationChainCache.set(cacheKey, chain);
 
         return chain;
     }

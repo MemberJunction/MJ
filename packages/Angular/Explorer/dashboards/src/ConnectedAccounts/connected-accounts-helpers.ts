@@ -78,6 +78,8 @@ export interface ConnectedAccountTypeCatalogItem {
     EnabledForOrg: boolean;
     Configured: boolean;
     Available: boolean;
+    /** True when live server availability was fetched from `/oauth/connected-accounts/providers`; false on metadata-only fallback. */
+    ServerAvailabilityKnown?: boolean;
     FieldSchema: ConnectedAccountFieldSchema | null;
     DefaultScopes?: readonly string[];
     AvailableScopes: readonly ConnectedAccountScopeOption[];
@@ -704,6 +706,7 @@ export function MergeConnectedAccountTypeCatalog(
             EnabledForOrg: enabledForOrg,
             Configured: configured,
             Available: server?.available ?? (enabledForOrg && configured),
+            ServerAvailabilityKnown: Boolean(server),
             FieldSchema: fieldSchema,
             DefaultScopes: defaultScopes,
             AvailableScopes: availableScopes,

@@ -407,7 +407,8 @@ ${this.trimStatementTerminator(selectSQL)}`;
                 additionalFieldList = '';
                 additionalValueList = '';
                 outputCode = '';
-                selectInsertedRecord = this.buildCRUDReturnSelect(entity, `[${firstKey.Name}] = (SELECT [${firstKey.Name}] FROM @InsertedRow)`);
+                selectInsertedRecord = `DECLARE @__mj_InsertedID UNIQUEIDENTIFIER = (SELECT TOP (1) [${firstKey.Name}] FROM @InsertedRow);\n    ` +
+                    this.buildCRUDReturnSelect(entity, `[${firstKey.Name}] = @__mj_InsertedID`);
             } else {
                 // UUID without DB default: generate via ISNULL(@PK, NEWID()).
                 // PK is added via additionalFieldList; no leading comma — the
@@ -1734,6 +1735,20 @@ GO
 FROM sys.procedures p
 INNER JOIN sys.schemas s ON s.schema_id = p.schema_id
 WHERE s.name IN (${inList})`;
+    }
+
+    /** @inheritdoc */
+    public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
+        if (schemas.length === 0) return '';
+        const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
+        return `SELECT s.name AS schema_name, t.name AS table_name, i.name AS index_name
+FROM sys.indexes i
+INNER JOIN sys.tables t ON t.object_id = i.object_id
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+WHERE i.type > 0
+  AND i.is_hypothetical = 0
+  AND i.name IS NOT NULL
+  AND s.name IN (${inList})`;
     }
 
     /** @inheritdoc */

@@ -683,7 +683,16 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
     const referencedColumns: RLSFilterReferencedColumn[] = [];
     const baseTableColsUsedSet = new Set<string>();
     const requiredParentJoinsSet = new Set<string>();
-    const indexCandidates = new Map<string, { SchemaName: string; TableName: string; Columns: Set<string>; Reasons: Set<string> }>();
+    const indexCandidates = new Map<
+        string,
+        {
+            SchemaName: string;
+            TableName: string;
+            Columns: Set<string>;
+            HighPriorityColumns: Set<string>;
+            Reasons: Set<string>;
+        }
+    >();
 
     const baseColMap = new Map<string, string>();
     const viewOnlyColMap = new Map<string, string>();
@@ -894,7 +903,7 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                 TargetScope: 'SubqueryObject',
             });
 
-            if (colRef.Clause === 'Where' || colRef.Clause === 'Join') {
+            if (colRef.Clause === 'Where' || colRef.Clause === 'Join' || colRef.Clause === 'Select') {
                 const targetTable = resolveSubqueryTableForColumn(colRef, catalogIndex, defaultSchema);
                 if (targetTable) {
                     addIndexCandidate(
@@ -902,7 +911,10 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
                         targetTable.SchemaName,
                         targetTable.TableName,
                         colName,
-                        'Subquery filter/join column in RLS predicate'
+                        colRef.Clause === 'Select'
+                            ? 'Subquery semi-join projected key in RLS predicate'
+                            : 'Subquery filter/join column in RLS predicate',
+                        colRef.Clause === 'Select'
                     );
                 }
             }
@@ -941,10 +953,15 @@ export function ClassifyRowLevelSecurityFilterForPlatform(
         }
     }
 
-    // 7. Build deterministic RequiredIndexes list (exclude trivial standalone PK 'ID' columns).
+    // 7. Build deterministic RequiredIndexes list ordered by selectivity/join priority
+    //    (semi-join / lookup keys first, equality discriminators next, low-selectivity flags last;
+    //    exclude trivial standalone PK 'ID' columns).
     const requiredIndexes: RLSFilterRequiredIndex[] = [];
     for (const entry of indexCandidates.values()) {
-        const nonPkCols = [...entry.Columns].filter(c => c.toLowerCase() !== 'id').sort((a, b) => a.localeCompare(b));
+        const nonPkCols = OrderRLSIndexColumnsBySelectivity(
+            [...entry.Columns].filter(c => c.toLowerCase() !== 'id'),
+            entry.HighPriorityColumns
+        );
         if (nonPkCols.length > 0) {
             requiredIndexes.push({
                 SchemaName: entry.SchemaName,
@@ -2306,20 +2323,148 @@ function resolveSubqueryTableForColumn(
     return null;
 }
 
+const LOW_SELECTIVITY_INDEX_COLUMNS = new Set<string>([
+    'canread',
+    'canupdate',
+    'candelete',
+    'canshare',
+    'canview',
+    'canrun',
+    'canedit',
+    'caninstantiate',
+    'isactive',
+    'isarchived',
+    'ispinned',
+    'isresolved',
+    'inherituphierarchy',
+    'propagatestolinked',
+    'viahierarchy',
+    'maxvisibilitytier',
+    '__mj_deletedat',
+    'expiresat',
+    'startsharingat',
+    'endsharingat',
+    'depth',
+]);
+
+const CORRELATED_LOOKUP_PRIORITY_COLUMNS = new Set<string>([
+    'targetlogid',
+    'fileid',
+    'recorduuid',
+    'recordkey',
+    'externalid',
+    'conversationid',
+    'conversationdetailid',
+    'artifactid',
+    'artifactversionid',
+    'userid',
+    'owneruserid',
+    'entityid',
+    'linkedentityid',
+    'linkedrecorduuid',
+    'delegateentityid',
+    'delegaterecorduuid',
+    'agentrunid',
+    'agentsessionid',
+    'agentchannelid',
+    'notetakersessionid',
+    'transcriptid',
+    'collectionid',
+    'projectid',
+    'graphid',
+    'evaluationid',
+]);
+
+const EQUALITY_DISCRIMINATOR_COLUMNS = new Set<string>([
+    'steptype',
+    'principaltype',
+    'principalid',
+    'status',
+    'scope',
+    'type',
+    'anchortype',
+    'inheritancescope',
+    'permissionlevel',
+    'source',
+    'sourcekind',
+    'visibilityscope',
+]);
+
+function classifyRLSIndexColumnPriority(
+    columnName: string,
+    highPriorityCols?: ReadonlySet<string>
+): number {
+    const lower = columnName.toLowerCase();
+    if (highPriorityCols?.has(lower)) {
+        return 0;
+    }
+    if (LOW_SELECTIVITY_INDEX_COLUMNS.has(lower) || lower.startsWith('can') || lower.startsWith('is')) {
+        return 4;
+    }
+    if (CORRELATED_LOOKUP_PRIORITY_COLUMNS.has(lower)) {
+        return 1;
+    }
+    if (lower.endsWith('uuid') || lower.endsWith('id') || lower.endsWith('key')) {
+        return 2;
+    }
+    if (EQUALITY_DISCRIMINATOR_COLUMNS.has(lower)) {
+        return 3;
+    }
+    return 3;
+}
+
+/**
+ * Orders candidate RLS index columns by selectivity and join-lookup priority rather than
+ * alphabetically: correlated/projected semi-join keys first, high-selectivity FK/UUID keys next,
+ * equality discriminators after, and low-selectivity boolean/flag/soft-delete columns last.
+ */
+export function OrderRLSIndexColumnsBySelectivity(
+    columns: readonly string[],
+    highPriorityCols?: ReadonlySet<string>
+): string[] {
+    return [...columns].sort((a, b) => {
+        const pa = classifyRLSIndexColumnPriority(a, highPriorityCols);
+        const pb = classifyRLSIndexColumnPriority(b, highPriorityCols);
+        if (pa !== pb) {
+            return pa - pb;
+        }
+        return a.localeCompare(b);
+    });
+}
+
 function addIndexCandidate(
-    map: Map<string, { SchemaName: string; TableName: string; Columns: Set<string>; Reasons: Set<string> }>,
+    map: Map<
+        string,
+        {
+            SchemaName: string;
+            TableName: string;
+            Columns: Set<string>;
+            HighPriorityColumns: Set<string>;
+            Reasons: Set<string>;
+        }
+    >,
     schemaName: string,
     tableName: string,
     columnName: string,
-    reason: string
+    reason: string,
+    isHighPriority = false
 ): void {
     const key = `${schemaName.toLowerCase()}.${tableName.toLowerCase()}`;
     let entry = map.get(key);
     if (!entry) {
-        entry = { SchemaName: schemaName, TableName: tableName, Columns: new Set<string>(), Reasons: new Set<string>() };
+        entry = {
+            SchemaName: schemaName,
+            TableName: tableName,
+            Columns: new Set<string>(),
+            HighPriorityColumns: new Set<string>(),
+            Reasons: new Set<string>(),
+        };
         map.set(key, entry);
     }
     entry.Columns.add(columnName);
+    if (isHighPriority) {
+        entry.HighPriorityColumns.add(columnName.toLowerCase());
+    }
     entry.Reasons.add(reason);
 }
 

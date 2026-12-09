@@ -5,6 +5,7 @@ import type { NativeToolBinding } from '../native-tools/control-tools';
 import { BuildNativeToolSet } from '../native-tools/control-tools';
 import { BuildActionToolSet } from '../native-tools/action-tool-builder';
 import { BuildFrameworkTools, type FrameworkToolAvailability, type FrameworkToolHost } from '../native-tools/framework-tools';
+import { ScratchpadManager } from '../ScratchpadManager';
 import { BuildEmitUICommandsTool, BuildLoopControlTools, type LoopControlToolAvailability } from '../native-tools/loop-control-tools';
 import { DEFAULT_NATIVE_CONTROL_CONFIG } from '../native-tools/native-control-config';
 import { RecordToolCallingDecision, type ToolCallingMode } from '@memberjunction/ai-prompts';
@@ -1272,5 +1273,160 @@ describe('Native step-transition tool reconciliation & queued UI commands', () =
         expect(guardrailBlocks.find((b) => b.toolCallId === 'c_act_g')).toMatchObject({ isError: true, content: 'Not executed. Max iterations exceeded' });
         guardrailCtx.ActionsHelper.ReconcileUnansweredToolCalls(guardrailCtx, guardrailParams);
         expect(guardrailParams.conversationMessages).toHaveLength(2);
+    });
+});
+
+describe('LoopAgentType — strict mode allows zero-turn inline writes alongside ask_user and complete_task', () => {
+    const bindingsMap = unifiedBindings();
+
+    it('allows emit_ui_commands, scratchpad_write, and memory_write alongside ask_user in strict mode', () => {
+        const step = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'scratchpad_write', arguments: { taskList: { upsert: [{ id: 't1', title: 'Draft query', status: 'completed' }] } } },
+                    { name: 'memory_write', arguments: { note: 'User prefers weekly breakdowns.', type: 'Preference' } },
+                    { name: 'emit_ui_commands', arguments: { actionableCommands: [{ type: 'open:resource', label: 'Open', entityName: 'Queries', resourceId: 'q1' }] } },
+                    { name: 'ask_user', arguments: { message: 'Should I save this query?' } },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            false,
+            enabledLoopParams()
+        );
+        expect(step).toMatchObject({ step: 'Chat', terminate: true, message: 'Should I save this query?' });
+        expect(step?.agentToolCalls?.map((c) => c.toolName)).toEqual(['scratchpad_write', 'memory_write', 'emit_ui_commands']);
+    });
+
+    it('allows scratchpad_write, memory_write, and emit_ui_commands alongside complete_task in strict mode', () => {
+        const step = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'scratchpad_write', arguments: { taskList: { upsert: [{ id: 't1', title: 'Finish', status: 'completed' }] } } },
+                    { name: 'memory_write', arguments: { note: 'User prefers concise tables.', type: 'Preference' } },
+                    { name: 'emit_ui_commands', arguments: { automaticCommands: [{ type: 'notification', message: 'Done', severity: 'success' }] } },
+                    { name: 'complete_task', arguments: { message: 'All done.' } },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            false,
+            enabledLoopParams()
+        );
+        expect(step).toMatchObject({ step: 'Success', terminate: true, message: 'All done.' });
+        expect(step?.agentToolCalls?.map((c) => c.toolName)).toEqual(['scratchpad_write', 'memory_write', 'emit_ui_commands']);
+    });
+
+    it.each(['artifact_tool', 'conversation_tool', 'ask_decisions', 'run_ad_hoc_query', 'delegate_to_research_specialist', 'run_foreach', 'payload_change_request'])(
+        'still rejects %s alongside ask_user and complete_task in strict mode',
+        (otherTool) => {
+            const withAsk = new Probe().Call(
+                resultWith(
+                    [
+                        { name: otherTool, arguments: {} },
+                        { name: 'ask_user', arguments: { message: 'Confirm?' } },
+                    ],
+                    'NativeImplicit'
+                ),
+                bindingsMap,
+                false,
+                enabledLoopParams()
+            );
+            expect(withAsk?.step).toBe('Retry');
+            expect(withAsk?.errorMessage).toMatch(/ask_user must be the only call/);
+            expect(withAsk?.agentToolCalls).toBeUndefined();
+
+            const withComplete = new Probe().Call(
+                resultWith(
+                    [
+                        { name: otherTool, arguments: {} },
+                        { name: 'complete_task', arguments: { message: 'Done.' } },
+                    ],
+                    'NativeImplicit'
+                ),
+                bindingsMap,
+                false,
+                enabledLoopParams()
+            );
+            expect(withComplete?.step).toBe('Retry');
+            expect(withComplete?.errorMessage).toMatch(/complete_task must be the only call/);
+            expect(withComplete?.agentToolCalls).toBeUndefined();
+        }
+    );
+
+    it('does not attach inline writes when ask_user validation fails', () => {
+        const step = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'emit_ui_commands', arguments: { automaticCommands: [{ type: 'notification', message: 'x', severity: 'info' }] } },
+                    { name: 'ask_user', arguments: {} },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            false,
+            enabledLoopParams()
+        );
+        expect(step?.step).toBe('Retry');
+        expect(step?.agentToolCalls).toBeUndefined();
+    });
+
+    it('executes scratchpad_write taskList.upsert status-only updates against ScratchpadManager cleanly', async () => {
+        const scratchpad = new ScratchpadManager();
+        const host: FrameworkToolHost = {
+            ApplyScratchpad: (changes) => {
+                scratchpad.ApplyScratchpadChanges(changes);
+                return `Scratchpad updated. ${scratchpad.GetTaskSummary()}`;
+            },
+            GetScratchpadTasks: () => scratchpad.GetTasks(),
+            WriteMemory: async () => ({ Content: 'created', IsError: false }),
+            RunArtifactTool: async () => ({ Content: 'ok', IsError: false }),
+            RunConversationTool: async () => ({ Content: 'ok', IsError: false }),
+            RunDecisions: async () => ({ Content: '[]', IsError: false }),
+        };
+        const scratchpadTool = BuildFrameworkTools(host, allFrameworkAvailability).find(
+            (t) => t.Name === 'scratchpad_write'
+        )!;
+        const toolCtx = { CurrentPayload: {} } as never;
+
+        // Seed task t1
+        expect(
+            (
+                await scratchpadTool.Execute(
+                    { taskList: { upsert: [{ id: 't1', title: 'Gather telemetry', status: 'in_progress' }] } },
+                    toolCtx
+                )
+            ).IsError
+        ).toBe(false);
+
+        // (a) Status-only update with notes preserves original title
+        const updated = await scratchpadTool.Execute(
+            { taskList: { upsert: [{ id: 't1', status: 'completed', notes: 'Collected 14 metrics' }] } },
+            toolCtx
+        );
+        expect(updated.IsError).toBe(false);
+        expect(scratchpad.GetTasks()).toEqual([
+            { id: 't1', title: 'Gather telemetry', status: 'completed', notes: 'Collected 14 metrics' },
+        ]);
+
+        // (b) Brand-new task omitting title derives fallback title from notes
+        const derived = await scratchpadTool.Execute(
+            { taskList: { upsert: [{ id: 't2', status: 'pending', notes: 'Verify downstream alert thresholds' }] } },
+            toolCtx
+        );
+        expect(derived.IsError).toBe(false);
+        expect(scratchpad.GetTasks().find((t) => t.id === 't2')).toEqual({
+            id: 't2',
+            title: 'Verify downstream alert thresholds',
+            status: 'pending',
+            notes: 'Verify downstream alert thresholds',
+        });
+
+        // (c) Brand-new task missing both title and notes fails validation cleanly
+        const rejected = await scratchpadTool.Execute(
+            { taskList: { upsert: [{ id: 't3', status: 'pending' }] } },
+            toolCtx
+        );
+        expect(rejected.IsError).toBe(true);
     });
 });
