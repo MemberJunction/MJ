@@ -1,0 +1,1 @@
+-- PG-EMPTY-BY-DESIGN: PostgreSQL V202612091815__v6.3.x__Meeting_Provider_Accounts.pg.sql already recreated "__mj"."spCreateMeetingProvider" with its exact cdp_Developer EXECUTE grant; only the SQL Server migration dropped spCreateMeetingProvider without recreating it.
