@@ -3,7 +3,7 @@ import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
 import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
-import { EntitySaveReturnMode } from "./entityConfiguration";
+import { EntitySaveReturnMode, IsDatestampsOnlyReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
 import { CompositeKey } from "./compositeKey";
@@ -2582,7 +2582,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     // (before awaiting ExecuteSQL). If the caller mutates the entity in memory while an async
                     // save is in flight (e.g. BaseEntitySaveQueue pipelining an INSERT + UPDATE), merging
                     // post-await entity.GetAll() would falsely mark those in-flight mutations as clean/saved.
-                    const snapshot: Record<string, unknown> | undefined = effectiveReturnMode === 'datestamps_only'
+                    const snapshot: Record<string, unknown> | undefined = IsDatestampsOnlyReturnMode(effectiveReturnMode, bNewRecord)
                         ? (entity.GetAll() as Record<string, unknown>)
                         : undefined;
                     if (snapshot && bNewRecord) {

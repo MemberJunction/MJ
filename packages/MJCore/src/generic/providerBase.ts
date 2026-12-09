@@ -2,7 +2,7 @@ import { BaseEntity, BaseEntityEvent } from "./baseEntity";
 import { IsTransportError } from './transportError';
 import { EntityDependency, EntityDocumentTypeInfo, EntityFieldTSType, EntityIndexInfo, EntityInfo, EntityPermissionType, FieldSecurityDenialMessage, FieldSecurityError, RecordDependency, RecordMergeRequest, RecordMergeResult } from "./entityInfo";
 import { GetEffectiveAlternateBaseViewName, IsExplicitBaseViewOverride } from "./alternateBaseViews";
-import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
+import { IEntityDataProvider, IMetadataProvider, MetadataSweepResult, ProviderConfigDataBase, MetadataInfo, ILocalStorageProvider, IFileSystemProvider, DatasetResultType, DatasetItemResultType, DatasetStatusResultType, DatasetItemFilterType, EntityRecordNameInput, EntityRecordNameResult, ProviderType, PotentialDuplicateRequest, PotentialDuplicateResponse, EntityMergeOptions, GetEntityObjectOptions, GetRecordDependenciesOptions, AllMetadata, IRunViewProvider, RunViewResult, IRunQueryProvider, RunQueryResult, RunViewWithCacheCheckParams, RunViewsWithCacheCheckResponse, RunViewCacheStatus, RunViewWithCacheCheckResult, FullTextSearchParams, FullTextSearchResult, FullTextSearchResultItem, SearchEntityParams, SearchEntitiesOptions, EntitySearchResult, IRemoteOperationProvider, RemoteOpInvokeOptions, RemoteOpResult } from "./interfaces";
 import { RecordChangeFieldSecurityProjector } from "./recordChangeFieldSecurity";
 import { ComputeRRF, ScoredCandidate } from "./scoring/ReciprocalRankFusion";
 import { RunQueryParams } from "./runQuery";
@@ -8476,6 +8476,29 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param forceRefresh When true, bypasses all caching and fetches fresh data from the database
      */
     public abstract GetDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[], contextUser?: UserInfo, providerToUse?: IMetadataProvider, forceRefresh?: boolean): Promise<DatasetResultType>;
+
+    /**
+     * Fetches only the specified `itemCodes` of a dataset. Subclasses (`GenericDatabaseProvider`,
+     * `GraphQLDataProvider`) override this to query/transfer only the requested items; the default
+     * implementation falls back to `GetDatasetByName` and filters the returned items.
+     */
+    public async GetDatasetItemsByCode(
+        datasetName: string,
+        itemCodes: string[],
+        itemFilters?: DatasetItemFilterType[],
+        contextUser?: UserInfo,
+        providerToUse?: IMetadataProvider,
+    ): Promise<DatasetResultType> {
+        const full = await this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse);
+        if (!full?.Success || !Array.isArray(full.Results) || !itemCodes || itemCodes.length === 0) {
+            return full;
+        }
+        const wanted = new Set(itemCodes.map((c) => c.trim().toLowerCase()));
+        return {
+            ...full,
+            Results: full.Results.filter((item) => wanted.has((item.Code ?? '').trim().toLowerCase())),
+        };
+    }
     /**
      * Retrieves the date status information for a dataset and all its items from the server. This method will match the datasetName and itemFilters to the server's dataset and item filters to determine a match
      * @param datasetName 
@@ -8548,6 +8571,32 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     return cachedDataset;
                 }
             }
+
+            // Warm-stale delta sync: when only a subset of dataset items changed since our cached
+            // copy, fetch ONLY those stale item codes via GetDatasetItemsByCode and merge them into
+            // the cached dataset instead of downloading the entire dataset wholesale.
+            if (
+                status?.Success &&
+                Array.isArray(status.EntityUpdateDates) &&
+                status.EntityUpdateDates.length > 1 &&
+                Array.isArray(cachedDataset.Results) &&
+                cachedDataset.Results.length > 0 &&
+                this.supportsNativeDatasetItemDelta()
+            ) {
+                const staleCodes = this.findStaleDatasetItemCodes(cachedDataset, status, localDate);
+                if (staleCodes.length > 0 && staleCodes.length < status.EntityUpdateDates.length) {
+                    try {
+                        const delta = await this.GetDatasetItemsByCode(datasetName, staleCodes, itemFilters, contextUser, providerToUse);
+                        if (delta?.Success && Array.isArray(delta.Results)) {
+                            const merged = this.mergeDatasetItemDelta(cachedDataset, delta, status);
+                            await this.CacheDataset(datasetName, itemFilters, merged);
+                            return merged;
+                        }
+                    } catch {
+                        // Fall through to full GetDatasetByName (e.g. older server without GetDatasetItemsByCode)
+                    }
+                }
+            }
         }
 
         // Cold path or stale: fetch from server and cache only when the load succeeded.
@@ -8556,6 +8605,102 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             await this.CacheDataset(datasetName, itemFilters, dataset);
         }
         return dataset;
+    }
+
+    /**
+     * Subclasses that implement true item-filtered transport (such as `GraphQLDataProvider` and
+     * `GenericDatabaseProvider`) return `true` so `GetAndCacheDatasetByName` uses delta sync
+     * when warm-stale instead of falling back to a full `GetDatasetByName` download.
+     */
+    protected supportsNativeDatasetItemDelta(): boolean {
+        return false;
+    }
+
+    private findStaleDatasetItemCodes(
+        cachedDataset: DatasetResultType,
+        status: DatasetStatusResultType,
+        localDate: Date,
+    ): string[] {
+        const cachedByCode = new Map<string, DatasetItemResultType>();
+        const cachedByEntityId = IndexByUUID(
+            cachedDataset.Results.filter((r) => Boolean(r?.EntityID)),
+            (r) => r.EntityID,
+        );
+        const cachedByEntityName = new Map<string, DatasetItemResultType>();
+        for (const item of cachedDataset.Results) {
+            if (item?.Code) {
+                cachedByCode.set(item.Code.trim().toLowerCase(), item);
+            }
+            if (item?.EntityName) {
+                cachedByEntityName.set(item.EntityName.trim().toLowerCase(), item);
+            }
+        }
+
+        const staleCodes: string[] = [];
+        for (const statusEntry of status.EntityUpdateDates ?? []) {
+            const matchedCached =
+                (statusEntry.EntityID ? cachedByEntityId.Get(statusEntry.EntityID) : undefined) ??
+                (statusEntry.EntityName ? cachedByEntityName.get(statusEntry.EntityName.trim().toLowerCase()) : undefined);
+            const code = matchedCached?.Code;
+            if (!code) {
+                // Status entry is not yet in cached results — cannot delta-fetch without its item code; trigger full fetch.
+                return (status.EntityUpdateDates ?? []).map((_, idx) => `__unknown_${idx}`);
+            }
+            const cachedItem = cachedByCode.get(code.trim().toLowerCase());
+            if (!cachedItem) {
+                staleCodes.push(code);
+                continue;
+            }
+            const cachedCount = Array.isArray(cachedItem.Results) ? cachedItem.Results.length : -1;
+            if (typeof statusEntry.RowCount === 'number' && cachedCount !== statusEntry.RowCount) {
+                staleCodes.push(code);
+                continue;
+            }
+            const serverItemDate = this.validDatasetDate(statusEntry.UpdateDate);
+            const cachedItemDate = this.validDatasetDate(cachedItem.LatestUpdateDate) ?? localDate;
+            if (serverItemDate && serverItemDate.getTime() > cachedItemDate.getTime()) {
+                staleCodes.push(code);
+            }
+        }
+        return staleCodes;
+    }
+
+    private mergeDatasetItemDelta(
+        cachedDataset: DatasetResultType,
+        delta: DatasetResultType,
+        status: DatasetStatusResultType,
+    ): DatasetResultType {
+        const deltaByCode = new Map<string, DatasetItemResultType>();
+        for (const item of delta.Results) {
+            if (item?.Code) {
+                deltaByCode.set(item.Code.trim().toLowerCase(), item);
+            }
+        }
+        const mergedResults: DatasetItemResultType[] = [];
+        const seen = new Set<string>();
+        for (const existing of cachedDataset.Results) {
+            const key = (existing.Code ?? '').trim().toLowerCase();
+            if (!key) {
+                continue;
+            }
+            seen.add(key);
+            mergedResults.push(deltaByCode.get(key) ?? existing);
+        }
+        for (const item of delta.Results) {
+            const key = (item.Code ?? '').trim().toLowerCase();
+            if (key && !seen.has(key)) {
+                seen.add(key);
+                mergedResults.push(item);
+            }
+        }
+        return {
+            DatasetID: delta.DatasetID || cachedDataset.DatasetID,
+            DatasetName: delta.DatasetName || cachedDataset.DatasetName,
+            Success: true,
+            Status: 'Success',
+            LatestUpdateDate: this.validDatasetDate(status.LatestUpdateDate) ?? delta.LatestUpdateDate ?? cachedDataset.LatestUpdateDate,
+            Results: mergedResults,
+        };
     }
 
 

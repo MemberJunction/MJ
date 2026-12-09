@@ -4055,10 +4055,14 @@ export class EntityInfo extends BaseInfo {
     /**
      * Controls which columns a save operation (`spCreate` / `spUpdate`) returns from the database
      * for this entity. Defaults to `'full'` when `Configuration.SaveReturnMode` is omitted or not
-     * `'datestamps_only'`.
+     * `'datestamps_only'` / `'datestamps_only_on_update'`.
      */
     get SaveReturnMode(): EntitySaveReturnMode {
-        return this.ConfigurationObject?.SaveReturnMode === 'datestamps_only' ? 'datestamps_only' : 'full';
+        const mode = this.ConfigurationObject?.SaveReturnMode;
+        if (mode === 'datestamps_only' || mode === 'datestamps_only_on_update') {
+            return mode;
+        }
+        return 'full';
     }
 
     /**

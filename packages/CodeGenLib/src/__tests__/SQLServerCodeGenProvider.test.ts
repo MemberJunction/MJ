@@ -166,6 +166,23 @@ describe('SQLServerCodeGenProvider — composite primary keys are never truncate
             expect(updateSQL).toContain('SELECT TOP 0 * FROM [dbo].[vwTestEntities] WHERE 1=0');
             expect(updateSQL).toContain('[dbo].[vwTestEntities]');
         });
+
+        it('emits full BaseView in spCreate and datestamps_only BaseTable in spUpdate when SaveReturnMode is datestamps_only_on_update', () => {
+            const entity = createEntity(
+                { Configuration: JSON.stringify({ SaveReturnMode: 'datestamps_only_on_update' }) },
+                datestampFields,
+            );
+            const createSQL = provider.generateCRUDCreate(entity);
+            const updateSQL = provider.generateCRUDUpdate(entity);
+
+            // Create still hydrates virtual joined fields from BaseView
+            expect(createSQL).toContain('SELECT * FROM [dbo].[vwTestEntities] WHERE [ID] = @__mj_InsertedID');
+
+            // Update skips BaseView JOINs and returns PK + datestamps directly from BaseTable
+            expect(updateSQL).toContain('SELECT TOP 0 [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [dbo].[TestEntity] WHERE 1=0');
+            expect(updateSQL).toContain('SELECT [ID], [__mj_CreatedAt], [__mj_UpdatedAt] FROM [dbo].[TestEntity] WHERE [ID] = @ID');
+            expect(updateSQL).not.toContain('vwTestEntities');
+        });
     });
 });
 

@@ -17,7 +17,14 @@ When creating or editing metadata JSON files, **NEVER** include the following fi
 
 The `sync` blocks will be automatically added/updated when `mj sync push` runs.
 
-### 1b. Release-Time Metadata Sync — NO Per-PR Metadata_Sync Migrations
+### 1b. Declarative Metadata Over SQL Migrations — NO Per-PR Metadata_Sync Migrations
+**Prefer declarative `metadata/*.json` for almost all metadata inserts and updates** — including updating rows that were originally created by migrations or CodeGen (by targeting them with an `@lookup` `primaryKey`, such as disabling a generated schema application or updating `EntityField` properties).
+
+- **Why declarative JSON is the preferred route:**
+  1. `metadata/*.json` is the **persistent, human-readable "current state" in git** — you always know the exact latest desired state at a glance and can tweak it in one place instead of piecing together append-only SQL migration history.
+  2. Our release pipeline has the build engineer generate **one consolidated SQL Server + PostgreSQL metadata-sync migration** per release via `mj sync push` — zero per-PR metadata migrations and zero SQL/PG drift.
+- **The only exception (when SQL in a migration IS appropriate):** Put a metadata/seed row directly in a SQL migration **only when that migration itself requires the row to already exist** before the release-time metadata sync runs — for example, a seed/lookup row needed to satisfy a foreign key (`FK`) constraint or backfill inside the same migration.
+
 **Installs receive metadata only through migrations, and individual PRs never ship metadata migration SQL** (so reviewers should not flag its absence). The model, where each package's recipe lives (core: [`DEPLOYMENT.md`](../DEPLOYMENT.md) Step 3), and how to diagnose rows missing after a fresh install: [Release Metadata Migrations](../guides/RELEASE_METADATA_MIGRATIONS_GUIDE.md).
 
 **Do NOT hand-author `*__Metadata_Sync.sql` migrations for metadata changes** (new AI models, prompts, agents, etc.). The release workflow is:

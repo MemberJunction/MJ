@@ -13,13 +13,19 @@ import { provideHttpClient, withInterceptorsFromDi } from '@angular/common/http'
 //***********************************************************
 import {
   MJExplorerModulesBundle,
+  RegisterCoreFormsLazyChunk,
   SharedService
 } from '@memberjunction/ng-explorer-modules';
 import { AuthServicesModule, RedirectComponent, MJAuthBase } from '@memberjunction/ng-auth-services';
 import { MJExplorerAppModule } from '@memberjunction/ng-explorer-app';
 
 // Lazy loading infrastructure
-import { LazyModuleRegistry, LAZY_FEATURE_CONFIG, LIVEKIT_LAZY_FEATURE_CONFIG } from '@memberjunction/ng-explorer-core';
+import {
+  LazyModuleRegistry,
+  LAZY_FEATURE_CONFIG,
+  CONVERSATIONS_LAZY_FEATURE_CONFIG,
+  LIVEKIT_LAZY_FEATURE_CONFIG
+} from '@memberjunction/ng-explorer-core';
 
 // Import lite class registrations manifest (excludes lazy-loaded dashboard and settings packages)
 import {CLASS_REGISTRATIONS} from '@memberjunction/ng-bootstrap-lite';
@@ -97,7 +103,12 @@ export function initializeAuth(authService: MJAuthBase): () => Promise<void> {
     {
       provide: APP_INITIALIZER,
       useFactory: (lazyRegistry: LazyModuleRegistry) => () => {
-        lazyRegistry.RegisterBulk({ ...LAZY_FEATURE_CONFIG, ...LIVEKIT_LAZY_FEATURE_CONFIG });
+        lazyRegistry.RegisterBulk({
+          ...LAZY_FEATURE_CONFIG,
+          ...CONVERSATIONS_LAZY_FEATURE_CONFIG,
+          ...LIVEKIT_LAZY_FEATURE_CONFIG,
+        });
+        RegisterCoreFormsLazyChunk(lazyRegistry);
         lazyRegistry.WireToClassFactory();
       },
       deps: [LazyModuleRegistry],

@@ -6,13 +6,57 @@
   </mj-page-header>
   <mj-page-body [Padding]="false" [Flex]="true">
     <div class="notetaker-resource-host">
-      <mj-notetaker-studio
-        [Provider]="ProviderToUse"
-        [SelectedSessionID]="SelectedSessionID"
-        (SessionSelected)="OnSessionSelected($event)"
-        (ArtifactOpenRequested)="OnArtifactOpenRequested($event)"
-        (StudioStateChanged)="OnStudioStateChanged($event)">
-      </mj-notetaker-studio>
+      @if (IsNotetakerEnabledByOrg) {
+        <mj-notetaker-studio
+          [Provider]="ProviderToUse"
+          [SelectedSessionID]="SelectedSessionID"
+          (SessionSelected)="OnSessionSelected($event)"
+          (ArtifactOpenRequested)="OnArtifactOpenRequested($event)"
+          (StudioStateChanged)="OnStudioStateChanged($event)"
+          (RecordingStateChanged)="OnRecordingStateChanged($event)"
+          (OpenEntityRecord)="OnOpenEntityRecord($event)"
+          (OpenApp)="OnOpenApp($event)"
+          (OpenUrl)="OnOpenUrl($event)"
+          (RunProposedAction)="OnRunProposedAction($event)">
+        </mj-notetaker-studio>
+      } @else {
+        <div class="notetaker-org-disabled-banner" role="status" aria-live="polite">
+          <div class="notetaker-org-disabled-card">
+            <i class="fa-solid fa-ban notetaker-org-disabled-icon" aria-hidden="true"></i>
+            <h2 class="notetaker-org-disabled-title">Notetaker Is Disabled</h2>
+            <p class="notetaker-org-disabled-copy">
+              Your organization administrator has disabled the Notetaker application
+              (<code>Notetaker.Enabled = false</code>). Contact your administrator to request access.
+            </p>
+          </div>
+        </div>
+      }
     </div>
   </mj-page-body>
 </mj-page-layout>
+
+@if (PendingProposedAction; as action) {
+  <mj-dialog
+    [Visible]="true"
+    Title="Confirm Proposed Action"
+    [Width]="460"
+    (Close)="CancelPendingProposedAction()">
+    <div class="notetaker-confirm-body">
+      <p class="notetaker-confirm-copy">
+        Live Call Agent runs in read-only mode and cannot execute actions on its own. Confirm if you want to run
+        <strong>{{ action.ActionName || action.ActionID }}</strong>.
+      </p>
+    </div>
+    <mj-dialog-actions>
+      <div class="notetaker-confirm-actions">
+        <button mjButton variant="primary" size="sm" (click)="ConfirmPendingProposedAction()">
+          <i class="fa-solid fa-check" aria-hidden="true"></i>
+          Confirm
+        </button>
+        <button mjButton variant="outline" size="sm" (click)="CancelPendingProposedAction()">
+          Cancel
+        </button>
+      </div>
+    </mj-dialog-actions>
+  </mj-dialog>
+}

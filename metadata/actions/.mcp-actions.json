@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Test MCP Connection",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Tests connectivity to an MCP server and retrieves server information including name, version, capabilities, and connection latency. Use this action to verify an MCP server is reachable and responding correctly before attempting to execute tools.",
       "DriverClass": "Test MCP Connection",
       "Type": "Custom",
@@ -176,6 +179,9 @@
   {
     "fields": {
       "Name": "List MCP Tools",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves the list of available tools from an MCP server connection. Returns tool names, descriptions, and input schemas for each tool. Use this action for discovery to understand what tools are available on a server before executing them.",
       "DriverClass": "List MCP Tools",
       "Type": "Custom",

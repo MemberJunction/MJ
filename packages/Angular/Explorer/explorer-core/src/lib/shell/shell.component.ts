@@ -12,12 +12,15 @@ import {
   WorkspaceConfiguration,
   WorkspaceTab,
   AppAccessResult,
-  NavItem
+  NavItem,
+  NOTETAKER_APPLICATION_ID
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
 import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
+import { LazyModuleRegistry } from '../services/lazy-module-registry';
+import { CONVERSATIONS_LAZY_CHUNK_ID } from '../resource-wrappers/conversations-lazy-config';
 import { LogoGradient } from '@memberjunction/ng-shared-generic';
 import { NavItemClickEvent } from './components/header/app-nav.component';
 import { MJAuthBase } from '@memberjunction/ng-auth-services';
@@ -79,6 +82,37 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private initialNavigationComplete = false; // Track if initial navigation has completed
 
   ActiveApp: BaseApplication | null = null;
+
+  /** True when the user is currently viewing the Notetaker Studio workspace tab (not a record tab or another app). */
+  public get IsViewingNotetakerStudioTab(): boolean {
+    if (this.IsViewingSystemTab) {
+      return false;
+    }
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (config?.activeTabId && Array.isArray(config.tabs)) {
+      const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+      if (activeTab) {
+        return UUIDsEqual(activeTab.applicationId, NOTETAKER_APPLICATION_ID) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+    }
+    return Boolean(this.ActiveApp && UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID));
+  }
+
+  /** Jumps directly back to the active Notetaker Studio tab (or switches to the Notetaker app) in 1 click. */
+  public async OnJumpToNotetakerRecording(): Promise<void> {
+    const config = this.workspaceManager?.GetConfiguration?.();
+    const existingNotetakerTab = config?.tabs?.find(
+      (t) => UUIDsEqual(t.applicationId, NOTETAKER_APPLICATION_ID) && !IsRecordsRegionTab(t.configuration),
+    );
+    if (existingNotetakerTab) {
+      if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, NOTETAKER_APPLICATION_ID)) {
+        await this.appManager.SetActiveApp(NOTETAKER_APPLICATION_ID);
+      }
+      this.workspaceManager.SetActiveTab(existingNotetakerTab.id);
+      return;
+    }
+    await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
+  }
 
   /** @deprecated Use {@link ActiveApp}. */
   get activeApp(): BaseApplication | null {
@@ -874,6 +908,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private readonly shellChromePolicyService = inject(ShellChromePolicyService, { optional: true });
   private readonly impersonationService = inject(MJUserImpersonationService, { optional: true });
   private readonly sharedService = inject(SharedService, { optional: true });
+  private readonly lazyModuleRegistry = inject(LazyModuleRegistry, { optional: true });
   public DiagnosticDialogOpen = false;
 
   constructor(
@@ -1033,6 +1068,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // metadata form contributions off. Applied here, before workspace initialization opens a form.
     InteractiveFormsEngine.ApplyInstanceConfiguration(InstanceConfigEngine.Instance);
 
+    // Re-apply org-level application visibility (e.g. Notetaker.Enabled) once InstanceConfigEngine has loaded.
+    if (typeof this.appManager?.ApplyInstanceConfiguration === 'function') {
+      this.appManager.ApplyInstanceConfiguration();
+    }
+
     // Resolve the record-open style EAGERLY, before workspace initialization.
     // The first workspace configuration emission fires synchronously inside
     // Initialize() below, and everything that partitions tabs between the
@@ -1068,6 +1108,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       user.ID,
       startupIsDeepLink ? { PrepareConfiguration: config => this.applyStartupDeepLink(config, startupUrl) } : undefined
     );
+
+    // Warm lazy Conversations and Core Entity Forms chunks during browser idle right after
+    // first paint / workspace hydration so Chat and Record Forms open instantaneously without
+    // blocking initial AppModule parse and bootstrap.
+    this.lazyModuleRegistry?.ScheduleIdlePrefetch([
+      CONVERSATIONS_LAZY_CHUNK_ID,
+      '@memberjunction/ng-core-entity-forms',
+    ]);
 
     // A saved tab of a nav item that moved to another app becomes a tab of that app's nav item: once now, before the
     // shell syncs the URL or the active app from the saved tabs, and again each time the user's app list changes.

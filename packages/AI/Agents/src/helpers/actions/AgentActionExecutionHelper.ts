@@ -8,6 +8,7 @@
 
 import {
     AgentUserPolicyEngine,
+    MinRealtimeToolPolicy,
     type AgentAction,
     type AgentChatMessage,
     type AgentChatMessageMetadata,
@@ -42,6 +43,7 @@ import {
     type ActionResultSummary,
     type ExecuteSingleActionOptions,
 } from '../base-agent-types';
+import { EvaluateReadOnlyActionToolPolicy } from './AgentActionToolPolicyHelper';
 import { ApplyResolvedEndPayload } from '../messaging/StepPayloadDedupHelper';
 import { AnswerNativeStepToolCall, AnswerOrPushClientToolError } from './NativeStepToolAnswer';
 import type { BaseAgentActionsHelper } from './BaseAgentActionsHelper';
@@ -78,6 +80,13 @@ export class AgentActionExecutionHelper {
             if (blocked) {
                 return blocked;
             }
+        }
+
+        const effectiveToolPolicy = MinRealtimeToolPolicy(params.ToolPolicy, ctx.ActiveToolPolicy);
+        const readOnlyDenied = EvaluateReadOnlyActionToolPolicy(effectiveToolPolicy, actionEntity, action.name, policy.ToActionParams(ctx, binding, actionEntity), contextUser ?? params.contextUser);
+        if (readOnlyDenied) {
+            if (!skipBreaker) actionsHelper.LockOutAction(ctx, action, actionEntity, 'fatal');
+            return readOnlyDenied;
         }
 
         const policyBlocked = await ctx.Hooks.CheckUserActionPolicy(
@@ -162,7 +171,8 @@ export class AgentActionExecutionHelper {
                                 AbortSignal: params.cancellationToken,
                                 ...policy.RunBoundDispatchParams(ctx, params, actionEntity, audience.Readers, contextUser),
                             }),
-                        params.policyCeilingAgentIDs
+                        params.policyCeilingAgentIDs,
+                        effectiveToolPolicy
                     ),
             });
             actionsHelper.RecordDispatchOutcome(ctx, params, action, actionEntity, result, normalizedParams, skipBreaker);

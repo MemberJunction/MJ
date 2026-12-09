@@ -356,4 +356,41 @@ describe('MJNotetakerSessionEntityServer disclosure & status forgery protection 
             vi.restoreAllMocks();
         }
     });
+
+    it('Phase 4: protects LiveAgentSessionID as a server-managed field against non-System client create and update', () => {
+        expect(SERVER_MANAGED_NOTETAKER_SESSION_FIELDS).toContain('LiveAgentSessionID');
+
+        const createRefusal = ValidateNotetakerSessionClientMutation({
+            isSaved: false,
+            isSystemUser: false,
+            status: 'Preparing',
+            statusDirty: true,
+            serverManagedFieldStates: makeFieldStates({
+                LiveAgentSessionID: { value: '44444444-4444-4444-8444-444444444444', dirty: true },
+            }),
+        });
+        expect(createRefusal).toContain('LiveAgentSessionID');
+
+        const updateRefusal = ValidateNotetakerSessionClientMutation({
+            isSaved: true,
+            isSystemUser: false,
+            status: 'Preparing',
+            statusDirty: false,
+            serverManagedFieldStates: makeFieldStates({
+                LiveAgentSessionID: { value: '44444444-4444-4444-8444-444444444444', dirty: true },
+            }),
+        });
+        expect(updateRefusal).toContain('LiveAgentSessionID');
+
+        const systemAllowed = ValidateNotetakerSessionClientMutation({
+            isSaved: true,
+            isSystemUser: true,
+            status: 'Recording',
+            statusDirty: false,
+            serverManagedFieldStates: makeFieldStates({
+                LiveAgentSessionID: { value: '44444444-4444-4444-8444-444444444444', dirty: true },
+            }),
+        });
+        expect(systemAllowed).toBeNull();
+    });
 });

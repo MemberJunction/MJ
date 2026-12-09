@@ -24,6 +24,9 @@
   {
     "fields": {
       "Name": "Get AI Model Cost",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "CategoryID": "@lookup:MJ: Action Categories.Name=Data&Parent=System",
       "ParentID": "@lookup:MJ: Actions.Name=Get Record&Category=Data",
       "Description": "Gets an AI Model Cost record from the database.",
