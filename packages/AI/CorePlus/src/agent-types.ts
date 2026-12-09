@@ -824,6 +824,13 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
     /** On the payload-only Retry, the call id of the `payload_change_request` being answered. */
     payloadToolCallId?: string;
     /**
+     * When a native loop step-transition tool (`run_foreach`, `run_while`, `run_pipeline`,
+     * `activate_skill`, `submit_task_graph`, `handoff_conversation`, `submit_plan`,
+     * `run_client_tools`, `expand_message`) initiated this step, carries the tool call's
+     * identity so step execution answers it with a `tool_result` block rather than leaving it unanswered.
+     */
+    stepToolCall?: { toolCallId: string; toolName: string };
+    /**
      * Native calls to the agent's own tools on this turn, in the order the model made them. The
      * loop runs them before the step itself, each as a `Tool` run step, and answers each call with
      * its result. Can accompany any step a tool-call turn produces.

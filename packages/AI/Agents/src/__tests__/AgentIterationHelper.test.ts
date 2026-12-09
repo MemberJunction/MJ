@@ -23,6 +23,7 @@ import type { AgentRunContext } from '../helpers/AgentRunContext';
 import type { PausedRunOutcome } from '../helpers/base-agent-types';
 import { AgentIterationHelper } from '../helpers/iteration/AgentIterationHelper';
 import { BaseAgentIterationHelper } from '../helpers/iteration/BaseAgentIterationHelper';
+import { ScratchpadManager } from '../ScratchpadManager';
 import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
 
 function makeUser(overrides: Partial<UserInfo> = {}): UserInfo {
@@ -457,6 +458,89 @@ describe('AgentIterationHelper (Slice s5)', () => {
         expect(execIter).toHaveBeenCalledTimes(2);
         expect(res.errors).toHaveLength(1);
         expect(res.results).toHaveLength(1);
+    });
+
+    it('parallel ForEach preserves prior payload updates across scratchpad-only folds, honors !continueOnError before scratchpad writes, and handles per-iteration scratchpad errors', async () => {
+        // (a) Iteration 0 updates payload, iteration 1 writes ONLY to scratchpad.results[] -> payload write preserved
+        const scratchA = new ScratchpadManager();
+        const ctxA = CreateMockAgentRunContext({ ScratchpadManager: scratchA });
+        const initialA = { fromInitial: true };
+        const resA = helper.ApplyForEachResultsSequentially(
+            ctxA,
+            [
+                {
+                    index: 0,
+                    result: { step: 'Retry', terminate: false },
+                    payload: initialA,
+                    appliedFolds: [{ output: { v: 'p0' }, mapping: '{"v":"payloadOut[]"}' }],
+                },
+                {
+                    index: 1,
+                    result: { step: 'Retry', terminate: false },
+                    payload: initialA, // untouched initialPayload from parallel batch
+                    appliedFolds: [{ output: { r: 's1' }, mapping: '{"r":"scratchpad.results[]"}' }],
+                },
+            ],
+            initialA,
+            true
+        );
+        expect(resA.errors).toEqual([]);
+        expect(resA.finalPayload).toEqual({ fromInitial: true, payloadOut: ['p0'] });
+        expect(scratchA.GetData()).toEqual({ results: ['s1'] });
+
+        // (b) Iteration 0 fails with continueOnError=false while same-batch iteration 1 wrote to scratchpad -> iteration 1 NOT applied
+        const scratchB = new ScratchpadManager();
+        const ctxB = CreateMockAgentRunContext({ ScratchpadManager: scratchB });
+        const resB = helper.ApplyForEachResultsSequentially(
+            ctxB,
+            [
+                { index: 0, error: { index: 0, item: 'a', message: 'iter 0 failed' } },
+                {
+                    index: 1,
+                    result: { step: 'Retry', terminate: false },
+                    payload: {},
+                    appliedFolds: [{ output: { r: 'should-not-write' }, mapping: '{"r":"scratchpad.results[]"}' }],
+                },
+            ],
+            {},
+            false
+        );
+        expect(resB.errors).toHaveLength(1);
+        expect(resB.results).toHaveLength(0);
+        expect(scratchB.GetData()).toEqual({});
+
+        // (c) Append-to-non-array scratchpad mapping error records iteration error, rolls back partial iteration scratchpad writes, and respects continueOnError: true
+        const scratchC = new ScratchpadManager();
+        scratchC.SetDataEntries({ results: 'not-an-array' });
+        const ctxC = CreateMockAgentRunContext({ ScratchpadManager: scratchC });
+        const resC = helper.ApplyForEachResultsSequentially(
+            ctxC,
+            [
+                {
+                    index: 0,
+                    result: { step: 'Retry', terminate: false },
+                    payload: {},
+                    appliedFolds: [
+                        { output: { tag: 'partial' }, mapping: '{"tag":"scratchpad.partial"}' },
+                        { output: { val: 'oops' }, mapping: '{"val":"scratchpad.results[]"}' },
+                    ],
+                },
+                {
+                    index: 1,
+                    result: { step: 'Retry', terminate: false },
+                    payload: {},
+                    appliedFolds: [{ output: { ok: 'kept', out: 'done' }, mapping: '{"ok":"scratchpad.ok[]","out":"written"}' }],
+                },
+            ],
+            {},
+            true
+        );
+        expect(resC.errors).toHaveLength(1);
+        expect(resC.errors[0].index).toBe(0);
+        expect(resC.errors[0].message).toContain("Cannot append to scratchpad key 'results'");
+        expect(resC.results).toHaveLength(1);
+        expect(resC.finalPayload).toEqual({ written: 'done' });
+        expect(scratchC.GetData()).toEqual({ results: 'not-an-array', ok: ['kept'] });
     });
 
     it('executes single ForEach iterations for action, sub-agent, multi-step conditional bodies, and missing-body error', async () => {
