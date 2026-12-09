@@ -1086,11 +1086,20 @@ export class SQLServerDataProvider
                          WITHIN GROUP (ORDER BY f2.name COLLATE DATABASE_DEFAULT)
                   FROM @rls_funcs f2
                   WHERE f2.schema_id = tp.schema_id
-                    AND f2.name IN (
-                        N'fn_rls_' + tp.table_name + N'_read',
-                        N'fn_rls_' + tp.table_name + N'_create',
-                        N'fn_rls_' + tp.table_name + N'_update',
-                        N'fn_rls_' + tp.table_name + N'_delete'
+                    AND (
+                        f2.name IN (
+                            N'fn_rls_' + tp.table_name + N'_read',
+                            N'fn_rls_' + tp.table_name + N'_create',
+                            N'fn_rls_' + tp.table_name + N'_update',
+                            N'fn_rls_' + tp.table_name + N'_delete'
+                        )
+                        OR (
+                            LEFT(f2.name, LEN(N'fn_rls_h_' + tp.table_name + N'_')) = N'fn_rls_h_' + tp.table_name + N'_'
+                            AND (
+                                SUBSTRING(f2.name, LEN(N'fn_rls_h_' + tp.table_name + N'_') + 1, 5) = N'read_'
+                                OR SUBSTRING(f2.name, LEN(N'fn_rls_h_' + tp.table_name + N'_') + 1, 7) IN (N'create_', N'update_', N'delete_')
+                            )
+                        )
                     )
               ), N''),
               N''
@@ -1751,7 +1760,7 @@ export class SQLServerDataProvider
    * Uses multiple result sets to return status for each view efficiently.
    */
   protected async getBatchedServerCacheStatus(
-    items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }>,
+    items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: RowFilterBoundParameter[] }>,
     contextUser?: UserInfo
   ): Promise<Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>> {
     const results = new Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>();
@@ -1763,7 +1772,7 @@ export class SQLServerDataProvider
     // Build array of SQL statements for batch execution (recording per-item resolution errors
     // in `results` without aborting valid sibling items in the batch)
     const sqlStatements: string[] = [];
-    const batchParameters: Array<NamedQueryParameter[] | undefined> = [];
+    const batchParameters: Array<RowFilterBoundParameter[] | undefined> = [];
     let hasAnyParameters = false;
     const validItems: Array<{ index: number }> = [];
     for (const { index, entityInfo, whereSQL, item, queryParameters } of items) {
@@ -1846,7 +1855,7 @@ export class SQLServerDataProvider
     orderBySQL: string,
     user: UserInfo,
     schemaNameOverride?: string,
-    queryParameters?: NamedQueryParameter[],
+    queryParameters?: RowFilterBoundParameter[],
   ): Promise<{ executeViewSQL: string; runID: string }> {
     // entityInfo + effectiveBaseView are passed in (no reverse-lookup by base-view name) so the logged
     // read honors DataSource:'Materialized' and AlternateBaseView — effectiveBaseView is the materialized
@@ -3720,10 +3729,10 @@ export class SQLServerDataProvider
   private static buildBatchExecutionPayload(
     queries: string[],
     parameters?: unknown[][],
-  ): { batchSQL: string; effectiveBatchParams: Record<string, unknown> | TypedQueryParameter[] } {
+  ): { batchSQL: string; effectiveBatchParams: Record<string, unknown> | RowFilterBoundParameter[] } {
     let batchSQL = '';
     const batchParameters: Record<string, unknown> = {};
-    const typedBatchParameters: TypedQueryParameter[] = [];
+    const boundListParameters: RowFilterBoundParameter[] = [];
     const boundParameterNames = new Set<string>();
     const boundMeta = new Map<string, { value: unknown; sqlType?: string }>();
     let globalParamIndex = 0;
@@ -3733,16 +3742,22 @@ export class SQLServerDataProvider
 
       if (parameters && parameters[queryIndex]) {
         const queryParams = parameters[queryIndex];
-        if (IsTypedQueryParameterList(queryParams)) {
-          const localNames = new Set(queryParams.map(p => p.Name));
-          for (const p of queryParams) {
+        const isBoundList =
+          Array.isArray(queryParams) &&
+          queryParams.length > 0 &&
+          queryParams.every(p => p instanceof TypedQueryParameter || p instanceof NamedQueryParameter);
+        if (isBoundList) {
+          const boundItems = queryParams as RowFilterBoundParameter[];
+          const localNames = new Set(boundItems.map(p => p.Name));
+          for (const p of boundItems) {
+            const sqlType = p instanceof TypedQueryParameter ? p.SQLType : undefined;
             const existing = boundMeta.get(p.Name);
             if (!existing) {
               boundParameterNames.add(p.Name);
-              boundMeta.set(p.Name, { value: p.Value, sqlType: p.SQLType });
-              typedBatchParameters.push(p);
+              boundMeta.set(p.Name, { value: p.Value, sqlType });
+              boundListParameters.push(p);
               batchParameters[p.Name] = p.Value;
-            } else if (Object.is(existing.value, p.Value) && existing.sqlType === p.SQLType) {
+            } else if (Object.is(existing.value, p.Value) && existing.sqlType === sqlType) {
               // Identical name, value, and SQL type across batched statements — share @Name directly
             } else {
               const scopedName = SQLServerDataProvider.allocateScopedBatchParamName(
@@ -3752,36 +3767,12 @@ export class SQLServerDataProvider
                 localNames,
               );
               boundParameterNames.add(scopedName);
-              boundMeta.set(scopedName, { value: p.Value, sqlType: p.SQLType });
-              typedBatchParameters.push(new TypedQueryParameter(scopedName, p.SQLType, p.Value));
-              batchParameters[scopedName] = p.Value;
-              processedQuery = GenericDatabaseProvider.RewriteSqlParameterReferences(
-                processedQuery,
-                p.Name,
-                scopedName,
-                SQLServerDataProvider._dialectInstance,
+              boundMeta.set(scopedName, { value: p.Value, sqlType });
+              boundListParameters.push(
+                sqlType !== undefined
+                  ? new TypedQueryParameter(scopedName, sqlType, p.Value)
+                  : new NamedQueryParameter(scopedName, p.Value),
               );
-            }
-          }
-        } else if (IsNamedQueryParameterList(queryParams)) {
-          const localNames = new Set(queryParams.map(p => p.Name));
-          for (const p of queryParams) {
-            const existing = boundMeta.get(p.Name);
-            if (!existing) {
-              boundParameterNames.add(p.Name);
-              boundMeta.set(p.Name, { value: p.Value });
-              batchParameters[p.Name] = p.Value;
-            } else if (Object.is(existing.value, p.Value) && existing.sqlType === undefined) {
-              // Identical name and value across batched statements — share @Name directly
-            } else {
-              const scopedName = SQLServerDataProvider.allocateScopedBatchParamName(
-                queryIndex,
-                p.Name,
-                boundParameterNames,
-                localNames,
-              );
-              boundParameterNames.add(scopedName);
-              boundMeta.set(scopedName, { value: p.Value });
               batchParameters[scopedName] = p.Value;
               processedQuery = GenericDatabaseProvider.RewriteSqlParameterReferences(
                 processedQuery,
@@ -3831,8 +3822,8 @@ export class SQLServerDataProvider
     });
 
     const effectiveBatchParams =
-      typedBatchParameters.length > 0 && typedBatchParameters.length === boundParameterNames.size && globalParamIndex === 0
-        ? typedBatchParameters
+      boundListParameters.length > 0 && boundListParameters.length === boundParameterNames.size && globalParamIndex === 0
+        ? boundListParameters
         : batchParameters;
 
     return { batchSQL, effectiveBatchParams };
