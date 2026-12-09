@@ -1130,6 +1130,92 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
     }
 
     /**
+     * Resolves a caller's effective permissions on a delegated host record `(delegateEntityId,
+     * delegateRecordId)` before a delegated artifact is created (or when checking host-record
+     * eligibility directly).
+     *
+     * Routes through the same delegation precedence as existing artifacts:
+     * 1. `ParentArtifactPermissionDelegate` (when `delegateEntityId` targets `MJ: Artifacts`),
+     * 2. Any registered custom {@link IArtifactPermissionDelegate} (with no artifact-owner bypass),
+     * 3. {@link EvaluateDefaultEntityFallback} (entity `CanRead`/`CanUpdate` + host record RLS check).
+     *
+     * Always fails closed when inputs are missing/invalid, the entity is unknown, or the caller is
+     * inactive or magic-link scoped.
+     */
+    public async ResolveDelegatedRecordPermissions(
+        provider: IMetadataProvider | null | undefined,
+        delegateEntityId: string | null | undefined,
+        delegateRecordId: string | null | undefined,
+        contextUser: UserInfo | null | undefined
+    ): Promise<ResolvedArtifactPermissions> {
+        const trimmedEntityId = (delegateEntityId ?? '').trim();
+        const trimmedRecordId = (delegateRecordId ?? '').trim();
+        if (!contextUser || !IsValidUUID(contextUser.ID)) {
+            return this.buildDenied('', 'Authenticated user context with a valid UUID is required.');
+        }
+        if (contextUser.IsActive === false) {
+            return this.buildDenied('', 'Inactive user principals cannot access governed artifact permissions.');
+        }
+        if (contextUser.IsMagicLinkAnonymous || contextUser.MagicLinkScope) {
+            return this.buildDenied(
+                '',
+                'Scope-limited or anonymous magic-link principals cannot access governed artifact permissions.'
+            );
+        }
+        const activeProvider = provider ?? Metadata.Provider;
+        if (!activeProvider || !trimmedEntityId || !trimmedRecordId) {
+            return this.buildDenied('', 'Provider, DelegateEntityID, and DelegateRecordID are required.');
+        }
+        const entitiesById: UUIDMap<EntityInfo> | null =
+            typeof activeProvider.EntityByID !== 'function' && Array.isArray(activeProvider.Entities)
+                ? IndexByUUID(activeProvider.Entities, (e) => e.ID)
+                : null;
+        const entityInfo = this.lookupEntityInfo(activeProvider, trimmedEntityId, entitiesById);
+        if (!entityInfo) {
+            return this.buildDenied('', `Delegating entity '${trimmedEntityId}' was not found in metadata.`);
+        }
+        const delegate = this.resolveDelegateInstance(trimmedEntityId, entityInfo.Name);
+        if (!delegate) {
+            return this.EvaluateDefaultEntityFallback(activeProvider, trimmedEntityId, trimmedRecordId, contextUser, '', false);
+        }
+        if (delegate instanceof ParentArtifactPermissionDelegate) {
+            const parentPerms = await this.ResolvePermissions(activeProvider, trimmedRecordId, contextUser);
+            return {
+                ...parentPerms,
+                ArtifactID: ''
+            };
+        }
+        const artifactStub: ArtifactRowProjection = {
+            ID: '',
+            UserID: '',
+            DelegateEntityID: trimmedEntityId,
+            DelegateRecordID: trimmedRecordId
+        };
+        const decisions = await this.evaluateCustomDelegateDecisions(
+            activeProvider,
+            delegate,
+            artifactStub,
+            trimmedEntityId,
+            entityInfo.Name,
+            trimmedRecordId,
+            contextUser,
+            0,
+            new Set<string>(),
+            new Map<string, Promise<ResolvedArtifactPermissions>>()
+        );
+        return this.finalizeCustomDelegateDecisions(
+            artifactStub,
+            trimmedEntityId,
+            entityInfo.Name,
+            trimmedRecordId,
+            decisions,
+            contextUser,
+            [],
+            []
+        );
+    }
+
+    /**
      * Evaluates default entity-level Read/Update/Delete permission fallback for an artifact
      * whose `DelegateEntityID` has no custom {@link IArtifactPermissionDelegate} registered.
      *

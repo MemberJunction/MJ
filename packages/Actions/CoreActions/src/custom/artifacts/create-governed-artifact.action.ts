@@ -31,6 +31,10 @@ export class CreateGovernedArtifactAction extends BaseGovernedArtifactAction {
         const description = this.getStringParam(params, 'Description');
         const collectionId = this.getStringParam(params, 'CollectionID');
         const environmentId = this.getStringParam(params, 'EnvironmentID');
+        const delegateEntityName = this.getStringParam(params, 'DelegateEntityName');
+        const delegateRecordId = this.getStringParam(params, 'DelegateRecordID');
+        const linkToRecord = this.getBooleanParam(params, 'LinkToRecord');
+        const linkRole = this.getStringParam(params, 'LinkRole');
         const sheetNames = this.getStringArrayParam(params, 'SheetNames');
         const normalizedType = GovernedArtifactService.Instance.NormalizeArtifactTypeName(artifactType);
         const rawContentValue = this.getParamValue(params, 'Content');
@@ -68,6 +72,10 @@ export class CreateGovernedArtifactAction extends BaseGovernedArtifactAction {
             initialOperations: parsedInitOps.operations?.length ? parsedInitOps.operations : undefined,
             collectionId,
             environmentId,
+            delegateEntityName,
+            delegateRecordId,
+            linkToRecord,
+            linkRole,
             agentRunId: attribution.agentRunId,
             agentName: attribution.agentName,
         });
@@ -87,6 +95,9 @@ export class CreateGovernedArtifactAction extends BaseGovernedArtifactAction {
         this.setOutputParam(params, 'ArtifactName', outcome.name);
         this.setOutputParam(params, 'ArtifactTypeName', outcome.typeName);
         this.setOutputParam(params, 'DriverClass', outcome.driverClass ?? null);
+        if (outcome.recordArtifactId) {
+            this.setOutputParam(params, 'RecordArtifactID', outcome.recordArtifactId);
+        }
         if (outcome.results?.length) {
             this.setOutputParam(params, 'Results', outcome.results);
         }

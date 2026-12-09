@@ -70,6 +70,19 @@ export abstract class BaseGovernedArtifactAction extends BaseAction {
         return Number.isFinite(num) ? num : undefined;
     }
 
+    protected getBooleanParam(params: RunActionParams, name: string): boolean | undefined {
+        const value = this.getParamValue(params, name);
+        if (value === undefined || value === null) return undefined;
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'number') return value !== 0;
+        if (typeof value === 'string') {
+            const lower = value.trim().toLowerCase();
+            if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+            if (lower === 'false' || lower === '0' || lower === 'no') return false;
+        }
+        return undefined;
+    }
+
     protected getObjectParam(params: RunActionParams, name: string): ArtifactToolArgs | undefined {
         const value = this.getParamValue(params, name);
         if (value === undefined || value === null) return undefined;

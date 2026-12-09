@@ -606,4 +606,45 @@ describe('Governed Artifact CoreActions', () => {
         expect(parsedMessage.artifacts).toHaveLength(1);
         expect(parsedMessage.artifacts[0]).not.toHaveProperty('typeEntity');
     });
+
+    it('CreateGovernedArtifactAction forwards DelegateEntityName, DelegateRecordID, LinkToRecord, LinkRole and sets RecordArtifactID output', async () => {
+        const createSpy = vi.spyOn(GovernedArtifactService.Instance, 'CreateGovernedArtifact').mockResolvedValue({
+            success: true,
+            artifactId: 'art-300',
+            versionId: 'ver-300',
+            versionNumber: 1,
+            recordArtifactId: 'ra-300',
+            name: 'Host Brief',
+            typeName: 'Markdown Document',
+            driverClass: 'MarkdownArtifactViewerPlugin',
+        });
+
+        const action = new CreateGovernedArtifactAction();
+        const params: RunActionParams = {
+            ContextUser: user,
+            Action: { ID: 'a-1', Name: 'Create Governed Artifact' } as RunActionParams['Action'],
+            Filters: [],
+            Params: [
+                { Name: 'Title', Type: 'Input', Value: 'Host Brief' },
+                { Name: 'ArtifactType', Type: 'Input', Value: 'Markdown Document' },
+                { Name: 'DelegateEntityName', Type: 'Input', Value: 'Projects' },
+                { Name: 'DelegateRecordID', Type: 'Input', Value: 'proj-42' },
+                { Name: 'LinkToRecord', Type: 'Input', Value: 'true' },
+                { Name: 'LinkRole', Type: 'Input', Value: 'Primary' },
+            ],
+        };
+        (params as { Provider?: IMetadataProvider }).Provider = provider;
+
+        const res = await action.Run(params);
+        expect(res.Success).toBe(true);
+        expect(createSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                delegateEntityName: 'Projects',
+                delegateRecordId: 'proj-42',
+                linkToRecord: true,
+                linkRole: 'Primary',
+            }),
+        );
+        expect(params.Params.find((p) => p.Name === 'RecordArtifactID')?.Value).toBe('ra-300');
+    });
 });
