@@ -187,7 +187,7 @@ All artifacts created during this conversation are listed in **Available Artifac
    ```
 
 3. **Suppress artifact creation (`behavior: "suppress"`)** when:
-   - You are updating internal working state in `payloadChangeRequest` that should NOT be saved or shown as a user artifact on this turn.
+   - You must update an explicit parent-contract `payload` key that should NOT be saved or shown as a user artifact on this turn. (For ordinary internal working state like IDs, channel lists, or temporary arrays, store it in `scratchpad.data` instead of `payloadChangeRequest`.)
 
 4. **Combine or compare multiple artifacts from the conversation**:
    - When the user asks to combine, compare, or merge content from multiple artifacts in **Available Artifacts**, use `artifact_tool` (`get_full`) to inspect them (or pass their details to a sub-agent) and emit either a new combined artifact (`behavior: "create-new"`) or a new version of the target artifact (`behavior: "version-source"`).
