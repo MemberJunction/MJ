@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612081432__v6.3.x__Agent_Relationship_Field_Descriptions.sql
+-- MemberJunction PostgreSQL Migration — V202612090347__v6.3.x__Agent_Relationship_Field_Descriptions.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
