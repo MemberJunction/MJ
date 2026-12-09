@@ -1,0 +1,571 @@
+# MemberJunction Data Explorer, User Views & Built-In App Modernization Mega-Epic — Master Design Document
+
+**Author:** Carbon (Principal Platform Architect)  
+**Audience:** Software Factory (Autonomous End-to-End Execution — Option B Full-Scope Mega-Epic)  
+**Target Branch Baseline:** `origin/next` (`MemberJunction/MJ`)  
+**Scope:** **9 Phases** spanning L0 Core, GraphQL/MJServer, Declarative Metadata (`0` SQL migrations!), L1 UI Primitives, L2 Generic Widgets (`ng-entity-viewer`, `ng-base-forms`, `ng-conversations`, `ng-record-changes`, `ng-record-tags`, `ng-file-storage`), and all **37** Built-In L3 Explorer Applications (`Data Explorer`, `UserViewResource`, `explorer-core`, `dashboards`, `explorer-settings`, and App Catalog consolidation `37 -> ~26`).  
+**Status:** **PLAN / MASTER DESIGN SPECIFICATION FOR REVIEW (DO NOT MERGE YET)** — self-contained blueprint with the complete **37-App Baseline Audit Scorecard** in **Appendix A**.
+**Related Repo Standards & Plans:** [`guides/UI_LAYERING_GUIDE.md`](../guides/UI_LAYERING_GUIDE.md) · [`.claude/rules/changesets.md`](../.claude/rules/changesets.md) · [`metadata/CLAUDE.md`](../metadata/CLAUDE.md) · [`plans/ui-consistency-program.md`](./ui-consistency-program.md) · [`plans/list-page-standardization.md`](./list-page-standardization.md)
+
+---
+
+## Executive Summary & Architectural Verdict
+
+This Master Design Document specifies **Option B — Maximum-Complexity All-in-One Mega-Epic**, combining:
+- **Phases 1–6 (Data Explorer & User Views Next-Gen Workspace):** Transforming `ng-entity-viewer`, `DataExplorerDashboardComponent`, and standalone `UserViewResource` into an Airtable/Linear/Notion-grade multi-view workbench (accessible persisted splitters, spreadsheet keyboard navigation & inline FLS-gated cell editing, bulk updates via `TransactionGroup`, visual Filter Pill Bar + non-mutating live AI Smart Filter preview, tabbed L2 Record Inspector Drawer with quick-edit/comments/suggestions/history/tags, `Kanban`/`Chart`/`Pivot` view plugins, `<mj-resource-permissions>` sharing + categories + pinning, and Wave 7 columnar/keyset performance).
+- **Phases 7–9 (Platform-Wide Built-In App Modernization & Consolidation):** Eradicating all **4** runtime `localStorage` leaks, rolling out `UserInfoEngine.Instance` persistence + `<mj-split-pane>` across the **17** stateless apps, wiring query-param deep-linking across the **21** missing/partial apps, eliminating all global `new RunView()` calls in L3, fixing structural/UI-layering debt (`FileBrowserResource`, `RubricDriftResource`, duplicate `Communication/` vs `Communications/`, last `*ngIf` in `ng-file-storage`), closing remaining Agent Context/Client Tool gaps (`UserViewResource`, `Meet` [3 tabs], `File Browser`, `Agent Feedback`), executing targeted raw-`<button>` / hex-color debt sweeps, and declaratively consolidating the built-in app catalog (`37 -> ~26` active apps) with backward-compatible URL/Home-pin redirects.
+
+### Twelve Critical Architectural Corrections Caught During Review
+
+Before Software Factory edits a single file, every structural constraint verified against `origin/next` and open PR `#7481` below is mandatory:
+
+| # | Assumption / Proposal Item | Verified Ground Truth on `origin/next` | Mandatory Architectural Design Enforced |
+|---|---|---|---|
+| **1** | Use `<mj-splitter [PersistKey]>` from `@memberjunction/ng-ui-components` | `packages/Angular/Generic/ui-components/src/lib/splitter/splitter.component.ts` (21L) ONLY re-exports `AngularSplitModule` (`<as-split>` / `<as-split-area>`). No `<mj-splitter>` exists. | Build L1 accessible **`<mj-split-pane>`** wrapping `angular-split` with `role="separator"` keyboard controls, `--mj-*` tokens, and `UserInfoEngine.Instance` persistence wiring. |
+| **2** | Place Phase 4 Drawer (`Summary/Quick Edit`, `Comments & Field Suggestions`, `History`, `Tags`) inside `@memberjunction/ng-entity-viewer` | `@memberjunction/ng-base-forms` ALREADY depends on `@memberjunction/ng-entity-viewer` (`base-forms/package.json:46`). Importing `ng-base-forms` from `ng-entity-viewer` creates a **fatal circular workspace dependency**. | Keep light fallback `<mj-entity-record-detail-panel>` in `ng-entity-viewer`. Add abstract **`BaseRecordDrawerDriver`** + ClassFactory slot in `ng-entity-viewer` and implement **`RichRecordInspectorDrawerComponent`** in **`@memberjunction/ng-base-forms`**. Zero cycle, 100% L2 pure. |
+| **3** | Drop `<mj-record-comments>`, `<mj-record-changes>`, `<mj-record-tags>` directly into drawer tabs | All three wrap themselves in fixed overlays (`<mj-slide-panel>` in `ng-record-changes.component.html:1` and `record-tags.component.html:1`; fixed `<aside>` + backdrop in `record-comments.component.html:1-4`). | Add non-breaking `@Input() Embedded = false` to `RecordChangesComponent` (`ng-record-changes.component.ts:181`) & `RecordTagsComponent` (`record-tags.component.ts:45`), and extend `MjRecordCommentsComponent`'s `@Input() Mode` to `'drawer' | 'popover' | 'inline'` (`record-comments.component.ts:141`). |
+| **4** | Register `Cluster` / `Kanban` / `Chart` / `Pivot` plugins without checking repo & AG Grid tier | `ClusterViewType` is **already implemented & registered** in `@memberjunction/ng-clustering` (`cluster-view-type.ts`). `ng-kanban` & `ng-charts` are leaf L1 packages. AG Grid Community (`^35.0.1`) lacks Enterprise `rowGroup`/`pivotMode`. | Leave `ClusterViewType` untouched. Implement `KanbanViewType` (wrapping `<mj-kanban-board>`), `ChartViewType` (wrapping `<mj-bar-chart>`, `<mj-area-chart>`, `<mj-donut-chart>`), and pure TypeScript/Angular **`PivotViewType`** inside `@memberjunction/ng-entity-viewer`. |
+| **5** | Use `AfterKey` keyset pagination for general grid paging & infinite scroll | Verified `packages/MJCore/src/views/runView.ts:526-537` & `RunViewResolver.ts:184`: `AfterKey` **throws `AfterKeyNotSupportedError`** unless entity has a single-column PK AND `OrderBy` is absent or references ONLY the PK column. | Gate `AfterKey` cursor mode strictly behind `(entity.PrimaryKeys.length === 1 && !hasNonPKOrderBy)` + forward sequential cursor stack, seamlessly falling back to `StartRow`, paired with **`WireFormat: 'columnar'`**, **`Fields` projection**, and **`SkipTotalRowCount` count-fingerprint memoization**. |
+| **6** | Phase 3 live AI filter preview reuses `GenerateSmartFilterWhereClause` without saving | `GenerateSmartFilterWhereClause` (`MJUserViewEntityServer.server.ts:338`) ONLY runs inside `.Save()`, `BuildTemplateData` (`line 445`) maps all `entityInfo.Fields` without FLS checks, AND PR `#7481` modifies `MJUserViewEntityServer.server.ts`. | Add standalone resolver **`SmartFilterPreviewResolver`** (`packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts`) with **zero overlap** with `RunViewResolver.ts` or `#7481`, passing an FLS-filtered shallow wrapper over `entityInfo` (`GetDeniedReadFields(userInfo)`) + fail-closed `this.assertClientClauseUsesEntityBaseViews(...)`! |
+| **7** | Enable inline grid editing + optimistic concurrency cleanly | `EntityDataGridComponent` ALREADY defines `EditMode`, `_editingRowKey`, `_pendingChanges`, and all 10 `Before*`/`After*` edit events; GraphQL optimistic concurrency uses `OldValues___` (`ResolverBase.ts:2734`). | Wire inline edit eligibility using bulk-cached `entityInfo.GetDeniedReadFields(user)` + `entityInfo.GetDeniedUpdateFields(user)` (never per-row `IsFieldUpdatableByUser`), hydrate via `LoadFromData(rowSnapshot)` -> mutate `GetFieldByName(f)!.Value` -> `Save()`, update local snapshot on success, and catch `LatestResult.ConcurrencyConflict.ConflictingFields` with rollback + *"Reload Latest"*. |
+| **8** | Replace `IsShared` toggle with `<mj-resource-permissions>` | `UI: Own or Shared User Views` RLS requires `IsShared = 1`; `UserViewEngine` requires `IsShared && UserCanView`; `ResourcePermissionsComponent` throws in `ngAfterViewInit` if `ResourceRecordID` is null AND `ResourceShareDialog` only queries `Type='User'`. | Wrap `<mj-resource-permissions>` inside guarded `ViewSharingPanelComponent`, sync `IsShared = true` whenever >= 1 Approved grant exists, offer 1-click `'UI'` Role grant when toggling `IsShared = true` with 0 grants, and stage pre-save shares until new `view.ID` exists. |
+| **9** | Refactor `DataExplorer` vs `UserViewResource` divergence | `UserViewResource` (`explorer-core/src/lib/resource-wrappers/view-resource.component.ts:141`) embeds bare `<mj-entity-viewer>`, losing View Studio, splitters, drawer, quick save, and Agent Context. | Upgrade L2 `<mj-view-workspace>` (`ng-entity-viewer`) to own split layout, density, filter pill bar, AI preview bar, bulk bar, drawer host, and view actions — trimming `DataExplorerDashboardComponent` (`3,635L -> <2,000L`) and giving `UserViewResource` 100% parity + Agent Context. |
+| **10** | Eliminating OAuth `localStorage` & `ng-conversations` cross-tab `localStorage` in Phase 7 | `OAuthCallbackComponent` (`oauth-callback.component.ts:288-374`) handles third-party redirects across full-page reload (waiting for `isProviderReady()`), while `mcp-dashboard.component.ts:3765` also has a forbidden dynamic `import('@memberjunction/graphql-dataprovider')`. Meanwhile `ng-conversations/notification.service.ts` uses `localStorage` both for persistent state AND cross-tab window `'storage'` events. | Store OAuth return path in `UserInfoEngine.Instance` (`mj.mcp.oauthReturnPath.v1`) and load via `await UserInfoEngine.Instance.Config(false, provider.CurrentUser)` after `isProviderReady()` in `OAuthCallbackComponent` (also replacing dynamic `import()` in `mcp-dashboard.component.ts` with static import). In `notification.service.ts`, move state to `UserInfoEngine.Instance` and cross-tab broadcast to standard `BroadcastChannel('mj-conversation-notifications')`. |
+| **11** | Retired-app redirect trap in `MOVED_NAV_ITEMS` (`moved-nav-items.ts:57`) for Phase 9 | `ResolveMovedNavItem` (`packages/Angular/Explorer/shared/src/lib/moved-nav-items.ts:57`) immediately returns `null` if `oldApp` is missing from `apps`, and `app-routing.module.ts:497` logs `'Application not found'` and aborts when an old app is retired! | Extend `MovedNavItem` with `FromApplicationRetired?: boolean` so `ResolveMovedNavItem` and `app-routing.module.ts` + explicit `MovedNavItemGuard` routes seamlessly redirect `/app/agent-feedback/*`, `/app/file-browser/*`, `/app/realtime-recordings/*`, `/app/theme-studio/*`, and `/app/login-studio/*` plus existing Home pins! |
+| **12** | MobileApp live integration invariant (`app-host.itest.ts:42`) & `mj sync push` deletion rules | `packages/MobileApp/src/__tests__/integration/app-host.itest.ts:42` asserts `md.Applications.filter(a => a.Status !== 'Active').length > 0`, AND `mj sync push` does not emit `DELETE` statements on upgraded DBs if a JSON file is simply deleted. | Mark consolidated apps **`"Status": "Deprecated"`**, `DefaultForNewUser: false`, `DefaultNavItems: null` cleanly via declarative `metadata/applications/*.json`, prune their role grants in `.application-roles.json`, move `.field-notes-sample-application.json` to `metadata-optional/mobile-app-sample/`, and keep `retired.size > 0` satisfied so **zero SQL migrations** are needed and all tests pass on fresh + upgraded DBs. |
+
+---
+
+## 1. PR `#7481` Non-Overlap Contract & Filter Adapter Seam
+
+Ian Zygmunt's open PR **`#7481` (`feat/relationship-aware-structured-filters`)** modifies **51 files** across `metadata/`, `MJCore`, `MJCoreEntities`, `MJCoreEntitiesServer`, `GenericDatabaseProvider`, `SQLServerDataProvider`, `PostgreSQLDataProvider`, `FilterBuilder` (`packages/Angular/Generic/filter-builder`), `entity-viewer`, `list-management`, and tests.
+
+### 1.1 Exact File Ownership & Conflict Matrix
+
+To guarantee zero merge conflicts whether `#7481` merges before, during, or after this epic:
+
+| File Touched by PR `#7481` | Exact Scope Touched by PR `#7481` | This Epic's Non-Conflicting Ownership & Contract |
+|---|---|---|
+| `packages/MJCore/src/generic/filters/filter.types.ts` | Adds `FilterNode`, `RelatedFilterDescriptor`, `ListFilterDescriptor`, `RelativeDateValue`, `FilterValue`, type guards (`IsRelatedFilter`, `IsListFilter`, `IsRelativeDateValue`). | **DO NOT MODIFY.** Consume via structural duck-typed interfaces (`filter-pill.adapter.ts`) so code compiles both before and after `#7481`. |
+| `packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts` | Updates `Filter` / `WhereClause` compilation & `FilterOptions`. | **DO NOT MODIFY** filter compilation methods. Zero overlap required across all 9 phases. |
+| `packages/MJCoreEntitiesServer/src/custom/MJUserViewEntityServer.server.ts` | Lines `~91`, `~244-305` (runtime filter clause screening). | **DO NOT MODIFY.** Enforce FLS column filtering in `SmartFilterPreviewResolver` by passing a shallow FLS-filtered wrapper (`Object.create(entityInfo)`)! |
+| `packages/Angular/Generic/filter-builder/**/*` | Adds related-entity, list, relative-date, negate, search-text UI controls. | **DO NOT MODIFY** any file inside `filter-builder/`. Compose `<mj-filter-builder>` / `<mj-filter-dialog>` strictly through `[Filter]`, `[Fields]`, `(FilterChange)`. |
+| `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/entity-data-grid.component.ts` | Lines `~16` (`UserViewRequiresRuntimeFilterCompilation`) and `~2911-2978` (`RefreshAggregates()`). | Leave `RefreshAggregates()` untouched. Extract inline edit state & context menu helpers into sibling files (`grid-edit-session.util.ts`, `grid-context-menu.component.ts`) to minimize diff footprint in `entity-data-grid.component.ts`. |
+| `packages/Angular/Generic/entity-viewer/src/lib/entity-viewer/entity-viewer.component.ts` | Lines `~5`, `~527-540` (`ViewRequiresRuntimeFilterCompilation`), `~1376-1390` (`BuildViewTargetParams`). | Isolate query planning (`WireFormat: 'columnar'`, `Fields`, `AfterKey` cursors, count fingerprint cache) in `viewer-query-planner.util.ts`; respect `#7481`'s `ViewRequiresRuntimeFilterCompilation` branch inside `BuildViewTargetParams`. |
+| `packages/Angular/Generic/entity-viewer/src/lib/view-config-panel/view-config-panel.component.ts` & `.html` | Lines `529-543` HTML (`[AllowRelatedFilters]`, `[AllowListFilters]`) and `~133-137` (`ViewSaveEvent`), `~317-409`, `758-1155`, `2624-2876` TS. | Leave filter-tab bindings and lines `529-543` / `758-1155` untouched. Add additive `CategoryID?: string | null` to `ViewSaveEvent` and host Category selector + `<mj-view-sharing-panel>` inside Identity header / new `'sharing'` tab. |
+
+### 1.2 Zero-Overlap Files Owned Exclusively by This Epic
+PR `#7481` makes **ZERO edits** to:
+- `packages/Angular/Generic/ui-components/src/lib/split-pane/*` (new `<mj-split-pane>`)
+- `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/*` + `filter-pill-bar/*` + `ai-filter-bar/*`
+- `packages/Angular/Generic/entity-viewer/src/lib/view-selector/*`
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/entity-data-grid.component.html` & `.css`, plus new `grid-context-menu/`, `grid-fk-cell-editor/`, `grid-bulk-action-bar/`, `grid-bulk-edit-dialog/`
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-record-detail-panel/*`
+- `packages/Angular/Generic/entity-viewer/src/lib/view-types/*` (`KanbanViewType`, `ChartViewType`, `PivotViewType` — `ClusterViewType` untouched!)
+- `packages/Angular/Generic/base-forms/src/lib/record-inspector-drawer/*`, `record-comments.component.*`, `record-changes`, `record-tags`
+- `packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts` + `packages/MJServer/src/index.ts`
+- `packages/Angular/Explorer/dashboards/**/*`, `packages/Angular/Explorer/explorer-core/**/*`, `packages/Angular/Explorer/shared/**/*`, `packages/Angular/Explorer/explorer-settings/**/*`, `packages/Angular/Generic/conversations/**/*`, `packages/Angular/Generic/file-storage/**/*`
+- `metadata/view-types/.view-types.json`, `metadata/applications/*.json`, `metadata/application-roles/.application-roles.json`, `metadata-optional/mobile-app-sample/`
+
+### 1.3 Filter Pill Adapter Contract (`filter-pill.adapter.ts`)
+File: `packages/Angular/Generic/entity-viewer/src/lib/utils/filter-pill.adapter.ts`:
+```typescript
+export interface StructuredRelativeDate {
+    kind: 'relative';
+    unit: 'days' | 'weeks' | 'months' | 'quarters' | 'years';
+    amount: number;
+    direction: 'last' | 'next' | 'this';
+}
+
+export interface ExtendedFilterNode {
+    logic?: 'and' | 'or';
+    filters?: ExtendedFilterNode[];
+    field?: string;
+    operator?: string;
+    value?: unknown;
+    negate?: boolean;
+    // PR #7481 relationship/list extensions (duck-typed without hard import dependency):
+    kind?: 'simple' | 'composite' | 'related' | 'list';
+    relationshipName?: string;
+    relatedEntityName?: string;
+    quantifier?: 'some' | 'none' | 'every';
+    nestedFilter?: ExtendedFilterNode;
+    listId?: string;
+    listName?: string;
+}
+
+export interface FilterPillViewModel {
+    Path: string;
+    Kind: 'field' | 'related' | 'list' | 'group' | 'smart-ai' | 'user-search';
+    FieldLabel: string;
+    FieldName?: string;
+    OperatorLabel: string;
+    ValueLabel: string;
+    Negated: boolean;
+    Combinator: 'AND' | 'OR';
+    RawNode: ExtendedFilterNode;
+}
+```
+- Complex OR sub-groups collapse into a single clickable `Kind: 'group'` summary pill (`"(Any of 3 rules)"` opening `<mj-filter-dialog>`) rather than lossy flattening; `#7481` `related` and `list` nodes render as dedicated clickable pills; Grid cell *"Filter by this value"* / *"Exclude value"* injects standard `{ field, operator, value }` leaves via `ImmutableCloneFilter` into **ephemeral preview state** (`DraftFilterState`).
+
+---
+
+## 2. Metadata, Schema, Changeset & Package Dependency Architecture
+
+### 2.1 Zero SQL Migrations Verification (All 9 Phases)
+
+| Capability | Backing Store / Entity Already in Repo | SQL Migration Needed? |
+|---|---|---|
+| Layout splitters, sidebar collapse, density, active drawer tab, 17 app UI prefs | `MJ: User Settings` via `UserInfoEngine.Instance` | **None** |
+| ViewType plugins (`Kanban`, `Chart`, `Pivot`) | `MJ: View Types` via `metadata/view-types/.view-types.json` + `mj sync push` | **None** |
+| Per-view `ViewTypeID` + opaque configs | `MJ: User Views.ViewTypeID` & `DisplayState.viewTypeConfigs[]` (`IDisplayState`) | **None** |
+| View Categories & sharing (`User`/`Role` `View`/`Edit`/`Owner`) | `MJ: User View Categories`, `MJ: User Views.CategoryID`, `MJ: User Views.IsShared`, `MJ: Resource Permissions` | **None** |
+| Pin View to Home / Add View to Dashboard | `HomeAppPinService` (`MJ: User Settings`) & `MJ: Dashboards` (`View` part type) | **None** |
+| Built-in App Catalog consolidation (`37 -> ~26`) | `metadata/applications/.*.json`, `metadata/application-roles/.application-roles.json`, `metadata-optional/` | **None** (`mj sync push` generates release-time consolidated sync only!) |
+
+### 2.2 Changeset Bump Rule (`.claude/rules/changesets.md`)
+- Because **Phase 5** (`metadata/view-types/.view-types.json`) and **Phase 9** (`metadata/applications/.*.json`, `metadata/application-roles/.application-roles.json`) modify files under `metadata/` (non-doc JSON), **the Mega-Epic PR (and any PR batch touching `metadata/`) MUST carry a `minor` changeset bump** in `.changeset/<slug>.md` naming every `@memberjunction/*` package whose source files changed (`check:changeset` validates both directions).
+- If Phases 1–4 / 6–8 ship as intermediate code-only PRs without `metadata/` changes, those use **`patch`** bumps; a docs-only PR under `plans/` needs **no** changeset.
+
+### 2.3 Declarative Metadata Additions (`metadata/view-types/.view-types.json`)
+Add 3 active view types following `metadata/CLAUDE.md` (no `sync` block, explicit lowercase UUIDs generated via `uuidgen` during execution):
+- **`Kanban`** (`DriverClass: "KanbanViewType"`, `PropertySheetDriverClass: "KanbanViewType"`, `Icon: "fa-solid fa-table-columns"`, `Sequence: 60`, `IsActive: 1`, `SupportsConfiguration: 1`)
+- **`Chart`** (`DriverClass: "ChartViewType"`, `PropertySheetDriverClass: "ChartViewType"`, `Icon: "fa-solid fa-chart-column"`, `Sequence: 70`, `IsActive: 1`, `SupportsConfiguration: 1`)
+- **`Pivot`** (`DisplayName: "Grouped / Pivot"`, `DriverClass: "PivotViewType"`, `PropertySheetDriverClass: "PivotViewType"`, `Icon: "fa-solid fa-table-pivot"`, `Sequence: 80`, `IsActive: 1`, `SupportsConfiguration: 1`)
+
+### 2.4 Acyclic Workspace Package Dependency DAG (`check:ui-layers` & `check:browser-manifest` Safe)
+```
+@memberjunction/ng-ui-components (L1: adds <mj-split-pane> using angular-split)
+        ▲
+@memberjunction/ng-shared (L2/Shared: adds BaseResourceComponent UserInfoEngine pref helpers & MOVED_NAV_ITEMS retired-app support)
+        ▲
+@memberjunction/ng-entity-viewer (L2: deps on ng-kanban, ng-charts, ng-resource-permissions; adds BaseRecordDrawerDriver + 3 ViewTypes + Filter/AI/Bulk bars + query planner)
+        ▲
+@memberjunction/ng-base-forms (L2: adds RichRecordInspectorDrawerComponent + Mode='inline' comments)
+@memberjunction/ng-record-changes & ng-record-tags (L2: add Embedded mode)
+@memberjunction/ng-conversations (L2: BroadcastChannel + UserInfoEngine notification store)
+@memberjunction/ng-file-storage (L2: remove FileBrowserResource L3 wrapper + last *ngIf)
+        ▲
+@memberjunction/ng-explorer-core & @memberjunction/ng-dashboards (L3: UserViewResource workspace parity, thinned DataExplorer, Phase 7-9 modernization across apps)
+```
+
+---
+
+## 3. Detailed Phase-by-Phase Blueprint (Phases 1–9)
+
+---
+
+### Phase 1: Workspace Ergonomics, Persisted Splitters & `UserViewResource` Parity
+
+#### 1.1 Accessible `<mj-split-pane>` Widget (`@memberjunction/ng-ui-components`)
+- Create `packages/Angular/Generic/ui-components/src/lib/split-pane/split-pane.component.ts` (+ `.html`, `.css`, `.dom.test.ts`), wrapping `angular-split` (`<as-split>` — verify `angular-split: ^20.0.0` in `ui-components/package.json`) and exporting `MJSplitPaneComponent`.
+- Inputs (strict PascalCase): `Direction: 'horizontal' | 'vertical' = 'horizontal'`, `PrimarySizePx = 280`, `SecondarySizePx: number | null = null`, `MinPrimaryPx = 180`, `MaxPrimaryPx = 600`, `MinSecondaryPx = 280`, `MaxSecondaryPx = 760`, `ShowSecondary = true`, `Collapsed = false`, `GutterSizePx = 6`.
+- Outputs: `SizeChange`, `DragEnd`.
+- Accessibility: gutter template carries `role="separator"`, `aria-orientation`, `tabindex="0"`, `aria-valuenow/min/max`, `Arrow` (±16px) / `Shift+Arrow` (±48px) resize, double-click reset, focus ring compliant (`check:focus-ring`), zero hardcoded colors.
+
+#### 1.2 Persisted User Workspace Preferences via `UserInfoEngine` (Zero `localStorage`)
+- Create `packages/Angular/Generic/entity-viewer/src/lib/models/workspace-preferences.ts` storing `DataExplorerLayoutPrefsV1` under key `'mj.dataExplorer.layout.v1'` (`NavSidebarWidthPx`, `NavSidebarCollapsed`, `DetailDrawerWidthPx`, `GridDensity: 'compact' | 'comfortable' | 'spacious'`, `DetailDrawerTab: 'summary' | 'comments' | 'history' | 'tags'`) with named constants carrying explanatory comments (`check:limits-literals`), backed by `UserInfoEngine.Instance.GetSetting` / `SetSettingDebounced` with safe `try/catch` defaults. Verify zero `localStorage` in `DataExplorer` (`data-explorer-primitives-and-widget.spec.ts:77`).
+
+#### 1.3 `ViewWorkspaceComponent` Upgrades & L3 Parity Host
+- Update `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/view-workspace.component.*`:
+  1. Host primary `<mj-entity-viewer>` + secondary Record Drawer slot inside `<mj-split-pane>`, persisting `DetailDrawerWidthPx`.
+  2. Add `Density` selector pill (`compact` 32px / `comfortable` 40px / `spacious` 52px) forwarded into `EntityDataGridComponent.Density`.
+  3. Add Resource Action hooks (`ShowOpenInTabButton`, `ShowPinToHomeButton`, `ShowAddToDashboardButton`, `IsPinnedToHome`, `PinToHomeRequested`, `AddToDashboardRequested`).
+  4. Resolve `ClassFactory.CreateInstance<BaseRecordDrawerDriver>(BaseRecordDrawerDriver, 'RichRecordInspectorDrawer')` into a `ViewContainerRef` when a record is selected, falling back to existing `<mj-entity-record-detail-panel>` when absent.
+  5. Host Phase 3 `FilterPillBar`, `AiFilterBar`, and `Unsaved filter/sort preview — Save / Save as New / Discard` banner inside `ViewWorkspaceComponent`.
+
+#### 1.4 `UserViewResource` (`explorer-core`) & `DataExplorerDashboardComponent` Diet (`dashboards`)
+- Replace raw `<mj-entity-viewer>` in `packages/Angular/Explorer/explorer-core/src/lib/resource-wrappers/view-resource.component.*` (`export class UserViewResource`) with `<mj-view-workspace>`, wire single-click -> Phase 4 drawer & double-click -> `NavigationService.OpenEntityRecord`, and fix its 3 raw `<button>` tags & legacy `--text-primary` CSS fallbacks.
+- Slim `DataExplorerDashboardComponent` (`3,635L -> <2,000L`) by delegating workspace chrome/splitters/draft state to `<mj-view-workspace>` and hosting `<mj-explorer-navigation-panel>` inside `<mj-split-pane>`.
+- Update `packages/Angular/Explorer/dashboards/src/DataExplorer/data-explorer-agent-context.ts` (replacing hardcoded `VALID_VIEW_MODES` at line 14 with `ViewTypeEngine.Instance.GetAvailableViewTypeRows(entity, provider)`) so co-agents discover & control `Calendar`, `Cluster`, `Kanban`, `Chart`, and `Pivot`.
+
+---
+
+### Phase 2: Spreadsheet-Grade Grid Interaction, FLS-Gated Inline Editing & Bulk Action Bar
+
+#### 2.1 Keyboard Navigation & Safe Cell Focus (`entity-data-grid.component.*`)
+- Parameterize `[suppressCellFocus]="!AllowCellFocus"` (`AllowCellFocus` defaulting `true` inside `GridViewConfig` for Data Explorer/ViewWorkspace while remaining opt-out for read-only mini tables) so lines `459` and `482` safely support `Arrow` keys, `Tab`/`Shift+Tab`, `Enter`/`F2` (edit when permitted, else `AfterRowDoubleClick`), `Escape` (cancel edit with `stopPropagation()`), `Cmd/Ctrl+C` (cell copy / multi-row TSV), and `j`/`k` row stepping (preserving `.cell-fk-link` short-circuit on `OnAgCellClicked`).
+
+#### 2.2 Header & Cell Right-Click Context Menus
+- Create `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-context-menu/grid-context-menu.component.*` (.dom.test.ts):
+  - **Cell Menu:** Copy Value, *Filter: Equals this value*, *Filter: Exclude this value* (emitting `@Output() QuickFilterRequested = new EventEmitter<FilterDescriptor>()`), Edit Cell (permission/FLS-gated), Open Record / Inspect in Drawer, Open Related Record.
+  - **Header Menu:** Sort Asc/Desc/Clear, Pin Left/Right/Unpin, Hide Column (`VisibleColumns > 1`), Auto-size Column / All.
+
+#### 2.3 FLS + RLS + EntityPermission + Optimistic Concurrency Inline Cell Editing
+- Create `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/utils/grid-edit-session.util.ts` (.test.ts) & `grid-fk-cell-editor/grid-fk-cell-editor.component.*`:
+  - Hook onto `EntityDataGridComponent`'s existing `EditMode`, `_editingRowKey`, `_pendingChanges`, and 10 `Before*`/`After*` events.
+  - **Strict Eligibility (`CanInlineEditField`):** Refuse when `EditMode === 'none'`, `!AllowInlineEdit`, `!entityInfo.GetUserPermisions(user).CanUpdate`, `ReadOnly`, `IsPrimaryKey`, `AutoIncrement`, `IsVirtual`, `IsBinaryFieldType`, `__mj_*`, `!AllowUpdateAPI`, `Encrypt === true`, rich HTML/JSON blobs, OR present in precomputed sets **`entityInfo.GetDeniedReadFields(user)`** (`entityInfo.ts:4636`) / **`entityInfo.GetDeniedUpdateFields(user)`** (`entityInfo.ts:4709`). Compute denied sets once per `(entityInfo, user)` in `onParamsChanged()` — NEVER call single-field `IsFieldUpdatableByUser` in per-row loops (`entityInfo.ts:4660`).
+  - **Type Editors:** text (`maxLength`), int/decimal numeric, boolean checkbox, `EntityFieldValues` picklist dropdown, timezone-safe date/dateonly (`IsDateOnlySQLType`), and lightweight `MjGridFkCellEditorComponent` (`MaxRows: 20`, scoped to `ProviderToUse`).
+  - **Persistence & Concurrency Recovery:** Hydrate `BaseEntity` via `LoadFromData(originalRowSnapshot)` -> assign `entityObj.GetFieldByName(field.Name)!.Value = parsedNewValue` (NEVER `.Get()`/`.Set()`) -> `await entityObj.Save()`.
+    - On success: update `RowData` + `_rowDataMap` snapshot with `entityObj.GetAll()` (refreshing `__mj_UpdatedAt` & virtual fields for subsequent edits) + emit `recordMutated` on `IViewRenderer` + 1.2s `--mj-status-success-bg` flash.
+    - On `LatestResult?.ConcurrencyConflict?.ConflictingFields?.length`: revert cell + banner *"Another user modified <Field>. [Reload Latest]"*.
+    - On validation/RLS denial: revert cell + `--mj-status-error` toast with `LatestResult?.CompleteMessage`.
+
+#### 2.4 Floating Multi-Select Bulk Action Bar
+- Create `grid-bulk-action-bar/` & `grid-bulk-edit-dialog/` in `entity-data-grid/`:
+  - Floating bottom bar when `SelectedKeys.length > 0`: `<N> selected`, Clear, **Bulk Edit** (`CanUpdate`, max chunk `MAX_BULK_EDIT_RECORDS = 100`, using `provider.CreateTransactionGroup()` + `LoadFromData` + `GetFieldByName` + `tg.Submit()`), **Add to List**, **Export Selected**, **Merge** (exactly 2 selected + `AllowRecordMerge` + `CanUpdate` + `CanDelete`), **Delete** (`CanDelete` + confirm dialog — Primary/Confirm LEFT, Cancel RIGHT).
+
+---
+
+### Phase 3: Inline Filter Pill Bar & Live AI "Ask / Filter Data" Preview Bar
+
+#### 3.1 Ephemeral Live Preview State Machine (`workspace-draft-state.ts`)
+- Manage `CommittedFilterState`, `DraftFilterState`, `DraftSmartFilterPrompt`, `DraftSmartFilterWhereClause`, `DraftSmartFilterExplanation`, `DraftSortState`, and `HasDraftChanges` on `ViewWorkspaceComponent` (`OverrideFilterState` / `OverrideWhereClause` on `EntityViewerComponent`).
+- **Rule-Builder Superseding Rule:** When starting from a Rule-Builder saved view (`!view.CustomWhereClause && !view.SmartFilterEnabled`), `OverrideFilterState` supersedes `view.FilterState`/`WhereClause` so removing or modifying a pill actually broadens results instead of ANDing contradicting clauses! Custom SQL / Smart Filter views render a locked/clearable chip and AND additive pills cleanly.
+
+#### 3.2 Filter Pill Bar (`filter-pill-bar.component.*`)
+- Compact pill strip above grid rendering `FilterPillViewModel[]` (`[Status = Active ×]`, `[🤖 "records created this quarter" ×]`, `[Has Orders: Status = Open ×]`, `[In List: VIPs ×]`, `[+ Add Filter]`), plus inline dirty banner: **`Save`** (gated on `UserCanEdit`), **`Save as New View`**, **`Discard`**.
+
+#### 3.3 Live AI Preview Bar + Standalone `PreviewSmartFilter` GraphQL Resolver
+- **Server File (New):** `packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts` exported in `packages/MJServer/src/index.ts` (zero overlap with `RunViewResolver.ts` or `#7481`!):
+  - Extract `const userInfo = this.GetUserFromPayload(context.userPayload)` (`ResolverBase.ts:2324`) and `const provider = GetReadOnlyProvider(context.providers)`.
+  - Enforce `configInfo.enableSmartFilters !== false` (`packages/MJServer/src/config.ts:158`) and `entityInfo.CheckPermissions(userInfo, EntityPermissionType.Read)` (`entityInfo.ts:5857`).
+  - Because `MJUserViewEntityServer.BuildTemplateData` (`MJUserViewEntityServer.server.ts:445`) maps all `Fields` and `#7481` owns that file, create an FLS-filtered shallow wrapper over `entityInfo` omitting `entityInfo.GetDeniedReadFields(userInfo)` before invoking `tempView.GenerateSmartFilterWhereClause(prompt, flsSafeEntity)` (without calling `.Save()`).
+  - Screen returned `whereClause` fail-closed via **`this.assertClientClauseUsesEntityBaseViews(whereClause, 'SmartFilterPreview', provider as unknown as IMetadataProvider, userInfo)`** (`ResolverBase.ts:1571`), plus verify zero identifier references to `deniedRead`.
+- **Client UI:** `PreviewSmartFilter` helper on `GraphQLDataProvider` + `ai-filter-bar.component.*` rendering above the grid.
+
+---
+
+### Phase 4: Tabbed, Resizable L2 Slide-In Record Inspector Drawer
+
+#### 4.1 Zero-Cycle Driver Architecture (`ng-entity-viewer` <-> `ng-base-forms`)
+- Define abstract `BaseRecordDrawerDriver` in `packages/Angular/Generic/entity-viewer/src/lib/entity-record-detail-panel/record-drawer-driver.ts`.
+- Implement `RichRecordInspectorDrawerComponent` (`@RegisterClass(BaseRecordDrawerDriver, 'RichRecordInspectorDrawer')`) in `packages/Angular/Generic/base-forms/src/lib/record-inspector-drawer/` with `LoadRichRecordInspectorDrawer()` called from `BaseFormsModule` (included in `mj:manifest`).
+
+#### 4.2 Non-Breaking `Embedded` / `inline` Modes on Existing L2 Widgets
+1. **`RecordChangesComponent`** (`packages/Angular/Generic/record-changes/src/lib/ng-record-changes.component.ts` & `.html`): Add `@Input() Embedded = false` extracting `<ng-template #changesBody>` so `Embedded=true` skips outer `<mj-slide-panel>`.
+2. **`RecordTagsComponent`** (`packages/Angular/Generic/record-tags/src/lib/record-tags.component.ts` & `.html`): Add `@Input() Embedded = false` wrapping `<ng-template #tagsBody>`.
+3. **`MjRecordCommentsComponent`** (`packages/Angular/Generic/base-forms/src/lib/comments/record-comments.component.ts` & `.html`): Widen `@Input() Mode: 'drawer' | 'popover' | 'inline' = 'drawer'` so `Mode="inline"` renders flush inside the tab with `FieldSuggestionCardComponent` Accept/Reject/Undo cards & `DriverRecordMutated` sync!
+
+#### 4.3 Drawer Tabs & Hydration
+- Hydrate selected record on open/step (`j` / `k` / Prev / Next) via `entityObj.Load(BuildCompositeKey(record, entity))` (`BaseEntity.Load` enforces full FLS & RLS even when Phase 6 grid fetched narrowed `Fields`).
+- 4 ARIA `role="tablist"` tabs: **Summary / Quick Edit** (inline `<mj-form-field>` save syncing directly to grid row), **Comments & Suggestions** (`<mj-record-comments Mode="inline">` + badge count), **History** (`<mj-record-changes [Embedded]="true">` when `TrackRecordChanges`), **Tags** (`<mj-record-tags [Embedded]="true">`).
+
+---
+
+### Phase 5: ViewType Plugins (`Kanban`, `Chart`, `Pivot`) + Granular Sharing & Pinning
+
+#### 5.1 Three Pluggable `IViewTypeDescriptor` Plugins (`@memberjunction/ng-entity-viewer`)
+Add `@memberjunction/ng-kanban`, `@memberjunction/ng-charts`, and `@memberjunction/ng-resource-permissions` to `packages/Angular/Generic/entity-viewer/package.json` (`pnpm install` at root) and register descriptors in `LoadViewTypeDescriptors()`:
+1. **`KanbanViewType` (`DriverClass: 'KanbanViewType'`):** Wraps `<mj-kanban-board>`. `IsAvailableFor` checks discrete picklist/boolean/lookup fields. FLS/permission-gated `(CardMoved)` persists via `LoadFromData` -> `GetFieldByName(groupByField)!.Value` -> `Save()`, reverting on refusal.
+2. **`ChartViewType` (`DriverClass: 'ChartViewType'`):** Wraps `<mj-bar-chart>`, `<mj-area-chart>`, `<mj-donut-chart>` using `--mj-viz-1..8` tokens (`count`/`sum`/`avg`, Bar/Area/Donut, click-slice drilldown filter).
+3. **`PivotViewType` (`DriverClass: 'PivotViewType'`):** Zero-Enterprise pure TypeScript/Angular grouped & 2D cross-tab matrix (`rowGroupField` x optional `colPivotField` + `count`/`sum`/`avg`/`min`/`max` + grand totals + click-cell drilldown).
+
+#### 5.2 Categories, Granular Permissions, Pin to Home & Add to Dashboard
+- **Categories:** Load/filter/create `MJ: User View Categories` (`ViewEntity.CategoryID`), grouping `ViewSelectorComponent` saved views by category.
+- **Sharing Workbench (`ViewSharingPanelComponent`):** Hosts `<mj-resource-permissions [PermissionTypes]="['Role', 'User']" [PermissionLevels]="['View', 'Edit', 'Owner']">` cleanly once `ViewEntity.ID` exists (staging pre-save grants on "Save as New View"). Auto-syncs `view.IsShared = true` whenever >= 1 Approved share exists (and offers 1-click `'UI'` Role grant when sharing so RLS `UI: Own or Shared User Views` and `ResourcePermissionEngine` align!), refreshing `ResourcePermissionEngine` & `UserViewEngine` on save.
+- **Pin to Home (`HomeAppPinService`):** Use exact camelCase `viewId: view.ID` required by `home-pin.service.ts:256` & `home-dashboard.component.ts:2638, 3283`:
+  `Configuration: { Entity: entity.Name, viewId: view.ID, recordId: view.ID, resourceType: 'User Views' }`.
+- **Add to Dashboard (`DashboardEngine`):** Pick an editable dashboard (`CanEdit`), append a `'View'` part via `AddPartToBaseLayout` (`dashboard-layer-state.ts:648`) or `AddCardGridUserPart` (`card-grid-layout.ts:624`) with `{ type: 'View', viewId: view.ID, entityName: entity.Name }` matching `ViewPartComponent.loadContent()`.
+
+---
+
+### Phase 6: Wire Performance (`Fields` + Columnar + `AfterKey` + `ABV`) & `entity-viewer` Polish
+
+1. **Plugin-Aware `Fields` Projection:** Add optional `GetRequiredFields?(entity, config): string[] | null` on `IViewRenderer` (`view-type.contracts.ts`). Implement on `GridViewRendererComponent` delegating to `ComputeFieldsList` (`packages/Angular/Generic/entity-viewer/src/lib/utils/record.util.ts`) ensuring PKs, visible cols, `NameField`, active sort cols, `__mj_UpdatedAt`, and FK/polymorphic `EntityIDFieldName` pairs are preserved while omitting unused `nvarchar(max)` blobs; auto-reload on view-type switch if new renderer needs omitted columns.
+2. **Wave 7 `WireFormat: 'columnar'` + `AfterKey` Seek Cursors + Count Memoization (`viewer-query-planner.util.ts`):**
+   - Pass `WireFormat: 'columnar'` on paged & export `RunView` params (`GraphQLDataProvider` transparently decodes via `DeserializeColumnarRows`).
+   - Maintain a page-cursor map; use `AfterKey` ONLY when `entity.PrimaryKeys.length === 1 && (!orderBy || orderByReferencesOnlyPK) && (page === 1 || cursorMap.has(page))`, seamlessly falling back to `StartRow` for multi-column PKs, non-PK sorts, or arbitrary page jumps (`AfterKeyNotSupportedError` impossible!).
+   - Memoize `[entity, viewId, extraFilter, filter, abv, properties, userSearchString]`; on subsequent page turns with matching fingerprint, fire **1** `RunView` call with `SkipTotalRowCount: true` instead of firing duplicate `[data, count_only]`.
+3. **Quick `AlternateBaseView` Switcher Pill:** Surface `Entity.AlternateBaseViews.filter(v => v.IsUsable)` right in `ViewWorkspaceComponent` toolbar.
+4. **Design-System Hygiene (`entity-viewer` + `DataExplorer`):** Clean all CSS hex/rgba colors (~46 across both) and raw `<button>` tags in touched templates, verifying `pnpm run check:ui` green.
+
+---
+
+### Phase 7: Platform-Wide `UserInfoEngine` State Persistence & URL Deep-Linking
+
+#### 7.1 Eradicate All 4 Runtime `localStorage` / `sessionStorage` Leaks (100% Compliance)
+Every verified runtime browser-storage violation in Explorer + Generic UI is eliminated:
+
+| # | Package & File (Verified Exact Lines) | Legacy Keys / Purpose | Replacement via `UserInfoEngine.Instance` / Web Standard |
+|---|---|---|---|
+| **1** | `packages/Angular/Explorer/dashboards/src/DashboardBrowser/dashboard-browser-resource.component.ts:1503, 1512` | `'dashboard-browser-view-mode'` (`'cards' \| 'list'`) | Move to `UserInfoEngine.Instance.GetSetting` / `SetSettingDebounced` under `'DashboardBrowser.ViewMode'` (right beside existing `RAIL_COLLAPSED_SETTING` at line `1507`). |
+| **2** | `packages/Angular/Explorer/dashboards/src/KnowledgeHub/components/clusters/cluster-visualization-resource.component.ts:970, 983, 1007` | `buildEnvScopedKey(LAST_SESSION_BASE_KEY)` | Move to `UserInfoEngine.Instance` setting key `'mj.knowledgeHub.clusters.lastSession.v1'` (retaining existing `stripVectorsFromResult` compaction + bounding points if exceeding size cap). |
+| **3** | `packages/Angular/Explorer/dashboards/src/MCP/mcp-dashboard.component.ts:3732-3735` + `packages/Angular/Explorer/explorer-core/src/lib/oauth/oauth-callback.component.ts:288-291, 351-354, 374` | `oauth_return_url` / `oauth_return_path` in `localStorage` & `sessionStorage` | Persist `currentPath` via `await UserInfoEngine.Instance.SetSetting('mj.mcp.oauthReturnPath.v1', currentPath)` before external redirect; inside `OAuthCallbackComponent` (which ALREADY awaits `isProviderReady()`), call `await UserInfoEngine.Instance.Config(false, provider.CurrentUser)` then read & clear `'mj.mcp.oauthReturnPath.v1'`. Also convert dynamic `import('@memberjunction/graphql-dataprovider')` (`mcp-dashboard.component.ts:3765`) to a standard static import (`check:dynamic-imports`!). |
+| **4** | `packages/Angular/Generic/conversations/src/lib/services/notification.service.ts:574, 599, 612, 623` | `STORAGE_KEY` + `STORAGE_EVENT_KEY` (`window 'storage'` cross-tab sync) | Persist unread notification state & preferences via `UserInfoEngine.Instance` (`'mj.conversations.notifications.v1'`); replace `localStorage` cross-tab broadcast with **`BroadcastChannel('mj-conversation-notifications')`** (guarded when `typeof BroadcastChannel === 'undefined'` in SSR/tests) — zero `localStorage` anywhere in runtime code! |
+
+#### 7.2 Standard Workspace Preference Helpers + Persistence Across All 17 Stateless Active Apps
+- Add a tiny typed utility `packages/Angular/Explorer/shared/src/lib/user-preference.helper.ts` (`ReadUserJsonSetting<T>(key, fallback, parser?)` & `WriteUserJsonSettingDebounced<T>(key, value)`) exported from `@memberjunction/ng-shared`, backed exclusively by `UserInfoEngine.Instance`.
+- Wire versioned `UserInfoEngine` preference keys (`mj.<app>.prefs.v1`) + accessible `<mj-split-pane>` (for multi-pane views) across all **17** active apps currently lacking resource-level persistence:
+
+| # | App | Target Resource / Component Files | Persisted State Schema (`UserInfoEngine.Instance`) |
+|---:|---|---|---|
+| 1 | **My Connected Accounts** | `dashboards/src/ConnectedAccounts/connected-accounts-resource.component.ts` | Category filter, search query, sort column/dir |
+| 2 | **Library** (incl. folded Drives) | `explorer-core/src/lib/resource-wrappers/library-resource.component.ts` + `ng-file-storage` | Active hub tab (`artifacts \| collections \| drives`), sort, grid/list mode, tree `<mj-split-pane>` width |
+| 3 | **File Browser** -> Library | (See Phase 8.2 relocation & Phase 9 fold into Library) | Selected drive ID, last folder tree width, view mode (`grid \| list`) |
+| 4 | **Meet** (4 tabs) | `explorer-core/src/lib/resource-wrappers/{meetings,human-handoff-console,livekit-room}-resource.component.ts` + `dashboards/src/TelephonyOperations/telephony-operations-dashboard.component.ts` | Meeting list filter/scope, queue sort, handoff splitter width, operations time window |
+| 5 | **Realtime Recordings** (-> Notetaker) | `dashboards/src/RealtimeRecordings/realtime-recordings-dashboard.component.ts` | Playback speed (`1x`/`1.25x`/`1.5x`/`2x`), transcript panel width (`<mj-split-pane>`), filter |
+| 6 | **Routines** | `dashboards/src/UserRoutines/user-routines-resource.component.ts` | Active filter (`all \| active \| paused`), sort order, selected detail width |
+| 7 | **Video Studio** | `dashboards/src/VideoStudio/resources/*.ts` | Slide-in inspector width, view mode (`grid \| list`), default aspect/filter |
+| 8 | **Permissions** | `dashboards/src/Permissions/{user-access,resource-access,audit-log}-resource.component.ts` | Role/Entity filter, audit date range, matrix compact mode |
+| 9 | **Agent Feedback** (-> AI) | `explorer-core/src/lib/conversation-feedback/conversation-feedback.ts` | Default `RatingBand`, `DateRange`, `PageSize` |
+| 10 | **Actions** | `dashboards/src/Actions/components/{actions-overview,explorer/action-explorer,execution-monitoring}.component.ts` | Extend partial UIE coverage to Overview/Monitor time window, category filter, card/table mode |
+| 11 | **Integrations** | `dashboards/src/Integration/components/{overview,connections,activity,schedules}/*.ts` | Selected connection/timeframe filter, sync log auto-refresh interval, detail `<mj-split-pane>` |
+| 12 | **Credentials** | `dashboards/src/Credentials/components/*.ts` (5 resources) | Grid/card toggle, type/category filter, masked preview pref |
+| 13 | **Communication** | `dashboards/src/Communication/*.ts` & `Compliance/*.ts` | Selected provider filter, log timeframe, preview splitter width |
+| 14 | **Rubrics** | `dashboards/src/Rubrics/*.ts` | Scale/category filter, drift window, rubric editor pane width |
+| 15 | **Bulk Operations** | `dashboards/src/BulkOperations/bulk-operations-container.component.ts` | Default batch size, dry-run toggle, recent template sort |
+| 16 | **Login Studio** | `dashboards/src/LoginStudio/login-studio-resource.component.ts` | Inspector pane width (`<mj-split-pane>`), preview device width (`desktop \| mobile`), theme mode |
+| 17 | **Archiving** & **Work Queue** & **Theme Manager** | `Archiving/components/*.ts`, `WorkQueue/work-queue-dashboard.component.ts`, `ThemeStudio/theme-manager-dashboard.component.ts` | Archive run filter, queue status filter & auto-poll toggle, Theme Manager sort/preview swatch mode |
+
+#### 7.3 URL Query-Param Deep-Linking Across All 21 Missing / Partial Apps
+Wire `GetQueryParams()`, `UpdateQueryParams()`, and `OnQueryParamsChanged(params, source)` (respecting `ParentTabId` / `Data.Configuration['tabId']` scoping from `base-resource-component.ts:216-356`) on all **21** apps (17 zero-QP + 4 partial-QP):
+
+| App (# Missing Tabs) | Canonical Deep-Link Query Params (`UpdateQueryParams` / `OnQueryParamsChanged`) |
+|---|---|
+| **Lists** (5/5) | `?listId=&tab=items\|refreshes\|operations&categoryId=&q=` |
+| **File Browser -> Library Drives** (1/1) | `?tab=drives&driveId=&folderId=&fileId=&view=` |
+| **Realtime Recordings** (1/1) | `?recordingId=&t=<seconds>&filter=` |
+| **Knowledge Hub** (8/8) | `?docId=&jobId=&tagId=&clusterId=&duplicateRunId=&pipelineId=&entity=&view=` |
+| **Permissions** (3/3) | `?userId=&roleId=&entityId=&action=&days=` |
+| **Agent Feedback** (1/1 -> AI Feedback) | `?ratingBand=&range=&agentId=&q=&page=` |
+| **Scheduling** (3/3) | `?jobId=&executionId=&status=&type=` |
+| **Integrations** (4/4) | `?connectionId=&pipelineId=&scheduleId=&runId=&status=` |
+| **Credentials** (5/5) | `?credentialId=&typeId=&categoryId=&auditAction=` |
+| **Testing** (5/5) | `?suiteId=&testId=&runId=&reviewStatus=` |
+| **Rubrics** (3/3) | `?rubricId=&scaleId=&driftWindow=&entity=` |
+| **Bulk Operations** (1/1) | `?processId=&runId=&entity=` |
+| **Component Studio** (2/2) | `?componentId=&formId=&mode=design\|code\|preview` |
+| **Theme Studio** (2/2) | `?themeId=&mode=light\|dark&token=` |
+| **Login Studio** (1/1) | `?themeId=&preset=&device=desktop\|mobile` |
+| **Version History** (4/4) | `?labelId=&leftLabelId=&rightLabelId=&entity=&recordId=` |
+| **Archiving** (2/2) | `?configId=&runId=&status=` |
+| **Meet** *(3/4 missing: `HumanHandoffConsoleResource`, `TelephonyOperationsDashboard`, `LiveKitRoomResource` — add + verify `MeetingsResource`)* | `?meetingId=&roomName=&handoffId=&window=` |
+| **AI** *(7/8 missing beyond `MCPResource`)* | `?agentId=&requestId=&promptId=&modelId=&range=&configSection=` |
+| **Actions** *(2/3 missing: `ActionsOverviewResource`, `ActionsMonitorResource`)* | `?actionId=&executionId=&categoryId=&status=` |
+| **Communication** *(6/7 missing beyond partial tab)* | `?providerId=&templateId=&logId=&runId=&regimeId=` |
+
+---
+
+### Phase 8: Architecture Hygiene, UI Layering, Global-Provider Fixes, Agent Context & UI Sweep
+
+#### 8.1 Fix All Remaining Global `new RunView()` Violations in Explorer L3
+Every caller MUST use `RunView.FromMetadataProvider(provider)` (`check:guards` green!):
+- `Theme Studio`: `packages/Angular/Explorer/dashboards/src/ThemeStudio/theme-manager-dashboard.component.ts` (`lines 95, 179`) & `theme-studio-dashboard.component.ts` (`lines 654, 1841`) -> `RunView.FromMetadataProvider(this.ProviderToUse)`.
+- `DatabaseDesigner` (`Admin -> Data & Schema`): `packages/Angular/Explorer/dashboards/src/DatabaseDesigner/services/database-designer.service.ts` (`line 100`) & `database-designer.engine.ts` (`lines 182, 323, 344, 366, 421, 459`) -> thread explicit `provider: IMetadataProvider` into engine/service methods and use `RunView.FromMetadataProvider(provider)`.
+- `Knowledge Hub`: `packages/Angular/Explorer/dashboards/src/KnowledgeHub/components/config/knowledge-config-resource.component.ts` (`lines 577, 749, 810`) -> `RunView.FromMetadataProvider(this.ProviderToUse)`.
+- `Permissions`: `packages/Angular/Explorer/dashboards/src/Permissions/permissions-shared.ts` (`lines 40, 75`) -> require non-null `provider: IMetadataProvider` (`RunView.FromMetadataProvider(provider)`) and pass `this.ProviderToUse` from all 3 `Permissions*Resource` callers.
+- `explorer-core`: `packages/Angular/Explorer/explorer-core/src/lib/profile/profile-dialog.component.ts` (`line 1023`) -> `RunView.FromMetadataProvider(this.ProviderToUse)`.
+
+#### 8.2 Structural Cleanups, UI Layering & Last Legacy `*ngIf`
+1. **Relocate `FileBrowserResource` (`L2 -> L3`):** Move `packages/Angular/Generic/file-storage/src/lib/file-browser/file-browser-resource.component.ts` out of L2 `@memberjunction/ng-file-storage` into `@memberjunction/ng-explorer-core` (as a thin compatibility wrapper forwarding to `<mj-library-workspace [InitialDriveMode]="true">` / `<mj-file-browser>` during transition, updating `ng-file-storage/src/lib/module.ts`, `public-api.ts`, and `library-and-chat-resources.test.ts`), clearing debt noted in `packages/Angular/Generic/CLAUDE.md:65`.
+2. **Eliminate Last `*ngIf` in Active Explorer Generic Templates:** Convert `packages/Angular/Generic/file-storage/src/lib/file-browser/file-grid.component.html:530` (`*ngIf="account"`) -> `@if (account) { ... }`.
+3. **Relocate `RubricDriftResourceComponent` (`AI/` -> `Rubrics/`):** Move `packages/Angular/Explorer/dashboards/src/AI/components/rubric-drift.component.ts` (plus any companion template/css/spec) to `packages/Angular/Explorer/dashboards/src/Rubrics/rubric-drift-resource.component.ts`, updating `rubrics-dashboards.module.ts:14` & `public-api.ts`.
+4. **Consolidate `Communication/` + `Communications/` & Delete Dead Backup File:** Move `packages/Angular/Explorer/dashboards/src/Communications/*` into `packages/Angular/Explorer/dashboards/src/Communication/compliance/`, update `core-dashboards.module.ts` & `public-api.ts`, remove empty `Communications/`, and delete `Communication/communication-monitor-resource.component.ts.bak`.
+
+#### 8.3 Close Remaining Agent Context & Client Tools Holes
+1. **`UserViewResource`** (`explorer-core/src/lib/resource-wrappers/view-resource.component.ts`): Publish view/entity/filters/selection/viewTypes (`ViewTypeEngine`) to `navigationService.SetAgentContext` and wire `SetAgentClientTools` (`SwitchViewType`, `SetAlternateBaseView`, `SetGridDensity`, `ApplyQuickFilter`, `RunSmartFilterPreview`, `OpenRecordInDrawer`).
+2. **`Meet` Missing 3 Tabs** (`meetings-resource.component.ts`, `human-handoff-console-resource.component.ts`, `livekit-room-resource.component.ts`): Wire `SetAgentContext` + safe `SetAgentClientTools` (`FilterMeetings`, `JoinMeeting` [confirm-gated or selection-focused], `SelectHandoffConversation`, `Mute/ToggleParticipantPanel` non-destructive room controls).
+3. **`File Browser` -> `LibraryResource` Drives Mode:** Wire Drive/Folder/File context (`selectedDrive`, `currentFolder`, `visibleFileCount`) and client tools (`SelectDrive`, `NavigateFolder`, `SearchFiles`, `OpenFile`) so storage files have full co-agent support both via `LibraryResource` (`?tab=drives`) and transitional `FileBrowserResource`.
+4. **`Agent Feedback` (`ConversationFeedbackResource`):** Fix pre-existing `naming-conventions` violations in `packages/Angular/Explorer/explorer-core/src/lib/conversation-feedback/conversation-feedback.ts`, wrap UI in `<mj-page-layout>` / `<mj-page-header>` / `<mj-page-body>`, and wire `SetAgentContext` + `SetAgentClientTools` (`FilterFeedbackByRating`, `FilterFeedbackByDateRange`, `SearchFeedback`, `OpenRatedConversation`).
+5. **Partial Tab Completion:** Close single-tab gaps on `My Agents` (`ChiefOfStaffAgentChannels`), `Credentials` (remaining 4 tabs), `Version History` (remaining 2 tabs), `Video Studio` (Brand Kits & Archetypes tools), and `Predictive Studio` (Predictions/Models resource context).
+
+#### 8.4 Targeted Design-System & `mjButton` Hotspot Sweep
+Burn down raw `<button>` -> `mjButton` and hardcoded CSS colors -> `--mj-*` semantic tokens across the top verified hotspots (verifying every modified file passes `pnpm run check:ui`):
+
+| Target Folder (Verified Baseline) | Scope of Cleanup |
+|---|---|
+| `packages/Angular/Explorer/explorer-settings/src` (52 raw `<button>`, 91 CSS colors) | Replace raw hex/rgba with `--mj-*` tokens (`--mj-bg-surface*`, `--mj-border-*`, `--mj-text-*`, `--mj-status-*`); migrate action buttons to `mjButton` / `Variant`. |
+| `packages/Angular/Explorer/dashboards/src/AI` & `MCP` (253 raw `<button>`, 53 CSS colors) | Eradicate hardcoded hex/rgba palette colors and convert panel/header/modal buttons to `mjButton`. |
+| `packages/Angular/Generic/conversations/src` (359 raw `<button>`, 47 CSS colors) | Clean CSS color literals and convert action buttons (preserve intentional `icon-only` button accessible `aria-label`s + `mjButton`). |
+| `packages/Angular/Generic/entity-viewer/src` & `DataExplorer/` (249 raw `<button>`, 46 CSS colors) | Completed across Phases 1–6 sweep; `0` raw hex colors remain. |
+| `packages/Angular/Explorer/dashboards/src/Integration` (149 raw `<button>`, 26 CSS colors) | Convert raw buttons & replace all 26 CSS hex colors with `--mj-*`. |
+| `packages/Angular/Explorer/dashboards/src/KnowledgeHub` + `AI/components/{autotagging,tags,duplicates,vectors}` (252 raw `<button>`, 25 CSS colors) | Tokenize colors and migrate header/drawer/toolbar buttons to `mjButton`. |
+| `packages/Angular/Explorer/dashboards/src/SystemDiagnostics` (40 raw `<button>`, 21 CSS colors) | Tokenize all 21 colors and adopt `mjButton` across diagnostics cards/modals. |
+
+---
+
+### Phase 9: Built-In App Catalog Consolidation (`37 -> ~26`, 100% Declarative Metadata — ZERO SQL Migrations)
+
+#### 9.1 Extend `MOVED_NAV_ITEMS` for Retired Applications (`moved-nav-items.ts` & `app-routing.module.ts`)
+- Update `MovedNavItem` (`packages/Angular/Explorer/shared/src/lib/moved-nav-items.ts`) with optional `FromApplicationRetired?: boolean`.
+- Update `ResolveMovedNavItem` (`line 57`): when `moved.FromApplicationRetired === true` and `oldApp` is absent (or `Status !== 'Active'`), resolve directly to `newApp` cleanly!
+- Update `packages/Angular/Explorer/explorer-core/src/app-routing.module.ts` (`line 497`) AND `lib/guards/moved-nav-item-redirect.ts` so requests to `/app/agent-feedback/*`, `/app/file-browser/*`, `/app/realtime-recordings/*`, `/app/theme-studio/*`, and `/app/login-studio/*` redirect transparently (preserving URL query params via `redirectKeepingQueryParams`) AND existing Home pins (`HomeAppPinService` / `NavigationService.RetargetMovedNavItemTabs`) rewrite seamlessly!
+
+#### 9.2 Exact Consolidation Plan (`metadata/applications/` + `metadata/application-roles/` + `metadata-optional/`)
+Apply pure declarative metadata edits (**NO SQL migrations**; updates execute safely across fresh and upgraded DBs via release-time `mj sync push`):
+
+| Action | Source Metadata File(s) & UUID | Target Metadata & Redirect Mapping | Role Access Preserved (`metadata/application-roles/`) |
+|---|---|---|---|
+| **1. Isolate Sample App** | `.field-notes-sample-application.json` (`D4DF5208-...`) | Move to `metadata-optional/mobile-app-sample/.field-notes-sample-application.json` (+ `.mj-sync.json`) and update [`guides/MOBILE_APP_HOSTING_GUIDE.md`](../guides/MOBILE_APP_HOSTING_GUIDE.md). Note: prior release migration `V202609221852` already inserted this row (`DefaultForNewUser: false`, zero roles), so opt-in DBs push from `metadata-optional/` while fresh installs either omit or mark `Status: "Disabled"`. | Already zero roles & `DefaultForNewUser: false`. |
+| **2. Fold `Agent Feedback` -> `AI`** | `.feedback-application.json` (`4E621C4B-...`, Seq `930`) | Add nav item `{ Label: "Feedback", Icon: "fa-solid fa-comment-dots", ResourceType: "Custom", DriverClass: "ConversationFeedbackResource" }` inside `.ai-application.json`. Mark `.feedback-application.json` `"Status": "Deprecated"`, `"DefaultNavItems": null`. Remove `Agent Feedback` grants from `.application-roles.json`. Redirect `/app/agent-feedback/* -> /app/ai/Feedback`. | Both `Agent Feedback` and `AI` have `Developer*`, `Integration*` (`CanAdmin: true`). 100% parity! |
+| **3. Fold `File Browser` -> `Library`** | `.file-browser-application.json` (`EB07016C-...`, Seq `200`) | Keep `LibraryResource` (`?tab=drives`) AND optionally expose `{ Label: "Files", DriverClass: "LibraryDriveResource" }` in `.library-application.json`. Mark `.file-browser-application.json` `"Status": "Deprecated"`, `"DefaultNavItems": null`. Remove `File Browser` rows in `.application-roles.json`. Redirect `/app/file-browser/* -> /app/library/Library?tab=drives`. | Both have `UI`, `Developer*`, `Integration*`. 100% parity! |
+| **4. Fold `Realtime Recordings` -> `Notetaker`** | `.realtime-recordings-application.json` (`BBAD2011-...`, Seq `220`) | Add `{ Label: "Recordings", Icon: "fa-solid fa-circle-play", ResourceType: "Custom", DriverClass: "RealtimeRecordingsDashboard" }` inside `.notetaker-application.json`. Mark `.realtime-recordings-application.json` `"Status": "Deprecated"`, `"DefaultNavItems": null`. Remove `Realtime Recordings` rows in `.application-roles.json`. Redirect `/app/realtime-recordings/* -> /app/notetaker/Recordings`. | Both `Realtime Recordings` and `Notetaker` have `UI`, `Developer*`, `Integration*`. 100% parity! |
+| **5. Consolidate `Theme Studio` + `Login Studio` -> `Appearance Studio`** | `.theme-studio-application.json` (`BCB7A189-...`, Seq `1040`) + `.login-studio-application.json` (`AEE03C0A-...`, Seq `1050`) | Rename `.theme-studio-application.json` display `Name: "Appearance Studio"` (`Path: "appearance-studio"`, `DefaultNavItems`: `Theme Studio`, `Manage Themes`, `Sign-in Page: LoginStudioResource`). Mark `.login-studio-application.json` `"Status": "Deprecated"`, `"DefaultNavItems": null`. Remove `Login Studio` role rows. Redirect `/app/theme-studio/* -> /app/appearance-studio/*` & `/app/login-studio/* -> /app/appearance-studio/Sign-in Page`. | Both have `Developer*`, `Integration*`. 100% parity! |
+| **6. Group Admin Identity (`Permissions` + `Credentials`)** | `.permissions-application.json` (`3D2C4287-...`), `.credentials-application.json` (`1AC60B62-...`) | Keep both resources registered and routable via `Admin -> Identity & Access` (which already hosts `Entity Permissions`! Add `User Access`, `Resource Access`, `Audit Log`, and `Credentials` sub-sections in `AdminIdentityAccessComponent`), optionally marking standalone top-level entries `"Status": "Deprecated"` with `MOVED_NAV_ITEMS` redirects into `/app/admin/Identity & Access` OR retaining deep-links, trimming active top-level switcher from **35 -> ~26–28 active apps** (preserving `retired.size > 0` for `packages/MobileApp/src/__tests__/integration/app-host.itest.ts:42` alongside `.admin-deprecated-application.json`!). | Both already share `Developer*`, `Integration*` (`CanAdmin: true`) with `Admin`. |
+
+*Net Result:* **37 metadata records -> ~26 active top-level applications** (7 crisp `DefaultForNewUser` apps + clean non-redundant user/admin domain hubs) with zero broken Home pins, zero lost deep links, and **zero SQL migrations**.
+
+---
+
+## 4. Guardrails, Edge Cases & Security Checklist (Phases 1–9)
+
+| Domain | Mandatory Invariant / Edge Case | Proof Target |
+|---|---|---|
+| **Field-Level Security (FLS)** | Never render, edit inline, bulk-edit, quick-filter, sort, pass in `PreviewSmartFilter` prompt schema, or export any field in `entity.GetDeniedReadFields(user)` / `GetDeniedUpdateFields(user)` / `AllowUpdateAPI === false` / `Encrypt === true`. Preserve denied column prefs in `GridState` (never strip). | `entity-data-grid-field-security.test.ts` + `SmartFilterPreviewResolver.test.ts`. |
+| **Row-Level Security (RLS) & Permissions** | Gate `New`, `Bulk Edit`, `Delete`, `Merge`, `Kanban CardMoved` on `entity.GetUserPermisions(user)`. Handle server RLS denials on inline/drag saves gracefully by reverting UI state cleanly + displaying refusal message. | Unit + Playwright test with mocked refusal. |
+| **View Sharing RLS + ResourcePermission** | Sync `view.IsShared = true` whenever >= 1 Approved share exists; offer `'UI'` role share on toggle so views never vanish behind `UI: Own or Shared User Views` RLS + `ResourcePermissionEngine`. | `view-sharing-panel.component.dom.test.ts`. |
+| **SQL Injection & Custom SQL** | `PreviewSmartFilter` MUST resolve user via `this.GetUserFromPayload(context.userPayload)`, enforce `CheckPermissions(..., Read)`, strip `deniedRead` fields from prompt schema, run `this.assertClientClauseUsesEntityBaseViews(...)` (`ResolverBase.ts:1571`), and fail closed on any denied identifier. | `SmartFilterPreviewResolver.test.ts` injection + FLS bypass suite. |
+| **Optimistic Concurrency** | Inline grid edits load `LoadFromData(originalRowSnapshot)` BEFORE assigning `GetFieldByName(f)!.Value = val` so `OldValues___` triggers conflict checks; update local `RowData` snapshot on save; catch `ConflictingFields` with rollback + Reload button. | `grid-edit-session.util.test.ts`. |
+| **Strict Typing (`check:standards`)** | Zero `any`, `as any`, `.Get()`, `.Set()`. Zero `new RunView()` without explicit provider (`RunView.FromMetadataProvider`). `UUIDsEqual` for all ID comparisons. Explanatory comments on every numeric constant (`check:limits-literals`). PascalCase public `@Input`/`@Output`/methods; Primary button LEFT, Cancel RIGHT in dialogs. | `test:types` + `check:guards` + `check:standards`. |
+| **Zero `localStorage` / `sessionStorage`** | ZERO runtime `localStorage` or `sessionStorage` across Explorer & Generic packages; OAuth callback uses `UserInfoEngine.Instance` post-auth and notifications use `UserInfoEngine` + `BroadcastChannel`. | Repo grep + `unit`/`dom` spies (`Storage.prototype`). |
+| **DOM Coverage Ratchet** | Every new UI component (`.ts` + `.html`) ships alongside a `.dom.test.ts` (`>= 3` behavioral assertions) so `dom-test-report.mjs` NEVER increases `none` count! | `scripts/dom-test-report.mjs --max-none=...`. |
+
+---
+
+## 5. Exact File-by-File Creation & Modification Blueprint (All 9 Phases)
+
+### New Files
+- `packages/Angular/Explorer/shared/src/lib/user-preference.helper.ts` (+ `.test.ts`)
+- `packages/Angular/Generic/ui-components/src/lib/split-pane/split-pane.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/models/workspace-preferences.ts`
+- `packages/Angular/Generic/entity-viewer/src/lib/utils/filter-pill.adapter.ts` (+ `.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/utils/grid-edit-session.util.ts` (+ `.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-context-menu/grid-context-menu.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/workspace-draft-state.ts` (+ `.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/filter-pill-bar/filter-pill-bar.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/ai-filter-bar/ai-filter-bar.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/view-workspace.component.dom.test.ts`
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-record-detail-panel/record-drawer-driver.ts`
+- `packages/Angular/Generic/base-forms/src/lib/record-inspector-drawer/rich-record-inspector-drawer.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/view-types/descriptors/{kanban,chart,pivot}-view-type.ts`
+- `packages/Angular/Generic/entity-viewer/src/lib/view-types/renderers/{kanban,chart,pivot}-view-renderer.component.ts` & `{kanban,chart,pivot}-view-prop-sheet.component.ts` (+ `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/view-config-panel/view-sharing-panel/view-sharing-panel.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-viewer/viewer-query-planner.util.ts` (+ `.test.ts`)
+- `packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts` (+ `.test.ts`)
+- `packages/Angular/Explorer/explorer-core/src/lib/resource-wrappers/view-resource.component.dom.test.ts` (plus agent-context helpers & unit tests for `UserViewResource`, `Meet`, `File Browser`/`Library`, `ConversationFeedback`)
+- `packages/Angular/Explorer/dashboards/src/Rubrics/rubric-drift-resource.component.ts` (relocated from `AI/components/rubric-drift.component.ts`)
+- `packages/Angular/Explorer/dashboards/src/Communication/compliance/*` (relocated from `Communications/`)
+- `metadata-optional/mobile-app-sample/.field-notes-sample-application.json` (+ `.mj-sync.json`)
+- `.changeset/<mega-epic-slug>.md` (**`minor`** bump listing all modified `@memberjunction/*` packages since `metadata/` changes!)
+
+### Modified / Relocated / Deleted Files
+- `metadata/view-types/.view-types.json` (`Kanban`, `Chart`, `Pivot`)
+- `metadata/applications/.*.json` & `metadata/application-roles/.application-roles.json` (Phase 9 consolidations + retirements; move `.field-notes-sample-application.json` to `metadata-optional/mobile-app-sample/`)
+- `packages/MJServer/src/index.ts`, `packages/GraphQLDataProvider/src/graphQLDataProvider.ts`
+- `packages/Angular/Generic/ui-components/src/{public-api.ts,module.ts}` + `package.json`
+- `packages/Angular/Generic/record-changes/src/lib/ng-record-changes.component.{ts,html}`
+- `packages/Angular/Generic/record-tags/src/lib/record-tags.component.{ts,html}`
+- `packages/Angular/Generic/base-forms/src/{public-api.ts,module.ts}` & `lib/comments/record-comments.component.{ts,html}`
+- `packages/Angular/Generic/entity-viewer/{package.json,src/public-api.ts,src/module.ts}` + `entity-viewer/`, `entity-data-grid/`, `view-workspace/`, `view-selector/`, `view-config-panel/`, `view-types/`
+- `packages/Angular/Generic/conversations/src/lib/services/notification.service.ts` + hotspot CSS/HTML (`conversations/src/`)
+- `packages/Angular/Generic/file-storage/src/lib/file-browser/file-grid.component.html:530` (last `*ngIf`) & move `file-browser-resource.component.ts` -> L3 `explorer-core`
+- `packages/Angular/Explorer/shared/src/lib/{moved-nav-items.ts,user-preference.helper.ts}` & `src/public-api.ts`
+- `packages/Angular/Explorer/explorer-core/src/{app-routing.module.ts,lib/guards/moved-nav-item-redirect.ts,lib/oauth/oauth-callback.component.ts,lib/profile/profile-dialog.component.ts,lib/conversation-feedback/*,lib/resource-wrappers/{view,library,meetings,human-handoff-console,livekit-room}-resource.component.*}`
+- `packages/Angular/Explorer/dashboards/src/{DataExplorer/*,DashboardBrowser/dashboard-browser-resource.component.ts,KnowledgeHub/**/*,MCP/*,AI/**/*,Integration/**/*,Permissions/*,ThemeStudio/*,DatabaseDesigner/**/*,SystemDiagnostics/**/*,Communication/**/*,Lists/*,Scheduling/*,Credentials/*,Testing/*,Rubrics/*,BulkOperations/*,ComponentStudio/*,LoginStudio/*,VersionHistory/*,Archiving/*,WorkQueue/*,Actions/*,VideoStudio/*,ConnectedAccounts/*,UserRoutines/*,RealtimeRecordings/*,ChiefOfStaff/*,Admin/*,core-dashboards.module.ts,rubrics-dashboards.module.ts,public-api.ts}` (delete `Communications/` dir after merge + delete `Communication/communication-monitor-resource.component.ts.bak`)
+- `packages/Angular/Explorer/explorer-settings/src/**/*` (Phase 8 UI token/button sweep)
+- `guides/MOBILE_APP_HOSTING_GUIDE.md` & `packages/MobileApp/src/__tests__/integration/app-host.itest.ts` (update sample location / deprecated assertion comment)
+- Regenerate via `pnpm run mj:manifest`: `Bootstrap` & `BootstrapLite` `mj-class-registrations.ts`, `MJExplorer/src/app/generated/*`, `explorer-core/src/generated/lazy-feature-config.ts`, `MJAPI/src/generated/*`.
+
+---
+
+## 6. Phase Dependency DAG & Autonomous Execution Plan
+
+```mermaid
+flowchart LR
+    P1["Phase 1: SplitPane + UIE Prefs + ViewWorkspace + UserViewResource Parity"]
+    P2["Phase 2: Grid Keyboard Nav + Context Menus + FLS Inline Edit + Bulk Bar"]
+    P3["Phase 3: Filter Pill Bar + PreviewSmartFilter AI Bar"]
+    P4["Phase 4: L2 RichRecordInspectorDrawer + Embedded Comments/Changes/Tags"]
+    P5["Phase 5: Kanban/Chart/Pivot ViewTypes + ResourcePermissions Sharing + Pinning"]
+    P6["Phase 6: Columnar Fields + AfterKey Seek + Count Memo + viewer Token Sweep"]
+    P7["Phase 7: Platform Zero-localStorage + 17 Apps UIE Prefs + 21 Apps Deep-Links"]
+    P8["Phase 8: Zero global RunView + UI Layering + Agent Contexts + Hotspot UI Sweep"]
+    P9["Phase 9: Declarative App Consolidation (37 to ~26) + Retired Route Redirects"]
+    V["Final Gate: mj:manifest + All Tests + CI Gates + Playwright + Live Integration"]
+
+    P1 --> P4
+    P1 --> P3
+    P1 --> P6
+    P1 --> P7
+    P2 --> P3
+    P4 --> P6
+    P3 --> V
+    P5 --> V
+    P6 --> V
+    P7 --> P9
+    P8 --> P9
+    P9 --> V
+```
+
+---
+
+## 7. Objective Verification & Acceptance Matrix (All 9 Phases)
+
+Software Factory is NOT finished until **every check below passes cleanly after the final edit**:
+
+### 7.1 Unit, DOM & Type Checks
+| Package | Exact Command | Mandatory Verification Coverage |
+|---|---|---|
+| `@memberjunction/server` | `cd packages/MJServer && pnpm test && pnpm run build` | `SmartFilterPreviewResolver.test.ts`: auth check, `CheckPermissions(Read)`, FLS column omission, fail-closed `assertClientClauseUsesEntityBaseViews` on injection & FLS field bypass. |
+| `@memberjunction/graphql-dataprovider` | `cd packages/GraphQLDataProvider && pnpm test && pnpm run build` | Client wire spec for `PreviewSmartFilter`. |
+| `@memberjunction/ng-ui-components` | `cd packages/Angular/Generic/ui-components && pnpm test && pnpm run test:types && pnpm run build` | `split-pane.component.dom.test.ts`: ARIA separator, Arrow +/-16px step, Collapse, DragEnd (`>= 3` assertions). |
+| `@memberjunction/ng-shared` | `cd packages/Angular/Explorer/shared && pnpm test && pnpm run test:types && pnpm run build` | `moved-nav-items.test.ts` (testing `FromApplicationRetired: true`), `user-preference.helper.test.ts`. |
+| `@memberjunction/ng-record-changes` & `ng-record-tags` & `ng-file-storage` | Run `pnpm test && pnpm run test:types && pnpm run build` in each | DOM specs proving `Embedded=true` hides `<mj-slide-panel>`, zero `*ngIf` remains in `ng-file-storage`, zero `FileBrowserResource` in `ng-file-storage`. |
+| `@memberjunction/ng-base-forms` & `ng-conversations` | Run `pnpm test && pnpm run test:types && pnpm run build` in each | `rich-record-inspector-drawer.component.dom.test.ts` (4 tabs, FLS quick-edit suppression, stepping, inline comments/history/tags); `notification.service.test.ts` asserting `0` `localStorage` calls & `BroadcastChannel` + `UserInfoEngine`. |
+| `@memberjunction/ng-entity-viewer` | `cd packages/Angular/Generic/entity-viewer && pnpm test && pnpm run test:types && pnpm run build` | `filter-pill.adapter.test.ts` (incl. `#7481` AST), `grid-edit-session.util.test.ts` (FLS, encrypt, PK, `ConcurrencyConflict`), `viewer-query-planner.util.test.ts` (PK-only `AfterKey` vs `StartRow`, count memoization), plus `.dom.test.ts` on ALL new components + `Kanban`/`Chart`/`Pivot` + `view-sharing-panel` + `view-workspace`. |
+| `@memberjunction/ng-explorer-core`, `ng-dashboards`, `ng-explorer-settings` | Run `pnpm test && pnpm run test:types && pnpm run build` in each | `view-resource.component.dom.test.ts`, Agent Context unit specs (`UserViewResource`, `Meet`, `File Browser`/`Library`, `Agent Feedback`), zero `localStorage` spies across `DashboardBrowser`, `KnowledgeHub`, `MCP`, query-param round-trip tests, `MovedNavItemGuard` redirects. |
+
+### 7.2 Repo-Wide CI & Metadata Gates (Every Command Must Exit `0`)
+1. `npx mj sync validate --dir=metadata` (validate declarative metadata JSON before any push!)
+2. `pnpm run mj:manifest` (regenerate Angular & Server class manifests cleanly)
+3. `pnpm run check:browser-manifest` (`0` server imports in `Bootstrap` / `BootstrapLite`)
+4. `node scripts/dom-test-report.mjs packages/Angular/Generic --max-none=134` (must not regress!)
+5. `node scripts/dom-test-report.mjs packages/Angular/Bootstrap --max-none=0`
+6. `pnpm run check:ui` (`0` raw colors, `0` `.mj-btn` overrides, valid SCSS, focus rings & contrast)
+7. `pnpm run check:guards` (`0` UUID violations, `0` bare `new RunView()`, `0` global `Metadata.Provider`, FLS/PK scanners)
+8. `pnpm run check:standards` (`ui-layers`, `naming-conventions`, `limits-literals` — incl. `ConversationFeedbackResource` fixed!)
+9. `pnpm run check:claude-md` (`0` broken inbound/outbound doc links)
+10. `pnpm run check:changeset` (verify `.changeset/<slug>.md` declares **`minor`** whenever `metadata/` changed!)
+11. `pnpm run test:integration` AND `MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"`
+
+### 7.3 End-to-End Playwright Live Browser Verification (`MJAPI:4000` + `MJExplorer:4201`)
+1. **Phases 1–6 Data Explorer & `UserViewResource` Walkthrough:** Drag splitters + reload (`UserInfoEngine` persisted, 0 `localStorage`), arrow/`j`/`k`/inline cell edit/save/reload + restricted FLS cell block + `Bulk Edit` `TransactionGroup`, right-click cell filter + live `PreviewSmartFilter` pill bar (`Save as New` / `Discard`), Phase 4 tabbed drawer (`Quick Edit`, `Comments & Field Suggestions`, `History`, `Tags`) with zero nested slide-panels, **Kanban** card drag save + **Chart** + **Pivot**, `<mj-resource-permissions>` Sharing (`IsShared` auto-sync) + Pin to Home -> launch from Home, and Chrome DevTools GraphQL Network check verifying `WireFormat: 'columnar'`, narrowed `Fields`, and `SkipTotalRowCount: true` on Page 2.
+2. **Phases 7–9 Platform Apps Walkthrough:** Reload across `DashboardBrowser`, `Knowledge Hub Clusters`, `MCP`, and `Chat` confirming zero runtime `localStorage`/`sessionStorage` keys written; verify URL query-param deep links reload exact selections on `Lists`, `Testing`, `Scheduling`, `Integrations`, `Knowledge Hub`, `Rubrics`, `Component Studio`, `Theme Studio`; confirm App Switcher shows ~26 clean active apps while legacy URLs (`/app/agent-feedback/*`, `/app/file-browser/*`, `/app/realtime-recordings/*`, `/app/login-studio/*`) cleanly redirect to consolidated destinations with **zero console or uncaught page errors** across light & dark themes.
+
+---
+
+## Appendix A: Complete 37-App Baseline Audit Scorecard (`origin/next`)
+
+| # | App Name | Status / Def / Seq | Nav Tabs | Chrome | Btn (`mj/raw`) | Grade | Key Modernization Target in Phases 1–9 |
+|---:|---|---|---:|---|---|---:|---|
+| 1 | **Home** | Active · **Def** · `-1` | 1 | Exc (Hero) | 22 / 50 | **A** | Clean up raw buttons; consumes pinned User Views (`viewId`) from Phase 5. |
+| 2 | **Chat** | Active · **Def** · `10` | 3 | Exc (`ng-conversations`) | 167 / 359 *(L2)* | **A-** | Phase 7: remove `localStorage` in `notification.service.ts` (`BroadcastChannel` + `UserInfoEngine`); Phase 8 UI sweep. |
+| 3 | **Library** | Active · **Def** · `20` | 1 | L2 (`ng-conversations`) | 0 / 0 *(thin)* | **A-** | Phase 9: absorbs `File Browser` (`?tab=drives` / `Files` tab) + persistent drives prefs. |
+| 4 | **Notetaker** | Active · **Def** · `30` | 1 | Trio | 2 / 0 | **A** | Phase 9: absorbs `Realtime Recordings` as `Recordings` tab. |
+| 5 | **My Agents** | Active · **Def** · `40` | 3 | Trio (3/3) | 68 / 28 | **A-** | Phase 8: wire Agent Context on 3rd tab (`ChiefOfStaffAgentChannels`); convert 28 raw buttons. |
+| 6 | **My Connected Accounts** | Active · **Def** · `50` | 1 | Trio | 27 / 6 | **A-** | Phase 7: add `UserInfoEngine` filter/sort persistence. |
+| 7 | **Data Explorer** | Active · **Def** · `60` | 2 | Exc (Workspace) | 2 / 39 *(L2: 10/210)* | **B+** | **Phases 1–6 flagship** + `UserViewResource` parity + monolith slim `<2,000L` + dynamic `ViewTypeEngine`. |
+| 8 | **Dashboards** | Active · Opt · `70` | 2 | Trio + LeftNav | 3 / 5 *(L2: 11/60)* | **A-** | Phase 7: fix `localStorage` leak (`dashboard-browser-view-mode` at lines `1503, 1512`). |
+| 9 | **Lists** | Active · Opt · `80` | 5 | Trio (4/5) | 20 / 51 | **B+** | Phase 7: add QP round-trip (`?listId=&tab=`); complete Trio & raw `<button>` cleanup. |
+| 10 | **File Browser** | Active · Opt · `200` | 1 | None | 0 / 54 *(L2: 10/92)* | **C** | Phase 8: relocate out of L2 `ng-file-storage` + fix `*ngIf`; Phase 9: fold into `Library`. |
+| 11 | **Meet** | Active · Opt · `210` | 4 | Partial (1/4) | 0 / 27 | **C+** | Phase 7/8: add `UserInfoEngine`, QP (`?meetingId=`), Agent Context/Tools on 3 missing tabs. |
+| 12 | **Realtime Recordings** | Active · Opt · `220` | 1 | Trio | 2 / 0 *(L2: 0/9)* | **B** | Phase 7: add QP (`?recordingId=&t=`) & UIE; Phase 9: fold into `Notetaker -> Recordings`. |
+| 13 | **Routines** | Active · Opt · `230` | 1 | Trio | 2 / 0 | **A-** | Phase 7: add `UserInfoEngine` filter/view prefs. |
+| 14 | **Knowledge Hub** | Active · Opt · `240` | 8 | Trio + Shell+Int | 80 / 252 | **B+** | Phase 7: fix `localStorage` (`clusters`), add QP (8 tabs); Phase 8: fix 3 bare `new RunView()`, button/token sweep. |
+| 15 | **Predictive Studio** | Active · Opt · `250` | 3 | Partial | 66 / 57 | **B+** | Phase 8: complete `<mj-page-layout>`, `NotifyLoadComplete`, Agent Contexts across all 3 resources. |
+| 16 | **Video Studio** | Active · Opt · `260` | 3 | Trio (3/3) | 28 / 12 | **B+** | Phase 7: add `UserInfoEngine` prefs; Phase 8: complete Agent Client Tools across tabs. |
+| 17 | **Admin** | Active · Opt · `900` | 6 | Shell+Int + Trio | 23 / 10 *(sub: 111/182)* | **B+** | Phase 8: fix 7 bare `new RunView()` in `DatabaseDesigner` + sweep `explorer-settings` / `SystemDiagnostics`; Phase 9: surface `Permissions`/`Credentials` cleanly. |
+| 18 | **Permissions** | Active · Opt · `910` | 3 | Trio (3/3) | 3 / 0 | **B+** | Phase 7: UIE + QP; Phase 8: require explicit provider in `permissions-shared.ts`; Phase 9 consolidation candidate. |
+| 19 | **AI** | Active · Opt · `920` | 8 | Trio + Shell+Int | 127 / 253 | **B** | Phase 7: fix `MCP` `oauth_return_*` `localStorage`/`sessionStorage` + QP (7 tabs); Phase 8: UI sweep; Phase 9: absorb `Agent Feedback`. |
+| 20 | **Agent Feedback** | Active · Opt · `930` | 1 | None | 2 / 11 | **C-** | Phase 8: fix `naming-conventions` + `<mj-page-layout>` + Agent Context/Tools; Phase 9: fold into `AI -> Feedback`. |
+| 21 | **Actions** | Active · Opt · `940` | 3 | Trio (3/3) | 31 / 6 | **A-** | Phase 7: extend QP to remaining 2 tabs (`Overview`, `Monitor`) & UIE prefs. |
+| 22 | **Workflows** | Active · Opt · `950` | 2 | Trio (2/2) | 35 / 23 | **A** | Reference flagship L2/L3 splitters + UIE + QP. |
+| 23 | **Scheduling** | Active · Opt · `960` | 3 | Trio (3/3) | 8 / 5 | **B+** | Phase 7: add QP round-trip (`?jobId=&executionId=&status=`). |
+| 24 | **Integrations** | Active · Opt · `970` | 4 | Trio (4/4) | 32 / 149 | **B** | Phase 7: add UIE + QP (`?connectionId=&runId=`); Phase 8: sweep 149 raw `<button>` + 26 CSS colors. |
+| 25 | **Credentials** | Active · Opt · `980` | 5 | Trio (5/5) | 17 / 19 | **B-** | Phase 7: add UIE + QP; Phase 8: wire Agent Context on 4 remaining tabs; Phase 9 grouping candidate. |
+| 26 | **Communication** | Active · Opt · `990` | 7 | Trio + LeftNav | 28 / 8 | **B** | Phase 7: add UIE + QP (6 remaining tabs); Phase 8: merge `Communications/` into `Communication/compliance/` + delete `.bak`. |
+| 27 | **Testing** | Active · Opt · `1000` | 5 | Trio + LeftNav | 5 / 33 | **B** | Phase 7: add QP (`?suiteId=&runId=&testId=`); clean 33 raw `<button>`. |
+| 28 | **Rubrics** | Active · Opt · `1010` | 3 | Trio (2/3) | 4 / 0 | **B+** | Phase 7: UIE + QP; Phase 8: move `RubricDriftResourceComponent` from `AI/components/` -> `Rubrics/`. |
+| 29 | **Bulk Operations** | Active · Opt · `1020` | 1 | L2 | 14 / 2 *(L2)* | **B** | Phase 7: add UIE + QP (`?processId=&runId=`) + outer `<mj-page-layout>`. |
+| 30 | **Component Studio** | Active · Opt · `1030` | 2 | Exc (IDE) | 32 / 107 | **B+** | Phase 7: add QP (`?componentId=&formId=&mode=`); Phase 8 raw `<button>` reduction. |
+| 31 | **Theme Studio** | Active · Opt · `1040` | 2 | Trio (2/2) | 15 / 47 | **B** | Phase 7: add QP (`?themeId=`); Phase 8: fix 4 bare `new RunView()`; Phase 9: merge w/ `Login Studio` -> `Appearance Studio`. |
+| 32 | **Login Studio** | Active · Opt · `1050` | 1 | Trio | 17 / 0 | **A-** | Phase 7: add UIE + QP; Phase 9: fold into `Appearance Studio -> Sign-in Page`. |
+| 33 | **Version History** | Active · Opt · `1060` | 4 | Trio (4/4) | 1 / 14 | **B+** | Phase 7: add QP (`?labelId=&diffLeft=`); Phase 8: complete Agent Context (2 missing tabs) + raw `<button>`. |
+| 34 | **Archiving** | Active · Opt · `1070` | 2 | Trio (2/2) | 0 / 0 *(L2: 0/9)* | **B** | Phase 7: add UIE + QP (`?configId=&runId=`). |
+| 35 | **Work Queue** | Active · Opt · `1080` | 1 | Trio | 4 / 0 | **A-** | Phase 7: add `UserInfoEngine` filter/view prefs. |
+| 36 | **Field Notes (Sample)** | Active · Opt · `9000` | 2 | N/A | 0 / 0 | **D** | Phase 9: move to `metadata-optional/mobile-app-sample/` + update `MOBILE_APP_HOSTING_GUIDE.md`. |
+| 37 | **Admin (Deprecated)** | **Deprecated** | 0 | N/A | 0 / 0 | **Dep** | Superseded stub; keep retired semantics intact (alongside deprecated Phase 9 folded apps so `app-host.itest.ts:42` passes). |
