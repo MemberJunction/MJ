@@ -111,7 +111,7 @@ function normalizeFieldKey(fieldName: string): string {
 }
 
 function resolveMutationProvider(explicitProvider?: GridMutationProvider | null): GridMutationProvider {
-  return explicitProvider ?? new Metadata();
+  return explicitProvider ?? Metadata.Provider;
 }
 
 function resolveFieldReason(

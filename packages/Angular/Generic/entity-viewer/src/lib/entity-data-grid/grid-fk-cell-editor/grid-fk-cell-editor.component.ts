@@ -244,7 +244,7 @@ export class MjGridFkCellEditorComponent
     return this.Provider ?? Metadata.Provider;
   }
 
-  agInit(params: GridFkCellEditorAgParams): void {
+  agInit(params: GridFkCellEditorAgParams): void { // case-violation-ok-legacy-back-compat: AG Grid ICellEditorAngularComp interface contract
     this.agParams = params;
     this.SelectedValue = params.value != null ? String(params.value) : null;
     if (params.relatedEntityName) {
@@ -260,15 +260,15 @@ export class MjGridFkCellEditorComponent
     void this.LoadOptions('');
   }
 
-  getValue(): string | null {
+  getValue(): string | null { // case-violation-ok-legacy-back-compat: AG Grid ICellEditorAngularComp interface contract
     return this.SelectedValue;
   }
 
-  isCancelBeforeStart(): boolean {
+  isCancelBeforeStart(): boolean { // case-violation-ok-legacy-back-compat: AG Grid ICellEditorAngularComp interface contract
     return false;
   }
 
-  isCancelAfterEnd(): boolean {
+  isCancelAfterEnd(): boolean { // case-violation-ok-legacy-back-compat: AG Grid ICellEditorAngularComp interface contract
     return this.cancelEditing;
   }
 
