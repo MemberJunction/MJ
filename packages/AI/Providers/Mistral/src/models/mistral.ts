@@ -1,10 +1,68 @@
 import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ChatMessage, NormalizeFinishReason } from '@memberjunction/ai';
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
 import { Mistral, HTTPClient } from "@mistralai/mistralai";
-import { ChatCompletionChoice, ResponseFormat, CompletionEvent, CompletionResponseStreamChoice, ChatCompletionStreamRequest } from '@mistralai/mistralai/models/components';
+import {
+    ChatCompletionChoice,
+    ContentChunk,
+    ResponseFormat,
+    CompletionEvent,
+    CompletionResponseStreamChoice,
+    ChatCompletionStreamRequest,
+    ThinkChunk,
+} from '@mistralai/mistralai/models/components';
 // Type-only import (elided at emit) — RequestOptions is the SDK's per-call options bag, which
 // extends RequestInit and therefore accepts a `signal` for cancellation.
 import type { RequestOptions } from '@mistralai/mistralai/lib/sdks';
+
+type MistralContentInput = string | readonly (ContentChunk | string)[] | null | undefined;
+
+function extractThinkChunkText(chunk: ThinkChunk): string {
+    const parts: string[] = [];
+    for (const item of chunk.thinking) {
+        if ('text' in item && typeof item.text === 'string') {
+            parts.push(item.text);
+        }
+    }
+    return parts.join('');
+}
+
+/**
+ * Extracts text and structured thinking content from a Mistral `message.content` or `delta.content`
+ * payload, supporting both plain strings and SDK `ContentChunk[]` (`TextChunk`, `ThinkChunk`, etc.)
+ * without stringifying chunk objects to `"[object Object]"`.
+ */
+function extractMistralContentParts(content: MistralContentInput): { text: string; thinking: string } {
+    if (!content) {
+        return { text: '', thinking: '' };
+    }
+    if (typeof content === 'string') {
+        return { text: content, thinking: '' };
+    }
+    if (!Array.isArray(content)) {
+        return { text: '', thinking: '' };
+    }
+    const textParts: string[] = [];
+    const thinkingParts: string[] = [];
+    for (const chunk of content) {
+        if (typeof chunk === 'string') {
+            textParts.push(chunk);
+        } else if (chunk && typeof chunk === 'object') {
+            if ('text' in chunk && typeof chunk.text === 'string' && (!('type' in chunk) || chunk.type === undefined || chunk.type === 'text')) {
+                textParts.push(chunk.text);
+            } else if (
+                'thinking' in chunk &&
+                Array.isArray(chunk.thinking) &&
+                (!('type' in chunk) || chunk.type === undefined || chunk.type === 'thinking')
+            ) {
+                thinkingParts.push(extractThinkChunkText(chunk));
+            }
+        }
+    }
+    return {
+        text: textParts.join(''),
+        thinking: thinkingParts.join(''),
+    };
+}
 
 @RegisterClass(BaseLLM, "MistralLLM")
 export class MistralLLM extends BaseLLM {
@@ -110,23 +168,20 @@ export class MistralLLM extends BaseLLM {
         const endTime = new Date();
 
         let choices: ChatResultChoice[] = chatResponse.choices.map((choice: ChatCompletionChoice) => {
-            let rawContent: string = "";
+            const parts = extractMistralContentParts(choice.message.content);
 
-            if(choice.message.content && typeof choice.message.content === 'string') {
-                rawContent = choice.message.content;
-            }
-            else if(choice.message.content && Array.isArray(choice.message.content)) {
-                rawContent = choice.message.content.join(' ');
-            }
-
-            // Extract thinking content from Magistral models via BaseLLM's shared helper
-            const extracted = this.extractThinkingFromContent(rawContent);
+            // Extract thinking content from <think> tags in text chunks and combine with structured ThinkChunk reasoning.
+            const extracted = this.extractThinkingFromContent(parts.text);
+            const combinedThinking =
+                [parts.thinking.trim(), extracted.thinking?.trim()]
+                    .filter((segment): segment is string => Boolean(segment && segment.length > 0))
+                    .join('\n\n') || undefined;
 
             const res: ChatResultChoice = {
                 message: {
                     role: ChatMessageRole.assistant,
                     content: extracted.content,
-                    thinking: extracted.thinking || undefined
+                    thinking: combinedThinking
                 },
                 finish_reason: NormalizeFinishReason(choice.finishReason),
                 index: choice.index
@@ -253,19 +308,16 @@ export class MistralLLM extends BaseLLM {
         if (chunk?.data?.choices && chunk.data.choices.length > 0) {
             const choice = chunk.data.choices[0];
             
-            // Extract content from the choice delta
+            // Extract content and structured thinking from the choice delta
             if (choice?.delta?.content) {
-                let rawContent = '';
-                if (typeof choice.delta.content === 'string') {
-                    rawContent = choice.delta.content;
-                } else if (Array.isArray(choice.delta.content)) {
-                    rawContent = choice.delta.content.join('');
-                }
-                
                 if (!this._thinkingExtractor) {
                     this.initializeThinkingStreamState();
                 }
-                content = this.processStreamChunkWithThinking(rawContent);
+                const parts = extractMistralContentParts(choice.delta.content);
+                if (parts.thinking) {
+                    this._thinkingExtractor?.AppendThinking(parts.thinking);
+                }
+                content = parts.text ? this.processStreamChunkWithThinking(parts.text) : '';
             }
             
             if (choice?.finishReason) {

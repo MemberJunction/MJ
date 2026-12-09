@@ -25,7 +25,7 @@ INNER JOIN __mj."RubricEvaluation" evaluation ON evaluation."ID" = score."Evalua
 INNER JOIN __mj."RubricVersion" version ON version."ID" = evaluation."RubricVersionID"
 INNER JOIN __mj."Rubric" rubric ON rubric."ID" = version."RubricID"
 INNER JOIN __mj."RubricCriterion" criterion ON criterion."ID" = score."CriterionID"
-INNER JOIN __mj."AIAgentRun" run ON CAST(run."ID" AS TEXT) = LOWER(evaluation."SubjectRecordID")
+INNER JOIN __mj."vwAIAgentRuns" run ON CAST(run."ID" AS TEXT) = LOWER(evaluation."SubjectRecordID")
 INNER JOIN __mj."AIAgent" agent ON agent."ID" = run."AgentID"
 WHERE evaluation."Status" = 'Submitted'
   AND evaluation."EvaluatorType" <> 'Self'

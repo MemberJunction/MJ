@@ -1,0 +1,301 @@
+:host {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.canon-fleet-view {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  gap: 12px;
+  padding: 14px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-lg, 12px);
+  color: var(--mj-text-primary);
+  overflow: hidden;
+}
+
+.fleet-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--mj-border-default);
+}
+
+.fleet-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fleet-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.fleet-privacy-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+  color: var(--mj-brand-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.fleet-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--mj-radius-md, 8px);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fleet-banner--error {
+  background: color-mix(in srgb, var(--mj-status-error) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mj-status-error) 38%, transparent);
+  color: var(--mj-status-error);
+}
+
+.fleet-banner--success {
+  background: color-mix(in srgb, var(--mj-status-success) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mj-status-success) 38%, transparent);
+  color: var(--mj-status-success);
+}
+
+.fleet-loading,
+.fleet-empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--mj-text-secondary);
+}
+
+.fleet-empty-icon {
+  font-size: 26px;
+  opacity: 0.7;
+}
+
+.fleet-empty-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--mj-text-primary);
+}
+
+.fleet-empty-subtitle {
+  font-size: 12px;
+}
+
+.fleet-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.fleet-graph-card {
+  border-radius: var(--mj-radius-md, 8px);
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fleet-graph-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fleet-graph-name-btn {
+  background: none;
+  border: none;
+  color: var(--mj-text-primary);
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.fleet-graph-name-btn:hover {
+  color: var(--mj-brand-primary);
+}
+
+.canon-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--mj-status-warning) 18%, transparent);
+  color: var(--mj-status-warning);
+}
+
+.fleet-graph-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--mj-text-secondary);
+}
+
+.approver-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--mj-status-success) 16%, transparent);
+  color: var(--mj-status-success);
+}
+
+.readonly-pill {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  color: var(--mj-text-muted);
+}
+
+.fleet-no-classes {
+  font-size: 12px;
+  color: var(--mj-text-secondary);
+}
+
+.fleet-table-wrap {
+  overflow-x: auto;
+}
+
+.fleet-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.fleet-table th,
+.fleet-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mj-border-default);
+  vertical-align: middle;
+}
+
+.fleet-table th {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mj-text-muted);
+}
+
+.class-name-cell {
+  font-weight: 600;
+}
+
+.mode-select {
+  padding: 4px 8px;
+  border-radius: var(--mj-radius-sm, 6px);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.mode-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+}
+
+.agreement-value {
+  font-weight: 700;
+}
+
+.agreement-sub {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--mj-text-secondary);
+}
+
+.reason-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.reason-pill {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  color: var(--mj-text-secondary);
+}
+
+.suggestion-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--mj-status-success) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mj-status-success) 40%, transparent);
+  color: var(--mj-status-success);
+}
+
+.muted-dash {
+  color: var(--mj-text-muted);
+}
+
+.fleet-banner--warning {
+  background: var(--mj-status-warning-bg);
+  border: 1px solid var(--mj-status-warning-border, var(--mj-status-warning));
+  color: var(--mj-status-warning-text, var(--mj-status-warning));
+}
+
+.truncated-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: var(--mj-status-warning-bg);
+  border: 1px solid var(--mj-status-warning-border, var(--mj-status-warning));
+  color: var(--mj-status-warning-text, var(--mj-status-warning));
+}

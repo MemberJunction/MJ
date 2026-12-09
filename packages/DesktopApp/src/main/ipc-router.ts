@@ -37,6 +37,7 @@ import {
     type DesktopIpcChannel,
 } from '../preload/desktop-preload-bridge.js';
 import type { DesktopAppShell, DesktopNavigationState, TearOffDashboardOptions } from './desktop-app-shell.js';
+import type { DesktopNotetakerController, DesktopNotetakerStateSnapshot } from './notetaker-capture-controller.js';
 import {
     ParseMjDeepLink,
     type DesktopDeepLinkRouter,
@@ -75,6 +76,10 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.WidgetPinDesktop,
     DESKTOP_IPC_CHANNELS.WidgetUnpinDesktop,
     DESKTOP_IPC_CHANNELS.WidgetEmitIntent,
+    DESKTOP_IPC_CHANNELS.NotetakerGetState,
+    DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud,
+    DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
+    DESKTOP_IPC_CHANNELS.NotetakerStopCapture,
 ]);
 
 /** Allowlisted main-to-renderer event push channels emitted to trusted desktop windows. */
@@ -82,6 +87,7 @@ export const DESKTOP_EVENT_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.f
     DESKTOP_IPC_CHANNELS.UpdateStateChanged,
     DESKTOP_IPC_CHANNELS.NotifyActionClicked,
     DESKTOP_IPC_CHANNELS.DeepLinkReceived,
+    DESKTOP_IPC_CHANNELS.NotetakerStateChanged,
 ]);
 
 const INVOKE_CHANNEL_SET: ReadonlySet<string> = new Set(DESKTOP_INVOKE_IPC_CHANNELS);
@@ -96,6 +102,7 @@ export interface DesktopIpcRouterOptions {
     readonly DeepLinkRouter: DesktopDeepLinkRouter;
     readonly TrayController: DesktopTrayController;
     readonly PinnedWidgetsManager: PinnedDesktopWidgetsManager;
+    readonly NotetakerController?: DesktopNotetakerController;
     readonly OnWidgetIntent?: (intentName: string, payload: JsonObject) => Promise<JsonValue | void> | JsonValue | void;
     readonly BroadcastToWindows?: (channel: DesktopIpcChannel, payload: JsonValue) => void;
 }
@@ -110,6 +117,7 @@ export interface DesktopIpcRouterHandle {
     EmitUpdateSnapshot(snapshot: UpdateStateSnapshot): void;
     EmitNotificationAction(event: DesktopNotificationActionEvent): void;
     EmitDeepLinkReceived(url: string): void;
+    EmitNotetakerStateChanged(snapshot: DesktopNotetakerStateSnapshot): void;
     Dispose(): void;
 }
 
@@ -150,6 +158,20 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         broadcast(DESKTOP_IPC_CHANNELS.DeepLinkReceived, parsed.RawUrl);
     };
 
+    const emitNotetakerStateChanged = (snapshot: DesktopNotetakerStateSnapshot): void => {
+        if (!disposed) {
+            broadcast(DESKTOP_IPC_CHANNELS.NotetakerStateChanged, {
+                Status: snapshot.Status,
+                SessionId: snapshot.SessionId,
+                Title: snapshot.Title,
+                ElapsedMs: snapshot.ElapsedMs,
+                ShardsUploaded: snapshot.ShardsUploaded,
+                ScratchpadHudVisible: snapshot.ScratchpadHudVisible,
+                AnchorCount: snapshot.AnchorCount,
+            });
+        }
+    };
+
     const unsubUpdate = options.UpdateAdapter.Subscribe(emitUpdateSnapshot);
 
     return {
@@ -174,6 +196,7 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         EmitUpdateSnapshot: emitUpdateSnapshot,
         EmitNotificationAction: emitNotificationAction,
         EmitDeepLinkReceived: emitDeepLinkReceived,
+        EmitNotetakerStateChanged: emitNotetakerStateChanged,
         Dispose: (): void => {
             if (disposed) {
                 return;
@@ -259,6 +282,42 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
     });
     handlers.set(DESKTOP_IPC_CHANNELS.WidgetEmitIntent, async (payload) => {
         return dispatchWidgetIntent(options, parseWidgetIntentPayload(payload));
+    });
+
+    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerGetState, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerGetState);
+        if (!options.NotetakerController) {
+            return { Status: 'idle', SessionId: null, ScratchpadHudVisible: false, AnchorCount: 0 };
+        }
+        return options.NotetakerController.GetSerializableState();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud);
+        if (!options.NotetakerController) {
+            throw new DesktopSecurityError('NotetakerController is not configured on this desktop shell.');
+        }
+        return options.NotetakerController.ToggleScratchpadHud();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor, async (payload) => {
+        if (!options.NotetakerController) {
+            throw new DesktopSecurityError('NotetakerController is not configured on this desktop shell.');
+        }
+        const noteLine = expectNonEmptyString(payload, 'NoteLine');
+        const anchor = await options.NotetakerController.AddScratchpadAnchor(noteLine);
+        return {
+            AnchorId: anchor.AnchorId,
+            NoteLine: anchor.NoteLine,
+            RecordingOffsetMs: anchor.RecordingOffsetMs,
+            AnchoredAtIso: anchor.AnchoredAtIso,
+        };
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerStopCapture, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerStopCapture);
+        if (!options.NotetakerController) {
+            throw new DesktopSecurityError('NotetakerController is not configured on this desktop shell.');
+        }
+        await options.NotetakerController.StopCapture();
+        return options.NotetakerController.GetSerializableState();
     });
 
     return handlers;

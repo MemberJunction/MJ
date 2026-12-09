@@ -3093,8 +3093,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         }
 
         // Server-authored PreRunView security predicates (Finding 427): attached via the
-        // unforgeable AttachServerSecurityPredicate Symbol channel. Hash into the fingerprint
-        // so callers with different server security predicates never share a cache slot, and
+        // AttachServerSecurityPredicate Symbol channel. Hash into the fingerprint so callers
+        // with different server security predicates never share a cache slot, and
         // hasNarrowingSegment classifies the slot as filtered.
         const serverSecurityPredicates = GetServerSecurityPredicates(params);
         if (serverSecurityPredicates.length > 0) {

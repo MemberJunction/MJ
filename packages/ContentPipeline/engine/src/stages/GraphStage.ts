@@ -10,6 +10,7 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { randomUUID } from 'node:crypto';
 import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import {
     IsGraphBuildingEnabled,
@@ -24,13 +25,10 @@ import {
     BasePipelineStage,
     ContentChunkSeedInput,
     ExistingGraphConceptSeed,
-    ExtractSectionConceptsRequest,
-    ExtractSectionConceptsResult,
     GraphAuthorityTier,
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
     GraphExtractionEdgeTypeRule,
-    GraphExtractionSectionInput,
     GraphTypeDescriptor,
     IGraphModelExtractor,
     MergeGraphOverlayConfig,
@@ -46,7 +44,6 @@ import {
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
 import { WhereEqual } from '../Filters.js';
-import { LookupFetchedVector } from '../graph/CanonVectorStore.js';
 import {
     BuildGraphSectionInputs,
     LoadChunksForGraphRecord,
@@ -54,17 +51,15 @@ import {
     ResolveExtractionPromptFingerprint,
 } from '../graph/GraphStageSectionLoader.js';
 import { ManagedPromptConceptSynthesizer } from '../ManagedPromptConceptSynthesizer.js';
-import { type ConceptReadabilityMemo, ConceptReadabilityReadError } from './EntityConceptReadabilityReader.js';
+import { type ConceptReadabilityMemo } from './EntityConceptReadabilityReader.js';
 import { EntityGraphOverlayStore } from './EntityGraphOverlayStore.js';
-import { GroundingTargetReadError, type GroundingCandidateRef } from './EntityGroundingTargetReader.js';
-import { CostFromExtractionError, type GraphExtractionCostTracker, ResolveGraphCostTracker } from './GraphExtractionCostTracker.js';
+import { type GroundingCandidateRef } from './EntityGroundingTargetReader.js';
+import { ResolveGraphCostTracker } from './GraphExtractionCostTracker.js';
 import {
     ComputeSkippedSectionHash,
     type GraphItemState,
     type GraphSourceConfigSnapshot,
     HasRemainingSectionWithFingerprint,
-    IsFatalModelExtractionError,
-    NormalizeFatalSectionKey,
     NormalizeSkippedSectionKey,
     PersistGraphItemOutcome,
     type PersistItemOutcomeResult,
@@ -79,55 +74,22 @@ import {
     LoadSingleTargetItemInputs,
     ResolveGraphModelExtractor,
     ResolveGraphVectorAdapter,
-    SectionCacheKey,
     StripEnablementFromTypeConfig,
 } from './GraphStageMultiTargetHelpers.js';
-import { BuildExecutionSummary, type ExtractionRunState, FailSection, FinalGraphOutcome, NewExtractionRunState } from './GraphStageRunState.js';
+import { BuildExecutionSummary, type ExtractionRunState, FinalGraphOutcome, NewExtractionRunState } from './GraphStageRunState.js';
+import { ExecuteSectionExtractionLoop, type SectionLoopInputs } from './GraphStageSectionExecutor.js';
 import {
     type ICanonVectorPipelineAdapter,
     type SectionRunInputs,
-    ValidateAndPersistSection,
 } from './GraphStageSectionPersister.js';
 import {
     LoadGraphSourceConfiguration,
     ResolveGraphTargetOverlayConfigs,
-    SelectLegacyInMemoryCandidates,
-    SelectLegacyInMemoryGroundingTargets,
-    SelectVectorPromptCandidates,
 } from './GraphStageVectorAdapter.js';
 import { TAG_STAGE } from './TagStage.js';
 
 void ManagedPromptConceptSynthesizer;
 const MIN_GRAPH_POSTGRES_MAJOR = 16; // PostgreSQL 16 introduced pg_input_is_valid() required by Graph ScopeFilter (Finding 170)
-
-/** What the section loop of one item works with. */
-interface SectionLoopInputs {
-    readonly Sections: readonly GraphExtractionSectionInput[];
-    readonly CachedHashes: Readonly<Record<string, string>>;
-    readonly Shared: SectionRunInputs;
-    readonly OverlayConfig: ResolvedGraphOverlayConfig;
-    readonly Extractor: IGraphModelExtractor;
-    readonly CostTracker: GraphExtractionCostTracker;
-    readonly SpendKey: string;
-    readonly Store: IGraphOverlayStore | null;
-    readonly VectorAdapter: ICanonVectorPipelineAdapter | null;
-    readonly StoredChunkVectors: ReadonlyMap<string, number[]>;
-    /** Populated ONLY for injected non-DB in-memory test stores without a vector adapter. */
-    readonly LegacyInMemoryConcepts?: ExistingGraphConceptSeed[];
-    /** Loaded per-item fatal section hashes & retry state (Finding 116). */
-    readonly ItemState: GraphItemState;
-    /** Newly permanently skipped section hashes (`GraphSkipped:<section>`, Finding 137/139). */
-    readonly NewSkippedSectionHashes: Map<string, string>;
-    /** Active extraction prompt/model/config fingerprint folded into `GraphSkipped:*` keys (Finding 137). */
-    readonly PromptFingerprint: string;
-    /** Number of sections for which this item actually attempted model extraction (Finding 163). */
-    SectionsAttempted: number;
-    /** True when THIS item's own embedding backfill/grounding lookup triggered unknown cost (Finding 163). */
-    ItemTriggeredUnknownCost: boolean;
-    SkippedOverLimitCount: number;
-    LastSkipReason: string | null;
-    readonly ConceptMatchMinScoreOverride?: number;
-}
 
 /** Stage registration key for the Graph overlay stage. */
 export const GRAPH_STAGE = 'Graph';
@@ -197,8 +159,12 @@ export interface IGraphOverlayStore {
     IsGraphReadableByEveryContentReader?(graphID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
     /** Optional cached check of whether every content reader AND every target graph reader may read `sourceGraphID` (Finding 124, D60). */
     IsGraphReadableByAllTargetGraphReaders?(sourceGraphID: string, targetGraphIDs: readonly string[], contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
-    /** Optional check of whether `contextUser` may write concepts/edges to `graphID` (Finding 147/131). */
+    /** Optional check of whether `contextUser` may write concepts/edges to `graphID` (Finding 147/131/420). */
     CanUserWriteGraph?(graphID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean>;
+    /** Optional per-run/item tracking scope keyed by `runToken` so concurrent items never clobber each other (Findings 454 & 462). */
+    RunWithTrackingScope?<T>(runToken: string, work: () => Promise<T>): Promise<T>;
+    /** Optional per-run tracking reset for a specific `runToken` (or standalone default bucket). */
+    ResetRunTracking?(runToken?: string): void;
     /** Optional loader for `GraphStage`'s isolated per-item state (`MJ: Content Item Attributes`, finding 116). */
     LoadGraphItemState?(contentItemID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<GraphItemState>;
     /** Optional writer marking `GraphOverlay:State = 'Complete'` and clearing Graph retry attributes (finding 116). */
@@ -239,6 +205,26 @@ export interface IGraphOverlayStore {
     ): Promise<number>;
 }
 
+/** Breakdown of why raw extracted concepts did not result in newly written rows (Finding 1254). */
+export interface GraphStageConceptDropReasons {
+    ExtractorValidationRejected: number;
+    StageValidationRejected: number;
+    PolicyNotWritten: number;
+    SameNameConflictDedup: number;
+    TaxonomyOrBudgetCap: number;
+    SectionOrMatcherFailed: number;
+}
+
+/** Reconciled concept extraction, binding, persistence, and drop counts for one item or target graph (Finding 1254). */
+export interface GraphStageConceptAccounting {
+    RawExtractedCount: number;
+    SynthesizedCount: number;
+    PersistedNewCount: number;
+    MatchedExistingCount: number;
+    DroppedCount: number;
+    DropReasons: GraphStageConceptDropReasons;
+}
+
 /**
  * Summary attached to `record.SetExtension('Graph', 'summary', summary)` after `GraphStage` executes.
  */
@@ -255,11 +241,19 @@ export interface GraphStageExecutionSummary {
     }>;
     PersistedConceptCount: number;
     PersistedEdgeCount: number;
+    ConceptAccounting?: GraphStageConceptAccounting;
     ProcessedSectionCount: number;
     CachedSectionCount: number;
     ModelCallCount: number;
+    /**
+     * Number of paid/resolved concurrent in-flight section model calls that completed after the
+     * ordered commit loop stopped or skipped early and could not be committed (`0` when none).
+     */
+    DiscardedInFlightModelCallCount?: number;
     AccumulatedCostUSD: number;
     CostCapUSD: number;
+    /** Non-negative USD amount by which accumulated spend exceeded `CostCapUSD` (`0` when within budget). */
+    CostCapOvershootUSD?: number;
     StoppedAtCostCap: boolean;
     /**
      * True when a model call's cost was unknown (finding 86): it is never counted as zero, the run
@@ -340,6 +334,30 @@ export class GraphStage extends BasePipelineStage {
         const sourceID = record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
         const { explicitGraphID, typeConfig, sourceConfig } = await LoadGraphSourceConfiguration(sourceID, context);
         const store = this.resolveStore(context);
+        // Findings 454 & 462: isolate per-item tracking under a unique run token (never globally
+        // resetting another concurrent item's map) and expire/clear ONLY this run's key in finally.
+        const runToken = `${record.Identity.RecordID ?? record.Identity.EphemeralID}:${randomUUID()}`;
+        const runWork = (): Promise<StageOutcome> =>
+            this.runWithStore(record, context, sourceID, explicitGraphID, typeConfig, sourceConfig, store);
+        if (store?.RunWithTrackingScope) {
+            return await store.RunWithTrackingScope(runToken, runWork);
+        }
+        try {
+            return await runWork();
+        } finally {
+            store?.ResetRunTracking?.(runToken);
+        }
+    }
+
+    private async runWithStore(
+        record: WorkingRecord,
+        context: StageContext,
+        sourceID: string | null,
+        explicitGraphID: string | null,
+        typeConfig: StageContext['Configuration'] | undefined,
+        sourceConfig: StageContext['Configuration'] | undefined,
+        store: IGraphOverlayStore | null,
+    ): Promise<StageOutcome> {
 
         // Finding 141, 155 & 174: validate persisted ContentSource.Configuration (including raw malformed JSON)
         // via context.Provider rather than global KnowledgeHubMetadataEngine.Instance, logging at one level only.
@@ -553,7 +571,7 @@ export class GraphStage extends BasePipelineStage {
         let firstError: Error | null = null;
         let lastSectionIdx = -1;
         try {
-            const result = await this.extractSections(loop, run, context);
+            const result = await ExecuteSectionExtractionLoop(loop, run, context);
             interruption = result.Interruption;
             lastSectionIdx = result.LastIndex;
         } catch (err) {
@@ -638,280 +656,6 @@ export class GraphStage extends BasePipelineStage {
             return Outcome.Fatal(persisted.FatalReason ?? finalOutcome?.Message ?? 'GraphStage max retries exceeded');
         }
         return finalOutcome!;
-    }
-
-    /** Extracts each section not already extracted or fatally failed, until done or stopped. */
-    private async extractSections(
-        loop: SectionLoopInputs,
-        run: ExtractionRunState,
-        context: StageContext,
-    ): Promise<{ Interruption: StageOutcome | null; LastIndex: number }> {
-        const { Sections: sections, CachedHashes: cachedHashes, CostTracker: costTracker, SpendKey: spendKey, OverlayConfig: overlayConfig, ItemState: itemState } = loop;
-        for (let sectionIdx = 0; sectionIdx < sections.length; sectionIdx++) {
-            const section = sections[sectionIdx];
-            if (context.Signal.aborted) {
-                return { Interruption: Outcome.Retry('cancelled during graph concept extraction'), LastIndex: sectionIdx };
-            }
-            const fatalKey = NormalizeFatalSectionKey(section.SectionID);
-            if (itemState.FatalHashes.get(fatalKey) === section.ContentHash) {
-                run.FatalSkippedSectionCount++;
-                continue;
-            }
-            // Finding 137 & 139: check MediaSkippedOverLimit & fingerprint-keyed GraphSkipped:* BEFORE MediaLoadError.
-            const skipKey = NormalizeSkippedSectionKey(section.SectionID);
-            const skipTag = ComputeSkippedSectionHash(section.ContentHash, loop.PromptFingerprint, section.MediaContentTag);
-            if (section.MediaSkippedOverLimit || itemState.SkippedHashes?.get(skipKey) === skipTag) {
-                loop.SkippedOverLimitCount++;
-                loop.LastSkipReason = section.SkipReason ?? loop.LastSkipReason ?? 'Media payload exceeded configured size limit';
-                if (itemState.SkippedHashes?.get(skipKey) !== skipTag) {
-                    loop.NewSkippedSectionHashes.set(skipKey, skipTag);
-                    context.Log.Warning(`GraphStage: permanently skipping oversized section '${section.SectionID}': ${loop.LastSkipReason}`);
-                }
-                continue;
-            }
-            const cacheKey = this.sectionCacheKey(section);
-            if (cachedHashes[cacheKey] === section.ContentHash) {
-                run.CachedSectionCount++;
-                continue;
-            }
-            if (costTracker.IsCostUnknown?.(spendKey)) {
-                run.CostUnknown = true;
-                run.SectionsLeft = true;
-                return { Interruption: null, LastIndex: sectionIdx };
-            }
-            if (costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD) {
-                run.StoppedAtCostCap = true;
-                run.SectionsLeft = true;
-                return { Interruption: null, LastIndex: sectionIdx };
-            }
-
-            const step = await this.extractOneSection(section, loop, run, context);
-            if (step === 'skip-item') {
-                return {
-                    Interruption: Outcome.Skipped(`GraphStage skipped: ${run.UnavailableReason ?? 'no runnable AI model resolved'}`),
-                    LastIndex: sectionIdx,
-                };
-            }
-            if (step === 'stop') {
-                return { Interruption: null, LastIndex: sectionIdx };
-            }
-            const moreToDo = HasRemainingSectionWithFingerprint(
-                sections, sectionIdx, cachedHashes, itemState, run.NewFatalSectionHashes, loop.NewSkippedSectionHashes, loop.PromptFingerprint,
-            );
-            const isCostUnknown = run.CostUnknown || Boolean(costTracker.IsCostUnknown?.(spendKey));
-            if (moreToDo && (isCostUnknown || costTracker.GetSpend(spendKey) >= overlayConfig.MaxCostPerRunUSD)) {
-                if (isCostUnknown) run.CostUnknown = true;
-                run.StoppedAtCostCap = !isCostUnknown;
-                run.SectionsLeft = true;
-                return { Interruption: null, LastIndex: sectionIdx };
-            }
-        }
-        return { Interruption: null, LastIndex: sections.length - 1 };
-    }
-
-    /**
-     * One section: retrieve semantic candidates using the stored chunk vector (never re-embedding
-     * chunks), apply readability rules post-search, call the extractor, run post-extraction concept
-     * matching, validate and persist.
-     */
-    private async extractOneSection(
-        section: GraphExtractionSectionInput,
-        loop: SectionLoopInputs,
-        run: ExtractionRunState,
-        context: StageContext,
-    ): Promise<'next' | 'stop' | 'skip-item'> {
-        const { OverlayConfig: overlayConfig, Store: store, Shared: shared, VectorAdapter: vectorAdapter } = loop;
-        if (section.MediaLoadError) {
-            FailSection(run, section.SectionID, [section.MediaLoadError], context);
-            return 'next';
-        }
-        let candidates: ExistingGraphConceptSeed[];
-        let groundingSelected: SchemaGroundingTarget[];
-
-        if (vectorAdapter) {
-            const chunkVector = LookupFetchedVector(loop.StoredChunkVectors, section.VectorRecordID);
-            if (!section.VectorRecordID || !chunkVector) {
-                FailSection(
-                    run,
-                    section.SectionID,
-                    ['section chunk has no stored vector in Canon vector index; re-run Embed before Graph extraction'],
-                    context,
-                );
-                return 'next';
-            }
-
-            try {
-                candidates = await SelectVectorPromptCandidates(section, chunkVector, vectorAdapter, run, overlayConfig, store, context);
-            } catch (err) {
-                FailSection(run, section.SectionID, [`existing concepts could not be retrieved or checked for this section's readers: ${err instanceof Error ? err.message : String(err)}`], context);
-                return 'next';
-            }
-
-            try {
-                const groundingRes = await vectorAdapter.QueryGroundingCandidates(
-                    chunkVector,
-                    overlayConfig.GroundingMode,
-                    vectorAdapter.Settings.PromptGroundingTopK,
-                    vectorAdapter.Settings.PromptGroundingOverfetchFactor,
-                    vectorAdapter.Settings.PromptGroundingMinScore,
-                );
-                groundingSelected = groundingRes.Selected;
-                if (groundingRes.DroppedCount > 0) {
-                    context.Log.Info(
-                        `GraphStage: section '${section.SectionID}': ${groundingRes.DroppedCount} relevant grounding target(s) not offered; the cap of ${vectorAdapter.Settings.PromptGroundingTopK} was reached`,
-                    );
-                }
-            } catch (err) {
-                FailSection(run, section.SectionID, [`grounding targets could not be read for this section: ${err instanceof Error ? err.message : String(err)}`], context);
-                return 'next';
-            }
-        } else {
-            // Injected non-DB in-memory test store with no vector adapter (zero lexical word matching).
-            try {
-                candidates = await SelectLegacyInMemoryCandidates(section, loop.LegacyInMemoryConcepts ?? [], run, overlayConfig, store, context);
-            } catch (err) {
-                FailSection(run, section.SectionID, [`existing concepts could not be checked for this section's readers: ${err instanceof Error ? err.message : String(err)}`], context);
-                return 'next';
-            }
-            groundingSelected = SelectLegacyInMemoryGroundingTargets(
-                section,
-                shared.LegacyInMemoryGroundingTargets ?? [],
-                overlayConfig.GroundingMode,
-                context,
-            );
-        }
-
-        // Finding 142 & 163: stop before calling the extractor if THIS item's own backfill/grounding embedding spend hit unknown cost or cap.
-        if (run.CostUnknown || loop.CostTracker.IsCostUnknown?.(loop.SpendKey)) {
-            run.CostUnknown = true;
-            run.SectionsLeft = true;
-            loop.ItemTriggeredUnknownCost = true;
-            return 'stop';
-        }
-        if (loop.CostTracker.GetSpend(loop.SpendKey) >= overlayConfig.MaxCostPerRunUSD) {
-            run.StoppedAtCostCap = true;
-            run.SectionsLeft = true;
-            return 'stop';
-        }
-
-        loop.SectionsAttempted++;
-        const rawResult = await this.callExtractor(
-            loop.Extractor,
-            {
-                GraphID: overlayConfig.GraphID!,
-                OverlayConfig: overlayConfig,
-                Section: section,
-                ExistingConcepts: candidates,
-                ConceptTypes: shared.ConceptTypes,
-                GroundingTargets: groundingSelected,
-                EdgeTypeRules: shared.EdgeTypeRules,
-                AuthorityTiers: shared.AuthorityTiers,
-                ContextUser: context.ContextUser,
-                Provider: context.Provider,
-                Signal: context.Signal,
-                ReportProgress: (m) => context.ReportProgress(m),
-            },
-            run,
-            loop.CostTracker,
-            loop.SpendKey,
-        );
-
-        // Finding 137 & 162: permanently skip sections whose media type is unsupported by all configured models.
-        if (rawResult.MediaUnsupportedPermanent) {
-            const skipKey = NormalizeSkippedSectionKey(section.SectionID);
-            const skipTag = ComputeSkippedSectionHash(section.ContentHash, loop.PromptFingerprint, section.MediaContentTag);
-            const skipReason = rawResult.SkipReason ?? rawResult.UnavailableReason ?? 'Media type is permanently unsupported by all configured extraction models';
-            loop.SkippedOverLimitCount++;
-            loop.LastSkipReason = skipReason;
-            if (loop.ItemState.SkippedHashes?.get(skipKey) !== skipTag) {
-                loop.NewSkippedSectionHashes.set(skipKey, skipTag);
-                context.Log.Warning(`GraphStage: permanently skipping unsupported media section '${section.SectionID}': ${skipReason}`);
-            }
-            return 'next';
-        }
-        if (!rawResult.ModelResolved) {
-            if (rawResult.CostUSD !== undefined) {
-                run.ModelCallCount++;
-            }
-            run.UnavailableReason = rawResult.UnavailableReason ?? 'no runnable AI model resolved';
-            return run.ModelCallCount === 0 && run.PersistedConceptCount === 0 ? 'skip-item' : 'stop';
-        }
-        run.ModelCallCount++;
-
-        let succeeded: boolean;
-        try {
-            succeeded = await ValidateAndPersistSection(
-                { Section: section, Result: rawResult, Candidates: candidates, GroundingTargets: groundingSelected },
-                shared,
-                overlayConfig,
-                run,
-                store,
-                context,
-                {
-                    VectorAdapter: vectorAdapter,
-                    CostTracker: loop.CostTracker,
-                    SpendKey: loop.SpendKey,
-                    ...(loop.ConceptMatchMinScoreOverride !== undefined
-                        ? { ConceptMatchMinScoreOverride: loop.ConceptMatchMinScoreOverride }
-                        : {}),
-                    LegacyInMemoryConcepts: loop.LegacyInMemoryConcepts,
-                },
-            );
-        } catch (err) {
-            if (err instanceof ConceptReadabilityReadError || err instanceof GroundingTargetReadError) {
-                FailSection(run, section.SectionID, [`readability check failed: ${err.message}`], context);
-                return 'next';
-            }
-            throw err;
-        }
-        if (succeeded) {
-            run.NextHashes[this.sectionCacheKey(section)] = section.ContentHash;
-            run.HashesChanged = true;
-        }
-        return 'next';
-    }
-
-    private async callExtractor(
-        extractor: IGraphModelExtractor,
-        request: ExtractSectionConceptsRequest,
-        run: ExtractionRunState,
-        costTracker: GraphExtractionCostTracker,
-        spendKey: string,
-    ): Promise<ExtractSectionConceptsResult> {
-        let result: ExtractSectionConceptsResult;
-        try {
-            result = await extractor.ExtractSection(request);
-        } catch (err) {
-            const cost = err instanceof Error ? CostFromExtractionError(err) : undefined;
-            if (cost !== undefined) {
-                run.ModelCallCount++;
-                this.recordSpend(cost, run, costTracker, spendKey);
-            }
-            run.FailedSections.push({ SectionID: request.Section.SectionID, Reasons: [err instanceof Error ? err.message : String(err)] });
-            if (!request.Signal.aborted && IsFatalModelExtractionError(err)) {
-                run.NewFatalSectionHashes.set(NormalizeFatalSectionKey(request.Section.SectionID), request.Section.ContentHash);
-            }
-            throw err;
-        }
-        if (result.CostUSD !== undefined) {
-            this.recordSpend(result.CostUSD, run, costTracker, spendKey);
-        } else if (result.ModelResolved) {
-            this.recordSpend(null, run, costTracker, spendKey);
-        }
-        return result;
-    }
-
-    private recordSpend(cost: number | null, run: ExtractionRunState, costTracker: GraphExtractionCostTracker, spendKey: string): void {
-        if (cost === null) {
-            run.CostUnknown = true;
-            costTracker.MarkCostUnknown?.(spendKey);
-            return;
-        }
-        costTracker.AddSpend(spendKey, cost);
-    }
-
-    private sectionCacheKey(section: GraphExtractionSectionInput): string {
-        return SectionCacheKey(section);
     }
 
     private async saveSectionHashMap(

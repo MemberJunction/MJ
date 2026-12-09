@@ -63,6 +63,22 @@ export interface PGConnectionConfig {
 }
 
 /**
+ * Builds the libpq `options` startup string for pooled PostgreSQL backends.
+ *
+ * Defaults `-c jit=off` unless the caller already specified a `jit` GUC: PostgreSQL's LLVM
+ * JIT compiler triggers on multi-view RLS queries (such as `GetAgentRunTree`, which expands to
+ * >3,000 plan nodes across `security_barrier` views) and can spend 30–60s compiling IR for a
+ * query that executes in <20ms without JIT.
+ */
+export function BuildPGStartupOptions(explicitOptions?: string): string {
+    const trimmed = explicitOptions?.trim() ?? '';
+    if (/(?:^|\s)(?:-c\s*|--)?jit\s*=/i.test(trimmed)) {
+        return trimmed;
+    }
+    return trimmed.length > 0 ? `${trimmed} -c jit=off` : '-c jit=off';
+}
+
+/**
  * Manages the PostgreSQL connection pool lifecycle.
  * Provides a clean API for acquiring and releasing connections.
  */
@@ -139,9 +155,9 @@ export class PGConnectionManager {
             // 10s keeps the mapping alive well inside every common idle window.
             keepAlive: true,
             keepAliveInitialDelayMillis: 10000,
-            // Optional libpq startup options (e.g. `-c statement_timeout=30000`) — applied
-            // by every backend from connection #1, including the verify-SELECT-1 below.
-            ...(config.Options ? { options: config.Options } : {}),
+            // libpq startup options — defaults `-c jit=off` (and preserves any caller options
+            // such as `-c statement_timeout=30000`), applied by every backend from connection #1.
+            options: BuildPGStartupOptions(config.Options),
             ...PGConnectionManager.serverTimeouts(config),
         });
 

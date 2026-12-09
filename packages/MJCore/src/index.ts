@@ -55,6 +55,7 @@ export * from "./generic/transactionGroup";
 export * from "./generic/util";
 export * from "./generic/mjapiUrl";
 export * from "./generic/logging";
+export * from "./generic/coalescedBatch";
 export * from "./generic/queryInfo";
 export * from "./generic/queryInfoInterfaces";
 export * from "./generic/queryExecutionSpec";
@@ -97,6 +98,9 @@ export * from "./generic/JSONType-interfaces/IFileStorageProviderConfiguration";
 export * from "./generic/JSONType-interfaces/IEntitySubtypeSelectorConfig";
 export * from "./generic/JSONType-interfaces/IQueryConfiguration";
 export * from "./generic/limitsConfig";
+export * from "./generic/rlsSessionIdentity";
+export * from "./generic/postMigrationTask";
+export * from "./generic/metadataOverridePolicyRegistry";
 
 export function SetProvider(provider) {
     Metadata.Provider = provider; // global-provider-ok: this IS the global provider setter

@@ -22,7 +22,8 @@ import { CreateBridgeRealtimeSession, FinalizeBridgeCoAgentRuns, GetRealtimeMode
 import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { SessionManager } from '../agentSessions/SessionManager.js';
 import { NotificationEngine } from '@memberjunction/notifications';
-import { RegisterMeetingRecordingFile, CorrelateRecordingStart } from './meetingRecordingRegistration.js';
+import { RegisterMeetingRecordingFile } from './meetingRecordingRegistration.js';
+import { StartMeetingRoomRecording } from './meetingRecordingStorage.js';
 import { WriteAgentVisionConsentAudit } from './agentVisionConsentAudit.js';
 import { RoomAuthorizationService, type RoomAuthorizationResult } from '@memberjunction/livekit-room-server';
 
@@ -659,11 +660,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
       if (!auth.Authorized) {
         return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.', EgressID: '', Status: '' };
       }
-      const info = await new LiveKitEgressService().StartRoomRecording({ RoomName: input.RoomName, Layout: input.Layout });
-
-      // Best-effort: correlate the live recording with the room's Meeting-Room Conversation (if it exists
-      // yet) by stamping its EgressID. Never fail the start on this — the stop-flow resolves/creates it.
-      void CorrelateRecordingStart(input.RoomName, info.EgressID, user, provider);
+      const info = await StartMeetingRoomRecording(input.RoomName, user, provider, input.Layout);
 
       return { Success: true, EgressID: info.EgressID, Status: info.Status };
     } catch (error) {

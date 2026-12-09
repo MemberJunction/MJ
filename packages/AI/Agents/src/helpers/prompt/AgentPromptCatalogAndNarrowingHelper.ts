@@ -8,6 +8,9 @@
 
 import {
     AgentUserPolicyEngine,
+    ResolveAgentUserPolicySettingsSchemaFromChain,
+    ResolveEffectiveAgentUserPolicySettings,
+    SafeReadPolicyField,
     type ActionChange,
     type AgentContextData,
     type BoundActionParams,
@@ -50,6 +53,7 @@ import {
     type CatalogNarrowingOutcome,
 } from '../../catalog-narrowing';
 import { FinishIfModeWarnings } from '../../finish-if-mode-warnings';
+import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentStepTypeRegistry } from '../steps/AgentStepTypeRegistry';
 import type { AgentBaseCatalog, PromptWithholding } from '../base-agent-types';
@@ -195,15 +199,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
             if (!isRoot && effectiveParentRun?.AgentID) {
                 const parentAgent = (engine.Agents ?? []).find((a) => UUIDsEqual(a.ID, effectiveParentRun.AgentID));
                 if (parentAgent) {
-                    const isDirectChild = agent.ParentID != null && UUIDsEqual(agent.ParentID, parentAgent.ID);
-                    const relationship = isDirectChild
-                        ? undefined
-                        : (engine.AgentRelationships ?? []).find(
-                              (r) =>
-                                  UUIDsEqual(r.AgentID, parentAgent.ID) &&
-                                  UUIDsEqual(r.SubAgentID, agent.ID) &&
-                                  r.Status === 'Active'
-                          );
+                    const relationship = FindChatHandlingRelationship(parentAgent, agent);
                     parentConsults = ctx.Hooks.ResolveSubAgentChatHandlingOption(parentAgent, relationship) === 'Consult';
                 }
             }
@@ -266,6 +262,20 @@ export class AgentPromptCatalogAndNarrowingHelper {
                 appContext: appContext,
             };
 
+            const agentPolicySettingsSchema =
+                typeof engine.GetEffectiveAgentUserPolicySettingsSchema === 'function'
+                    ? engine.GetEffectiveAgentUserPolicySettingsSchema(agent.ID)
+                    : ResolveAgentUserPolicySettingsSchemaFromChain(inheritanceChain);
+            const rawPolicySettings = cachedUserPolicy
+                ? SafeReadPolicyField(cachedUserPolicy, 'Settings', null)
+                : null;
+            const resolvedUserPolicySettings =
+                agentPolicySettingsSchema || rawPolicySettings
+                    ? ResolveEffectiveAgentUserPolicySettings(agentPolicySettingsSchema, rawPolicySettings, {
+                          Strict: Boolean(agentPolicySettingsSchema),
+                      })
+                    : null;
+
             const result: AgentContextData & Record<string, unknown> = {
                 ...contextData,
                 ...(agentIsDerivedInstance
@@ -281,9 +291,13 @@ export class AgentPromptCatalogAndNarrowingHelper {
                     ? {
                           userPolicyContext: AgentUserPolicyEngine.Instance.BuildPromptPolicyContextBlock(
                               cachedUserPolicy,
-                              _contextUser
+                              _contextUser,
+                              { agentSchema: agentPolicySettingsSchema }
                           ),
                       }
+                    : {}),
+                ...(resolvedUserPolicySettings && Object.keys(resolvedUserPolicySettings).length > 0
+                    ? { userPolicySettings: resolvedUserPolicySettings }
                     : {}),
             };
 

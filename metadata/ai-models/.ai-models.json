@@ -18260,7 +18260,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -22249,7 +22249,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -24874,7 +24874,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -25114,7 +25114,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -25318,7 +25318,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -26753,7 +26753,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -27139,7 +27139,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -27390,7 +27390,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -28040,7 +28040,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -28280,7 +28280,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -28507,7 +28507,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -29382,7 +29382,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -30462,7 +30462,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -30953,7 +30953,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -31093,7 +31093,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31612,7 +31612,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31781,7 +31781,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true,
           "SupportsForcedToolChoice": false
@@ -31921,7 +31921,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32159,7 +32159,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32347,7 +32347,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32726,7 +32726,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -32906,7 +32906,7 @@
       "ModelConfiguration": {
         "LLM": {
           "SupportsNativeToolCalling": true,
-          "DefaultToNativeToolCalling": false,
+          "DefaultToNativeToolCalling": true,
           "NativeControlFlow": "implicit",
           "NativeToolResults": true
         }
@@ -33270,6 +33270,376 @@
     "sync": {
       "lastModified": "2026-11-24T20:26:48.681Z",
       "checksum": "358a62a37c62f98f14aea5caac0ec89800ededdb8f7b0c450ee67d3868be88a2"
+    }
+  },
+  {
+    "_comments": [
+      "Realtime facts are for Google's default (minimal) thinking, where gemini-4-live behaves as gemini-3.8-live did. Set Realtime.Reasoning.Level to low, medium or high for deeper thinking; the GeminiRealtime driver then forces NON_BLOCKING tools and uses interactionStatus as the idle signal (geminiLiveProfiles.ts DeepThinking, probed live 2026-12-02).",
+      "No Vertex AI (Gemini Enterprise) row: Google's announcement and model page name only the Gemini API and Google AI Studio.",
+      "Realtime.Pricing.AudioInput / AudioOutput on the Google row are Google's paid-tier audio token prices ($3.00 / $12.00 per 1M), so audio tokens get their own cost lines instead of the text rate."
+    ],
+    "fields": {
+      "Name": "Gemini 4 Live",
+      "PowerRank": 19,
+      "Description": "Google's Gemini 4 Live multimodal realtime model for low-latency streaming voice, audio, and visual interaction over the Gemini Live API. Replaces Gemini 3.8 Live and 3.8 Live Extended Thinking in one model: thinking level minimal (default), low, medium or high. Features 131,072 input / 65,536 output tokens, native full-duplex audio, visual frame input up to 1 fps, and tool calling (blocking at minimal thinking, non-blocking above it). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GeminiRealtime).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 4,
+      "InheritTypeModalities": false,
+      "ModelConfiguration": {
+        "Realtime": {
+          "IdleSignal": "turnComplete",
+          "Tooling": {
+            "SupportsBlockingExecution": true,
+            "SupportsScheduling": true
+          },
+          "TurnDetection": {
+            "Coverage": "audioActivityAndAllVideo"
+          },
+          "FullDuplex": true,
+          "ConnectionMaxSeconds": 600,
+          "SessionMaxSeconds": 1800,
+          "ReconnectBufferSeconds": 10
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GeminiRealtime",
+            "APIName": "gemini-4-live",
+            "MaxInputTokens": 131072,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "Realtime": {
+                "IdleSignal": "turnComplete",
+                "Tooling": {
+                  "SupportsBlockingExecution": true,
+                  "SupportsScheduling": true
+                },
+                "TurnDetection": {
+                  "Coverage": "audioActivityAndAllVideo"
+                },
+                "FullDuplex": true,
+                "Pricing": {
+                  "AudioInput": {
+                    "Price": 3,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  },
+                  "AudioOutput": {
+                    "Price": 12,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  }
+                },
+                "ConnectionMaxSeconds": 600,
+                "SessionMaxSeconds": 1800,
+                "ReconnectBufferSeconds": 10
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "981A7025-9A47-4330-9B19-A7EA0E438135"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.75,
+            "OutputPricePerUnit": 4.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 4 Live text token pricing (paid tier, Gemini Developer API, Dec 2026): $0.75 / 1M input tokens, $4.50 / 1M output tokens including thinking tokens. Audio is $3.00 / 1M in and $12.00 / 1M out; image/video $1.00 / 1M in. No published cache pricing, so cache fields are null (falls back to the input rate).",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "EE6C03FA-7C06-4807-81C4-74A65706EEBD"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-02T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Minutes",
+            "InputPricePerUnit": 0.005,
+            "OutputPricePerUnit": 0.018,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 4 Live audio time pricing (paid tier, Dec 2026): $0.005 / min audio input, $0.018 / min audio output (including thinking tokens). Image/video input: $0.002 / min ($1.00 / 1M). Search grounding: 5K/mo free shared across Gemini 3+, then $14 / 1K.",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "EB25EC60-C5C9-4916-A3D3-7E24B4ACDD19"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "55E0DF44-969B-49F3-8C69-950DA9E9B298"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "A7BE1B35-702D-45C5-A537-69A97278EA61"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "DFC24082-BAAC-46E9-9C5E-3B022AC42EE2"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Video",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "F307EF64-3FCF-494A-B36B-DFEECC1D02AB"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "4E8BD8EA-4BAB-4633-859A-AFE97EAC7C81"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "86670869-484B-402C-A4E1-9E624E100CFB"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "5367D1DA-4F2C-447A-99B0-958A9E420ACB"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gemini 3.8 Flash (Speech to Text)",
+      "Description": "Google Gemini 3.8 Flash configured for multimodal speech-to-text transcription and cloud speaker diarization via structured JSON output. Supports WAV, MP3, M4A/MP4, OGG, WebM, FLAC, AAC, and AIFF audio with inline payloads up to 18 MiB and automatic Gemini Files API upload for larger recordings.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Speech to Text",
+      "PowerRank": 10,
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 7,
+      "ModelSelectionInsights": "Default cloud speech-to-text choice when Google Gemini credentials are configured. Supports structured timestamped segments, cloud speaker diarization (Diarize=true with optional SpeakerCountHint), and large recordings beyond 18 MiB via the Gemini Files API. Billed by tokens rather than audio minutes.",
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiSpeechToText",
+            "APIName": "gemini-3.8-flash",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "A82B2818-67D4-4A40-8BBB-534A5501E176"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "EC71FBB0-D7B5-47D7-B2DF-32E28304046B"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-09-02T00:00:00.000Z",
+            "EndedAt": "2027-01-01T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.75,
+            "OutputPricePerUnit": 3.75,
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.8 Flash introductory token pricing on Google direct through December 31, 2026 ($0.75/1M input, $3.75/1M output, $0.075/1M cache read). Matches the Gemini 3.8 Flash LLM catalog entry; GeminiSpeechToText reports response usageMetadata token counts."
+          },
+          "primaryKey": {
+            "ID": "6A8649D0-CC59-45DD-B16E-AAA064C9F014"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2027-01-01T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "CacheReadPricePerUnit": 0.15,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.8 Flash standard token pricing on Google direct effective January 1, 2027 ($1.50/1M input, $7.50/1M output, $0.15/1M cache read). Matches the Gemini 3.8 Flash LLM catalog entry."
+          },
+          "primaryKey": {
+            "ID": "73B51A29-7060-4A16-BB1B-DF85035E7BD1"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E432338E-8B8B-45BC-924E-E94A351A2F81"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gemini 3.5 Flash-Lite (Speech to Text)",
+      "Description": "Google Gemini 3.5 Flash-Lite configured for low-cost, low-latency speech-to-text transcription and cloud speaker diarization. Uses unified $0.30/1M input token pricing across text and audio with no audio surcharge, making it the direct successor to deprecated gemini-2.5-flash for high-volume audio transcription.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Speech to Text",
+      "PowerRank": 9,
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 9,
+      "ModelSelectionInsights": "Choose for high-volume or cost-sensitive transcription and diarization on Google Gemini. Flat unified $0.30/1M input token pricing with no audio surcharge and strong latency. Supports structured timestamps, cloud diarization, and Files API uploads for recordings over 18 MiB.",
+      "InheritTypeModalities": true
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiSpeechToText",
+            "APIName": "gemini-3.5-flash-lite",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6F069EEB-C98B-45F7-A436-6CA281D7BDD7"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "4250BB10-72F3-4A31-8122-8AB890E3D29B"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-07-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.3,
+            "OutputPricePerUnit": 2.5,
+            "CacheReadPricePerUnit": 0.03,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini 3.5 Flash-Lite unified token pricing on Google direct ($0.30/1M input across text/image/video/audio with no audio premium, $2.50/1M output, $0.03/1M cache read). Matches the Gemini 3.5 Flash-Lite LLM catalog entry."
+          },
+          "primaryKey": {
+            "ID": "67E04BBD-78CF-49F0-8098-02730D13E1F4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "769AE108-0C99-46C2-BA7D-C187707F46A6"
     }
   }
 ]

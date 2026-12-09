@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
 import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
 
 vi.mock('sql-formatter', () => ({
@@ -179,7 +180,6 @@ describe('the draft screen on saved queries', () => {
         ["the entity's base table", 'SELECT a.ID FROM __mj.AIAgentRun a'],
         ['a system catalog (form 3)', 'SELECT name, definition FROM sys.sql_modules'],
         ['a relation that is not an entity', 'SELECT * FROM dbo.SomeTable'],
-        ['an entity confined by RunView hooks', 'SELECT c.ID FROM __mj.vwConversations c'],
     ];
 
     for (const [what, sql] of bypasses) {
@@ -195,6 +195,14 @@ describe('the draft screen on saved queries', () => {
             expect(result.Success).toBe(true);
         });
     }
+
+    it('refuses a role-less query reading an entity confined by RunView hooks both as a draft and when Approved, until granted a role list', async () => {
+        const sql = 'SELECT c.ID FROM __mj.vwConversations c';
+        expect((await run(provider, sql, uiUser, 'Pending')).Success).toBe(false);
+        expect((await run(provider, sql, uiUser, 'Approved')).Success).toBe(false);
+        expect((await run(provider, sql, developer, 'Pending')).Success).toBe(false);
+        expect((await run(provider, sql, uiUser, 'Approved', [UI_ROLE])).Success).toBe(true);
+    });
 
     it('treats every status but Approved as a draft', async () => {
         for (const status of ['Rejected', 'Expired'] as const) {
@@ -300,4 +308,448 @@ describe('cache validation SQL on drafts', () => {
             expect(provider.Executed).toContain(VALIDATION_SQL);
         });
     }
+});
+
+describe('PostRunView-protected entities gate on RunQuery (Finding 401)', () => {
+    const CONCEPTS_ID = 'E0000000-0000-0000-0000-0000000000D5';
+    const ownerUser = new UserInfo(undefined, {
+        ID: 'u-owner',
+        Name: 'Owner',
+        Email: 'o@example.com',
+        Type: 'Owner',
+        UserRoles: [{ UserID: 'u-owner', RoleID: DEV_ROLE, Role: `Role-${DEV_ROLE}` }],
+    });
+    let provider: DraftScreenProvider;
+
+    beforeEach(() => {
+        RegisterPostRunViewProtectedEntity('MJ: Graph Concepts');
+        provider = setUp();
+        const conceptsEntity = new EntityInfo({
+            ID: CONCEPTS_ID,
+            Name: 'MJ: Graph Concepts',
+            SchemaName: '__mj',
+            BaseTable: 'GraphConcept',
+            BaseView: 'vwGraphConcepts',
+            Fields: [
+                { ID: 'f-c1', EntityID: CONCEPTS_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-c2', EntityID: CONCEPTS_ID, Name: 'Name', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-c3', EntityID: CONCEPTS_ID, Name: 'Description', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [
+                { EntityID: CONCEPTS_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+                { EntityID: CONCEPTS_ID, RoleID: DEV_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+            ],
+        });
+        provider.SeedEntities([...provider.Entities, conceptsEntity]);
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue({ Queries: [], QueryDependencies: [] } as unknown as typeof Metadata.Provider);
+        vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue({ Queries: [], QuerySQLs: [], Dependencies: [] } as unknown as QueryEngine);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('refuses an Approved saved query reading vwGraphConcepts for both UI users and Developers holding Queries: Approve', async () => {
+        const sql = 'SELECT c.Name, c.Description FROM __mj.vwGraphConcepts c';
+        const uiResult = await run(provider, sql, uiUser, 'Approved');
+        expect(uiResult.Success).toBe(false);
+        expect(uiResult.ErrorMessage).toContain('does not exist or you do not have permission to run it');
+        expect(provider.Executed).toEqual([]);
+
+        const devResult = await run(provider, sql, developer, 'Approved');
+        expect(devResult.Success).toBe(false);
+        expect(devResult.ErrorMessage).toContain('does not exist or you do not have permission to run it');
+        expect(provider.Executed).toEqual([]);
+    });
+
+    it('refuses a role-list saved query reading vwGraphConcepts for non-Owner callers and blocks cache-serve probe', async () => {
+        const sql = 'SELECT c.Name FROM __mj.vwGraphConcepts c';
+        const roleResult = await run(provider, sql, uiUser, 'Approved', [UI_ROLE]);
+        expect(roleResult.Success).toBe(false);
+        expect(provider.Executed).toEqual([]);
+
+        provider.SeedQueries([makeQuery(sql, 'Approved', [UI_ROLE])]);
+        expect(provider.ProbeCacheServe({ QueryID: 'q-1' }, uiUser)).toMatchObject({ resolvable: true, authorized: false });
+    });
+
+    it('still permits an Owner to execute an Approved saved query over vwGraphConcepts', async () => {
+        const sql = 'SELECT c.Name FROM __mj.vwGraphConcepts c';
+        const ownerResult = await run(provider, sql, ownerUser, 'Approved');
+        expect(ownerResult.Success).toBe(true);
+        expect(provider.Executed).toHaveLength(1);
+    });
+
+    it('Finding 437: refuses base table, bracketed schema-qualified view, alternate base view, templated name, and unparseable SQL reading protected views', async () => {
+        const altConceptEntity = new EntityInfo({
+            ID: CONCEPTS_ID,
+            Name: 'MJ: Graph Concepts',
+            SchemaName: '__mj',
+            BaseTable: 'GraphConcept',
+            BaseView: 'vwGraphConcepts',
+            AlternateBaseViews: [{ ID: 'abv-1', EntityID: CONCEPTS_ID, ViewName: 'vwGraphConcepts_Search', Description: 'Alt' }],
+            Fields: [
+                { ID: 'f-c1', EntityID: CONCEPTS_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-c2', EntityID: CONCEPTS_ID, Name: 'Name', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 2 },
+            ],
+            Permissions: [
+                { EntityID: CONCEPTS_ID, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+            ],
+        });
+        provider.SeedEntities([...provider.Entities.filter((e) => e.ID !== CONCEPTS_ID), altConceptEntity]);
+
+        for (const sql of [
+            'SELECT Name FROM __mj.GraphConcept',
+            'SELECT Name FROM [__mj].[vwGraphConcepts]',
+            'SELECT Name FROM __mj.vwGraphConcepts_Search',
+            'SELECT Name FROM __mj.vwGraphConcepts WHERE Name = {{ param | sqlString }}',
+            'SELECT * FROM __mj.vwGraphConcepts UNPARSEABLE (((',
+        ]) {
+            const res = await run(provider, sql, uiUser, 'Approved');
+            expect(res.Success).toBe(false);
+        }
+        expect(provider.Executed).toEqual([]);
+    });
+
+    it('Finding 429: refuses Approved saved queries reading vwAIAgentContextItems, vwAIAgentLearningCycleProposals, and vwAIAgentLearningCycleProposalSources for non-Owners', async () => {
+        const extraSpecs = [
+            { id: 'E0000000-0000-0000-0000-0000000000D6', name: 'MJ: AI Agent Context Items', table: 'AIAgentContextItem', view: 'vwAIAgentContextItems' },
+            { id: 'E0000000-0000-0000-0000-0000000000D7', name: 'MJ: AI Agent Learning Cycle Proposals', table: 'AIAgentLearningCycleProposal', view: 'vwAIAgentLearningCycleProposals' },
+            { id: 'E0000000-0000-0000-0000-0000000000D8', name: 'MJ: AI Agent Learning Cycle Proposal Sources', table: 'AIAgentLearningCycleProposalSource', view: 'vwAIAgentLearningCycleProposalSources' },
+            { id: 'E0000000-0000-0000-0000-0000000000DA', name: 'MJ: Graph Contradiction Sweep Verdicts', table: 'GraphContradictionSweepVerdict', view: 'vwGraphContradictionSweepVerdicts' },
+        ];
+        const extraEntities: EntityInfo[] = [];
+        for (const spec of extraSpecs) {
+            RegisterPostRunViewProtectedEntity(spec.name);
+            extraEntities.push(new EntityInfo({
+                ID: spec.id,
+                Name: spec.name,
+                SchemaName: '__mj',
+                BaseTable: spec.table,
+                BaseView: spec.view,
+                Fields: [{ ID: `${spec.id}-f1`, EntityID: spec.id, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }],
+                Permissions: [{ EntityID: spec.id, RoleID: UI_ROLE, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            }));
+        }
+        provider.SeedEntities([...provider.Entities, ...extraEntities]);
+
+        for (const spec of extraSpecs) {
+            const res = await run(provider, `SELECT ID FROM __mj.${spec.view}`, uiUser, 'Approved');
+            expect(res.Success).toBe(false);
+        }
+        expect(provider.Executed).toEqual([]);
+    });
+
+    it('Finding 428: permits non-Owner audit query over vwRecordChanges for non-graph rows while filtering out concept change rows via registered filter', async () => {
+        const RC_ID = 'E0000000-0000-0000-0000-0000000000D9';
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        const rcEntity = new EntityInfo({
+            ID: RC_ID,
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            Fields: [
+                { ID: 'f-rc1', EntityID: RC_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-rc2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-rc3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [UI_ROLE, DEV_ROLE].map((RoleID) => ({
+                EntityID: RC_ID,
+                RoleID,
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            })),
+        });
+        provider.SeedEntities([...provider.Entities, rcEntity]);
+
+        const { RegisterRecordChangeQueryRowFilter } = await import('@memberjunction/core');
+        RegisterRecordChangeQueryRowFilter(async (rows) => ({
+            Allowed: true,
+            Rows: rows.filter((r) => String(r['EntityID']) !== CONCEPTS_ID),
+        }));
+        try {
+            vi.spyOn(provider, 'ExecuteSQL').mockResolvedValue([
+                { ID: 'rc-1', EntityID: 'E0000000-0000-0000-0000-000000000001', RecordID: 'rec-customer-1' },
+                { ID: 'rc-2', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-concept' },
+            ] as never);
+
+            const res = await run(provider, 'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges', uiUser, 'Approved');
+            expect(res.Success).toBe(true);
+            expect(res.Results).toHaveLength(1);
+            expect((res.Results as Array<Record<string, unknown>>)[0]['ID']).toBe('rc-1');
+
+            // Refusal when filter rejects an unevaluable graph-referencing query
+            RegisterRecordChangeQueryRowFilter(async () => ({ Allowed: false, Rows: [], RefusalReason: 'missing EntityID/RecordID' }));
+            const refused = await run(provider, 'SELECT FullRecordJSON FROM __mj.vwRecordChanges', uiUser, 'Approved');
+            expect(refused.Success).toBe(false);
+        } finally {
+            RegisterRecordChangeQueryRowFilter(null);
+        }
+    });
+
+    it('Finding 443: paged saved query over vwRecordChanges with denied rows reports filtered page length instead of rawTotal - pageDenied (and filters full result on in-memory pagination)', async () => {
+        const RC_ID = 'E0000000-0000-0000-0000-0000000000DA';
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        const rcEntity = new EntityInfo({
+            ID: RC_ID,
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            Fields: [
+                { ID: 'f-rc443-1', EntityID: RC_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-rc443-2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-rc443-3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [UI_ROLE, DEV_ROLE].map((RoleID) => ({
+                EntityID: RC_ID,
+                RoleID,
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            })),
+        });
+        provider.SeedEntities([...provider.Entities, rcEntity]);
+
+        const { RegisterRecordChangeQueryRowFilter } = await import('@memberjunction/core');
+        RegisterRecordChangeQueryRowFilter(async (rows) => ({
+            Allowed: true,
+            Rows: rows.filter((r) => String(r['EntityID']) !== CONCEPTS_ID),
+        }));
+        try {
+            const sql = 'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges ORDER BY ID';
+            provider.SeedQueries([makeQuery(sql, 'Approved')]);
+
+            // 1. SQL-paged path (StartRow: 0, MaxRows: 2): raw CountSQL reports 10 rows total; page returns 1 visible + 1 denied.
+            // TotalRowCount MUST be 1 (filtered page length), NOT 9 (10 - 1) which would leak denied rows on later pages!
+            const execSpy = vi.spyOn(provider, 'ExecuteSQL').mockImplementation(async (executedSql: string) => {
+                if (/COUNT\(\*\)\s+AS\s+\[?TotalRowCount\]?/i.test(executedSql)) {
+                    return [{ TotalRowCount: 10 }] as never;
+                }
+                return [
+                    { ID: 'rc-1', EntityID: 'E0000000-0000-0000-0000-000000000001', RecordID: 'rec-customer-1' },
+                    { ID: 'rc-2', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-concept-1' },
+                ] as never;
+            });
+
+            const pagedRes = await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 2 }, uiUser);
+            expect(pagedRes.Success).toBe(true);
+            expect(pagedRes.RowCount).toBe(1);
+            expect(pagedRes.TotalRowCount).toBe(1);
+
+            // 2. In-memory pagination path (StartRow: 1, no MaxRows): full query has 2 visible + 2 denied rows.
+            // Filtering runs on the full result before slicing, so TotalRowCount is the exact visible count (2), not 4 or 3!
+            execSpy.mockResolvedValue([
+                { ID: 'rc-1', EntityID: 'E0000000-0000-0000-0000-000000000001', RecordID: 'rec-customer-1' },
+                { ID: 'rc-2', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-concept-1' },
+                { ID: 'rc-3', EntityID: 'E0000000-0000-0000-0000-000000000001', RecordID: 'rec-customer-2' },
+                { ID: 'rc-4', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-concept-2' },
+            ] as never);
+
+            const inMemRes = await provider.Run({ QueryID: 'q-1', StartRow: 1 }, uiUser);
+            expect(inMemRes.Success).toBe(true);
+            expect(inMemRes.RowCount).toBe(1);
+            expect(inMemRes.TotalRowCount).toBe(2);
+            expect((inMemRes.Results as Array<Record<string, unknown>>).map((r) => r['ID'])).toEqual(['rc-3']);
+        } finally {
+            RegisterRecordChangeQueryRowFilter(null);
+        }
+    });
+
+    it('Finding 470: refuses Approved and role-list saved queries referencing unrecognized views for non-Owner callers while CTEs and known entity views/tables pass', async () => {
+        // Add a usable alternate base view on MJ: Users to verify alternate views pass too
+        const usersWithAlt = new EntityInfo({
+            ID: USERS_ID,
+            Name: 'MJ: Users',
+            SchemaName: '__mj',
+            BaseTable: 'User',
+            BaseView: 'vwUsers',
+            AlternateBaseViews: [{ ID: 'abv-u1', EntityID: USERS_ID, ViewName: 'vwUsers_Summary', Status: 'Active', Description: 'Alt' }],
+            Fields: [{ ID: `${USERS_ID}-f`, EntityID: USERS_ID, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true }],
+            Permissions: [UI_ROLE, DEV_ROLE].map(r => ({ EntityID: USERS_ID, RoleID: r, CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false })),
+        });
+        provider.SeedEntities([...provider.Entities.filter((e) => e.ID !== USERS_ID), usersWithAlt]);
+
+        // Unrecognized wrapper view MUST be refused for UI user, Developer, and role-list queries (even Approved!)
+        const wrapperSql = 'SELECT * FROM __mj.vwCustomRecordChangeWrapper';
+        const uiRefused = await run(provider, wrapperSql, uiUser, 'Approved');
+        expect(uiRefused.Success).toBe(false);
+        expect(uiRefused.ErrorMessage).toBe(UNAVAILABLE);
+
+        const devRefused = await run(provider, wrapperSql, developer, 'Approved');
+        expect(devRefused.Success).toBe(false);
+
+        const roleListRefused = await run(provider, wrapperSql, uiUser, 'Approved', [UI_ROLE]);
+        expect(roleListRefused.Success).toBe(false);
+
+        provider.SeedQueries([makeQuery(wrapperSql, 'Approved', [UI_ROLE])]);
+        expect(provider.ProbeCacheServe({ QueryID: 'q-1' }, uiUser)).toMatchObject({ resolvable: true, authorized: false });
+        expect(provider.Executed).toEqual([]);
+
+        // Owner remains allowed to run unrecognized views
+        const ownerAllowed = await run(provider, wrapperSql, ownerUser, 'Approved');
+        expect(ownerAllowed.Success).toBe(true);
+
+        // CTEs + known entity BaseView, BaseTable, and AlternateBaseView PASS for non-Owner callers
+        const cteRes = await run(provider, 'WITH active_users AS (SELECT ID FROM __mj.vwUsers) SELECT ID FROM active_users', uiUser, 'Approved');
+        expect(cteRes.Success).toBe(true);
+
+        const knownJoinRes = await run(provider, 'SELECT u.ID FROM __mj.vwUsers u JOIN __mj.vwRoles r ON 1 = 1', uiUser, 'Approved');
+        expect(knownJoinRes.Success).toBe(true);
+
+        const baseTableRes = await run(provider, 'SELECT ID FROM __mj.User', uiUser, 'Approved');
+        expect(baseTableRes.Success).toBe(true);
+
+        const altViewRes = await run(provider, 'SELECT ID FROM __mj.vwUsers_Summary', uiUser, 'Approved');
+        expect(altViewRes.Success).toBe(true);
+    });
+
+    it('Finding 471: paged saved query over vwRecordChanges where 0 rows are dropped on page 1 NEVER returns raw SQL TotalRowCount', async () => {
+        const RC_ID = 'E0000000-0000-0000-0000-0000000000DB';
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        const rcEntity = new EntityInfo({
+            ID: RC_ID,
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            Fields: [
+                { ID: 'f-rc471-1', EntityID: RC_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-rc471-2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-rc471-3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [UI_ROLE, DEV_ROLE].map((RoleID) => ({
+                EntityID: RC_ID,
+                RoleID,
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            })),
+        });
+        provider.SeedEntities([...provider.Entities, rcEntity]);
+
+        const { RegisterRecordChangeQueryRowFilter } = await import('@memberjunction/core');
+        RegisterRecordChangeQueryRowFilter(async (rows) => ({
+            Allowed: true,
+            Rows: rows.filter((r) => String(r['EntityID']) !== CONCEPTS_ID),
+        }));
+        try {
+            const sql = 'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges ORDER BY ID';
+            provider.SeedQueries([makeQuery(sql, 'Approved')]);
+
+            // 10 total rows in DB: page 1 (rows 1-2) has 2 visible non-graph rows (0 dropped on page 1!),
+            // row 3 is also visible, and rows 4-10 are hidden graph concept rows.
+            const allTenRows = [
+                { ID: 'rc-1', EntityID: USERS_ID, RecordID: 'rec-u-1' },
+                { ID: 'rc-2', EntityID: USERS_ID, RecordID: 'rec-u-2' },
+                { ID: 'rc-3', EntityID: USERS_ID, RecordID: 'rec-u-3' },
+                { ID: 'rc-4', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-1' },
+                { ID: 'rc-5', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-2' },
+                { ID: 'rc-6', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-3' },
+                { ID: 'rc-7', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-4' },
+                { ID: 'rc-8', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-5' },
+                { ID: 'rc-9', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-6' },
+                { ID: 'rc-10', EntityID: CONCEPTS_ID, RecordID: 'rec-hidden-7' },
+            ];
+            const executedSqls: string[] = [];
+            vi.spyOn(provider, 'ExecuteSQL').mockImplementation(async (executedSql: string) => {
+                executedSqls.push(executedSql);
+                if (/COUNT\(\*\)\s+AS\s+\[?TotalRowCount\]?/i.test(executedSql)) {
+                    return [{ TotalRowCount: 10 }] as never;
+                }
+                return allTenRows as never;
+            });
+
+            const page1 = await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 2 }, uiUser);
+            expect(page1.Success).toBe(true);
+            expect(page1.RowCount).toBe(2);
+            expect(page1.PageNumber).toBe(1);
+            expect(page1.PageSize).toBe(2);
+            // TotalRowCount MUST reflect the exact filtered total (3), NEVER raw SQL total (10)!
+            expect(page1.TotalRowCount).not.toBe(10);
+            expect(page1.TotalRowCount).toBe(3);
+            expect(executedSqls.some((s) => /COUNT\(\*\)\s+AS\s+\[?TotalRowCount\]?/i.test(s))).toBe(false);
+        } finally {
+            RegisterRecordChangeQueryRowFilter(null);
+        }
+    });
+
+    it('Finding 506 (D38): bounds non-exempt vwRecordChanges full-memory loads by fetching limit+1 rows and refuses (never truncates) when exceeded', async () => {
+        const RC_ID = 'E0000000-0000-0000-0000-0000000000DC';
+        RegisterPostRunViewProtectedEntity('MJ: Record Changes');
+        const rcEntity = new EntityInfo({
+            ID: RC_ID,
+            Name: 'MJ: Record Changes',
+            SchemaName: '__mj',
+            BaseTable: 'RecordChange',
+            BaseView: 'vwRecordChanges',
+            Fields: [
+                { ID: 'f-rc506-1', EntityID: RC_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'f-rc506-2', EntityID: RC_ID, Name: 'EntityID', Type: 'uniqueidentifier', IsPrimaryKey: false, Sequence: 2 },
+                { ID: 'f-rc506-3', EntityID: RC_ID, Name: 'RecordID', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 3 },
+            ],
+            Permissions: [UI_ROLE, DEV_ROLE].map((RoleID) => ({
+                EntityID: RC_ID,
+                RoleID,
+                CanRead: true,
+                CanCreate: false,
+                CanUpdate: false,
+                CanDelete: false,
+            })),
+        });
+        provider.SeedEntities([...provider.Entities, rcEntity]);
+
+        const { RegisterRecordChangeQueryRowFilter } = await import('@memberjunction/core');
+        RegisterRecordChangeQueryRowFilter(async (rows) => ({
+            Allowed: true,
+            Rows: [...rows],
+        }));
+
+        const prevLimit = process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV];
+        process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV] = '3';
+        try {
+            const sql = 'SELECT ID, EntityID, RecordID FROM __mj.vwRecordChanges ORDER BY ID';
+            provider.SeedQueries([makeQuery(sql, 'Approved')]);
+
+            const fourRows = [
+                { ID: '00000000-0000-4000-8000-000000000501', EntityID: USERS_ID, RecordID: 'rec-u-1' },
+                { ID: '00000000-0000-4000-8000-000000000502', EntityID: USERS_ID, RecordID: 'rec-u-2' },
+                { ID: '00000000-0000-4000-8000-000000000503', EntityID: USERS_ID, RecordID: 'rec-u-3' },
+                { ID: '00000000-0000-4000-8000-000000000504', EntityID: USERS_ID, RecordID: 'rec-u-4' },
+            ];
+            const executedSqls: string[] = [];
+            const execSpy = vi.spyOn(provider, 'ExecuteSQL').mockImplementation(async (executedSql: string) => {
+                executedSqls.push(executedSql);
+                return fourRows as never;
+            });
+
+            // 1. Non-exempt user returning limit + 1 (4 > 3) rows -> REFUSED (never truncated!), SQL wrapped with TOP 4!
+            const refused = await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 2 }, uiUser);
+            expect(refused.Success).toBe(false);
+            expect(refused.Results).toEqual([]);
+            expect(refused.ErrorMessage).toMatch(/maximum of 3 rows/i);
+            expect(executedSqls.some((s) => /\bTOP\s+4\b/i.test(s))).toBe(true);
+
+            // 2. Non-exempt user returning exactly limit (3 <= 3) rows -> ALLOWED!
+            execSpy.mockResolvedValue(fourRows.slice(0, 3) as never);
+            const atLimit = await provider.Run({ QueryID: 'q-1', StartRow: 0, MaxRows: 2 }, uiUser);
+            expect(atLimit.Success).toBe(true);
+            expect(atLimit.RowCount).toBe(2);
+            expect(atLimit.TotalRowCount).toBe(3);
+
+            // 3. Owner is exempt from the filtered Record Changes ceiling and executes normally
+            execSpy.mockResolvedValue(fourRows as never);
+            const ownerAllowed = await provider.Run({ QueryID: 'q-1' }, ownerUser);
+            expect(ownerAllowed.Success).toBe(true);
+            expect(ownerAllowed.RowCount).toBe(4);
+        } finally {
+            RegisterRecordChangeQueryRowFilter(null);
+            if (prevLimit === undefined) {
+                delete process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV];
+            } else {
+                process.env[GenericDatabaseProvider.RECORD_CHANGES_QUERY_MAX_ROWS_ENV] = prevLimit;
+            }
+        }
+    });
 });

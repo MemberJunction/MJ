@@ -343,12 +343,6 @@ export async function EnableTemporaryFieldDenials(
         }
         try {
             await ctx.Provider.Refresh();
-            if (!wasAlreadyEnabled) {
-                const postCleanup = ctx.Provider.EntityByName(options.EntityName);
-                if (postCleanup && postCleanup.EnableFieldLevelSecurity) {
-                    postCleanup.EnableFieldLevelSecurity = false;
-                }
-            }
         } catch (err: unknown) {
             teardownErrors.push(
                 `Failed refreshing provider after FLS cleanup: ${err instanceof Error ? err.message : String(err)}`,
@@ -433,12 +427,8 @@ export async function EnableTemporaryFieldDenials(
 
     await ctx.Provider.Refresh();
     const postRefresh = ctx.Provider.EntityByName(options.EntityName);
-    if (postRefresh && !postRefresh.EnableFieldLevelSecurity) {
-        // Finding 310 (tracked with sponsor — do NOT edit migrations/views here):
-        // Pre-existing PG view gap in V202611091235__v6.3.x__Store_Entity_Programmatic_Names.pg.sql:182
-        // recreated __mj."vwEntities" with an explicit column list that omitted EnableFieldLevelSecurity,
-        // so Refresh() loads real EntityFieldPermission rows from PG but leaves EnableFieldLevelSecurity=false.
-        // Mirror the already-updated Entity.EnableFieldLevelSecurity = TRUE DB flag on the loaded EntityInfo.
-        postRefresh.EnableFieldLevelSecurity = true;
-    }
+    Assert(
+        postRefresh != null && postRefresh.EnableFieldLevelSecurity === true,
+        `Expected EntityInfo.EnableFieldLevelSecurity === true for '${options.EntityName}' after provider.Refresh()`,
+    );
 }
