@@ -3382,24 +3382,33 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   /**
+   * Unpin an app nav item directly from the Add Pin panel.
+   */
+  UnpinAppNavItem(appName: string, navItemLabel: string): void {
+    const existing = this.pinService.FindPin('Custom', { appName, navItemName: navItemLabel });
+    if (!existing) return;
+
+    this.pinService.RemovePin(existing.Id);
+    this.AvailableApps = this.AvailableApps.map(app => {
+      if (app.appName !== appName) return app;
+      return {
+        ...app,
+        navItems: app.navItems.map(ni =>
+          ni.label === navItemLabel ? { ...ni, pinned: false } : ni
+        ),
+      };
+    });
+    MJNotificationService.Instance.CreateSimpleNotification(
+      `"${navItemLabel}" unpinned from Home`, 'info', 2500
+    );
+    this.cdr.markForCheck();
+  }
+
+  /**
    * Pin a resource from the Add Panel
    */
   PinFromPanel(resourceType: string, id: string, name: string): void {
-    let config: Record<string, unknown> = {};
-    switch (resourceType) {
-      case 'Dashboards':
-        config = { dashboardId: id };
-        break;
-      case 'User Views':
-        config = { viewId: id };
-        break;
-      case 'Queries':
-        config = { queryId: id };
-        break;
-      case 'Reports':
-        config = { reportId: id };
-        break;
-    }
+    const config = this.buildPanelPinConfig(resourceType, id);
 
     const input: HomeAppPinInput = {
       DisplayName: name,
@@ -3415,6 +3424,36 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         `"${name}" pinned to Home`, 'success', 3000
       );
       this.openPinnedSection();
+    }
+  }
+
+  /**
+   * Unpin a resource directly from the Add Pin panel.
+   */
+  UnpinFromPanel(resourceType: string, id: string, name: string): void {
+    const existing = this.pinService.FindPin(resourceType, this.buildPanelPinConfig(resourceType, id));
+    if (!existing) return;
+
+    this.pinService.RemovePin(existing.Id);
+    this.updatePanelPinnedState(resourceType, id, false);
+    MJNotificationService.Instance.CreateSimpleNotification(
+      `"${name}" unpinned from Home`, 'info', 2500
+    );
+    this.cdr.markForCheck();
+  }
+
+  private buildPanelPinConfig(resourceType: string, id: string): Record<string, unknown> {
+    switch (resourceType) {
+      case 'Dashboards':
+        return { dashboardId: id };
+      case 'User Views':
+        return { viewId: id };
+      case 'Queries':
+        return { queryId: id };
+      case 'Reports':
+        return { reportId: id };
+      default:
+        return {};
     }
   }
 

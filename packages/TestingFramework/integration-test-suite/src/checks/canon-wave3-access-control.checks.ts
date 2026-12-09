@@ -66,6 +66,7 @@ import {
     GetWave3SeededIds,
     InstallWave3SecurityHooks,
     MakeConceptSearchHit,
+    PrepareWave3ArtifactRlsReconcile,
     RunWave3Cleanups,
     ShareArtifactWithUser,
     W3_STANDARD_READ_ENTITIES,
@@ -116,12 +117,14 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     ? `"ID" = '${EscapeSQLString(hostVisible.ID)}'`
                     : `[ID] = '${EscapeSQLString(hostVisible.ID)}'`;
 
+                const syncArtifactRls = await PrepareWave3ArtifactRlsReconcile(ctx, cleanups);
                 const alice = await CreateRestrictedRoleAndUser(ctx, cleanups, {
                     Tag: `w3a1_alice_${suffix}`,
                     ReadEntities: W3_STANDARD_READ_ENTITIES,
                     RlsFiltersByEntity: { 'MJ: Companies': companyRlsFilter },
                     GraphGrantIDs: [graph.ID],
                 });
+                await syncArtifactRls();
 
                 const companiesEntity = ctx.Provider.EntityByName('MJ: Companies')!;
                 const artPrivate = await CreateArtifactWithChunk(ctx, seeds, srcID, `W3 Private Doc ${suffix}`, cleanups);
@@ -496,6 +499,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 const graph = await CreateWave3Graph(ctx, 'Knowledge', `w3a2-${suffix}`, cleanups);
                 const srcID = await CreateWave3ContentSource(ctx, seeds, `w3a2-${suffix}`, cleanups);
 
+                const syncArtifactRls = await PrepareWave3ArtifactRlsReconcile(ctx, cleanups);
                 const alice = await CreateRestrictedRoleAndUser(ctx, cleanups, {
                     Tag: `w3a2_alice_${suffix}`,
                     ReadEntities: W3_STANDARD_READ_ENTITIES,
@@ -506,6 +510,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     ReadEntities: W3_STANDARD_READ_ENTITIES,
                     GraphGrantIDs: [graph.ID],
                 });
+                await syncArtifactRls();
 
                 const artAlice = await CreateArtifactWithChunk(ctx, seeds, srcID, `W3 Alice Only ${suffix}`, cleanups);
                 const artBob = await CreateArtifactWithChunk(ctx, seeds, srcID, `W3 Bob Only ${suffix}`, cleanups);
