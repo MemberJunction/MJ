@@ -214,20 +214,46 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
     this.HasActiveFilters = value;
   }
 
+  private _cachedEffectiveFields: FilterFieldInfo[] | null = null;
+  private _cachedSourcesRef: FilterSource[] | null = null;
+  private _cachedFieldsRef: FilterFieldInfo[] | null = null;
+  private readonly _emptySources: FilterSource[] = [];
+
+  /**
+   * Stable array passed to child `<mj-filter-group>` so `[sources]` does not allocate a fresh
+   * empty array on every change-detection cycle when `Sources` is unset.
+   */
+  public get ResolvedSources(): FilterSource[] {
+    return this.Sources ?? this._emptySources;
+  }
+
   /**
    * Fields the rule UI binds to. When `sources` is set, names are always `key.field`.
+   * Memoized by input references so Angular change detection does not receive a fresh array
+   * reference every tick (which would reset child `FilterRuleComponent.ActiveSourceKey`).
    */
   public get EffectiveFields(): FilterFieldInfo[] {
+    if (
+      this._cachedEffectiveFields !== null &&
+      this._cachedSourcesRef === this.Sources &&
+      this._cachedFieldsRef === this.fields
+    ) {
+      return this._cachedEffectiveFields;
+    }
+    this._cachedSourcesRef = this.Sources;
+    this._cachedFieldsRef = this.fields;
     if (this.Sources?.length) {
-      return this.Sources.flatMap((s) =>
+      this._cachedEffectiveFields = this.Sources.flatMap((s) =>
         (s.fields ?? []).map((f) => ({
           ...f,
           name: CompositeFilter.FormatFilterField(s.key, f.name),
           displayName: f.displayName,
         })),
       );
+    } else {
+      this._cachedEffectiveFields = this.fields;
     }
-    return this.fields;
+    return this._cachedEffectiveFields;
   }
 
   /** @deprecated Use {@link EffectiveFields}. */
@@ -243,7 +269,10 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['filter']) {
+    if (changes['Sources'] || changes['sources'] || changes['fields']) {
+      this._cachedEffectiveFields = null;
+    }
+    if (changes['Filter'] || changes['filter']) {
       this.initializeFilter();
     }
     if (changes['config']) {

@@ -167,7 +167,39 @@ export class CompositeFilter {
         if (IsSimpleFilter(source)) {
             return { logic: 'and', filters: [source] };
         }
+        if (typeof source === 'object' && Object.keys(source).length > 0) {
+            // Preserve unrecognized non-empty node objects so Evaluate() fails closed
+            // rather than silently treating them as an always-true empty filter.
+            return { logic: 'and', filters: [source as FilterDescriptor] };
+        }
         return { logic: 'and', filters: [] };
+    }
+
+    /**
+     * Returns `true` if `node` (or any descendant) contains a filter entry that is neither a
+     * composite group nor a simple field rule, or a rule value containing a non-`Date` plain
+     * object that {@link Evaluate} cannot evaluate in memory.
+     */
+    public static HasUnsupportedInMemoryFeatures(
+        node: CompositeFilterDescriptor | FilterDescriptor | null | undefined,
+    ): boolean {
+        if (node == null) return false;
+        if (IsCompositeFilter(node)) {
+            return (node.filters ?? []).some((child) => CompositeFilter.HasUnsupportedInMemoryFeatures(child));
+        }
+        if (!IsSimpleFilter(node)) {
+            return true;
+        }
+        return CompositeFilter.hasUnsupportedObjectValue(node.value);
+    }
+
+    private static hasUnsupportedObjectValue(value: unknown): boolean {
+        if (value == null) return false;
+        if (value instanceof Date) return false;
+        if (Array.isArray(value)) {
+            return value.some((item) => CompositeFilter.hasUnsupportedObjectValue(item));
+        }
+        return typeof value === 'object';
     }
 
     private static evaluateNode(
@@ -183,11 +215,21 @@ export class CompositeFilter {
             }
             return parts.every((p) => CompositeFilter.evaluateNode(p, context));
         }
+        if (!IsSimpleFilter(filter)) {
+            throw new Error(
+                'Unsupported filter node in CompositeFilter.Evaluate(): expected a composite group or simple field rule.',
+            );
+        }
         return CompositeFilter.evaluateRule(filter, context);
     }
 
     private static evaluateRule(rule: FilterDescriptor, context: FilterEvalContext): boolean {
         if (!rule?.field) return true;
+        if (CompositeFilter.hasUnsupportedObjectValue(rule.value)) {
+            throw new Error(
+                `Unsupported object filter value on field '${rule.field}' in CompositeFilter.Evaluate().`,
+            );
+        }
         const actual = CompositeFilter.readValue(context, rule.field);
         return CompositeFilter.compare(actual, rule.operator, rule.value);
     }

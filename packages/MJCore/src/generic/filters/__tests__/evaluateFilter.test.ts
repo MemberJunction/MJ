@@ -87,6 +87,65 @@ describe('CompositeFilter.Evaluate', () => {
         expect(filter.Evaluate(ctx)).toBe(true);
         expect(filter.ToDescriptor().filters).toHaveLength(1);
     });
+
+    it('throws fail-closed on unrecognized filter node objects inside a group', () => {
+        const relatedNode = {
+            related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+            quantifier: 'any',
+            where: { logic: 'and', filters: [] },
+        };
+        const listNode = {
+            list: { listId: '11111111-2222-3333-4444-555555555555' },
+            quantifier: 'none',
+        };
+        const withRelated = {
+            logic: 'and',
+            filters: [relatedNode],
+        } as unknown as CompositeFilterDescriptor;
+        const withList = {
+            logic: 'and',
+            filters: [listNode],
+        } as unknown as CompositeFilterDescriptor;
+
+        expect(() => CompositeFilter.FromDescriptor(withRelated).Evaluate(ctx)).toThrow(/Unsupported filter node/);
+        expect(() => CompositeFilter.FromDescriptor(withList).Evaluate(ctx)).toThrow(/Unsupported filter node/);
+        expect(() => CompositeFilter.FromDescriptor(relatedNode as unknown as CompositeFilterDescriptor).Evaluate(ctx)).toThrow(
+            /Unsupported filter node/,
+        );
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(withRelated)).toBe(true);
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(withList)).toBe(true);
+    });
+
+    it('throws fail-closed on non-Date plain object values (e.g. relative-date objects) across neq, lt, gte, between', () => {
+        const dateCtx = { '': { ChangedAt: '2026-09-15T00:00:00.000Z' } };
+        const relativeVal = { relative: 'last', amount: 30, unit: 'days' };
+
+        for (const operator of ['neq', 'lt', 'lte', 'gt', 'gte', 'eq'] as const) {
+            const f: CompositeFilterDescriptor = {
+                logic: 'and',
+                filters: [{ field: 'ChangedAt', operator, value: relativeVal }],
+            };
+            expect(() => CompositeFilter.FromDescriptor(f).Evaluate(dateCtx)).toThrow(/Unsupported object filter value/);
+            expect(CompositeFilter.HasUnsupportedInMemoryFeatures(f)).toBe(true);
+        }
+
+        const betweenFilter: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ field: 'ChangedAt', operator: 'between', value: [relativeVal, '2026-10-01T00:00:00.000Z'] }],
+        };
+        expect(() => CompositeFilter.FromDescriptor(betweenFilter).Evaluate(dateCtx)).toThrow(/Unsupported object filter value/);
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(betweenFilter)).toBe(true);
+    });
+
+    it('continues to evaluate Date instances normally without throwing', () => {
+        const dateCtx = { '': { ChangedAt: new Date('2026-09-15T00:00:00.000Z') } };
+        const f: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ field: 'ChangedAt', operator: 'gte', value: new Date('2026-09-01T00:00:00.000Z') }],
+        };
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(f)).toBe(false);
+        expect(CompositeFilter.FromDescriptor(f).Evaluate(dateCtx)).toBe(true);
+    });
 });
 
 describe('CompositeFilter summary', () => {

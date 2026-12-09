@@ -299,7 +299,13 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['filter'] || changes['fields']) {
+    if (
+      changes['Filter'] ||
+      changes['filter'] ||
+      changes['fields'] ||
+      changes['Sources'] ||
+      changes['sources']
+    ) {
       this.updateFieldSelection();
     }
   }
