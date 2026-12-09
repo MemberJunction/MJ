@@ -17,6 +17,7 @@ import {
     SQLServerDataProvider,
     SQLServerProviderConfigData,
     UserCache,
+    GetServerPrincipal,
     setupSQLServerClient,
 } from '@memberjunction/sqlserver-dataprovider';
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
@@ -80,8 +81,10 @@ export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
         connectionInfo += '/' + cfg.database;
 
         await UserCache.Instance.Refresh(pool);
-        const userMatch = UserCache.Users.find((u) => u?.Type?.trim().toLowerCase() === 'owner');
-        const currentUser = userMatch ?? UserCache.Users[0];
+        const currentUser = GetServerPrincipal();
+        if (!currentUser) {
+            throw new Error('No active system user or Owner found in SQL Server; CodeGen needs one to run as.');
+        }
 
         succeedSpinner('SQL Server connection initialized: ' + connectionInfo);
         return { provider, connection: conn, currentUser, connectionInfo };

@@ -13,7 +13,7 @@ import ora from 'ora-classic';
 import { input, confirm, select, password } from '@inquirer/prompts';
 import { createRequire } from 'node:module';
 import { UserInfo, type DatabaseProviderBase } from '@memberjunction/core';
-import { UserCache } from '@memberjunction/sqlserver-dataprovider';
+import { GetServerPrincipal } from '@memberjunction/sqlserver-dataprovider';
 import { initializeProvider, cleanupProvider } from '@memberjunction/metadata-sync';
 import { getValidatedConfig } from '../config.js';
 
@@ -80,29 +80,18 @@ export async function closeConnectionPool(): Promise<void> {
 
 /**
  * Resolves the system user for Open App operations.
- * Falls back to Owner user, then first active user if no system user exists.
+ * Active system user, else the lowest-ID active Owner; throws when there is neither.
  */
 function getSystemUserInfo(): UserInfo {
   // UserCache is populated by initializeProvider on BOTH platforms (PG via its
   // vwUsers/vwUserRoles bootstrap), so the same lookup works regardless of backend.
-  const sysUser = UserCache.Instance.GetSystemUser();
-  if (sysUser) {
-    return sysUser;
+  // Active system user, else lowest-ID active Owner. Never an arbitrary user.
+  const principal = GetServerPrincipal();
+  if (principal) {
+    return principal;
   }
 
-  // Fallback: find first Owner user
-  const ownerUser = UserCache.Instance.Users.find(u => u.IsActive && u.Type === 'Owner');
-  if (ownerUser) {
-    return ownerUser;
-  }
-
-  // Last resort: first active user
-  const firstUser = UserCache.Instance.Users.find(u => u.IsActive);
-  if (firstUser) {
-    return firstUser;
-  }
-
-  throw new Error('No users found in UserCache. Cannot determine system user for Open App operations.');
+  throw new Error('No active system user or Owner found in UserCache. Cannot determine a user for Open App operations.');
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

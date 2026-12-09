@@ -3,6 +3,7 @@ import { SQLServerDataProvider } from "./SQLServerDataProvider";
 import { SQLServerProviderConfigData } from "./types";
 import sql from 'mssql';
 import { UserCache } from "./UserCache";
+import { GetServerPrincipal } from "./serverPrincipal";
 
 
 /**
@@ -41,9 +42,10 @@ export async function setupSQLServerClient(config: SQLServerProviderConfigData, 
                 }, config.CheckRefreshIntervalSeconds * 1000)
             }
 
-            const sysUser = UserCache.Instance.GetSystemUser();
-            const backupSysUser = UserCache.Instance.Users.find(u => u.IsActive && u.Type==='Owner');
-            await StartupManager.Instance.Startup(false, sysUser || backupSysUser, provider, startupOptions);
+            // Active system user, else lowest-ID active Owner (User.Type is NCHAR-padded, so the
+            // shared ladder compares it trimmed).
+            const startupUser = GetServerPrincipal() ?? undefined;
+            await StartupManager.Instance.Startup(false, startupUser, provider, startupOptions);
     
             return provider;
         }

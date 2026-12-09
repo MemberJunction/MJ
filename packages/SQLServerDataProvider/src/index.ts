@@ -6,3 +6,10 @@ export {
 } from "./types";
 export { UserCache } from "./UserCache";
 export { NodeFileSystemProvider } from "./NodeFileSystemProvider";
+export {
+  GetServerPrincipal,
+  ResolveServerPrincipalFrom,
+  LowestActiveById,
+  NormalizePrincipalValue,
+} from "./serverPrincipal";
+export type { ServerPrincipalCandidate, ServerPrincipalReason, ServerPrincipalResolution } from "./serverPrincipal";

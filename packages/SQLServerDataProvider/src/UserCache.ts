@@ -11,7 +11,7 @@ const SYSTEM_USER_ID = 'ecafccec-6a37-ef11-86d4-000d3a4e707e';
  * even if bundlers duplicate this module across multiple execution paths.
  */
 export class UserCache extends BaseSingleton<UserCache> {
-    private _users: UserInfo[];
+    private _users: UserInfo[] = [];
 
     /**
      * Use UserCache.Instance to get the singleton instance.
