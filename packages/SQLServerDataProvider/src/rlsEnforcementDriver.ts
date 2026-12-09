@@ -153,8 +153,19 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
 
         const policyPredicates: string[] = [];
-        const evalFnSuffixes: string[] = [];
         const evalParamCallArgs = paramCols.map(col => `@${sanitizeParam(col)}`).join(', ');
+
+        // Drop any outer TVFs and `_eval` MSTVFs for operations NOT in `targetOps` (for example,
+        // when Read transitions from Native to a View wrapper while Create/Update/Delete remain
+        // Native) so stale functions cannot linger or drift `MJ_RLS_IntegrityDigest`.
+        for (const spec of SQLSERVER_OP_SPECS) {
+            if (!targetOps.has(spec.Op)) {
+                const inactiveFnQ = `${schemaQ}.${quoteTSQLIdent(`fn_rls_${sanitizeIdent(rules.BaseTable)}_${spec.FnSuffix}`)}`;
+                const inactiveEvalFnQ = `${schemaQ}.${quoteTSQLIdent(`fn_rls_${sanitizeIdent(rules.BaseTable)}_${spec.FnSuffix}_eval`)}`;
+                blocks.push(`DROP FUNCTION IF EXISTS ${inactiveFnQ};`);
+                blocks.push(`DROP FUNCTION IF EXISTS ${inactiveEvalFnQ};`);
+            }
+        }
 
         for (const spec of activeSpecs) {
             const opRule = rules.Operations[spec.Op];
@@ -185,7 +196,6 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 allowedExpr.length >= SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS;
 
             if (useCompileBarrier) {
-                evalFnSuffixes.push(`${spec.FnSuffix}_eval`);
                 const evalMstvfDDL = buildSQLServerCompileBarrierMSTVF({
                     evalFnQ,
                     paramDecls,
@@ -263,7 +273,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         );
 
         blocks.push(
-            buildSQLServerIntegrityDigestBlock(rules.SchemaName, rules.BaseTable, policyName, evalFnSuffixes)
+            buildSQLServerIntegrityDigestBlock(rules.SchemaName, rules.BaseTable, policyName)
         );
 
         return blocks.join('\nGO\n');
@@ -671,19 +681,24 @@ function buildSQLServerCompileBarrierMSTVF(input: {
 function buildSQLServerIntegrityDigestBlock(
     schemaName: string,
     tableName: string,
-    policyName: string,
-    evalFnSuffixes: readonly string[] = []
+    policyName: string
 ): string {
     const s = escapeTSQLString(schemaName);
     const t = escapeTSQLString(tableName);
     const p = escapeTSQLString(policyName);
     const fnPrefix = escapeTSQLString(`fn_rls_${sanitizeIdent(tableName)}_`);
+    // Always cover the exact same fixed 8-name set (4 outer inline TVFs + 4 `_eval` MSTVFs)
+    // as `SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner` so digest stamping
+    // and live verification can never diverge across Native <-> View or barrier <-> inline shifts.
     const fnNameList = [
         `N'${fnPrefix}read'`,
         `N'${fnPrefix}create'`,
         `N'${fnPrefix}update'`,
         `N'${fnPrefix}delete'`,
-        ...evalFnSuffixes.map(suffix => `N'${fnPrefix}${escapeTSQLString(suffix)}'`),
+        `N'${fnPrefix}read_eval'`,
+        `N'${fnPrefix}create_eval'`,
+        `N'${fnPrefix}update_eval'`,
+        `N'${fnPrefix}delete_eval'`,
     ].join(', ');
     return [
         `DECLARE @mj_rls_payload NVARCHAR(MAX) = (`,
