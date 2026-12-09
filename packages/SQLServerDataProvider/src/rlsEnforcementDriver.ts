@@ -6,15 +6,30 @@ import {
     DEFAULT_RLS_BYPASS_ROLE,
     FormatRLSOperationRoleSummary,
     IndentSQLBlock,
+    RewriteRLSFilterWithOuterColumnMap,
     RLS_RULE_HASH_MARKER_PREFIX,
+    SanitizeSQLBlockComment,
     SanitizeSQLLineComment,
     type IRowLevelSecurityEnforcementDriver,
     type RLSDialectPrimitives,
     type RLSEnforcementDDLOptions,
     type RLSEnforcementDriverCapabilities,
     type RLSEntityEnforcementRules,
+    type RLSOperationEnforcementRule,
     type RLSOperationType,
 } from '@memberjunction/generic-database-provider';
+
+/**
+ * Character threshold above which a SQL Server native RLS operation's filtered-role SQL is
+ * isolated behind a companion `WITH SCHEMABINDING` multi-statement TVF (`fn_rls_<Table>_<op>_eval`).
+ *
+ * SQL Server requires the top-level security-policy predicate to be an inline TVF, which the query
+ * optimizer flattens into every outer query plan. Polymorphic RecordAccess predicates (70–250 KB,
+ * 40+ linked tables) otherwise burn 1–15+ s and 120–165 MB of compile memory per query and cause
+ * multi-view queries (e.g. `QF8`) to time out. Isolating filtered-role evaluation behind an MSTVF
+ * compiles each predicate once while preserving inline short-circuiting for bypass and exempt roles.
+ */
+export const SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS = 16_000;
 
 const SQLSERVER_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.freeze({
     SupportsNativeBaseTableRLS: true,
@@ -138,11 +153,15 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
 
         const policyPredicates: string[] = [];
+        const evalFnSuffixes: string[] = [];
+        const evalParamCallArgs = paramCols.map(col => `@${sanitizeParam(col)}`).join(', ');
 
         for (const spec of activeSpecs) {
             const opRule = rules.Operations[spec.Op];
             const fnName = `fn_rls_${sanitizeIdent(rules.BaseTable)}_${spec.FnSuffix}`;
             const fnQ = `${schemaQ}.${quoteTSQLIdent(fnName)}`;
+            const evalFnName = `${fnName}_eval`;
+            const evalFnQ = `${schemaQ}.${quoteTSQLIdent(evalFnName)}`;
             const rawAllowedExpr = BuildRLSAllowedExpression(SQLSERVER_RLS_PRIMITIVES, {
                 Entity: entity,
                 Rules: rules,
@@ -160,21 +179,71 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
                 ? `\n    FROM (SELECT 1 AS [_rls_seed]) AS [_seed]\n    ${parentJoinClauses.join('\n    ')}`
                 : '';
 
-            blocks.push(
-                [
-                    `CREATE OR ALTER FUNCTION ${fnQ}(${paramDecls.join(', ')})`,
-                    `RETURNS TABLE`,
-                    `WITH SCHEMABINDING`,
-                    `AS`,
-                    `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
-                    `-- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}`,
-                    `RETURN (`,
-                    `    SELECT 1 AS [fn_rls_result]${fromClause}`,
-                    `    WHERE`,
-                    IndentSQLBlock(SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(allowedExpr), 4),
-                    `);`,
-                ].join('\n')
-            );
+            const useCompileBarrier =
+                opRule.HasAnyGrant &&
+                opRule.FilteredRoles.length > 0 &&
+                allowedExpr.length >= SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS;
+
+            if (useCompileBarrier) {
+                evalFnSuffixes.push(`${spec.FnSuffix}_eval`);
+                const evalMstvfDDL = buildSQLServerCompileBarrierMSTVF({
+                    evalFnQ,
+                    paramDecls,
+                    ruleHash,
+                    safeEntityName,
+                    op: spec.Op,
+                    roleSummary,
+                    opRule,
+                    rules,
+                    schemaQ,
+                    outerColMap,
+                    parentJoinClauses,
+                });
+                const wrapperAllowedExpr = buildSQLServerCompileBarrierWrapperExpr({
+                    bypassRole,
+                    opRule,
+                    evalFnQ,
+                    evalParamCallArgs,
+                });
+                // Drop existing outer inline TVF before re-creating the schema-bound `_eval` MSTVF
+                // so warm `rls reconcile` runs never fail with a SCHEMABINDING dependency error.
+                blocks.push(`DROP FUNCTION IF EXISTS ${fnQ};`);
+                blocks.push(evalMstvfDDL);
+                blocks.push(
+                    [
+                        `CREATE OR ALTER FUNCTION ${fnQ}(${paramDecls.join(', ')})`,
+                        `RETURNS TABLE`,
+                        `WITH SCHEMABINDING`,
+                        `AS`,
+                        `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
+                        `-- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}`,
+                        `RETURN (`,
+                        `    SELECT 1 AS [fn_rls_result]`,
+                        `    WHERE`,
+                        IndentSQLBlock(SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(wrapperAllowedExpr), 4),
+                        `);`,
+                    ].join('\n')
+                );
+            } else {
+                blocks.push(
+                    [
+                        `CREATE OR ALTER FUNCTION ${fnQ}(${paramDecls.join(', ')})`,
+                        `RETURNS TABLE`,
+                        `WITH SCHEMABINDING`,
+                        `AS`,
+                        `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
+                        `-- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}`,
+                        `RETURN (`,
+                        `    SELECT 1 AS [fn_rls_result]${fromClause}`,
+                        `    WHERE`,
+                        IndentSQLBlock(SQLSERVER_RLS_PRIMITIVES.RenderNullSafeAllow(allowedExpr), 4),
+                        `);`,
+                    ].join('\n')
+                );
+                // Drop any prior compile-barrier `_eval` MSTVF if this operation shrank below threshold
+                // so stale `_eval` functions cannot linger or cause integrity-digest drift.
+                blocks.push(`DROP FUNCTION IF EXISTS ${evalFnQ};`);
+            }
 
             const fnCall = `${fnQ}(${paramArgs.join(', ')})`;
             const tblRef = `${schemaQ}.${tableQ}`;
@@ -194,7 +263,7 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         );
 
         blocks.push(
-            buildSQLServerIntegrityDigestBlock(rules.SchemaName, rules.BaseTable, policyName)
+            buildSQLServerIntegrityDigestBlock(rules.SchemaName, rules.BaseTable, policyName, evalFnSuffixes)
         );
 
         return blocks.join('\nGO\n');
@@ -270,7 +339,9 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
         ];
         for (const spec of SQLSERVER_OP_SPECS) {
             const fnQ = `${schemaQ}.${quoteTSQLIdent(`fn_rls_${ident}_${spec.FnSuffix}`)}`;
+            const evalFnQ = `${schemaQ}.${quoteTSQLIdent(`fn_rls_${ident}_${spec.FnSuffix}_eval`)}`;
             blocks.push(`DROP FUNCTION IF EXISTS ${fnQ};`);
+            blocks.push(`DROP FUNCTION IF EXISTS ${evalFnQ};`);
         }
         blocks.push(
             [
@@ -424,23 +495,196 @@ function buildIndexName(tableName: string, columns: readonly string[]): string {
     return raw.length <= 120 ? raw : `${raw.slice(0, 111)}_${fnv1aHex8(raw)}`;
 }
 
+function buildSQLServerCompileBarrierWrapperExpr(input: {
+    readonly bypassRole: string;
+    readonly opRule: RLSOperationEnforcementRule;
+    readonly evalFnQ: string;
+    readonly evalParamCallArgs: string;
+}): string {
+    const { bypassRole, opRule, evalFnQ, evalParamCallArgs } = input;
+    const bypassBranch = bypassRole
+        ? `${SQLSERVER_RLS_PRIMITIVES.RenderBypassRoleCheck(bypassRole)} /* Bypass role: ${SanitizeSQLBlockComment(bypassRole)} */`
+        : null;
+
+    const userLines: string[] = [SQLSERVER_RLS_PRIMITIVES.RenderUserPresentCheck()];
+    if (opRule.DeniedRoleIDs.length > 0) {
+        const deniedNames = (
+            opRule.DeniedRoles && opRule.DeniedRoles.length > 0
+                ? opRule.DeniedRoles
+                : opRule.DeniedRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        userLines.push(
+            [
+                `AND NOT (`,
+                `    /* Denied Role(s): ${deniedNames.join(', ')} */`,
+                `    ${SQLSERVER_RLS_PRIMITIVES.RenderAnyRoleMatch(opRule.DeniedRoleIDs)}`,
+                `)`,
+            ].join('\n')
+        );
+    }
+
+    const roleBranches: string[] = [];
+    if (opRule.ExemptRoleIDs.length > 0) {
+        const exemptNames = (
+            opRule.ExemptRoles && opRule.ExemptRoles.length > 0
+                ? opRule.ExemptRoles
+                : opRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        const exemptComment = exemptNames.length === 1
+            ? `/* Role: ${exemptNames[0]} (exempt — no filter) */`
+            : `/* Roles: ${exemptNames.join(', ')} (exempt — no filter) */`;
+        roleBranches.push(
+            `(\n    ${exemptComment}\n    ${SQLSERVER_RLS_PRIMITIVES.RenderAnyRoleMatch(opRule.ExemptRoleIDs)}\n)`
+        );
+    }
+    roleBranches.push(`EXISTS (SELECT 1 FROM ${evalFnQ}(${evalParamCallArgs}))`);
+
+    const joinedRoleBranches = roleBranches
+        .map((branch, idx) => (idx === 0 ? IndentSQLBlock(branch, 4) : `    OR ${IndentSQLBlock(branch, 4).trimStart()}`))
+        .join('\n');
+    userLines.push(`AND (\n${joinedRoleBranches}\n)`);
+
+    const userBranch = userLines.join('\n');
+    if (!bypassBranch) {
+        return userBranch;
+    }
+    return `${bypassBranch}\nOR (\n${IndentSQLBlock(userBranch, 4)}\n)`;
+}
+
+function buildSQLServerCompileBarrierMSTVF(input: {
+    readonly evalFnQ: string;
+    readonly paramDecls: readonly string[];
+    readonly ruleHash: string;
+    readonly safeEntityName: string;
+    readonly op: RLSOperationType;
+    readonly roleSummary: string;
+    readonly opRule: RLSOperationEnforcementRule;
+    readonly rules: RLSEntityEnforcementRules;
+    readonly schemaQ: string;
+    readonly outerColMap: Record<string, string>;
+    readonly parentJoinClauses: readonly string[];
+}): string {
+    const {
+        evalFnQ,
+        paramDecls,
+        ruleHash,
+        safeEntityName,
+        op,
+        roleSummary,
+        opRule,
+        rules,
+        schemaQ,
+        outerColMap,
+        parentJoinClauses,
+    } = input;
+
+    const evalFromLines = parentJoinClauses.length > 0
+        ? [
+              `            FROM (SELECT 1 AS [_rls_seed]) AS [_seed]`,
+              ...parentJoinClauses.map(j => `            ${j}`),
+          ]
+        : [];
+
+    const groupedClauses = new Map<
+        string,
+        { FilterName: string; FilterSQL: string; RoleIDs: string[]; RoleLabels: string[] }
+    >();
+    for (const clause of opRule.FilteredRoles) {
+        const rawFilterSQL = Object.keys(outerColMap).length > 0
+            ? RewriteRLSFilterWithOuterColumnMap(
+                clause.RawFilterText,
+                'sqlserver',
+                rules.EntitySchema,
+                rules.Catalog,
+                outerColMap,
+                false
+            )
+            : clause.RewrittenFilterSQL;
+        const filterSQL = RewriteEffectivePrincipalsViewToMSTVF(rawFilterSQL, schemaQ);
+        const roleIdLower = clause.RoleID.toLowerCase();
+        const roleLabel = SanitizeSQLBlockComment(clause.RoleName || clause.RoleID);
+        const filterLabel = SanitizeSQLBlockComment(clause.FilterName || clause.FilterID);
+        const groupKey = `${clause.FilterID.toLowerCase()}::${filterSQL}`;
+        let group = groupedClauses.get(groupKey);
+        if (!group) {
+            group = { FilterName: filterLabel, FilterSQL: filterSQL, RoleIDs: [], RoleLabels: [] };
+            groupedClauses.set(groupKey, group);
+        }
+        if (!group.RoleIDs.includes(roleIdLower)) {
+            group.RoleIDs.push(roleIdLower);
+            group.RoleLabels.push(roleLabel);
+        }
+    }
+
+    const ifBlocks: string[] = [];
+    for (const group of groupedClauses.values()) {
+        const commentLine = group.RoleLabels.length === 1
+            ? `/* Role: ${group.RoleLabels[0]} | Filter: ${group.FilterName} */`
+            : `/* Roles: ${group.RoleLabels.join(', ')} | Filter: ${group.FilterName} */`;
+        const roleChecks = group.RoleIDs.map(
+            id => `CHARINDEX(N',${escapeTSQLString(id)},', @__mj_rls_eval_roles) > 0`
+        );
+        const roleCondition = roleChecks.length === 1 ? roleChecks[0] : `(${roleChecks.join(' OR ')})`;
+        ifBlocks.push(
+            [
+                `    ${commentLine}`,
+                `    IF ${roleCondition}`,
+                `    BEGIN`,
+                `        IF EXISTS (`,
+                `            SELECT 1`,
+                ...evalFromLines,
+                `            WHERE (${group.FilterSQL})`,
+                `        )`,
+                `        BEGIN`,
+                `            INSERT INTO @out ([fn_rls_result]) VALUES (1);`,
+                `            RETURN;`,
+                `        END`,
+                `    END`,
+            ].join('\n')
+        );
+    }
+
+    return [
+        `CREATE OR ALTER FUNCTION ${evalFnQ}(${paramDecls.join(', ')})`,
+        `RETURNS @out TABLE ([fn_rls_result] BIT NOT NULL)`,
+        `WITH SCHEMABINDING`,
+        `AS`,
+        `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
+        `-- Entity: ${safeEntityName} | Operation: ${op} (Compile-Barrier Eval) | ${roleSummary}`,
+        `BEGIN`,
+        `    DECLARE @__mj_rls_eval_roles NVARCHAR(4000) = ${SQLSERVER_NORMALIZED_ROLE_IDS_EXPR};`,
+        ...ifBlocks,
+        `    RETURN;`,
+        `END;`,
+    ].join('\n');
+}
+
 /**
  * Stamps a live SHA-256 digest (`MJ_RLS_IntegrityDigest`) onto the target table's extended
  * properties covering `sp.is_enabled`, `sp.is_schema_bound`, every predicate bound to
  * `sp_rls_<table>` (`predicate_type_desc`, `operation_desc`, `predicate_definition`), and
- * every `fn_rls_<table>_*` inline TVF definition in `sys.sql_modules`. Live catalog
- * introspection recomputes the exact same digest so altered predicate functions (even with
- * their rule-hash comment preserved) or dropped FILTER/BLOCK predicates are caught immediately.
+ * every `fn_rls_<table>_*` TVF definition in `sys.sql_modules` (including any `_eval`
+ * compile-barrier MSTVFs). Live catalog introspection recomputes the exact same digest so
+ * altered predicate functions (even with their rule-hash comment preserved) or dropped
+ * FILTER/BLOCK predicates are caught immediately.
  */
 function buildSQLServerIntegrityDigestBlock(
     schemaName: string,
     tableName: string,
-    policyName: string
+    policyName: string,
+    evalFnSuffixes: readonly string[] = []
 ): string {
     const s = escapeTSQLString(schemaName);
     const t = escapeTSQLString(tableName);
     const p = escapeTSQLString(policyName);
     const fnPrefix = escapeTSQLString(`fn_rls_${sanitizeIdent(tableName)}_`);
+    const fnNameList = [
+        `N'${fnPrefix}read'`,
+        `N'${fnPrefix}create'`,
+        `N'${fnPrefix}update'`,
+        `N'${fnPrefix}delete'`,
+        ...evalFnSuffixes.map(suffix => `N'${fnPrefix}${escapeTSQLString(suffix)}'`),
+    ].join(', ');
     return [
         `DECLARE @mj_rls_payload NVARCHAR(MAX) = (`,
         `    SELECT`,
@@ -457,7 +701,7 @@ function buildSQLServerIntegrityDigestBlock(
         `            FROM sys.objects o`,
         `            INNER JOIN sys.sql_modules m ON m.object_id = o.object_id`,
         `            WHERE o.schema_id = sp.schema_id`,
-        `              AND o.name IN (N'${fnPrefix}read', N'${fnPrefix}create', N'${fnPrefix}update', N'${fnPrefix}delete')`,
+        `              AND o.name IN (${fnNameList})`,
         `        ), N'')`,
         `    FROM sys.security_policies sp`,
         `    INNER JOIN sys.schemas sch ON sch.schema_id = sp.schema_id`,

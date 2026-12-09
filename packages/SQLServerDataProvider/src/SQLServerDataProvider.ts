@@ -1090,7 +1090,11 @@ export class SQLServerDataProvider
                         N'fn_rls_' + tp.table_name + N'_read',
                         N'fn_rls_' + tp.table_name + N'_create',
                         N'fn_rls_' + tp.table_name + N'_update',
-                        N'fn_rls_' + tp.table_name + N'_delete'
+                        N'fn_rls_' + tp.table_name + N'_delete',
+                        N'fn_rls_' + tp.table_name + N'_read_eval',
+                        N'fn_rls_' + tp.table_name + N'_create_eval',
+                        N'fn_rls_' + tp.table_name + N'_update_eval',
+                        N'fn_rls_' + tp.table_name + N'_delete_eval'
                     )
               ), N''),
               N''

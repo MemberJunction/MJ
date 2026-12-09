@@ -300,7 +300,7 @@ export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
  * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
  * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
  */
-export const RLS_RULE_HASH_FORMAT_VERSION = 'v5-substrate-helper-acl';
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v6-sqlserver-compile-barrier';
 
 /**
  * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,

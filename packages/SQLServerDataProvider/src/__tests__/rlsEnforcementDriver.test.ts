@@ -9,7 +9,11 @@ import {
     TypedQueryParameter,
 } from '@memberjunction/generic-database-provider';
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
-import { RewriteEffectivePrincipalsViewToMSTVF, SQLServerRLSEnforcementDriver } from '../rlsEnforcementDriver';
+import {
+    RewriteEffectivePrincipalsViewToMSTVF,
+    SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS,
+    SQLServerRLSEnforcementDriver,
+} from '../rlsEnforcementDriver';
 import { SQLServerDataProvider } from '../SQLServerDataProvider';
 
 function makeEntity(init: {
@@ -642,5 +646,78 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(fallbackRes.placeholder).toBe('@p1');
         expect(fallbackRes.parameter).toBeInstanceOf(NamedQueryParameter);
         expect((fallbackRes.parameter as NamedQueryParameter).Value).toBe('<a/>');
+    });
+
+    it('isolates large (>= threshold) SQL Server predicates behind a SCHEMABINDING _eval MSTVF while keeping bypass/exempt/deny inline', () => {
+        const ROLE_DENY = '99999999-9999-4999-8999-999999999999';
+        const largeFilterId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+        // Construct a valid filter exceeding SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS
+        const repeatCount = Math.ceil(SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS / 20) + 20;
+        const largeBranches = Array.from({ length: repeatCount }, (_, i) => `ExternalID = 'branch_${i}'`).join(' OR ');
+        const largeFilter = new RowLevelSecurityFilterInfo({
+            ID: largeFilterId,
+            Name: 'Large Polymorphic Filter',
+            FilterText: `(UserID = '{{UserID}}' OR ${largeBranches})`,
+        });
+
+        const perms = [
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_ADMIN, Type: 'Allow', CanRead: true, CanCreate: true }),
+            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_DENY, Type: 'Deny', CanRead: true }),
+            new EntityPermissionInfo({
+                EntityID: CONV_ID,
+                RoleID: ROLE_UI,
+                Type: 'Allow',
+                CanRead: true,
+                ReadRLSFilterID: largeFilterId,
+                CanCreate: true,
+                CreateRLSFilterID: FILTER_OWN_ID,
+            }),
+        ];
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convEntity,
+            perms,
+            new Map([
+                [largeFilterId, largeFilter],
+                [FILTER_OWN_ID, ownFilter],
+            ]),
+            catalog,
+            { Mode: 'sensitive' }
+        );
+
+        expect(plan.Enabled).toBe(true);
+        expect(plan.EffectiveLayer).toBe('Native');
+
+        // Read (>= threshold): drops outer TVF before creating SCHEMABINDING _eval MSTVF, then recreates small inline wrapper
+        expect(plan.EnforcementDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_read];');
+        expect(plan.EnforcementDDL).toContain('CREATE OR ALTER FUNCTION [__mj].[fn_rls_Conversation_read_eval]');
+        expect(plan.EnforcementDDL).toContain('RETURNS @out TABLE ([fn_rls_result] BIT NOT NULL)');
+        expect(plan.EnforcementDDL).toContain('DECLARE @__mj_rls_eval_roles NVARCHAR(4000)');
+        expect(plan.EnforcementDDL).toContain('INSERT INTO @out ([fn_rls_result]) VALUES (1);');
+        expect(plan.EnforcementDDL).toContain('EXISTS (SELECT 1 FROM [__mj].[fn_rls_Conversation_read_eval](@ExternalID, @UserID))');
+
+        // Outer wrapper stays small and retains inline bypass, denied-role, and exempt-role short-circuits
+        const wrapperMatch = plan.EnforcementDDL.match(
+            /CREATE OR ALTER FUNCTION \[__mj\]\.\[fn_rls_Conversation_read\]\([\s\S]*?\n\);/
+        );
+        expect(wrapperMatch).not.toBeNull();
+        expect(wrapperMatch![0].length).toBeLessThan(2500);
+        expect(wrapperMatch![0]).toContain("IS_MEMBER(N'mj_rls_bypass') = 1");
+        expect(wrapperMatch![0]).toContain('/* Denied Role(s):');
+        expect(wrapperMatch![0]).toContain('(exempt — no filter)');
+
+        // Create (< threshold): stays inline without an _eval MSTVF, and drops any stale _eval
+        expect(plan.EnforcementDDL).not.toContain('CREATE OR ALTER FUNCTION [__mj].[fn_rls_Conversation_create_eval]');
+        expect(plan.EnforcementDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_create_eval];');
+
+        // Integrity digest covers fn_rls_Conversation_read_eval but not non-barrier ops
+        expect(plan.EnforcementDDL).toContain(
+            "o.name IN (N'fn_rls_Conversation_read', N'fn_rls_Conversation_create', N'fn_rls_Conversation_update', N'fn_rls_Conversation_delete', N'fn_rls_Conversation_read_eval')"
+        );
+
+        // Drop DDL cleans up both base and _eval functions
+        const dropDDL = driver.GenerateDropEnforcement(convEntity);
+        expect(dropDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_read_eval];');
+        expect(dropDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_delete_eval];');
     });
 });

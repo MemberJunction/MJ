@@ -1094,7 +1094,7 @@ describe('Generic RLS Enforcement Orchestrator', () => {
     });
 
     it('ComputeRLSEntityRuleHash incorporates bumped RLS_RULE_HASH_FORMAT_VERSION so warm reconciles re-apply helper ACL hardening', () => {
-        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v5-substrate-helper-acl');
+        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v6-sqlserver-compile-barrier');
         const convEntity = makeEntity({
             ID: '11111111-1111-4111-8111-111111111111',
             Name: 'MJ: Conversations',
