@@ -28,6 +28,9 @@ export const NOTETAKER_DISCLOSURE_METHOD_PREF_KEY = 'mj.notetaker.disclosureMeth
 /** `MJ: User Settings` key storing the user's custom Notetaker disclosure notice text override. */
 export const NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY = 'mj.notetaker.disclosureNoticeText.v1';
 
+/** `MJ: User Settings` key storing whether mic-only sessions prefer live transcript over end-of-call re-transcription. */
+export const NOTETAKER_PREFER_LIVE_TRANSCRIPT_PREF_KEY = 'mj.notetaker.preferLiveTranscript.v1';
+
 /** Default Notetaker audio source mode: microphone-only so starting a recording never pops a screen-share picker unexpectedly. */
 export const DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE: NotetakerAudioSourceMode = 'mic-only';
 
@@ -197,4 +200,12 @@ export function ParseNotetakerDisclosureNoticeText(raw: string | null | undefine
         return null;
     }
     return raw.trim().length > 0 ? raw : null;
+}
+
+/**
+ * Parses a raw `UserInfoEngine` preference for skipping end-of-call re-transcription on mic-only calls
+ * when Live Call Agent live transcript turns were captured (defaults to `false`).
+ */
+export function ParseNotetakerPreferLiveTranscript(raw: string | null | undefined): boolean {
+    return (raw ?? '').trim().toLowerCase() === 'true';
 }

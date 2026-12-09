@@ -5,13 +5,18 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { InstanceConfigEngine, UserInfoEngine } from '@memberjunction/core-entities';
-import { IsValidUUID, SafeJSONParse, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, SafeJSONParse, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import type {
     INotetakerAudioTap,
     RealtimeSessionStartOptions,
 } from '@memberjunction/realtime-runtime';
+import { ARTIFACT_WORKSPACE_CLIENT_PLUGIN_CLASS } from '../components/realtime/artifact-workspace/artifact-workspace-types';
+import { INTERACTIVE_COMPONENT_CLIENT_PLUGIN_CLASS } from '../components/realtime/interactive-component/interactive-component-types';
+
+/** ClassFactory key for the `Whiteboard` realtime channel client plugin. */
+export const WHITEBOARD_CHANNEL_CLIENT_PLUGIN_CLASS = 'RealtimeWhiteboardChannel';
 
 /** `MJ: Instance Configurations` key governing Live Call Agent availability org-wide (fail-closed `false`). */
 export const NOTETAKER_LIVE_CALL_AGENT_ORG_CONFIG_KEY = 'Notetaker.LiveCallAgent.Enabled';
@@ -278,8 +283,10 @@ export function BuildLiveCallAgentConfigOverridesJson(
 
 /**
  * Builds the narrowed `RealtimeSessionStartOptions` for Notetaker Studio's silent Live Call Agent:
- * listen-only output, read-only tool policy, Cards + ClientContextChannel scope, Cards open-on-start,
- * and the external dual-track audio tap from `BrowserNotetakerMediaHost`.
+ * listen-only output, read-only tool policy, Cards open-on-start, secondary visual channels
+ * (Whiteboard, ArtifactWorkspace, InteractiveComponent) explicitly registered on-demand (overriding
+ * Whiteboard's `open-on-start` default and opting in `InteractiveComponent`), and the external
+ * dual-track audio tap from `BrowserNotetakerMediaHost`.
  */
 export function BuildLiveCallAgentStartOptions(
     externalAudioTap: INotetakerAudioTap | null,
@@ -300,6 +307,18 @@ export function BuildLiveCallAgentStartOptions(
             {
                 ClientPluginClass: CARDS_CHANNEL_CLIENT_PLUGIN_CLASS,
                 DisplayPolicy: 'open-on-start',
+            },
+            {
+                ClientPluginClass: WHITEBOARD_CHANNEL_CLIENT_PLUGIN_CLASS,
+                DisplayPolicy: 'on-demand',
+            },
+            {
+                ClientPluginClass: ARTIFACT_WORKSPACE_CLIENT_PLUGIN_CLASS,
+                DisplayPolicy: 'on-demand',
+            },
+            {
+                ClientPluginClass: INTERACTIVE_COMPONENT_CLIENT_PLUGIN_CLASS,
+                DisplayPolicy: 'on-demand',
             },
         ],
         ...(externalAudioTap ? { ExternalAudioTap: externalAudioTap } : {}),
@@ -344,6 +363,139 @@ export function ParseAgentSessionTargetAgentId(
         return fallbackAgentId.trim();
     }
     return null;
+}
+
+/** Maximum forward `LastSessionID` hops walked when assembling a Notetaker debrief chain (guards against cycles). */
+const MAX_AGENT_SESSION_CHAIN_HOPS = 25;
+
+/** One session leg in a Notetaker meeting's forward `LastSessionID` chain (`Live Call` -> `Debrief #1` -> ...). */
+export interface NotetakerAgentSessionChainItem {
+    SessionID: string;
+    LastSessionID: string | null;
+    AgentID: string | null;
+    AgentName: string | null;
+    CreatedAt: Date | null;
+    ClosedAt: Date | null;
+    /** Zero-based position in the chain (`0` = original Live Call, `1` = Debrief #1, ...). */
+    ChainIndex: number;
+    /** Human-friendly label (`Live Call`, `Debrief #1`, `Debrief #2`, ...). */
+    Label: string;
+    /** Compact local time label (e.g. `6:56 AM`) when `CreatedAt` is available. */
+    TimeLabel: string;
+}
+
+interface AgentSessionChainQueryRow {
+    ID: string;
+    AgentID: string | null;
+    Agent: string | null;
+    LastSessionID: string | null;
+    ClosedAt: Date | string | null;
+    __mj_CreatedAt: Date | string | null;
+}
+
+function parseOptionalDate(raw: Date | string | null | undefined): Date | null {
+    if (!raw) {
+        return null;
+    }
+    const parsed = raw instanceof Date ? raw : new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function formatChainTimeLabel(date: Date | null): string {
+    if (!date) {
+        return '';
+    }
+    return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+function buildChainItem(row: AgentSessionChainQueryRow, chainIndex: number): NotetakerAgentSessionChainItem {
+    const createdAt = parseOptionalDate(row.__mj_CreatedAt);
+    return {
+        SessionID: row.ID,
+        LastSessionID: row.LastSessionID?.trim() || null,
+        AgentID: row.AgentID?.trim() || null,
+        AgentName: row.Agent?.trim() || null,
+        CreatedAt: createdAt,
+        ClosedAt: parseOptionalDate(row.ClosedAt),
+        ChainIndex: chainIndex,
+        Label: chainIndex === 0 ? 'Live Call' : `Debrief #${chainIndex}`,
+        TimeLabel: formatChainTimeLabel(createdAt),
+    };
+}
+
+/**
+ * Walks the forward `LastSessionID` chain rooted at a Notetaker session's `LiveAgentSessionID`
+ * (`Live Call` -> `Debrief #1` -> `Debrief #2` ...) using `RunView.FromMetadataProvider(provider)`.
+ * Deduplicates with `UUIDSet` and stops on empty frontier or cycle guard.
+ */
+export async function LoadNotetakerAgentSessionChain(
+    rootSessionId: string | null | undefined,
+    provider: IMetadataProvider,
+    contextUser?: UserInfo | null,
+): Promise<NotetakerAgentSessionChainItem[]> {
+    const trimmedRoot = rootSessionId?.trim() || '';
+    if (!IsValidUUID(trimmedRoot)) {
+        return [];
+    }
+
+    const user = contextUser ?? provider.CurrentUser ?? undefined;
+    const rv = RunView.FromMetadataProvider(provider);
+    const fields = ['ID', 'AgentID', 'Agent', 'LastSessionID', 'ClosedAt', '__mj_CreatedAt'];
+
+    const rootRes = await rv.RunView<AgentSessionChainQueryRow>(
+        {
+            EntityName: 'MJ: AI Agent Sessions',
+            ExtraFilter: `ID = '${EscapeSQLString(trimmedRoot)}'`,
+            Fields: fields,
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        user,
+    );
+    const rootRow: AgentSessionChainQueryRow =
+        rootRes.Success && rootRes.Results && rootRes.Results.length > 0
+            ? rootRes.Results[0]
+            : {
+                  ID: trimmedRoot,
+                  AgentID: null,
+                  Agent: null,
+                  LastSessionID: null,
+                  ClosedAt: null,
+                  __mj_CreatedAt: null,
+              };
+
+    const visited = new UUIDSet([rootRow.ID]);
+    const orderedRows: AgentSessionChainQueryRow[] = [rootRow];
+    let frontier: string[] = [rootRow.ID];
+
+    for (let hop = 0; hop < MAX_AGENT_SESSION_CHAIN_HOPS && frontier.length > 0; hop++) {
+        const inClause = frontier.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+        const childRes = await rv.RunView<AgentSessionChainQueryRow>(
+            {
+                EntityName: 'MJ: AI Agent Sessions',
+                ExtraFilter: `LastSessionID IN (${inClause})`,
+                OrderBy: '__mj_CreatedAt ASC',
+                Fields: fields,
+                ResultType: 'simple',
+            },
+            user,
+        );
+        if (!childRes.Success || !childRes.Results || childRes.Results.length === 0) {
+            break;
+        }
+        const nextFrontier: string[] = [];
+        for (const row of childRes.Results) {
+            if (!row?.ID || visited.Has(row.ID)) {
+                continue;
+            }
+            visited.Add(row.ID);
+            orderedRows.push(row);
+            nextFrontier.push(row.ID);
+        }
+        frontier = nextFrontier;
+    }
+
+    return orderedRows.map((row, idx) => buildChainItem(row, idx));
 }
 
 function getProviderAIEngine(provider?: IMetadataProvider | null): AIEngineBase {

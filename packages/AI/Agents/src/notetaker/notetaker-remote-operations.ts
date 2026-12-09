@@ -35,6 +35,7 @@ import {
     type FinalizeNotetakerSessionResult,
     type IngestNotetakerShardResult,
     type NotetakerInitialParticipant,
+    type NotetakerPreSuppliedTranscriptSegment,
     type PublishNotetakerNoteResult,
 } from './notetaker-types';
 
@@ -109,6 +110,8 @@ export type NotetakerAppendScratchpadAnchorOpOutput = MJNotetakerSessionEntity_I
 /** JSON-serializable wire input for `Notetaker.FinalizeAndTranscribe` Remote Operation. */
 export interface NotetakerFinalizeAndTranscribeOpInput {
     SessionID: string;
+    /** Optional pre-captured user live transcript segments for mic-only fast-path finalization. */
+    PreSuppliedSegments?: ReadonlyArray<NotetakerPreSuppliedTranscriptSegment>;
 }
 
 /** JSON-serializable wire output for `Notetaker.FinalizeAndTranscribe` Remote Operation. */
@@ -250,6 +253,43 @@ function assertValidParticipants(raw: unknown): ReadonlyArray<NotetakerInitialPa
         });
     }
     return validated;
+}
+
+function assertOptionalPreSuppliedSegments(
+    raw: unknown
+): ReadonlyArray<NotetakerPreSuppliedTranscriptSegment> | undefined {
+    if (raw == null) {
+        return undefined;
+    }
+    if (!Array.isArray(raw)) {
+        throw new RemoteOperationError('INVALID_INPUT', 'PreSuppliedSegments must be an array.');
+    }
+    const validated: NotetakerPreSuppliedTranscriptSegment[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') {
+            throw new RemoteOperationError('INVALID_INPUT', 'Each pre-supplied segment must be an object.');
+        }
+        const rec = item as Partial<NotetakerPreSuppliedTranscriptSegment>;
+        const text = typeof rec.Text === 'string' ? rec.Text.trim() : '';
+        if (!text) {
+            continue;
+        }
+        const startMs = typeof rec.StartMs === 'number' && Number.isFinite(rec.StartMs) && rec.StartMs >= 0
+            ? Math.floor(rec.StartMs)
+            : 0;
+        const endMs = typeof rec.EndMs === 'number' && Number.isFinite(rec.EndMs) && rec.EndMs >= startMs
+            ? Math.floor(rec.EndMs)
+            : startMs;
+        validated.push({
+            StartMs: startMs,
+            EndMs: endMs,
+            Text: text,
+            ...(typeof rec.SpeakerLabel === 'string' && rec.SpeakerLabel.trim()
+                ? { SpeakerLabel: rec.SpeakerLabel.trim() }
+                : {}),
+        });
+    }
+    return validated.length > 0 ? validated : undefined;
 }
 
 function parseRequiredIsoDate(raw: unknown, fieldName: string): Date {
@@ -583,8 +623,13 @@ export class NotetakerFinalizeAndTranscribeOperation extends BaseRemotableOperat
         try {
             await AssertNotetakerEnabledByOrg(provider, user);
             const sessionId = assertRequiredUuid(input?.SessionID, 'SessionID');
+            const preSuppliedSegments = assertOptionalPreSuppliedSegments(input?.PreSuppliedSegments);
             const driver = await resolveNotetakerDriver(provider, user, { SessionID: sessionId });
-            return await driver.FinalizeAndTranscribe(sessionId, user);
+            return await driver.FinalizeAndTranscribe(
+                sessionId,
+                user,
+                preSuppliedSegments ? { PreSuppliedSegments: preSuppliedSegments } : undefined
+            );
         } catch (error) {
             mapNotetakerError(error, this.OperationKey);
         }

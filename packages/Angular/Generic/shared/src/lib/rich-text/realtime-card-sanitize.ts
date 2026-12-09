@@ -2,11 +2,12 @@ import DOMPurify from 'dompurify';
 
 /**
  * Strict tag allowlist for Level 2 agent-authored realtime HTML cards.
- * Deliberately excludes `<script>`, `<style>`, `<iframe>`, `<object>`, `<embed>`,
- * `<form>`, `<input>`, `<textarea>`, `<select>`, `<img>`, `<svg>`, `<video>`,
- * `<audio>`, `<link>`, `<meta>`, `<base>`, `<foreignObject>`, and `<a>` so Level 2
- * cards cannot execute scripts, exfiltrate data via external fetches, render spoofed
- * forms, or navigate arbitrarily outside validated `ProposedActions[]`.
+ * Permits semantic HTML plus safe geometric inline `<svg>` visuals while strictly excluding
+ * `<script>`, `<style>`, `<iframe>`, `<object>`, `<embed>`, `<form>`, `<input>`, `<textarea>`,
+ * `<select>`, `<img>`, `<video>`, `<audio>`, `<link>`, `<meta>`, `<base>`, `<foreignObject>`,
+ * `<use>`, `<image>`, `<set>`, `<animate*>`, and `<a>` so Level 2 cards cannot execute scripts,
+ * exfiltrate data via external fetches, render spoofed forms, or navigate arbitrarily outside
+ * validated `ProposedActions[]`.
  */
 export const REALTIME_CARD_ALLOWED_TAGS: readonly string[] = [
     'div',
@@ -41,11 +42,26 @@ export const REALTIME_CARD_ALLOWED_TAGS: readonly string[] = [
     'sup',
     'sub',
     'button',
+    'svg',
+    'g',
+    'path',
+    'circle',
+    'ellipse',
+    'rect',
+    'line',
+    'polyline',
+    'polygon',
+    'text',
+    'tspan',
+    'defs',
+    'lineargradient',
+    'radialgradient',
+    'stop',
 ];
 
 /**
- * Explicit tag denylist whose contents are also removed (prevents `<style>` or `<script>`
- * text nodes from leaking into card prose when `KEEP_CONTENT` is enabled).
+ * Explicit tag denylist whose contents are also removed (prevents `<style>`, `<script>`, or
+ * `<foreignObject>` text nodes from leaking into card prose when `KEEP_CONTENT` is enabled).
  */
 export const REALTIME_CARD_FORBIDDEN_TAGS: readonly string[] = [
     'script',
@@ -58,7 +74,6 @@ export const REALTIME_CARD_FORBIDDEN_TAGS: readonly string[] = [
     'textarea',
     'select',
     'img',
-    'svg',
     'video',
     'audio',
     'link',
@@ -68,11 +83,21 @@ export const REALTIME_CARD_FORBIDDEN_TAGS: readonly string[] = [
     'math',
     'template',
     'noscript',
+    'a',
+    'use',
+    'image',
+    'set',
+    'animate',
+    'animatemotion',
+    'animatetransform',
+    'mpath',
+    'discard',
+    'feimage',
 ];
 
 /**
- * Strict attribute allowlist for Level 2 agent-authored realtime HTML cards.
- * Zero `on*` handlers, zero `src`/`href`/`action`/`formaction`/`srcdoc`.
+ * Strict attribute allowlist for Level 2 agent-authored realtime HTML cards and safe inline SVGs.
+ * Zero `on*` handlers, zero `src`/`href`/`xlink:href`/`action`/`formaction`/`srcdoc`.
  */
 export const REALTIME_CARD_ALLOWED_ATTR: readonly string[] = [
     'class',
@@ -80,33 +105,107 @@ export const REALTIME_CARD_ALLOWED_ATTR: readonly string[] = [
     'title',
     'role',
     'aria-label',
+    'aria-hidden',
     'data-mj-action-id',
     'data-mj-variant',
     'colspan',
     'rowspan',
+    'viewbox',
+    'width',
+    'height',
+    'd',
+    'cx',
+    'cy',
+    'r',
+    'rx',
+    'ry',
+    'x',
+    'y',
+    'x1',
+    'y1',
+    'x2',
+    'y2',
+    'points',
+    'fill',
+    'stroke',
+    'stroke-width',
+    'stroke-linecap',
+    'stroke-linejoin',
+    'stroke-dasharray',
+    'opacity',
+    'fill-opacity',
+    'stroke-opacity',
+    'offset',
+    'stop-color',
+    'stop-opacity',
+    'transform',
+    'text-anchor',
+    'font-size',
+    'font-weight',
+    'preserveaspectratio',
 ];
 
-/** Strict pattern for MemberJunction semantic CSS custom property references (`var(--mj-...)`). */
-const MJ_CSS_VAR_RE = /^var\(\s*--mj-[a-z0-9-]+\s*\)$/i;
+/** Explicitly forbidden navigation/external-fetch attributes (defense-in-depth alongside allowlist). */
+const REALTIME_CARD_FORBIDDEN_ATTR: readonly string[] = [
+    'href',
+    'xlink:href',
+    'src',
+    'action',
+    'formaction',
+    'srcdoc',
+];
 
-/** Pattern matching any `var(...)` call inside a compound CSS declaration value. */
-const ANY_VAR_CALL_RE = /var\([^)]*\)/gi;
+/** Maximum recursion depth for nested CSS functions (`var()`, `color-mix()`, `repeat()`/`minmax()`). */
+const MAX_CSS_NESTING_DEPTH = 4;
+
+/** Strict pattern for MemberJunction CSS custom property identifiers (`--mj-...`). */
+const MJ_CUSTOM_PROP_RE = /^--mj-[a-z0-9-]+$/i;
 
 /** Pattern detecting dangerous CSS functions, protocols, directives, or escape sequences. */
 const FORBIDDEN_CSS_VALUE_RE =
     /(?:url\s*\(|expression\s*\(|@import|-moz-binding|behavior\s*:|https?:\/\/|data:|javascript:|vbscript:|\\)/i;
 
-/** Pattern detecting raw CSS color literals (`#hex`, `rgb()`, `rgba()`, `hsl()`, `hsla()`, `oklch()`, `oklab()`, `lab()`, `lch()`, `color()`). */
+/** Pattern detecting raw CSS color literals (`#hex`, `rgb()`, `rgba()`, `hsl()`, `hsla()`, `hwb()`, `oklch()`, `oklab()`, `lab()`, `lch()`, `color()`). */
 const RAW_COLOR_LITERAL_RE =
-    /(?:#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color|color-mix)\s*\()/i;
+    /(?:#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|oklch|oklab|lab|lch|color(?!-mix))\s*\()/i;
 
 /** Safe color-property keywords allowed alongside `var(--mj-*)`. */
 const SAFE_COLOR_KEYWORDS = new Set<string>(['transparent', 'inherit', 'currentcolor', 'none']);
 
-/** Pure color properties that ONLY accept `var(--mj-*)` or {@link SAFE_COLOR_KEYWORDS}. */
+/** Safe color keywords allowed as operands inside `color-mix()` and gradients. */
+const SAFE_MIX_COLOR_KEYWORDS = new Set<string>(['transparent', 'currentcolor']);
+
+/** Safe percentage token (0% - 100%) for `color-mix()` operands. */
+const SAFE_MIX_PERCENT_RE = /^(?:100(?:\.0+)?|\d{1,2}(?:\.\d+)?)%$/;
+
+/** Safe gradient color-stop position token (percentage or length). */
+const SAFE_STOP_POSITION_RE = /^-?\d+(?:\.\d+)?(?:%|px|rem|em)$/i;
+
+/** Safe `linear-gradient()` angle token (`deg`, `rad`, `grad`, `turn`). */
+const SAFE_GRADIENT_ANGLE_RE = /^-?\d+(?:\.\d+)?(?:deg|rad|grad|turn)$/i;
+
+/** Safe `linear-gradient()` directional prelude (`to right`, `to bottom left`, etc.). */
+const SAFE_LINEAR_DIRECTION_RE = /^to\s+(?:top|bottom|left|right)(?:\s+(?:top|bottom|left|right))?$/i;
+
+/** Safe keywords inside a `radial-gradient()` shape/size/position prelude. */
+const SAFE_RADIAL_PRELUDE_KEYWORDS = new Set<string>([
+    'circle',
+    'ellipse',
+    'closest-side',
+    'closest-corner',
+    'farthest-side',
+    'farthest-corner',
+    'at',
+    'top',
+    'bottom',
+    'left',
+    'right',
+    'center',
+]);
+
+/** Pure color properties that accept `var(--mj-*)`, `color-mix(in srgb, ...)`, or safe color keywords. */
 const STRICT_COLOR_PROPERTIES = new Set<string>([
     'color',
-    'background',
     'background-color',
     'border-color',
     'border-top-color',
@@ -114,9 +213,11 @@ const STRICT_COLOR_PROPERTIES = new Set<string>([
     'border-bottom-color',
     'border-left-color',
     'outline-color',
+    'fill',
+    'stroke',
 ]);
 
-/** Border/outline shorthands that may combine width + style + MJ token color. */
+/** Border/outline shorthands that may combine width + style + tokenized color. */
 const BORDER_SHORTHAND_PROPERTIES = new Set<string>([
     'border',
     'border-top',
@@ -146,7 +247,8 @@ const SAFE_DISPLAY_VALUES = new Set<string>([
 ]);
 
 /** Safe CSS length / percentage / numeric / keyword token for layout, spacing, and typography. */
-const SAFE_LENGTH_OR_NUMBER_RE = /^(?:0|-?\d+(?:\.\d+)?(?:px|rem|em|%|ch|vh|vw|fr)?|auto|inherit|normal|none|min-content|max-content|fit-content)$/i;
+const SAFE_LENGTH_OR_NUMBER_RE =
+    /^(?:0|-?\d+(?:\.\d+)?(?:px|rem|em|%|ch|vh|vw|fr)?|auto|inherit|normal|none|min-content|max-content|fit-content)$/i;
 
 /** Allowlist of safe non-color layout, spacing, and typography CSS properties. */
 const ALLOWED_LAYOUT_PROPERTIES = new Set<string>([
@@ -265,7 +367,120 @@ const SAFE_LAYOUT_KEYWORDS = new Set<string>([
     'span',
 ]);
 
-/** Splits a CSS value by whitespace while keeping parenthesized expressions (`var(...)`, `repeat(...)`) intact. */
+/** SVG color presentation attributes restricted strictly to `var(--mj-*)`, `none`, `currentColor`, or `transparent`. */
+const SVG_COLOR_ATTRS = new Set<string>(['fill', 'stroke', 'stop-color']);
+
+/** SVG numeric / length presentation attributes. */
+const SVG_NUMERIC_OR_LENGTH_ATTRS = new Set<string>([
+    'width',
+    'height',
+    'cx',
+    'cy',
+    'r',
+    'rx',
+    'ry',
+    'x',
+    'y',
+    'x1',
+    'y1',
+    'x2',
+    'y2',
+    'stroke-width',
+    'opacity',
+    'fill-opacity',
+    'stroke-opacity',
+    'offset',
+    'stop-opacity',
+    'font-size',
+]);
+
+const SAFE_SVG_VIEWBOX_RE =
+    /^\s*-?\d+(?:\.\d+)?(?:\s+|,\s*)-?\d+(?:\.\d+)?(?:\s+|,\s*)\d+(?:\.\d+)?(?:\s+|,\s*)\d+(?:\.\d+)?\s*$/;
+const SAFE_SVG_PATH_D_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9.,+\-\sEe]+$/;
+const SAFE_SVG_POINTS_RE = /^[0-9.,+\-\sEe]+$/;
+const SAFE_SVG_TRANSFORM_RE =
+    /^(?:\s*(?:translate|scale|rotate|skewX|skewY|matrix)\(\s*[-+0-9.,\s]+\s*\)\s*)+$/i;
+const SAFE_SVG_PRESERVE_ASPECT_RE = /^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max)(?:\s+(?:meet|slice))?)$/i;
+const SAFE_SVG_DASHARRAY_RE = /^(?:none|[0-9.,%\s]+)$/i;
+const SAFE_SVG_LINECAP = new Set<string>(['butt', 'round', 'square']);
+const SAFE_SVG_LINEJOIN = new Set<string>(['miter', 'round', 'bevel', 'arcs', 'miter-clip']);
+const SAFE_SVG_TEXT_ANCHOR = new Set<string>(['start', 'middle', 'end']);
+const SAFE_SVG_FONT_WEIGHT_RE = /^(?:normal|bold|bolder|lighter|[1-9]00)$/i;
+
+/** Returns `true` iff parentheses in `value` are properly balanced. */
+function hasBalancedParens(value: string): boolean {
+    let depth = 0;
+    for (let i = 0; i < value.length; i++) {
+        if (value[i] === '(') {
+            depth++;
+        } else if (value[i] === ')') {
+            depth--;
+            if (depth < 0) {
+                return false;
+            }
+        }
+    }
+    return depth === 0;
+}
+
+/** Parses a top-level CSS function call `name(inner)` with balanced parentheses. */
+function parseFunctionCall(expr: string): { Name: string; Inner: string } | null {
+    const trimmed = expr.trim();
+    const openIdx = trimmed.indexOf('(');
+    if (openIdx <= 0 || !trimmed.endsWith(')')) {
+        return null;
+    }
+    const name = trimmed.slice(0, openIdx).trim().toLowerCase();
+    if (!/^[a-z-]+$/.test(name)) {
+        return null;
+    }
+    let depth = 0;
+    for (let i = openIdx; i < trimmed.length; i++) {
+        if (trimmed[i] === '(') {
+            depth++;
+        } else if (trimmed[i] === ')') {
+            depth--;
+            if (depth === 0 && i !== trimmed.length - 1) {
+                return null;
+            }
+            if (depth < 0) {
+                return null;
+            }
+        }
+    }
+    if (depth !== 0) {
+        return null;
+    }
+    return { Name: name, Inner: trimmed.slice(openIdx + 1, -1).trim() };
+}
+
+/** Splits a CSS argument list by top-level commas (outside nested parentheses). */
+function splitTopLevelComma(input: string): string[] {
+    const parts: string[] = [];
+    let current = '';
+    let depth = 0;
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        if (ch === '(') {
+            depth++;
+            current += ch;
+        } else if (ch === ')') {
+            depth = Math.max(0, depth - 1);
+            current += ch;
+        } else if (ch === ',' && depth === 0) {
+            parts.push(current.trim());
+            current = '';
+        } else {
+            current += ch;
+        }
+    }
+    if (current.trim().length > 0 || parts.length > 0) {
+        parts.push(current.trim());
+    }
+    return parts;
+}
+
+/** Splits a CSS value by whitespace while keeping parenthesized expressions (`var(...)`, `color-mix(...)`, `repeat(...)`) intact. */
 function tokenizeCssValue(value: string): string[] {
     const tokens: string[] = [];
     let current = '';
@@ -293,19 +508,187 @@ function tokenizeCssValue(value: string): string[] {
     return tokens;
 }
 
-/** Verifies that every `var(...)` in `value` references exclusively `--mj-*` tokens. */
-function allVarsAreMjTokens(value: string): boolean {
-    const matches = value.match(ANY_VAR_CALL_RE);
-    if (!matches) {
+/**
+ * Validates `var(--mj-...)` with an optional safe fallback (`var(--mj-a, var(--mj-b))`,
+ * `var(--mj-a, transparent)`, or on layout properties a safe length/number fallback).
+ */
+function isAllowedMjVar(token: string, allowLengthFallback = false, depth = 0): boolean {
+    if (depth > MAX_CSS_NESTING_DEPTH) {
+        return false;
+    }
+    const call = parseFunctionCall(token);
+    if (!call || call.Name !== 'var') {
+        return false;
+    }
+    const args = splitTopLevelComma(call.Inner);
+    if (args.length < 1 || args.length > 2) {
+        return false;
+    }
+    if (!MJ_CUSTOM_PROP_RE.test(args[0])) {
+        return false;
+    }
+    if (args.length === 1) {
         return true;
     }
-    return matches.every((token) => MJ_CSS_VAR_RE.test(token));
+    const fallback = args[1];
+    if (fallback.length === 0) {
+        return false;
+    }
+    if (isAllowedMjVar(fallback, allowLengthFallback, depth + 1)) {
+        return true;
+    }
+    if (SAFE_COLOR_KEYWORDS.has(fallback.toLowerCase())) {
+        return true;
+    }
+    return allowLengthFallback && SAFE_LENGTH_OR_NUMBER_RE.test(fallback);
 }
 
-/** Checks whether a single token is a valid MJ CSS token color or safe color keyword. */
-function isAllowedColorToken(token: string): boolean {
+/** Extracts and validates every `var(...)` call (including nested fallbacks) inside a CSS value. */
+function allVarsAreMjTokens(value: string, allowLengthFallback = false): boolean {
+    if (!hasBalancedParens(value)) {
+        return false;
+    }
+    const lower = value.toLowerCase();
+    let idx = 0;
+    while (idx < lower.length) {
+        const matchIdx = lower.indexOf('var(', idx);
+        if (matchIdx < 0) {
+            break;
+        }
+        // Ignore identifiers ending in `var(` such as `myvar(`.
+        if (matchIdx > 0 && /[a-z0-9_-]/.test(lower[matchIdx - 1])) {
+            idx = matchIdx + 4;
+            continue;
+        }
+        let depth = 0;
+        let endIdx = -1;
+        for (let i = matchIdx + 3; i < value.length; i++) {
+            if (value[i] === '(') {
+                depth++;
+            } else if (value[i] === ')') {
+                depth--;
+                if (depth === 0) {
+                    endIdx = i;
+                    break;
+                }
+            }
+        }
+        if (endIdx < 0) {
+            return false;
+        }
+        const span = value.slice(matchIdx, endIdx + 1);
+        if (!isAllowedMjVar(span, allowLengthFallback)) {
+            return false;
+        }
+        idx = endIdx + 1;
+    }
+    return true;
+}
+
+/** Checks whether a color-mix operand token is a safe `--mj-*` var, safe keyword, or nested `color-mix()`. */
+function isAllowedColorMixBaseColor(token: string, depth: number): boolean {
     const lower = token.trim().toLowerCase();
-    return SAFE_COLOR_KEYWORDS.has(lower) || MJ_CSS_VAR_RE.test(token.trim());
+    return (
+        SAFE_MIX_COLOR_KEYWORDS.has(lower) ||
+        isAllowedMjVar(token, false, depth + 1) ||
+        isAllowedColorMix(token, depth + 1)
+    );
+}
+
+/** Validates one operand inside `color-mix(in srgb, op1, op2)` (color + optional percentage). */
+function isAllowedColorMixOperand(operand: string, depth: number): boolean {
+    const parts = tokenizeCssValue(operand);
+    if (parts.length === 1) {
+        return isAllowedColorMixBaseColor(parts[0], depth);
+    }
+    if (parts.length === 2) {
+        return (
+            (isAllowedColorMixBaseColor(parts[0], depth) && SAFE_MIX_PERCENT_RE.test(parts[1])) ||
+            (SAFE_MIX_PERCENT_RE.test(parts[0]) && isAllowedColorMixBaseColor(parts[1], depth))
+        );
+    }
+    return false;
+}
+
+/** Validates `color-mix(in srgb, ...)` where every operand uses `var(--mj-...)` or safe keywords + percentages. */
+function isAllowedColorMix(token: string, depth = 0): boolean {
+    if (depth > MAX_CSS_NESTING_DEPTH) {
+        return false;
+    }
+    const call = parseFunctionCall(token);
+    if (!call || call.Name !== 'color-mix') {
+        return false;
+    }
+    const args = splitTopLevelComma(call.Inner);
+    if (args.length !== 3) {
+        return false;
+    }
+    const space = args[0].replace(/\s+/g, ' ').toLowerCase();
+    if (space !== 'in srgb' && space !== 'in srgb-linear') {
+        return false;
+    }
+    return isAllowedColorMixOperand(args[1], depth) && isAllowedColorMixOperand(args[2], depth);
+}
+
+/** Checks whether a single token is a valid MJ token color, `color-mix()`, or safe color keyword. */
+function isAllowedColorExpression(token: string): boolean {
+    const trimmed = token.trim();
+    const lower = trimmed.toLowerCase();
+    return SAFE_COLOR_KEYWORDS.has(lower) || isAllowedMjVar(trimmed, false) || isAllowedColorMix(trimmed);
+}
+
+/** Checks whether a prelude argument is a safe `radial-gradient()` shape/size/position specification. */
+function isSafeRadialPrelude(arg: string): boolean {
+    const parts = tokenizeCssValue(arg);
+    if (parts.length === 0) {
+        return false;
+    }
+    return parts.every((part) => {
+        const lower = part.toLowerCase();
+        return SAFE_RADIAL_PRELUDE_KEYWORDS.has(lower) || SAFE_LENGTH_OR_NUMBER_RE.test(part);
+    });
+}
+
+/** Validates a single gradient color stop (`var(--mj-...) [pos [pos]]` or `color-mix(...) [pos]` or `transparent [pos]`). */
+function isAllowedGradientStop(stop: string): boolean {
+    const parts = tokenizeCssValue(stop);
+    if (parts.length < 1 || parts.length > 3) {
+        return false;
+    }
+    const colorPart = parts[0];
+    const colorLower = colorPart.toLowerCase();
+    const validColor =
+        SAFE_MIX_COLOR_KEYWORDS.has(colorLower) || isAllowedMjVar(colorPart, false) || isAllowedColorMix(colorPart);
+    if (!validColor) {
+        return false;
+    }
+    return parts.slice(1).every((pos) => SAFE_STOP_POSITION_RE.test(pos));
+}
+
+/** Validates `linear-gradient(...)` or `radial-gradient(...)` with strictly tokenized color stops. */
+function isAllowedGradient(value: string): boolean {
+    if (RAW_COLOR_LITERAL_RE.test(value) || FORBIDDEN_CSS_VALUE_RE.test(value)) {
+        return false;
+    }
+    const call = parseFunctionCall(value);
+    if (!call || (call.Name !== 'linear-gradient' && call.Name !== 'radial-gradient')) {
+        return false;
+    }
+    const args = splitTopLevelComma(call.Inner);
+    if (args.length < 2) {
+        return false;
+    }
+    const first = args[0];
+    const isLinearPrelude =
+        call.Name === 'linear-gradient' &&
+        (SAFE_GRADIENT_ANGLE_RE.test(first) || SAFE_LINEAR_DIRECTION_RE.test(first));
+    const isRadialPrelude =
+        call.Name === 'radial-gradient' && !isAllowedGradientStop(first) && isSafeRadialPrelude(first);
+    const stops = isLinearPrelude || isRadialPrelude ? args.slice(1) : args;
+    if (stops.length < 2) {
+        return false;
+    }
+    return stops.every((stop) => isAllowedGradientStop(stop));
 }
 
 /** Validates a border/outline shorthand (`1px solid var(--mj-border-default)` or `none`). */
@@ -322,12 +705,12 @@ function isAllowedBorderShorthand(value: string): boolean {
         return (
             SAFE_BORDER_STYLES.has(lower) ||
             SAFE_LENGTH_OR_NUMBER_RE.test(token) ||
-            isAllowedColorToken(token)
+            isAllowedColorExpression(token)
         );
     });
 }
 
-/** Validates a `box-shadow` value: allows `none`, or lengths + optional `inset` + `var(--mj-*)`/`transparent`. */
+/** Validates a `box-shadow` value: allows `none`, or lengths + optional `inset` + `var(--mj-*)`/`color-mix(...)`/`transparent`. */
 function isAllowedBoxShadow(value: string): boolean {
     if (RAW_COLOR_LITERAL_RE.test(value)) {
         return false;
@@ -336,15 +719,18 @@ function isAllowedBoxShadow(value: string): boolean {
     if (lower === 'none' || lower === 'inherit') {
         return true;
     }
-    const layers = value.split(',');
+    const layers = splitTopLevelComma(value);
+    if (layers.length === 0) {
+        return false;
+    }
     for (const layer of layers) {
-        const tokens = tokenizeCssValue(layer.trim());
+        const tokens = tokenizeCssValue(layer);
         if (tokens.length === 0) {
             return false;
         }
         const allValid = tokens.every((token) => {
             const t = token.toLowerCase();
-            return t === 'inset' || SAFE_LENGTH_OR_NUMBER_RE.test(token) || isAllowedColorToken(token);
+            return t === 'inset' || SAFE_LENGTH_OR_NUMBER_RE.test(token) || isAllowedColorExpression(token);
         });
         if (!allValid) {
             return false;
@@ -353,9 +739,42 @@ function isAllowedBoxShadow(value: string): boolean {
     return true;
 }
 
+/** Validates a grid track token (`1fr`, `minmax(120px, 1fr)`, `repeat(3, 1fr)`, `repeat(auto-fit, minmax(120px, 1fr))`). */
+function isAllowedGridTrackToken(token: string, depth = 0): boolean {
+    if (depth > MAX_CSS_NESTING_DEPTH) {
+        return false;
+    }
+    if (SAFE_LENGTH_OR_NUMBER_RE.test(token) || isAllowedMjVar(token, true, depth + 1)) {
+        return true;
+    }
+    const call = parseFunctionCall(token);
+    if (!call) {
+        return false;
+    }
+    if (call.Name === 'minmax') {
+        const args = splitTopLevelComma(call.Inner);
+        return args.length === 2 && args.every((arg) => SAFE_LENGTH_OR_NUMBER_RE.test(arg) || isAllowedMjVar(arg, true, depth + 1));
+    }
+    if (call.Name === 'fit-content') {
+        return SAFE_LENGTH_OR_NUMBER_RE.test(call.Inner);
+    }
+    if (call.Name === 'repeat') {
+        const args = splitTopLevelComma(call.Inner);
+        if (args.length !== 2) {
+            return false;
+        }
+        if (!/^(?:[1-9]\d?|auto-fill|auto-fit)$/i.test(args[0])) {
+            return false;
+        }
+        const tracks = tokenizeCssValue(args[1]);
+        return tracks.length > 0 && tracks.every((track) => isAllowedGridTrackToken(track, depth + 1));
+    }
+    return false;
+}
+
 /** Validates a layout/spacing/typography value (allows safe lengths, keywords, `--mj-*` vars, and `repeat(...)`/`minmax(...)`). */
 function isAllowedLayoutValue(prop: string, value: string): boolean {
-    if (RAW_COLOR_LITERAL_RE.test(value) || !allVarsAreMjTokens(value)) {
+    if (RAW_COLOR_LITERAL_RE.test(value) || !allVarsAreMjTokens(value, true)) {
         return false;
     }
     const trimmed = value.trim();
@@ -369,20 +788,17 @@ function isAllowedLayoutValue(prop: string, value: string): boolean {
     if (tokens.length === 0) {
         return false;
     }
+    if (prop === 'grid-template-columns' || prop === 'grid-template-rows') {
+        return tokens.every((token) => token.toLowerCase() === 'subgrid' || isAllowedGridTrackToken(token));
+    }
     return tokens.every((token) => {
         const lower = token.toLowerCase();
-        if (
+        return (
             SAFE_LENGTH_OR_NUMBER_RE.test(token) ||
             SAFE_LAYOUT_KEYWORDS.has(lower) ||
-            MJ_CSS_VAR_RE.test(token) ||
+            isAllowedMjVar(token, true) ||
             token === '/'
-        ) {
-            return true;
-        }
-        if (/^(?:repeat|minmax)\(\s*[0-9a-z.,%\s/-]+\s*\)$/i.test(token)) {
-            return !RAW_COLOR_LITERAL_RE.test(token) && !FORBIDDEN_CSS_VALUE_RE.test(token);
-        }
-        return false;
+        );
     });
 }
 
@@ -390,14 +806,22 @@ function isAllowedLayoutValue(prop: string, value: string): boolean {
 function isAllowedStyleDeclaration(prop: string, rawValue: string): boolean {
     // Strip CSS comments first so `u/*x*/rl(...)` cannot evade pattern checks.
     const value = rawValue.replace(/\/\*[\s\S]*?\*\//g, '').trim();
-    if (value.length === 0 || FORBIDDEN_CSS_VALUE_RE.test(value)) {
+    if (value.length === 0 || FORBIDDEN_CSS_VALUE_RE.test(value) || !hasBalancedParens(value)) {
         return false;
     }
-    if (!allVarsAreMjTokens(value)) {
+    const allowLengthVarFallback = ALLOWED_LAYOUT_PROPERTIES.has(prop);
+    if (!allVarsAreMjTokens(value, allowLengthVarFallback)) {
         return false;
+    }
+    if (prop === 'background-image') {
+        const lower = value.toLowerCase();
+        return lower === 'none' || lower === 'inherit' || isAllowedGradient(value);
+    }
+    if (prop === 'background') {
+        return isAllowedColorExpression(value) || isAllowedGradient(value);
     }
     if (STRICT_COLOR_PROPERTIES.has(prop)) {
-        return isAllowedColorToken(value);
+        return isAllowedColorExpression(value);
     }
     if (BORDER_SHORTHAND_PROPERTIES.has(prop)) {
         return isAllowedBorderShorthand(value);
@@ -411,13 +835,65 @@ function isAllowedStyleDeclaration(prop: string, rawValue: string): boolean {
     return false;
 }
 
+/** Validates an SVG color presentation attribute (`fill`, `stroke`, `stop-color`) — strictly `--mj-*` tokens or safe keywords, zero `url()` / raw hex. */
+function isAllowedSvgColorAttribute(rawValue: string): boolean {
+    const trimmed = rawValue.trim();
+    if (trimmed.length === 0 || FORBIDDEN_CSS_VALUE_RE.test(trimmed) || RAW_COLOR_LITERAL_RE.test(trimmed)) {
+        return false;
+    }
+    const lower = trimmed.toLowerCase();
+    return lower === 'none' || lower === 'currentcolor' || lower === 'transparent' || isAllowedMjVar(trimmed, false);
+}
+
+/** Validates SVG presentation and geometry attributes in DOMPurify's `uponSanitizeAttribute` hook. */
+function isAllowedSvgAttributeValue(attrName: string, rawValue: string): boolean {
+    const trimmed = rawValue.trim();
+    if (trimmed.length === 0 || FORBIDDEN_CSS_VALUE_RE.test(trimmed)) {
+        return false;
+    }
+    if (SVG_COLOR_ATTRS.has(attrName)) {
+        return isAllowedSvgColorAttribute(trimmed);
+    }
+    if (SVG_NUMERIC_OR_LENGTH_ATTRS.has(attrName)) {
+        return SAFE_LENGTH_OR_NUMBER_RE.test(trimmed);
+    }
+    switch (attrName) {
+        case 'viewbox':
+            return SAFE_SVG_VIEWBOX_RE.test(trimmed);
+        case 'd':
+            return SAFE_SVG_PATH_D_RE.test(trimmed);
+        case 'points':
+            return SAFE_SVG_POINTS_RE.test(trimmed);
+        case 'transform':
+            return SAFE_SVG_TRANSFORM_RE.test(trimmed);
+        case 'preserveaspectratio':
+            return SAFE_SVG_PRESERVE_ASPECT_RE.test(trimmed);
+        case 'stroke-dasharray':
+            return SAFE_SVG_DASHARRAY_RE.test(trimmed);
+        case 'stroke-linecap':
+            return SAFE_SVG_LINECAP.has(trimmed.toLowerCase());
+        case 'stroke-linejoin':
+            return SAFE_SVG_LINEJOIN.has(trimmed.toLowerCase());
+        case 'text-anchor':
+            return SAFE_SVG_TEXT_ANCHOR.has(trimmed.toLowerCase());
+        case 'font-weight':
+            return SAFE_SVG_FONT_WEIGHT_RE.test(trimmed);
+        case 'aria-hidden':
+            return trimmed === 'true' || trimmed === 'false';
+        default:
+            return true;
+    }
+}
+
 /**
  * Sanitizes an inline `style` attribute value for Level 2 realtime HTML cards:
  * - Hard-rejects `url(...)`, `expression(...)`, `@import`, `-moz-binding`, `position`, `z-index`,
  *   backslash escapes, and `http:`/`https:`/`data:`/`javascript:`/`vbscript:` schemes.
- * - Restricts color properties strictly to `var(--mj-[a-z0-9-]+)` or safe keywords (`transparent`,
- *   `inherit`, `currentColor`, `none`), stripping raw `#hex`, `rgb()`, `hsl()`, and named colors.
- * - Allowlists safe layout, spacing, and typography properties.
+ * - Restricts color properties strictly to `var(--mj-[a-z0-9-]+)` (with optional safe token fallback),
+ *   `color-mix(in srgb, ...)` using `--mj-*` / `transparent` / `currentColor`, safe tokenized gradients
+ *   on `background`/`background-image`, or safe keywords (`transparent`, `inherit`, `currentColor`, `none`),
+ *   stripping raw `#hex`, `rgb()`, `hsl()`, and named colors.
+ * - Allowlists safe layout, spacing, grid (`repeat`/`minmax`/`fr`), `box-shadow`, and typography properties.
  */
 export function SanitizeRealtimeCardStyleValue(styleText: string | null | undefined): string {
     if (typeof styleText !== 'string' || styleText.trim().length === 0) {
@@ -453,8 +929,10 @@ export function SanitizeRealtimeCardStyleValue(styleText: string | null | undefi
  * tag/attribute allowlist and a CSS-token-only `uponSanitizeAttribute` guard.
  *
  * Guarantees:
- * - Zero scripts, styles, iframes, objects, embeds, forms, inputs, images, SVGs, or media elements.
- * - Zero `on*` handlers, zero `src`/`href`/`action`/`formaction`, zero external URLs or fonts.
+ * - Zero scripts, styles, iframes, objects, embeds, forms, inputs, external images, `<foreignObject>`,
+ *   `<use>`, `<animate*>`, `<a>`, or media elements.
+ * - Safe inline `<svg>` geometric visuals are permitted with strictly validated token-only colors.
+ * - Zero `on*` handlers, zero `src`/`href`/`xlink:href`/`action`/`formaction`, zero external URLs or fonts.
  * - Inline `style` declarations are filtered through {@link SanitizeRealtimeCardStyleValue}.
  * - Only explicitly allowlisted `data-mj-action-id` and `data-mj-variant` data attributes survive.
  *
@@ -484,6 +962,10 @@ export function SanitizeRealtimeCardHtml(raw: string | null | undefined): string
             } else {
                 data.attrValue = cleaned;
             }
+            return;
+        }
+        if (!isAllowedSvgAttributeValue(attrName, data.attrValue)) {
+            data.keepAttr = false;
         }
     };
 
@@ -493,6 +975,7 @@ export function SanitizeRealtimeCardHtml(raw: string | null | undefined): string
             ALLOWED_TAGS: [...REALTIME_CARD_ALLOWED_TAGS],
             FORBID_TAGS: [...REALTIME_CARD_FORBIDDEN_TAGS],
             ALLOWED_ATTR: [...REALTIME_CARD_ALLOWED_ATTR],
+            FORBID_ATTR: [...REALTIME_CARD_FORBIDDEN_ATTR],
             ALLOW_DATA_ATTR: false,
             ALLOW_ARIA_ATTR: false,
             ALLOW_UNKNOWN_PROTOCOLS: false,
