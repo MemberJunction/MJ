@@ -320,13 +320,15 @@ describe('recordAccessTemplateCompiler', () => {
         expect(generated.SqlServerFilterText).toContain('[rag_b].[PrincipalType] = N\'Public\'');
         expect(generated.SqlServerFilterText).toContain('\'{{IsAnonymous}}\' <> \'1\'');
         expect(generated.SqlServerFilterText).toContain('[te].[HasContainmentClosure] = 1');
-        expect(generated.SqlServerFilterText).toContain('INNER JOIN [__mj].[RecordAccessGrant] AS [rag_b]');
+        expect(generated.SqlServerFilterText).toContain('INNER JOIN [__mj].[RecordAccessGrant] AS [rag]');
+        expect(generated.SqlServerFilterText).toContain('[__mj].[UserEffectivePrincipal] AS [uep]');
         expect(generated.SqlServerFilterText).toContain('[te_scoped].[RecordAccessModel] <> N\'Catalog\'');
         expect(generated.SqlServerFilterText).toContain('[ID] IN (');
         expect(generated.SqlServerFilterText).not.toContain('= [ID]');
         expect(generated.PostgresFilterText).toContain('"LoggedByUserID" = \'{{UserID}}\'');
         expect(generated.PostgresFilterText).toContain('te."HasContainmentClosure" = TRUE');
-        expect(generated.PostgresFilterText).toContain('INNER JOIN "__mj"."RecordAccessGrant" AS rag_b');
+        expect(generated.PostgresFilterText).toContain('INNER JOIN "__mj"."RecordAccessGrant" AS rag');
+        expect(generated.PostgresFilterText).toContain('"__mj"."UserEffectivePrincipal" AS uep');
         expect(generated.PostgresFilterText).toContain('"ID" IN (');
         expect(generated.PostgresFilterText).not.toContain('= "ID"');
 
@@ -921,7 +923,7 @@ describe('recordAccessTemplateCompiler', () => {
             },
         });
         expect(generated.SqlServerFilterText).toContain(`[rag_f].[EntityID] = '${PROJECT_ENTITY_ID.toUpperCase()}'`);
-        expect(generated.SqlServerFilterText).toContain(`[rag_fb].[PrincipalType] = N'Everyone'`);
+        expect(generated.SqlServerFilterText).toContain(`[rag_f].[PrincipalType] = N'Everyone'`);
         expect(generated.PostgresFilterText).toContain(`rag_f."EntityID" = '${PROJECT_ENTITY_ID.toUpperCase()}'`);
 
         const filterInfo = new RowLevelSecurityFilterInfo({
@@ -1083,11 +1085,11 @@ describe('recordAccessTemplateCompiler', () => {
                 ExcludeAnchoredColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
             },
         });
-        expect(aliasedConv.SqlServerFilterText).toContain('[c].[ID] IN (');
+        expect(aliasedConv.SqlServerFilterText).toContain('[rag].[RecordUUID] = [c].[ID]');
         expect(aliasedConv.SqlServerFilterText).toContain('[c].[UserID] = ');
         expect(aliasedConv.SqlServerFilterText).toContain('[c].[LinkedRecordUUID]');
         expect(aliasedConv.SqlServerFilterText).toContain(`N'type''quoted'`);
-        expect(aliasedConv.PostgresFilterText).toContain(`c."ID" IN (`);
+        expect(aliasedConv.PostgresFilterText).toContain(`rag."RecordUUID" = c."ID"`);
         expect(aliasedConv.PostgresFilterText).toContain(`'type''quoted'`);
 
         // Verify reserved alias collision throws on OuterTableAlias
@@ -1715,7 +1717,8 @@ describe('recordAccessTemplateCompiler', () => {
         const convOutput = JSON.parse(outputs.artifactFileContent) as Array<{ fields: Record<string, string> }>;
         expect(convOutput.length).toBeGreaterThan(0);
         expect(outputs.conversationRlsTargetsContent).not.toContain('FROM 4 FOR 36');
-        expect(outputs.conversationRlsTargetsContent).toContain(', 4, 36)');
+        expect(outputs.conversationRlsTargetsContent).not.toContain('vwUserEffectivePrincipals');
+        expect(outputs.conversationRlsTargetsContent).toContain('UserEffectivePrincipal');
 
         const { SQLExpressionValidator } = await import('@memberjunction/global');
         const convPgFilter = await import(pathToFileURL(path.join(filterDir, 'conversation-rls-targets.mjs')).href) as {
