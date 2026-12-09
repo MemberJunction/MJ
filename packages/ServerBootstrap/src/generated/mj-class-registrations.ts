@@ -1452,7 +1452,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (74 classes)
+// @memberjunction/ai-agents (75 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1472,6 +1472,7 @@ import {
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
+    CardsChannelServer,
     ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
@@ -3317,6 +3318,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
     CSVToolLibrary,
+    CardsChannelServer,
     ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
@@ -4015,7 +4017,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1702;
+export const CLASS_REGISTRATIONS_COUNT = 1703;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

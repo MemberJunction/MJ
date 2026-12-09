@@ -3,9 +3,13 @@
 "@memberjunction/realtime-runtime": patch
 "@memberjunction/ai-agents": patch
 "@memberjunction/server": patch
+"@memberjunction/server-bootstrap": patch
+"@memberjunction/server-bootstrap-lite": patch
 "@memberjunction/ng-shared-generic": patch
 "@memberjunction/ng-conversations": patch
 "@memberjunction/ng-realtime-widget": patch
+"@memberjunction/ng-bootstrap": patch
+"@memberjunction/ng-bootstrap-lite": patch
 ---
 
 Add Live Call Agent Phase 2 reusable Two-Level Cards Channel, strict CSS-token-only DOMPurify sanitizer, RLS + provenance verification, and rich widget chrome/event props:

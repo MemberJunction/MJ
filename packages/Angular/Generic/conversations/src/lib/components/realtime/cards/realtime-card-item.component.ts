@@ -10,6 +10,7 @@ import {
     type RealtimeCardProposedAction,
     type RealtimeCardProposedActionStyle,
 } from '@memberjunction/ai-core-plus';
+import { UUIDsEqual } from '@memberjunction/global';
 import { MJSafeRealtimeCardHtmlPipe } from '@memberjunction/ng-shared-generic';
 import { MJButtonDirective, type MjButtonVariant } from '@memberjunction/ng-ui-components';
 
@@ -179,7 +180,7 @@ export class RealtimeCardItemComponent {
         if (!actionID) {
             return;
         }
-        const action = (this.Card.ProposedActions ?? []).find((a) => a.ID === actionID);
+        const action = (this.Card.ProposedActions ?? []).find((a) => UUIDsEqual(a.ID, actionID));
         if (!action || this.IsActionDisabled(action)) {
             return;
         }

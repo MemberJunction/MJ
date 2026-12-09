@@ -31,7 +31,7 @@ import {
     type ShowRealtimeCardInput,
     type UpdateRealtimeCardInput,
 } from '@memberjunction/ai-core-plus';
-import { IsPlainObject, RegisterClass } from '@memberjunction/global';
+import { IsPlainObject, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { SanitizeRealtimeCardHtml } from '@memberjunction/ng-shared-generic';
 import {
     BaseRealtimeChannelClient,
@@ -693,7 +693,7 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
         if (!card || card.Dismissed) {
             return { Success: false, ErrorCode: 'card_not_found', Error: `No active card found with id "${cardID}".` };
         }
-        const action = (card.ProposedActions ?? []).find((a) => a.ID === actionID);
+        const action = (card.ProposedActions ?? []).find((a) => UUIDsEqual(a.ID, actionID));
         if (!action) {
             return {
                 Success: false,
@@ -931,65 +931,31 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
             {
                 Name: 'PinCard',
                 Description: 'User-only: pin or unpin a card.',
-                ParametersSchema: {
-                    type: 'object',
-                    properties: {
-                        cardId: { type: 'string' },
-                        pinned: { type: 'boolean' },
-                    },
-                    required: ['cardId', 'pinned'],
-                },
+                ParametersSchema: { type: 'object', properties: { cardId: { type: 'string' }, pinned: { type: 'boolean' } }, required: ['cardId', 'pinned'] },
                 InvokableBy: 'user',
             },
             {
                 Name: 'OpenCard',
                 Description: 'User-only: open/inspect a card or its linked record.',
-                ParametersSchema: {
-                    type: 'object',
-                    properties: {
-                        cardId: { type: 'string' },
-                    },
-                    required: ['cardId'],
-                },
+                ParametersSchema: { type: 'object', properties: { cardId: { type: 'string' } }, required: ['cardId'] },
                 InvokableBy: 'user',
             },
             {
                 Name: 'ThumbsUp',
                 Description: 'User-only: mark a card as helpful.',
-                ParametersSchema: {
-                    type: 'object',
-                    properties: {
-                        cardId: { type: 'string' },
-                        comment: { type: 'string' },
-                    },
-                    required: ['cardId'],
-                },
+                ParametersSchema: { type: 'object', properties: { cardId: { type: 'string' }, comment: { type: 'string' } }, required: ['cardId'] },
                 InvokableBy: 'user',
             },
             {
                 Name: 'ThumbsDown',
                 Description: 'User-only: mark a card as unhelpful.',
-                ParametersSchema: {
-                    type: 'object',
-                    properties: {
-                        cardId: { type: 'string' },
-                        reason: { type: 'string' },
-                    },
-                    required: ['cardId'],
-                },
+                ParametersSchema: { type: 'object', properties: { cardId: { type: 'string' }, reason: { type: 'string' } }, required: ['cardId'] },
                 InvokableBy: 'user',
             },
             {
                 Name: 'ExecuteProposedAction',
                 Description: 'User-only: execute a validated proposed action button on a card.',
-                ParametersSchema: {
-                    type: 'object',
-                    properties: {
-                        cardId: { type: 'string' },
-                        actionId: { type: 'string' },
-                    },
-                    required: ['cardId', 'actionId'],
-                },
+                ParametersSchema: { type: 'object', properties: { cardId: { type: 'string' }, actionId: { type: 'string' } }, required: ['cardId', 'actionId'] },
                 InvokableBy: 'user',
             },
         ];

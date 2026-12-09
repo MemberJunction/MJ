@@ -212,6 +212,82 @@ export class RealtimeSessionProvenanceRegistry extends BaseSingleton<RealtimeSes
         return undefined;
     }
 
+    /**
+     * Convenience wrapper called when a realtime session opens or refreshes with initial
+     * conversation artifacts and host app context.
+     */
+    public RecordSessionOpenProvenance(
+        agentSessionID: string,
+        conversationArtifacts?: ReadonlyArray<{ ArtifactID?: string | null }> | null,
+        appContext?: AppContextSnapshot | null,
+    ): void {
+        for (const artifact of conversationArtifacts ?? []) {
+            if (artifact.ArtifactID?.trim()) {
+                this.RecordProvenance(agentSessionID, 'MJ: Artifacts', artifact.ArtifactID, 'server');
+            }
+        }
+        if (appContext) {
+            this.RecordFromAppContext(agentSessionID, appContext);
+        }
+    }
+
+    /**
+     * Convenience wrapper called after a delegated sub-agent run completes.
+     */
+    public RecordDelegationOutcomeProvenance(
+        agentSessionID: string | null | undefined,
+        artifacts?: ReadonlyArray<{ ArtifactID?: string | null }> | null,
+        outputs?: ReadonlyArray<unknown>,
+    ): void {
+        if (!agentSessionID?.trim()) {
+            return;
+        }
+        for (const artifact of artifacts ?? []) {
+            if (artifact.ArtifactID?.trim()) {
+                this.RecordProvenance(agentSessionID, 'MJ: Artifacts', artifact.ArtifactID, 'delegated-agent');
+            }
+        }
+        for (const output of outputs ?? []) {
+            this.RecordFromStructuredOutput(agentSessionID, output, 'delegated-agent');
+        }
+    }
+
+    /**
+     * Convenience wrapper called after a direct action completes on a realtime session.
+     */
+    public RecordDirectActionOutcomeProvenance(
+        agentSessionID: string | null | undefined,
+        artifacts: ReadonlyArray<{ ArtifactID?: string | null }> | null | undefined,
+        success: boolean,
+        rawParams: Record<string, unknown>,
+        outputText: string,
+        resultParams?: ReadonlyArray<{ Type?: string; Value?: unknown }> | null,
+    ): void {
+        if (!agentSessionID?.trim()) {
+            return;
+        }
+        for (const artifact of artifacts ?? []) {
+            if (artifact.ArtifactID?.trim()) {
+                this.RecordProvenance(agentSessionID, 'MJ: Artifacts', artifact.ArtifactID, 'tool');
+            }
+        }
+        if (!success) {
+            return;
+        }
+        const fallbackEntity =
+            typeof rawParams['EntityName'] === 'string'
+                ? rawParams['EntityName']
+                : typeof rawParams['entityName'] === 'string'
+                  ? rawParams['entityName']
+                  : undefined;
+        this.RecordFromStructuredOutput(agentSessionID, outputText, 'tool', fallbackEntity);
+        for (const param of resultParams ?? []) {
+            if (param.Type === 'Output' || param.Type === 'Both') {
+                this.RecordFromStructuredOutput(agentSessionID, param.Value, 'tool', fallbackEntity);
+            }
+        }
+    }
+
     private normalizeSessionKey(agentSessionID: string | null | undefined): string {
         return typeof agentSessionID === 'string' ? agentSessionID.trim().toLowerCase() : '';
     }

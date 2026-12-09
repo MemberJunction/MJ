@@ -1934,20 +1934,8 @@ export class RealtimeClientSessionService {
             }
             if (input.ConversationArtifacts?.length) {
                 this.RecordSessionArtifacts(sessionKey, input.ConversationArtifacts);
-                for (const artifact of input.ConversationArtifacts) {
-                    if (artifact.ArtifactID?.trim()) {
-                        RealtimeSessionProvenanceRegistry.Instance.RecordProvenance(
-                            sessionKey,
-                            'MJ: Artifacts',
-                            artifact.ArtifactID,
-                            'server',
-                        );
-                    }
-                }
             }
-            if (input.AppContext) {
-                RealtimeSessionProvenanceRegistry.Instance.RecordFromAppContext(sessionKey, input.AppContext);
-            }
+            RealtimeSessionProvenanceRegistry.Instance.RecordSessionOpenProvenance(sessionKey, input.ConversationArtifacts, input.AppContext);
         }
 
         const coAgent = this.resolveCoAgent(input);
@@ -4335,34 +4323,14 @@ export class RealtimeClientSessionService {
             }
             const result = await this.runDelegatedAgent(input, request, resolution.Agent, contextUser, provider);
             const artifacts = await this.createDelegatedRunArtifacts(result, contextUser, provider);
-            if (input.AgentSessionID?.trim()) {
-                if (artifacts?.length) {
-                    this.RecordSessionArtifacts(input.AgentSessionID, artifacts);
-                    for (const artifact of artifacts) {
-                        RealtimeSessionProvenanceRegistry.Instance.RecordProvenance(
-                            input.AgentSessionID,
-                            'MJ: Artifacts',
-                            artifact.ArtifactID,
-                            'delegated-agent',
-                        );
-                    }
-                }
-                RealtimeSessionProvenanceRegistry.Instance.RecordFromStructuredOutput(
-                    input.AgentSessionID,
-                    result.payload,
-                    'delegated-agent',
-                );
-                RealtimeSessionProvenanceRegistry.Instance.RecordFromStructuredOutput(
-                    input.AgentSessionID,
-                    result.agentRun?.FinalPayload,
-                    'delegated-agent',
-                );
-                RealtimeSessionProvenanceRegistry.Instance.RecordFromStructuredOutput(
-                    input.AgentSessionID,
-                    result.agentRun?.Message,
-                    'delegated-agent',
-                );
+            if (artifacts?.length && input.AgentSessionID?.trim()) {
+                this.RecordSessionArtifacts(input.AgentSessionID, artifacts);
             }
+            RealtimeSessionProvenanceRegistry.Instance.RecordDelegationOutcomeProvenance(
+                input.AgentSessionID,
+                artifacts,
+                [result.payload, result.agentRun?.FinalPayload, result.agentRun?.Message],
+            );
             return this.buildDelegatedResult(request.CallID, result, artifacts);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -5043,42 +5011,17 @@ export class RealtimeClientSessionService {
 
             const outputText = result.Message || (result.Success ? 'Action completed successfully.' : 'Action failed.');
             const actionArtifacts = ExtractDirectActionArtifacts(action.Name, result.Success, result.Params);
-            if (input.AgentSessionID?.trim()) {
-                if (actionArtifacts?.length) {
-                    this.RecordSessionArtifacts(input.AgentSessionID, actionArtifacts);
-                    for (const artifact of actionArtifacts) {
-                        RealtimeSessionProvenanceRegistry.Instance.RecordProvenance(
-                            input.AgentSessionID,
-                            'MJ: Artifacts',
-                            artifact.ArtifactID,
-                            'tool',
-                        );
-                    }
-                }
-                if (result.Success) {
-                    const fallbackEntity = typeof rawParams['EntityName'] === 'string'
-                        ? rawParams['EntityName']
-                        : typeof rawParams['entityName'] === 'string'
-                          ? rawParams['entityName']
-                          : undefined;
-                    RealtimeSessionProvenanceRegistry.Instance.RecordFromStructuredOutput(
-                        input.AgentSessionID,
-                        outputText,
-                        'tool',
-                        fallbackEntity,
-                    );
-                    for (const param of result.Params ?? []) {
-                        if (param.Type === 'Output' || param.Type === 'Both') {
-                            RealtimeSessionProvenanceRegistry.Instance.RecordFromStructuredOutput(
-                                input.AgentSessionID,
-                                param.Value,
-                                'tool',
-                                fallbackEntity,
-                            );
-                        }
-                    }
-                }
+            if (actionArtifacts?.length && input.AgentSessionID?.trim()) {
+                this.RecordSessionArtifacts(input.AgentSessionID, actionArtifacts);
             }
+            RealtimeSessionProvenanceRegistry.Instance.RecordDirectActionOutcomeProvenance(
+                input.AgentSessionID,
+                actionArtifacts,
+                result.Success,
+                rawParams,
+                outputText,
+                result.Params,
+            );
 
             return {
                 CallID: call.CallID,
