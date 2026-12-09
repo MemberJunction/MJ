@@ -56,9 +56,10 @@ const fail = (Content: string): AgentToolResult => ({ Content, IsError: true });
 function scratchpadTool(host: FrameworkToolHost): AgentToolDefinition {
     return {
         Name: SCRATCHPAD_TOOL,
-        Description: 'Write to your private scratchpad: working notes, a task list, and structured key-value working `data` '
-            + '(lists/IDs/accumulators readable as `scratchpad.<key>` in ForEach/While/Decisions) that persist across turns and are never shared or emitted as artifacts. '
-            + 'Keep notes lean; use `data` for working collections you want to keep out of `payload`.',
+        Description: 'Write to your private scratchpad (`notes`, `taskList`, and structured working `data` readable as `scratchpad.<key>` in ForEach/While/Decisions). '
+            + 'On any multi-step workflow (2+ actions, sub-agents, or analysis stages), proactively call this in parallel alongside your first Action/Sub-Agent call to create a `taskList` '
+            + 'and update task statuses (`in_progress` -> `completed`) alongside subsequent tool calls (including `complete_task` or `ask_user`). '
+            + 'Keep notes lean; store intermediate IDs/arrays in `data` instead of polluting `payload`. Persists across turns and is never shared or emitted as an artifact.',
         InputSchema: {
             type: 'object',
             properties: {

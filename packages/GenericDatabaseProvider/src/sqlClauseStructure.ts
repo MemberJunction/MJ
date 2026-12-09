@@ -327,7 +327,7 @@ function collectLocalSubqueryAliases(
     let expectRelation = false;
     for (let i = startIdx; i < endIdxExclusive; i++) {
         const tok = tokens[i];
-        if (tok.Kind === 'Punctuation' && tok.Text === '(') {
+        if (tok.Kind === 'Punctuation' && tok.Text === '(' && !(inFromClause && expectRelation)) {
             depth++;
             expectRelation = false;
             continue;
@@ -360,12 +360,34 @@ function collectLocalSubqueryAliases(
         if (!inFromClause) {
             continue;
         }
-        if (isKeyword(tok, 'JOIN') || (tok.Kind === 'Punctuation' && tok.Text === ',')) {
+        if (
+            isKeyword(tok, 'JOIN') ||
+            isKeyword(tok, 'APPLY') ||
+            (tok.Kind === 'Punctuation' && tok.Text === ',')
+        ) {
             expectRelation = true;
             continue;
         }
         if (expectRelation) {
             expectRelation = false;
+            if (tok.Kind === 'Punctuation' && tok.Text === '(') {
+                const closeIdx = Math.min(findMatchingCloseParenTokenIndex(tokens, i), endIdxExclusive - 1);
+                let aliasIdx = closeIdx + 1;
+                if (aliasIdx < endIdxExclusive && isKeyword(tokens[aliasIdx], 'AS')) {
+                    aliasIdx++;
+                }
+                const aliasTok = aliasIdx < endIdxExclusive ? tokens[aliasIdx] : undefined;
+                if (isIdentTok(aliasTok)) {
+                    const unquoted = unquoteTSQLIdent(aliasTok.Text);
+                    if (aliasTok.Kind === 'QuotedIdentifier' || !FROM_JOIN_ALIAS_STOP_WORDS.has(unquoted.toUpperCase())) {
+                        localAliases.add(unquoted.toLowerCase());
+                        i = aliasIdx;
+                        continue;
+                    }
+                }
+                i = closeIdx;
+                continue;
+            }
             if (!isIdentTok(tok)) {
                 continue;
             }
@@ -379,6 +401,14 @@ function collectLocalSubqueryAliases(
             ) {
                 table = unquoteTSQLIdent(tokens[cursor + 2].Text);
                 cursor += 2;
+            }
+            // Skip TVF argument list (e.g. `CROSS APPLY dbo.MyTVF(a, b) AS [tvf]`, `OPENJSON(@p) AS [oj]`)
+            if (
+                cursor + 1 < endIdxExclusive &&
+                tokens[cursor + 1]?.Kind === 'Punctuation' &&
+                tokens[cursor + 1].Text === '('
+            ) {
+                cursor = Math.min(findMatchingCloseParenTokenIndex(tokens, cursor + 1), endIdxExclusive - 1);
             }
             let alias = table;
             let aliasIdx = cursor + 1;
@@ -538,6 +568,7 @@ const FROM_JOIN_ALIAS_STOP_WORDS = new Set<string>([
     'FULL',
     'OUTER',
     'CROSS',
+    'APPLY',
     'JOIN',
     'WITH',
     'GROUP',
@@ -570,6 +601,22 @@ export function ExtractFromJoinTableAliases(
         t !== undefined && (t.Kind === 'Word' || t.Kind === 'QuotedIdentifier');
 
     const tryParseRelationAt = (startIdx: number): number => {
+        if (tokens[startIdx]?.Kind === 'Punctuation' && tokens[startIdx].Text === '(') {
+            const closeIdx = Math.min(findMatchingCloseParenTokenIndex(tokens, startIdx), tokens.length - 1);
+            let aliasIdx = closeIdx + 1;
+            if (isKeyword(tokens[aliasIdx], 'AS')) {
+                aliasIdx++;
+            }
+            const aliasTok = tokens[aliasIdx];
+            if (isIdentTok(aliasTok)) {
+                const unquoted = unquoteTSQLIdent(aliasTok.Text);
+                if (aliasTok.Kind === 'QuotedIdentifier' || !FROM_JOIN_ALIAS_STOP_WORDS.has(unquoted.toUpperCase())) {
+                    results.push({ Schema: null, Table: '', Alias: unquoted });
+                    return aliasIdx;
+                }
+            }
+            return closeIdx;
+        }
         if (!isIdentTok(tokens[startIdx])) {
             return startIdx;
         }
@@ -584,6 +631,9 @@ export function ExtractFromJoinTableAliases(
             schema = table;
             table = unquoteTSQLIdent(tokens[cursor + 2].Text);
             cursor += 2;
+        }
+        if (tokens[cursor + 1]?.Kind === 'Punctuation' && tokens[cursor + 1].Text === '(') {
+            cursor = Math.min(findMatchingCloseParenTokenIndex(tokens, cursor + 1), tokens.length - 1);
         }
 
         let alias = table;
@@ -610,7 +660,7 @@ export function ExtractFromJoinTableAliases(
     let expectRelation = true;
     for (let i = 0; i < tokens.length; i++) {
         const tok = tokens[i];
-        if (tok.Kind === 'Punctuation' && tok.Text === '(') {
+        if (tok.Kind === 'Punctuation' && tok.Text === '(' && !expectRelation) {
             depth++;
             expectRelation = false;
             continue;
@@ -622,7 +672,12 @@ export function ExtractFromJoinTableAliases(
         if (depth !== 0) {
             continue;
         }
-        if (isKeyword(tok, 'FROM') || isKeyword(tok, 'JOIN') || (tok.Kind === 'Punctuation' && tok.Text === ',')) {
+        if (
+            isKeyword(tok, 'FROM') ||
+            isKeyword(tok, 'JOIN') ||
+            isKeyword(tok, 'APPLY') ||
+            (tok.Kind === 'Punctuation' && tok.Text === ',')
+        ) {
             expectRelation = true;
             continue;
         }

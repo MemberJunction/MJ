@@ -1022,3 +1022,52 @@ describe('BaseModelRunner.PreviewModelSelection (VS-UX-3)', () => {
     expect(execModelSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('selectModel — Specific strategy with Standard preset and NULL-config child prompt models (Chief of Staff parity)', () => {
+  it('selects child prompt NULL-config default models when Standard preset has no explicit Standard rows', async () => {
+    const HIGH_POWER = 'B6B9D780-52B2-431B-93AB-AC83FEF78553';
+    catalog.configurations = [
+      { ID: CONFIG.Standard, Name: 'Standard', ParentID: null },
+      { ID: CONFIG.Fast, Name: 'Fast', ParentID: null },
+      { ID: HIGH_POWER, Name: 'High Power', ParentID: null },
+    ];
+    catalog.promptModels.push(
+      // Universal (NULL-config) defaults on Chief of Staff - System Prompt
+      makePromptModel({ PromptID: 'cos-prompt', ModelID: MODEL.Gemini3Flash, VendorID: VENDOR.Google, ConfigurationID: null, Priority: 4 }),
+      makePromptModel({ PromptID: 'cos-prompt', ModelID: MODEL.GPT5, VendorID: VENDOR.OpenAI, ConfigurationID: null, Priority: 1 }),
+      // Fast override
+      makePromptModel({ PromptID: 'cos-prompt', ModelID: MODEL.GPT5Mini, VendorID: VENDOR.OpenAI, ConfigurationID: CONFIG.Fast, Priority: 2 }),
+      // High Power override
+      makePromptModel({ PromptID: 'cos-prompt', ModelID: MODEL.ClaudeOpus45, VendorID: VENDOR.Anthropic, ConfigurationID: HIGH_POWER, Priority: 4 }),
+    );
+    loadCatalog(catalog);
+
+    const cosPrompt = makePrompt({ ID: 'cos-prompt', Name: 'Chief of Staff - System Prompt', SelectionStrategy: 'Specific' });
+
+    const std = await selectModel(runner, cosPrompt, { configurationId: CONFIG.Standard });
+    expect(std.model?.ID).toBe(MODEL.Gemini3Flash);
+
+    const fast = await selectModel(runner, cosPrompt, { configurationId: CONFIG.Fast });
+    expect(fast.model?.ID).toBe(MODEL.GPT5Mini);
+
+    const high = await selectModel(runner, cosPrompt, { configurationId: HIGH_POWER });
+    expect(high.model?.ID).toBe(MODEL.ClaudeOpus45);
+  });
+
+  it('orders configuration-chain prompt models case-insensitively across mixed-case UUIDs', async () => {
+    const childUpper = 'AA111111-1111-1111-1111-111111111111';
+    const parentUpper = 'BB222222-2222-2222-2222-222222222222';
+    catalog.configurations = [
+      { ID: parentUpper, Name: 'Parent', ParentID: null },
+      { ID: childUpper, Name: 'Child', ParentID: parentUpper },
+    ];
+    catalog.promptModels.push(
+      makePromptModel({ PromptID: 'prompt-1', ModelID: MODEL.GPT5, VendorID: VENDOR.OpenAI, ConfigurationID: parentUpper.toLowerCase(), Priority: 100 }),
+      makePromptModel({ PromptID: 'prompt-1', ModelID: MODEL.ClaudeSonnet45, VendorID: VENDOR.Anthropic, ConfigurationID: childUpper.toLowerCase(), Priority: 1 }),
+    );
+    loadCatalog(catalog);
+
+    const r = await selectModel(runner, makePrompt({ SelectionStrategy: 'Specific' }), { configurationId: childUpper });
+    expect(r.model?.ID).toBe(MODEL.ClaudeSonnet45);
+  });
+});
