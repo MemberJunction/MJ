@@ -906,4 +906,83 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         const alertBanner = Query(fixture, '.ca-alert--error[role="alert"]');
         expect(alertBanner?.textContent).toContain('Organization policy blocked direct message opt-in.');
     });
+
+    it('renders a primary Reconnect button directly on Disconnected cards when org-enabled and hides it when Disabled for Org', async () => {
+        const provider = CreateFakeProvider<Record<string, unknown>>({
+            currentUser: { ID: 'user-1', Name: 'Amith', Email: 'amith@bluecypress.io', Type: 'User' },
+            entityByName: fakeEntityByName,
+            runViewResults: (params: RunViewParams): Record<string, unknown>[] => {
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME) {
+                    return makeFakeTypes(); // M365: IsEnabledForOrg=true, Slack: IsEnabledForOrg=false
+                }
+                if (params.EntityName === USER_CONNECTED_ACCOUNT_ENTITY_NAME) {
+                    return [
+                        {
+                            ID: 'acct-m365-disconnected',
+                            TypeID: M365_TYPE_ID,
+                            Type: 'Microsoft 365',
+                            Label: 'Work M365',
+                            ExternalEmail: 'amith@bluecypress.io',
+                            Status: 'Disconnected',
+                        },
+                        {
+                            ID: 'acct-slack-disconnected',
+                            TypeID: SLACK_TYPE_ID,
+                            Type: 'Slack',
+                            Label: 'Team Slack',
+                            DisplayName: 'BlueCypress Slack',
+                            Status: 'Disconnected',
+                        },
+                    ];
+                }
+                return [];
+            },
+        });
+
+        const fixture = RenderComponentFixture(ConnectedAccountsResourceComponent, {
+            imports: DASHBOARD_IMPORTS,
+            declarations: [
+                ConnectedAccountsResourceComponent,
+                ConnectAccountWizardComponent,
+                ConnectedAccountBindingsDrawerComponent,
+            ],
+            providers: [{ provide: NavigationService, useValue: createNavStub() }],
+            inputs: { Provider: provider, ParentTabId: 'tab-conn-disc' },
+        });
+
+        await fixture.componentInstance.LoadData();
+        fixture.detectChanges(false);
+
+        const cards = QueryAll(fixture, '.ca-card');
+        expect(cards).toHaveLength(2);
+
+        const m365Card = cards.find((c) => c.textContent?.includes('Work M365')) as HTMLElement | undefined;
+        const slackCard = cards.find((c) => c.textContent?.includes('Team Slack')) as HTMLElement | undefined;
+        expect(m365Card).toBeDefined();
+        expect(slackCard).toBeDefined();
+
+        // Disconnected + IsEnabledForOrg=true -> shows prominent primary Reconnect alongside Access & Bindings (no Disconnect)
+        const m365FooterBtns = Array.from(
+            m365Card!.querySelectorAll('.ca-card__footer button[mjButton]')
+        ) as HTMLButtonElement[];
+        expect(m365FooterBtns.map((b) => b.textContent?.trim())).toEqual(['Access & Bindings', 'Reconnect']);
+        const reconnectBtn = m365FooterBtns[1];
+        expect(reconnectBtn.classList.contains('mj-btn--primary')).toBe(true);
+
+        // Clicking Reconnect opens the Connect Wizard directly on step 'configure' for the disconnected account
+        reconnectBtn.click();
+        fixture.detectChanges(false);
+        expect(fixture.componentInstance.WizardVisible).toBe(true);
+        expect(fixture.componentInstance.WizardStep).toBe('configure');
+        expect(fixture.componentInstance.WizardCanChangeType).toBe(false);
+        expect(fixture.componentInstance.WizardExistingAccount?.ID).toBe('acct-m365-disconnected');
+        expect(fixture.componentInstance.WizardSelectedType?.Code).toBe('microsoft365');
+
+        // Disconnected + IsEnabledForOrg=false -> shows Disabled for Org badge and gates Reconnect off cleanly
+        expect(slackCard!.textContent).toContain('Disabled for Org');
+        const slackFooterBtns = Array.from(
+            slackCard!.querySelectorAll('.ca-card__footer button[mjButton]')
+        ) as HTMLButtonElement[];
+        expect(slackFooterBtns.map((b) => b.textContent?.trim())).toEqual(['Access & Bindings']);
+    });
 });
