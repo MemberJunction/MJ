@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import pg from 'pg';
-import { MJPostgresTypes, ParseInt8, ParseNumeric, parseDateOnly, PG_INT8_OID, PG_NUMERIC_OID, PG_DATE_OID } from '../pgTypeParsers.js';
+import { MJPostgresTypes, ParseInt8, ParseNumeric, ParseDateOnly, PG_INT8_OID, PG_NUMERIC_OID, PG_DATE_OID } from '../pgTypeParsers.js';
 
 describe('parseNumeric', () => {
     it('parses decimal strings to numbers', () => {
@@ -92,16 +92,16 @@ describe('DATE columns arrive as UTC midnight, the same shape the SQL Server dri
         });
     });
 
-    it('is what parseDateOnly does, exported for pools the host builds itself', () => {
+    it('is what ParseDateOnly does, exported for pools the host builds itself', () => {
         AT('Asia/Kolkata', () => {
-            expect(parseDateOnly('2026-11-20').toISOString()).toBe('2026-11-20T00:00:00.000Z');
+            expect(ParseDateOnly('2026-11-20').toISOString()).toBe('2026-11-20T00:00:00.000Z');
         });
     });
 
     it('keeps infinity and unparseable text as the pg default would', () => {
-        expect(parseDateOnly('infinity')).toBe(Infinity);
-        expect(parseDateOnly('-infinity')).toBe(-Infinity);
-        expect(parseDateOnly('not-a-date')).toBeNull();
+        expect(ParseDateOnly('infinity')).toBe(Infinity);
+        expect(ParseDateOnly('-infinity')).toBe(-Infinity);
+        expect(ParseDateOnly('not-a-date')).toBeNull();
     });
 
     it('leaves timestamps to the pg defaults — timestamptz carries its zone; a plain timestamp is left as pg reads it', () => {
@@ -112,6 +112,6 @@ describe('DATE columns arrive as UTC midnight, the same shape the SQL Server dri
     });
 
     it('delegates binary format to the pg default even for DATE', () => {
-        expect(MJPostgresTypes.getTypeParser(PG_DATE_OID as never, 'binary' as never)).not.toBe(parseDateOnly);
+        expect(MJPostgresTypes.getTypeParser(PG_DATE_OID as never, 'binary' as never)).not.toBe(ParseDateOnly);
     });
 });
