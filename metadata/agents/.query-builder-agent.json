@@ -43,7 +43,10 @@
               "Create Governed Artifact",
               "Inspect Governed Artifact",
               "Mutate Governed Artifact",
-              "List Workspace Artifacts"
+              "List Workspace Artifacts",
+              "Create User View",
+              "Update User View",
+              "List User Views"
             ]
           }
         },
@@ -280,6 +283,36 @@
           "sync": {
             "lastModified": "2026-11-18T00:24:47.245Z",
             "checksum": "cf5f1824bdcb573d9d4c437cf0a0345c0f94a23ced571c3791cba3780dad8c11"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create User View",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "04BF9468-01DD-49A5-A7DF-8526F7C87616"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Update User View",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3CA2BD40-5F12-4237-B0C2-F19C184F47E8"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=List User Views",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "64BE75DA-F7EF-4096-9FEE-78602A417A18"
           }
         }
       ],
@@ -531,6 +564,16 @@
                 "sync": {
                   "lastModified": "2026-11-24T20:27:43.977Z",
                   "checksum": "b243a366831b01962c1c5bf17740c253562be6b1caf00b8f79da50d54301897d"
+                }
+              },
+              {
+                "fields": {
+                  "AgentID": "@parent:ID",
+                  "ActionID": "@lookup:MJ: Actions.Name=List User Views",
+                  "Status": "Active"
+                },
+                "primaryKey": {
+                  "ID": "C6228840-0683-4987-907A-A9234479563F"
                 }
               }
             ],
