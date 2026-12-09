@@ -55,6 +55,12 @@ interface GrammarGaps {
     WindowSpecs: boolean;
     /** An aggregate's `FILTER (WHERE …)` followed by `OVER (…)` or `OVER <window name>`. */
     FilterBeforeOver: boolean;
+    /** Parenthesized multi-column `SELECT … FOR JSON` / `FOR XML` scalar subqueries. */
+    ForJsonSubqueries: boolean;
+    /** PostgreSQL `ORDER BY` clauses inside aggregate function calls (e.g. `json_agg(x ORDER BY y)`). */
+    AggregateOrderBy: boolean;
+    /** PostgreSQL unreserved `at` identifier (`at."ID"`) and `AT TIME ZONE '<literal>'`. */
+    PostgresAtKeyword: boolean;
 }
 
 /** The gaps of each grammar the rewrites know, keyed by grammar name. */
@@ -62,10 +68,12 @@ const GRAMMAR_GAPS: Readonly<Record<string, GrammarGaps>> = {
     TransactSQL: {
         FunctionsAndSetOperators: true, ClauseKeywords: true, RangeFrames: true, OffsetFetch: true,
         GroupingSets: true, CteMaterialization: false, WindowSpecs: false, FilterBeforeOver: false,
+        ForJsonSubqueries: true, AggregateOrderBy: false, PostgresAtKeyword: false,
     },
     PostgresQL: {
         FunctionsAndSetOperators: false, ClauseKeywords: false, RangeFrames: true, OffsetFetch: true,
         GroupingSets: true, CteMaterialization: true, WindowSpecs: true, FilterBeforeOver: true,
+        ForJsonSubqueries: false, AggregateOrderBy: true, PostgresAtKeyword: true,
     },
 };
 
@@ -83,8 +91,11 @@ interface TokenEdit {
  * - TransactSQL: the name of each {@link WITHIN_GROUP_AGGREGATES} call that `WITHIN GROUP (` follows
  *   is bracket-quoted, so the generic function rule reads it, arguments and ORDER BY included; each
  *   `INTERSECT` / `EXCEPT` becomes `UNION`, which reads the same branches; each call of an
- *   {@link UNSUPPORTED_FUNCTIONS} name is renamed to its stand-in; and `ESCAPE '<char>'` after a
- *   LIKE pattern, `WITH TIES` after a TOP clause and semicolons before the statement are dropped;
+ *   {@link UNSUPPORTED_FUNCTIONS} name is renamed to its stand-in; `ESCAPE '<char>'` after a LIKE
+ *   pattern, `WITH TIES` after a TOP clause and semicolons before the statement are dropped; and a
+ *   parenthesized scalar `SELECT … FOR JSON` / `FOR XML` subquery is wrapped as
+ *   `CASE WHEN EXISTS (… ) THEN NULL END`, so the grammar accepts multi-column JSON/XML projections
+ *   without changing `SELECT` count or dropping any column, expression or relation;
  * - TransactSQL and PostgresQL: a `RANGE` window frame becomes a `ROWS` frame with the same bounds;
  *   an `OFFSET <n> ROW[S]` or `FETCH FIRST|NEXT [<n>] ROW[S] ONLY|WITH TIES` clause with a literal
  *   count is dropped; and `GROUPING SETS (` becomes `ROLLUP (`, which the grammar reads with the
@@ -92,9 +103,11 @@ interface TokenEdit {
  * - PostgresQL: `[NOT] MATERIALIZED` after a CTE's `AS` is dropped; a window's `PARTITION BY` list,
  *   in `OVER (…)` or a `WINDOW … AS (…)` definition, becomes the start of its `ORDER BY` list (the
  *   grammar reads any expression there, but only columns and calls in `PARTITION BY`); the name of
- *   the window `OVER (<name> ORDER BY …)` refines is dropped, a name being no read; and
+ *   the window `OVER (<name> ORDER BY …)` refines is dropped, a name being no read;
  *   `FILTER (WHERE …) OVER (…)` or `FILTER (WHERE …) OVER <name>` has its two clauses swapped, the
- *   order the grammar reads.
+ *   order the grammar reads; an aggregate call's `ORDER BY` becomes additional call arguments with
+ *   only `ASC`/`DESC`/`NULLS FIRST|LAST` keywords dropped (preserving every sort expression);
+ *   `AT TIME ZONE '<literal>'` is dropped; and bare `at` identifiers are double-quoted as `"at"`.
  */
 export function RewriteGrammarGaps(sql: string, dialect: SQLParserDialect): string {
     const gaps = GRAMMAR_GAPS[dialect.ParserDialect];
@@ -124,7 +137,12 @@ function editAt(tokens: SQLLexToken[], k: number, gaps: GrammarGaps): TokenEdit 
         return gaps.ClauseKeywords && isBeforeStatement(tokens, k) ? { From: k, To: k, Text: '' } : null;
     }
     if (token.Kind === 'open') {
-        return gaps.GroupingSets && isEmptyGroupingSet(tokens, k) ? { From: k, To: k + 1, Text: '(NULL)' } : null;
+        if (gaps.GroupingSets && isEmptyGroupingSet(tokens, k)) return { From: k, To: k + 1, Text: '(NULL)' };
+        if (gaps.ForJsonSubqueries && isScalarForJsonSubqueryOpen(tokens, k)) return { From: k, To: k, Text: 'CASE WHEN EXISTS (' };
+        return null;
+    }
+    if (token.Kind === 'close') {
+        return gaps.ForJsonSubqueries && isScalarForJsonSubqueryClose(tokens, k) ? { From: k, To: k, Text: ') THEN NULL END' } : null;
     }
     if (token.Kind !== 'word') return null;
     const upper = token.Text.toUpperCase();
@@ -134,6 +152,8 @@ function editAt(tokens: SQLLexToken[], k: number, gaps: GrammarGaps): TokenEdit 
         ?? (gaps.OffsetFetch ? offsetFetchEdit(tokens, k, upper) : null)
         ?? (gaps.CteMaterialization ? cteMaterializationEdit(tokens, k, upper) : null)
         ?? (gaps.WindowSpecs ? partitionEdit(tokens, k, upper) ?? baseWindowEdit(tokens, k) : null)
+        ?? (gaps.AggregateOrderBy ? aggregateOrderByEdit(tokens, k, upper) : null)
+        ?? (gaps.PostgresAtKeyword ? postgresAtKeywordEdit(tokens, k, upper) : null)
         ?? (gaps.GroupingSets && upper === 'GROUPING' && isGroupingSetsList(tokens, k + 2) ? { From: k, To: k + 1, Text: 'ROLLUP' } : null);
 }
 
@@ -313,6 +333,113 @@ function isWithinGroupAggregateCall(tokens: SQLLexToken[], k: number): boolean {
         && IsKeyword(tokens[close + 1], 'WITHIN')
         && IsKeyword(tokens[close + 2], 'GROUP')
         && tokens[close + 3]?.Kind === 'open';
+}
+
+/** Keywords before `(` that introduce a table source, predicate or set branch rather than a scalar expression. */
+const NON_SCALAR_SUBQUERY_PREDECESSORS = new Set<string>([
+    'EXISTS', 'FROM', 'JOIN', 'APPLY', 'AS', 'IN', 'ANY', 'ALL', 'SOME', 'UNION', 'INTERSECT', 'EXCEPT',
+]);
+
+/** Keywords before `(` that introduce a SQL clause or operator rather than a function call. */
+const NON_FUNCTION_CALL_KEYWORDS = new Set<string>([
+    'OVER', 'GROUP', 'AS', 'IN', 'EXISTS', 'ANY', 'ALL', 'SOME', 'NOT', 'AND', 'OR', 'ON', 'WHERE',
+    'HAVING', 'WHEN', 'THEN', 'ELSE', 'CASE', 'SELECT', 'FROM', 'JOIN', 'USING', 'VALUES', 'WITH',
+    'SET', 'INTO', 'UNION', 'INTERSECT', 'EXCEPT', 'FILTER', 'DISTINCT', 'TOP', 'LIMIT', 'OFFSET',
+    'FETCH', 'ORDER', 'BY', 'PARTITION', 'WINDOW', 'CAST', 'TRY_CAST',
+]);
+
+/** Keywords that can be edited inside an aggregate function call's `ORDER BY` tail. */
+const AGGREGATE_ORDER_TAIL_WORDS = new Set<string>(['ORDER', 'ASC', 'DESC', 'NULLS']);
+
+/** Whether `tokens[open]` opens a scalar `(SELECT … FOR JSON|XML …)` subquery. */
+function isScalarForJsonSubqueryOpen(tokens: SQLLexToken[], open: number): boolean {
+    if (!IsKeyword(tokens[open + 1], 'SELECT')) return false;
+    const before = tokens[open - 1];
+    if (before?.Kind === 'word' && NON_SCALAR_SUBQUERY_PREDECESSORS.has(before.Text.toUpperCase())) return false;
+    const close = matchingCloseIndex(tokens, open);
+    if (close === -1) return false;
+    const innerDepth = tokens[open].Depth + 1;
+    for (let i = close - 2; i > open; i--) {
+        if (tokens[i].Depth === innerDepth && IsKeyword(tokens[i], 'FOR')
+            && (IsKeyword(tokens[i + 1], 'JSON') || IsKeyword(tokens[i + 1], 'XML'))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Whether `tokens[close]` closes a scalar `(SELECT … FOR JSON|XML …)` subquery. */
+function isScalarForJsonSubqueryClose(tokens: SQLLexToken[], close: number): boolean {
+    const open = matchingOpenIndex(tokens, close);
+    return open !== -1 && isScalarForJsonSubqueryOpen(tokens, open);
+}
+
+/** Whether `tokens[open]` opens a function call (not a window, subquery or clause parenthesis). */
+function isFunctionCallOpen(tokens: SQLLexToken[], open: number): boolean {
+    const callee = tokens[open - 1];
+    if (!callee || (callee.Kind !== 'word' && callee.Kind !== 'identifier')) return false;
+    return !(callee.Kind === 'word' && NON_FUNCTION_CALL_KEYWORDS.has(callee.Text.toUpperCase()));
+}
+
+/**
+ * The index of `ORDER` in `fn(args ORDER BY …)` opened at `tokens[open]`, or -1 when `tokens[open]`
+ * has no top-level `ORDER BY` after at least one argument.
+ */
+function findAggregateOrderByIndex(tokens: SQLLexToken[], open: number): number {
+    if (IsKeyword(tokens[open + 1], 'SELECT') || IsKeyword(tokens[open + 1], 'WITH')) return -1;
+    const close = matchingCloseIndex(tokens, open);
+    if (close === -1) return -1;
+    const argDepth = tokens[open].Depth + 1;
+    for (let i = open + 2; i < close - 1; i++) {
+        if (tokens[i].Depth === argDepth && IsKeyword(tokens[i], 'ORDER') && IsKeyword(tokens[i + 1], 'BY')) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/** Whether `tokens[k]` immediately starts a sort item (right after `BY` or `,`). */
+function isStartOfOrderItem(tokens: SQLLexToken[], k: number): boolean {
+    const prev = tokens[k - 1];
+    return prev?.Kind === 'comma' || IsKeyword(prev, 'BY');
+}
+
+/**
+ * The edit for `ORDER BY` or its trailing `ASC`/`DESC`/`NULLS FIRST|LAST` inside a PostgreSQL
+ * aggregate call (`json_agg(x ORDER BY y DESC)` → `json_agg(x , y )`).
+ */
+function aggregateOrderByEdit(tokens: SQLLexToken[], k: number, upper: string): TokenEdit | null {
+    if (!AGGREGATE_ORDER_TAIL_WORDS.has(upper)) return null;
+    const open = enclosingOpenIndex(tokens, k);
+    if (open === -1 || !isFunctionCallOpen(tokens, open)) return null;
+    const orderIdx = findAggregateOrderByIndex(tokens, open);
+    if (orderIdx === -1) return null;
+    if (k === orderIdx) return { From: k, To: k + 1, Text: ',' };
+    if (k <= orderIdx + 1 || isStartOfOrderItem(tokens, k)) return null;
+    const next = tokens[k + 1];
+    if (upper === 'ASC' || upper === 'DESC') {
+        const endsItem = next?.Kind === 'comma' || next?.Kind === 'close' || IsKeyword(next, 'NULLS');
+        return endsItem ? { From: k, To: k, Text: '' } : null;
+    }
+    if (upper === 'NULLS' && (IsKeyword(next, 'FIRST') || IsKeyword(next, 'LAST'))) {
+        const after = tokens[k + 2];
+        return after?.Kind === 'comma' || after?.Kind === 'close' ? { From: k, To: k + 1, Text: '' } : null;
+    }
+    return null;
+}
+
+/**
+ * The edit for PostgreSQL `AT`: drops `AT TIME ZONE '<literal>'` (preserving non-literal zone
+ * expressions), leaves `AT LOCAL` alone, and double-quotes bare `at` identifiers (e.g. table
+ * alias `at."ID"`) so the grammar does not reserve them for `AT TIME ZONE`.
+ */
+function postgresAtKeywordEdit(tokens: SQLLexToken[], k: number, upper: string): TokenEdit | null {
+    if (upper !== 'AT') return null;
+    if (IsKeyword(tokens[k + 1], 'TIME') && IsKeyword(tokens[k + 2], 'ZONE')) {
+        return tokens[k + 3]?.Kind === 'string' ? { From: k, To: k + 3, Text: '' } : null;
+    }
+    if (IsKeyword(tokens[k + 1], 'LOCAL')) return null;
+    return { From: k, To: k, Text: `"${tokens[k].Text.toLowerCase()}"` };
 }
 
 /** The index of the `close` token that ends the parenthesis opened at `tokens[open]`, or -1. */

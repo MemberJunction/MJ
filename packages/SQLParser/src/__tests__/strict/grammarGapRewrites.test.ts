@@ -202,6 +202,79 @@ describe('RewriteGrammarGaps — PostgreSQL window clauses', () => {
     });
 });
 
+describe('RewriteGrammarGaps — TransactSQL FOR JSON / FOR XML scalar subqueries', () => {
+    it('wraps a multi-column FOR JSON PATH scalar subquery in CASE WHEN EXISTS (…) THEN NULL END', () => {
+        expect(RewriteGrammarGaps('SELECT (SELECT ar.ID, ar.Status FROM t ar ORDER BY ar.ID DESC FOR JSON PATH) AS J FROM u', ss))
+            .toBe('SELECT CASE WHEN EXISTS (SELECT ar.ID, ar.Status FROM t ar ORDER BY ar.ID DESC FOR JSON PATH) THEN NULL END AS J FROM u');
+    });
+
+    it('wraps FOR XML PATH and nested/argument-wrapped FOR JSON subqueries', () => {
+        expect(RewriteGrammarGaps("SELECT ISNULL((SELECT a, b FROM t FOR JSON PATH), '[]'), (SELECT c, d FROM v FOR XML PATH('')) FROM u", ss))
+            .toBe("SELECT ISNULL(CASE WHEN EXISTS (SELECT a, b FROM t FOR JSON PATH) THEN NULL END, '[]'), CASE WHEN EXISTS (SELECT c, d FROM v FOR XML PATH('')) THEN NULL END FROM u");
+    });
+
+    it.each([
+        ['an EXISTS subquery', 'SELECT 1 FROM u WHERE EXISTS (SELECT a, b FROM t FOR JSON PATH)'],
+        ['a plain scalar subquery without FOR JSON/XML', 'SELECT (SELECT MAX(a) FROM t) FROM u'],
+        ['the words inside a string literal', "SELECT '(SELECT a, b FROM t FOR JSON PATH)' FROM u"],
+    ])('leaves %s alone', (_case, sql) => {
+        expect(RewriteGrammarGaps(sql, ss)).toBe(sql);
+    });
+});
+
+describe('RewriteGrammarGaps — PostgreSQL aggregate ORDER BY', () => {
+    it('turns an aggregate call ORDER BY into extra arguments and drops direction/nulls keywords', () => {
+        expect(
+            RewriteGrammarGaps(
+                'SELECT json_agg(json_build_object(\'ID\', ar."ID") ORDER BY CASE WHEN ar."ParentRunID" IS NULL THEN 0 ELSE 1 END ASC, ar."__mj_CreatedAt" DESC NULLS LAST)::text FROM t ar',
+                pg,
+            ),
+        ).toBe(
+            'SELECT json_agg(json_build_object(\'ID\', ar."ID") , CASE WHEN ar."ParentRunID" IS NULL THEN 0 ELSE 1 END , ar."__mj_CreatedAt"  )::text FROM t ar',
+        );
+    });
+
+    it('keeps a sort column named desc while dropping a trailing DESC keyword', () => {
+        expect(RewriteGrammarGaps('SELECT string_agg(a, \',\' ORDER BY desc DESC) FROM t', pg))
+            .toBe('SELECT string_agg(a, \',\' , desc ) FROM t');
+    });
+
+    it('preserves ORDER BY inside a nested subquery argument', () => {
+        expect(RewriteGrammarGaps('SELECT json_agg((SELECT MAX(x) FROM u ORDER BY 1)) FROM t', pg))
+            .toBe('SELECT json_agg((SELECT MAX(x) FROM u ORDER BY 1)) FROM t');
+    });
+
+    it.each([
+        ['WITHIN GROUP (ORDER BY …)', 'SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY x DESC) FROM t'],
+        ['OVER (ORDER BY …)', 'SELECT ROW_NUMBER() OVER (ORDER BY x DESC) FROM t'],
+        ['a subquery ORDER BY', 'SELECT (SELECT x FROM u ORDER BY x DESC) FROM t'],
+    ])('leaves %s alone', (_case, sql) => {
+        expect(RewriteGrammarGaps(sql, pg)).toBe(sql);
+    });
+});
+
+describe('RewriteGrammarGaps — PostgreSQL AT keyword', () => {
+    it('quotes bare at identifiers in lowercase and drops AT TIME ZONE string literals', () => {
+        expect(
+            RewriteGrammarGaps(
+                'SELECT at."ID", AT."Name", date_trunc(\'day\', CAST(x AS TIMESTAMPTZ) AT TIME ZONE \'UTC\') AT TIME ZONE \'UTC\' FROM t at',
+                pg,
+            ),
+        ).toBe(
+            'SELECT "at"."ID", "at"."Name", date_trunc(\'day\', CAST(x AS TIMESTAMPTZ) )  FROM t "at"',
+        );
+    });
+
+    it.each([
+        ['AT TIME ZONE with a non-literal expression', 'SELECT x AT TIME ZONE (SELECT tz FROM t) FROM u'],
+        ['AT LOCAL', 'SELECT x AT LOCAL FROM u'],
+        ['at on SQL Server', 'SELECT at.ID FROM t at'],
+    ])('leaves %s alone', (_case, sql) => {
+        const dialect = _case.includes('SQL Server') ? ss : pg;
+        expect(RewriteGrammarGaps(sql, dialect)).toBe(sql);
+    });
+});
+
 describe('RewriteGrammarGaps — dialects', () => {
     it('returns the text unchanged for a dialect whose grammar reads both forms', () => {
         const sql = "SELECT a FROM t EXCEPT SELECT a FROM u";
