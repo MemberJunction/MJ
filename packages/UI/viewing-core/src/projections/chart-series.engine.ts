@@ -1,4 +1,5 @@
 import { EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
+import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 
 /** Supported chart visualizations in {@link ChartSeriesEngine}. */
 export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'donut' | 'scatter';
@@ -49,7 +50,7 @@ export interface ChartScatterPoint {
   X: number;
   Y: number;
   Series: string;
-  Record: Record<string, unknown>;
+  Record: ViewingRecord;
 }
 
 /**
@@ -88,7 +89,7 @@ export class ChartSeriesEngine {
    * Builds a {@link ChartProjection} over `records`.
    */
   public static Build(
-    records: readonly Record<string, unknown>[],
+    records: readonly ViewingRecord[],
     config: ChartSeriesConfig,
     entityInfo?: EntityInfo | null,
     user?: UserInfo | null
@@ -234,7 +235,7 @@ export class ChartSeriesEngine {
   }
 
   private static buildScatter(
-    records: readonly Record<string, unknown>[],
+    records: readonly ViewingRecord[],
     config: ChartSeriesConfig
   ): ChartProjection {
     const points: ChartScatterPoint[] = [];
@@ -274,20 +275,20 @@ export class ChartSeriesEngine {
     }
   }
 
-  private static toFiniteNumber(raw: unknown): number | null {
+  private static toFiniteNumber(raw: ViewingFieldValue): number | null {
     if (raw === null || raw === undefined || raw === '') return null;
     const num = typeof raw === 'number' ? raw : Number(raw);
     return Number.isFinite(num) ? num : null;
   }
 
-  private static formatSimpleLabel(value: unknown, blank: string): string {
+  private static formatSimpleLabel(value: ViewingFieldValue, blank: string): string {
     if (value === null || value === undefined) return blank;
     const str = String(value).trim();
     return str.length > 0 ? str : blank;
   }
 
   private static formatCategory(
-    raw: unknown,
+    raw: ViewingFieldValue,
     bucket: ChartDateBucket | undefined,
     dateOnly: boolean
   ): string {

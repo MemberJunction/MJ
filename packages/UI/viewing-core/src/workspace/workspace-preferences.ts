@@ -1,4 +1,5 @@
 import { UserInfoEngine } from '@memberjunction/core-entities';
+import type { ViewingFieldValue } from '../types/view-metadata.types.js';
 
 /** User setting key for Data Explorer & View Workspace layout and density preferences. */
 export const DATA_EXPLORER_LAYOUT_PREFS_KEY = 'mj.dataExplorer.layout.v1';
@@ -60,26 +61,26 @@ const VALID_DENSITIES: readonly GridDensityMode[] = ['compact', 'comfortable', '
 let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingSerializedPrefs: string | null = null;
 
-function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+function clampNumber(value: ViewingFieldValue, fallback: number, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return fallback;
   }
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-function isGridDensityMode(value: unknown): value is GridDensityMode {
+function isGridDensityMode(value: ViewingFieldValue): value is GridDensityMode {
   return typeof value === 'string' && VALID_DENSITIES.includes(value as GridDensityMode);
 }
 
 /**
  * Normalizes untrusted JSON into bounded `DataExplorerLayoutPrefsV1` bounds.
  */
-export function NormalizeDataExplorerLayoutPrefs(raw: unknown): DataExplorerLayoutPrefsV1 {
+export function NormalizeDataExplorerLayoutPrefs(raw: ViewingFieldValue): DataExplorerLayoutPrefsV1 {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
     return { ...DEFAULT_DATA_EXPLORER_LAYOUT_PREFS };
   }
 
-  const record = raw as Partial<Record<keyof DataExplorerLayoutPrefsV1, unknown>>;
+  const record = raw as Partial<Record<keyof DataExplorerLayoutPrefsV1, ViewingFieldValue>>;
   return {
     version: 1,
     navWidth: clampNumber(
@@ -140,7 +141,7 @@ export function WriteDataExplorerLayoutPrefsDebounced(
     layoutSaveTimer = null;
     pendingSerializedPrefs = null;
     if (payload !== null) {
-      void UserInfoEngine.Instance.SetSetting(DATA_EXPLORER_LAYOUT_PREFS_KEY, payload).catch((err: unknown) => {
+      void UserInfoEngine.Instance.SetSetting(DATA_EXPLORER_LAYOUT_PREFS_KEY, payload).catch((err: ViewingFieldValue) => {
         console.warn('Failed to persist Data Explorer layout preferences:', err);
       });
     }

@@ -10,6 +10,7 @@ import {
   UserInfo,
 } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
+import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 
 /**
  * Maximum number of records submitted inside a single `TransactionGroup` bulk edit batch.
@@ -60,10 +61,10 @@ export interface InlineCellSaveParams {
   user: UserInfo; // case-violation-ok-legacy-back-compat: public input object literal shape
   provider?: GridMutationProvider | null; // case-violation-ok-legacy-back-compat: public input object literal shape
   eligibilityCache?: EntityFieldEditEligibilityCache | null; // case-violation-ok-legacy-back-compat: public input object literal shape
-  rowSnapshot: Record<string, unknown>; // case-violation-ok-legacy-back-compat: public input object literal shape
+  rowSnapshot: ViewingRecord; // case-violation-ok-legacy-back-compat: public input object literal shape
   fieldName: string; // case-violation-ok-legacy-back-compat: public input object literal shape
-  newValue: unknown; // case-violation-ok-legacy-back-compat: public input object literal shape
-  originalValue: unknown; // case-violation-ok-legacy-back-compat: public input object literal shape
+  newValue: ViewingFieldValue; // case-violation-ok-legacy-back-compat: public input object literal shape
+  originalValue: ViewingFieldValue; // case-violation-ok-legacy-back-compat: public input object literal shape
 }
 
 /** Structured outcome returned by {@link SaveInlineCellEdit}. */
@@ -71,8 +72,8 @@ export interface InlineCellSaveResult {
   success: boolean; // case-violation-ok-legacy-back-compat: public result object literal shape
   code: 'SAVED' | 'NO_CHANGE' | 'PERMISSION_DENIED' | 'CONCURRENCY_CONFLICT' | 'SAVE_FAILED'; // case-violation-ok-legacy-back-compat: public result object literal shape
   fieldName: string; // case-violation-ok-legacy-back-compat: public result object literal shape
-  rollbackValue: unknown; // case-violation-ok-legacy-back-compat: public result object literal shape
-  updatedRowData?: Record<string, unknown>; // case-violation-ok-legacy-back-compat: public result object literal shape
+  rollbackValue: ViewingFieldValue; // case-violation-ok-legacy-back-compat: public result object literal shape
+  updatedRowData?: ViewingRecord; // case-violation-ok-legacy-back-compat: public result object literal shape
   conflictingFields?: string[]; // case-violation-ok-legacy-back-compat: public result object literal shape
   errorMessage?: string; // case-violation-ok-legacy-back-compat: public result object literal shape
 }
@@ -80,7 +81,7 @@ export interface InlineCellSaveResult {
 /** Result from reloading the latest server row after a concurrency conflict. */
 export interface ReloadLatestRowResult {
   success: boolean; // case-violation-ok-legacy-back-compat: public result object literal shape
-  rowData?: Record<string, unknown>; // case-violation-ok-legacy-back-compat: public result object literal shape
+  rowData?: ViewingRecord; // case-violation-ok-legacy-back-compat: public result object literal shape
   errorMessage?: string; // case-violation-ok-legacy-back-compat: public result object literal shape
 }
 
@@ -90,9 +91,9 @@ export interface BulkFieldEditParams {
   user: UserInfo; // case-violation-ok-legacy-back-compat: public input object literal shape
   provider?: GridMutationProvider | null; // case-violation-ok-legacy-back-compat: public input object literal shape
   eligibilityCache?: EntityFieldEditEligibilityCache | null; // case-violation-ok-legacy-back-compat: public input object literal shape
-  rows: ReadonlyArray<Record<string, unknown>>; // case-violation-ok-legacy-back-compat: public input object literal shape
+  rows: ReadonlyArray<ViewingRecord>; // case-violation-ok-legacy-back-compat: public input object literal shape
   fieldName: string; // case-violation-ok-legacy-back-compat: public input object literal shape
-  newValue: unknown; // case-violation-ok-legacy-back-compat: public input object literal shape
+  newValue: ViewingFieldValue; // case-violation-ok-legacy-back-compat: public input object literal shape
   maxBatchSize?: number; // case-violation-ok-legacy-back-compat: public input object literal shape
 }
 
@@ -371,7 +372,7 @@ export async function SaveInlineCellEdit(params: InlineCellSaveParams): Promise<
 export async function ReloadLatestEntityRow(
   entityInfo: EntityInfo,
   provider: GridMutationProvider | null | undefined,
-  rowSnapshot: Record<string, unknown>,
+  rowSnapshot: ViewingRecord,
   user: UserInfo
 ): Promise<ReloadLatestRowResult> {
   const compositeKey = CompositeKey.FromEntityRecord(entityInfo, rowSnapshot);
@@ -410,9 +411,9 @@ async function submitBulkEditBatch(
   entityInfo: EntityInfo,
   user: UserInfo,
   provider: GridMutationProvider,
-  batchRows: ReadonlyArray<Record<string, unknown>>,
+  batchRows: ReadonlyArray<ViewingRecord>,
   fieldName: string,
-  newValue: unknown
+  newValue: ViewingFieldValue
 ): Promise<{ success: boolean; errorMessage?: string }> {
   if (typeof provider.CreateTransactionGroup !== 'function') {
     return {
@@ -568,7 +569,7 @@ export class GridEditSessionCore {
   public static ReloadLatestRow(
     entityInfo: EntityInfo,
     provider: GridMutationProvider | null | undefined,
-    rowSnapshot: Record<string, unknown>,
+    rowSnapshot: ViewingRecord,
     user: UserInfo
   ): Promise<ReloadLatestRowResult> {
     return ReloadLatestEntityRow(entityInfo, provider, rowSnapshot, user);

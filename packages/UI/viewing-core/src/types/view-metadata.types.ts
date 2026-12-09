@@ -1,4 +1,16 @@
-import type { EntityInfo, IMetadataProvider } from '@memberjunction/core';
+import type { CompositeKey, EntityInfo, FilterDescriptor, IMetadataProvider } from '@memberjunction/core';
+
+/**
+ * Runtime field or JSON value handled by L0 viewing primitives.
+ * Derived from `FilterDescriptor['value']` for structural parity with `@memberjunction/core`.
+ */
+export type ViewingFieldValue = FilterDescriptor['value'];
+
+/**
+ * Plain entity data row keyed by field name (`ResultType: 'simple'` or `BaseEntity.GetAll()` snapshot).
+ * Derived from `CompositeKey.FromEntityRecord` for zero-cast compatibility with `@memberjunction/core`.
+ */
+export type ViewingRecord = Parameters<typeof CompositeKey.FromEntityRecord>[1];
 
 /**
  * Column pinning side for tabular view layouts.

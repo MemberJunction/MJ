@@ -1,4 +1,5 @@
 import type { EntityInfo, UserInfo } from '@memberjunction/core';
+import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 
 /** Aggregation functions supported by {@link PivotAggregatorEngine}. */
 export type PivotAggregateOp = 'sum' | 'avg' | 'count' | 'count_distinct' | 'min' | 'max';
@@ -88,7 +89,7 @@ export class PivotAggregatorEngine {
    * Builds a {@link PivotTableProjection} over `records`.
    */
   public static Build(
-    records: readonly Record<string, unknown>[],
+    records: readonly ViewingRecord[],
     config: PivotConfig,
     entityInfo?: EntityInfo | null,
     user?: UserInfo | null
@@ -220,7 +221,7 @@ export class PivotAggregatorEngine {
     return metric.Label?.trim() || `${metric.Op.toUpperCase()}(${metric.Field})`;
   }
 
-  private static formatDimension(value: unknown, blankLabel: string): string {
+  private static formatDimension(value: ViewingFieldValue, blankLabel: string): string {
     if (value === null || value === undefined) return blankLabel;
     if (value instanceof Date) return value.toISOString();
     const str = String(value).trim();
@@ -238,7 +239,7 @@ export class PivotAggregatorEngine {
     }));
   }
 
-  private static pushObservation(acc: MetricAccumulator, raw: unknown): void {
+  private static pushObservation(acc: MetricAccumulator, raw: ViewingFieldValue): void {
     acc.Count++;
     if (raw !== null && raw !== undefined && raw !== '') {
       acc.DistinctValues.add(raw instanceof Date ? raw.toISOString() : String(raw));

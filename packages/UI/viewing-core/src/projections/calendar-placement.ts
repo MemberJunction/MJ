@@ -1,4 +1,5 @@
 import { EntityFieldInfo, EntityFieldTSType, EntityInfo, IsDateOnlySQLType } from '@memberjunction/core';
+import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 
 /**
  * Calendar view type — placement logic.
@@ -40,7 +41,7 @@ export interface CalendarField {
 /** A record resolved to the days it covers. */
 export interface CalendarItem {
   /** The raw row, emitted as-is on select/open. */
-  Record: Record<string, unknown>;
+  Record: ViewingRecord;
   /** The start: an instant, or local midnight of the stored day for a date-only field. */
   Start: Date;
   /** Local midnight of the first day the item sits on. */
@@ -79,7 +80,7 @@ export function DayKey(date: Date): number {
  * `yyyy-mm-dd` string); its UTC calendar day becomes local midnight. Returns `null` for empty
  * or invalid values.
  */
-export function ToCalendarDate(value: unknown, dateOnly: boolean): Date | null {
+export function ToCalendarDate(value: ViewingFieldValue, dateOnly: boolean): Date | null {
   if (value == null || value === '') {
     return null;
   }
@@ -139,7 +140,7 @@ export function ResolveCalendarFields(
  * Places one record. Returns `null` when it has no valid start.
  */
 export function BuildCalendarItem(
-  record: Record<string, unknown>,
+  record: ViewingRecord,
   start: CalendarField,
   end: CalendarField | null
 ): CalendarItem | null {
@@ -164,7 +165,7 @@ export function BuildCalendarItem(
 
 /** Places every record that has a valid start; records without one are omitted. */
 export function BuildCalendarItems(
-  records: Record<string, unknown>[],
+  records: ViewingRecord[],
   start: CalendarField | null,
   end: CalendarField | null
 ): CalendarItem[] {

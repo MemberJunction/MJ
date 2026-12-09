@@ -7,6 +7,7 @@ import type {
   ViewGridState,
 } from '@memberjunction/core-entities';
 import type { ExtendedCompositeFilterDescriptor } from '../filters/filter-pill.adapter.js';
+import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 
 /**
  * Immutable snapshot of baseline (saved) vs draft (unpersisted) state for a viewing workspace session.
@@ -334,7 +335,7 @@ function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
-function canonicalJson(value: unknown): string {
+function canonicalJson(value: ViewingFieldValue): string {
   if (value === null || value === undefined) {
     return 'null';
   }
@@ -343,7 +344,7 @@ function canonicalJson(value: unknown): string {
     return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
   }
   if (typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>)
+    const entries = Object.entries(value as ViewingRecord)
       .filter(([, v]) => v !== undefined)
       .sort(([a], [b]) => a.localeCompare(b));
     return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;

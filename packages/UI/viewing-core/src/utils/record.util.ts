@@ -6,6 +6,7 @@ import {
   IMetadataProvider,
 } from '@memberjunction/core';
 import type { ViewGridState } from '@memberjunction/core-entities';
+import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 
 /** Maximum number of fallback columns selected when an entity has no `DefaultInView` fields. */
 const DEFAULT_FALLBACK_FIELD_LIMIT = 10; // UX: bounds initial auto-generated table width when DefaultInView is unconfigured
@@ -16,12 +17,12 @@ const DEFAULT_FALLBACK_MAX_TEXT_LENGTH = 500; // UX: excludes long-text columns 
  * Build a `CompositeKey` from a plain record using `EntityInfo` primary key fields.
  * Works with both plain objects (`ResultType: 'simple'`) and `BaseEntity` instances.
  */
-export function BuildCompositeKey(record: Record<string, unknown>, entityInfo: EntityInfo): CompositeKey {
+export function BuildCompositeKey(record: ViewingRecord, entityInfo: EntityInfo): CompositeKey {
   return CompositeKey.FromEntityRecord(entityInfo, record);
 }
 
 /** @deprecated Use {@link BuildCompositeKey}. */
-export function buildCompositeKey(record: Record<string, unknown>, entityInfo: EntityInfo): CompositeKey {
+export function buildCompositeKey(record: ViewingRecord, entityInfo: EntityInfo): CompositeKey {
   return BuildCompositeKey(record, entityInfo);
 }
 
@@ -29,12 +30,12 @@ export function buildCompositeKey(record: Record<string, unknown>, entityInfo: E
  * Build a PK concatenated string matching `CompositeKey.ToConcatenatedString()` format.
  * Used as a stable row identifier for selection, tracking, and map keys.
  */
-export function BuildPkString(record: Record<string, unknown>, entityInfo: EntityInfo): string {
+export function BuildPkString(record: ViewingRecord, entityInfo: EntityInfo): string {
   return BuildCompositeKey(record, entityInfo).ToConcatenatedString();
 }
 
 /** @deprecated Use {@link BuildPkString}. */
-export function buildPkString(record: Record<string, unknown>, entityInfo: EntityInfo): string {
+export function buildPkString(record: ViewingRecord, entityInfo: EntityInfo): string {
   return BuildPkString(record, entityInfo);
 }
 
@@ -42,7 +43,7 @@ export function buildPkString(record: Record<string, unknown>, entityInfo: Entit
  * Returns the record's primary-key string, or `null` when the record does not carry a complete key.
  * Prevents `"ID|undefined"` collisions when rows omit PK columns.
  */
-export function BuildUsablePkString(record: Record<string, unknown>, entityInfo: EntityInfo): string | null {
+export function BuildUsablePkString(record: ViewingRecord, entityInfo: EntityInfo): string | null {
   const key = BuildCompositeKey(record, entityInfo);
   if (key.KeyValuePairs.length === 0) {
     return null;
@@ -182,7 +183,7 @@ export function computeFieldsList(
  * on a plain record or `BaseEntity`-like map. Strictly relies on `field.EntityIDFieldName`.
  */
 export function ResolvePolymorphicTargetEntity(
-  record: Record<string, unknown>,
+  record: ViewingRecord,
   field: EntityFieldInfo,
   provider: IMetadataProvider | null | undefined
 ): EntityInfo | undefined {
@@ -199,7 +200,7 @@ export function ResolvePolymorphicTargetEntity(
  * Builds a `CompositeKey` for a polymorphic `RecordID` value against `targetEntity`.
  */
 export function BuildPolymorphicCompositeKey(
-  rawRecordId: unknown,
+  rawRecordId: ViewingFieldValue,
   targetEntity: EntityInfo
 ): CompositeKey | null {
   if (rawRecordId == null) return null;
@@ -220,7 +221,7 @@ export function PolymorphicCacheKey(entityName: string, key: CompositeKey): stri
  * across a page of records using a single `provider.GetEntityRecordNames(...)` call.
  */
 export async function BatchResolvePolymorphicRecordNames(
-  records: readonly Record<string, unknown>[],
+  records: readonly ViewingRecord[],
   entityInfo: EntityInfo | null | undefined,
   provider: IMetadataProvider | null | undefined,
   existingCache?: Map<string, string>

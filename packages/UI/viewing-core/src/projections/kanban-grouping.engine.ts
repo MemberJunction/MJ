@@ -1,4 +1,5 @@
 import { EntityFieldInfo, EntityFieldValueListType, EntityInfo, UserInfo } from '@memberjunction/core';
+import type { ViewingRecord } from '../types/view-metadata.types.js';
 
 /** Sentinel bucket key used for records missing a group-by value. */
 export const KANBAN_UNASSIGNED_KEY = '__unassigned__';
@@ -32,7 +33,7 @@ export interface KanbanColumn {
   /** Display label for the column header. */
   Label: string;
   /** Records assigned to this column. */
-  Records: Record<string, unknown>[];
+  Records: ViewingRecord[];
   /** Total records in this column. */
   Count: number;
   /** Configured WIP ceiling, if any. */
@@ -91,7 +92,7 @@ export class KanbanGroupingEngine {
    * Groups `records` into ordered {@link KanbanColumn}s according to `config`.
    */
   public static Group(
-    records: readonly Record<string, unknown>[],
+    records: readonly ViewingRecord[],
     config: KanbanConfig,
     entityInfo?: EntityInfo | null,
     user?: UserInfo | null
@@ -122,13 +123,13 @@ export class KanbanGroupingEngine {
     const canonicalField = fieldInfo?.Name ?? groupFieldName;
 
     const columnOrder = this.buildInitialColumnOrder(config, fieldInfo);
-    const buckets = new Map<string, Record<string, unknown>[]>();
+    const buckets = new Map<string, ViewingRecord[]>();
     for (const key of columnOrder) {
       buckets.set(key, []);
     }
 
     const includeUnassigned = config.IncludeUnassignedColumn !== false;
-    const unassignedRecords: Record<string, unknown>[] = [];
+    const unassignedRecords: ViewingRecord[] = [];
     let totalPlaced = 0;
 
     for (const record of records) {
@@ -250,10 +251,10 @@ export class KanbanGroupingEngine {
   }
 
   private static sortRecords(
-    records: Record<string, unknown>[],
+    records: ViewingRecord[],
     sortField?: string,
     direction: 'asc' | 'desc' = 'asc'
-  ): Record<string, unknown>[] {
+  ): ViewingRecord[] {
     if (!sortField || records.length <= 1) {
       return [...records];
     }

@@ -3,6 +3,7 @@ import type {
   MJUserViewEntity_IColumnFormat as ColumnFormat,
   MJUserViewEntity_IColumnTextStyle as ColumnTextStyle,
 } from '@memberjunction/core-entities';
+import type { ViewingFieldValue } from '../types/view-metadata.types.js';
 
 /** Default truncation threshold for plain text display values in detail panels. */
 const DEFAULT_TEXT_TRUNCATE_LENGTH = 100; // UX: bounds multi-paragraph values inside compact detail rows
@@ -34,7 +35,7 @@ export class FieldFormatterCore {
    * Greenwich do not see the previous calendar day.
    */
   public static FormatDefaultDate(
-    value: unknown,
+    value: ViewingFieldValue,
     field: Pick<EntityFieldInfo, 'Type'>,
     friendlyDates: boolean = false
   ): string {
@@ -52,7 +53,7 @@ export class FieldFormatterCore {
    * Formats a field value for read-only display (record detail panels, cards, summary tooltips).
    */
   public static FormatDisplayValue(
-    value: unknown,
+    value: ViewingFieldValue,
     field: Pick<EntityFieldInfo, 'Name' | 'Type' | 'IsPrimaryKey'>,
     options?: FieldDisplayFormatOptions
   ): string {
@@ -90,7 +91,7 @@ export class FieldFormatterCore {
   /**
    * Formats numeric metrics compactly for summary cards (`1.5M`, `12.3K`, or currency/locale integer).
    */
-  public static FormatCompactNumber(value: unknown, fieldName: string): string {
+  public static FormatCompactNumber(value: ViewingFieldValue, fieldName: string): string {
     if (value === null || value === undefined) return '-';
     const num = Number(value);
     if (Number.isNaN(num)) return String(value);
@@ -106,7 +107,7 @@ export class FieldFormatterCore {
    * Formats a value using an explicit `ColumnFormat` rule from `UserView.GridState`.
    */
   public static FormatWithCustomFormat(
-    value: unknown,
+    value: ViewingFieldValue,
     format: ColumnFormat,
     field: Pick<EntityFieldInfo, 'Type'>
   ): string {
@@ -132,7 +133,7 @@ export class FieldFormatterCore {
   /**
    * Formats a number with explicit decimals and thousands separator settings.
    */
-  public static FormatCustomNumber(value: unknown, format: ColumnFormat): string {
+  public static FormatCustomNumber(value: ViewingFieldValue, format: ColumnFormat): string {
     const num = Number(value);
     if (Number.isNaN(num)) return String(value);
     const options: Intl.NumberFormatOptions = {
@@ -146,7 +147,7 @@ export class FieldFormatterCore {
   /**
    * Formats a currency number with `currencyCode` (default `'USD'`) and decimals (default `2`).
    */
-  public static FormatCustomCurrency(value: unknown, format: ColumnFormat): string {
+  public static FormatCustomCurrency(value: ViewingFieldValue, format: ColumnFormat): string {
     const num = Number(value);
     if (Number.isNaN(num)) return String(value);
     const options: Intl.NumberFormatOptions = {
@@ -161,7 +162,7 @@ export class FieldFormatterCore {
   /**
    * Formats a percentage value (expects `0..100` scale, dividing by `100` for `Intl.NumberFormat`).
    */
-  public static FormatCustomPercent(value: unknown, format: ColumnFormat): string {
+  public static FormatCustomPercent(value: ViewingFieldValue, format: ColumnFormat): string {
     const num = Number(value);
     if (Number.isNaN(num)) return String(value);
     const options: Intl.NumberFormatOptions = {
@@ -176,7 +177,7 @@ export class FieldFormatterCore {
    * Formats a date or datetime under `ColumnFormat`, pinning SQL `date` columns to UTC calendar day.
    */
   public static FormatCustomDate(
-    value: unknown,
+    value: ViewingFieldValue,
     format: ColumnFormat,
     dateOnly: boolean
   ): string {

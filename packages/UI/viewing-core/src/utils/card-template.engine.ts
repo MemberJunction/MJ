@@ -1,5 +1,5 @@
 import type { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
-import type { CardDisplayField, CardFieldType, CardTemplate } from '../types/view-metadata.types.js';
+import type { CardDisplayField, CardFieldType, CardTemplate, ViewingRecord } from '../types/view-metadata.types.js';
 
 /** Maximum number of secondary display fields shown inside an auto-generated card. */
 const MAX_CARD_DISPLAY_FIELDS = 4; // UX density: keeps record cards scannable at standard grid heights
@@ -66,9 +66,9 @@ export class CardTemplateEngine {
    * Joins all `template.titleFields` values on `record` with spaces.
    */
   public static GetCombinedTitle(
-    record: Record<string, unknown>,
+    record: ViewingRecord,
     template: CardTemplate | null | undefined,
-    resolveFieldValue?: (rec: Record<string, unknown>, fieldName: string) => string
+    resolveFieldValue?: (rec: ViewingRecord, fieldName: string) => string
   ): string {
     if (!template?.titleFields?.length) return '';
     const parts = template.titleFields

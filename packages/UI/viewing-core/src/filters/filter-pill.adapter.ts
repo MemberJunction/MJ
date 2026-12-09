@@ -1,6 +1,5 @@
 import {
   EntityInfo,
-  IsCompositeFilter,
   IsSimpleFilter,
   ParseFilterField,
   UserInfo,
@@ -9,6 +8,7 @@ import {
   type FilterLogic,
   type FilterOperator,
 } from '@memberjunction/core';
+import type { ViewingFieldValue } from '../types/view-metadata.types.js';
 
 /** Short ID prefix length shown when a list name cannot be resolved. */
 const LIST_SHORT_ID_LENGTH = 8; // UX: compact UUID prefix fallback (#xxxxxxxx) for unresolved list names
@@ -110,7 +110,7 @@ export interface FilterPill {
   /** Comparison operator (when `Kind === 'field'`). */
   Operator?: FilterOperator;
   /** Raw filter value (when `Kind === 'field'`). */
-  Value?: unknown;
+  Value?: ViewingFieldValue;
   /** Group logic (when `Kind === 'group'`). */
   Logic?: FilterLogic;
   /** Quantifier (when `Kind === 'related' | 'list'`). */
@@ -142,7 +142,7 @@ export interface FilterPillAdapterOptions {
 }
 
 /** Type guard for PR #7481 {@link RelativeDateValue}. */
-export function IsRelativeDateValue(value: unknown): value is RelativeDateValue {
+export function IsRelativeDateValue(value: ViewingFieldValue): value is RelativeDateValue {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
@@ -156,7 +156,7 @@ export function IsRelativeDateValue(value: unknown): value is RelativeDateValue 
 }
 
 /** Type guard for PR #7481 {@link RelatedFilterDescriptor}. */
-export function IsRelatedFilterDescriptor(node: unknown): node is RelatedFilterDescriptor {
+export function IsRelatedFilterDescriptor(node: ViewingFieldValue): node is RelatedFilterDescriptor {
   if (!node || typeof node !== 'object' || Array.isArray(node)) {
     return false;
   }
@@ -172,19 +172,19 @@ export function IsRelatedFilterDescriptor(node: unknown): node is RelatedFilterD
     return false;
   }
   if (rel.kind === 'reverse') {
-    return typeof (rel as { joinField?: unknown }).joinField === 'string';
+    return 'joinField' in rel && typeof rel.joinField === 'string';
   }
   if (rel.kind === 'forward') {
-    return typeof (rel as { field?: unknown }).field === 'string';
+    return 'field' in rel && typeof rel.field === 'string';
   }
   if (rel.kind === 'polymorphic') {
-    return typeof (rel as { recordIdField?: unknown }).recordIdField === 'string';
+    return 'recordIdField' in rel && typeof rel.recordIdField === 'string';
   }
   return false;
 }
 
 /** Type guard for PR #7481 {@link ListFilterDescriptor}. */
-export function IsListFilterDescriptor(node: unknown): node is ListFilterDescriptor {
+export function IsListFilterDescriptor(node: ViewingFieldValue): node is ListFilterDescriptor {
   if (!node || typeof node !== 'object' || Array.isArray(node)) {
     return false;
   }
@@ -198,7 +198,7 @@ export function IsListFilterDescriptor(node: unknown): node is ListFilterDescrip
 }
 
 /** Type guard for composite filter group nodes (compatible with both core and extended ASTs). */
-export function IsExtendedCompositeFilter(node: unknown): node is ExtendedCompositeFilterDescriptor {
+export function IsExtendedCompositeFilter(node: ViewingFieldValue): node is ExtendedCompositeFilterDescriptor {
   if (!node || typeof node !== 'object' || Array.isArray(node)) {
     return false;
   }
@@ -241,7 +241,9 @@ export function CollectListFilterIds(
   const seen = new Set<string>();
   const ordered: string[] = [];
 
-  const visit = (node: unknown): void => {
+  const visit = (
+    node: CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | FilterAstNode | null | undefined
+  ): void => {
     if (!node || typeof node !== 'object') {
       return;
     }
@@ -523,7 +525,7 @@ export class FilterPillAdapter {
     return `${fieldLabel} ${opLabel} ${formattedValue}`.trim();
   }
 
-  private static formatFilterValue(value: unknown, operator: FilterOperator): string {
+  private static formatFilterValue(value: ViewingFieldValue, operator: FilterOperator): string {
     if (IsRelativeDateValue(value)) {
       return this.FormatRelativeDate(value);
     }
