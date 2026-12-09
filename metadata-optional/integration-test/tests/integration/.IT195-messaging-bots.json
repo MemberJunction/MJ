@@ -2,10 +2,10 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
     "Name": "IT195 - Messaging Bots Save, Package and Delete",
-    "Description": "Runs the MessagingBots remote operations against the live database: Save refuses bad values with a message for each field, Save → BuildAppPackage → Delete saves and removes the bot with its credential and raises the app version, one bot per agent, and the UI role cannot save, package or delete bots. Needs MJ_BASE_ENCRYPTION_KEY.",
+    "Description": "Runs the MessagingBots remote operations against the live database: Save refuses bad values with a message for each field, Save → BuildAppPackage → Delete saves and removes the bot with its credential and raises the app version, one bot per agent, the UI role cannot save, package or delete bots, and the Integration role can. Needs MJ_BASE_ENCRYPTION_KEY.",
     "InputDefinition": {},
     "ExpectedOutcomes": {
-      "summary": "Field checks, the Save → BuildAppPackage → Delete round trip, the one-bot-per-agent rule and the UI-role refusal all pass deterministically."
+      "summary": "Field checks, the Save → BuildAppPackage → Delete round trip, the one-bot-per-agent rule, the UI-role refusal and the Integration-role round trip all pass deterministically."
     },
     "Configuration": {
       "tier": "deterministic",

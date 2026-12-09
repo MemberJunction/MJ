@@ -126,8 +126,8 @@ export interface ITeamsPublisherDetails {
 ### Permissions
 
 `metadata/entity-permissions/` gives `MJ: Messaging Bots`:
-- **Developer:** create, read, update and delete.
-- **Integration and UI:** read only.
+- **Developer and Integration:** create, read, update and delete.
+- **UI:** read only.
 
 `MJ: Credentials` and `MJ: Application Settings` keep their current permissions: Developer and Integration have full access, and UI can read.
 

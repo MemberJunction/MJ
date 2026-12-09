@@ -253,5 +253,27 @@
       "lastModified": "2026-05-24T13:07:49.281Z",
       "checksum": "5cf4c39b2e888a17f07b52f4c22c2ddbe19cba666b86dc8c7d9cf99acd3f900e"
     }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Agent Relay",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "CanAccess": true,
+      "CanAdmin": true
+    },
+    "primaryKey": {
+      "ID": "C9A3AFB7-9975-42A6-90DA-B151A069B5E8"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Agent Relay",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "CanAccess": true,
+      "CanAdmin": true
+    },
+    "primaryKey": {
+      "ID": "D8A5A1D6-2F91-4081-B6FB-8C8C6C1EA139"
+    }
   }
 ]

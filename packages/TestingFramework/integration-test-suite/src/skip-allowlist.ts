@@ -241,6 +241,12 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
             + 'in the test process, which a lane without one does not have.'
     },
     {
+        CheckId: 'messaging-bots.MB5',
+        Gate: 'credentials',
+        Reason: 'Saves a bot whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
         CheckId: 'messaging-bots.MB-Slack',
         Gate: 'credentials',
         Reason: 'Saves a Slack app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '

@@ -19,9 +19,9 @@
       "RoleID": "@lookup:MJ: Roles.Name=Integration",
       "Type": "Allow",
       "CanRead": true,
-      "CanCreate": false,
-      "CanUpdate": false,
-      "CanDelete": false
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Messaging Bots&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"

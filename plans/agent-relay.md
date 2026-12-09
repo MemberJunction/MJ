@@ -53,6 +53,7 @@ The UI never uses "bot" or "publish" for an MJ thing. Product names of Microsoft
   - Description "Put MJ agents in Microsoft Teams and Slack."
   - Icon `fa-solid fa-tower-broadcast`.
   - `DefaultForNewUser` false.
+- Only the Developer and Integration roles can open the app. `metadata/application-roles/.application-roles.json` has one `MJ: Application Roles` record for each of them (`CanAccess` and `CanAdmin` true), the same as the AI app. Users with other roles do not see the app.
 - Nav items, in this order:
   1. **Microsoft Teams**: icon `fa-brands fa-microsoft`, driver class `AgentRelayTeamsResource`, the default item.
   2. **Slack**: icon `fa-brands fa-slack`, driver class `AgentRelaySlackResource`.

@@ -179,22 +179,28 @@ function slackAgentID(): string {
     return agent!.ID;
 }
 
+/** The check user with only the named role, so the operations check that role's entity permissions. */
+async function userWithOnlyRole(ctx: IntegrationCheckContext, roleName: string, checkLabel: string): Promise<UserInfo> {
+    const role = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string; Name: string }>(
+        { EntityName: 'MJ: Roles', ExtraFilter: `Name='${EscapeSQLString(roleName)}'`, Fields: ['ID', 'Name'], ResultType: 'simple' },
+        ctx.User,
+    );
+    Assert(role.Success && role.Results.length === 1, `${checkLabel}: the ${roleName} role exists`);
+    const slug = roleName.toLowerCase();
+    return new UserInfo(undefined, {
+        ID: ctx.User.ID,
+        Name: `${PREFIX}${slug}-user`,
+        Email: `${PREFIX}${slug}-user@example.test`,
+        Type: 'User',
+        IsActive: true,
+        UserRoles: [{ Role: roleName, RoleID: role.Results[0].ID }],
+    });
+}
+
 /** MB3: a UI-role user can read bots but cannot save, package or delete them. */
 async function checkMb3UiRoleRefused(ctx: IntegrationCheckContext): Promise<void> {
     const f = fx();
-    const uiRole = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string; Name: string }>(
-        { EntityName: 'MJ: Roles', ExtraFilter: `Name='UI'`, Fields: ['ID', 'Name'], ResultType: 'simple' },
-        ctx.User,
-    );
-    Assert(uiRole.Success && uiRole.Results.length === 1, 'MB3: the UI role exists');
-    const uiUser = new UserInfo(undefined, {
-        ID: ctx.User.ID,
-        Name: 'mj-it-mb-ui-user',
-        Email: 'mj-it-mb-ui-user@example.test',
-        Type: 'User',
-        IsActive: true,
-        UserRoles: [{ Role: 'UI', RoleID: uiRole.Results[0].ID }],
-    });
+    const uiUser = await userWithOnlyRole(ctx, 'UI', 'MB3');
     const options = { provider: ctx.Provider, user: uiUser };
     const save = await new MessagingBotsSaveOperation().Execute(
         { AgentID: f.AgentID, Name: `${PREFIX}ui`, AppID: randomUUID().toUpperCase(), TenantID: 'botframework.com', ClientSecret: TEST_SECRET },
@@ -205,6 +211,30 @@ async function checkMb3UiRoleRefused(ctx: IntegrationCheckContext): Promise<void
     AssertEqual(build.ResultCode, 'FORBIDDEN', 'MB3: BuildAppPackage is refused for the UI role');
     const remove = await new MessagingBotsDeleteOperation().Execute({ BotID: randomUUID() }, options);
     AssertEqual(remove.ResultCode, 'FORBIDDEN', 'MB3: Delete is refused for the UI role');
+}
+
+/** MB5: an Integration-role user can save, package and delete an app. */
+async function checkMb5IntegrationRoleChanges(ctx: IntegrationCheckContext): Promise<void> {
+    const f = fx();
+    const integrationUser = await userWithOnlyRole(ctx, 'Integration', 'MB5');
+    const options = { provider: ctx.Provider, user: integrationUser };
+    const saveResult = await new MessagingBotsSaveOperation().Execute(
+        { AgentID: f.AgentID, Name: `${PREFIX}integration-${Date.now()}`, AppID: randomUUID().toUpperCase(), TenantID: 'botframework.com', ClientSecret: TEST_SECRET },
+        options,
+    );
+    const unavailable = !saveResult.Success ? EncryptionUnavailableReason(saveResult.ErrorMessage ?? '') : undefined;
+    if (unavailable) {
+        SkipCheck(unavailable);
+    }
+    const saved = output(saveResult, 'MessagingBots.Save');
+    try {
+        Assert(saved.Success && !!saved.BotID, `MB5: Save must succeed for the Integration role: ${JSON.stringify(saved.Errors)}`);
+        output(await new MessagingBotsBuildAppPackageOperation().Execute({ BotID: saved.BotID! }, options), 'MessagingBots.BuildAppPackage');
+        const deleted = output(await new MessagingBotsDeleteOperation().Execute({ BotID: saved.BotID! }, options), 'MessagingBots.Delete');
+        AssertEqual(deleted.Deleted, true, 'MB5: Delete reports the delete for the Integration role');
+    } finally {
+        await deleteBotIfPresent(saved.BotID, ctx);
+    }
 }
 
 /** MB4: a second bot for the same agent is refused. */
@@ -249,10 +279,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             && !MessagingBotEngine.Instance.BotForAgent(candidate.ID, 'Teams'));
         Assert(!!agent, `${BUNDLE} Setup: no active, directly runnable agent without a Teams bot`);
         const oldValue = ApplicationSettingEngine.Instance.GetSetting(TEAMS_PUBLISHER_DETAILS_SETTING);
-        Assert(
-            await MessagingBotEngine.Instance.SaveTeamsPublisherDetails(TEST_PUBLISHER, ctx.User),
-            `${BUNDLE} Setup: could not save the Teams publisher details`,
-        );
+        const publisherSave = await MessagingBotEngine.Instance.SaveTeamsPublisherDetails(TEST_PUBLISHER, ctx.User);
+        Assert(publisherSave.Success, `${BUNDLE} Setup: could not save the Teams publisher details: ${publisherSave.ErrorMessage ?? ''}`);
         fixture = { AgentID: agent!.ID, OldPublisherValue: oldValue };
     },
     Teardown: async (ctx: IntegrationCheckContext) => {
@@ -287,6 +315,7 @@ export const MessagingBotsChecks: NamedCheck[] = [
     { Id: `${BUNDLE}.MB2`, Name: 'MB2: Save → BuildAppPackage → Delete keeps the bot and credential together', Fn: checkMb2SavePackageDelete, RequiresMutation: true },
     { Id: `${BUNDLE}.MB3`, Name: 'MB3: the UI role cannot save, package or delete bots', Fn: checkMb3UiRoleRefused, RequiresMutation: true },
     { Id: `${BUNDLE}.MB4`, Name: 'MB4: one bot per agent', Fn: checkMb4OneBotPerAgent, RequiresMutation: true },
+    { Id: `${BUNDLE}.MB5`, Name: 'MB5: the Integration role can save, package and delete apps', Fn: checkMb5IntegrationRoleChanges, RequiresMutation: true },
     { Id: `${BUNDLE}.MB-Slack`, Name: 'MB-Slack: Save → Delete keeps the Slack app and its credential together', Fn: checkMbSlackSaveDelete, RequiresMutation: true },
 ];
 
