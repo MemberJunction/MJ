@@ -73,7 +73,7 @@ const pills = FilterPillAdapter.ToPills(filterAst, {
   ResolveListName: (id) => listNameLookup.get(id),
 });
 
-const updatedAst = FilterPillAdapter.RemovePill(filterAst, pills[0].Id);
+const updatedAst = FilterPillAdapter.RemovePill(filterAst, pills[0].Path);
 ```
 
 ### Checking Inline Edit Eligibility & Saving
