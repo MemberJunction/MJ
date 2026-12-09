@@ -77,6 +77,7 @@ class NavigationPanelStub {
 /** Inert <mj-view-workspace>: the record view of the selected entity. */
 @Component({ standalone: true, selector: 'mj-view-workspace', template: '' })
 class ViewWorkspaceStub {
+  @Input() Provider: IMetadataProvider | null = null;
   @Input() Entity: EntityInfo | null = null;
   @Input() AutoSaveView = false;
   @Input() SelectedView: MJUserViewEntityExtended | null = null;
