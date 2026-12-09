@@ -128,6 +128,7 @@ import { SqlPipeExtractionFixtureChecks } from '../checks/sqlpipe-extraction-fix
 import { AgentExecutionPrimitivesChecks } from '../checks/agent-execution-primitives.checks';
 import { AgentExecutionPrimitivesLiveChecks } from '../checks/agent-execution-primitives-live.checks';
 import { AgentConsultChecks } from '../checks/agent-consult.checks';
+import { AgentRelationshipMappingChecks } from '../checks/agent-relationship-mapping.checks';
 import { AgentHandoffChecks } from '../checks/agent-handoff.checks';
 import { VideoDataSnapshotChecks } from '../checks/video-data-snapshot.checks';
 import { VideoGenerationCostChecks } from '../checks/video-generation-cost.checks';
@@ -349,6 +350,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['search-provider-trust', SearchProviderTrustChecks, 2], // SPT1 external-index hits verified, SPT2 unresolvable scope refused (IT118)
         ['search-scope-bound', SearchScopeBoundChecks, 3], // SSB1-SSB3 a scoped search is bounded by its scope's rows (IT123)
         ['agent-consult', AgentConsultChecks, 1], // AC1 deterministic sub-agent consult, escalation, request resume, open-consult reload, and resumeRunId chain (IT153)
+        ['agent-relationship-mapping', AgentRelationshipMappingChecks, 2], // RM1-RM2 a Flow parent's relationship row: whole-payload input, replace and append merge-back, starting validation (IT234)
         ['agent-handoff', AgentHandoffChecks, 6], // AH1-AH6 top-level peer-to-peer handoff, FollowHandoffs, preset precedence, continuity, refusals, and non-handoff host guard (IT125)
         ['video-data-snapshot', VideoDataSnapshotChecks, 3], // VDS1-VDS3 CaptureDataSnapshot + LoadDataSnapshotValues RLS and permission enforcement per contextUser (IT154)
         ['video-generation-cost', VideoGenerationCostChecks, 2], // VGC1-VGC2 AIVideoRunner.RunGenerateVideo server-calculated Per Second cost and driver-reported cost preservation (IT155)
@@ -479,6 +481,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'agent-prompt-cancellation': 2,
         'agent-rag-gate': 2,
         'agent-rag-search': 7,
+        'agent-relationship-mapping': 2,
         'agent-run-audience': 9,
         'agent-runner': 1,
         'agent-skills-live': 5,
@@ -826,7 +829,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(345);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(346);
     });
 });
 
