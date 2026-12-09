@@ -14,6 +14,7 @@ import {
 } from './BaseIntegrationConnector.js';
 import type {
     ExternalRecord,
+    WatermarkType,
     SourceSchemaInfo,
     SourceObjectInfo,
     SourceRelationshipInfo,
@@ -74,7 +75,9 @@ interface PaginatedFetchResult {
     NextOffset?: number;
     NextCursor?: string;
     /** Updated watermark (e.g. HTTP ETag) returned by the fetch, when applicable. */
-    NewWatermark?: string;
+    NewWatermarkValue?: string;
+    /** Watermark type to persist alongside {@link NewWatermarkValue} (e.g. `'ChangeToken'` for HTTP ETags). */
+    NewWatermarkType?: WatermarkType;
     /** The object's total as the API last stated it (`PaginationState.TotalRecords`); absent when it never said. */
     TotalRecords?: number;
 }
@@ -560,7 +563,8 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
             NextPage: result.NextPage,
             NextOffset: result.NextOffset,
             NextCursor: result.NextCursor,
-            ...(result.NewWatermark !== undefined ? { NewWatermark: result.NewWatermark } : {}),
+            ...(result.NewWatermarkValue !== undefined ? { NewWatermarkValue: result.NewWatermarkValue } : {}),
+            ...(result.NewWatermarkType !== undefined ? { NewWatermarkType: result.NewWatermarkType } : {}),
             // Carried out so the engine can check a clean scan against it (FETCH_SHORT_OF_SOURCE_TOTAL).
             // Flat endpoints only: a per-parent fetch's total counts one parent's children, not the object.
             SourceTotalRecords: result.TotalRecords,
@@ -1155,6 +1159,16 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         } catch { return null; }
     }
 
+    private readObjectConfigBoolean(obj: MJIntegrationObjectEntity, key: string): boolean | null {
+        const raw = (obj as unknown as { Configuration?: string | null }).Configuration;
+        if (!raw || typeof raw !== 'string') return null;
+        try {
+            const cfg = JSON.parse(raw) as Record<string, unknown>;
+            const v = cfg[key];
+            return typeof v === 'boolean' ? v : null;
+        } catch { return null; }
+    }
+
     /** Reads an OBJECT-valued key from an IntegrationObject's Configuration JSON as a string→string map
      *  with lowercased keys (tolerant of absent/invalid). Used for the per-var parent maps that let a
      *  MULTI-LEVEL template-var path resolve each variable to its own parent. */
@@ -1255,11 +1269,18 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
     }
 
     /**
-     * Optional SQL `ExtraFilter` applied when loading synced parent IDs for a template-variable
-     * child object (e.g. skipping closed/past events on incremental runs for hot/cold parent tiering).
+     * Optional raw SQL `ExtraFilter` applied when loading synced parent IDs from the **parent's MJ entity**
+     * on incremental runs (e.g. skipping closed/past events for hot/cold parent tiering).
+     *
+     * Because this filter runs against the local MJ parent entity via `RunView`:
+     * - Use **MJ entity column names**, not source API field names.
+     * - Write cross-database SQL valid on both **SQL Server and PostgreSQL** (avoid dialect-specific
+     *   functions like `GETDATE()`).
+     * - Skipped automatically when `ctx.IsFullSync === true` so full-sync orphan sweeps (`deleteOrphanedRecords`)
+     *   always see all parents and never delete or archive children of filtered-out parents.
      *
      * Defaults to `Configuration.parentExtraFilter` on the child `IntegrationObject` metadata when set;
-     * concrete connectors may override for dynamic filters (e.g. rolling date cutoffs).
+     * concrete connectors may override for dynamic filters (e.g. rolling ISO date cutoffs).
      */
     protected GetParentExtraFilter(
         _parentObj: MJIntegrationObjectEntity,
@@ -1271,27 +1292,26 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
 
     /**
      * True when this object uses HTTP conditional GET (`If-None-Match` → `304 Not Modified`)
-     * for change detection. Enabled when `Configuration.useETag === true` or when
-     * `IncrementalWatermarkField` is `'ETag'` (case-insensitive); connectors may also override.
+     * for change detection.
+     *
+     * Scoped strictly to **flat, non-paginated objects** (`!SupportsPagination || PaginationType === 'None'`
+     * and no `{var}` template placeholders in `APIPath`), because an object-level ETag represents a single
+     * HTTP resource rather than multi-page or per-parent fan-out endpoints.
+     *
+     * Enabled when `Configuration.useETag === true` or when `IncrementalWatermarkField` is `'ETag'`
+     * (case-insensitive); connectors may also override.
      */
     protected SupportsConditionalETag(obj: MJIntegrationObjectEntity): boolean {
+        if (obj.SupportsPagination && obj.PaginationType !== 'None') {
+            return false;
+        }
+        if (this.detectTemplateVars(obj.APIPath).length > 0) {
+            return false;
+        }
         if ((obj.IncrementalWatermarkField ?? '').trim().toLowerCase() === 'etag') {
             return true;
         }
-        const cfg = this.parseObjectConfiguration(obj);
-        return cfg?.useETag === true;
-    }
-
-    private parseObjectConfiguration(obj: MJIntegrationObjectEntity): Record<string, unknown> | null {
-        if (!obj.Configuration) return null;
-        try {
-            const parsed = JSON.parse(obj.Configuration) as unknown;
-            return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-                ? parsed as Record<string, unknown>
-                : null;
-        } catch {
-            return null;
-        }
+        return this.readObjectConfigBoolean(obj, 'useETag') === true;
     }
 
     /**
@@ -1338,7 +1358,9 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         if (filters && filters.length > 0) {
             clauses.push(...filters.map(f => `${f.column}='${String(f.value).replace(/'/g, "''")}'`));
         }
-        const parentExtra = childObj && ctx ? this.GetParentExtraFilter(parentObj, childObj, ctx)?.trim() : undefined;
+        const parentExtra = childObj && ctx && !ctx.IsFullSync
+            ? this.GetParentExtraFilter(parentObj, childObj, ctx)?.trim()
+            : undefined;
         if (parentExtra) {
             clauses.push(`(${parentExtra})`);
         }
@@ -1395,7 +1417,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
             return {
                 Records: [],
                 HasMore: false,
-                NewWatermark: ctx.WatermarkValue ?? undefined,
+                ...(ctx.WatermarkValue ? { NewWatermarkValue: ctx.WatermarkValue, NewWatermarkType: 'ChangeToken' as const } : {}),
             };
         }
 
@@ -1414,7 +1436,7 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         return {
             Records: records,
             HasMore: false,
-            ...(responseETag ? { NewWatermark: responseETag } : {}),
+            ...(responseETag ? { NewWatermarkValue: responseETag, NewWatermarkType: 'ChangeToken' as const } : {}),
         };
     }
 

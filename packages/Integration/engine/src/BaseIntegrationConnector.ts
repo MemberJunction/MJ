@@ -7,6 +7,7 @@ import type {
 } from './ActionMetadataGenerator.js';
 import type {
     ExternalRecord,
+    WatermarkType,
     DefaultFieldMapping,
     SourceSchemaInfo,
     SourceObjectInfo,
@@ -198,6 +199,13 @@ export interface FetchContext {
     IsDiscoverySample?: boolean;
     SampleTargetRecords?: number;
     DeadlineMs?: number;
+    /**
+     * True when this fetch is part of a full sync (`SyncOptions.FullSync = true`).
+     * Connectors that apply incremental scoping filters (such as hot/cold parent filtering)
+     * should skip those filters on full syncs so the engine's orphan sweep observes the
+     * complete source set and never deletes/archives children of filtered-out parents.
+     */
+    IsFullSync?: boolean;
 }
 
 /**
@@ -229,6 +237,12 @@ export interface FetchBatchResult {
     Warnings?: FetchWarning[];
     /** Updated watermark value after this batch */
     NewWatermarkValue?: string;
+    /**
+     * Watermark type to persist alongside {@link NewWatermarkValue} (defaults to `'Timestamp'` when omitted).
+     * Set to `'ChangeToken'` for opaque tokens such as HTTP ETags so the engine validates and preserves
+     * them without treating them as ISO timestamps.
+     */
+    NewWatermarkType?: WatermarkType;
     /** Next page number to pass back via FetchContext.CurrentPage on the next call (page-based pagination) */
     NextPage?: number;
     /** Next offset to pass back via FetchContext.CurrentOffset on the next call (offset-based pagination) */

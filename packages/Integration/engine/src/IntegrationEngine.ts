@@ -3130,6 +3130,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
         let hasMore = true;
         let currentWatermark = initialWatermark;
+        let currentWatermarkType: WatermarkType =
+            initialWatermark && watermark?.WatermarkType ? (watermark.WatermarkType as WatermarkType) : 'Timestamp';
         // #3085: the FETCH filter may start a little before the saved watermark so a row that
         // committed late with a lower timestamp is still picked up. Only the filter moves; the
         // value compared and persisted below is still `initialWatermark` / `currentWatermark`.
@@ -3269,6 +3271,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 RateLimitAcquire: () => this.rateLimit(config),
                 RateLimitReport: (throttledErr?: unknown) => this.reportRateOutcome(config, throttledErr),
                 MaxConcurrency: Math.max(1, this.getConfigOverrides(config).maxConcurrency ?? config.connector.MaxConcurrencyHint ?? 4),
+                IsFullSync: config.fullSync,
             };
 
             logger?.emit('sync.fetch.batch.start', {
@@ -3708,6 +3711,9 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
             if (batch.NewWatermarkValue) {
                 currentWatermark = batch.NewWatermarkValue;   // §10 — track the max seen; failures never hold it back
+                if (batch.NewWatermarkType) {
+                    currentWatermarkType = batch.NewWatermarkType;
+                }
             }
             currentPage = batch.NextPage;
             currentOffset = batch.NextOffset;
@@ -3750,7 +3756,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                     && currentWatermark && currentWatermark !== initialWatermark
                     && currentWatermark !== watermarkFloorSaved) {
                     const floor = currentWatermark;
-                    await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, floor, contextUser, 'Pull'));
+                    const floorType = currentWatermarkType;
+                    await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, floor, contextUser, 'Pull', floorType));
                     watermarkFloorSaved = floor;
                 }
             }
@@ -3873,24 +3880,32 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // watermark when building its SOQL — behavior there is unchanged,
             // but at least a watermark row exists for bookkeeping.
             let finalWatermark: string;
+            let finalWatermarkType: WatermarkType;
             if (currentWatermark) {
                 // §10 — advance to the max watermark seen, ALWAYS. Errored records are dead-lettered (logged +
                 // counted), never held against the watermark — a permanently-failing record must not freeze the
                 // stream. A full sync advances to wall-clock "now" — EXCEPT a connector whose watermark is a
-                // reliable monotonic max (MonotonicWatermark=true): for it, "now" in the source's OWN watermark
-                // format IS currentWatermark (the max seen), so advancing to that — not an ISO timestamp the
-                // connector can't compare against — lets the next incremental narrow.
+                // reliable monotonic max (MonotonicWatermark=true) or a non-timestamp token (e.g. ChangeToken
+                // for HTTP ETags): for those, preserving the source's own token instead of overwriting with an
+                // ISO timestamp lets the next incremental sync validate and reuse it.
                 const incrementalWatermark = currentWatermark;
                 // D2 clock-skew safety net: a clean full sync advances to wall-clock "now", but if the source's
                 // own max watermark is AHEAD of our clock, advancing to "now" would skip the (now, sourceMax]
                 // window on the next incremental — so never advance the watermark below the max value seen.
                 let fullSyncWatermark = new Date().toISOString();
                 if (currentWatermark > fullSyncWatermark) fullSyncWatermark = currentWatermark;
-                finalWatermark = config.fullSync && !config.connector.MonotonicWatermark ? fullSyncWatermark : incrementalWatermark;
+                if (config.fullSync && !config.connector.MonotonicWatermark && currentWatermarkType === 'Timestamp') {
+                    finalWatermark = fullSyncWatermark;
+                    finalWatermarkType = 'Timestamp';
+                } else {
+                    finalWatermark = incrementalWatermark;
+                    finalWatermarkType = currentWatermarkType;
+                }
             } else {
                 finalWatermark = new Date().toISOString();
+                finalWatermarkType = 'Timestamp';
             }
-            await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, finalWatermark, contextUser, 'Pull'));
+            await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, finalWatermark, contextUser, 'Pull', finalWatermarkType));
             result.WatermarkAfter = finalWatermark;
         } else if (isKeysetConnector && currentAfterKey) {
             // The keyset scan stopped early (cancel / fetch error / safety limit). Persist the precise
@@ -3917,7 +3932,8 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             // of the total the source stated, and one whose pages overlapped (and therefore skipped).
             // In both, records we never received can sit BELOW this value.
             const partialWatermark = currentWatermark;
-            await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, partialWatermark, contextUser, 'Pull'));
+            const partialWatermarkType = currentWatermarkType;
+            await this.runWriteForMap(entityMapID, () => this.watermarkService.Update(entityMapID, partialWatermark, contextUser, 'Pull', partialWatermarkType));
             result.WatermarkAfter = partialWatermark;
         }
 
