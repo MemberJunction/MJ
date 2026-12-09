@@ -4,12 +4,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 /*  Hoisted mocks                                                     */
 /* ------------------------------------------------------------------ */
 const mockModel = vi.hoisted(() => vi.fn());
+const mockClientConstructor = vi.hoisted(() => vi.fn());
 
 vi.mock('@lmstudio/sdk', () => {
   return {
     LMStudioClient: class MockLMStudioClient {
       llm = { model: mockModel };
-      constructor(_opts?: Record<string, unknown>) {}
+      constructor(opts?: Record<string, unknown>) {
+        mockClientConstructor(opts);
+      }
     },
   };
 });
@@ -140,6 +143,13 @@ describe('LMStudioLLM', () => {
     it('should expose client getter (alias)', () => {
       expect(llm.client).toBe(llm.LMStudioClient);
     });
+
+    it('should construct LMStudioClient lazily with an explicit default ws:// baseUrl', () => {
+      expect(mockClientConstructor).not.toHaveBeenCalled();
+      const client = llm.LMStudioClient;
+      expect(client).toBeDefined();
+      expect(mockClientConstructor).toHaveBeenCalledWith({ baseUrl: LMStudioLLM.DEFAULT_BASE_URL });
+    });
   });
 
   /* ---- SupportsStreaming ---- */
@@ -151,12 +161,13 @@ describe('LMStudioLLM', () => {
 
   /* ---- SetAdditionalSettings ---- */
   describe('SetAdditionalSettings', () => {
-    it('should reconfigure client with new baseUrl', () => {
+    it('should reconfigure client with normalized ws:// baseUrl', () => {
       const clientBefore = llm.client;
-      llm.SetAdditionalSettings({ baseUrl: 'http://custom:1234' });
-      // The client should be a new instance
+      llm.SetAdditionalSettings({ baseUrl: 'http://custom:1234/' });
+      // The client should be a new instance constructed with a ws:// baseUrl (no trailing slash)
       const clientAfter = llm.client;
       expect(clientAfter).not.toBe(clientBefore);
+      expect(mockClientConstructor).toHaveBeenLastCalledWith({ baseUrl: 'ws://custom:1234' });
     });
   });
 

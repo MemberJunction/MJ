@@ -953,9 +953,11 @@ async function checkServerAnsweredRequestClearsNothing(ctx: IntegrationCheckCont
             await assertRefused(forged, 'Only the task-graph dispatcher raises a request', 'TGS7: an Approved request server code created for a workflow step');
 
             // An answer the person gave to something else, pointed at the step afterwards. Refused.
-            // Created answered in one save, so it wakes no agent; the person's own request, so it records them.
-            elsewhere = await newRequest({ Status: 'Approved' });
-            Assert(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => elsewhere!.Save()), `TGS7: could not create the person's unrelated answer: ${elsewhere.LatestResult?.CompleteMessage ?? ''}`);
+            // Agent requests must be created in Requested status and approved after review.
+            elsewhere = await newRequest({ Status: 'Requested' });
+            Assert(await elsewhere.Save(), `TGS7: could not create the person's unrelated request: ${elsewhere.LatestResult?.CompleteMessage ?? ''}`);
+            elsewhere.Status = 'Approved';
+            Assert(await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => elsewhere!.Save()), `TGS7: could not approve the person's unrelated request: ${elsewhere.LatestResult?.CompleteMessage ?? ''}`);
             Assert(UUIDsEqual(elsewhere.ResponseByUserID ?? undefined, ctx.User.ID), "TGS7: the person's unrelated answer did not record them");
             elsewhere.OriginatingTaskID = byServer.ID;
             await assertRefused(elsewhere, 'OriginatingTaskID cannot change', "TGS7: the person's other answer, pointed at a workflow step by server code");

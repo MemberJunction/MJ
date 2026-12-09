@@ -268,6 +268,14 @@ export interface PolymorphicAttachmentFilterSpec {
     readonly AnchorTableName?: string | null;
     readonly AnchorPrimaryKeyColumn?: string;
     readonly Operation?: 'Read' | 'Update' | 'Delete' | 'Share';
+    /**
+     * Optional capability override for polymorphic link-propagation targets (Catalog, RecordGrant,
+     * and LegacyRowFilter anchored targets). Defaults to {@link Operation} (`'Read'` when omitted).
+     * Used e.g. by writable anchored Conversations/Comments (`Operation: 'Update'` on direct
+     * Conversation shares, `LinkOperation: 'Read'` on anchored target entities such as `MJ: Users`
+     * where readers with `CanRead` may post comments without needing `CanUpdate` on the target record).
+     */
+    readonly LinkOperation?: 'Read' | 'Update' | 'Delete' | 'Share';
     readonly SkipDirectGrants?: boolean;
     /** Optional create-gate mode requiring `DirectOwnerField = '{{UserID}}'` plus non-delegated `(guard cols NULL)` OR `(all guard cols NOT NULL + valid non-self delegate target)` on inserted row. */
     readonly Mode?: 'Access' | 'CreateOwnOrEditableDelegate';
@@ -1149,6 +1157,7 @@ function normalizePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpe
         AnchorTableName?: string | null;
         AnchorPrimaryKeyColumn: string;
         Operation?: 'Read' | 'Update' | 'Delete' | 'Share';
+        LinkOperation?: 'Read' | 'Update' | 'Delete' | 'Share';
         SkipDirectGrants?: boolean;
         Mode?: 'Access' | 'CreateOwnOrEditableDelegate';
         DefaultDelegateShareOwnerColumn?: string | null;
@@ -1185,6 +1194,9 @@ function normalizePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpe
             : {}),
         AnchorPrimaryKeyColumn: spec.AnchorPrimaryKeyColumn ?? 'ID',
         ...(spec.Operation && spec.Operation !== 'Read' ? { Operation: spec.Operation } : {}),
+        ...(spec.LinkOperation && spec.LinkOperation !== (spec.Operation ?? 'Read')
+            ? { LinkOperation: spec.LinkOperation }
+            : {}),
         ...(spec.SkipDirectGrants ? { SkipDirectGrants: true } : {}),
         ...(spec.Mode && spec.Mode !== 'Access' ? { Mode: spec.Mode } : {}),
         ...(spec.DefaultDelegateShareOwnerColumn && spec.DefaultDelegateShareOwnerColumn.trim().length > 0
@@ -1345,6 +1357,8 @@ function buildPolymorphicPredicateForPlatform(
     const pkExpr = qCol(platform, outerAlias, pkColName);
     const op: 'Read' | 'Update' | 'Delete' | 'Share' = spec.Operation ?? 'Read';
     const capCol = capabilityColumn(op);
+    const linkOp: 'Read' | 'Update' | 'Delete' | 'Share' = spec.LinkOperation ?? op;
+    const linkCapCol = capabilityColumn(linkOp);
     const rag = (c: string): string => qCol(platform, 'rag', c);
     const uep = (c: string): string => qCol(platform, 'uep', c);
     const ragB = (c: string): string => qCol(platform, 'rag_b', c);
@@ -1363,7 +1377,7 @@ function buildPolymorphicPredicateForPlatform(
             guardCols.length === 1
                 ? `${qCol(platform, outerAlias, guardCols[0])} IS NULL`
                 : `(${guardCols.map((c) => `${qCol(platform, outerAlias, c)} IS NULL`).join(' AND ')})`;
-        const linkBranch = buildPolymorphicLinkPropagationBranch(spec, platform, coreSchema, pkExpr, outerAlias, op, capCol);
+        const linkBranch = buildPolymorphicLinkPropagationBranch(spec, platform, coreSchema, pkExpr, outerAlias, linkOp, linkCapCol);
         const linkQualAlias = outerAlias ?? (spec.IsSelfAnchoredLink ? spec.LinkTableName.trim() : spec.AnchorTableName?.trim() || null);
         const useQualForce = Boolean(!outerAlias && (spec.IsSelfAnchoredLink || spec.AnchorTableName?.trim()));
         const targetUuidCol = qCol(platform, linkQualAlias, spec.TargetRecordUUIDColumn, useQualForce);
@@ -1500,7 +1514,7 @@ function buildPolymorphicPredicateForPlatform(
         }
     }
 
-    const linkBranch = buildPolymorphicLinkPropagationBranch(spec, platform, coreSchema, pkExpr, outerAlias, op, capCol);
+    const linkBranch = buildPolymorphicLinkPropagationBranch(spec, platform, coreSchema, pkExpr, outerAlias, linkOp, linkCapCol);
     branches.push(linkBranch);
 
     if (spec.FolderInheritSpec) {
@@ -2624,6 +2638,12 @@ function parseAttachmentSpecObject(raw: unknown): PolymorphicAttachmentFilterSpe
         AnchorPrimaryKeyColumn: typeof obj.AnchorPrimaryKeyColumn === 'string' ? obj.AnchorPrimaryKeyColumn : undefined,
         ...(obj.Operation === 'Update' || obj.Operation === 'Delete' || obj.Operation === 'Share'
             ? { Operation: obj.Operation }
+            : {}),
+        ...(obj.LinkOperation === 'Read' ||
+        obj.LinkOperation === 'Update' ||
+        obj.LinkOperation === 'Delete' ||
+        obj.LinkOperation === 'Share'
+            ? { LinkOperation: obj.LinkOperation }
             : {}),
         ...(obj.SkipDirectGrants ? { SkipDirectGrants: true } : {}),
         ...(obj.Mode === 'CreateOwnOrEditableDelegate' ? { Mode: obj.Mode } : {}),
