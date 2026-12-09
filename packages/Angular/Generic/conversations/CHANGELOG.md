@@ -1,5 +1,39 @@
 # @memberjunction/ng-conversations
 
+## 5.51.9
+
+### Patch Changes
+
+- Updated dependencies [64eabbf]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/ai-agent-client@5.51.9
+  - @memberjunction/ai-engine-base@5.51.9
+  - @memberjunction/ai-core-plus@5.51.9
+  - @memberjunction/ng-testing@5.51.9
+  - @memberjunction/ng-artifacts@5.51.9
+  - @memberjunction/ng-base-types@5.51.9
+  - @memberjunction/ng-code-editor@5.51.9
+  - @memberjunction/ng-composer@5.51.9
+  - @memberjunction/ng-container-directives@5.51.9
+  - @memberjunction/ng-media-player@5.51.9
+  - @memberjunction/ng-notifications@5.51.9
+  - @memberjunction/ng-resource-permissions@5.51.9
+  - @memberjunction/ng-shared-generic@5.51.9
+  - @memberjunction/ng-tasks@5.51.9
+  - @memberjunction/ng-user-routines@5.51.9
+  - @memberjunction/conversations-runtime@5.51.9
+  - @memberjunction/graphql-dataprovider@5.51.9
+  - @memberjunction/interactive-component-types@5.51.9
+  - @memberjunction/core-entities@5.51.9
+  - @memberjunction/ng-agent-client@5.51.9
+  - @memberjunction/ng-forms@5.51.9
+  - @memberjunction/ng-whiteboard@5.51.9
+  - @memberjunction/ai@5.51.9
+  - @memberjunction/ai-realtime-client@5.51.9
+  - @memberjunction/ng-markdown@5.51.9
+  - @memberjunction/ng-ui-components@5.51.9
+  - @memberjunction/global@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

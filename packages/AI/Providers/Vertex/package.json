@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/ai-vertex",
   "type": "module",
-  "version": "5.51.8",
+  "version": "5.51.9",
   "description": "MemberJunction Wrapper for Google Vertex AI Models",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -24,9 +24,9 @@
   },
   "dependencies": {
     "@google/genai": "^2.8.0",
-    "@memberjunction/ai": "5.51.8",
-    "@memberjunction/ai-gemini": "5.51.8",
-    "@memberjunction/global": "5.51.8"
+    "@memberjunction/ai": "5.51.9",
+    "@memberjunction/ai-gemini": "5.51.9",
+    "@memberjunction/global": "5.51.9"
   },
   "repository": {
     "type": "git",

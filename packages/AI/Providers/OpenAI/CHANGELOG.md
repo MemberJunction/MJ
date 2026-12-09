@@ -1,5 +1,12 @@
 # Change Log - @memberjunction/ai-openai
 
+## 5.51.9
+
+### Patch Changes
+
+- @memberjunction/ai@5.51.9
+- @memberjunction/global@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

@@ -1,5 +1,125 @@
 # @memberjunction/server-bootstrap
 
+## 5.51.9
+
+### Patch Changes
+
+- 64eabbf: Security fix in realtime agent sessions for anonymous visitors (backport of #5997).
+- Updated dependencies [64eabbf]
+- Updated dependencies [0f70265]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/core-entities-server@5.51.9
+  - @memberjunction/server@5.51.9
+  - @memberjunction/codegen-lib@5.51.9
+  - @memberjunction/ai-agent-manager@5.51.9
+  - @memberjunction/ai-agents@5.51.9
+  - @memberjunction/ai-engine-base@5.51.9
+  - @memberjunction/ai-core-plus@5.51.9
+  - @memberjunction/database-designer-actions@5.51.9
+  - @memberjunction/database-designer-core@5.51.9
+  - @memberjunction/ai-form-builder@5.51.9
+  - @memberjunction/tag-engine-base@5.51.9
+  - @memberjunction/computer-use-engine@5.51.9
+  - @memberjunction/predictive-studio@5.51.9
+  - @memberjunction/ai-prompts@5.51.9
+  - @memberjunction/ai-recommendations-rex@5.51.9
+  - @memberjunction/ai-bridge-livekit@5.51.9
+  - @memberjunction/ai-bridge-ringcentral@5.51.9
+  - @memberjunction/ai-bridge-teams@5.51.9
+  - @memberjunction/ai-bridge-twilio@5.51.9
+  - @memberjunction/ai-bridge-vonage@5.51.9
+  - @memberjunction/ai-bridge-server@5.51.9
+  - @memberjunction/remote-browser-selfhost@5.51.9
+  - @memberjunction/remote-browser-server@5.51.9
+  - @memberjunction/ai-reranker@5.51.9
+  - @memberjunction/ai-segmentation@5.51.9
+  - @memberjunction/ai-vector-dupe@5.51.9
+  - @memberjunction/ai-vectors-memory@5.51.9
+  - @memberjunction/ai-vectors-pinecone@5.51.9
+  - @memberjunction/ai-vectors-qdrant@5.51.9
+  - @memberjunction/ai-vectors-sqlserver@5.51.9
+  - @memberjunction/ai-vectors-pgvector@5.51.9
+  - @memberjunction/actions-apollo@5.51.9
+  - @memberjunction/actions-base@5.51.9
+  - @memberjunction/actions-bizapps-accounting@5.51.9
+  - @memberjunction/actions-bizapps-crm@5.51.9
+  - @memberjunction/actions-bizapps-formbuilders@5.51.9
+  - @memberjunction/actions-bizapps-lms@5.51.9
+  - @memberjunction/actions-bizapps-social@5.51.9
+  - @memberjunction/actions-content-autotag@5.51.9
+  - @memberjunction/core-actions@5.51.9
+  - @memberjunction/actions@5.51.9
+  - @memberjunction/action-runtime-host@5.51.9
+  - @memberjunction/archiving-action@5.51.9
+  - @memberjunction/archiving-engine@5.51.9
+  - @memberjunction/auth-providers@5.51.9
+  - @memberjunction/communication-types@5.51.9
+  - @memberjunction/entity-communications-base@5.51.9
+  - @memberjunction/communication-ms-graph@5.51.9
+  - @memberjunction/communication-sendgrid@5.51.9
+  - @memberjunction/content-autotagging@5.51.9
+  - @memberjunction/doc-utils@5.51.9
+  - @memberjunction/encryption@5.51.9
+  - @memberjunction/external-data-sources@5.51.9
+  - @memberjunction/external-data-source-mongodb@5.51.9
+  - @memberjunction/external-data-source-mysql@5.51.9
+  - @memberjunction/external-data-source-oracle@5.51.9
+  - @memberjunction/external-data-source-postgres@5.51.9
+  - @memberjunction/external-data-source-sqlserver@5.51.9
+  - @memberjunction/external-data-source-snowflake@5.51.9
+  - @memberjunction/integration-actions@5.51.9
+  - @memberjunction/integration-connectors@5.51.9
+  - @memberjunction/integration-engine@5.51.9
+  - @memberjunction/core-entities@5.51.9
+  - @memberjunction/data-context-server@5.51.9
+  - @memberjunction/queue@5.51.9
+  - @memberjunction/storage@5.51.9
+  - @memberjunction/messaging-adapters@5.51.9
+  - @memberjunction/react-linter@5.51.9
+  - @memberjunction/record-comparison@5.51.9
+  - @memberjunction/record-set-processor@5.51.9
+  - @memberjunction/scheduling-actions@5.51.9
+  - @memberjunction/scheduling-engine-base@5.51.9
+  - @memberjunction/scheduling-engine@5.51.9
+  - @memberjunction/search-engine@5.51.9
+  - @memberjunction/server-extensions-core@5.51.9
+  - @memberjunction/templates@5.51.9
+  - @memberjunction/testing-engine@5.51.9
+  - @memberjunction/testing-integration@5.51.9
+  - @memberjunction/esignature@5.51.9
+  - @memberjunction/geo-core@5.51.9
+  - @memberjunction/ai-provider-bundle@5.51.9
+  - @memberjunction/esignature-docusign@5.51.9
+  - @memberjunction/esignature-dropboxsign@5.51.9
+  - @memberjunction/esignature-pandadoc@5.51.9
+  - @memberjunction/ai-anthropic@5.51.9
+  - @memberjunction/ai-assemblyai@5.51.9
+  - @memberjunction/ai-azure@5.51.9
+  - @memberjunction/ai-bedrock@5.51.9
+  - @memberjunction/ai-betty-bot@5.51.9
+  - @memberjunction/ai-blackforestlabs@5.51.9
+  - @memberjunction/ai-cerebras@5.51.9
+  - @memberjunction/ai-cohere@5.51.9
+  - @memberjunction/ai-elevenlabs@5.51.9
+  - @memberjunction/ai-fireworks@5.51.9
+  - @memberjunction/ai-gemini@5.51.9
+  - @memberjunction/ai-groq@5.51.9
+  - @memberjunction/ai-heygen@5.51.9
+  - @memberjunction/ai-huggingface@5.51.9
+  - @memberjunction/ai-inception@5.51.9
+  - @memberjunction/ai-inworld@5.51.9
+  - @memberjunction/ai-lmstudio@5.51.9
+  - @memberjunction/ai-llamacpp@5.51.9
+  - @memberjunction/ai-local-embeddings@5.51.9
+  - @memberjunction/ai-minimax@5.51.9
+  - @memberjunction/ai-mistral@5.51.9
+  - @memberjunction/ai-ollama@5.51.9
+  - @memberjunction/ai-openai@5.51.9
+  - @memberjunction/ai-openrouter@5.51.9
+  - @memberjunction/ai-vertex@5.51.9
+  - @memberjunction/ai-zhipu@5.51.9
+  - @memberjunction/ai-xai@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

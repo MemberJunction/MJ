@@ -1,5 +1,24 @@
 # Change Log - @memberjunction/scheduled-actions-server
 
+## 5.51.9
+
+### Patch Changes
+
+- Updated dependencies [64eabbf]
+- Updated dependencies [0f70265]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/sqlserver-dataprovider@5.51.9
+  - @memberjunction/ai-vectors-pinecone@5.51.9
+  - @memberjunction/ai-vector-sync@5.51.9
+  - @memberjunction/actions-apollo@5.51.9
+  - @memberjunction/actions-content-autotag@5.51.9
+  - @memberjunction/actions@5.51.9
+  - @memberjunction/scheduled-actions@5.51.9
+  - @memberjunction/core-entities@5.51.9
+  - @memberjunction/ai@5.51.9
+  - @memberjunction/ai-mistral@5.51.9
+  - @memberjunction/ai-openai@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

@@ -1,5 +1,19 @@
 # @memberjunction/ai-knowledge-pipeline
 
+## 5.51.9
+
+### Patch Changes
+
+- Updated dependencies [64eabbf]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/aiengine@5.51.9
+  - @memberjunction/ai-vectors@5.51.9
+  - @memberjunction/ai-vectordb@5.51.9
+  - @memberjunction/ai-vector-sync@5.51.9
+  - @memberjunction/core-entities@5.51.9
+  - @memberjunction/ai@5.51.9
+  - @memberjunction/global@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

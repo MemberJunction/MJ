@@ -1,5 +1,19 @@
 # @memberjunction/notifications
 
+## 5.51.9
+
+### Patch Changes
+
+- Updated dependencies [64eabbf]
+- Updated dependencies [0f70265]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/sqlserver-dataprovider@5.51.9
+  - @memberjunction/communication-types@5.51.9
+  - @memberjunction/communication-engine@5.51.9
+  - @memberjunction/core-entities@5.51.9
+  - @memberjunction/templates@5.51.9
+  - @memberjunction/global@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

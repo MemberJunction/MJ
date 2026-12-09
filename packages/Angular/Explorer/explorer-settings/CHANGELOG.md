@@ -1,5 +1,29 @@
 # Change Log - @memberjunction/ng-explorer-settings
 
+## 5.51.9
+
+### Patch Changes
+
+- Updated dependencies [64eabbf]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/ng-base-application@5.51.9
+  - @memberjunction/ng-entity-form-dialog@5.51.9
+  - @memberjunction/ng-entity-permissions@5.51.9
+  - @memberjunction/ng-shared@5.51.9
+  - @memberjunction/ng-simple-record-list@5.51.9
+  - @memberjunction/ng-base-forms@5.51.9
+  - @memberjunction/ng-base-types@5.51.9
+  - @memberjunction/ng-code-editor@5.51.9
+  - @memberjunction/ng-join-grid@5.51.9
+  - @memberjunction/ng-notifications@5.51.9
+  - @memberjunction/ng-shared-generic@5.51.9
+  - @memberjunction/ng-user-avatar@5.51.9
+  - @memberjunction/graphql-dataprovider@5.51.9
+  - @memberjunction/core-entities@5.51.9
+  - @memberjunction/ng-tabstrip@5.51.9
+  - @memberjunction/ng-ui-components@5.51.9
+  - @memberjunction/global@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

@@ -1,5 +1,16 @@
 # Change Log - @memberjunction/ng-chat
 
+## 5.51.9
+
+### Patch Changes
+
+- Updated dependencies [64eabbf]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/ng-container-directives@5.51.9
+  - @memberjunction/ng-shared-generic@5.51.9
+  - @memberjunction/ng-markdown@5.51.9
+  - @memberjunction/ng-ui-components@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

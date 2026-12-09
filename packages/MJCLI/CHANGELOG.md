@@ -1,5 +1,29 @@
 # Change Log - @memberjunction/cli
 
+## 5.51.9
+
+### Patch Changes
+
+- 0f70265: Security fix in MJServer API-key scope checks, REST entity lists, and the server's choice of system user for startup, CodeGen and CLI work (backport of #6295).
+- Updated dependencies [64eabbf]
+- Updated dependencies [0f70265]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/server-bootstrap-lite@5.51.9
+  - @memberjunction/sqlserver-dataprovider@5.51.9
+  - @memberjunction/codegen-lib@5.51.9
+  - @memberjunction/metadata-sync@5.51.9
+  - @memberjunction/testing-cli@5.51.9
+  - @memberjunction/ai-cli@5.51.9
+  - @memberjunction/db-auto-doc@5.51.9
+  - @memberjunction/generic-database-provider@5.51.9
+  - @memberjunction/open-app-engine@5.51.9
+  - @memberjunction/query-gen@5.51.9
+  - @memberjunction/cli-core@5.51.9
+  - @memberjunction/config@5.51.9
+  - @memberjunction/installer@5.51.9
+  - @memberjunction/sql-converter@5.51.9
+  - @memberjunction/sqlglot-ts@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

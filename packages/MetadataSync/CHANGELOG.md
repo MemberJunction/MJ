@@ -1,5 +1,25 @@
 # @memberjunction/metadata-sync
 
+## 5.51.9
+
+### Patch Changes
+
+- 0f70265: Security fix in MJServer API-key scope checks, REST entity lists, and the server's choice of system user for startup, CodeGen and CLI work (backport of #6295).
+- Updated dependencies [64eabbf]
+- Updated dependencies [0f70265]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/core-entities-server@5.51.9
+  - @memberjunction/server-bootstrap-lite@5.51.9
+  - @memberjunction/sqlserver-dataprovider@5.51.9
+  - @memberjunction/generic-database-provider@5.51.9
+  - @memberjunction/graphql-dataprovider@5.51.9
+  - @memberjunction/core-entities@5.51.9
+  - @memberjunction/postgresql-dataprovider@5.51.9
+  - @memberjunction/cli-core@5.51.9
+  - @memberjunction/config@5.51.9
+  - @memberjunction/global@5.51.9
+  - @memberjunction/sql-dialect@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

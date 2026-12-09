@@ -1,5 +1,52 @@
 # @memberjunction/integration-test-suite
 
+## 5.51.9
+
+### Patch Changes
+
+- Updated dependencies [64eabbf]
+- Updated dependencies [0f70265]
+  - @memberjunction/core@5.51.9
+  - @memberjunction/sqlserver-dataprovider@5.51.9
+  - @memberjunction/codegen-lib@5.51.9
+  - @memberjunction/metadata-sync@5.51.9
+  - @memberjunction/ai-agents@5.51.9
+  - @memberjunction/ai-engine-base@5.51.9
+  - @memberjunction/ai-core-plus@5.51.9
+  - @memberjunction/aiengine@5.51.9
+  - @memberjunction/predictive-studio@5.51.9
+  - @memberjunction/ai-prompts@5.51.9
+  - @memberjunction/ai-bridge-base@5.51.9
+  - @memberjunction/ai-bridge-server@5.51.9
+  - @memberjunction/api-keys@5.51.9
+  - @memberjunction/actions-base@5.51.9
+  - @memberjunction/actions@5.51.9
+  - @memberjunction/communication-types@5.51.9
+  - @memberjunction/communication-engine@5.51.9
+  - @memberjunction/notifications@5.51.9
+  - @memberjunction/communication-ms-graph@5.51.9
+  - @memberjunction/communication-expo-push@5.51.9
+  - @memberjunction/communication-gmail@5.51.9
+  - @memberjunction/communication-sendgrid@5.51.9
+  - @memberjunction/communication-twilio@5.51.9
+  - @memberjunction/content-autotagging@5.51.9
+  - @memberjunction/conversations-runtime@5.51.9
+  - @memberjunction/graphql-dataprovider@5.51.9
+  - @memberjunction/core-entities@5.51.9
+  - @memberjunction/open-app-engine@5.51.9
+  - @memberjunction/query-processor@5.51.9
+  - @memberjunction/record-set-processor-base@5.51.9
+  - @memberjunction/record-set-processor@5.51.9
+  - @memberjunction/redis-provider@5.51.9
+  - @memberjunction/scheduling-engine@5.51.9
+  - @memberjunction/search-engine@5.51.9
+  - @memberjunction/templates-base-types@5.51.9
+  - @memberjunction/templates@5.51.9
+  - @memberjunction/testing-integration@5.51.9
+  - @memberjunction/ai@5.51.9
+  - @memberjunction/predictive-studio-core@5.51.9
+  - @memberjunction/global@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes

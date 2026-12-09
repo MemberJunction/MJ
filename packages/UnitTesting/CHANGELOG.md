@@ -1,5 +1,11 @@
 # @memberjunction/unit-testing
 
+## 5.51.9
+
+### Patch Changes
+
+- @memberjunction/global@5.51.9
+
 ## 5.51.8
 
 ### Patch Changes
