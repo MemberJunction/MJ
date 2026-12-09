@@ -257,6 +257,7 @@ export function CreateDefaultNotetakerEnhancementAdapter(
                 ScratchpadAnchors: params.ScratchpadAnchors,
                 TranscriptChunks: params.TranscriptChunks,
                 DomainContext: params.DomainContext,
+                LiveCallCardContext: params.LiveCallCardContext ?? null,
             };
 
             const runner = promptRunnerFactory();

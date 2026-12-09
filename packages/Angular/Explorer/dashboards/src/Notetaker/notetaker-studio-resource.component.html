@@ -11,8 +11,38 @@
         [SelectedSessionID]="SelectedSessionID"
         (SessionSelected)="OnSessionSelected($event)"
         (ArtifactOpenRequested)="OnArtifactOpenRequested($event)"
-        (StudioStateChanged)="OnStudioStateChanged($event)">
+        (StudioStateChanged)="OnStudioStateChanged($event)"
+        (OpenEntityRecord)="OnOpenEntityRecord($event)"
+        (OpenApp)="OnOpenApp($event)"
+        (OpenUrl)="OnOpenUrl($event)"
+        (RunProposedAction)="OnRunProposedAction($event)">
       </mj-notetaker-studio>
     </div>
   </mj-page-body>
 </mj-page-layout>
+
+@if (PendingProposedAction; as action) {
+  <mj-dialog
+    [Visible]="true"
+    Title="Confirm Proposed Action"
+    [Width]="460"
+    (Close)="CancelPendingProposedAction()">
+    <div class="notetaker-confirm-body">
+      <p class="notetaker-confirm-copy">
+        Live Call Agent runs in read-only mode and cannot execute actions on its own. Confirm if you want to run
+        <strong>{{ action.ActionName || action.ActionID }}</strong>.
+      </p>
+    </div>
+    <mj-dialog-actions>
+      <div class="notetaker-confirm-actions">
+        <button mjButton variant="primary" size="sm" (click)="ConfirmPendingProposedAction()">
+          <i class="fa-solid fa-check" aria-hidden="true"></i>
+          Confirm
+        </button>
+        <button mjButton variant="outline" size="sm" (click)="CancelPendingProposedAction()">
+          Cancel
+        </button>
+      </div>
+    </mj-dialog-actions>
+  </mj-dialog>
+}

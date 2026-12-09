@@ -220,6 +220,18 @@
             </div>
           </div>
 
+          @if (IsLiveCallAgentEnabled) {
+            <mj-notetaker-live-agent-picker
+              [Agents]="RunnableLiveAgents"
+              [SelectedAgentIds]="SelectedLiveAgentIds"
+              [DefaultAgentId]="DefaultLiveAgentId"
+              [AutoJoin]="LiveAgentAutoJoin"
+              [Disabled]="IsStartingRecording"
+              (SelectedAgentIdsChange)="OnLiveAgentSelectionChanged($event)"
+              (AutoJoinChange)="OnLiveAgentAutoJoinChanged($event)">
+            </mj-notetaker-live-agent-picker>
+          }
+
           <!-- Mandatory Disclosure Confirmation -->
           <div class="disclosure-card">
             <div class="disclosure-header">
@@ -358,6 +370,7 @@
         <div
           #RecordingBodyContainer
           class="recording-body"
+          [class.recording-body--with-live-agent]="IsLiveCallAgentEnabled"
           [style.--notetaker-scratchpad-pct.%]="ScratchpadWidthPct">
           <!-- Scratchpad Column -->
           <div class="scratchpad-pane">
@@ -440,6 +453,29 @@
               </ul>
             }
           </aside>
+
+          @if (IsLiveCallAgentEnabled) {
+            <mj-notetaker-live-agent-rail
+              class="live-agent-rail-pane"
+              [Provider]="Provider"
+              [CurrentUser]="ProviderToUse.CurrentUser"
+              [LeadAgentName]="LeadLiveAgentName"
+              [SelectedAgentIds]="SelectedLiveAgentIds"
+              [IsActive]="IsLiveAgentActive"
+              [IsStarting]="IsStartingLiveAgent"
+              [ErrorMessage]="LiveAgentError"
+              [ExternalAudioTap]="ActiveAudioTap"
+              [ActiveSpeakerState]="ActiveLiveSpeakerState"
+              (StartRequested)="StartLiveCallAgent()"
+              (StopRequested)="StopLiveCallAgent()"
+              (SessionEnded)="OnLiveAgentSessionEnded()"
+              (AskAgentSubmitted)="SubmitAskLiveAgent($event)"
+              (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+              (OpenApp)="OpenApp.emit($event)"
+              (OpenUrl)="OpenUrl.emit($event)"
+              (RunProposedAction)="RunProposedAction.emit($event)">
+            </mj-notetaker-live-agent-rail>
+          }
         </div>
       </div>
     }

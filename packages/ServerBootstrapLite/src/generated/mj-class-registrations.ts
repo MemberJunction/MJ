@@ -1209,7 +1209,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (75 classes)
+// @memberjunction/ai-agents (76 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1262,6 +1262,7 @@ import {
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
     NotetakerAppendScratchpadAnchorOperation,
+    NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
     NotetakerIngestShardOperation,
@@ -2857,6 +2858,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
     NotetakerAppendScratchpadAnchorOperation,
+    NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
     NotetakerIngestShardOperation,
@@ -2887,11 +2889,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ClaudeCodeCloudAdapter,
     CodexAdapter,
     CodexCloudAdapter,
-    GeminiCliAdapter,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GeminiCliAdapter,
     HarnessAgentBase,
     HarnessAgentType,
     OpenCodeAdapter,
@@ -3091,11 +3093,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
-    WorkSurfaceAdminSetOptInServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
     APIRateLimiterAction,
@@ -3295,11 +3297,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
     ScopedSearchAction,
-    SearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
@@ -3426,7 +3428,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1508;
+export const CLASS_REGISTRATIONS_COUNT = 1509;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

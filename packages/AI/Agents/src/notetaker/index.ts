@@ -1,4 +1,5 @@
 export * from './notetaker-types';
+export * from './notetaker-live-agent-cards';
 export * from './notetaker-lease';
 export * from './notetaker-audio';
 export * from './notetaker-helpers';

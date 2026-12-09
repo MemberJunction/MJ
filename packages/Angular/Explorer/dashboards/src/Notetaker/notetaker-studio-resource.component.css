@@ -10,3 +10,20 @@
   display: flex;
   flex-direction: column;
 }
+
+.notetaker-confirm-body {
+  padding: 4px 0 8px;
+}
+
+.notetaker-confirm-copy {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mj-text-primary);
+}
+
+.notetaker-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
