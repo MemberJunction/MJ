@@ -3,10 +3,10 @@ import { AppEntityGroup, DataExplorerFilter, RecentRecordAccess } from './models
 
 /** Summary item for the quick-access recent record entity filter pills. */
 export interface UniqueRecentRecordEntity {
-  entityId: string;
-  entityName: string;
-  icon: string;
-  count: number;
+  EntityId: string;
+  EntityName: string;
+  Icon: string;
+  Count: number;
 }
 
 /** Filters an entity list by a case-insensitive search substring across name, display name, description, and schema. */
@@ -125,17 +125,17 @@ export function ComputeUniqueRecentRecordEntities(
   for (const record of recentRecords) {
     const existing = map.get(record.entityId);
     if (existing) {
-      existing.count++;
+      existing.Count++;
     } else {
       map.set(record.entityId, {
-        entityId: record.entityId,
-        entityName: record.entityName,
-        icon: resolveIcon(record.entityId),
-        count: 1,
+        EntityId: record.entityId,
+        EntityName: record.entityName,
+        Icon: resolveIcon(record.entityId),
+        Count: 1,
       });
     }
   }
-  return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  return Array.from(map.values()).sort((a, b) => b.Count - a.Count);
 }
 
 /** Filters a flat list of recent records by optional entity ID. */

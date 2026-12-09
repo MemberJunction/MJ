@@ -68,8 +68,8 @@ function makeEntity(): EntityInfo {
   return e;
 }
 
-function renderViewResource(setup?: (comp: UserViewResource) => void) {
-  const navStub = {
+function createNavStub() {
+  return {
     OpenEntityRecord: vi.fn(),
     OpenDynamicView: vi.fn(),
     OpenView: vi.fn(),
@@ -82,7 +82,12 @@ function renderViewResource(setup?: (comp: UserViewResource) => void) {
     SetAgentContext: vi.fn(),
     SetAgentClientTools: vi.fn(),
   };
+}
 
+function renderViewResource(
+  setup?: (comp: UserViewResource) => void,
+  navStub = createNavStub()
+) {
   return renderComponentFixture(UserViewResource, {
     imports: [
       CommonModule,
@@ -138,30 +143,28 @@ describe('UserViewResource (DOM)', () => {
   });
 
   it('routes workspace OpenRecordRequested and OpenForeignKeyRecordRequested through NavigationService', () => {
-    const f = renderViewResource();
+    const navStub = createNavStub();
+    const f = renderViewResource(undefined, navStub);
     const comp = f.componentInstance as UserViewResource;
-    const openSpy = vi.fn();
-    (comp as unknown as { navigationService: { OpenEntityRecord: typeof openSpy } }).navigationService = {
-      OpenEntityRecord: openSpy,
-    };
 
     comp.OnWorkspaceOpenRecordRequested({
       entity: makeEntity(),
       record: { ID: 'rec-42' },
     });
-    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(navStub.OpenEntityRecord).toHaveBeenCalledTimes(1);
 
     comp.OnWorkspaceOpenForeignKeyRecord({
       entityName: 'Accounts',
       recordId: 'acc-9',
     });
-    expect(openSpy).toHaveBeenCalledTimes(2);
+    expect(navStub.OpenEntityRecord).toHaveBeenCalledTimes(2);
   });
 
   it('updates header title and triggers NotifyLoadComplete on DataLoaded', () => {
     const f = renderViewResource();
     const comp = f.componentInstance as UserViewResource;
-    const notifySpy = vi.spyOn(comp, 'NotifyLoadComplete');
+    const notifySpy = vi.fn();
+    comp.LoadCompleteEvent = notifySpy;
 
     comp.OnWorkspaceViewSelected({
       ID: 'view-999',
@@ -170,6 +173,7 @@ describe('UserViewResource (DOM)', () => {
     expect(query(f, '.view-title')?.textContent?.trim()).toBe('VIP Contacts');
 
     comp.OnDataLoaded();
+    expect(comp.LoadComplete).toBe(true);
     expect(notifySpy).toHaveBeenCalledTimes(1);
   });
 });

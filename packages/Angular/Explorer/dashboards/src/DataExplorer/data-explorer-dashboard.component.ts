@@ -49,6 +49,7 @@ import {
   FilterFlatEntitiesList,
   FilterRecentRecordsList,
   FormatRelativeTimeLabel,
+  UniqueRecentRecordEntity,
 } from './data-explorer-home.helper';
 import {
   ApplyDeepLinkToDashboard,
@@ -122,40 +123,53 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   get EntityFilter(): DataExplorerFilter | null {
     return this._entityFilter;
   }
-  // Test-harness compatibility alias (data-explorer-entity-counts.test.ts & DOM harness)
+  /** @deprecated Use {@link EntityFilter}. */
   @Input() get entityFilter(): DataExplorerFilter | null { return this.EntityFilter; }
+  /** @deprecated Use {@link EntityFilter}. */
   set entityFilter(value: DataExplorerFilter | null) { this.EntityFilter = value; }
 
   /** Optional deep link to navigate to a specific entity/record on load. */
   @Input() DeepLink: DataExplorerDeepLink | null = null;
+  /** @deprecated Use {@link DeepLink}. */
   @Input() get deepLink(): DataExplorerDeepLink | null { return this.DeepLink; }
+  /** @deprecated Use {@link DeepLink}. */
   set deepLink(value: DataExplorerDeepLink | null) { this.DeepLink = value; }
 
   /** Optional context name to display in the header instead of "Data Explorer". */
   @Input() ContextName: string | null = null;
+  /** @deprecated Use {@link ContextName}. */
   @Input() get contextName(): string | null { return this.ContextName; }
+  /** @deprecated Use {@link ContextName}. */
   set contextName(value: string | null) { this.ContextName = value; }
 
   /** Optional context icon (Font Awesome class) to display in the header. */
   @Input() ContextIcon: string | null = null;
+  /** @deprecated Use {@link ContextIcon}. */
   @Input() get contextIcon(): string | null { return this.ContextIcon; }
+  /** @deprecated Use {@link ContextIcon}. */
   set contextIcon(value: string | null) { this.ContextIcon = value; }
 
   /** Initial query params forwarded from the resource wrapper. */
   @Input() InitialQueryParams: Record<string, string> = {};
+  /** @deprecated Use {@link InitialQueryParams}. */
   @Input() get initialQueryParams(): Record<string, string> { return this.InitialQueryParams; }
+  /** @deprecated Use {@link InitialQueryParams}. */
   set initialQueryParams(value: Record<string, string>) { this.InitialQueryParams = value; }
 
   /** Emitted when the display title should change (entity selected, record opened, etc.) */
   @Output() DisplayNameChanged = new EventEmitter<string>();
 
   public State: DataExplorerState;
+  /** @deprecated Use {@link State}. */
   get state(): DataExplorerState { return this.State; }
+  /** @deprecated Use {@link State}. */
   set state(value: DataExplorerState) { this.State = value; }
 
   private allEntities: EntityInfo[] = [];
   public Entities: EntityInfo[] = [];
+  /** @deprecated Use {@link Entities}. */
   get entities(): EntityInfo[] { return this.Entities; }
+  /** @deprecated Use {@link Entities}. */
   set entities(value: EntityInfo[]) { this.Entities = value; }
 
   private entitiesIndexSource: EntityInfo[] | null = null;
@@ -173,7 +187,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     return this.entitiesIndex;
   }
   public AppEntityGroups: AppEntityGroup[] = [];
+  /** @deprecated Use {@link AppEntityGroups}. */
   get appEntityGroups(): AppEntityGroup[] { return this.AppEntityGroups; }
+  /** @deprecated Use {@link AppEntityGroups}. */
   set appEntityGroups(value: AppEntityGroup[]) { this.AppEntityGroups = value; }
 
   private applicationEntityIds: Set<string> = new Set();
@@ -193,7 +209,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   public DebouncedFilterText: string = '';
   private filterInput$ = new Subject<string>();
   public EntityFilterText: string = '';
+  /** @deprecated Use {@link EntityFilterText}. */
   get entityFilterText(): string { return this.EntityFilterText; }
+  /** @deprecated Use {@link EntityFilterText}. */
   set entityFilterText(value: string) { this.EntityFilterText = value; }
 
   public Breadcrumbs: BreadcrumbItem[] = [];
@@ -300,6 +318,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
     return distinct.size;
   }
+  /** @deprecated Use {@link FilteredEntityCount}. */
   get filteredEntityCount(): number { return this.FilteredEntityCount; }
 
   /** No-results message for the entity list (echoes the filter text). */
@@ -311,6 +330,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   get ApplicationCount(): number {
     return this.AppEntityGroups.filter(g => g.entities.length > 0).length;
   }
+  /** @deprecated Use {@link ApplicationCount}. */
   get applicationCount(): number { return this.ApplicationCount; }
 
   /** Get recent entities for home screen display (max 5) */
@@ -348,12 +368,12 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     return this.State.quickAccessSections[sectionId] !== false;
   }
 
-  private _uniqueRecentRecordEntitiesCache: { entityId: string; entityName: string; icon: string; count: number }[] = [];
+  private _uniqueRecentRecordEntitiesCache: UniqueRecentRecordEntity[] = [];
   private _uniqueRecentRecordEntitiesSource: RecentRecordAccess[] | null = null;
   private _uniqueRecentRecordEntitiesLength = -1;
 
   /** Get unique entities from recent records for the filter strip (up to 5). */
-  get UniqueRecentRecordEntities(): { entityId: string; entityName: string; icon: string; count: number }[] {
+  get UniqueRecentRecordEntities(): UniqueRecentRecordEntity[] {
     if (
       this._uniqueRecentRecordEntitiesSource !== this.RecentRecords ||
       this._uniqueRecentRecordEntitiesLength !== this.RecentRecords.length
