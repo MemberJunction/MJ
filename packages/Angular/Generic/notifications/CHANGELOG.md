@@ -1,5 +1,64 @@
 # Change Log - @memberjunction/ng-notifications
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- 5e2a660: Upgrade MJ Explorer's notification center to a header bell popover, add Favorites and Recent items to the Omnibar, and retire the Home Quick Access bolt FAB.
+  - **@memberjunction/ng-explorer-core**:
+    - Add `NotificationPopoverComponent` (`mj-notification-popover`) anchored under the Shell header bell with `Unread` / `All` tabs, sanitized HTML/Markdown previews, hover quick-read toggles, batched `Mark all read`, a Notification Preferences gear shortcut, and a `View all notifications` link to the full `NotificationsResource` tab.
+    - Extract shared notification clickability, navigation, and type display helpers into `notification-action.helpers.ts`, fixing clickability detection for `handoff-offer` and `meeting` / `meeting-invitation` notifications.
+    - Fix single-notification Read/Unread toggles (especially after `Mark All Read`/`Unread`) by detaching stale `TransactionGroup` references before single-record saves, reverting optimistic state if `Save()` fails, subscribing `UserNotificationsComponent` to `MJNotificationService.Notifications$`, and keeping `All` / `Unread` / `Read` filter pills stable when counts hit zero.
+    - Add a `Preferences` button to `UserNotificationsComponent` header.
+    - Surface starred user **Favorites** (dashboards, views, artifacts, records) and recently accessed items alongside recent searches/apps in `OmnibarPaletteComponent`'s empty-query state.
+  - **@memberjunction/ng-dashboards**:
+    - Retire the Home dashboard's top-right Quick Access bolt FAB and right sidebar drawer (and its `ToggleSidebar` agent tool / `SidebarOpen` context field), keeping Quiet Home focused on Pinned items and Applications. Fix `HomeDashboardComponent.UnreadNotifications` to preserve the full unread list for agent context instead of slicing to 5.
+  - **@memberjunction/ng-notifications**:
+    - Offset `#mj-toast-container` (`top: 72px`) so toast notifications sit cleanly below the 60px Explorer shell header without covering the bell or user avatar.
+    - Fix `MJNotificationService.RefreshUserNotifications()` to pass `'_userNotifications'` (matching `UserInfoEngine`'s property name instead of `'_UserNotifications'`), and wire `MJNotificationService.UpdateNotificationObservables()` to emit immediately on `Notifications$` / `UnreadCount$`.
+
+- 44fb6a6: Wire real-time server-to-client UI notification push for all newly created `MJ: User Notifications` records and fix `BaseEngine.GetProviderInstance` wiping existing singleton observable registries.
+  - Fix `BaseEngine.GetProviderInstance` (`@memberjunction/core`) to reuse the existing `BaseSingleton` instance instead of calling `new subclassConstructor()`, which previously re-ran `BaseEngine` field initializers on the existing singleton and wiped `_propertySubjects` / `_dataChange$` (orphaning `MJNotificationService.Notifications$` and `UserInfoEngine.UserApplications$` so the shell notification bell badge never updated). Add optional `bypassCache` parameter to `BaseEngine.RefreshItem` so push-triggered notification refreshes never race `CACHE_INVALIDATION`.
+  - Add `UserNotificationPushBridge` in `@memberjunction/server` (registered during `serve()`) so every server-side `MJ: User Notifications` creation — including `NotificationEngine`, `UserRoutineDispatcherDriver` (including raw fallback), `NotificationManager`, share notifications, and `RunAIAgentResolver` — publishes a `type: 'notification', action: 'create'` event onto `PUSH_STATUS_UPDATES` with `sessionId: '*'` and `ownerUserId: notification.UserID`, reaching all open browser tabs of the recipient user across replicas while `StatusUpdatesFilter` strictly enforces per-user isolation. Remove duplicate single-tab manual publishes in `RunAIAgentResolver`.
+  - Update `MJNotificationService` (`@memberjunction/ng-notifications`) to deduplicate pushed notifications by `notificationId` (and suppress echo duplicates when the current tab creates a notification), render immediate rich toasts for background `UserRoutine` and other server notifications while preserving interactive `agent-completion` deferral/deduplication, and expose `OnPushNotificationClick`.
+  - Add `HandlePushNotificationToastClick` in `@memberjunction/ng-explorer-core` and wire `OnPushNotificationClick` in `MJExplorerAppComponent` (`@memberjunction/ng-explorer-app`) so clicking any live notification toast marks it read and navigates directly to its target (routine conversation, agent conversation, agent request, meeting, or resource).
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

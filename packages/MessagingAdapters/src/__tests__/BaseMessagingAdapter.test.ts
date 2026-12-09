@@ -9,7 +9,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { UserInfo, RunView } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { AgentUserPolicyEngine, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseMessagingAdapter, ResolveAgentResult } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
@@ -145,6 +145,8 @@ vi.mock('@memberjunction/ai-agents', () => ({
         ),
         FollowHandoffs: vi.fn().mockResolvedValue([]),
     })),
+    // Rejects unless a test sets a result, so a mapped user uses the thread's conversation.
+    ResolveOrCreateHomeConversation: vi.fn().mockRejectedValue(new Error('home conversation not available in this test')),
     ResolveHandoffTarget: vi.fn(async (input: {
         AgentName: string;
         SourceAgentID: string;
@@ -436,6 +438,8 @@ describe('BaseMessagingAdapter', () => {
         aiEngineState.permissions = [];
         aiEngineState.configCalls = [];
         vi.mocked(AIEngineBase.Instance.Config).mockClear();
+        // No agent user policy applies; MessagingChannelPolicy.test.ts covers the policy check.
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValue({ status: 'none' });
 
         adapter = new TestAdapter(defaultSettings);
         // Mock RunView for agent lookup: first call = loadDefaultAgent, second = loadAvailableAgents
@@ -2339,13 +2343,13 @@ describe('BaseMessagingAdapter', () => {
             expect(AgentRunner).not.toHaveBeenCalled();
         });
 
-        it('starts a new conversation on a message that is only "new"', async () => {
+        it('reads a message that is only "new" as the new conversation command', async () => {
             const { AgentRunner } = await import('@memberjunction/ai-agents');
             vi.mocked(AgentRunner).mockClear();
 
             await adapter.HandleMessage(createMessage({ Text: '<@BOT123> new', IsBotMention: true }));
 
-            expect(adapter.FinalMessages.at(-1)?.PlainText ?? '').toContain('Started a fresh conversation');
+            expect(adapter.FinalMessages.at(-1)?.PlainText ?? '').toContain('always continues your MemberJunction conversation');
             expect(AgentRunner).not.toHaveBeenCalled();
         });
     });
@@ -2986,7 +2990,7 @@ describe('BaseMessagingAdapter', () => {
             expect(lastMsg.PlainText).not.toContain('Research Bot');
         });
 
-        it('handles bare /new and /new <prompt> by resetting the MJ Conversation and clearing prior history', async () => {
+        it('handles bare /new and /new <prompt> for the fallback service account by resetting the MJ Conversation and clearing prior history', async () => {
             const { AgentRunner } = await import('@memberjunction/ai-agents');
             const observedConvoIds: Array<string | undefined> = [];
             const observedMessages: Array<Array<{ role: string; content: string }>> = [];
@@ -3011,7 +3015,7 @@ describe('BaseMessagingAdapter', () => {
                 FollowHandoffs: vi.fn().mockResolvedValue([]),
             }) as ReturnType<typeof vi.fn>);
 
-            const dbAdapter = new DBHistoryTestAdapter(defaultSettings);
+            const dbAdapter = new DBHistoryTestAdapter({ ...defaultSettings, AllowFallbackUser: true });
             await dbAdapter.Initialize();
 
             // Turn 1: creates convo-1 with Research Bot
@@ -3019,6 +3023,7 @@ describe('BaseMessagingAdapter', () => {
                 MessageID: 'm-1',
                 ThreadID: 'dm-reset',
                 IsDirectMessage: true,
+                SenderEmail: 'guest@external.org',
                 Text: '@Research Bot first topic',
                 MentionedAgentNames: ['Research Bot'],
             }));
@@ -3029,6 +3034,7 @@ describe('BaseMessagingAdapter', () => {
                 MessageID: 'm-2',
                 ThreadID: 'dm-reset',
                 IsDirectMessage: true,
+                SenderEmail: 'guest@external.org',
                 Text: '<@BOT123> /new',
             }));
             expect(observedConvoIds).toHaveLength(1);
@@ -3039,6 +3045,7 @@ describe('BaseMessagingAdapter', () => {
                 MessageID: 'm-3',
                 ThreadID: 'dm-reset',
                 IsDirectMessage: true,
+                SenderEmail: 'guest@external.org',
                 Text: 'fresh question',
             }));
             expect(observedConvoIds).toEqual([undefined, undefined]);
@@ -3049,11 +3056,53 @@ describe('BaseMessagingAdapter', () => {
                 MessageID: 'm-4',
                 ThreadID: 'dm-reset',
                 IsDirectMessage: true,
+                SenderEmail: 'guest@external.org',
                 Text: '/new @Sage start third topic',
             }));
             expect(observedConvoIds).toEqual([undefined, undefined, undefined]);
             expect(observedAgents).toEqual(['Research Bot', 'Default Agent', 'Sage']);
             expect(observedMessages[2]).toEqual([{ role: 'user', content: '@Sage start third topic' }]);
+        });
+
+        it('continues the home conversation of a mapped user and answers /new with a note', async () => {
+            const { AgentRunner, ResolveOrCreateHomeConversation } = await import('@memberjunction/ai-agents');
+            const observedConvoIds: Array<string | undefined> = [];
+            vi.mocked(ResolveOrCreateHomeConversation).mockResolvedValue(
+                { conversationId: 'home-convo-1' } as Awaited<ReturnType<typeof ResolveOrCreateHomeConversation>>
+            );
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(
+                    async (_params: Record<string, unknown>, opts: { conversationId?: string }) => {
+                        observedConvoIds.push(opts.conversationId);
+                        return {
+                            agentResult: { success: true, agentRun: { Message: 'Reply.', Steps: [] } },
+                            conversationId: opts.conversationId ?? 'other-convo',
+                            userMessageDetailId: 'u-det',
+                            agentResponseDetailId: 'a-det',
+                            artifactInfo: undefined,
+                        };
+                    }
+                ),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            try {
+                const dbAdapter = new DBHistoryTestAdapter(defaultSettings);
+                await dbAdapter.Initialize();
+                const dm = { ThreadID: 'dm-home', IsDirectMessage: true, SenderEmail: alice.Email };
+
+                await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-1', Text: 'first topic' }));
+                await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-2', Text: '/new' }));
+                await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-3', Text: '/new second topic' }));
+                await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-4', Text: 'next question' }));
+
+                expect(observedConvoIds).toEqual(['home-convo-1', 'home-convo-1']);
+                const notes = dbAdapter.FinalMessages.filter(m => m.PlainText.includes('always continues your MemberJunction conversation'));
+                expect(notes).toHaveLength(2);
+                expect(dbAdapter.FinalMessages.some(m => m.PlainText.includes('Started a fresh conversation'))).toBe(false);
+            } finally {
+                vi.mocked(ResolveOrCreateHomeConversation).mockRejectedValue(new Error('home conversation not available in this test'));
+            }
         });
 
         it('rolls over rolling conversations after ConversationIdleTimeoutMs of inactivity while sliding on active turns', async () => {

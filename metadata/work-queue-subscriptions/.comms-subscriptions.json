@@ -67,5 +67,24 @@
       "lastModified": "2026-11-24T20:27:56.781Z",
       "checksum": "b21f7d59b567562590e858715b4c7d39d8a18ce10f1cede28df449a84e76f15b"
     }
+  },
+  {
+    "fields": {
+      "Name": "comms.inbound-worker",
+      "Description": "Processes verified inbound comms.inbound notifications (SMS, Email, Graph, Gmail) through InboundCommsProcessor.",
+      "TopicID": "@lookup:MJ: Work Queue Topics.Name=comms.inbound",
+      "PartitionMode": "None",
+      "MaxAttempts": 5,
+      "BackoffBaseSeconds": 5,
+      "BackoffMaxSeconds": 300,
+      "LeaseSeconds": 120,
+      "HeartbeatMode": "Auto",
+      "HostType": "MJWorker",
+      "HandlerKey": "comms.inbound",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "BE241D7B-80AD-4BE6-8223-530778EB20CC"
+    }
   }
 ]

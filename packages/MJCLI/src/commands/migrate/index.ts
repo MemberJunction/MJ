@@ -6,6 +6,7 @@ import ora from 'ora-classic';
 import { GetValidatedConfig, GetSkywayConfig, GetRawConfig, ResolvePostgresMigrationSecurity, type MJConfig } from '../../config';
 import { FetchMigrationSlice, ResolveGitRef, type MigrationFetchResult } from '../../lib/migration-fetch';
 import { VerifyDatabaseConnection } from '../../lib/db-preflight';
+import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard';
 import { ReadAppliedMigrationState, type AppliedMigrationState } from '../../lib/db-version';
 import { DecideOutOfOrder, FindOutOfOrderPending, ReadExplicitOutOfOrder, ShouldProbeOutOfOrder } from '../../lib/out-of-order';
 import { executeOpenAppMetadataRefresh, isOpenAppSchema } from '@memberjunction/open-app-engine';
@@ -58,6 +59,12 @@ export default class Migrate extends Command {
     // cryptic error mid-migration. `--check-connection` runs only this and exits.
     await this.preflightConnection(config, flags['check-connection']);
     if (flags['check-connection']) return;
+
+    // W2: Refuse migrating a database with active MJ RLS policies unless the login is exempt.
+    const rlsExemption = await CheckCLILoginRLSExemption(config);
+    if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+      this.error(rlsExemption.ErrorMessage ?? 'Migration database login is not exempt from active Row-Level Security policies.');
+    }
 
     // For a remote ref we read what the DB has applied, then fetch only the slice needed
     // to reach the target — the versioned migrations it has not applied (above its baseline
@@ -316,9 +323,13 @@ export default class Migrate extends Command {
       this.printTimeoutHint(skywayConfig, [message, ...errorLog]);
       // A throw used to end the run with the fleet still holding pre-migration rows. Whatever had
       // already been applied was committed, so the cache is stale whether or not the run finished.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
+      const dbChangedOnThrow = MigrationChangedDatabase({
         Threw: true, Succeeded: false, MigrationsApplied: 0, StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      });
+      const throwMutated = dbChangedOnThrow
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
+      await this.clearSharedCache(flags['skip-cache-clear'], dbChangedOnThrow, throwMutated);
       this.error('Migrations failed');
     } finally {
       await skyway.Close();
@@ -336,11 +347,15 @@ export default class Migrate extends Command {
         }
       }
       await this.refreshMetadataAfterOpenAppMigrate(config, targetSchema, flags.verbose);
+      const dbChanged = MigrationChangedDatabase({
+        Threw: false, Succeeded: true, MigrationsApplied: result.MigrationsApplied, StartedApplying: lastMigrationStarted !== undefined,
+      });
+      const mutatedEntityNames = dbChanged
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
       // Only when the database actually changed: a run that found nothing pending used to make the
       // whole fleet drop its cache and reload every engine for no reason.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
-        Threw: false, Succeeded: true, MigrationsApplied: result.MigrationsApplied, StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      await this.clearSharedCache(flags['skip-cache-clear'], dbChanged, mutatedEntityNames);
     } else {
       spinner.fail();
       this.logToStderr(`\nMigration failed: ${result.ErrorMessage ?? 'unknown error'}\n`);
@@ -349,10 +364,14 @@ export default class Migrate extends Command {
       // succeeded migration. `Details` can be empty precisely because the run died before
       // assembling it, and a migration that began and failed can still have committed statements —
       // DDL is not transactional across batches on SQL Server.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
+      const dbChangedOnFail = MigrationChangedDatabase({
         Threw: false, Succeeded: false, MigrationsApplied: result.MigrationsApplied,
         StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      });
+      const failMutated = dbChangedOnFail
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
+      await this.clearSharedCache(flags['skip-cache-clear'], dbChangedOnFail, failMutated);
 
       if (result.Details.length > 0) {
         // We have per-migration details — show them
@@ -399,11 +418,70 @@ export default class Migrate extends Command {
    * @param wroteSomething - False when the run changed nothing (no migrations applied), in which
    *   case no server can be holding stale rows and the fleet is left alone.
    */
-  private async clearSharedCache(skip: boolean | undefined, wroteSomething: boolean): Promise<void> {
+  /**
+   * Lazily loads server-bootstrap-lite + dynamic packages and executes all registered
+   * {@link BasePostMigrationTask} plugins (e.g. `MetadataOverridePostMigrationTask` at order 100)
+   * ONLY when migrations actually touched the database, keeping `mj migrate` in `LIGHT_COMMANDS`
+   * with zero bootstrap overhead on `--check-connection` or 0-migration runs.
+   */
+  private async runPostMigrationTasks(targetSchema: string, verbose: boolean): Promise<string[]> {
+    let closePool: (() => Promise<void>) | undefined;
+    try {
+      await import('@memberjunction/server-bootstrap-lite/mj-class-registrations');
+      const { LoadDynamicPackagesForCommand } = await import('../../lib/dynamic-packages.js');
+      await LoadDynamicPackagesForCommand('migrate', { Verbose: verbose });
+
+      const { RunPostMigrationTasks } = await import('@memberjunction/core');
+      const { GetServerPrincipal } = await import('@memberjunction/generic-database-provider');
+      const { EnsureProviderInitialized, CloseConnectionPool } = await import('../../utils/open-app-context.js');
+      closePool = CloseConnectionPool;
+
+      const provider = await EnsureProviderInitialized();
+      const systemUser = GetServerPrincipal();
+      if (!systemUser) {
+        this.warn('Skipping post-migration tasks: unable to resolve System/Owner principal.');
+        return [];
+      }
+
+      const taskResult = await RunPostMigrationTasks({
+        Provider: provider,
+        ContextUser: systemUser,
+        Trigger: 'mj-migrate',
+        TargetSchema: targetSchema,
+        Verbose: verbose,
+        Log: (msg) => this.log(msg),
+        Warn: (msg) => this.warn(msg),
+      });
+      return taskResult.MutatedEntityNames;
+    } catch (err: unknown) {
+      this.warn(
+        `Post-migration tasks failed (migrations already succeeded; MJAPI startup will retry): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    } finally {
+      if (closePool) {
+        try {
+          await closePool();
+        } catch {
+          // Best-effort pool cleanup.
+        }
+      }
+    }
+  }
+
+  private async clearSharedCache(
+    skip: boolean | undefined,
+    wroteSomething: boolean,
+    mutatedEntityNames?: readonly string[],
+  ): Promise<void> {
     if (!wroteSomething) {
       return;
     }
-    const report = await ClearSharedCacheAfterWrite('mj migrate', skip);
+    const report = mutatedEntityNames && mutatedEntityNames.length > 0
+      ? await ClearSharedCacheAfterWrite('mj migrate', skip, mutatedEntityNames)
+      : await ClearSharedCacheAfterWrite('mj migrate', skip);
     if (!report) return;
     if (report.Ok) this.log(report.Message);
     else this.warn(report.Message);
@@ -436,7 +514,7 @@ export default class Migrate extends Command {
           Port: config.dbPort,
           Database: config.dbDatabase,
           User: config.codeGenLogin,
-          Password: pgSecurity?.Password ?? config.codeGenPassword,
+          Password: config.codeGenPassword,
           Encrypt: config.dbEncrypt,
           TrustServerCertificate: config.dbTrustServerCertificate,
           ...(pgSecurity?.SSL ? { SSL: pgSecurity.SSL } : {}),

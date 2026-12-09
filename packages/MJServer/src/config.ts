@@ -10,6 +10,12 @@ import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
 import { NormalizeInviteOnlyUserHandling } from './auth/inviteOnlyPolicy.js';
 import { DEFAULT_ROUTE_RATE_LIMITS, type RouteRateLimitName } from './routeRateLimitConfigUnits.js';
 import {
+  RegisterServerUserImpersonationConfig,
+  UserImpersonationConfigSchema,
+  UserImpersonationDefaultsFromEnv,
+  type UserImpersonationConfig,
+} from './userImpersonationConfigUnits.js';
+import {
   AgentRunWatchdogDefaultsFromEnv,
   AgentRunWatchdogSchema,
   AgentSessionsDefaultsFromEnv,
@@ -1301,6 +1307,8 @@ const limitsTuningSchema = z.object({
   MaxAgentsOfferedInDraft: z.number().int().positive().optional(),
   maxStepsPerSignal: z.number().int().positive().optional(),
   MaxStepsPerSignal: z.number().int().positive().optional(),
+  queryApprovalRecordingWaitMs: z.number().int().positive().optional(),
+  QueryApprovalRecordingWaitMs: z.number().int().positive().optional(),
 }).passthrough();
 
 /**
@@ -1339,6 +1347,7 @@ export const LimitsConfigSchema = z.object({
 
 const configInfoSchema = z.object({
   userHandling: userHandlingInfoSchema,
+  userImpersonation: UserImpersonationConfigSchema.optional().default({}),
   magicLink: magicLinkSchema.optional().default({}),
   devAuth: devAuthSchema.optional().default({}),
   widget: widgetSchema.optional().default({}),
@@ -1372,6 +1381,23 @@ const configInfoSchema = z.object({
   rateLimiting: rateLimitSchema.optional().default({}),
   startup: startupSchema.optional().default({}),
   limits: LimitsConfigSchema.optional(),
+  rlsEnforcement: z.object({
+    mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
+    entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+    allowBootstrapEntities: z.boolean().default(false),
+    bypassRoleName: z.string().optional(),
+    classifyFilters: z.boolean().default(true),
+    /**
+     * When omitted, defaults to `true` whenever `mode !== 'off'` (making an exempt MJAPI login,
+     * failed unstamped probe, or missing policies fatal at startup) and `false` when `mode === 'off'`.
+     * Set explicitly to `false` to downgrade startup failures to warnings/healthcheck status.
+     */
+    strictStartupCheck: z.boolean().optional(),
+  }).default({
+    mode: 'sensitive',
+    allowBootstrapEntities: false,
+    classifyFilters: true,
+  }),
 
   apiKey: z.string().optional(),
   baseUrl: z.string().default('http://localhost'),
@@ -1421,6 +1447,7 @@ const configInfoSchema = z.object({
 export type { ServerRole };
 
 export type UserHandlingInfo = z.infer<typeof userHandlingInfoSchema>;
+export type { UserImpersonationConfig };
 export type MagicLinkConfig = z.infer<typeof magicLinkSchema>;
 export type WidgetConfig = z.infer<typeof widgetSchema>;
 export type TelephonyConfig = z.infer<typeof telephonySchema>;
@@ -1523,6 +1550,10 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     requireVerifiedEmail: false,
     verifiedEmailOptionalProviders: [],
   },
+
+  // User impersonation defaults — strictly OFF everywhere unless MJ_ENABLE_USER_IMPERSONATION='true'
+  // (or userImpersonation.enabled=true in mj.config.cjs) AND a role holds the User Impersonation authorization.
+  userImpersonation: UserImpersonationDefaultsFromEnv(process.env),
 
   // Database settings (with environment variable for cache refresh)
   databaseSettings: {
@@ -1748,6 +1779,10 @@ export function LoadConfig() {
   // When `limits` is omitted in mj.config.cjs, passing `null` clears any prior override so
   // LimitsConfigResolver falls back to DEFAULT_MJ_LIMITS_CONFIG.
   LimitsConfigResolver.Instance.RegisterMjConfigLimits(configParsing.data.limits ?? null);
+
+  // Register user impersonation configuration into the process-wide GlobalObjectStore slot so
+  // resolvers and auth guards can inspect it without pulling full DB config validation into unit tests.
+  RegisterServerUserImpersonationConfig(configParsing.data.userImpersonation);
 
   return configParsing.data;
 }

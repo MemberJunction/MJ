@@ -631,6 +631,9 @@ ${dbPlatformField}  settings: {
   encryptionKeys: {
     MJ_BASE_ENCRYPTION_KEY: process.env.MJ_BASE_ENCRYPTION_KEY || '',
   },
+  rlsEnforcement: {
+    mode: 'sensitive',
+  },
 ${versionSection}${newUserSection}  output: [],
   commands: [],
 };

@@ -352,7 +352,7 @@ export interface WorkspaceArtifactListItem {
   versionNumber?: number;
   name: string;
   typeName: string;
-  typeEntity?: MJArtifactTypeEntity | null;
+  typeEntity?: MJArtifactTypeEntity | null; // @deprecated Omitted by ListWorkspaceArtifacts to keep DTOs JSON-serializable.
   driverClass?: string;
   canEdit: boolean;
   sections: string[];
@@ -3302,7 +3302,6 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         versionNumber: ver?.VersionNumber ?? undefined,
         name: displayName,
         typeName,
-        typeEntity: typeEntity ?? undefined,
         driverClass: typeEntity?.DriverClass ?? undefined,
         canEdit,
         sections: digest.Sections,

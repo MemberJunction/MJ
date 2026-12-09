@@ -25,6 +25,17 @@
         {
           "fields": {
             "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.8 Flash (Speech to Text)",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 40
+          },
+          "primaryKey": {
+            "ID": "CD2DD492-E62B-43E5-A615-4806E68E99D5"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
             "ModelID": "@lookup:MJ: AI Models.Name=Whisper Large v3 Turbo",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Groq",
             "Priority": 30

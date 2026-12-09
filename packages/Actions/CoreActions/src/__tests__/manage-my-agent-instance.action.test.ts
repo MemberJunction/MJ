@@ -31,6 +31,7 @@ interface MockAgentRecord {
     IsPrimaryInstance: boolean;
     Status: MJAIAgentEntity['Status'];
     TypeID: string;
+    Configuration?: string | null;
     TypeConfiguration: string | null;
 }
 
@@ -125,8 +126,14 @@ const mockEngine = {
     }),
     ResolveEffectiveAgentProperties: vi.fn((agent: MockAgentRecord) => ({
         TypeID: agent.TypeID,
+        Configuration: agent.Configuration ? JSON.parse(agent.Configuration) : undefined,
+        TypeConfiguration: agent.TypeConfiguration ?? null,
     })),
     CanUserRunAgent: vi.fn(() => true),
+    CanUserInstantiateAgentSync: vi.fn(() => true),
+    GetInstantiableAgents: vi.fn(() =>
+        state.agents.filter((a) => a.Status === 'Active' && (a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional'))
+    ),
     GetUserDerivedAgents: vi.fn((user: UserInfo) =>
         state.agents.filter(
             (a) => a.BaseAgentID != null && a.Status === 'Active' && a.OwnerUserID?.toLowerCase() === user.ID.toLowerCase()
@@ -671,5 +678,167 @@ describe('ManageMyAgentInstanceAction', () => {
         expect(archRes.Success).toBe(true);
         expect(state.agents.find((a) => a.ID === PEPPER_ID)?.Status).toBe('Disabled');
         expect(state.agents.find((a) => a.ID === PEPPER_ID)?.IsPrimaryInstance).toBe(false);
+    });
+
+    it('C-R1-5: enforces maxInstancesPerUser from canonical Configuration.instantiation when TypeConfiguration is null', async () => {
+        state.agents[0].TypeConfiguration = null;
+        state.agents[0].Configuration = JSON.stringify({
+            instantiation: { maxInstancesPerUser: 1 },
+        });
+        state.agents.push({
+            ID: PEPPER_ID,
+            Name: 'Pepper',
+            Description: 'Alice CoS',
+            BaseAgentID: COS_ID,
+            OwnerUserID: ALICE_ID,
+            InstantiationMode: 'None',
+            IconClass: null,
+            LogoURL: null,
+            AdditionalInstructions: null,
+            IsPrimaryInstance: true,
+            Status: 'Active',
+            TypeID: 'type-loop',
+            TypeConfiguration: null,
+        });
+
+        const action = new ManageMyAgentInstanceAction();
+        const alice = makeUser(ALICE_ID, 'User');
+        const provider = createMockProvider();
+
+        const res = await action.Run(
+            makeRunParams(
+                [
+                    { Name: 'Operation', Value: 'Create' },
+                    { Name: 'BaseAgentID', Value: COS_ID },
+                    { Name: 'Name', Value: 'Second CoS' },
+                ],
+                alice,
+                provider
+            )
+        );
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('VALIDATION_ERROR');
+        expect(res.Message).toMatch(/Maximum of 1 active personal instances/i);
+    });
+
+    it('Slice 1: resolveBaseAgentForCreate prefers L2 org template over L1 root when creating by root name or from an executing L3 instance', async () => {
+        const L2_ORG_COS_ID = '11111111-0000-4000-8000-000000000099';
+        const L3_EXISTING_ID = '11111111-0000-4000-8000-000000000098';
+        state.agents.push(
+            {
+                ID: L2_ORG_COS_ID,
+                Name: 'Acme Chief of Staff',
+                Description: 'Enterprise CoS org template',
+                BaseAgentID: COS_ID,
+                OwnerUserID: '99999999-0000-4000-8000-000000000001',
+                InstantiationMode: 'Required',
+                IconClass: 'fa-solid fa-building',
+                LogoURL: null,
+                AdditionalInstructions: null,
+                IsPrimaryInstance: false,
+                Status: 'Active',
+                TypeID: 'type-loop',
+                TypeConfiguration: null,
+            },
+            {
+                ID: L3_EXISTING_ID,
+                Name: 'Pepper',
+                Description: 'Alice L3 CoS',
+                BaseAgentID: L2_ORG_COS_ID,
+                OwnerUserID: ALICE_ID,
+                InstantiationMode: 'None',
+                IconClass: null,
+                LogoURL: null,
+                AdditionalInstructions: null,
+                IsPrimaryInstance: true,
+                Status: 'Active',
+                TypeID: 'type-loop',
+                TypeConfiguration: null,
+            }
+        );
+
+        const action = new ManageMyAgentInstanceAction();
+        const alice = makeUser(ALICE_ID, 'User');
+        const provider = createMockProvider();
+
+        // Calling Create with BaseAgentName = 'Chief of Staff' (L1 root name) resolves L2 descendant template
+        const byRootName = await action.Run(
+            makeRunParams(
+                [
+                    { Name: 'Operation', Value: 'Create' },
+                    { Name: 'BaseAgentName', Value: 'Chief of Staff' },
+                    { Name: 'Name', Value: 'Cato' },
+                ],
+                alice,
+                provider
+            )
+        );
+        expect(byRootName.Success).toBe(true);
+        const createdCato = state.agents.find((a) => a.Name === 'Cato');
+        expect(createdCato?.BaseAgentID).toBe(L2_ORG_COS_ID);
+    });
+
+    it('rejects Update, Archive, and SetPrimary against derived L2 org templates even for the template owner or Owner-type users', async () => {
+        const L2_ORG_TPL_ID = '11111111-0000-4000-8000-000000000077';
+        state.agents.push({
+            ID: L2_ORG_TPL_ID,
+            Name: 'Enterprise Org CoS Template',
+            Description: 'Shared L2 org template',
+            BaseAgentID: COS_ID,
+            OwnerUserID: ALICE_ID,
+            InstantiationMode: 'Required',
+            IconClass: 'fa-solid fa-building',
+            LogoURL: null,
+            AdditionalInstructions: null,
+            IsPrimaryInstance: false,
+            Status: 'Active',
+            TypeID: 'type-loop',
+            TypeConfiguration: null,
+        });
+
+        const action = new ManageMyAgentInstanceAction();
+        const templateOwnerAdmin = makeUser(ALICE_ID, 'Owner');
+        const provider = createMockProvider();
+
+        for (const op of ['Update', 'Archive', 'SetPrimary'] as const) {
+            const res = await action.Run(
+                makeRunParams(
+                    [
+                        { Name: 'Operation', Value: op },
+                        { Name: 'InstanceAgentID', Value: L2_ORG_TPL_ID },
+                        ...(op === 'Update' ? [{ Name: 'Name', Value: 'Renamed Template' }] : []),
+                    ],
+                    templateOwnerAdmin,
+                    provider
+                )
+            );
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('PERMISSION_DENIED');
+            expect(res.Message).toContain('root/template agent');
+        }
+    });
+
+    it('Slice 2 Scenario 1: denies Create when CanUserInstantiateAgentSync returns false on L1 even if CanUserRunAgent is true', async () => {
+        const action = new ManageMyAgentInstanceAction();
+        const alice = makeUser(ALICE_ID, 'User');
+        const provider = createMockProvider();
+
+        mockEngine.CanUserRunAgent.mockReturnValue(true);
+        mockEngine.CanUserInstantiateAgentSync.mockReturnValueOnce(false);
+
+        const res = await action.Run(
+            makeRunParams(
+                [
+                    { Name: 'Operation', Value: 'Create' },
+                    { Name: 'BaseAgentID', Value: COS_ID },
+                    { Name: 'Name', Value: 'Direct L1 Attempt' },
+                ],
+                alice,
+                provider
+            )
+        );
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('PERMISSION_DENIED');
+        expect(res.Message).toContain('permission to instantiate');
     });
 });

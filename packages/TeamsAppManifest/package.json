@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/teams-app-manifest",
   "type": "module",
-  "version": "6.3.0-edge.2",
+  "version": "6.3.0-edge.3",
   "description": "MemberJunction: Teams App Manifest - builds the Microsoft Teams app manifest and app package for the MJ Teams bot, with one bot command per agent.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -19,10 +19,10 @@
   "license": "BUSL-1.1",
   "dependencies": {
     "@fortawesome/fontawesome-free": "6.7.2",
-    "@memberjunction/ai-engine-base": "6.3.0-edge.2",
-    "@memberjunction/core": "6.3.0-edge.2",
-    "@memberjunction/core-entities": "6.3.0-edge.2",
-    "@memberjunction/global": "6.3.0-edge.2",
+    "@memberjunction/ai-engine-base": "6.3.0-edge.3",
+    "@memberjunction/core": "6.3.0-edge.3",
+    "@memberjunction/core-entities": "6.3.0-edge.3",
+    "@memberjunction/global": "6.3.0-edge.3",
     "@resvg/resvg-js": "^2.6.2"
   },
   "devDependencies": {

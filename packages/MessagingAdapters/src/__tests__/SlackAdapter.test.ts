@@ -5,6 +5,7 @@
  * typing indicator, streaming message reuse, and bot mention stripping.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { SlackAdapter } from '../slack/SlackAdapter.js';
 import { MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 
@@ -168,6 +169,12 @@ describe('SlackAdapter', () => {
         mocks.chatUpdate.mockReset().mockResolvedValue({ ok: true });
         mocks.conversationsReplies.mockReset().mockResolvedValue({ messages: [] });
         mocks.usersInfo.mockReset().mockResolvedValue({ user: { profile: { email: 'test@example.com' } } });
+        // No agent user policy applies; MessagingChannelPolicy.test.ts covers the policy check.
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValue({ status: 'none' });
+    });
+
+    afterEach(() => {
+        vi.mocked(AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser).mockRestore();
     });
 
     describe('MapSlackEvent', () => {

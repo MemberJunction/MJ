@@ -1,4 +1,5 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ViewChildren, QueryList, ContentChildren, TemplateRef, ElementRef, AfterViewChecked, inject } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ViewChildren, QueryList, ContentChildren, TemplateRef, ElementRef, AfterViewChecked, Optional, inject } from '@angular/core';
+import { CdkOverlayOrigin, type ConnectedPosition } from '@angular/cdk/overlay';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { BaseEntity, BaseEntityEvent, UserInfo, RunView, RunQuery, CompositeKey, LogStatusEx, TransformSimpleObjectToEntityObject, DataSnapshot } from '@memberjunction/core';
 import { MJConversationEntity, MJConversationDetailEntity, type MJUserEntity, MJAIAgentRunEntity, MJArtifactEntity, MJTaskEntity, ArtifactMetadataEngine, ConversationEngine, ShouldReplaceDetailAgentRun, CONVERSATIONS_FORK_AUTHORIZATION, CONVERSATIONS_FORKING_SETTING_KEY, UserInfoEngine, ConversationDetailComplete, RatingJSON, ArtifactJSON, ConversationBranchRow, WorkflowSaveOperation, type WorkflowSaveInput, type ConversationScope, type CreateForkInput, type MJConversationBranchEntity, type ForkPoint, type ForkKind, type ForkParticipant, type ForkSummary } from '@memberjunction/core-entities';
@@ -38,6 +39,12 @@ import { Subject, firstValueFrom } from 'rxjs';
 import { debounceTime, filter, map, takeUntil } from 'rxjs/operators';
 import { ConversationStreamingService } from '../../services/conversation-streaming.service';
 import { ConversationBridgeService } from '../../services/conversation-bridge.service';
+import { HomeConversationService, type HomeConversationAgentInfo } from '../../services/home-conversation.service';
+import {
+  FilterMessagesBySourceMode,
+  HasMixedMessageSources,
+  type ThreadSourceFilterMode,
+} from '../../utils/home-thread-filters';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ConversationsRuntime, type MentionPerson } from '@memberjunction/conversations-runtime';
 import type { SessionEndReason } from '@memberjunction/realtime-runtime';
@@ -127,6 +134,7 @@ import type {
   IMJChatAgentPresenceComponent,
   MJChatAgentPresenceState,
   IMJChatEmptyStateComponent,
+  MJChatCitationTransform,
 } from '../slots/slot-interfaces';
 import {
   BeforeAgentTurnEventArgs,
@@ -261,6 +269,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // (Optional-chained: harness-constructed instances may skip field initializers.)
       this.draftStore?.Flush();
       this._conversationId = value;
+      this.SourceFilterMode = 'all';
+      this.IsSourceFilterDrawerOpen = false;
+      this.ShowHeaderOverflowMenu = false;
       // SESSION-REVIEW lifecycle: changing the active conversation must NEVER leave a
       // stale review overlay hosted over the new conversation. A LIVE call is untouched
       // by this — the overlay's live mode renders off RealtimeSession.Active$, not
@@ -581,6 +592,15 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
   /** Show the per-message thumbs rating control on completed AI messages. */
   @Input() ShowMessageRating = true;
+
+  /** Show the Cited Sources footer bar beneath AI messages containing citations. */
+  @Input() ShowCitedSources = true;
+
+  /** Transform inline `[[Entity|ID|Label]]` and `@{type:"record",...}` citations into clickable chips. */
+  @Input() EnableInlineCitations = true;
+
+  /** Optional per-message callback to filter, reorder, relabel, or append custom citations. */
+  @Input() CitationTransform?: MJChatCitationTransform;
 
   /** @deprecated Use {@link ShowMessageRating}. */
   @Input() set showMessageRating(value: ConversationChatAreaComponent['ShowMessageRating']) {
@@ -1158,14 +1178,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    */
   /**
    * True when the chat header should render even before a conversation
-   * row exists. Currently means: the embedder has enabled the mode
-   * picker AND we resolved a target agent for it (so there's actually
-   * something to put in the header). Lets surfaces like the Form
-   * Builder cockpit show the mode picker on top of the empty-state
-   * instead of waiting for the first message to create a conversation.
+   * row exists (e.g. a sidebar toggle or host-projected `headerActions`
+   * slot). The mode picker now lives in the composer bottom-left toolbar,
+   * so pre-conversation chats no longer need an empty phantom header bar.
    */
   public get HasPreConversationHeader(): boolean {
-    return this.ShowAgentModePicker && !!this.ModePickerTargetAgentId;
+    return Boolean(this.ShowSidebarToggle || this.slotTemplate('headerActions'));
   }
 
   public get ModePickerTargetAgentId(): string | null {
@@ -1286,6 +1304,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    */
   public OnAgentModePresetChanged(presetId: string | null): void {
     this.ActiveAgentConfigurationPresetId = presetId;
+    this.cdr.markForCheck();
+  }
+
+  /** Refreshes derived header/composer bindings after the user pins a new default agent on the conversation. */
+  public OnConversationDefaultAgentChanged(_agentId: string | null): void {
     this.cdr.markForCheck();
   }
 
@@ -3372,11 +3395,29 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   } | null = null;
   /** Increments each time {@link UserAvatarMap} is filled, so the chip map is built again with the new avatars. */
   private userAvatarMapVersion = 0;
+  /** Active thread-source filter for primary threads (`'all' | 'chats' | 'proactive'`). */
+  public SourceFilterMode: ThreadSourceFilterMode = 'all';
+  /** Whether the inline thread-source filter strip is expanded below the header (collapsed by default). */
+  public IsSourceFilterDrawerOpen: boolean = false;
+  /** Whether the compact top-right `⋯` overflow menu popover is open. */
+  public ShowHeaderOverflowMenu: boolean = false;
+  /** Element ID for the header overflow menu popover (referenced by `aria-controls`). */
+  public readonly HeaderOverflowMenuId: string = 'chat-header-overflow-menu';
+  /** CDK overlay positions for the header overflow popover (anchored right-aligned below the trigger, flipping above if clipped). */
+  public readonly HeaderOverflowPositions: ConnectedPosition[] = [
+    { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 6 },
+    { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -6 },
+    { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 6 },
+  ];
+  @ViewChild('headerOverflowButton', { read: ElementRef }) private headerOverflowButton?: ElementRef<HTMLButtonElement>;
+  @ViewChild('headerOverflowOrigin') public HeaderOverflowOrigin?: CdkOverlayOrigin;
+
   /** The loaded rows split for the window view, and the rows shown from that split. */
   private displayCache: {
     Messages: MJConversationDetailEntity[];
     View: ConversationOpenView;
     CollapseThreads: boolean;
+    SourceFilter: ThreadSourceFilterMode;
     ThreadReplyRoots: UUIDMap<string>;
     MainFlow: MJConversationDetailEntity[];
     Split: ForkRows<MJConversationDetailEntity>;
@@ -3533,7 +3574,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     private analyzeArtifactService: AnalyzeArtifactService,
     private uiCommandHandler: UICommandHandlerService,
     private interactiveFormApplyService: InteractiveFormApplyService,
-    private agentClientService: AgentClientService
+    private agentClientService: AgentClientService,
+    @Optional() private homeConversationService?: HomeConversationService
   ) {
   super();}
 
@@ -3568,6 +3610,17 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.artifactPermissionService.Provider = p;
     this.attachmentService.Provider = p;
     this.analyzeArtifactService.Provider = p;
+
+    if (this.homeConversationService) {
+      if (this.currentUser) {
+        void this.homeConversationService.LoadUserHomeConversations(this.currentUser);
+      }
+      this.homeConversationService.HomeByAgentId$.pipe(
+        takeUntil(this.destroy$)
+      ).subscribe(() => {
+        this.cdr.markForCheck();
+      });
+    }
 
     // Live-refresh AIEngineBase, @mention autocomplete, and active conversation's DefaultAgentID
     // when personal agent instances are created/updated (e.g., conversational onboarding morphing
@@ -5491,7 +5544,15 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * message editor, an open menu), in a text field, and in Main.
    */
   public OnViewEscape(event: Event): void {
-    if (this.OpenView.Kind === 'Main' || event.defaultPrevented || this.IsRenamingTitle || isTextEntryTarget(event.target)) {
+    if (event.defaultPrevented || this.IsRenamingTitle || isTextEntryTarget(event.target)) {
+      return;
+    }
+    if (this.ShowHeaderOverflowMenu) {
+      event.preventDefault();
+      this.CloseHeaderOverflowMenu(true);
+      return;
+    }
+    if (this.OpenView.Kind === 'Main') {
       return;
     }
     if (this.ShowForksPopover) {
@@ -6422,6 +6483,157 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     return this.displayState().Rows;
   }
 
+  /** Returns the agent for which the active conversation is the user's primary thread, or null. */
+  public get HomeThreadAgent(): HomeConversationAgentInfo | null {
+    if (!this.conversation?.ID || !this.homeConversationService) {
+      return null;
+    }
+    return this.homeConversationService.GetHomeAgentForConversation(this.conversation.ID);
+  }
+
+  /**
+   * Returns the target agent if the user can promote the current conversation to be their
+   * primary conversation with that agent (owned, non-archived, editable, and not already primary).
+   */
+  public get CanMakeHomeConversationTarget(): HomeConversationAgentInfo | null {
+    if (
+      !this.conversation?.ID ||
+      !this.homeConversationService ||
+      !this.currentUser ||
+      this.EffectiveReadOnly ||
+      this.conversation.IsArchived
+    ) {
+      return null;
+    }
+    if (this.conversation.UserID && !UUIDsEqual(this.conversation.UserID, this.currentUser.ID)) {
+      return null;
+    }
+    const targetAgentId = this.conversation.DefaultAgentID ?? null;
+    if (!targetAgentId) {
+      return null;
+    }
+    if (this.homeConversationService.IsHomeConversationForAgent(this.conversation.ID, targetAgentId)) {
+      return null;
+    }
+    const agent = AIEngineBase.Instance.Agents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
+    return {
+      AgentID: agent?.ID ?? targetAgentId,
+      AgentName: agent?.Name?.trim() || 'Agent',
+    };
+  }
+
+  /** True when loaded conversation details contain BOTH direct interactive chat turns and proactive/routed turns. */
+  public get HasMixedMessageSources(): boolean {
+    return HasMixedMessageSources(this.messages ?? []);
+  }
+
+  /**
+   * True when the compact header `Filter` toggle button should appear:
+   * only when loaded details contain BOTH interactive chats and proactive turns,
+   * OR when a non-`'all'` filter is currently active so the user can always clear it.
+   */
+  public get ShowThreadSourceFilterButton(): boolean {
+    if (!this.conversation?.ID) {
+      return false;
+    }
+    return this.HasMixedMessageSources || this.SourceFilterMode !== 'all';
+  }
+
+  /**
+   * True when the inline thread source filter strip (`All` / `Only my chats` / `Only proactive items`)
+   * is expanded below the header. Collapsed by default so there is no permanent second header bar.
+   */
+  public get ShowThreadSourceFilterBar(): boolean {
+    return this.ShowThreadSourceFilterButton && this.IsSourceFilterDrawerOpen;
+  }
+
+  /** Expands or collapses the inline thread source filter strip. */
+  public ToggleSourceFilterDrawer(): void {
+    if (!this.ShowThreadSourceFilterButton) {
+      return;
+    }
+    this.IsSourceFilterDrawerOpen = !this.IsSourceFilterDrawerOpen;
+    this.cdr.markForCheck();
+  }
+
+  /** True when the top-right `⋯` overflow menu has at least one action to surface. */
+  public get HasHeaderOverflowActions(): boolean {
+    return Boolean(this.ShowExportButton || this.CanMakeHomeConversationTarget);
+  }
+
+  /** Toggles the top-right `⋯` overflow popover menu. */
+  public ToggleHeaderOverflowMenu(): void {
+    if (!this.HasHeaderOverflowActions) {
+      return;
+    }
+    this.ShowHeaderOverflowMenu = !this.ShowHeaderOverflowMenu;
+    this.cdr.markForCheck();
+  }
+
+  /** Closes the top-right `⋯` overflow popover menu, optionally restoring focus to its trigger. */
+  public CloseHeaderOverflowMenu(restoreFocus = false): void {
+    if (!this.ShowHeaderOverflowMenu) {
+      return;
+    }
+    this.ShowHeaderOverflowMenu = false;
+    this.cdr.markForCheck();
+    if (restoreFocus) {
+      this.headerOverflowButton?.nativeElement?.focus();
+    }
+  }
+
+  /** Handles Escape key inside the header overflow CDK overlay. */
+  public OnHeaderOverflowKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.CloseHeaderOverflowMenu(true);
+    }
+  }
+
+  /** Runs Export from the overflow menu and closes the popover. */
+  public OnExportFromOverflow(): void {
+    this.CloseHeaderOverflowMenu();
+    this.ExportConversation();
+  }
+
+  /** Runs Set as primary from the overflow menu and closes the popover. */
+  public OnMakeHomeConversationFromOverflow(): void {
+    this.CloseHeaderOverflowMenu();
+    void this.OnMakeHomeConversation();
+  }
+
+  /** Updates the active thread source filter (`'all' | 'chats' | 'proactive'`). */
+  public SetSourceFilterMode(mode: ThreadSourceFilterMode): void {
+    if (this.SourceFilterMode === mode) {
+      return;
+    }
+    this.SourceFilterMode = mode;
+    this.cdr.markForCheck();
+  }
+
+  /** Promotes the active conversation to be the user's primary thread for its pinned agent. */
+  public async OnMakeHomeConversation(): Promise<void> {
+    const target = this.CanMakeHomeConversationTarget;
+    if (!target || !this.conversation?.ID || !this.homeConversationService) {
+      return;
+    }
+    const res = await this.homeConversationService.SetHomeConversation(target.AgentID, this.conversation.ID);
+    if (res.Success) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `Updated your primary conversation with ${target.AgentName}. Future activity will appear here.`,
+        'success',
+        3500
+      );
+      this.cdr.markForCheck();
+    } else {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        res.Message || `Could not update your primary conversation with ${target.AgentName}.`,
+        'error',
+        4000
+      );
+    }
+  }
+
   /** The loaded rows split for the window view, and the rows shown; rebuilt only when one of their inputs changes. */
   private displayState(): {
     ThreadReplyRoots: UUIDMap<string>;
@@ -6432,18 +6644,27 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     const messages = this.messages ?? [];
     const view = this.WindowView;
     const collapseThreads = Boolean(this.CollapseThreadReplies);
+    const sourceFilter: ThreadSourceFilterMode = this.SourceFilterMode ?? 'all';
     const cache = this.displayCache;
-    if (cache && cache.Messages === messages && cache.View === view && cache.CollapseThreads === collapseThreads) {
+    if (
+      cache &&
+      cache.Messages === messages &&
+      cache.View === view &&
+      cache.CollapseThreads === collapseThreads &&
+      cache.SourceFilter === sourceFilter
+    ) {
       return cache;
     }
     const threadReplyRoots = collapseThreads ? GetThreadReplyRoots(messages) : EMPTY_THREAD_REPLY_ROOTS;
     const mainFlow = collapseThreads ? messages.filter((m) => !threadReplyRoots.Has(m.ID)) : messages;
     const split = SplitForkRows(mainFlow, view);
-    const rows = view.Kind === 'Main' ? mainFlow : [...split.Inherited, ...split.Own];
+    const baseRows = view.Kind === 'Main' ? mainFlow : [...split.Inherited, ...split.Own];
+    const rows = sourceFilter === 'all' ? baseRows : FilterMessagesBySourceMode(baseRows, sourceFilter);
     const next = {
       Messages: messages,
       View: view,
       CollapseThreads: collapseThreads,
+      SourceFilter: sourceFilter,
       ThreadReplyRoots: threadReplyRoots,
       MainFlow: mainFlow,
       Split: split,
@@ -6550,6 +6771,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       const stoppedAgent = this.stoppedLastReplyAgent();
       if (stoppedAgent !== undefined) {
         return `Continue, or tell ${stoppedAgent ?? 'the agent'} what to do differently`;
+      }
+      if (this.HomeThreadAgent) {
+        return MAIN_COMPOSER_PLACEHOLDER;
       }
       const owner = this.CurrentOwnerAgent;
       if (owner && !owner.IsConversationManager) {

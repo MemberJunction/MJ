@@ -1,7 +1,7 @@
 import { NgModule } from '@angular/core';
 
 // Feature modules — each declares and exports its own components
-import { CoreDashboardsModule } from './core-dashboards.module';
+import { CoreDashboardsModule, LoadHomeDefaultWidgets } from './core-dashboards.module';
 import { AIDashboardsModule } from './ai-dashboards.module';
 import { SharedDashboardWidgetsModule } from './shared/shared-dashboard-widgets.module';
 import { ActionsDashboardsModule } from './actions-dashboards.module';
@@ -107,4 +107,8 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     SharedPipesModule
   ]
 })
-export class DashboardsModule { }
+export class DashboardsModule {
+  constructor() {
+    LoadHomeDefaultWidgets();
+  }
+}

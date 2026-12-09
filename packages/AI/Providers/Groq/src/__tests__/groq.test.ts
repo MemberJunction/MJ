@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Hoisted mock variables
 const mockCreate = vi.hoisted(() => vi.fn());
+const mockCustomFetch = vi.hoisted(
+    () => vi.fn<() => ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined>(() => undefined)
+);
 const MockGroq = vi.hoisted(() => vi.fn().mockImplementation(function (this: Record<string, unknown>) {
     this.chat = {
         completions: {
@@ -44,13 +47,54 @@ import * as actualCancellation from '../../../../Core/src/generic/cancellation';
 vi.mock('@memberjunction/ai', () => {
     class BaseModel {
         protected _apiKey: string;
+        protected _additionalSettings: Record<string, unknown> = {};
         constructor(apiKey: string) {
             this._apiKey = apiKey;
         }
+        protected get CustomFetch() {
+            return mockCustomFetch();
+        }
+        protected BuildTransportClientOptions() {
+            const customFetch = this.CustomFetch;
+            return customFetch ? { fetch: customFetch } : {};
+        }
     }
     class BaseLLM extends BaseModel {
-        protected _additionalSettings: Record<string, unknown> = {};
         public get SupportsStreaming(): boolean { return false; }
+        protected BuildNormalizedModelUsage(p: {
+            rawPromptTokens: number;
+            completionTokens: number;
+            cacheReadTokens?: number;
+            cacheWriteTokens?: number;
+            cost?: number;
+            costCurrency?: string;
+            promptTokensAlreadyExcludesCache?: boolean;
+        }) {
+            const cacheRead = Math.max(0, p.cacheReadTokens ?? 0);
+            const cacheWrite = Math.max(0, p.cacheWriteTokens ?? 0);
+            const netPrompt = p.promptTokensAlreadyExcludesCache
+                ? Math.max(0, p.rawPromptTokens ?? 0)
+                : Math.max(0, (p.rawPromptTokens ?? 0) - cacheRead);
+            const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
+            u.cacheReadTokens = cacheRead;
+            u.cacheWriteTokens = cacheWrite;
+            return u;
+        }
+        protected FormatOpenAICompatibleTools(p: { tools?: unknown[] }) {
+            return p.tools && p.tools.length > 0 ? actualToolMapping.BuildOpenAICompatibleTools(p.tools as never) : undefined;
+        }
+        protected FormatOpenAICompatibleToolChoice(p: { toolChoice?: unknown }) {
+            return p.toolChoice !== undefined ? actualToolMapping.BuildOpenAICompatibleToolChoice(p.toolChoice as never) : undefined;
+        }
+        protected FormatOpenAICompatibleToolCalls(calls: unknown[]) {
+            return actualToolMapping.BuildOpenAICompatibleToolCalls(calls as never);
+        }
+        protected FormatOpenAICompatibleToolResults(msg: unknown, providerName?: string) {
+            return actualToolMapping.BuildOpenAICompatibleToolResults(msg as never, providerName ?? this.constructor.name);
+        }
+        protected ParseOpenAICompatibleToolCalls(raw: unknown, providerName?: string) {
+            return actualToolMapping.ReadOpenAICompatibleToolCalls(raw as never, providerName ?? this.constructor.name);
+        }
         protected thinkingStreamState: {
             accumulatedThinking: string;
             inThinkingBlock: boolean;
@@ -108,6 +152,8 @@ vi.mock('@memberjunction/ai', () => {
         promptTokens: number;
         completionTokens: number;
         totalTokens: number;
+        cacheReadTokens: number = 0;
+        cacheWriteTokens: number = 0;
         queueTime?: number;
         promptTime?: number;
         completionTime?: number;
@@ -195,6 +241,15 @@ describe('GroqLLM', () => {
             expect(instance.GroqClient).toBeDefined();
             expect(instance.client).toBeDefined();
             expect(instance.client).toBe(instance.GroqClient);
+        });
+
+        it('should forward BaseModel.CustomFetch to the Groq SDK constructor when configured (R2-9)', () => {
+            const scopedFetch = vi.fn<() => Promise<Response>>();
+            mockCustomFetch.mockReturnValueOnce(scopedFetch);
+            MockGroq.mockClear();
+
+            new GroqLLM('scoped-key');
+            expect(MockGroq).toHaveBeenCalledWith({ apiKey: 'scoped-key', fetch: scopedFetch });
         });
     });
 
@@ -584,6 +639,65 @@ describe('GroqLLM', () => {
             mockCreate.mockRejectedValue(error);
 
             await expect(callNonStreaming(withTools)).rejects.toBe(error);
+        });
+    });
+
+    describe('response_format + tools mutual exclusion', () => {
+        const tool = { name: 'get_weather', inputSchema: { type: 'object', properties: {} } };
+        const sentBody = (): Record<string, unknown> => mockCreate.mock.calls[0][0] as Record<string, unknown>;
+        const callNonStreaming = async (params: Record<string, unknown>): Promise<unknown> =>
+            (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'].bind(instance)(params);
+        const callCreateStream = async (params: Record<string, unknown>): Promise<unknown> =>
+            (instance as ReturnType<typeof Object.create>)['createStreamingRequest'].bind(instance)(params);
+
+        beforeEach(() => {
+            mockCreate.mockReset();
+            mockCreate.mockResolvedValue({
+                choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop', index: 0 }],
+                usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+            });
+        });
+
+        it('sends response_format when no tools are declared', async () => {
+            await callNonStreaming({ model: 'llama-3.3-70b-versatile', messages: [], responseFormat: 'JSON' });
+            expect(sentBody().response_format).toEqual({ type: 'json_object' });
+        });
+
+        it('drops JSON response_format when tools are declared (non-streaming)', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await callNonStreaming({ model: 'llama-3.3-70b-versatile', messages: [], responseFormat: 'JSON', tools: [tool] });
+
+            expect(sentBody().response_format).toBeUndefined();
+            expect(sentBody().tools).toBeDefined();
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('response_format'));
+            warn.mockRestore();
+        });
+
+        it('drops ModelSpecific response_format when tools are declared (non-streaming)', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await callNonStreaming({
+                model: 'llama-3.3-70b-versatile',
+                messages: [],
+                responseFormat: 'ModelSpecific',
+                modelSpecificResponseFormat: { type: 'json_schema' },
+                tools: [tool]
+            });
+
+            expect(sentBody().response_format).toBeUndefined();
+            expect(sentBody().tools).toBeDefined();
+            warn.mockRestore();
+        });
+
+        it('applies the same rule on the streaming path', async () => {
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+            await callCreateStream({ model: 'llama-3.3-70b-versatile', messages: [], responseFormat: 'JSON', tools: [tool] });
+
+            expect(sentBody().response_format).toBeUndefined();
+            expect(sentBody().tools).toBeDefined();
+            warn.mockRestore();
         });
     });
 });

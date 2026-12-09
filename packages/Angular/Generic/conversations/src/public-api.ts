@@ -22,6 +22,7 @@ export * from './lib/utils/decision-routing';
 export * from './lib/utils/conversation-branching';
 export * from './lib/utils/conversation-forks';
 export * from './lib/utils/thread-replies';
+export * from './lib/utils/home-thread-filters';
 export * from './lib/utils/agent-failure-display';
 
 // Services - State
@@ -49,8 +50,10 @@ export * from './lib/services/collection-state.service';
 export * from './lib/services/library-creation.service';
 export * from './lib/services/conversation-attachment.service';
 export * from './lib/services/graphql-attachment-blob-store';
+export * from './lib/services/actionable-command-handler.base';
 export * from './lib/services/ui-command-handler.service';
 export * from './lib/services/conversation-bridge.service';
+export * from './lib/services/home-conversation.service';
 export * from './lib/services/realtime-session.service';
 export * from './lib/services/browser-realtime-media-host';
 // NOTE: the realtime session types (RealtimeCaption, RealtimeConnectionState,
@@ -77,6 +80,8 @@ export * from './lib/components/conversation/conversation-chat-area.component';
 export * from './lib/components/conversation/conversation-remote-browser-controller';
 export * from './lib/components/conversation/conversation-empty-state.component';
 export * from './lib/components/message/message-item.component';
+export * from './lib/components/message/cited-sources-bar.component';
+export * from './lib/components/message/agent-approval-card.component';
 export * from './lib/components/message/agent-handoff-card.component';
 export * from './lib/components/message/message-list.component';
 export * from './lib/components/message/message-input.component';
@@ -232,3 +237,10 @@ export * from './lib/components/realtime/artifact-workspace/realtime-artifact-wo
 // Time-aligned Evidence Playback component (recorded session audio synced to the transcript).
 export * from './lib/components/realtime/evidence-playback/realtime-evidence-playback.component';
 export * from './lib/services/composer-draft-store';
+
+// Browser Notetaker Studio (L2 reusable capture, live scratchpad, transcript, enhanced notes, MJ Doc publish).
+export * from './lib/notetaker/notetaker-types';
+export * from './lib/notetaker/notetaker-layout-prefs';
+export * from './lib/notetaker/graphql-notetaker-transport';
+export * from './lib/notetaker/browser-notetaker-media-host';
+export * from './lib/notetaker/notetaker-studio.component';

@@ -1,5 +1,56 @@
 # @memberjunction/testing-integration
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- 0c36252: Decouple process-local eviction registry behavior (`ILocalStorageProvider.ProcessLocalRegistry`) from multi-server fleet semantics (`SharedAcrossProcesses`) to fix permanent `[CACHE-SCHEMA-STALE]` IndexedDB cache poisoning in browser sessions using `SharedTabKernelStorageProvider`.
+  - **`@memberjunction/core`**: Add `readonly ProcessLocalRegistry?: boolean` to `ILocalStorageProvider` and check `SharedAcrossProcesses === true || ProcessLocalRegistry === true` in `LocalCacheManager.registryIsProcessLocalOnly()`, while keeping rolling-deploy schema write-holds (`handleSchemaMismatch` / `mayWriteUnderSchemaHold`) and store-managed TTL deferral (`runEvictionSweep`) gated strictly on `SharedAcrossProcesses === true`.
+  - **`@memberjunction/graphql-dataprovider`**: Update `SharedTabKernelStorageProvider` to set `ProcessLocalRegistry = true` while the SharedWorker kernel is connected/connecting and delegate `SharedAcrossProcesses` to the fallback provider (`false` for browser IndexedDB), so stale post-migration RunView slots are immediately dropped and replaced on first read+write rather than held for 60 seconds and left poisoned across reloads.
+  - **`@memberjunction/testing-integration`**: Forward `ProcessLocalRegistry` on `InstrumentedLocalStorageProvider`.
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [f386d68]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [20ae080]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/generic-database-provider@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.3
+  - @memberjunction/testing-engine@6.3.0-edge.3
+  - @memberjunction/testing-engine-base@6.3.0-edge.3
+  - @memberjunction/dynamic-packages@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

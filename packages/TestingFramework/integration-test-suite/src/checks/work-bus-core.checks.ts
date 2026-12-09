@@ -459,7 +459,7 @@ export const WorkBusCoreChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.WBC5`,
-        Name: 'WBC5: Saving a newer open Field Suggestion on the same field automatically marks the earlier suggestion Superseded',
+        Name: 'WBC5: Multiple pending Field Suggestions coexist on the same field until accepting one supersedes the earlier pending suggestion',
         Fn: async (ctx) => {
             const older = await createSuggestion(
                 ctx,
@@ -474,21 +474,37 @@ export const WorkBusCoreChecks: NamedCheck[] = [
                 'WBC5 Newer'
             );
 
+            // Both pending suggestions coexist so the UI can coalesce competing proposals on the same field.
+            const coexistingOlder = await ctx.Provider.GetEntityObject<MJFieldSuggestionEntity>(
+                'MJ: Field Suggestions',
+                ctx.User
+            );
+            Assert(await coexistingOlder.Load(older.ID), 'Could not reload older suggestion');
+            AssertEqual(coexistingOlder.Outcome, null, 'Older suggestion must remain pending (Outcome = null) while competing suggestion is open');
+            AssertEqual(coexistingOlder.IsResolved, false, 'Older suggestion must remain open before resolution');
+
+            const coexistingNewer = await ctx.Provider.GetEntityObject<MJFieldSuggestionEntity>(
+                'MJ: Field Suggestions',
+                ctx.User
+            );
+            Assert(await coexistingNewer.Load(newer.ID), 'Could not reload newer suggestion');
+            AssertEqual(coexistingNewer.Outcome, null, 'Newer suggestion must remain pending (Outcome = null)');
+            AssertEqual(coexistingNewer.IsResolved, false, 'Newer suggestion must remain open');
+
+            // Accepting the newer suggestion updates the target field and supersedes the older competing suggestion.
+            await ConversationEngine.Instance.AcceptFieldSuggestion(
+                newer.ID,
+                ctx.User,
+                ctx.Provider
+            );
+
             const reloadedOlder = await ctx.Provider.GetEntityObject<MJFieldSuggestionEntity>(
                 'MJ: Field Suggestions',
                 ctx.User
             );
-            Assert(await reloadedOlder.Load(older.ID), 'Could not reload older suggestion');
-            AssertEqual(reloadedOlder.Outcome, 'Superseded', 'Older suggestion must be marked Superseded');
+            Assert(await reloadedOlder.Load(older.ID), 'Could not reload older suggestion after accept');
+            AssertEqual(reloadedOlder.Outcome, 'Superseded', 'Older suggestion must be marked Superseded when competing suggestion is accepted');
             AssertEqual(reloadedOlder.IsResolved, true, 'Older suggestion must be marked IsResolved = true');
-
-            const reloadedNewer = await ctx.Provider.GetEntityObject<MJFieldSuggestionEntity>(
-                'MJ: Field Suggestions',
-                ctx.User
-            );
-            Assert(await reloadedNewer.Load(newer.ID), 'Could not reload newer suggestion');
-            AssertEqual(reloadedNewer.Outcome, null, 'Newer suggestion must remain pending (Outcome = null)');
-            AssertEqual(reloadedNewer.IsResolved, false, 'Newer suggestion must remain open');
         },
     },
     {

@@ -18,7 +18,9 @@ import { MJConversationDetailEntity, MJConversationEntity, MJArtifactEntity, MJA
 import { UserInfo, RunView, CompositeKey, KeyValuePair } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { AgentResponseForm, FormQuestion, ChoiceQuestionType, ActionableCommand, AutomaticCommand, OpenResourceCommand, ConversationUtility, MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
+import { AgentResponseForm, FormQuestion, ChoiceQuestionType, ActionableCommand, AutomaticCommand, OpenResourceCommand, ConversationUtility, IsApprovalResponseForm, MJAIAgentRunEntityExtended, GetCachedMessageCitations, type FormResponseContent, type MessageCitation, type MentionContent } from '@memberjunction/ai-core-plus';
+import type { AgentApprovalCardResult } from './agent-approval-card.component';
+import type { IMJChatCitedSourcesContext, MJChatCitationTransform } from '../slots/slot-interfaces';
 import { FormResponseUtils } from '@memberjunction/ng-forms';
 import { MentionParserService } from '../../services/mention-parser.service';
 import { FormatAgentFailureForDisplay } from '../../utils/agent-failure-display';
@@ -27,6 +29,7 @@ import { PlanModePreference } from '../../utils/plan-mode-preference';
 import { MarkdownService, type ImageClickedEventArgs } from '@memberjunction/ng-markdown';
 import { MentionAutocompleteService } from '../../services/mention-autocomplete.service';
 import { UICommandHandlerService } from '../../services/ui-command-handler.service';
+import type { ActionableCommandExecutionState } from './actionable-commands.component';
 import { ConversationAgentService } from '../../services/conversation-agent.service';
 import {
   BeforeResponseFormSubmittedEventArgs,
@@ -36,8 +39,10 @@ import {
 import { ExcludeByUUIDs, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
+import { ResolveSkillChipColors } from '@memberjunction/ng-composer';
 import { BadgeTextForAttachment } from '../../util/attachment-badge';
 import { EMPTY_FORK_CHIPS, ForkChipAriaLabel, ForkChipIcon, ForkChipOpenRequestOf, type ForkChipOpenRequest, type MessageForkChip } from '../../utils/conversation-forks';
+import { ResolveMessageSourceBadge, type MessageSourceBadge } from '../../utils/home-thread-filters';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
   AgentAccentVar,
@@ -598,6 +603,34 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   /** Show the per-message thumbs rating control on completed AI messages. */
   @Input() public ShowMessageRating: boolean = true;
 
+  /** Show the Cited Sources footer bar beneath AI messages that cite records. */
+  @Input() public ShowCitedSources: boolean = true;
+
+  /**
+   * Transform `[[Entity|ID|Label]]` and `@{type:"record",...}` citation tokens into
+   * inline clickable chips inside the message body. Set to `false` to keep inline prose
+   * clean while still optionally rendering the bottom Cited Sources bar.
+   */
+  @Input() public EnableInlineCitations: boolean = true;
+
+  /**
+   * Optional per-message hook to filter, reorder, relabel, or append custom/structured
+   * citations (records, artifacts, or external URLs) before rendering the Cited Sources bar.
+   */
+  @Input() public CitationTransform?: MJChatCitationTransform;
+
+  /**
+   * Optional custom template replacing the entire `<mj-cited-sources-bar>` footer
+   * (forwarded from `mjChatSlot="citedSources"`).
+   */
+  @Input() public CitedSourcesTemplate: TemplateRef<unknown> | null = null;
+
+  /**
+   * Optional custom template for each individual source pill inside `<mj-cited-sources-bar>`
+   * (forwarded from `mjChatSlot="citedSourcePill"`).
+   */
+  @Input() public CitedSourcePillTemplate: TemplateRef<unknown> | null = null;
+
   /** @deprecated Use {@link ShowMessageRating}. */
   @Input() public set showMessageRating(value: boolean) {
     this.ShowMessageRating = value;
@@ -1070,6 +1103,17 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   /** The raw Message the cached display text was computed from. */
   private _cachedRawText: string = '';
   private _cachedHadHandoff: boolean = false;
+  private _cachedEnableInlineCitations: boolean = true;
+  /** Memoized deduplicated (and optionally transformed) citations for the current message. */
+  private _cachedCitationsRawText: string = '';
+  private _cachedCitationsMessage: MJConversationDetailEntity | null = null;
+  private _cachedCitationsTransform: MJChatCitationTransform | undefined = undefined;
+  private _cachedCitations: readonly MessageCitation[] = [];
+
+  /** Stable bound callback handed to projected `citedSources` templates so they can invoke default navigation. */
+  public readonly OpenCitationBound = (citation: MessageCitation): void => {
+    this.OnCitedSourceClicked(citation);
+  };
 
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocomplete = MentionAutocompleteService.Instance;
@@ -1440,31 +1484,112 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this.OnMessageBubbleClick(event);
   }
 
+  /** Keyboard accessibility (Enter / Space) for focusable inline record citation chips. */
+  public OnMessageBubbleKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Enter' && event.key !== ' ') {
+      return;
+    }
+    const recordBadge = (event.target as HTMLElement | null)?.closest?.('.mention-badge.record') as HTMLElement | null;
+    if (!recordBadge) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.openRecordLinkBadge(recordBadge);
+  }
+
+  /** Handles clicks on a pill inside the `<mj-cited-sources-bar>` footer or custom `citedSources` slot. */
+  public OnCitedSourceClicked(citation: MessageCitation): void {
+    if (citation.Kind === 'artifact') {
+      if (citation.ArtifactID) {
+        this.ArtifactClicked.emit({ artifactId: citation.ArtifactID });
+      }
+      return;
+    }
+    if (citation.Kind === 'url') {
+      const rawUrl = citation.Url?.trim();
+      if (rawUrl && /^https?:\/\//i.test(rawUrl) && typeof window !== 'undefined') {
+        window.open(
+          rawUrl,
+          this.OpenLinksInNewTab ? '_blank' : '_self',
+          this.OpenLinksInNewTab ? 'noopener,noreferrer' : undefined
+        );
+      }
+      return;
+    }
+    if (citation.Kind !== 'record' || !citation.EntityName) {
+      return;
+    }
+    const compositeKey = this.resolveCompositeKeyForRecord(
+      citation.EntityName,
+      citation.Keys ?? (citation.RecordID ? { ID: citation.RecordID } : {}),
+      citation.RecordID
+    );
+    if (!compositeKey) {
+      console.warn('Cited source: incomplete primary key', citation.EntityName, citation.RecordID);
+      return;
+    }
+    this.OpenEntityRecord.emit({ entityName: citation.EntityName, compositeKey });
+  }
+
+  /** Builds the strongly-typed context passed to a projected `mjChatSlot="citedSources"` template. */
+  public GetCitedSourcesTemplateContext(): IMJChatCitedSourcesContext {
+    const citations = this.CitedSources;
+    return {
+      $implicit: citations,
+      citations,
+      message: this.message,
+      openCitation: this.OpenCitationBound,
+    };
+  }
+
   private openRecordLinkBadge(el: HTMLElement): void {
     const entityName = el.getAttribute('data-record-entity');
     const keysJson = el.getAttribute('data-record-keys');
     if (!entityName) return;
-    let content: { type: 'record'; name: string; entityName: string; keys?: Record<string, string | number> };
+    let keys: Record<string, string | number> = {};
     try {
-      const keys = keysJson ? JSON.parse(keysJson) as Record<string, string | number> : {};
-      content = { type: 'record', name: el.textContent?.trim() || entityName, entityName, keys };
+      keys = keysJson ? (JSON.parse(keysJson) as Record<string, string | number>) : {};
     } catch {
       return;
     }
-    const entity = this.ProviderToUse.EntityByName(entityName);
-    if (!entity) {
-      console.warn('Record link: unknown entity', entityName);
-      return;
-    }
-    const compositeKey = ConversationUtility.CompositeKeyFromRecordLink(
-      content,
-      entity.PrimaryKeys.map(pk => pk.Name)
-    );
+    const compositeKey = this.resolveCompositeKeyForRecord(entityName, keys);
     if (!compositeKey) {
       console.warn('Record link: incomplete primary key', entityName, keysJson);
       return;
     }
     this.OpenEntityRecord.emit({ entityName, compositeKey });
+  }
+
+  private resolveCompositeKeyForRecord(
+    entityName: string,
+    keys: Record<string, string | number>,
+    fallbackRecordId?: string
+  ): CompositeKey | null {
+    const entity = this.ProviderToUse?.EntityByName?.(entityName);
+    if (!entity) {
+      console.warn('Record link: unknown entity', entityName);
+      return null;
+    }
+    const primaryKeyNames = entity.PrimaryKeys.map(pk => pk.Name);
+    const content: MentionContent = {
+      type: 'record',
+      name: entityName,
+      entityName,
+      keys,
+    };
+    const compositeKey = ConversationUtility.CompositeKeyFromRecordLink(content, primaryKeyNames);
+    if (compositeKey) {
+      return compositeKey;
+    }
+    // Single primary key whose column is not named `ID` (e.g. `[[Entity|42|Label]]`)
+    if (primaryKeyNames.length === 1) {
+      const singleValue = fallbackRecordId ?? (keys['ID'] != null ? String(keys['ID']) : undefined);
+      if (singleValue) {
+        return new CompositeKey([{ FieldName: primaryKeyNames[0], Value: singleValue }]);
+      }
+    }
+    return null;
   }
 
   /**
@@ -1783,16 +1908,45 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Deduplicated (and optionally host-transformed) citations for the current message.
+   * Backed by `ConversationEngine`'s zero-`RunView` `WeakMap` + detail cache so repeated
+   * Angular CD passes and Overlay ↔ Full Chat Workspace switches hit O(1).
+   */
+  public get CitedSources(): readonly MessageCitation[] {
+    const raw = this.displaySourceText();
+    if (
+      raw !== this._cachedCitationsRawText ||
+      this.message !== this._cachedCitationsMessage ||
+      this.CitationTransform !== this._cachedCitationsTransform
+    ) {
+      const baseCitations = GetCachedMessageCitations(this.message, raw).Citations;
+      this._cachedCitationsRawText = raw;
+      this._cachedCitationsMessage = this.message;
+      this._cachedCitationsTransform = this.CitationTransform;
+      this._cachedCitations = this.CitationTransform
+        ? this.CitationTransform(baseCitations, this.message)
+        : baseCitations;
+    }
+    return this._cachedCitations;
+  }
+
+  /**
    * Computes the display message from the current message text. Called from
    * ngDoCheck to snapshot the value; templates read _stableDisplayMessage.
    */
   private computeDisplayMessage(): string {
     const raw = this.displaySourceText();
     const hadHandoff = Boolean(this.Handoff);
+    const enableInlineCitations = this.EnableInlineCitations !== false;
 
     // ngDoCheck calls this every pass; an unchanged Message is the same string object, so this
-    // compare is a pointer check and nothing below runs until the text changes.
-    if (raw === this._cachedRawText && hadHandoff === this._cachedHadHandoff && this._cachedDisplayMessage) {
+    // compare is a pointer check and nothing below runs until the text or inline-citation toggle changes.
+    if (
+      raw === this._cachedRawText &&
+      hadHandoff === this._cachedHadHandoff &&
+      enableInlineCitations === this._cachedEnableInlineCitations &&
+      this._cachedDisplayMessage
+    ) {
       return this._cachedDisplayMessage;
     }
 
@@ -1806,11 +1960,12 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       }
     }
 
-    // Transform @mentions to HTML pills
-    const transformed = this.transformMentionsToHTML(text);
+    // Transform @mentions (and inline citations when EnableInlineCitations is enabled) to HTML pills
+    const transformed = this.transformMentionsToHTML(text, enableInlineCitations);
 
     this._cachedRawText = raw;
     this._cachedHadHandoff = hadHandoff;
+    this._cachedEnableInlineCitations = enableInlineCitations;
     this._cachedDisplayMessage = transformed;
 
     return transformed;
@@ -1833,58 +1988,143 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
    * Supports both JSON format (@{type:"agent",id:"uuid",...}) and legacy text format (@AgentName)
    * Uses inline HTML that markdown will preserve
    */
-  private transformMentionsToHTML(text: string): string {
+  private transformMentionsToHTML(text: string, enableInlineCitations: boolean = this.EnableInlineCitations !== false): string {
     if (!text) return '';
 
-    // Get available agents and users for name/icon lookup
-    const agents = this.mentionAutocomplete.getAvailableAgents();
-    const users = this.mentionAutocomplete.getAvailableUsers();
+    // Parse (or hit ConversationEngine O(1) cache for) inline citations
+    const parsedCitations = GetCachedMessageCitations(this.message, text);
 
     // Parse all @{...} tokens
     const tokens = ConversationUtility.ParseSpecialContent(text);
-    if (tokens.length === 0) return text; // No tokens found, return original text
+    const wikiOccurrences = enableInlineCitations
+      ? parsedCitations.Occurrences.filter((o) => o.Syntax === 'wiki')
+      : [];
+    if (tokens.length === 0 && wikiOccurrences.length === 0) {
+      return text;
+    }
 
-    // Replace tokens in reverse order to maintain indices
-    let result = text;
-    for (let i = tokens.length - 1; i >= 0; i--) {
-      const token = tokens[i];
+    const mentionCitationIndexByStart = new Map<number, number>();
+    if (enableInlineCitations) {
+      for (const occ of parsedCitations.Occurrences) {
+        if (occ.Syntax === 'mention') {
+          mentionCitationIndexByStart.set(occ.StartIndex, occ.Citation.Index);
+        }
+      }
+    }
+
+    // Get available agents and users for name/icon lookup (only when @{...} tokens exist)
+    const agents = tokens.length > 0 && this.mentionAutocomplete ? this.mentionAutocomplete.getAvailableAgents() : [];
+    const users = tokens.length > 0 && this.mentionAutocomplete ? this.mentionAutocomplete.getAvailableUsers() : [];
+
+    const replacements: Array<{ startIndex: number; endIndex: number; html: string }> = [];
+
+    for (const token of tokens) {
       let html = '';
-
       switch (token.mode) {
         case 'mention':
-          html = this.renderMentionHTML(token.content as any, agents, users);
+          html = this.renderMentionHTML(
+            token.content as Omit<MentionContent, 'type'> & {
+              type: MentionContent['type'] | 'skill';
+              configId?: string;
+              config?: string;
+            },
+            agents,
+            users,
+            mentionCitationIndexByStart.get(token.startIndex)
+          );
           break;
         case 'form':
-          html = this.renderFormHTML(token.content as any);
+          html = this.renderFormHTML(
+            token.content as FormResponseContent
+          );
           break;
         default:
-          // Unknown mode, leave original text as-is
           html = token.originalText;
       }
+      replacements.push({ startIndex: token.startIndex, endIndex: token.endIndex, html });
+    }
 
-      result = result.substring(0, token.startIndex) + html + result.substring(token.endIndex);
+    for (const occ of wikiOccurrences) {
+      replacements.push({
+        startIndex: occ.StartIndex,
+        endIndex: occ.EndIndex,
+        html: this.renderWikiCitationHTML(occ.Citation),
+      });
+    }
+
+    // Sort ascending, discard any overlap, then splice in reverse order to preserve indices
+    replacements.sort((a, b) => a.startIndex - b.startIndex || a.endIndex - b.endIndex);
+    const nonOverlapping: Array<{ startIndex: number; endIndex: number; html: string }> = [];
+    let lastEnd = -1;
+    for (const item of replacements) {
+      if (item.startIndex < lastEnd) continue;
+      lastEnd = item.endIndex;
+      nonOverlapping.push(item);
+    }
+
+    let result = text;
+    for (let i = nonOverlapping.length - 1; i >= 0; i--) {
+      const rep = nonOverlapping[i];
+      result = result.substring(0, rep.startIndex) + rep.html + result.substring(rep.endIndex);
     }
 
     return result;
   }
 
-  private renderMentionHTML(content: any, agents: any[], users: any[]): string {
+  private renderWikiCitationHTML(citation: MessageCitation): string {
+    const entityName = citation.EntityName ?? '';
+    const entity = entityName ? this.ProviderToUse?.EntityByName?.(entityName) : undefined;
+    const entityDisplayName = entity?.DisplayNameOrName?.trim() || entityName;
+    const iconClass = this.normalizeIconClass(entity?.Icon || 'fa-solid fa-up-right-from-square');
+    const keys = citation.Keys ?? (citation.RecordID ? { ID: citation.RecordID } : {});
+    const label =
+      entityName && citation.DisplayName.trim().toLowerCase() === entityName.trim().toLowerCase()
+        ? entityDisplayName
+        : citation.DisplayName;
+    const ariaLabel =
+      entityDisplayName && entityDisplayName.toLowerCase() !== label.trim().toLowerCase()
+        ? `Open ${label} (${entityDisplayName})`
+        : `Open ${label}`;
+    const indexBadge = `<span class="citation-index">[${citation.Index}]</span>`;
+
+    return (
+      `<span class="mention-badge record citation-chip" role="link" tabindex="0"` +
+      ` title="${this.escapeHtml(ariaLabel)}" aria-label="${this.escapeHtml(ariaLabel)}"` +
+      ` data-record-entity="${this.escapeHtml(entityName)}"` +
+      ` data-record-keys="${this.escapeHtml(JSON.stringify(keys))}"` +
+      ` data-citation-index="${citation.Index}">` +
+      `${indexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${this.escapeHtml(label)}</span>`
+    );
+  }
+
+  private renderMentionHTML(
+    content: Omit<MentionContent, 'type'> & {
+      type: MentionContent['type'] | 'skill';
+      configId?: string;
+      config?: string;
+    },
+    agents: Array<{ ID: string; Name?: string | null; IconClass?: string | null; LogoURL?: string | null }>,
+    users: Array<{ ID: string; Name?: string | null }>,
+    citationIndex?: number
+  ): string {
     let name = typeof content.name === 'string' ? content.name : '';
     let iconClass = '';
     let logoURL = '';
     let configPresetName = '';
     let inlineStyle = '';
 
+    let recordEntityDisplayName = '';
+
     // Look up actual name and icon if ID provided
     if (content.type === 'agent' && agents) {
       const agent = agents.find(a => UUIDsEqual(a.ID, content.id));
       if (agent) {
-        name = agent.Name;
+        name = agent.Name || name;
         iconClass = agent.IconClass || '';
         logoURL = agent.LogoURL || '';
 
         // Check for configuration preset (only show if non-default)
-        if (content.configId && AIEngineBase.Instance) {
+        if (content.configId && content.id && AIEngineBase.Instance) {
           const presets = AIEngineBase.Instance.GetAgentConfigurationPresets(content.id, true);
           if (presets && presets.length > 0) {
             const defaultPreset = presets.find(p => p.IsDefault) || presets[0];
@@ -1899,7 +2139,7 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       }
     } else if (content.type === 'user' && users) {
       const user = users.find(u => UUIDsEqual(u.ID, content.id));
-      if (user) name = user.Name;
+      if (user?.Name) name = user.Name;
     } else if (content.type === 'entity') {
       const entity = this.mentionAutocomplete.getAvailableEntities().find(e => UUIDsEqual(e.ID, content.id));
       name = entity ? entity.DisplayNameOrName : name;
@@ -1912,41 +2152,62 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
       const skill = AIEngineBase.Instance?.Skills?.find(s => UUIDsEqual(s.ID, content.id));
       if (skill) name = skill.Name;
       iconClass = this.normalizeIconClass(skill?.IconClass || 'fa-solid fa-wand-magic-sparkles');
-      // Per-skill accent color (AISkill.Color) overrides the standard skill green — same
-      // logic as the composer chip (mention-editor's createMentionChip). Keep in sync.
+      // Per-skill accent color (AISkill.Color) overrides the standard skill fill. The label must
+      // follow that fill, so both come from the composer chip's ResolveSkillChipColors.
       if (skill?.Color) {
-        inlineStyle = ` style="background: ${this.escapeHtml(skill.Color)}; border-color: rgba(255, 255, 255, 0.35);"`;
+        const colors = ResolveSkillChipColors(skill.Color);
+        inlineStyle = ` style="background: ${this.escapeHtml(colors.Background)}; color: ${this.escapeHtml(colors.Label)}; border-color: rgba(255, 255, 255, 0.35);"`;
       }
     } else if (content.type === 'record') {
       name = (content.name ?? '').trim();
-      iconClass = this.normalizeIconClass('fa-solid fa-up-right-from-square');
+      const recordEntity = content.entityName
+        ? this.ProviderToUse?.EntityByName?.(content.entityName)
+        : undefined;
+      recordEntityDisplayName = recordEntity?.DisplayNameOrName?.trim() || content.entityName?.trim() || 'record';
+      if (name && content.entityName && name.toLowerCase() === content.entityName.trim().toLowerCase()) {
+        name = recordEntityDisplayName;
+      }
+      iconClass = this.normalizeIconClass(recordEntity?.Icon || 'fa-solid fa-up-right-from-square');
     }
 
     const iconOnly = content.type === 'record' && !name;
     const escapedName = name ? this.escapeHtml(name) : '';
+    const baseType =
+      content.type === 'agent' || content.type === 'entity' || content.type === 'query' || content.type === 'skill' || content.type === 'record'
+        ? content.type
+        : 'user';
     const typeClass =
-      (content.type === 'agent' || content.type === 'entity' || content.type === 'query' || content.type === 'skill' || content.type === 'record' ? content.type : 'user')
-      + (iconOnly ? ' icon-only' : '');
+      baseType +
+      (iconOnly ? ' icon-only' : '') +
+      (content.type === 'record' && citationIndex != null ? ' citation-chip' : '');
 
     // Build preset indicator HTML if present
     const presetIndicator = configPresetName
       ? `<span class="preset-indicator">${this.escapeHtml(configPresetName)}</span>`
       : '';
+    const citationIndexBadge =
+      content.type === 'record' && citationIndex != null
+        ? `<span class="citation-index">[${citationIndex}]</span>`
+        : '';
 
     const recordOpenLabel = content.type === 'record'
-      ? (name ? `Open ${name}` : `Open ${content.entityName || 'record'}`)
+      ? (name
+          ? (recordEntityDisplayName && recordEntityDisplayName.toLowerCase() !== name.toLowerCase()
+              ? `Open ${name} (${recordEntityDisplayName})`
+              : `Open ${name}`)
+          : `Open ${recordEntityDisplayName || 'record'}`)
       : '';
     const recordAttrs = content.type === 'record' && content.entityName
-      ? ` role="link" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(content.entityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content)))}"`
+      ? ` role="link" tabindex="0" title="${this.escapeHtml(recordOpenLabel)}" aria-label="${this.escapeHtml(recordOpenLabel)}" data-record-entity="${this.escapeHtml(content.entityName)}" data-record-keys="${this.escapeHtml(JSON.stringify(ConversationUtility.RecordLinkKeyMap(content as MentionContent)))}"${citationIndex != null ? ` data-citation-index="${citationIndex}"` : ''}`
       : '';
 
     // Generate HTML based on whether we have an icon
     if (logoURL) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}><img src="${this.escapeHtml(logoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<img src="${this.escapeHtml(logoURL)}" alt="" role="presentation" />${escapedName}${presetIndicator}</span>`;
     } else if (iconClass) {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}><i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}<i class="${this.escapeHtml(iconClass)}" aria-hidden="true"></i>${escapedName}${presetIndicator}</span>`;
     } else {
-      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${escapedName}${presetIndicator}</span>`;
+      return `<span class="mention-badge ${typeClass}"${inlineStyle}${recordAttrs}>${citationIndexBadge}${escapedName}${presetIndicator}</span>`;
     }
   }
 
@@ -1962,7 +2223,10 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return iconClass;
   }
 
-  private renderFormHTML(content: { title?: string; fields?: Array<{ name?: string; value: unknown; label?: string; type?: string; displayValue?: string }> }): string {
+  private renderFormHTML(content: Partial<FormResponseContent>): string {
+    if (content.approval) {
+      return this.renderApprovalPillHTML(content);
+    }
     if (!content.fields || content.fields.length === 0) {
       return FormResponseUtils.EscapeHtml(JSON.stringify(content));
     }
@@ -2002,6 +2266,48 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
         <div class="pill-fields">${fieldsHTML}</div>
       </div>`;
     }
+  }
+
+  private renderApprovalPillHTML(content: Partial<FormResponseContent>): string {
+    const approval = content.approval!;
+    const approved = approval.decision === 'approve';
+    const stateClass = approved ? 'approval-pill--approved' : 'approval-pill--rejected';
+    const iconClass = approved ? 'fa-solid fa-circle-check' : 'fa-solid fa-circle-xmark';
+    const statusLabel = approved ? 'Approved' : 'Rejected';
+    const summaryLabel = approval.actionLabel || content.title;
+    const extraFields = (content.fields ?? []).filter((f) => {
+      const val = f.value;
+      if (f.name === 'decision' || val == null || val === '') {
+        return false;
+      }
+      return !(Array.isArray(val) && val.length === 0);
+    });
+
+    if (extraFields.length === 0) {
+      const labelHtml = summaryLabel ? ` ${FormResponseUtils.EscapeHtml(summaryLabel)}` : '';
+      return `<span class="form-response-pill single-field approval-pill ${stateClass}"><i class="${iconClass}" aria-hidden="true"></i><strong>${statusLabel}</strong>${labelHtml}</span>`;
+    }
+
+    const headerLabel = summaryLabel
+      ? `${statusLabel}: ${FormResponseUtils.EscapeHtml(summaryLabel)}`
+      : statusLabel;
+    const fieldsHTML = extraFields
+      .map((f) => {
+        const label = FormResponseUtils.EscapeHtml(f.label || f.name || '');
+        const value = this.formatFieldValueHtml(f);
+        return `<div class="pill-field">
+          <div class="field-question">${label}</div>
+          <div class="field-answer">${value}</div>
+        </div>`;
+      })
+      .join('');
+    return `<div class="form-response-pill multi-field approval-pill ${stateClass}">
+      <div class="pill-header">
+        <i class="${iconClass}" aria-hidden="true"></i>
+        ${headerLabel}
+      </div>
+      <div class="pill-fields">${fieldsHTML}</div>
+    </div>`;
   }
 
   /**
@@ -2566,6 +2872,14 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   /** @deprecated Use {@link MessageClasses}. */
   public get messageClasses(): string {
     return this.MessageClasses;
+  }
+
+  /**
+   * Returns turn-origin provenance metadata (`Routine`, `Wake`, `Email`, `SMS`, `Phone`, etc.)
+   * when this message carries a non-null `SourceTypeID`, or `null` for direct user chat.
+   */
+  public get SourceProvenanceBadge(): MessageSourceBadge | null {
+    return this.message ? ResolveMessageSourceBadge(this.message) : null;
   }
 
   private buildMessageClasses(): string {
@@ -3783,6 +4097,11 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     return this.ResponseForm;
   }
 
+  /** True when {@link ResponseForm} should render as a distinct inline approval card. */
+  public get IsApprovalForm(): boolean {
+    return IsApprovalResponseForm(this.ResponseForm);
+  }
+
   /**
    * Get actionable commands from message
    * Uses ActionableCommands property from MJConversationDetailEntity
@@ -3897,6 +4216,62 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
   }
 
   /**
+   * Handles a persisted decision from {@link AgentApprovalCardComponent}, firing Before/After
+   * cancelable events and emitting a structured `@{"_mode":"form",...}` response carrying
+   * `ConfirmedApprovalRequestID` back into the conversation.
+   */
+  public OnApprovalResolved(result: AgentApprovalCardResult): void {
+    const form = this.ResponseForm;
+    if (!form) {
+      console.error('No response form available for approval resolution');
+      return;
+    }
+
+    const beforeEvent = new BeforeResponseFormSubmittedEventArgs(this.message.ID, result.FormData);
+    this.BeforeResponseFormSubmitted.emit(beforeEvent);
+    if (beforeEvent.Cancel) {
+      return;
+    }
+
+    const fields = Object.entries(result.FormData).map(([questionId, value]) => {
+      const question = form.questions.find((q) => q.id === questionId);
+      const questionType = typeof question?.type === 'string' ? question.type : question?.type?.type;
+      const typedValue = value as string | number | boolean | string[];
+      const displayValue =
+        questionId === 'decision'
+          ? result.Status
+          : this.getChoiceDisplayValue(question, typedValue);
+
+      return {
+        name: questionId,
+        value,
+        label: question?.label || (questionId === 'comment' ? 'Note' : questionId === 'decision' ? 'Decision' : questionId),
+        type: questionType,
+        displayValue,
+      };
+    });
+
+    const title = form.title || form.approval?.actionLabel;
+    const formMessage = ConversationUtility.CreateFormResponse('formSubmit', fields, title, {
+      decision: result.Decision,
+      ...(result.ConfirmedApprovalRequestID
+        ? { ConfirmedApprovalRequestID: result.ConfirmedApprovalRequestID }
+        : {}),
+      ...(form.approval?.actionLabel ? { actionLabel: form.approval.actionLabel } : {}),
+      ...(form.approval?.targetSummary ? { targetSummary: form.approval.targetSummary } : {}),
+    });
+
+    this.SuggestedResponseSelected.emit({
+      text: formMessage,
+      customInput: undefined,
+    });
+
+    this.AfterResponseFormSubmitted.emit(
+      new AfterResponseFormSubmittedEventArgs(this.message.ID, result.FormData)
+    );
+  }
+
+  /**
    * Detects a plan-approval form submission (the Plan Mode HITL card — identified by its
    * 'plan' + 'decision' questions, see BaseAgent.buildPlanApprovalForm) and applies the
    * decision's conversation-level effect: APPROVE switches this conversation out of Plan
@@ -3915,18 +4290,74 @@ export class MessageItemComponent extends BaseAngularComponent implements OnInit
     }
   }
 
+  /** Per-command UI execution state map for inline `invoke:handler` actionable commands. */
+  public ActionableCommandStates: Record<string, ActionableCommandExecutionState> = {};
+
   /**
    * Handle actionable command execution
    */
   public async OnCommandExecuted(command: ActionableCommand): Promise<void> {
+    const commandIndex = this.ActionableCommands.indexOf(command);
+    const stateKey = commandIndex >= 0 ? `${command.type}_${commandIndex}` : `${command.type}_0`;
+    const isInvokeHandler = command.type === 'invoke:handler';
+    if (isInvokeHandler) {
+      this.ActionableCommandStates = {
+        ...this.ActionableCommandStates,
+        [stateKey]: { Status: 'running' },
+      };
+      this.cdRef.markForCheck();
+    }
     try {
-      await this.uiCommandHandler.ExecuteActionableCommand(command, {
+      const result = await this.uiCommandHandler.ExecuteActionableCommand(command, {
         conversationId: this.message.ConversationID,
-        conversationDetailId: this.message.ID
+        conversationDetailId: this.message.ID,
+        Provider: this.ProviderToUse,
       });
+      if (isInvokeHandler) {
+        if (result) {
+          if (result.Success) {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'completed',
+                CompletedLabel: result.CompletedLabel ?? 'Completed',
+              },
+            };
+            this.cdRef.markForCheck();
+            if (result.ShouldTriggerFollowUp && command.onSuccessPrompt) {
+              this.SuggestedResponseSelected.emit({ text: command.onSuccessPrompt });
+            }
+          } else {
+            this.ActionableCommandStates = {
+              ...this.ActionableCommandStates,
+              [stateKey]: {
+                Status: 'error',
+                ErrorMessage: result.Message ?? 'Action could not be completed.',
+              },
+            };
+            this.cdRef.markForCheck();
+          }
+        } else {
+          this.ActionableCommandStates = {
+            ...this.ActionableCommandStates,
+            [stateKey]: { Status: 'idle' },
+          };
+          this.cdRef.markForCheck();
+        }
+      }
     } catch (error) {
       // compose:email by TYPE ONLY: its body and recipients are the user's correspondence.
       console.error('Failed to execute command:', command.type === 'compose:email' ? command.type : command, error);
+      if (isInvokeHandler) {
+        this.ActionableCommandStates = {
+          ...this.ActionableCommandStates,
+          [stateKey]: {
+            Status: 'error',
+            ErrorMessage: error instanceof Error ? error.message : 'Action failed unexpectedly.',
+          },
+        };
+        this.cdRef.markForCheck();
+      }
     }
   }
 

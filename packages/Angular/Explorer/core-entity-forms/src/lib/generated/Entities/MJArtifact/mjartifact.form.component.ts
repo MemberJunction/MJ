@@ -18,10 +18,13 @@ export class MJArtifactFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'ownershipContext', sectionName: 'Ownership & Context', isExpanded: true },
             { sectionKey: 'artifactCore', sectionName: 'Artifact Core', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJArtifactVersions', sectionName: 'Artifact Versions', isExpanded: false },
             { sectionKey: 'mJArtifactPermissions', sectionName: 'Artifact Permissions', isExpanded: false },
-            { sectionKey: 'mJSignatureRequestDocuments', sectionName: 'Signature Request Documents', isExpanded: false }
+            { sectionKey: 'mJSignatureRequestDocuments', sectionName: 'Signature Request Documents', isExpanded: false },
+            { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false },
+            { sectionKey: 'mJNotetakerNotes', sectionName: 'Notetaker Notes', isExpanded: false }
         ]);
     }
 }

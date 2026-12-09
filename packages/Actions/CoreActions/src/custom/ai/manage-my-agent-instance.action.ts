@@ -14,9 +14,10 @@ import {
     AgentUserPolicyEngine,
     ApplyDefaultAgentUserPolicyValues,
     MJAIAgentEntityExtended,
-    ParseAgentInstantiationConfig,
+    ResolveAgentInstantiationConfig,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
+import { SetHomeConversation } from '@memberjunction/ai-agents';
 
 type ManageInstanceOperation = 'Create' | 'Update' | 'ListMine' | 'SetPrimary' | 'Archive';
 
@@ -116,7 +117,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
         contextUser: UserInfo,
         md: IMetadataProvider
     ): Promise<ActionResultSimple> {
-        const baseAgent = this.resolveBaseAgentForCreate(params);
+        const baseAgent = this.resolveBaseAgentForCreate(params, contextUser);
         if (!baseAgent) {
             return {
                 Success: false,
@@ -126,7 +127,11 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             };
         }
 
-        if (!AIEngine.Instance.CanUserRunAgent(baseAgent.ID, contextUser)) {
+        const canInstantiate =
+            typeof AIEngine.Instance.CanUserInstantiateAgentSync === 'function'
+                ? AIEngine.Instance.CanUserInstantiateAgentSync(baseAgent, contextUser)
+                : await AIEngine.Instance.CanUserRunAgent(baseAgent.ID, contextUser);
+        if (!canInstantiate) {
             return {
                 Success: false,
                 ResultCode: 'PERMISSION_DENIED',
@@ -155,13 +160,26 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             };
         }
 
-        // Check maxInstancesPerUser hint before DB roundtrip
-        const instConfig = ParseAgentInstantiationConfig(baseAgent.TypeConfiguration);
-        const maxPerUser = instConfig?.maxInstancesPerUser;
-        if (maxPerUser != null && maxPerUser > 0) {
+        // Check maxInstancesPerUser hint before DB roundtrip (reads canonical Configuration.instantiation
+        // with multi-hop inheritance and fallback to legacy TypeConfiguration.instantiation, C-R1-5)
+        const effectiveBase = AIEngine.Instance.ResolveEffectiveAgentProperties(baseAgent);
+        const instConfig = ResolveAgentInstantiationConfig(
+            effectiveBase.Configuration ?? baseAgent.Configuration,
+            effectiveBase.TypeConfiguration ?? baseAgent.TypeConfiguration
+        );
+        const rawMaxPerUser = instConfig?.maxInstancesPerUser;
+        const maxPerUser =
+            typeof rawMaxPerUser === 'number' && Number.isFinite(rawMaxPerUser) && Math.floor(rawMaxPerUser) >= 1
+                ? Math.floor(rawMaxPerUser)
+                : null;
+        if (maxPerUser != null) {
             const rootBase = AIEngine.Instance.GetRootAgent(baseAgent.ID) ?? baseAgent;
             const existingForRoot = AIEngine.Instance.GetUserDerivedAgents(contextUser).filter((a) => {
-                if (a.Status !== 'Active' || !UUIDsEqual(a.OwnerUserID, contextUser.ID)) {
+                if (
+                    a.Status !== 'Active' ||
+                    (a.InstantiationMode ?? 'None') !== 'None' ||
+                    !UUIDsEqual(a.OwnerUserID, contextUser.ID)
+                ) {
                     return false;
                 }
                 const r = AIEngine.Instance.GetRootAgent(a.ID);
@@ -177,7 +195,6 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             }
         }
 
-        const effectiveBase = AIEngine.Instance.ResolveEffectiveAgentProperties(baseAgent);
         const description = this.getStringParam(params, 'Description');
         const iconClass = this.getStringParam(params, 'IconClass');
         const logoUrl = this.getStringParam(params, 'LogoURL');
@@ -584,21 +601,63 @@ export class ManageMyAgentInstanceAction extends BaseAction {
         };
     }
 
-    private resolveBaseAgentForCreate(params: RunActionParams): MJAIAgentEntityExtended | undefined {
+    private resolveBaseAgentForCreate(
+        params: RunActionParams,
+        contextUser: UserInfo
+    ): MJAIAgentEntityExtended | undefined {
         const baseAgentId = this.getStringParam(params, 'BaseAgentID');
         if (baseAgentId) {
             return AIEngine.Instance.GetAgentByID(baseAgentId);
         }
 
+        const instantiable =
+            typeof AIEngine.Instance.GetInstantiableAgents === 'function'
+                ? AIEngine.Instance.GetInstantiableAgents(contextUser)
+                : [];
+        const depthOf = (agent: MJAIAgentEntityExtended): number =>
+            typeof AIEngine.Instance.GetAgentInheritanceChain === 'function'
+                ? AIEngine.Instance.GetAgentInheritanceChain(agent.ID).length
+                : agent.BaseAgentID
+                  ? 2
+                  : 1;
+
         const baseAgentName = this.getStringParam(params, 'BaseAgentName');
         if (baseAgentName) {
             const norm = baseAgentName.trim().toLowerCase();
-            // Prefer root/template agents matching BaseAgentName
-            const rootMatch = AIEngine.Instance.Agents.find(
+            const candidateTemplates =
+                instantiable.length > 0
+                    ? instantiable
+                    : AIEngine.Instance.Agents.filter(
+                          (a) => a.Status === 'Active' && (a.InstantiationMode ?? 'None') !== 'None'
+                      );
+            const namedRoot = AIEngine.Instance.Agents.find(
                 (a) => !a.BaseAgentID && a.Status === 'Active' && a.Name.trim().toLowerCase() === norm
             );
-            if (rootMatch) {
-                return rootMatch;
+            // If a named root has a more specific instantiable descendant template (e.g., L2 org template
+            // under L1 Chief of Staff), prefer that descendant over the raw L1 root.
+            if (namedRoot && typeof AIEngine.Instance.GetAgentInheritanceChain === 'function') {
+                const descendantInstantiable = candidateTemplates
+                    .filter((a) => {
+                        if (UUIDsEqual(a.ID, namedRoot.ID)) {
+                            return false;
+                        }
+                        const chain = AIEngine.Instance.GetAgentInheritanceChain(a.ID);
+                        return new UUIDSet(chain.slice(0, -1).map((n) => n.ID)).Has(namedRoot.ID);
+                    })
+                    .sort((a, b) => depthOf(b) - depthOf(a));
+                if (descendantInstantiable.length > 0) {
+                    return descendantInstantiable[0];
+                }
+            }
+            // Otherwise prefer exact-name instantiable templates (deepest level first)
+            const instantiableMatches = candidateTemplates
+                .filter((a) => a.Name.trim().toLowerCase() === norm)
+                .sort((a, b) => depthOf(b) - depthOf(a));
+            if (instantiableMatches.length > 0) {
+                return instantiableMatches[0];
+            }
+            if (namedRoot) {
+                return namedRoot;
             }
             return AIEngine.Instance.Agents.find(
                 (a) => a.Status === 'Active' && a.Name.trim().toLowerCase() === norm
@@ -610,12 +669,28 @@ export class ManageMyAgentInstanceAction extends BaseAction {
         if (contextAgentId) {
             const executing = AIEngine.Instance.GetAgentByID(contextAgentId);
             if (executing) {
-                if (executing.InstantiationMode !== 'None') {
+                if ((executing.InstantiationMode ?? 'None') !== 'None') {
                     return executing;
                 }
                 if (executing.BaseAgentID) {
+                    // Walk upward from direct parent toward root, preferring nearest instantiable ancestor (L2 before L1)
+                    if (typeof AIEngine.Instance.GetAgentInheritanceChain === 'function') {
+                        const instantiableIds = new UUIDSet(instantiable.map((inst) => inst.ID));
+                        const chain = AIEngine.Instance.GetAgentInheritanceChain(executing.ID);
+                        const ancestorsBottomUp = chain.slice(0, -1).reverse();
+                        const instantiableAncestor = ancestorsBottomUp.find((anc) => instantiableIds.Has(anc.ID));
+                        if (instantiableAncestor) {
+                            return instantiableAncestor;
+                        }
+                        const nearestTemplateAncestor = ancestorsBottomUp.find(
+                            (anc) => (anc.InstantiationMode ?? 'None') !== 'None'
+                        );
+                        if (nearestTemplateAncestor) {
+                            return nearestTemplateAncestor;
+                        }
+                    }
                     const root = AIEngine.Instance.GetRootAgent(executing.ID);
-                    if (root && root.InstantiationMode !== 'None') {
+                    if (root && (root.InstantiationMode ?? 'None') !== 'None') {
                         return root;
                     }
                 }
@@ -639,7 +714,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             candidate = AIEngine.Instance.GetAgentByID(explicitId);
         } else if (contextAgentId) {
             const ctxAgent = AIEngine.Instance.GetAgentByID(contextAgentId);
-            if (ctxAgent?.BaseAgentID) {
+            if (ctxAgent?.BaseAgentID && (ctxAgent.InstantiationMode ?? 'None') === 'None') {
                 candidate = ctxAgent;
             }
         }
@@ -648,6 +723,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             candidate = AIEngine.Instance.Agents.find(
                 (a) =>
                     Boolean(a.BaseAgentID) &&
+                    (a.InstantiationMode ?? 'None') === 'None' &&
                     UUIDsEqual(a.OwnerUserID, contextUser.ID) &&
                     a.Name.trim().toLowerCase() === nameHint
             );
@@ -664,7 +740,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             };
         }
 
-        if (!candidate.BaseAgentID) {
+        if (!candidate.BaseAgentID || (candidate.InstantiationMode ?? 'None') !== 'None') {
             return {
                 errorResult: {
                     Success: false,
@@ -842,7 +918,26 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             if (!currentName || currentName === 'new chat' || currentName === 'chief of staff') {
                 conv.Name = `Chat with ${newAgentName}`;
             }
-            return await conv.Save();
+            const saved = await conv.Save();
+            if (saved) {
+                // Master Plan §6.2: the onboarding conversation becomes the new personal agent's primary thread.
+                try {
+                    await SetHomeConversation({
+                        userId: contextUser.ID,
+                        agentId: newAgentId,
+                        conversationId,
+                        contextUser,
+                        provider: md,
+                    });
+                } catch (homeErr) {
+                    LogError(
+                        `ManageMyAgentInstanceAction: re-pinned conversation "${conversationId}" but could not set HomeConversationID: ${
+                            homeErr instanceof Error ? homeErr.message : String(homeErr)
+                        }`
+                    );
+                }
+            }
+            return saved;
         } catch (error) {
             LogError(
                 `ManageMyAgentInstanceAction: unable to re-pin conversation "${conversationId}": ${

@@ -28,6 +28,9 @@ export * from './lib/shell/shell.module'
 export * from './lib/shell/shell.component'
 export * from './lib/shell/shell-chrome-policy'
 export * from './lib/shell/services/shell-chrome-policy.service'
+export * from './lib/shell/app-shell-region'
+export * from './lib/shell/app-shell-layout-resolver'
+export * from './lib/shell/components/record-open/records-hub-pill.component'
 export * from './lib/shell/components/no-access/shell-no-access.component'
 export * from './lib/single-record/single-record.component'
 export * from './lib/single-search-result/single-search-result.component'
@@ -38,6 +41,8 @@ export * from './lib/single-dashboard/Components/edit-dashboard/edit-dashboard.c
 export * from './lib/single-list-detail/single-list-detail.component'
 export * from './lib/user-profile/user-profile.component'
 export * from './lib/user-notifications/user-notifications.component';
+export * from './lib/user-notifications/notification-action.helpers';
+export * from './lib/shell/components/header/notification-popover.component';
 export * from './lib/guards/auth-guard.service';
 export * from './lib/guards/app-lock-guard.service';
 export * from './lib/guards/entities.guard';
@@ -62,6 +67,9 @@ export * from './lib/system-validation/system-validation-banner.component'
 // User Menu Plugin System
 export * from './lib/user-menu'
 
+// Generic Authorization-Gated User Impersonation
+export * from './lib/user-impersonation'
+
 // About Dialog
 export * from './lib/about/about-dialog.component'
 export * from './lib/shell/services/about-dialog.service'
@@ -73,6 +81,7 @@ export * from './lib/shell/services/profile-dialog.service'
 // OAuth Module
 export * from './lib/oauth/oauth.module'
 export * from './lib/oauth/oauth-callback.component'
+export * from './lib/oauth/connected-account-oauth-consent-handler'
 
 // Routing Module - must be imported directly in root app module
 export * from './app-routing.module'

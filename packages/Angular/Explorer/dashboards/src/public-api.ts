@@ -80,6 +80,18 @@ export {
   SemanticGraphExplorerComponent,
   LoadSemanticGraphExplorerComponent
 } from './KnowledgeHub/components/visualize/semantic-graph/semantic-graph-explorer.component';
+export {
+  CanonReviewQueueComponent,
+  LoadCanonReviewQueueComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.component';
+export {
+  CanonFleetViewComponent,
+  LoadCanonFleetViewComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-fleet-view.component';
+export {
+  CanonDeleteWarningComponent,
+  LoadCanonDeleteWarningComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-delete-warning.component';
 export { RecordDrilldownComponent } from './KnowledgeHub/components/visualize/record-drilldown/record-drilldown.component';
 export {
   AnalyticsResourceComponent,
@@ -181,9 +193,27 @@ export {
 export { DashboardsCategoriesResourceComponent, LoadDashboardsCategoriesResource } from './DashboardBrowser/dashboards-categories-resource.component';
 export * from './shared/dashboards-app.helpers';
 
-// Home Application and Dashboard
+// Home Application, Dashboard, Layered Card Grid & Compiled Default Widgets
 export { HomeApplication } from './Home/home-application';
 export { HomeDashboardComponent } from './Home/home-dashboard.component';
+export * from './Home/home-layered-layout';
+export {
+  HomeQuickAccessWidgetComponent,
+  HomeQuickAccessAppItem,
+  HomeQuickAccessRecentItem,
+  IsApplicationAccessibleForUser,
+  LoadHomeQuickAccessWidget,
+} from './Home/home-quick-access-widget.component';
+export {
+  HomePinnedShortcutsWidgetComponent,
+  HomePinnedShortcutSummary,
+  LoadHomePinnedShortcutsWidget,
+} from './Home/home-pinned-shortcuts-widget.component';
+export {
+  HomeNotificationsSummaryWidgetComponent,
+  HomeNotificationSummaryItem,
+  LoadHomeNotificationsSummaryWidget,
+} from './Home/home-notifications-summary-widget.component';
 
 // Application Roles
 export { ApplicationRolesResourceComponent, LoadApplicationRolesResource } from './ApplicationRoles/application-roles-resource.component';
@@ -277,12 +307,41 @@ export { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './Chief
 export { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 export { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
 export { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
+export { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 export * from './ChiefOfStaff/chief-of-staff-agent-context';
 export * from './ChiefOfStaff/chief-of-staff-live-refresh';
+
+// My Connected Accounts app & agent-scoped connected accounts panel
+export {
+  ConnectedAccountsResourceComponent,
+  LoadConnectedAccountsResource,
+} from './ConnectedAccounts/connected-accounts-resource.component';
+export {
+  ConnectAccountWizardComponent,
+  type ConnectWizardOAuthSubmitEvent,
+  type ConnectWizardSecretSubmitEvent,
+  type ConnectWizardStep,
+} from './ConnectedAccounts/connect-account-wizard.component';
+export {
+  ConnectedAccountBindingsDrawerComponent,
+  type BindingsDrawerTargetSection,
+} from './ConnectedAccounts/connected-account-bindings-drawer.component';
+export {
+  AgentConnectedAccountsPanelComponent,
+  type AgentConnectedAccountRow,
+} from './ConnectedAccounts/agent-connected-accounts-panel.component';
+export * from './ConnectedAccounts/connected-accounts-helpers';
+export * from './ConnectedAccounts/connected-accounts-work-surfaces.helpers';
+export * from './ConnectedAccounts/connected-accounts-view-models';
+export * from './ConnectedAccounts/connected-accounts-api';
 
 // Health & Telemetry Observatory
 export * from './HealthObservatory';
 
 // Admin Limits Governance Resource
 export * from './AdminLimits';
+export * from './AdminOverrides';
+
+// Notetaker Studio Explorer Resource (L3 wrapper over <mj-notetaker-studio>)
+export * from './Notetaker';
 

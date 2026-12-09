@@ -9,12 +9,22 @@
  * platform-specific operations like sending messages and fetching threads.
  */
 
-import { AgentRunner, ResolveHandoffTarget } from '@memberjunction/ai-agents';
+import { AgentRunner, ResolveHandoffTarget, ResolveOrCreateHomeConversation } from '@memberjunction/ai-agents';
 import { ChatMessage, parseBase64DataUrl } from '@memberjunction/ai';
-import { AgentExecutionProgressCallback, ExecuteAgentParams, ExecuteAgentResult, FileOutputRef, MAX_HANDOFF_HOPS, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    AgentExecutionProgressCallback,
+    AgentUserPolicyEngine,
+    COMMUNICATION_BASE_MESSAGE_TYPE_IDS,
+    ExecuteAgentParams,
+    ExecuteAgentResult,
+    FileOutputRef,
+    LoadAndResolveEffectiveChannelPolicy,
+    MAX_HANDOFF_HOPS,
+    MJAIAgentEntityExtended,
+} from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { Metadata, RunView, UserInfo, LogError, LogStatus } from '@memberjunction/core';
-import { MJArtifactEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
+import { BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS, MJArtifactEntity, MJConversationDetailEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, SanitizeForLog, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
@@ -338,7 +348,8 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
-        // 5. Handle `/agents` (list the agents the user may run) and `/new` (reset thread→MJ Conversation mapping and start fresh)
+        // 5. Handle `/agents` (list the agents the user may run) and `/new` (for the fallback service
+        //    account: reset the thread→MJ Conversation mapping and start fresh)
         if (this.isAgentListCommand(message)) {
             await this.sendRefusal(message, await this.describePermittedAgents(contextUser));
             return;
@@ -348,6 +359,14 @@ export abstract class BaseMessagingAdapter {
         let effectiveMessage = message;
         let effectiveThreadHistory = threadHistory;
         if (newCmd.isNewCommand) {
+            if (!this.isFallbackServiceAccount(contextUser)) {
+                // Mapped users always continue their home conversation with the agent.
+                await this.sendRefusal(
+                    message,
+                    'This chat always continues your MemberJunction conversation with this agent. To start a new conversation, use MemberJunction.'
+                );
+                return;
+            }
             this.clearThreadConversation(threadKey);
             if (!newCmd.remainingText) {
                 await this.sendRefusal(
@@ -365,24 +384,13 @@ export abstract class BaseMessagingAdapter {
             effectiveThreadHistory = [];
         }
 
-        // 6. Look up active MJ Conversation for this thread (honoring sliding idle rollover)
+        // 6. Look up the thread's MJ Conversation entry (honoring sliding idle rollover). It remembers
+        //    the agent that answered last, and holds the conversation of the fallback service account.
         const idleTimeoutMs = this.resolveIdleTimeoutMs(effectiveMessage);
         const existingEntry = this.getThreadConversationEntry(threadKey, idleTimeoutMs);
 
-        // 7. When the platform does not provide thread history (e.g., Teams without Graph API),
-        //    load prior turns from MJ's own `MJ: Conversation Details` as `contextUser`.
-        let dbHistoryMessages: ChatMessage[] | null = null;
-        let dbLastAgentId: string | undefined;
-        if (this.UsesMJConversationHistory() && effectiveThreadHistory.length === 0 && existingEntry?.conversationId) {
-            const loaded = await this.loadConversationHistoryFromDB(existingEntry.conversationId, contextUser);
-            dbHistoryMessages = loaded.messages;
-            dbLastAgentId = loaded.lastAgentId;
-        }
-
-        // 8. Determine which agent to use (enforces IsDirectlyDiscoverable, AllowedAgentIDs, CanView, CanRun)
-        const rememberedAgentId = effectiveThreadHistory.length === 0
-            ? (existingEntry?.lastAgentId ?? dbLastAgentId)
-            : undefined;
+        // 7. Determine which agent to use (enforces IsDirectlyDiscoverable, AllowedAgentIDs, CanView, CanRun)
+        const rememberedAgentId = effectiveThreadHistory.length === 0 ? existingEntry?.lastAgentId : undefined;
         const { agent, multiAgentNote, refusalMessage } = await this.resolveAgent(
             effectiveMessage,
             contextUser,
@@ -397,12 +405,31 @@ export abstract class BaseMessagingAdapter {
             return;
         }
 
-        // 9. Show typing indicator (after access checks pass so refused turns never show a hung indicator)
+        // 8. Enforce normalized MJ: AI Agent User Policy Communication Channels for Messaging (§6.3)
+        const messagingPolicyDenial = await this.checkMessagingChannelPolicy(agent, contextUser);
+        if (messagingPolicyDenial) {
+            const denialResponse = await this.formatResponse(null, agent, messagingPolicyDenial);
+            await this.sendFinalMessage(effectiveMessage, denialResponse);
+            return;
+        }
+
+        // 9. Resolve the MJ Conversation: a mapped user's home conversation with this agent,
+        //    else the thread's conversation.
+        const conversationId = await this.resolveConversationIdForMessage(existingEntry?.conversationId, agent, contextUser);
+
+        // 10. When the platform does not provide thread history (e.g., Teams without Graph API),
+        //     load prior turns from MJ's own `MJ: Conversation Details` as `contextUser`.
+        let dbHistoryMessages: ChatMessage[] | null = null;
+        if (this.UsesMJConversationHistory() && effectiveThreadHistory.length === 0 && conversationId) {
+            dbHistoryMessages = (await this.loadConversationHistoryFromDB(conversationId, contextUser)).messages;
+        }
+
+        // 11. Show typing indicator (after access checks pass so refused turns never show a hung indicator)
         if (this.settings.ShowTypingIndicator !== false) {
             await this.safeShowTypingIndicator(effectiveMessage, agent);
         }
 
-        // 10. Build conversation messages: thread context, then platform history or DB-backed history
+        // 12. Build conversation messages: thread context, then platform history or DB-backed history
         const threadContext = await this.LoadThreadContext(effectiveMessage);
         const conversationMessages = [
             ...threadContext,
@@ -411,14 +438,14 @@ export abstract class BaseMessagingAdapter {
                 : this.buildConversationMessages(effectiveThreadHistory, effectiveMessage)),
         ];
 
-        // 11. Run the agent with streaming
+        // 13. Run the agent with streaming
         await this.executeAgentAndRespond(
             effectiveMessage,
             agent,
             contextUser,
             conversationMessages,
             multiAgentNote,
-            existingEntry?.conversationId
+            conversationId
         );
     }
 
@@ -1269,7 +1296,7 @@ export abstract class BaseMessagingAdapter {
         multiAgentNote: string | null,
         existingConversationId?: string
     ): Promise<void> {
-        // Look up the MJ Conversation for this thread (or reuse the one resolved in handleMessageForThread).
+        // Use the conversation resolved in handleMessageForThread, else the thread's conversation.
         // HandleMessage serializes same-thread turns, so by the time a follow-up message gets here
         // the earlier turn has finished and stored the id below; RunAgentInConversation creates the
         // conversation when there is none yet.
@@ -1524,11 +1551,13 @@ export abstract class BaseMessagingAdapter {
         const userMessageText = this.stripBotMention(message.Text);
 
         try {
+            const sourceTypeId = this.resolvePlatformSourceTypeId();
             const conversationResult = await runner.RunAgentInConversation(params, {
                 conversationId,
                 userMessage: userMessageText,
                 createArtifacts: true,
                 conversationName: `${this.PlatformName}: ${userMessageText.substring(0, 80)}`,
+                sourceTypeId,
             });
             const progressMessageId = await progress.Close();
 
@@ -2380,6 +2409,116 @@ export abstract class BaseMessagingAdapter {
         }
 
         this.fallbackContextUser = user;
+    }
+
+    /**
+     * Enforces normalized `MJ: AI Agent User Policy Communication Channels` (with legacy
+     * `MessagingChannelMode` fallback) for mapped MJ users before running an agent via Slack/Teams.
+     * Returns a user-facing denial message when disabled, or `null` when permitted.
+     */
+    private async checkMessagingChannelPolicy(
+        agent: MJAIAgentEntityExtended,
+        contextUser: UserInfo
+    ): Promise<string | null> {
+        if (this.isFallbackServiceAccount(contextUser) || !contextUser.ID || !agent.ID) {
+            return null;
+        }
+        try {
+            const lookup = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
+                agent.ID,
+                contextUser.ID,
+                contextUser
+            );
+            if (lookup.status === 'error') {
+                return `Unable to verify your ${agent.Name} messaging channel policy; messaging replies are temporarily unavailable.`;
+            }
+            if (lookup.status === 'none' || !lookup.policy) {
+                return null;
+            }
+            if (lookup.policy.Status !== 'Active') {
+                return `Your ${agent.Name} policy is currently ${lookup.policy.Status}; messaging replies are disabled.`;
+            }
+            const channelPolicy = await LoadAndResolveEffectiveChannelPolicy(
+                lookup.policy,
+                COMMUNICATION_BASE_MESSAGE_TYPE_IDS.MESSAGING,
+                null,
+                contextUser
+            );
+            if (channelPolicy.Mode === 'Disabled') {
+                return `Messaging channel access is disabled in your ${agent.Name} policy.`;
+            }
+            if (channelPolicy.Mode !== 'Reply Autonomous') {
+                return `Your ${agent.Name} messaging channel mode is "${channelPolicy.Mode}"; interactive messaging replies require "Reply Autonomous".`;
+            }
+            return null;
+        } catch (err) {
+            LogError(
+                `${this.PlatformName}: failed to evaluate Messaging channel policy for agent '${agent.ID}': ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+            return `Unable to verify your ${agent.Name} messaging channel policy; messaging replies are temporarily unavailable.`;
+        }
+    }
+
+    // ─── Home-thread routing & thread conversation map fallback ────────
+
+    /**
+     * Resolves the MJ Conversation ID for an incoming messaging turn.
+     *
+     * Mapped MJ users route into their durable per-(user, agent) home conversation via
+     * `ResolveOrCreateHomeConversation` so Slack/Teams turns survive restarts and unify
+     * with Explorer, routines, and wakes (Master Plan §6.2). Fallback-service-account turns
+     * (or turns where home-thread resolution fails) use the thread's conversation.
+     *
+     * @param threadConversationId - The thread's conversation from the thread map, if any.
+     */
+    private async resolveConversationIdForMessage(
+        threadConversationId: string | undefined,
+        agent: MJAIAgentEntityExtended,
+        contextUser: UserInfo
+    ): Promise<string | undefined> {
+        if (!this.isFallbackServiceAccount(contextUser) && contextUser.ID && agent.ID) {
+            try {
+                const resolved = await ResolveOrCreateHomeConversation({
+                    userId: contextUser.ID,
+                    agentId: agent.ID,
+                    contextUser,
+                });
+                if (resolved.conversationId) {
+                    return resolved.conversationId;
+                }
+            } catch (err) {
+                LogError(
+                    `${this.PlatformName}: ResolveOrCreateHomeConversation failed for user ${contextUser.ID} / agent ${agent.ID}: ${
+                        err instanceof Error ? err.message : String(err)
+                    } — falling back to thread map`
+                );
+            }
+        }
+        return threadConversationId;
+    }
+
+    /** True when `contextUser` is the fallback service account (the sender has no MJ user). */
+    private isFallbackServiceAccount(contextUser: UserInfo): boolean {
+        return this.fallbackContextUser != null && UUIDsEqual(contextUser.ID, this.fallbackContextUser.ID);
+    }
+
+    /**
+     * Maps the adapter's `PlatformName` to the corresponding seeded `MJ: Conversation Detail Source Types.ID`.
+     */
+    private resolvePlatformSourceTypeId(): string {
+        const normalized = (this.PlatformName ?? '').trim().toLowerCase();
+        if (normalized.includes('slack')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.SLACK;
+        }
+        if (normalized.includes('teams')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.TEAMS;
+        }
+        if (normalized.includes('whatsapp')) {
+            return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WHATSAPP;
+        }
+        return BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WEBHOOK;
     }
 
     // ─── Conversation history, `/new` command, and thread map with idle rollover ──

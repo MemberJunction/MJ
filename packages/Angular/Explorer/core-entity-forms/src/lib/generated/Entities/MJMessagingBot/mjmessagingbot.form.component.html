@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="botDetails"
         SectionName="Bot Details"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -29,14 +29,6 @@
             [Record]="record"
             [ShowLabel]="true"
             FieldName="Name"
-            Type="textbox"
-            [EditMode]="EditMode"
-            [FormContext]="formContext"
-        ></mj-form-field>
-        <mj-form-field 
-            [Record]="record"
-            [ShowLabel]="true"
-            FieldName="AppID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
@@ -80,7 +72,7 @@
     <mj-collapsible-panel
         SectionKey="integrationCredentials"
         SectionName="Integration & Credentials"
-        Icon="fa fa-key"
+        Icon="fa-solid fa-key"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -91,6 +83,14 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
             LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="AppID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
         ></mj-form-field>
         <mj-form-field 
             [Record]="record"
@@ -108,7 +108,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

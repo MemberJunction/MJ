@@ -2343,8 +2343,19 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T156 - Agent Relay Teams Page",
+          "TestID": "@lookup:MJ: Tests.Name=T156 - Admin ERD Full Height and Collapsible Resizable Left Rail",
           "Sequence": 156,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "1A83E183-5784-43F3-B6F6-5F6752087D26"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T157 - Agent Relay Teams Page",
+          "Sequence": 157,
           "Status": "Active"
         },
         "primaryKey": {

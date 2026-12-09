@@ -225,7 +225,9 @@
   width: 48px;
   height: 48px;
   border-radius: var(--mj-radius-full);
-  background: linear-gradient(135deg, var(--mj-brand-primary) 0%, var(--mj-brand-primary-light) 100%);
+  /* End on the hover fill, not --mj-brand-primary-light: the on-color is paired with the primary
+     ramp, and white on brand-350 is 3.38:1 in light mode (MJ#3372). */
+  background: linear-gradient(135deg, var(--mj-brand-primary) 0%, var(--mj-brand-primary-hover) 100%);
   color: var(--mj-brand-on-primary);
   display: flex;
   align-items: center;
@@ -489,24 +491,6 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   margin-bottom: 0.5rem;
-}
-
-.form-field .field-select {
-  width: 100%;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--mj-color-neutral-400);
-  border-radius: var(--mj-radius-md);
-  background: var(--mj-bg-page);
-  font-size: 1rem;
-  color: var(--mj-text-primary);
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.form-field .field-select:focus {
-  outline: none;
-  border-color: var(--mj-brand-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-brand-primary) 20%, transparent);
 }
 
 /* Accessibility override for user-specific elements */

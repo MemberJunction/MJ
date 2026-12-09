@@ -18,6 +18,8 @@ import type { ForEachOperation, LoopBodyActionStep } from './foreach-operation';
 import type { WhileOperation } from './while-operation';
 import type { AgentResponseForm } from './response-forms';
 import type { MJAIAgentRunEntityExtended } from './MJAIAgentRunEntityExtended';
+import type { AgentTaintedSource } from './agent-types';
+import type { TaskSecurityEnvelope } from './task-graph/task-security-envelope';
 
 /** Schema version tag embedded in every persisted {@link RunawayCheckpointState}. */
 export const RUNAWAY_CHECKPOINT_SCHEMA_VERSION = 'mj-runaway-checkpoint/v1' as const;
@@ -253,7 +255,9 @@ export type RunawayPauseReason =
     | 'ProgressStalled'
     | 'FastJudgeStalled'
     | 'LedgerUnavailable'
-    | 'ManualPause';
+    | 'ManualPause'
+    | 'StuckToolCallLoop'
+    | 'ReadOnlySpiral';
 
 /** Persisted pending action entry preserved inside {@link PendingStepDecision}. */
 export interface PendingActionDecision {
@@ -361,8 +365,33 @@ export interface CheckpointMessageRecord {
     Content: string;
 }
 
+/** Trust/taint boundary state persisted onto a paused checkpoint and restored on resume. */
+export interface RunawayCheckpointTrustState {
+    UntrustedExternalSender?: boolean;
+    ParentRunTainted?: boolean;
+    SecurityEnvelope?: TaskSecurityEnvelope;
+    TaintedSources?: AgentTaintedSource[];
+}
+
+/** Returns only the set trust/taint fields to merge onto a persisted {@link RunawayCheckpointState}. */
+export function BuildCheckpointTrustStatePatch(
+    trustState?: RunawayCheckpointTrustState
+): Partial<RunawayCheckpointTrustState> {
+    if (!trustState) {
+        return {};
+    }
+    return {
+        ...(trustState.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
+        ...(trustState.ParentRunTainted === true ? { ParentRunTainted: true } : {}),
+        ...(trustState.SecurityEnvelope ? { SecurityEnvelope: trustState.SecurityEnvelope } : {}),
+        ...(trustState.TaintedSources && trustState.TaintedSources.length > 0
+            ? { TaintedSources: trustState.TaintedSources.map((s) => ({ ...s })) }
+            : {}),
+    };
+}
+
 /** Complete, persisted, non-destructive resumable checkpoint for a paused agent run. */
-export interface RunawayCheckpointState {
+export interface RunawayCheckpointState extends RunawayCheckpointTrustState {
     SchemaVersion: typeof RUNAWAY_CHECKPOINT_SCHEMA_VERSION;
     CheckpointID: string;
     AgentRunID: string;
@@ -460,7 +489,9 @@ function isRunawayPauseReason(value: RunawayJsonValue | undefined): value is Run
         value === 'ProgressStalled' ||
         value === 'FastJudgeStalled' ||
         value === 'LedgerUnavailable' ||
-        value === 'ManualPause'
+        value === 'ManualPause' ||
+        value === 'StuckToolCallLoop' ||
+        value === 'ReadOnlySpiral'
     );
 }
 
@@ -661,7 +692,10 @@ function parseScratchpadSnapshot(raw: RunawayJsonValue | undefined): ScratchpadS
             }
         }
     }
-    return { notes, tasks };
+    const rawData = raw['data'];
+    const normalizedData = isRunawayObject(rawData) ? ToRunawayJsonValue(rawData) : undefined;
+    const data = isRunawayObject(normalizedData) ? normalizedData : undefined;
+    return { notes, tasks, ...(data && Object.keys(data).length > 0 ? { data } : {}) };
 }
 
 function parseLoopCursorState(raw: RunawayJsonValue | undefined): PendingLoopCursorState | null {
@@ -791,7 +825,12 @@ function parseLoopPrompt(raw: RunawayJsonValue | undefined): ForEachOperation['p
 }
 
 function parseForEachOperation(raw: RunawayJsonValue | undefined): ForEachOperation | undefined {
-    if (!isRunawayObject(raw) || typeof raw['collectionPath'] !== 'string') {
+    if (!isRunawayObject(raw)) {
+        return undefined;
+    }
+    const hasCollectionPath = typeof raw['collectionPath'] === 'string';
+    const hasInlineItems = Array.isArray(raw['items']);
+    if (!hasCollectionPath && !hasInlineItems) {
         return undefined;
     }
     const action = parseLoopAction(raw['action']);
@@ -799,7 +838,8 @@ function parseForEachOperation(raw: RunawayJsonValue | undefined): ForEachOperat
     const subAgent = parseLoopSubAgent(raw['subAgent']);
     const prompt = parseLoopPrompt(raw['prompt']);
     return {
-        collectionPath: raw['collectionPath'],
+        collectionPath: hasCollectionPath ? (raw['collectionPath'] as string) : '',
+        ...(hasInlineItems ? { items: (raw['items'] as RunawayJsonValue[]).map((el) => ToRunawayJsonValue(el)) } : {}),
         ...(typeof raw['itemVariable'] === 'string' ? { itemVariable: raw['itemVariable'] } : {}),
         ...(typeof raw['indexVariable'] === 'string' ? { indexVariable: raw['indexVariable'] } : {}),
         ...(typeof raw['maxIterations'] === 'number' ? { maxIterations: raw['maxIterations'] } : {}),

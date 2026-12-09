@@ -62,7 +62,7 @@
 |---|---|
 | Credential engine | `packages/Credentials/Engine/src/CredentialEngine.ts`, `packages/Credentials/Engine/src/types.ts` |
 | Shared rules (client + server) | `packages/MJCoreEntities/src/custom/MessagingBots/messaging-bot-rules.ts`, `messaging-bot-store.ts`, `messaging-bot-input.ts`, `MJMessagingBotEntityExtended.ts`, new `slack-app-manifest.ts`, new `slack-login.ts` |
-| Schema and metadata | `migrations/v6/V202612030046__v6.3.x__Messaging_Bot.sql`, `metadata/credential-types/.credential-types.json` + `schemas/slack-app.schema.json`, `metadata/entities/JSONType-interfaces/IMessagingBotAppSettings.ts`, `metadata/remote-operations/.messaging-bot-operations.json`, `metadata/remote-operations/types/messaging-bots.types.ts`, `metadata/applications/.agent-relay-application.json`, `metadata/applications/.communication-application.json` |
+| Schema and metadata | `migrations/v6/V202612082202__v6.3.x__Messaging_Bot.sql`, `metadata/credential-types/.credential-types.json` + `schemas/slack-app.schema.json`, `metadata/entities/JSONType-interfaces/IMessagingBotAppSettings.ts`, `metadata/remote-operations/.messaging-bot-operations.json`, `metadata/remote-operations/types/messaging-bots.types.ts`, `metadata/applications/.agent-relay-application.json`, `metadata/applications/.communication-application.json` |
 | Icons | `packages/TeamsAppManifest/src/agent-icons.ts` |
 | Runtime | `packages/MessagingAdapters/src/base/messaging-app-host.ts` (new), `src/teams/TeamsBotHost.ts`, `teams-bot-sources.ts`, `teams-bot-import.ts`, `teams-bot-settings.ts`, `TeamsMessagingExtension.ts`, `src/slack/SlackAppHost.ts` (new), `slack-app-sources.ts` (new), `slack-app-import.ts` (new), `SlackMessagingExtension.ts`, `SlackAdapter.ts` |
 | Operations | `packages/MJServer/src/operations/MessagingBotOperations.ts`, `messaging-bot-operation-helpers.ts`, `messaging-bot-server-context.ts`, `packages/MJServer/src/index.ts` |
@@ -196,7 +196,7 @@
 ### Task 2: Slack in the data model
 
 **Files:**
-- Modify: `migrations/v6/V202612030046__v6.3.x__Messaging_Bot.sql`. This migration is only on this branch, so edit it in place: the `CK_MessagingBot_Platform` value list becomes `N'Teams', N'Slack'`, and the `MS_Description` texts of the table, `Platform`, `AppID`, `CredentialID`, `Path` and `AppVersion` name both platforms.
+- Modify: `migrations/v6/V202612082202__v6.3.x__Messaging_Bot.sql`. This migration is only on this branch, so edit it in place: the `CK_MessagingBot_Platform` value list becomes `N'Teams', N'Slack'`, and the `MS_Description` texts of the table, `Platform`, `AppID`, `CredentialID`, `Path` and `AppVersion` name both platforms.
 - Modify: `metadata/credential-types/.credential-types.json` (new record) + create `metadata/credential-types/schemas/slack-app.schema.json`
 - Modify: `metadata/entities/JSONType-interfaces/IMessagingBotAppSettings.ts` (add `SocketMode?: boolean | null`, and doc lines for the Slack limits)
 - Modify: `packages/MJCoreEntities/src/custom/MessagingBots/messaging-bot-rules.ts`, `messaging-bot-input.ts`, `MJMessagingBotEntityExtended.ts`

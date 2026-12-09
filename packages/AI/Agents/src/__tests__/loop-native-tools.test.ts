@@ -1,15 +1,33 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { LoopAgentType } from '../agent-types/loop-agent-type';
 import type { ActionToolBinding } from '../native-tools/action-tool-builder';
 import type { NativeToolBinding } from '../native-tools/control-tools';
+import { BuildNativeToolSet } from '../native-tools/control-tools';
+import { BuildActionToolSet } from '../native-tools/action-tool-builder';
+import { BuildFrameworkTools, type FrameworkToolAvailability, type FrameworkToolHost } from '../native-tools/framework-tools';
+import { BuildEmitUICommandsTool, BuildLoopControlTools, type LoopControlToolAvailability } from '../native-tools/loop-control-tools';
+import { DEFAULT_NATIVE_CONTROL_CONFIG } from '../native-tools/native-control-config';
 import { RecordToolCallingDecision, type ToolCallingMode } from '@memberjunction/ai-prompts';
 import { CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, type ChatResult } from '@memberjunction/ai';
-import type { AIPromptRunResult, BaseAgentNextStep } from '@memberjunction/ai-core-plus';
+import type { ActionableCommand, AgentChatMessage, AIPromptRunResult, AutomaticCommand, BaseAgentNextStep, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
+import { BuildAssistantToolCallTurn } from '../native-tools/tool-result-turns';
+import { AnswerNativeStepToolCall, DeliverPipelineResult, DrainQueuedCommands } from '../helpers/actions/NativeStepToolAnswer';
+import { AgentRelatedSubAgentAndTaskGraphHelper } from '../helpers/subagents/AgentRelatedSubAgentAndTaskGraphHelper';
+import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHelper';
+import { RetryStepHandler } from '../helpers/steps/BuiltInAgentStepHandlers';
+import { AgentActionExecutionHelper } from '../helpers/actions/AgentActionExecutionHelper';
+import { AgentNativeToolsAndPrefixCacheHelper } from '../helpers/prompt/AgentNativeToolsAndPrefixCacheHelper';
+import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
 
 /** Reaches the protected helper without executing a loop. */
 class Probe extends LoopAgentType {
-    public Call(result: AIPromptRunResult, bindings?: ReadonlyMap<string, NativeToolBinding>, relaxedTurnShapes = false): BaseAgentNextStep | null {
-        return this.nextStepFromNativeToolCalls(result, bindings, relaxedTurnShapes);
+    public Call(
+        result: AIPromptRunResult,
+        bindings?: ReadonlyMap<string, NativeToolBinding>,
+        relaxedTurnShapes = false,
+        params?: ExecuteAgentParams
+    ): BaseAgentNextStep | null {
+        return this.nextStepFromNativeToolCalls(result, bindings, relaxedTurnShapes, params);
     }
 }
 
@@ -471,5 +489,788 @@ describe('LoopAgentType — which turn shape the runner recorded', () => {
         const result = resultWith([{ name: 'ask_user', arguments: { message: 'Which entity?' } }], 'NativeImplicit');
         (result.promptRun as unknown as { ToolCallingMode: string | null }).ToolCallingMode = null;
         expect(new Probe().Call(result, full)).toMatchObject({ step: 'Chat', message: 'Which entity?' });
+    });
+
+    it('ask_user accepts variant="approval" with empty or omitted questions and strips forged agentRequestId', () => {
+        const result = resultWith(
+            [
+                {
+                    name: 'ask_user',
+                    arguments: {
+                        message: 'Approve enabling weekly digest?',
+                        responseForm: {
+                            variant: 'approval',
+                            title: 'Enable Weekly Digest',
+                            approval: {
+                                actionLabel: 'Enable Agent Rhythm',
+                                targetSummary: 'Fridays 9 AM',
+                                agentRequestId: 'spoofed-llm-id',
+                            },
+                            questions: [],
+                        },
+                    },
+                },
+            ],
+            'NativeImplicit'
+        );
+        const step = new Probe().Call(result, full);
+        expect(step).toMatchObject({
+            step: 'Chat',
+            terminate: true,
+            message: 'Approve enabling weekly digest?',
+        });
+        expect(step?.responseForm?.variant).toBe('approval');
+        expect(step?.responseForm?.approval?.actionLabel).toBe('Enable Agent Rhythm');
+        expect(step?.responseForm?.approval?.agentRequestId).toBeUndefined();
+    });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Unified native Loop step-transition control plane + structured scratchpad mixed-turn execution
+// ---------------------------------------------------------------------------------------------
+const allLoopAvailability: LoopControlToolAvailability = {
+    ActivateSkill: true,
+    ForEach: true,
+    While: true,
+    Pipeline: true,
+    Tasks: true,
+    Handoff: true,
+    Plan: true,
+    ClientTools: true,
+    ExpandMessage: true,
+    Commands: true,
+};
+const allFrameworkAvailability: FrameworkToolAvailability = {
+    Scratchpad: true,
+    MemoryWrites: true,
+    ArtifactTools: true,
+    ConversationTools: true,
+    Decisions: true,
+};
+
+function unifiedBindings(): ReadonlyMap<string, NativeToolBinding> {
+    const fakeHost: FrameworkToolHost = {
+        ApplyScratchpad: () => 'Scratchpad updated.',
+        WriteMemory: async () => ({ Content: 'created', IsError: false }),
+        RunArtifactTool: async () => ({ Content: 'ok', IsError: false }),
+        RunConversationTool: async () => ({ Content: 'ok', IsError: false }),
+        RunDecisions: async () => ({ Content: '[]', IsError: false }),
+    };
+    const action = { ID: 'a1', Name: 'Run Ad-hoc Query', Description: 'Query', Params: { Items: [] } } as never;
+    const subAgent = { ID: 's1', Name: 'Research Specialist', Description: 'Researches topics' } as never;
+    const set = BuildNativeToolSet(
+        BuildActionToolSet([action], new Map([['a1', []]])),
+        [subAgent],
+        DEFAULT_NATIVE_CONTROL_CONFIG,
+        [],
+        BuildFrameworkTools(fakeHost, allFrameworkAvailability),
+        undefined,
+        {
+            IncludeArtifactDirective: true,
+            IncludeCommands: true,
+            InlineControlTools: [BuildEmitUICommandsTool(() => 'queued')],
+            LoopControlTools: BuildLoopControlTools(allLoopAvailability),
+        }
+    );
+    return set.byToolName;
+}
+
+const enabledLoopParams = (): ExecuteAgentParams =>
+    ({
+        agent: { Name: 'Coordinator' },
+        data: { __agentTypePromptParams: { enableTaskGraphs: true, enableHandoff: true } },
+    } as unknown as ExecuteAgentParams);
+
+describe('LoopAgentType — unified native Loop step-transition routing', () => {
+    const bindingsMap = unifiedBindings();
+
+    it('decodes activate_skill into a Skill step with stepToolCall', () => {
+        const step = new Probe().Call(
+            resultWith([{ name: 'activate_skill', arguments: { skills: [{ name: 'Data Prep', reason: 'Need SQL tips' }] } }], 'NativeImplicit'),
+            bindingsMap,
+            false,
+            enabledLoopParams()
+        );
+        expect(step).toMatchObject({
+            step: 'Skill',
+            terminate: false,
+            skillActivations: [{ name: 'Data Prep', reason: 'Need SQL tips' }],
+            stepToolCall: { toolCallId: 'call_0', toolName: 'activate_skill' },
+        });
+    });
+
+    it('decodes run_foreach with collectionPath, inline items, or object outputMapping coerced to JSON string', () => {
+        const step = new Probe().Call(
+            resultWith(
+                [
+                    {
+                        name: 'run_foreach',
+                        arguments: {
+                            collectionPath: 'scratchpad.channels',
+                            itemVariable: 'ch',
+                            action: {
+                                name: 'Fetch DM',
+                                params: { ChannelID: 'ch' },
+                                outputMapping: { Messages: 'scratchpad.dmMessages[]' },
+                            },
+                        },
+                    },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            false,
+            enabledLoopParams()
+        );
+        expect(step?.step).toBe('ForEach');
+        expect(step?.forEach?.collectionPath).toBe('scratchpad.channels');
+        expect(step?.forEach?.action?.outputMapping).toBe(JSON.stringify({ Messages: 'scratchpad.dmMessages[]' }));
+        expect(step?.stepToolCall).toEqual({ toolCallId: 'call_0', toolName: 'run_foreach' });
+
+        const inlineStep = new Probe().Call(
+            resultWith(
+                [
+                    {
+                        name: 'run_foreach',
+                        arguments: { items: ['c1', 'c2'], action: { name: 'Fetch DM', params: { ChannelID: 'item' } } },
+                    },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            false,
+            enabledLoopParams()
+        );
+        expect(inlineStep?.step).toBe('ForEach');
+        expect(inlineStep?.forEach?.collectionPath).toBe('');
+        expect(inlineStep?.forEach?.items).toEqual(['c1', 'c2']);
+        expect(inlineStep?.forEach?.itemVariable).toBe('item');
+        expect(inlineStep?.forEach?.indexVariable).toBe('index');
+
+        const omittedVarsStep = new Probe().Call(
+            resultWith(
+                [{ name: 'run_foreach', arguments: { collectionPath: 'scratchpad.ids', action: { name: 'Fetch DM', params: { ChannelID: '{{item}}' } } } }],
+                'NativeImplicit'
+            ),
+            bindingsMap
+        );
+        expect(omittedVarsStep?.step).toBe('ForEach');
+        expect(omittedVarsStep?.forEach?.itemVariable).toBe('item');
+        expect(omittedVarsStep?.forEach?.indexVariable).toBe('index');
+    });
+
+    it('decodes run_while, run_pipeline, submit_plan, run_client_tools, and expand_message', () => {
+        const whileStep = new Probe().Call(
+            resultWith([{ name: 'run_while', arguments: { condition: 'scratchpad.cursor != null', action: { name: 'Page Next', params: {} } } }], 'NativeImplicit'),
+            bindingsMap
+        );
+        expect(whileStep).toMatchObject({
+            step: 'While',
+            while: { condition: 'scratchpad.cursor != null', itemVariable: 'attempt' },
+            stepToolCall: { toolName: 'run_while' },
+        });
+
+        const pipeStep = new Probe().Call(
+            resultWith([{ name: 'run_pipeline', arguments: { steps: [{ tool: 'Run Ad-hoc Query', with: {} }, { count: true }] } }], 'NativeImplicit'),
+            bindingsMap
+        );
+        expect(pipeStep).toMatchObject({
+            step: 'Retry',
+            terminate: false,
+            pipeline: { steps: [{ tool: 'Run Ad-hoc Query', with: {} }, { count: true }] },
+            stepToolCall: { toolName: 'run_pipeline' },
+        });
+
+        const planStep = new Probe().Call(
+            resultWith([{ name: 'submit_plan', arguments: { plan: '1. Inspect\n2. Report', message: 'Review plan' } }], 'NativeImplicit'),
+            bindingsMap
+        );
+        expect(planStep).toMatchObject({ step: 'Plan', planDetails: { plan: '1. Inspect\n2. Report' }, message: 'Review plan', stepToolCall: { toolName: 'submit_plan' } });
+
+        const clientStep = new Probe().Call(
+            resultWith([{ name: 'run_client_tools', arguments: { clientTools: [{ Name: 'OpenTab', Params: { id: 1 } }] } }], 'NativeImplicit'),
+            bindingsMap
+        );
+        expect(clientStep).toMatchObject({ step: 'ClientTools', clientTools: [{ Name: 'OpenTab', Params: { id: 1 } }], stepToolCall: { toolName: 'run_client_tools' } });
+
+        const expandStep = new Probe().Call(
+            resultWith([{ name: 'expand_message', arguments: { messageIndex: 2, reason: 'Need IDs' } }], 'NativeImplicit'),
+            bindingsMap
+        );
+        expect(expandStep).toMatchObject({ step: 'Retry', messageIndex: 2, expandReason: 'Need IDs', stepToolCall: { toolName: 'expand_message' } });
+    });
+
+    it('decodes submit_task_graph (both single-node folded and multi-node durable) and gates disabled TaskGraphs', () => {
+        const singleNodeFold = new Probe().Call(
+            resultWith(
+                [
+                    {
+                        name: 'submit_task_graph',
+                        arguments: {
+                            workflowName: 'Single Research',
+                            tasks: [
+                                {
+                                    tempId: 't1',
+                                    name: 'Research',
+                                    description: 'Investigate topic',
+                                    kind: 'Agent',
+                                    configuration: { agentName: 'Research Specialist' },
+                                    dependsOn: [],
+                                },
+                            ],
+                        },
+                    },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            false,
+            enabledLoopParams()
+        );
+        expect(singleNodeFold?.step).toBe('Sub-Agent');
+        expect(singleNodeFold?.subAgent?.toolCallId).toBe('call_0');
+        expect(singleNodeFold?.stepToolCall).toEqual({ toolCallId: 'call_0', toolName: 'submit_task_graph' });
+
+        const disabled = new Probe().Call(
+            resultWith(
+                [
+                    {
+                        name: 'submit_task_graph',
+                        arguments: {
+                            workflowName: 'Single Research',
+                            tasks: [
+                                {
+                                    tempId: 't1',
+                                    name: 'Research',
+                                    description: 'Investigate topic',
+                                    kind: 'Agent',
+                                    configuration: { agentName: 'Research Specialist' },
+                                    dependsOn: [],
+                                },
+                            ],
+                        },
+                    },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            false,
+            { agent: { Name: 'Coordinator' } } as ExecuteAgentParams
+        );
+        expect(disabled?.step).toBe('Retry');
+        expect(disabled?.stepToolCall).toBeUndefined();
+        expect(disabled?.errorMessage).toContain('not enabled');
+    });
+
+    it('decodes handoff_conversation when enabled and rejects when disabled', () => {
+        const ok = new Probe().Call(
+            resultWith([{ name: 'handoff_conversation', arguments: { agentName: 'Billing Agent', brief: 'Handle invoice #1', reason: 'Billing domain' } }], 'NativeImplicit'),
+            bindingsMap,
+            false,
+            enabledLoopParams()
+        );
+        expect(ok).toMatchObject({
+            step: 'Handoff',
+            handoff: { agentName: 'Billing Agent', brief: 'Handle invoice #1', reason: 'Billing domain' },
+            stepToolCall: { toolCallId: 'call_0', toolName: 'handoff_conversation' },
+        });
+
+        const disabled = new Probe().Call(
+            resultWith([{ name: 'handoff_conversation', arguments: { agentName: 'Billing Agent', brief: 'Handle' } }], 'NativeImplicit'),
+            bindingsMap,
+            false,
+            { agent: { Name: 'Coordinator' } } as ExecuteAgentParams
+        );
+        expect(disabled?.step).toBe('Retry');
+        expect(disabled?.stepToolCall).toBeUndefined();
+    });
+
+    it('complete_task carries actionableCommands & automaticCommands and rejects malformed command entries', () => {
+        const step = new Probe().Call(
+            resultWith(
+                [
+                    {
+                        name: 'complete_task',
+                        arguments: {
+                            message: 'Done',
+                            actionableCommands: [{ type: 'open:resource', label: 'Open', resourceType: 'Record', entityName: 'Tasks', resourceId: '1' }],
+                            automaticCommands: [{ type: 'notification', message: 'Saved', severity: 'success' }],
+                        },
+                    },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap
+        );
+        expect(step).toMatchObject({
+            step: 'Success',
+            message: 'Done',
+            actionableCommands: [{ type: 'open:resource', label: 'Open' }],
+            automaticCommands: [{ type: 'notification', message: 'Saved' }],
+        });
+
+        const bad = new Probe().Call(
+            resultWith([{ name: 'complete_task', arguments: { message: 'Done', automaticCommands: [{ message: 'no type' }] } }], 'NativeImplicit'),
+            bindingsMap
+        );
+        expect(bad?.step).toBe('Retry');
+        expect(bad?.errorMessage).toContain('automaticCommands');
+    });
+
+    it('allows same-turn scratchpad_write + run_foreach in strict mode and rejects invalid turn mixes', () => {
+        const sameTurn = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'scratchpad_write', arguments: { data: { set: { channels: ['C1', 'C2'] } } } },
+                    { name: 'run_foreach', arguments: { collectionPath: 'scratchpad.channels', action: { name: 'Run Ad-hoc Query', params: {} } } },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap
+        );
+        expect(sameTurn?.step).toBe('ForEach');
+        expect(sameTurn?.agentToolCalls).toEqual([
+            { toolCallId: 'call_0', toolName: 'scratchpad_write', arguments: { data: { set: { channels: ['C1', 'C2'] } } } },
+        ]);
+        expect(sameTurn?.stepToolCall).toEqual({ toolCallId: 'call_1', toolName: 'run_foreach' });
+
+        const mixedWithAction = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'run_ad_hoc_query', arguments: {} },
+                    { name: 'run_foreach', arguments: { items: ['a'], action: { name: 'Run Ad-hoc Query', params: {} } } },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap
+        );
+        expect(mixedWithAction?.step).toBe('Retry');
+        expect(mixedWithAction?.errorMessage).toContain('cannot share a turn');
+
+        const twoLoops = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'run_foreach', arguments: { items: ['a'], action: { name: 'Run Ad-hoc Query', params: {} } } },
+                    { name: 'run_while', arguments: { condition: 'false', action: { name: 'Run Ad-hoc Query', params: {} } } },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap
+        );
+        expect(twoLoops?.step).toBe('Retry');
+        expect(twoLoops?.errorMessage).toContain('at most one Loop step-transition tool');
+
+        const invalidTasksWithWrite = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'scratchpad_write', arguments: { notes: 'should not run before Retry' } },
+                    { name: 'submit_task_graph', arguments: { workflowName: 'Blocked', tasks: [] } },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap
+        );
+        expect(invalidTasksWithWrite?.step).toBe('Retry');
+        expect(invalidTasksWithWrite?.agentToolCalls).toBeUndefined();
+    });
+
+    it('routeRelaxed honours step-transition tools cleanly and declines trailing complete_task/ask_user/extras', () => {
+        const loopAndComplete = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'run_foreach', arguments: { items: ['x'], action: { name: 'Run Ad-hoc Query', params: {} } } },
+                    { name: 'complete_task', arguments: { message: 'Premature' } },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            true
+        );
+        expect(loopAndComplete?.step).toBe('ForEach');
+        expect(loopAndComplete?.declinedToolCalls).toEqual([
+            expect.objectContaining({ toolCallId: 'call_1', toolName: 'complete_task' }),
+        ]);
+
+        const pipeAndAsk = new Probe().Call(
+            resultWith(
+                [
+                    { name: 'run_pipeline', arguments: { steps: [{ tool: 'Run Ad-hoc Query', with: {} }] } },
+                    { name: 'ask_user', arguments: { message: 'Wait?' } },
+                ],
+                'NativeImplicit'
+            ),
+            bindingsMap,
+            true
+        );
+        expect(pipeAndAsk?.pipeline?.steps).toHaveLength(1);
+        expect(pipeAndAsk?.stepToolCall?.toolName).toBe('run_pipeline');
+        expect(pipeAndAsk?.declinedToolCalls).toEqual([
+            expect.objectContaining({ toolCallId: 'call_1', toolName: 'ask_user' }),
+        ]);
+    });
+
+    it('rejects Loop control tools and emit_ui_commands under HYBRID mode', () => {
+        for (const name of ['run_foreach', 'submit_task_graph', 'emit_ui_commands']) {
+            const step = new Probe().Call(resultWith([{ name, arguments: {} }], 'Native'), bindingsMap);
+            expect(step?.step).toBe('Retry');
+            expect(step?.errorMessage).toMatch(/not a tool/);
+        }
+    });
+});
+
+describe('Native step-transition tool reconciliation & queued UI commands', () => {
+    it('answers AnswerNativeStepToolCall adjacent to assistant(toolCalls) alongside inline scratchpad_write with zero unanswered call IDs', () => {
+        const ctx = CreateMockAgentRunContext({
+            PromptTurnCount: 1,
+            Hooks: {
+                PushToolResultTurn: (p, msg) => {
+                    p.conversationMessages!.push(msg);
+                },
+                InsertToolResultsAfterCallTurn: (msgs, at, res) => ctx.ActionsHelper.InsertToolResultsAfterCallTurn(ctx, msgs, at, res),
+                PayloadToolResult: (d) => ctx.ActionsHelper.PayloadToolResult(ctx, d),
+            },
+        });
+        const params = { conversationMessages: [] as AgentChatMessage[] } as ExecuteAgentParams;
+        const turn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [
+                { id: 'c_sp', name: 'scratchpad_write', arguments: { data: { set: { ids: [1, 2] } } } },
+                { id: 'c_fe', name: 'run_foreach', arguments: { collectionPath: 'scratchpad.ids', action: { name: 'Run Query', params: {} } } },
+            ],
+            sendResultsNatively: true,
+        };
+        const decision: BaseAgentNextStep = {
+            step: 'ForEach',
+            terminate: false,
+            stepToolCall: { toolCallId: 'c_fe', toolName: 'run_foreach' },
+            nativeTurn: turn,
+        };
+        params.conversationMessages.push(BuildAssistantToolCallTurn(turn) as AgentChatMessage);
+        ctx.PendingAgentToolResults = {
+            results: [{ toolCallId: 'c_sp', toolName: 'scratchpad_write', content: 'Scratchpad updated.', isError: false }],
+        };
+        ctx.LastNativeTurnAppended = turn;
+        ctx.ActionsHelper.AppendAgentToolResults(ctx, params, decision);
+
+        const answered = AnswerNativeStepToolCall(ctx, params, decision, 'ForEach completed: 2 succeeded, 0 failed.', false);
+        expect(answered).toBe(true);
+        // Should merge into the SINGLE adjacent role:'tool' turn right after assistant
+        expect(params.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const blocks = params.conversationMessages[1].content as Array<{ toolCallId: string; toolName: string; content: string }>;
+        expect(blocks.map((b) => [b.toolCallId, b.toolName])).toEqual([
+            ['c_sp', 'scratchpad_write'],
+            ['c_fe', 'run_foreach'],
+        ]);
+
+        // ReconcileUnansweredToolCalls must add ZERO synthetic messages
+        ctx.ActionsHelper.ReconcileUnansweredToolCalls(ctx, params);
+        expect(params.conversationMessages).toHaveLength(2);
+    });
+
+    it('PushSubAgentConversationMessage uses submit_task_graph toolName for folded 1-node task graphs', () => {
+        const ctx = CreateMockAgentRunContext({
+            PromptTurnCount: 1,
+            Hooks: {
+                PushToolResultTurn: (p, msg) => ctx.ActionsHelper.PushToolResultTurn(ctx, p, msg),
+                InsertToolResultsAfterCallTurn: (msgs, at, res) => ctx.ActionsHelper.InsertToolResultsAfterCallTurn(ctx, msgs, at, res),
+                PayloadToolResult: (d) => ctx.ActionsHelper.PayloadToolResult(ctx, d),
+            },
+        });
+        const params = { conversationMessages: [] as AgentChatMessage[] } as ExecuteAgentParams;
+        const turn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [{ id: 'c_tg', name: 'submit_task_graph', arguments: { workflowName: 'Folded', tasks: [] } }],
+            sendResultsNatively: true,
+        };
+        params.conversationMessages.push(BuildAssistantToolCallTurn(turn) as AgentChatMessage);
+
+        const helper = new AgentRelatedSubAgentAndTaskGraphHelper();
+        const decision: BaseAgentNextStep = {
+            step: 'Sub-Agent',
+            terminate: false,
+            subAgent: { name: 'Research Specialist', message: 'Do work', terminateAfter: false, toolCallId: 'c_tg' },
+            stepToolCall: { toolCallId: 'c_tg', toolName: 'submit_task_graph' },
+            nativeTurn: turn,
+        };
+        helper.PushSubAgentConversationMessage(
+            ctx,
+            params,
+            decision,
+            decision.subAgent!,
+            { ID: 'sa-1', Name: 'Research Specialist' } as never,
+            'Sub-agent finished cleanly',
+            'sub-agent-result',
+            false
+        );
+
+        expect(params.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const blocks = params.conversationMessages[1].content as Array<{ toolCallId: string; toolName: string }>;
+        expect(blocks[0]).toMatchObject({ toolCallId: 'c_tg', toolName: 'submit_task_graph' });
+    });
+
+    it('RetryStepHandler.Execute answers expand_message tool call natively without pushing fallback user message', async () => {
+        const ctx = CreateMockAgentRunContext({
+            PromptTurnCount: 2,
+            Hooks: {
+                InsertToolResultsAfterCallTurn: (msgs, at, res) => ctx.ActionsHelper.InsertToolResultsAfterCallTurn(ctx, msgs, at, res),
+                PayloadToolResult: (d) => ctx.ActionsHelper.PayloadToolResult(ctx, d),
+                ExecuteExpandMessageStep: () => null,
+                ExecutePromptStep: vi.fn(async () => ({ step: 'Success' as const, terminate: true })),
+            },
+        });
+        const params = { conversationMessages: [] as AgentChatMessage[] } as ExecuteAgentParams;
+        const turn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [{ id: 'c_exp', name: 'expand_message', arguments: { messageIndex: 0 } }],
+            sendResultsNatively: true,
+        };
+        params.conversationMessages.push(BuildAssistantToolCallTurn(turn) as AgentChatMessage);
+
+        const handler = new RetryStepHandler();
+        await handler.Execute(
+            ctx,
+            params,
+            {} as never,
+            {
+                step: 'Retry',
+                terminate: false,
+                messageIndex: 0,
+                stepToolCall: { toolCallId: 'c_exp', toolName: 'expand_message' },
+                nativeTurn: turn,
+            },
+            1
+        );
+
+        expect(params.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const block = (params.conversationMessages[1].content as Array<{ toolCallId: string; toolName: string; isError: boolean }>)[0];
+        expect(block).toMatchObject({ toolCallId: 'c_exp', toolName: 'expand_message', isError: false });
+    });
+
+    it('ProcessNextStep keeps active expand_message/run_pipeline Retry unhandled by AnswerNativeRetryTurn while answering rejected ones', async () => {
+        const nativeHelper = new AgentNativeToolsAndPrefixCacheHelper();
+        const ctx = CreateMockAgentRunContext({
+            PromptTurnCount: 1,
+            Hooks: {
+                AppendNativeAssistantTurn: (p, s) => nativeHelper.AppendNativeAssistantTurn(ctx, p, s),
+                AppendAgentToolResults: (p, s) => ctx.ActionsHelper.AppendAgentToolResults(ctx, p, s),
+                InsertToolResultsAfterCallTurn: (msgs, at, res) => ctx.ActionsHelper.InsertToolResultsAfterCallTurn(ctx, msgs, at, res),
+                ValidateNextStep: vi.fn(async (_p, s) => s),
+                CheckExecutionGuardrails: vi.fn(async (_p, s) => s),
+            },
+        });
+        const params = { agent: { Name: 'Coord' }, conversationMessages: [] as AgentChatMessage[] } as unknown as ExecuteAgentParams;
+        const turn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [{ id: 'c_pipe', name: 'run_pipeline', arguments: { steps: [{ tool: 'Q' }] } }],
+            sendResultsNatively: true,
+        };
+        const stepExec = new AgentStepExecutionHelper();
+        const decision: BaseAgentNextStep = {
+            step: 'Retry',
+            terminate: false,
+            pipeline: { steps: [{ tool: 'Q' }] },
+            retryReason: 'Pipeline requested',
+            stepToolCall: { toolCallId: 'c_pipe', toolName: 'run_pipeline' },
+            nativeTurn: turn,
+        };
+        await stepExec.ProcessNextStep(ctx, decision, params, {} as never, {} as never, {}, {} as never);
+        // ProcessNextStep should NOT have inserted a "Not executed." retry turn!
+        expect(params.conversationMessages.map((m) => m.role)).toEqual(['assistant']);
+
+        // Now AnswerNativeStepToolCall answers with actual pipeline output cleanly
+        expect(AnswerNativeStepToolCall(ctx, params, decision, '{"count":5}', false)).toBe(true);
+        expect(params.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        expect((params.conversationMessages[1].content as Array<{ content: string }>)[0].content).toBe('{"count":5}');
+    });
+
+    it('ExecuteClientToolsStep skips plain assistant message and answers run_client_tools natively when sessionID missing', async () => {
+        const ctx = CreateMockAgentRunContext({
+            PromptTurnCount: 1,
+            Hooks: {
+                InsertToolResultsAfterCallTurn: (msgs, at, res) => ctx.ActionsHelper.InsertToolResultsAfterCallTurn(ctx, msgs, at, res),
+                PayloadToolResult: (d) => ctx.ActionsHelper.PayloadToolResult(ctx, d),
+                ExecutePromptStep: vi.fn(async () => ({ step: 'Success' as const, terminate: true })),
+            },
+        });
+        const params = { agent: { Name: 'Coord' }, conversationMessages: [] as AgentChatMessage[] } as unknown as ExecuteAgentParams;
+        const turn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [{ id: 'c_ct', name: 'run_client_tools', arguments: { clientTools: [{ Name: 'OpenTab', Params: {} }] } }],
+            sendResultsNatively: true,
+        };
+        params.conversationMessages.push(BuildAssistantToolCallTurn(turn) as AgentChatMessage);
+
+        const helper = new AgentActionExecutionHelper();
+        await helper.ExecuteClientToolsStep(ctx, ctx.ActionsHelper, params, {} as never, {
+            step: 'ClientTools',
+            terminate: false,
+            clientTools: [{ Name: 'OpenTab', Params: {} }],
+            stepToolCall: { toolCallId: 'c_ct', toolName: 'run_client_tools' },
+            nativeTurn: turn,
+        });
+
+        expect(params.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const block = (params.conversationMessages[1].content as Array<{ toolCallId: string; isError: boolean }>)[0];
+        expect(block).toMatchObject({ toolCallId: 'c_ct', isError: true });
+    });
+
+    it('DrainQueuedCommands merges queued emit_ui_commands with terminal step commands and clears context', () => {
+        const act1 = { type: 'open:resource', label: 'A', resourceType: 'Record', entityName: 'Tasks', resourceId: '1' } as unknown as ActionableCommand;
+        const act2 = { type: 'open:url', label: 'B', url: 'https://example.com' } as unknown as ActionableCommand;
+        const auto1 = { type: 'notification', message: 'Hi', severity: 'info' } as unknown as AutomaticCommand;
+        const ctx = CreateMockAgentRunContext({
+            QueuedActionableCommands: [act1],
+            QueuedAutomaticCommands: [auto1],
+        });
+        const drained = DrainQueuedCommands(ctx, {
+            step: 'Success',
+            terminate: true,
+            actionableCommands: [act2],
+        });
+        expect(drained.ActionableCommands).toEqual([act1, act2]);
+        expect(drained.AutomaticCommands).toEqual([auto1]);
+        expect(ctx.QueuedActionableCommands).toEqual([]);
+        expect(ctx.QueuedAutomaticCommands).toEqual([]);
+    });
+
+    it('preserves and decouples payloadToolCallId vs stepToolCall across validation Retry and Failed guardrails/refusals', async () => {
+        const nativeHelper = new AgentNativeToolsAndPrefixCacheHelper();
+        const makeExecCtx = (validateImpl: (s: BaseAgentNextStep) => Promise<BaseAgentNextStep>, guardrailImpl?: (s: BaseAgentNextStep) => Promise<BaseAgentNextStep>) => {
+            const c = CreateMockAgentRunContext({
+                PromptTurnCount: 1,
+                Hooks: {
+                    AppendNativeAssistantTurn: (p, s) => nativeHelper.AppendNativeAssistantTurn(c, p, s),
+                    AppendAgentToolResults: (p, s) => c.ActionsHelper.AppendAgentToolResults(c, p, s),
+                    InsertToolResultsAfterCallTurn: (msgs, at, res) => c.ActionsHelper.InsertToolResultsAfterCallTurn(c, msgs, at, res),
+                    PushToolResultTurn: (p, msg) => c.ActionsHelper.PushToolResultTurn(c, p, msg),
+                    PayloadToolResult: (d) => c.ActionsHelper.PayloadToolResult(c, d),
+                    ValidateNextStep: vi.fn(async (_p, s) => validateImpl(s)),
+                    CheckExecutionGuardrails: vi.fn(async (_p, s) => (guardrailImpl ? guardrailImpl(s) : s)),
+                },
+            });
+            return c;
+        };
+
+        // 1. Validation Retry on turn with already-applied payload_change_request + rejected activate_skill
+        const stepExec = new AgentStepExecutionHelper();
+        const retryTurn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [
+                { id: 'c_pcr', name: 'payload_change_request', arguments: { newElements: { x: 1 } } },
+                { id: 'c_sk', name: 'activate_skill', arguments: { skills: [{ name: 'UnknownSkill' }] } },
+            ],
+            sendResultsNatively: true,
+        };
+        const retryCtx = makeExecCtx(async () => ({
+            step: 'Retry',
+            terminate: false,
+            errorMessage: "Skill 'UnknownSkill' not found",
+        }));
+        const retryParams = { agent: { Name: 'Coord' }, conversationMessages: [] as AgentChatMessage[] } as unknown as ExecuteAgentParams;
+        await stepExec.ProcessNextStep(
+            retryCtx,
+            {
+                step: 'Skill',
+                terminate: false,
+                payloadToolCallId: 'c_pcr',
+                stepToolCall: { toolCallId: 'c_sk', toolName: 'activate_skill' },
+                nativeTurn: retryTurn,
+            },
+            retryParams,
+            {} as never,
+            {} as never,
+            {},
+            {} as never
+        );
+        expect(retryParams.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const retryBlocks = retryParams.conversationMessages[1].content as Array<{ toolCallId: string; isError: boolean; content: string }>;
+        expect(retryBlocks.find((b) => b.toolCallId === 'c_pcr')).toMatchObject({
+            isError: false,
+            content: 'Payload change applied.',
+        });
+        expect(retryBlocks.find((b) => b.toolCallId === 'c_sk')).toMatchObject({
+            isError: true,
+            content: expect.stringContaining("Skill 'UnknownSkill' not found"),
+        });
+        retryCtx.ActionsHelper.ReconcileUnansweredToolCalls(retryCtx, retryParams);
+        expect(retryParams.conversationMessages).toHaveLength(2);
+
+        // 2. Terminal Failed from ValidateNextStep refusal (with stepToolCall + payloadToolCallId)
+        const failedStepCtx = makeExecCtx(async () => ({
+            step: 'Failed',
+            terminate: true,
+            message: 'Sub-agent not allowed here.',
+            errorMessage: 'Sub-agent not allowed here.',
+        }));
+        const failedStepTurn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [
+                { id: 'c_pcr_f', name: 'payload_change_request', arguments: { newElements: { y: 2 } } },
+                { id: 'c_tg_f', name: 'submit_task_graph', arguments: { workflowName: 'G', tasks: [] } },
+            ],
+            sendResultsNatively: true,
+        };
+        const failedStepParams = { agent: { Name: 'Coord' }, conversationMessages: [] as AgentChatMessage[] } as unknown as ExecuteAgentParams;
+        const failedDecision: BaseAgentNextStep = {
+            step: 'Tasks',
+            terminate: false,
+            payloadToolCallId: 'c_pcr_f',
+            stepToolCall: { toolCallId: 'c_tg_f', toolName: 'submit_task_graph' },
+            nativeTurn: failedStepTurn,
+        };
+        const outFailed = await stepExec.ProcessNextStep(
+            failedStepCtx,
+            failedDecision,
+            failedStepParams,
+            {} as never,
+            {} as never,
+            {},
+            {} as never
+        );
+        expect(failedStepParams.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const failedStepBlocks = failedStepParams.conversationMessages[1].content as Array<{ toolCallId: string; isError: boolean; content: string }>;
+        expect(failedStepBlocks.find((b) => b.toolCallId === 'c_pcr_f')).toMatchObject({ isError: false, content: 'Payload change applied.' });
+        expect(failedStepBlocks.find((b) => b.toolCallId === 'c_tg_f')).toMatchObject({ isError: true, content: 'Sub-agent not allowed here.' });
+        failedStepCtx.ActionsHelper.ReconcileUnansweredToolCalls(failedStepCtx, failedStepParams);
+        expect(failedStepParams.conversationMessages).toHaveLength(2);
+        // DeliverPipelineResult must NOT inject a fallback user message if stepToolCall was already answered on Failed
+        DeliverPipelineResult(failedStepCtx, failedStepParams, outFailed, { success: true, finalOutput: null, steps: [], contextBytesSaved: 0 });
+        expect(failedStepCtx.Hooks.InjectPipelineResultMessage).not.toHaveBeenCalled();
+
+        // 3. Terminal Failed from CheckExecutionGuardrails WITHOUT stepToolCall (Actions + payload_change_request)
+        const guardrailCtx = makeExecCtx(
+            async (s) => s,
+            async () => ({ step: 'Failed', terminate: true, errorMessage: 'Max iterations exceeded' })
+        );
+        const guardrailTurn: NonNullable<BaseAgentNextStep['nativeTurn']> = {
+            text: '',
+            toolCalls: [
+                { id: 'c_pcr_g', name: 'payload_change_request', arguments: { newElements: { z: 3 } } },
+                { id: 'c_act_g', name: 'run_ad_hoc_query', arguments: {} },
+            ],
+            sendResultsNatively: true,
+        };
+        const guardrailParams = { agent: { Name: 'Coord' }, conversationMessages: [] as AgentChatMessage[] } as unknown as ExecuteAgentParams;
+        await stepExec.ProcessNextStep(
+            guardrailCtx,
+            {
+                step: 'Actions',
+                terminate: false,
+                payloadToolCallId: 'c_pcr_g',
+                actions: [{ name: 'Run Ad-hoc Query', params: {}, toolCallId: 'c_act_g' }],
+                nativeTurn: guardrailTurn,
+            },
+            guardrailParams,
+            {} as never,
+            {} as never,
+            {},
+            {} as never
+        );
+        expect(guardrailParams.conversationMessages.map((m) => m.role)).toEqual(['assistant', 'tool']);
+        const guardrailBlocks = guardrailParams.conversationMessages[1].content as Array<{ toolCallId: string; isError: boolean; content: string }>;
+        expect(guardrailBlocks.find((b) => b.toolCallId === 'c_pcr_g')).toMatchObject({ isError: false, content: 'Payload change applied.' });
+        expect(guardrailBlocks.find((b) => b.toolCallId === 'c_act_g')).toMatchObject({ isError: true, content: 'Not executed. Max iterations exceeded' });
+        guardrailCtx.ActionsHelper.ReconcileUnansweredToolCalls(guardrailCtx, guardrailParams);
+        expect(guardrailParams.conversationMessages).toHaveLength(2);
     });
 });

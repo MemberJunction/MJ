@@ -7,7 +7,7 @@
 import { ComponentRegistry } from './component-registry';
 import { ComponentRegistryService } from './component-registry-service';
 import { ComponentSpec } from '@memberjunction/interactive-component-types';
-import { ComponentCompiler } from '../compiler';
+import { ComponentCompiler, ResolveSpecCodeLanguage } from '../compiler';
 import { RuntimeContext } from '../types';
 import { UserInfo } from '@memberjunction/core';
 import { ComponentMetadataEngine } from '@memberjunction/core-entities';
@@ -309,6 +309,7 @@ export class ComponentResolver {
           const compilationResult = await this.compiler.compile({
             componentName: spec.name,
             componentCode: spec.code,
+            codeLanguage: ResolveSpecCodeLanguage(spec),
             libraries: spec.libraries,
             dependencies: spec.dependencies,
             allLibraries: [] // TODO: Get from ComponentMetadataEngine if needed
