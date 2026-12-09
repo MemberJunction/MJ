@@ -34,17 +34,74 @@
         "ResourceType": "Custom",
         "DriverClass": "AdminDeveloperTools",
         "isDefault": false
+      },
+      {
+        "Label": "Execution Limits",
+        "Icon": "fa-solid fa-gauge-high",
+        "ResourceType": "Custom",
+        "DriverClass": "AdminLimitsResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Metadata Overrides",
+        "Icon": "fa-solid fa-layer-group",
+        "ResourceType": "Custom",
+        "DriverClass": "AdminMetadataOverridesResource",
+        "isDefault": false
       }
     ]
   },
   "relatedEntities": {
-    "MJ: Application Entities": []
+    "MJ: Application Entities": [],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "SystemHealthWidget",
+          "Namespace": "MJ/Admin",
+          "Version": "1.0.0",
+          "Title": "System Health & Diagnostics",
+          "Description": "Live engine registry, local cache hit rate, telemetry insights, and runtime diagnostics.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "SystemHealthWidget",
+          "Icon": "fa-solid fa-heart-pulse",
+          "Category": "Diagnostics",
+          "SupportedSurfaces": "home,dashboard,tray",
+          "Specification": {
+            "name": "SystemHealthWidget",
+            "namespace": "MJ/Admin",
+            "version": "1.0.0",
+            "title": "System Health & Diagnostics",
+            "description": "Live engine registry, local cache hit rate, telemetry insights, and runtime diagnostics.",
+            "type": "widget",
+            "driverClass": "SystemHealthWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard",
+              "tray"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "C50246D3-9026-4F57-B0FD-39F717B33C7A"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.174Z",
+          "checksum": "bd5ee72083d694ba088372ca7053f6e8c6429242768c88ec521cd1cca8c2b3ef"
+        }
+      }
+    ]
   },
   "primaryKey": {
     "ID": "DBCB423E-F36B-1410-8DAC-00021F8B792E"
   },
   "sync": {
-    "lastModified": "2026-05-19T20:24:50.307Z",
-    "checksum": "f7f0eb4d2e98158d20601cc7bb4c6a45c7881260e36357fdccc46ec7e7d3accc"
+    "lastModified": "2026-11-24T20:27:50.495Z",
+    "checksum": "3070b9e74e87cdd6f6cd479a2409d21346c1784f8030ca4e9b863c8cc6cf611b"
   }
 }

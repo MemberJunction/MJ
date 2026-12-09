@@ -8,7 +8,7 @@
  */
 
 import { AgentResponseForm, FormQuestion } from '@memberjunction/ai-core-plus';
-import { IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, IMetadataProvider, LimitsConfigResolver, RunView, UserInfo } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import { IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
@@ -16,7 +16,12 @@ import { IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
  * Default maximum consultation rounds per `(parent run, sub-agent entity ID)` pair
  * when `MJAIAgentEntity.MaxSubAgentConsultRounds` is `null` or `undefined`.
  */
-export const DEFAULT_MAX_SUB_AGENT_CONSULT_ROUNDS = 3;
+export const DEFAULT_MAX_SUB_AGENT_CONSULT_ROUNDS = CODE_FALLBACK_LIMITS.ResourceGuards.MaxSubAgentConsultRounds;
+
+/** Resolves the effective default max sub-agent consult rounds from `LimitsConfigResolver.Instance`. */
+export function GetMaxSubAgentConsultRounds(): number {
+    return LimitsConfigResolver.Resolve().Limits.ResourceGuards.MaxSubAgentConsultRounds;
+}
 
 /**
  * Metadata persisted in `MJAIAgentRunStepEntity.OutputData.consult` and tracked
@@ -145,10 +150,18 @@ export function FormatReloadedConsultsMessage(consults: ReadonlyArray<SubAgentCo
  * `MJAIAgentRelationshipEntity` row with `ChatHandlingOption === 'Consult'`.
  */
 export function CanAgentOwnSubAgentConsults(
-    agentOrId: string | { ID: string; ChatHandlingOption?: string | null }
+    agentOrId: string | { ID: string; ChatHandlingOption?: string | null; Configuration?: string | null }
 ): boolean {
-    if (typeof agentOrId === 'object' && agentOrId !== null && agentOrId.ChatHandlingOption === 'Consult') {
-        return true;
+    if (typeof agentOrId === 'object' && agentOrId !== null) {
+        if (agentOrId.ID && typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function') {
+            const cached = AIEngine.Instance.Agents?.find(a => UUIDsEqual(a.ID, agentOrId.ID));
+            if (cached && AIEngine.Instance.ResolveEffectiveAgentProperties(cached).ChatHandlingOption === 'Consult') {
+                return true;
+            }
+        }
+        if (agentOrId.ChatHandlingOption === 'Consult') {
+            return true;
+        }
     }
 
     const agentId = typeof agentOrId === 'string' ? agentOrId : agentOrId?.ID;
@@ -158,17 +171,22 @@ export function CanAgentOwnSubAgentConsults(
 
     if (typeof agentOrId === 'string') {
         const found = AIEngine.Instance.Agents.find(a => UUIDsEqual(a.ID, agentId));
-        if (found?.ChatHandlingOption === 'Consult') {
+        const effectiveChatOption =
+            found && typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function'
+                ? AIEngine.Instance.ResolveEffectiveAgentProperties(found).ChatHandlingOption
+                : found?.ChatHandlingOption;
+        if (effectiveChatOption === 'Consult') {
             return true;
         }
     }
 
-    return AIEngine.Instance.AgentRelationships.some(
-        ar =>
-            ar.Status === 'Active' &&
-            ar.ChatHandlingOption === 'Consult' &&
-            UUIDsEqual(ar.AgentID, agentId)
-    );
+    const effectiveRels =
+        typeof AIEngine.Instance?.GetEffectiveAgentRelationships === 'function'
+            ? AIEngine.Instance.GetEffectiveAgentRelationships(agentId, 'Active')
+            : AIEngine.Instance.AgentRelationships.filter(
+                  ar => ar.Status === 'Active' && UUIDsEqual(ar.AgentID, agentId)
+              );
+    return effectiveRels.some(ar => ar.ChatHandlingOption === 'Consult');
 }
 
 /**

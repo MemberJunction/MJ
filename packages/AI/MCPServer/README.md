@@ -236,6 +236,29 @@ Patterns support:
 
 To avoid rebuilding entity/agent/action/prompt tool definitions and Zod parameter schemas on every SSE or StreamableHTTP session initialization, the MCP server compiles and caches `ToolConfig` entries in memory on first access (`GetOrBuildCompiledToolConfigs`). Each session registers lightweight handler wrappers against the pre-compiled schemas while routing execution to the active request's authenticated `SessionContext`. Use `ClearCompiledToolCache()` when tool configuration or metadata changes at runtime and needs to be recompiled.
 
+## Streamable HTTP Session Lifetime
+
+Each Streamable HTTP session owns its own `McpServer`, and a session normally ends when the client sends an HTTP `DELETE`. Clients that crash, sleep or lose their network never send one, so `StreamableSessionStore` tracks session activity without evicting active sessions under an arbitrary count cap:
+
+- A session that has not been used for `mcpServerSettings.sessionIdleTtlMs` (default **24 hours**) is closed and dropped (`mcpServerSettings.sessionSweepIntervalMs` controls background sweep cadence, default **5 minutes**). Every request on a session restarts its idle clock.
+- Sessions closed explicitly by the client leave immediately via `transport.onclose`.
+
+A client whose idle session expired sees the same thing it sees after a server restart or redeploy: the server answers a request for an `Mcp-Session-Id` it does not have with HTTP **404**. The Streamable HTTP transport defines 404 as the signal to start a new session, so the client sends a new `initialize` request with the credentials it already holds. Nobody has to sign in again.
+
+## Access on an Open Session
+
+A session ID routes a request to its session. It is not a credential. Every request is authenticated, including each one on a session that is already open, on both `/mcp` and the legacy `/mcp/messages`:
+
+- **Credentials on every request.** A request without valid credentials gets the same `401` or `403` it would get when opening a session. A client whose access token expired refreshes it and carries on with the same session.
+- **One user per session.** A request authenticated as a different user is told the session does not exist (`404`).
+- **The user's current record.** After a request is admitted, the session's tools run as that user's current `UserInfo` (its current roles) and within the scopes of the credential on that request.
+
+Users are deactivated and roles reassigned in MJAPI, which is a separate process, so the MCP server compares its cached users and roles with the database before authenticating whenever that cache is older than `mcpServerSettings.userCacheMaxAgeSeconds` (default **60**). The comparison is one small query, and the cache is reloaded only when something changed. It runs on demand and not on a timer, so an idle server sends no queries. Set `0` to turn it off.
+
+So a user deactivated or removed from a role is cut off within about a minute by default. API key sessions also pass through the API Key Engine's own validation cache (`scopeCacheTTLMs`, 60 seconds by default).
+
+This covers the user's active flag and role membership. A change to what a role itself may do (entity permissions) is metadata, which this server loads at startup, so it applies after the next restart.
+
 ## CLI Options
 
 | Option | Alias | Description |

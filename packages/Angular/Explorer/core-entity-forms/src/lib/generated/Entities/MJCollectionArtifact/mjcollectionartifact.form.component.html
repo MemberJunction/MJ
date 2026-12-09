@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="linkIdentifiers"
         SectionName="Link Identifiers"
-        Icon="fa fa-key"
+        Icon="fa-solid fa-key"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -42,7 +42,7 @@
     <mj-collapsible-panel
         SectionKey="linkDetails"
         SectionName="Link Details"
-        Icon="fa fa-list"
+        Icon="fa-solid fa-list"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -72,11 +72,29 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="false"
+            FieldName="ArtifactID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

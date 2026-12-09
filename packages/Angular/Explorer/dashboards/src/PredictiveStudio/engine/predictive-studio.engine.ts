@@ -75,10 +75,6 @@ export function ComputeBestLevels(rankings: RankingRow[], useCaseIds: string[]):
   return out;
 }
 
-/** @deprecated Use {@link ComputeBestLevels}. */
-export function computeBestLevels(rankings: RankingRow[], useCaseIds: string[]): UUIDMap<RecommendationLevel> {
-  return ComputeBestLevels(rankings, useCaseIds);
-}
 
 /**
  * PredictiveStudioEngine — the single, process-wide cache + domain-logic layer for the Predictive
@@ -207,9 +203,25 @@ export class PredictiveStudioEngine extends BaseEngine<PredictiveStudioEngine> {
     );
   }
 
+  private static readonly trainedNotPublishedStatuses: ReadonlySet<MJMLModelEntity['Status']> = new Set<MJMLModelEntity['Status']>([
+    'Draft',
+    'Validated',
+    'KeepBaseline',
+  ]);
+
   /** Published models only — the production-quality set used for headline KPIs. */
   public get PublishedModels(): MJMLModelEntity[] {
     return this.Models.filter((m) => m.Status === 'Published');
+  }
+
+  /**
+   * Trained models not yet published (`Draft`, `Validated`, `KeepBaseline` with a `TrainedAt`), newest first.
+   */
+  public get TrainedNotPublishedModels(): MJMLModelEntity[] {
+    const trainedTime = (m: MJMLModelEntity): number => (m.TrainedAt ? new Date(m.TrainedAt).getTime() : 0);
+    return this.Models
+      .filter((m) => m.TrainedAt != null && PredictiveStudioEngine.trainedNotPublishedStatuses.has(m.Status))
+      .sort((a, b) => trainedTime(b) - trainedTime(a));
   }
 
   /** Sessions whose status is `Running` — the active experiment count. */
@@ -294,6 +306,11 @@ export class PredictiveStudioEngine extends BaseEngine<PredictiveStudioEngine> {
       const id = this.recordProcessModelId(rp);
       return id != null && UUIDsEqual(id, modelId);
     });
+  }
+
+  /** The cached scoring bindings of a training pipeline (a binding scores with the pipeline's Published model). */
+  public ScoringBindingsForPipeline(pipelineId: string): MJMLModelScoringBindingEntity[] {
+    return this.ScoringBindings.filter((b) => UUIDsEqual(b.MLTrainingPipelineID, pipelineId));
   }
 
   /** The cached Record-Process ids scoring with `modelId`. */

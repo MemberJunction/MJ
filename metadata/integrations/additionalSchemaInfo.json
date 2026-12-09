@@ -11,6 +11,11 @@
       "_comment": "FieldSuggestion IS-A Comment (Table-Per-Type, 2-level IS-A chain under Conversation): FieldSuggestion.ID PK is also an FK to Comment.ID.",
       "ChildEntity": "MJ: Field Suggestions",
       "ParentEntity": "MJ: Comments"
+    },
+    {
+      "_comment": "AgentChannel IS-A Conversation (Table-Per-Type): AgentChannel.ID PK is also an FK to Conversation.ID.",
+      "ChildEntity": "MJ: Agent Channels",
+      "ParentEntity": "MJ: Conversations"
     }
   ],
   "Entities": [
@@ -23,6 +28,66 @@
       "BaseTable": "Comment",
       "SchemaName": "__mj",
       "SubtypeSelector": "{\"Path\": \"CommentTypeID.ExtensionEntity\", \"UseForLoadedRecords\": true, \"AutoEnsureOnSave\": true, \"Driver\": {\"Path\": \"CommentTypeID.DriverClass\", \"BaseClass\": \"CommentTypeDriver\"}, \"UIDriver\": {\"Path\": \"CommentTypeID.UIDriverClass\"}}"
+    },
+    {
+      "BaseTable": "PrincipalGroupMember",
+      "SchemaName": "__mj",
+      "IncludeInAPI": true,
+      "AutoAddPermissions": false,
+      "TrackRecordChanges": false,
+      "TrustServerCacheCompletely": false,
+      "AllowCaching": false,
+      "AllowAllRowsAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowDirectSQLInsert": true,
+      "AllowDirectSQLUpdate": true,
+      "AllowDirectSQLDelete": true
+    },
+    {
+      "BaseTable": "RecordHierarchyClosure",
+      "SchemaName": "__mj",
+      "IncludeInAPI": true,
+      "AutoAddPermissions": false,
+      "TrackRecordChanges": false,
+      "TrustServerCacheCompletely": false,
+      "AllowCaching": false,
+      "AllowAllRowsAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowDirectSQLInsert": true,
+      "AllowDirectSQLUpdate": true,
+      "AllowDirectSQLDelete": true
+    },
+    {
+      "BaseTable": "RecordAccessGrant",
+      "SchemaName": "__mj",
+      "IncludeInAPI": true,
+      "AutoAddPermissions": false,
+      "TrackRecordChanges": false,
+      "TrustServerCacheCompletely": false,
+      "AllowCaching": false,
+      "AllowAllRowsAPI": false,
+      "AllowUserSearchAPI": false,
+      "AllowCreateAPI": false,
+      "AllowUpdateAPI": false,
+      "AllowDeleteAPI": false,
+      "AllowDirectSQLInsert": true,
+      "AllowDirectSQLUpdate": true,
+      "AllowDirectSQLDelete": true
+    },
+    {
+      "BaseTable": "EntityAccessPolicy",
+      "SchemaName": "__mj",
+      "IncludeInAPI": true,
+      "AutoAddPermissions": false,
+      "AllowCaching": true,
+      "AllowAllRowsAPI": false,
+      "AllowUserSearchAPI": false
     }
   ]
 }

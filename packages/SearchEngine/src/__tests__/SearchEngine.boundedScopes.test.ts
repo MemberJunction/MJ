@@ -37,11 +37,13 @@ vi.mock('@memberjunction/core', async () => {
 });
 
 import type { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
-import { KnowledgeHubMetadataEngine, SearchEngineBase } from '@memberjunction/core-entities';
+import { GraphEngine, KnowledgeHubMetadataEngine, SearchEngineBase } from '@memberjunction/core-entities';
 import type {
+    MJGraphEntity,
     MJSearchScopeEntity,
     MJSearchScopeEntityEntity,
     MJSearchScopeExternalIndexEntity,
+    MJSearchScopeGraphEntity,
     MJSearchScopeProviderEntity,
     MJSearchScopeStorageAccountEntity,
 } from '@memberjunction/core-entities';
@@ -49,6 +51,7 @@ import { SearchEngine } from '../generic/SearchEngine';
 import { BaseSearchProvider } from '../generic/ISearchProvider';
 import { EntitySearchProvider } from '../generic/EntitySearchProvider';
 import { FullTextSearchProvider } from '../generic/FullTextSearchProvider';
+import { GraphSearchProvider } from '../generic/GraphSearchProvider';
 import { TagSearchProvider } from '../generic/TagSearchProvider';
 import { VectorSearchProvider } from '../generic/VectorSearchProvider';
 import { StorageSearchProvider } from '../generic/StorageSearchProvider';
@@ -78,11 +81,12 @@ interface ScopeRows {
     Entities: MJSearchScopeEntityEntity[];
     ExternalIndexes: MJSearchScopeExternalIndexEntity[];
     StorageAccounts: MJSearchScopeStorageAccountEntity[];
+    Graphs: MJSearchScopeGraphEntity[];
 }
 
 /** The real engine base with its cached rows supplied directly (no database load). */
 class FakeSearchEngineBase extends SearchEngineBase {
-    public Rows: ScopeRows = { Scopes: [], Providers: [], Entities: [], ExternalIndexes: [], StorageAccounts: [] };
+    public Rows: ScopeRows = { Scopes: [], Providers: [], Entities: [], ExternalIndexes: [], StorageAccounts: [], Graphs: [] };
     public static Fake(): FakeSearchEngineBase {
         return FakeSearchEngineBase.getInstance<FakeSearchEngineBase>();
     }
@@ -91,6 +95,7 @@ class FakeSearchEngineBase extends SearchEngineBase {
     public override get ScopeEntities(): MJSearchScopeEntityEntity[] { return this.Rows.Entities; }
     public override get ScopeExternalIndexes(): MJSearchScopeExternalIndexEntity[] { return this.Rows.ExternalIndexes; }
     public override get ScopeStorageAccounts(): MJSearchScopeStorageAccountEntity[] { return this.Rows.StorageAccounts; }
+    public override get ScopeGraphs(): MJSearchScopeGraphEntity[] { return this.Rows.Graphs; }
 }
 
 /** The provider-list state `Search()` reads, reached without `Config()` (the metadata pipeline). */
@@ -117,6 +122,8 @@ const AGENTS_ENTITY = {
     Icon: 'fa-solid fa-robot',
     FirstPrimaryKey: { Name: 'ID' },
     PrimaryKeys: [{ Name: 'ID' }],
+    GetUserPermisions: () => ({ CanRead: true }),
+    GetEffectiveRowFilterWhereClause: () => '',
 };
 
 class BoundedTestEngine extends SearchEngine {
@@ -174,7 +181,7 @@ class BoundedTestEngine extends SearchEngine {
 }
 
 /** Every lane kind: a test double that reads them all, so a scope's lane mix never decides whether it is called. */
-const ALL_LANE_KINDS: readonly LaneKind[] = ['ExternalIndex', 'Entity', 'StorageAccount'];
+const ALL_LANE_KINDS: readonly LaneKind[] = ['ExternalIndex', 'Entity', 'StorageAccount', 'Graph'];
 
 /** A provider that records the constraints it was handed and returns copies of fixed hits. */
 class RecordingProvider extends BaseSearchProvider {
@@ -253,8 +260,14 @@ function storageLane(folderPath: string | null): MJSearchScopeStorageAccountEnti
     } as unknown as MJSearchScopeStorageAccountEntity;
 }
 
+function graphLane(laneID: string, graphID: string, graphName: string, priority = 100, maxResults: number | null = null): MJSearchScopeGraphEntity {
+    return {
+        ID: laneID, SearchScopeID: SCOPE_ID, GraphID: graphID, Graph: graphName, Priority: priority, MaxResults: maxResults,
+    } as unknown as MJSearchScopeGraphEntity;
+}
+
 function setRows(rows: Partial<ScopeRows>): void {
-    FakeSearchEngineBase.Fake().Rows = { Scopes: [scope()], Providers: [], Entities: [], ExternalIndexes: [], StorageAccounts: [], ...rows };
+    FakeSearchEngineBase.Fake().Rows = { Scopes: [scope()], Providers: [], Entities: [], ExternalIndexes: [], StorageAccounts: [], Graphs: [], ...rows };
 }
 
 const user = { ID: 'U-1', Name: 'Test User', Email: 't@example.com', UserRoles: [] } as unknown as UserInfo;
@@ -685,9 +698,77 @@ describe('a listed provider runs only when it reads a lane kind the scope config
         expect(declared(new TagSearchProvider())).toEqual([['Entity'], false]);
         expect(declared(new VectorSearchProvider())).toEqual([['ExternalIndex'], false]);
         expect(declared(new StorageSearchProvider())).toEqual([['StorageAccount'], false]);
+        expect(declared(new GraphSearchProvider())).toEqual([['Graph'], false]);
         const externals = [new AzureAISearchProvider(), new ElasticsearchSearchProvider(), new OpenSearchSearchProvider(), new TypesenseSearchProvider()];
         for (const external of externals) {
             expect(declared(external)).toEqual([['ExternalIndex'], false]);
+        }
+    });
+
+    it('Slice 4.1 (U4 / D8): a scope with no MJ: Search Scope Graphs rows reaches no graph; governed rows and legacy ScopeConfig.graphNames fallback appear in ExplainScope', async () => {
+        const GRAPH_PROVIDER_ID = '9F1232A8-2E4D-47AF-B554-74594AA22C99';
+        const GRAPH_CANON_ID = 'AA1232A8-2E4D-47AF-B554-74594AA22C01';
+        const GRAPH_AUX_ID = 'AA1232A8-2E4D-47AF-B554-74594AA22C02';
+
+        const graphProvider = new RecordingProvider('SemanticGraph', [hit(AGENT_A, 'SemanticGraph', 'graph-node')], ['Graph']);
+        engine.Inject([entry(GRAPH_PROVIDER_ID, graphProvider)]);
+
+        // 1. Non-global scope with NO graph rows and NO ScopeConfig.graphNames -> reaches NO graph!
+        setRows({ Providers: [providerRow(GRAPH_PROVIDER_ID)], Entities: [entityLane('e-1', null)], Graphs: [] });
+        const emptyExplain = (await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, user))[0];
+        expect(emptyExplain.Reachable).toBe(false);
+        expect(emptyExplain.Lanes.filter((l) => l.Kind === 'Graph')).toEqual([]);
+        const emptySearch = await engine.Search(scoped(), user);
+        expect(emptySearch.Results).toEqual([]);
+        expect(graphProvider.Calls).toHaveLength(0);
+
+        // 2. Governed MJ: Search Scope Graphs rows -> runs GraphSearchProvider in Priority order & appears in ExplainScope
+        const LEGACY_GRAPH_ID = '99999999-9999-9999-9999-999999999903';
+        const readSpy = vi.spyOn(GraphEngine.Instance, 'CanUserReadGraph').mockResolvedValue(true);
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((idOrName: string) => {
+            const norm = idOrName.trim().toLowerCase();
+            if (norm === GRAPH_CANON_ID.toLowerCase() || norm === 'mj canon') {
+                return { ID: GRAPH_CANON_ID, Name: 'MJ Canon', Status: 'Active' } as unknown as MJGraphEntity;
+            }
+            if (norm === GRAPH_AUX_ID.toLowerCase() || norm === 'aux graph') {
+                return { ID: GRAPH_AUX_ID, Name: 'Aux Graph', Status: 'Active' } as unknown as MJGraphEntity;
+            }
+            if (norm === LEGACY_GRAPH_ID.toLowerCase() || norm === 'legacy graph') {
+                return { ID: LEGACY_GRAPH_ID, Name: 'Legacy Graph', Status: 'Active' } as unknown as MJGraphEntity;
+            }
+            return undefined;
+        });
+        try {
+            setRows({
+                Providers: [providerRow(GRAPH_PROVIDER_ID)],
+                Graphs: [
+                    graphLane('sg-2', GRAPH_AUX_ID, 'Aux Graph', 200, 5),
+                    graphLane('sg-1', GRAPH_CANON_ID, 'MJ Canon', 10, 10),
+                ],
+            });
+            const governedExplain = (await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, user))[0];
+            expect(governedExplain.Reachable).toBe(true);
+            expect(governedExplain.Lanes.filter((l) => l.Kind === 'Graph').map((l) => l.Target)).toEqual(['MJ Canon', 'Aux Graph']);
+            const governedSearch = await engine.Search(scoped(), user);
+            expect(governedSearch.Results).toHaveLength(1);
+            expect(graphProvider.Calls).toHaveLength(1);
+            expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.GraphName)).toEqual(['MJ Canon', 'Aux Graph']);
+            expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.MaxResults)).toEqual([10, 5]);
+
+            // 3. Legacy ScopeConfig.graphNames fallback works ONLY when no MJ: Search Scope Graphs rows exist, with a diagnostic note
+            graphProvider.Calls = [];
+            const legacyScope = { ...scope(), ScopeConfig: JSON.stringify({ graphNames: ['Legacy Graph'] }) } as unknown as MJSearchScopeEntity;
+            setRows({ Scopes: [legacyScope], Providers: [providerRow(GRAPH_PROVIDER_ID)], Graphs: [] });
+            const legacyExplain = (await engine.ExplainScope({ ScopeIDs: [SCOPE_ID] }, user))[0];
+            expect(legacyExplain.Reachable).toBe(true);
+            expect(legacyExplain.Lanes.filter((l) => l.Kind === 'Graph').map((l) => l.Target)).toEqual(['Legacy Graph']);
+            expect(legacyExplain.Diagnostics.some((d) => d.includes('legacy ScopeConfig.graphNames'))).toBe(true);
+            await engine.Search(scoped(), user);
+            expect(graphProvider.Calls).toHaveLength(1);
+            expect(graphProvider.Calls[0]?.Graphs?.map((g) => g.GraphName)).toEqual(['Legacy Graph']);
+        } finally {
+            readSpy.mockRestore();
+            getGraphSpy.mockRestore();
         }
     });
 });

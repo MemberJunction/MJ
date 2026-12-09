@@ -1,0 +1,14 @@
+[
+  {
+    "fields": {
+      "Name": "Connected Accounts: Manage Organization Connectors",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants permission to view the Organization Connectors administration tab and enable or disable organization-wide external account connectors."
+    },
+    "primaryKey": {
+      "ID": "704098C7-E0A3-4A8D-A3B0-6C796DDEA62B"
+    }
+  }
+]

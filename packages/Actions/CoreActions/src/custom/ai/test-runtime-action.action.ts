@@ -165,9 +165,11 @@ export class TestRuntimeActionAction extends BaseAction {
 
     /**
      * Builds an in-memory MJActionEntity instance pre-populated with the
-     * supplied inline code + config, Approved, with the config's `allowAny*`
-     * permissions turned off. Call it only for an Owner-type caller.
-     * This record is NOT saved — it only exists for the duration of this action.
+     * supplied inline code + config, Approved, with `allowAny*` permissions
+     * turned off and outbound network access disabled (`limits.networkAccess`
+     * forced to `false`, `allowedNetworkHosts` cleared). Call it only for an
+     * Owner-type caller. This record is NOT saved — it only exists for the
+     * duration of this action.
      */
     private async buildEphemeralAction(
         params: RunActionParams,
@@ -187,8 +189,18 @@ export class TestRuntimeActionAction extends BaseAction {
         entity.Code = code;
         entity.Status = 'Active';
         entity.CodeApprovalStatus = 'Approved';
+        const rawLimits =
+            config.limits && typeof config.limits === 'object' && !Array.isArray(config.limits)
+                ? { ...(config.limits as Record<string, unknown>) }
+                : {};
+        delete rawLimits.allowedNetworkHosts;
+        rawLimits.networkAccess = false;
+        const sanitizedConfig: Record<string, unknown> = {
+            ...config,
+            limits: rawLimits,
+        };
         // Typed accessor handles JSON serialization.
-        entity.RuntimeActionConfigurationObject = withoutAllowAnyPermissions(config) as never;
+        entity.RuntimeActionConfigurationObject = withoutAllowAnyPermissions(sanitizedConfig) as never;
         return entity;
     }
 

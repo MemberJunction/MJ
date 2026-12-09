@@ -352,7 +352,7 @@ async function checkDsl2PhysicalConstraintsAndViews(ctx: IntegrationCheckContext
                    FROM pg_constraint con
                    JOIN pg_namespace nsp ON nsp.oid = con.connamespace
                   WHERE nsp.nspname = '${schemaName}'
-                    AND con.conname IN (${expectedConstraints.map((c) => `'${c.toLowerCase()}'`).join(', ')})`,
+                    AND lower(con.conname) IN (${expectedConstraints.map((c) => `'${c.toLowerCase()}'`).join(', ')})`,
             );
             foundLower = new Set(rows.map((r) => String(r.name).toLowerCase()));
         } else {
@@ -3623,7 +3623,12 @@ async function allocateFreeTcpPort(): Promise<number> {
     });
 }
 
-async function waitForHealthcheck(baseUrl: string, childExited: () => string | null, timeoutMs: number): Promise<void> {
+async function waitForHealthcheck(
+    baseUrl: string,
+    childExited: () => string | null,
+    getLogTail: () => string,
+    timeoutMs: number,
+): Promise<void> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const exitMsg = childExited();
@@ -3640,7 +3645,7 @@ async function waitForHealthcheck(baseUrl: string, childExited: () => string | n
         }
         await new Promise((r) => setTimeout(r, 250));
     }
-    throw new Error(`Ephemeral MJAPI did not become healthy within ${timeoutMs}ms`);
+    throw new Error(`Ephemeral MJAPI did not become healthy within ${timeoutMs}ms (tail=${getLogTail()})`);
 }
 
 async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContext): Promise<void> {
@@ -3660,6 +3665,21 @@ async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContex
     const port = await allocateFreeTcpPort();
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
     delete childEnv.MJ_ARTIFACT_GUEST_SHARING_ENABLED;
+    // Under default-on native DB RLS (rlsEnforcement.mode = 'sensitive'), MJAPI enforces a
+    // non-exempt DB service login while the integration test harness itself connects with an
+    // admin/DDL login. Prefer MJ_API_DB_* / MJ_API_PG_* overrides when configured.
+    if (process.env.MJ_API_DB_USERNAME) {
+        childEnv.DB_USERNAME = process.env.MJ_API_DB_USERNAME;
+    }
+    if (process.env.MJ_API_DB_PASSWORD) {
+        childEnv.DB_PASSWORD = process.env.MJ_API_DB_PASSWORD;
+    }
+    if (process.env.MJ_API_PG_USERNAME || (process.env.DB_PLATFORM === 'postgresql' && process.env.MJ_API_DB_USERNAME)) {
+        childEnv.PG_USERNAME = process.env.MJ_API_PG_USERNAME || process.env.MJ_API_DB_USERNAME;
+    }
+    if (process.env.MJ_API_PG_PASSWORD || (process.env.DB_PLATFORM === 'postgresql' && process.env.MJ_API_DB_PASSWORD)) {
+        childEnv.PG_PASSWORD = process.env.MJ_API_PG_PASSWORD || process.env.MJ_API_DB_PASSWORD;
+    }
     childEnv.GRAPHQL_PORT = String(port);
     childEnv.MJ_API_KEY = apiKey;
     childEnv.MJ_DISABLE_TASK_GRAPH_DISPATCHER = '1';
@@ -3687,7 +3707,7 @@ async function checkDslc13GuestShareDisabledRefusal(_ctx: IntegrationCheckContex
 
     const baseUrl = `http://127.0.0.1:${port}`;
     try {
-        await waitForHealthcheck(baseUrl, () => exitedMsg, 60_000);
+        await waitForHealthcheck(baseUrl, () => exitedMsg, () => logs.join('').slice(-800), 60_000);
 
         const gqlResp = await fetch(`${baseUrl}/`, {
             method: 'POST',

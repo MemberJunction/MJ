@@ -73,4 +73,40 @@ describe('TestRuntimeActionAction nested RunAction scope', () => {
         expect(nested.RunScope).toBeUndefined();
         expect(nested.Audience).toBeUndefined();
     });
+
+    it('forces networkAccess=false and strips allowedNetworkHosts on unapproved inline test code', async () => {
+        const ephemeralEntity: Record<string, unknown> = {
+            NewRecord: vi.fn(),
+        };
+        const provider = {
+            GetEntityObject: vi.fn().mockResolvedValue(ephemeralEntity),
+        };
+        const result = await run({
+            Provider: provider,
+            ContextUser: { ID: 'user-1' },
+            Params: [
+                { Name: 'Code', Type: 'Input', Value: 'return { ok: true };' },
+                {
+                    Name: 'Configuration',
+                    Type: 'Input',
+                    Value: JSON.stringify({
+                        permissions: { allowedActions: [], allowedAgents: [], allowedEntities: [] },
+                        limits: {
+                            maxMemoryMB: 128,
+                            networkAccess: true,
+                            allowedNetworkHosts: ['api.example.com'],
+                        },
+                    }),
+                },
+            ],
+        });
+
+        expect(result.Success).toBe(true);
+        const configObj = ephemeralEntity.RuntimeActionConfigurationObject as {
+            limits?: { maxMemoryMB?: number; networkAccess?: boolean; allowedNetworkHosts?: string[] };
+        };
+        expect(configObj.limits?.maxMemoryMB).toBe(128);
+        expect(configObj.limits?.networkAccess).toBe(false);
+        expect(configObj.limits?.allowedNetworkHosts).toBeUndefined();
+    });
 });

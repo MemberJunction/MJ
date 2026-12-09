@@ -25,7 +25,7 @@ needs a package the framework doesn't already have, add it to *this* package.jso
 src/
   index.ts              barrel — side-effect-imports every bundle so importing the package
                         registers the full catalog on the shared IntegrationCheckRegistry
-  checks/               the 30 check bundles (<bundle>.checks.ts) — the actual test logic
+  checks/               the check bundles (<bundle>.checks.ts) — the actual test logic
   __tests__/
     check-registry.test.ts   registry semantics + per-bundle count table (coverage-loss guard)
     sibling-parity.test.ts   bundle ↔ IT-record/suite-membership drift check + the
@@ -164,6 +164,7 @@ type-checks this folder; the package's `pnpm test` runs it too.
 ## Further reading
 
 - [`docs/README.md`](docs/README.md) — **this suite's documentation home**: comprehensive per-sub-suite docs (cache, data-access, security, writes/transactions, AI, platform — mechanism, per-check inventory, tiers/transports, known pinned gaps) plus the [candidate test-catalog](docs/test-catalog.md)
+- **Canon Wave 1b Graph Extraction (`canon-wave1b-extraction` / `IT201` & `canon-wave1b-extraction-live` / `IT202`)**: real-DB deterministic checks (`W1B_1`–`W1B_5`) in [`src/checks/canon-wave1b-extraction.checks.ts`](src/checks/canon-wave1b-extraction.checks.ts) covering model-only concept/edge persistence, zero document-tag leakage into `Synonyms`, adversarial prompt-injection `Status = 'Proposed'` enforcement & edge endpoint validation, `MJ: Content Item Attributes` SHA-256 hash caching, `MaxCostPerRunUSD` cap stop, and unconfigured `GraphStage` skipping across SQL Server and PostgreSQL; plus live-model SG5 parity (`SG5_LIVE`) in [`src/checks/canon-wave1b-extraction-live.checks.ts`](src/checks/canon-wave1b-extraction-live.checks.ts) and recorded Gemini 4 Hydrogen replay in [`src/checks/fixtures/sg5-gemini4-hydrogen-replay.json`](src/checks/fixtures/sg5-gemini4-hydrogen-replay.json).
 - [`guides/INTEGRATION_TESTING_QUICKSTART.md`](../../../guides/INTEGRATION_TESTING_QUICKSTART.md) — the full quickstart
 - [`packages/TestingFramework/testing-integration/CATALOG.md`](../testing-integration/CATALOG.md) — the living coverage index
 - [`plans/integration-test-expansion/framework-restructure-proposal.md`](../../../plans/integration-test-expansion/framework-restructure-proposal.md) — the restructure rationale (executed 2026-07-20)

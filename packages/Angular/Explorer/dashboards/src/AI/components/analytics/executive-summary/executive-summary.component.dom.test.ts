@@ -5,6 +5,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { BehaviorSubject } from 'rxjs';
 import { createFakeProvider, query, queryAll, capture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { MJClickableDirective } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJCardComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import { AnalyticsExecutiveSummaryComponent } from './executive-summary.component';
 import { AIInstrumentationService, DashboardKPIs, ChartData, TrendData } from '../../../services/ai-instrumentation.service';
 
@@ -42,7 +43,7 @@ function render(): { fixture: ComponentFixture<AnalyticsExecutiveSummaryComponen
   const service = new FakeInstrumentationService();
   TestBed.configureTestingModule({
     declarations: [AnalyticsExecutiveSummaryComponent],
-    imports: [StubChart, StubLoadingComponent, StubEmptyStateComponent, MJClickableDirective],
+    imports: [StubChart, StubLoadingComponent, StubEmptyStateComponent, MJClickableDirective, MJSurfaceComponent, MJCardComponent, MJBadgeComponent],
     providers: [{ provide: AIInstrumentationService, useValue: service }],
   });
   const fixture = TestBed.createComponent(AnalyticsExecutiveSummaryComponent);

@@ -21,10 +21,17 @@
  */
 
 import type {
+    MJAIAgentEntity,
     MJAIAgentUserPolicyEntity,
     MJUserRoutineEntity,
     MJAIAgentRequestEntity,
 } from '@memberjunction/core-entities';
+import {
+    ResolveEffectiveAgentUserPolicySettings,
+    type AgentUserPolicySettingsSchema,
+    type AgentUserPolicySettingValue,
+    type AgentUserPolicyStandardFieldKey,
+} from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     AGENT_CONTEXT_NAME_LIST_CAP,
@@ -42,30 +49,324 @@ import {
  */
 export const CHIEF_OF_STAFF_AGENT_NAME = 'Chief of Staff';
 
+/** Canonical user setting key (`MJ: User Settings`) storing the user's preferred default chat agent ID. */
+export const DEFAULT_CHAT_AGENT_SETTING_KEY = 'Conversations.DefaultAgentID';
+
+/** Legacy user setting key read as a fallback if {@link DEFAULT_CHAT_AGENT_SETTING_KEY} is unset. */
+export const LEGACY_DEFAULT_CHAT_AGENT_SETTING_KEY = 'chat.defaultAgentId';
+
+/** User setting key (`MJ: User Settings`) storing My Agents roster filter and dashboard layout preferences. */
+export const MY_AGENTS_PREFERENCES_SETTING_KEY = 'myAgents.dashboardPreferences';
+
+export type AgentWorkspaceSubTab = 'activity' | 'persona' | 'governance' | 'connected-accounts' | 'sharing';
+export type OverviewStripDensity = 'cards' | 'compact';
+export type OverviewCollapsiblePanel = 'approvals' | 'wakes' | 'channels';
+
+export interface MyAgentsDashboardPreferences {
+    /** Whether the "My Agents" section in the left rail is expanded (default: true). */
+    myAgentsExpanded: boolean;
+    /** Whether the "Shared" section in the left rail is expanded (default: false). */
+    sharedExpanded: boolean;
+    /** Whether System, Demo, and Restricted catalog agents are shown in "Shared" (default: false). */
+    showSystemAndDemo: boolean;
+    /** Last active sub-tab in the Agents detail workspace (default: 'activity'). */
+    activeAgentSubTab: AgentWorkspaceSubTab;
+    /** Last selected agent ID in the Agents workspace when no `?agent=` query param overrides it. */
+    selectedAgentId: string | null;
+    /** Overview "My Agents" top strip layout density ('cards' | 'compact'). */
+    overviewStripDensity: OverviewStripDensity;
+    /** Overview panels collapsed by the user. */
+    overviewCollapsedPanels: OverviewCollapsiblePanel[];
+}
+
+export const DEFAULT_MY_AGENTS_PREFERENCES: Readonly<MyAgentsDashboardPreferences> = {
+    myAgentsExpanded: true,
+    sharedExpanded: false,
+    showSystemAndDemo: false,
+    activeAgentSubTab: 'activity',
+    selectedAgentId: null,
+    overviewStripDensity: 'cards',
+    overviewCollapsedPanels: [],
+};
+
+const VALID_SUB_TABS: ReadonlySet<AgentWorkspaceSubTab> = new Set([
+    'activity',
+    'persona',
+    'governance',
+    'connected-accounts',
+    'sharing',
+]);
+const VALID_OVERVIEW_PANELS: ReadonlySet<OverviewCollapsiblePanel> = new Set([
+    'approvals',
+    'wakes',
+    'channels',
+]);
+
+/**
+ * Parses a `MJ: User Settings` JSON string into strongly-typed {@link MyAgentsDashboardPreferences},
+ * falling back cleanly per field to {@link DEFAULT_MY_AGENTS_PREFERENCES}.
+ */
+export function ParseMyAgentsDashboardPreferences(
+    raw: string | null | undefined,
+): MyAgentsDashboardPreferences {
+    const base: MyAgentsDashboardPreferences = {
+        ...DEFAULT_MY_AGENTS_PREFERENCES,
+        overviewCollapsedPanels: [],
+    };
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) {
+        return base;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object') {
+            return base;
+        }
+        if (typeof parsed['myAgentsExpanded'] === 'boolean') {
+            base.myAgentsExpanded = parsed['myAgentsExpanded'];
+        }
+        if (typeof parsed['sharedExpanded'] === 'boolean') {
+            base.sharedExpanded = parsed['sharedExpanded'];
+        }
+        if (typeof parsed['showSystemAndDemo'] === 'boolean') {
+            base.showSystemAndDemo = parsed['showSystemAndDemo'];
+        }
+        const rawTab = parsed['activeAgentSubTab'];
+        if (typeof rawTab === 'string' && VALID_SUB_TABS.has(rawTab as AgentWorkspaceSubTab)) {
+            base.activeAgentSubTab = rawTab as AgentWorkspaceSubTab;
+        }
+        if (typeof parsed['selectedAgentId'] === 'string' && parsed['selectedAgentId'].trim().length > 0) {
+            base.selectedAgentId = parsed['selectedAgentId'].trim();
+        } else if (parsed['selectedAgentId'] === null) {
+            base.selectedAgentId = null;
+        }
+        if (parsed['overviewStripDensity'] === 'cards' || parsed['overviewStripDensity'] === 'compact') {
+            base.overviewStripDensity = parsed['overviewStripDensity'];
+        }
+        if (Array.isArray(parsed['overviewCollapsedPanels'])) {
+            base.overviewCollapsedPanels = parsed['overviewCollapsedPanels'].filter(
+                (p): p is OverviewCollapsiblePanel =>
+                    typeof p === 'string' && VALID_OVERVIEW_PANELS.has(p as OverviewCollapsiblePanel),
+            );
+        }
+        return base;
+    } catch {
+        return base;
+    }
+}
+
+export function SerializeMyAgentsDashboardPreferences(
+    prefs: MyAgentsDashboardPreferences,
+): string {
+    return JSON.stringify(prefs);
+}
+
 export interface SelectableGovernanceAgent {
     ID: string;
     Name: string;
+    Description?: string | null;
+    BaseAgentID?: string | null;
+    BaseAgentName?: string | null;
+    OwnerUserID?: string | null;
+    InstantiationMode?: MJAIAgentEntity['InstantiationMode'] | null;
+    InvocationMode?: MJAIAgentEntity['InvocationMode'] | null;
+    Category?: string | null;
+    IsRestricted?: boolean;
+    IsSystemOrDemo?: boolean;
+    IsDerivedInstance?: boolean;
+    IsOwnedByCurrentUser?: boolean;
+    IsPrimaryInstance?: boolean;
+    IconClass?: string | null;
+    LogoURL?: string | null;
 }
 
 export interface GovernanceAgentCandidate {
     ID: string;
     Name: string | null;
+    Description?: string | null;
     ParentID?: string | null;
+    BaseAgentID?: string | null;
+    OwnerUserID?: string | null;
+    InstantiationMode?: MJAIAgentEntity['InstantiationMode'] | string | null;
+    InvocationMode?: MJAIAgentEntity['InvocationMode'] | string | null;
+    Category?: string | null;
+    Type?: string | null;
+    IsRestricted?: boolean | null;
+    IsPrimaryInstance?: boolean | null;
+    IconClass?: string | null;
+    LogoURL?: string | null;
     Status?: string | null;
 }
 
 /**
+ * Classifies non-derived shared catalog agents that are system plumbing, voice co-agents, or demos
+ * so the Shared roster stays focused on user-facing specialists by default while remaining viewable
+ * via the user's "Show System & Demo" filter preference.
+ */
+export function IsSystemOrDemoCatalogAgent(candidate: GovernanceAgentCandidate): boolean {
+    if (candidate.BaseAgentID) {
+        return false;
+    }
+    if (candidate.IsRestricted === true) {
+        return true;
+    }
+    const category = candidate.Category?.trim().toLowerCase() ?? '';
+    if (category === 'system' || category === 'demo' || category === 'internal') {
+        return true;
+    }
+    const agentType = candidate.Type?.trim().toLowerCase() ?? '';
+    if (agentType === 'realtime') {
+        return true;
+    }
+    const name = candidate.Name?.trim().toLowerCase() ?? '';
+    if (name.startsWith('demo ')) {
+        return true;
+    }
+    return false;
+}
+
+export interface PartitionedAgentRoster {
+    MyAgents: SelectableGovernanceAgent[];
+    SharedAgents: SelectableGovernanceAgent[];
+}
+
+/**
+ * Normalizes a Font Awesome icon class string (e.g. `fa-robot` -> `fa-solid fa-robot`),
+ * falling back to `fallback` when empty.
+ */
+export function NormalizeAgentIconClass(
+    icon: string | null | undefined,
+    fallback: string = 'fa-solid fa-robot',
+): string {
+    const trimmed = icon?.trim() ?? '';
+    if (!trimmed) {
+        return fallback;
+    }
+    if (/\bfa-(solid|regular|brands|light|thin|duotone)\b|\bfa[srbltd]\b/.test(trimmed)) {
+        return trimmed;
+    }
+    return `fa-solid ${trimmed}`;
+}
+
+/**
+ * Partitions selectable agents into:
+ * - `MyAgents`: active derived instances owned by the current user (Primary first, then A–Z)
+ * - `SharedAgents`: runnable shared/catalog agents (shared derived instances + root platform agents)
+ */
+export function PartitionAgentRoster(
+    agents: readonly SelectableGovernanceAgent[],
+): PartitionedAgentRoster {
+    const myAgents: SelectableGovernanceAgent[] = [];
+    const sharedAgents: SelectableGovernanceAgent[] = [];
+    for (const agent of agents) {
+        const isTemplate = agent.InstantiationMode === 'Required' || agent.InstantiationMode === 'Optional';
+        if (agent.IsDerivedInstance && agent.IsOwnedByCurrentUser && !isTemplate) {
+            myAgents.push(agent);
+        } else {
+            sharedAgents.push(agent);
+        }
+    }
+    return { MyAgents: myAgents, SharedAgents: sharedAgents };
+}
+
+/**
+ * Resolves the ancestor chain for a candidate by walking `BaseAgentID` up to depth 5
+ * (returned ordered `[root, ..., directParent, candidate]`).
+ */
+function resolveAncestorChain(
+    candidate: GovernanceAgentCandidate,
+    byId: ReadonlyMap<string, GovernanceAgentCandidate>,
+): GovernanceAgentCandidate[] {
+    const chainFromLeaf: GovernanceAgentCandidate[] = [candidate];
+    let cur = candidate;
+    const visited = new Set<string>([candidate.ID.trim().toLowerCase()]);
+    for (let depth = 0; depth < 5 && cur.BaseAgentID; depth++) {
+        const nextKey = cur.BaseAgentID.trim().toLowerCase();
+        if (visited.has(nextKey)) {
+            break;
+        }
+        visited.add(nextKey);
+        const parent = byId.get(nextKey);
+        if (!parent) {
+            break;
+        }
+        chainFromLeaf.push(parent);
+        cur = parent;
+    }
+    return chainFromLeaf.reverse();
+}
+
+/**
+ * Resolves the root ancestor agent ID for a candidate by walking `BaseAgentID` up to depth 5.
+ */
+function resolveRootBaseAgent(
+    candidate: GovernanceAgentCandidate,
+    byId: ReadonlyMap<string, GovernanceAgentCandidate>,
+): GovernanceAgentCandidate {
+    const chain = resolveAncestorChain(candidate, byId);
+    return chain[0] ?? candidate;
+}
+
+/**
  * Builds the sorted list of agents available in the Chief of Staff app's agent picker:
- * active top-level (`ParentID == null`) agents, plus any agent explicitly referenced in
- * `extraReferencedIds` (e.g., existing policies/routines/requests for the user), with
- * `'Chief of Staff'` ordered first and the rest alphabetical by name.
+ * - Active derived personal instances (e.g., *Pepper*, *Cato* under Chief of Staff or an L2 org
+ *   template), ordered primary Chief of Staff instance first, then other Chief of Staff instances
+ *   alphabetically.
+ * - Active top-level (`ParentID == null`) agents — omitting uninstantiated `InstantiationMode === 'Required'`
+ *   templates (at any tier, L1 or L2) once the user has at least one active personal derived instance
+ *   under that template, or when superseded by a more specific descendant template (unless explicitly
+ *   referenced in `extraReferencedIds`).
+ * - Any agent explicitly referenced in `extraReferencedIds` (e.g., existing policies/routines/requests).
  */
 export function SelectableAgentsForGovernance(
     agents: readonly GovernanceAgentCandidate[],
     extraReferencedIds?: ReadonlySet<string>,
+    currentUserId?: string | null,
 ): SelectableGovernanceAgent[] {
+    const byId = new Map<string, GovernanceAgentCandidate>();
+    for (const a of agents) {
+        if (a.ID) {
+            byId.set(a.ID.trim().toLowerCase(), a);
+        }
+    }
+
+    // Track EVERY ancestor template ID covered by an active personal derived instance visible to this user
+    // AND every ancestor template superseded by a more specific active descendant template (e.g., L2 supersedes L1).
+    const ancestorsWithActiveDerived = new Set<string>();
+    const supersededTemplateIds = new Set<string>();
+    for (const a of agents) {
+        if (!a.ID || !a.BaseAgentID) {
+            continue;
+        }
+        const isActive = a.Status == null || a.Status === 'Active';
+        if (!isActive) {
+            continue;
+        }
+        const isTemplate = a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional';
+        const chain = resolveAncestorChain(a, byId);
+        if (isTemplate) {
+            for (const ancestor of chain) {
+                if (!UUIDsEqual(ancestor.ID, a.ID)) {
+                    supersededTemplateIds.add(ancestor.ID.trim().toLowerCase());
+                }
+            }
+            continue;
+        }
+        const ownerMatches =
+            !currentUserId || !a.OwnerUserID || UUIDsEqual(a.OwnerUserID, currentUserId);
+        if (ownerMatches) {
+            for (const ancestor of chain) {
+                if (!UUIDsEqual(ancestor.ID, a.ID)) {
+                    ancestorsWithActiveDerived.add(ancestor.ID.trim().toLowerCase());
+                }
+            }
+            // Also record direct BaseAgentID even when the parent is outside `agents`
+            ancestorsWithActiveDerived.add(a.BaseAgentID.trim().toLowerCase());
+        }
+    }
+
     const seen = new Set<string>();
-    const out: SelectableGovernanceAgent[] = [];
+    const out: Array<SelectableGovernanceAgent & { _sortGroup: number }> = [];
     const extraRefSet = extraReferencedIds ? new UUIDSet(extraReferencedIds) : null;
 
     for (const a of agents) {
@@ -77,24 +378,99 @@ export function SelectableAgentsForGovernance(
         if (seen.has(key)) {
             continue;
         }
-        const isCos = name.toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase();
-        const isTopLevelActive =
-            a.ParentID == null && (a.Status == null || a.Status === 'Active');
-        const isReferenced = extraRefSet ? extraRefSet.Has(a.ID) : false;
 
-        if (isCos || isTopLevelActive || isReferenced) {
-            seen.add(key);
-            out.push({ ID: a.ID, Name: name });
+        const isActive = a.Status == null || a.Status === 'Active';
+        const isReferenced = extraRefSet ? extraRefSet.Has(a.ID) : false;
+        const isDerived = Boolean(a.BaseAgentID);
+        const isTemplate = a.InstantiationMode === 'Required' || a.InstantiationMode === 'Optional';
+        const isPersonalDerived = isDerived && !isTemplate;
+        const root = resolveRootBaseAgent(a, byId);
+        const rootIsCos =
+            (root.Name?.trim().toLowerCase() ?? '') === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase();
+        const isCosTemplate =
+            (!isDerived && name.toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase()) ||
+            (isTemplate && rootIsCos);
+
+        // Unconditionally exclude Sub-Agent delegates from standalone top-level roster unless explicitly referenced
+        if (!isDerived && a.InvocationMode === 'Sub-Agent' && !isReferenced) {
+            continue;
         }
+
+        // Suppress a Required template (L1 or L2) once covered by a personal derived instance
+        // or superseded by a more specific descendant template (unless explicitly referenced)
+        const suppressRequiredTemplate =
+            a.InstantiationMode === 'Required' &&
+            (ancestorsWithActiveDerived.has(key) || supersededTemplateIds.has(key)) &&
+            !isReferenced;
+        if (suppressRequiredTemplate) {
+            continue;
+        }
+
+        const isTopLevelActive = a.ParentID == null && isActive;
+        const include = isCosTemplate || isTopLevelActive || isReferenced;
+        if (!include) {
+            continue;
+        }
+
+        let sortGroup: number;
+        if (isPersonalDerived && rootIsCos && a.IsPrimaryInstance) {
+            sortGroup = 0; // User's primary Chief of Staff instance (e.g., Pepper)
+        } else if (isPersonalDerived && rootIsCos) {
+            sortGroup = 1; // Other Chief of Staff instances (e.g., Cato)
+        } else if (isCosTemplate) {
+            sortGroup = 2; // Chief of Staff template (L2 org template or L1 root, before onboarding)
+        } else if (isPersonalDerived) {
+            sortGroup = 3; // Other personal derived instances (e.g., FDA Clinical Scout)
+        } else {
+            sortGroup = 4; // General top-level agents & shared templates (e.g., Software Factory)
+        }
+
+        seen.add(key);
+        const directBase = a.BaseAgentID ? byId.get(a.BaseAgentID.trim().toLowerCase()) : undefined;
+        const isOwned = Boolean(
+            isDerived && currentUserId && a.OwnerUserID && UUIDsEqual(a.OwnerUserID, currentUserId),
+        );
+        const mode =
+            a.InstantiationMode === 'Required' ||
+            a.InstantiationMode === 'Optional' ||
+            a.InstantiationMode === 'None'
+                ? a.InstantiationMode
+                : null;
+        const invocationMode =
+            a.InvocationMode === 'Any' ||
+            a.InvocationMode === 'Sub-Agent' ||
+            a.InvocationMode === 'Top-Level'
+                ? a.InvocationMode
+                : null;
+        const isSystemOrDemo = !isDerived && IsSystemOrDemoCatalogAgent(a);
+        out.push({
+            ID: a.ID,
+            Name: name,
+            ...(a.Description ? { Description: a.Description } : {}),
+            ...(isDerived ? { BaseAgentID: a.BaseAgentID, IsDerivedInstance: true } : {}),
+            ...(directBase?.Name ? { BaseAgentName: directBase.Name } : {}),
+            ...(a.OwnerUserID ? { OwnerUserID: a.OwnerUserID } : {}),
+            ...(isOwned ? { IsOwnedByCurrentUser: true } : {}),
+            ...(mode ? { InstantiationMode: mode } : {}),
+            ...(invocationMode ? { InvocationMode: invocationMode } : {}),
+            ...(a.Category ? { Category: a.Category } : {}),
+            ...(a.IsRestricted ? { IsRestricted: true } : {}),
+            ...(isSystemOrDemo ? { IsSystemOrDemo: true } : {}),
+            ...(a.IsPrimaryInstance ? { IsPrimaryInstance: true } : {}),
+            ...(a.IconClass ? { IconClass: a.IconClass } : {}),
+            ...(a.LogoURL ? { LogoURL: a.LogoURL } : {}),
+            _sortGroup: sortGroup,
+        });
     }
 
-    return out.sort((a, b) => {
-        const aIsCos = a.Name.toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase();
-        const bIsCos = b.Name.toLowerCase() === CHIEF_OF_STAFF_AGENT_NAME.toLowerCase();
-        if (aIsCos && !bIsCos) return -1;
-        if (!aIsCos && bIsCos) return 1;
-        return a.Name.localeCompare(b.Name);
-    });
+    return out
+        .sort((a, b) => {
+            if (a._sortGroup !== b._sortGroup) {
+                return a._sortGroup - b._sortGroup;
+            }
+            return a.Name.localeCompare(b.Name);
+        })
+        .map(({ _sortGroup: _ignored, ...agent }) => agent);
 }
 
 /**
@@ -122,14 +498,21 @@ export function ResolveSelectableAgent(
     return partial.length === 1 ? partial[0] : null;
 }
 
-/** The name of the Chief of Staff application whose nav items open the pages. */
-export const CHIEF_OF_STAFF_APP_NAME = 'Chief of Staff';
+/** Primary name of the My Agents application (formerly "Chief of Staff"). */
+export const MY_AGENTS_APP_NAME = 'My Agents';
 
-/** The Chief of Staff application's own pages; each is one nav item. */
-export type ChiefOfStaffPage = 'overview' | 'approvals-wakes' | 'governance';
+/** Legacy application name retained as fallback when looking up the app in older metadata snapshots. */
+export const LEGACY_CHIEF_OF_STAFF_APP_NAME = 'Chief of Staff';
+
+/** Alias pointing to the current application name (`My Agents`). */
+export const CHIEF_OF_STAFF_APP_NAME = MY_AGENTS_APP_NAME;
+
+/** The My Agents application's pages; each maps to a nav item (with `approvals-wakes` kept for deep-link compat). */
+export type ChiefOfStaffPage = 'overview' | 'approvals-wakes' | 'agent-channels' | 'governance';
 export const CHIEF_OF_STAFF_PAGES: readonly ChiefOfStaffPage[] = [
     'overview',
     'approvals-wakes',
+    'agent-channels',
     'governance',
 ] as const;
 
@@ -137,15 +520,45 @@ export const CHIEF_OF_STAFF_PAGES: readonly ChiefOfStaffPage[] = [
 export const CHIEF_OF_STAFF_PAGE_LABELS: Readonly<Record<ChiefOfStaffPage, string>> = {
     overview: 'Overview',
     'approvals-wakes': 'Approvals & Wakes',
-    governance: 'Governance',
+    'agent-channels': 'Agent Channels',
+    governance: 'Agents',
 };
 
 /** Each page's Font Awesome icon; matches the application's `DefaultNavItems`. */
 export const CHIEF_OF_STAFF_PAGE_ICONS: Readonly<Record<ChiefOfStaffPage, string>> = {
     overview: 'fa-solid fa-compass',
     'approvals-wakes': 'fa-solid fa-bell-concierge',
-    governance: 'fa-solid fa-shield-halved',
+    'agent-channels': 'fa-solid fa-comments',
+    governance: 'fa-solid fa-robot',
 };
+
+/** Character threshold above which `InstructionsOverride` bloat triggers a governance warning. */
+export const INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD = 4000;
+
+export interface InstructionsOverrideSizeReport {
+    Length: number;
+    Threshold: number;
+    ExceedsThreshold: boolean;
+    PercentOfThreshold: number;
+}
+
+/**
+ * Evaluates the character size of `MJAIAgentUserPolicyEntity.InstructionsOverride` against
+ * {@link INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD} so users and admins can spot prompt bloat.
+ */
+export function EvaluateInstructionsOverrideSize(
+    instructions: string | null | undefined,
+    threshold: number = INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD,
+): InstructionsOverrideSizeReport {
+    const length = instructions ? instructions.length : 0;
+    const safeThreshold = threshold > 0 ? threshold : INSTRUCTIONS_OVERRIDE_WARNING_THRESHOLD;
+    return {
+        Length: length,
+        Threshold: safeThreshold,
+        ExceedsThreshold: length > safeThreshold,
+        PercentOfThreshold: Math.round((length / safeThreshold) * 100),
+    };
+}
 
 export type PolicyStatusValue = MJAIAgentUserPolicyEntity['Status'];
 export type PolicyCoordinationModeValue = MJAIAgentUserPolicyEntity['CoordinationMode'];
@@ -318,26 +731,35 @@ export interface GovernancePolicyDraft {
     RequireApprovalForDestructiveActions: boolean;
     AutoApproveAmountThreshold: number | null;
     InstructionsOverride: string;
+    UserPolicySettings: Record<string, AgentUserPolicySettingValue>;
 }
 
-/** The draft shown before the user has a policy record. */
-export function CreateDefaultPolicyDraft(agentName: string = CHIEF_OF_STAFF_AGENT_NAME): GovernancePolicyDraft {
+/** The draft shown before the user has a policy record, incorporating base-agent schema defaults when declared. */
+export function CreateDefaultPolicyDraft(
+    agentName: string = CHIEF_OF_STAFF_AGENT_NAME,
+    agentSchema?: AgentUserPolicySettingsSchema | null,
+): GovernancePolicyDraft {
+    const sd = agentSchema?.standardDefaults;
     return {
         DisplayNameOverride: agentName,
-        Status: 'Active',
-        OnboardingStatus: 'Completed',
-        CoordinationMode: 'Coordinator',
-        DefaultDataAccessMode: 'UserCeiling',
-        EmailChannelMode: 'DraftOnly',
-        CalendarChannelMode: 'ProposeWithApproval',
-        PhoneChannelMode: 'Disabled',
-        MessagingChannelMode: 'Enabled',
-        AllowInterAgentCoordination: true,
-        RequireApprovalForExternalComms: true,
-        RequireApprovalForFinancials: true,
-        RequireApprovalForDestructiveActions: true,
-        AutoApproveAmountThreshold: 0,
+        Status: sd?.Status ?? 'Active',
+        OnboardingStatus: sd?.OnboardingStatus ?? 'Completed',
+        CoordinationMode: sd?.CoordinationMode ?? 'Coordinator',
+        DefaultDataAccessMode: sd?.DefaultDataAccessMode ?? 'UserCeiling',
+        EmailChannelMode: sd?.EmailChannelMode ?? 'DraftOnly',
+        CalendarChannelMode: sd?.CalendarChannelMode ?? 'ProposeWithApproval',
+        PhoneChannelMode: sd?.PhoneChannelMode ?? 'Disabled',
+        MessagingChannelMode: sd?.MessagingChannelMode ?? 'Enabled',
+        AllowInterAgentCoordination: sd?.AllowInterAgentCoordination ?? true,
+        RequireApprovalForExternalComms: sd?.RequireApprovalForExternalComms ?? true,
+        RequireApprovalForFinancials: sd?.RequireApprovalForFinancials ?? true,
+        RequireApprovalForDestructiveActions: sd?.RequireApprovalForDestructiveActions ?? true,
+        AutoApproveAmountThreshold:
+            sd && Object.prototype.hasOwnProperty.call(sd, 'AutoApproveAmountThreshold')
+                ? (sd.AutoApproveAmountThreshold ?? null)
+                : 0,
         InstructionsOverride: '',
+        UserPolicySettings: ResolveEffectiveAgentUserPolicySettings(agentSchema, null, { Strict: true }),
     };
 }
 
@@ -345,9 +767,10 @@ export function CreateDefaultPolicyDraft(agentName: string = CHIEF_OF_STAFF_AGEN
 export function BuildPolicyDraftFromEntity(
     entity: MJAIAgentUserPolicyEntity | null,
     agentName: string = CHIEF_OF_STAFF_AGENT_NAME,
+    agentSchema?: AgentUserPolicySettingsSchema | null,
 ): GovernancePolicyDraft {
     if (!entity) {
-        return CreateDefaultPolicyDraft(agentName);
+        return CreateDefaultPolicyDraft(agentName, agentSchema);
     }
     return {
         DisplayNameOverride: entity.DisplayNameOverride ?? '',
@@ -365,7 +788,50 @@ export function BuildPolicyDraftFromEntity(
         RequireApprovalForDestructiveActions: entity.RequireApprovalForDestructiveActions,
         AutoApproveAmountThreshold: entity.AutoApproveAmountThreshold,
         InstructionsOverride: entity.InstructionsOverride ?? '',
+        UserPolicySettings: ResolveEffectiveAgentUserPolicySettings(
+            agentSchema,
+            entity.Settings ?? entity.SettingsObject ?? null,
+            { Strict: Boolean(agentSchema && agentSchema.settings.length > 0) },
+        ),
     };
+}
+
+/** Returns `true` when `field` should be visible in Governance UI (respects `schema.hiddenStandardFields`). */
+export function IsStandardPolicyFieldVisible(
+    schema: AgentUserPolicySettingsSchema | null | undefined,
+    field: AgentUserPolicyStandardFieldKey,
+): boolean {
+    const hidden = schema?.hiddenStandardFields;
+    if (!hidden || hidden.length === 0) {
+        return true;
+    }
+    return !hidden.includes(field);
+}
+
+/** Returns `true` when at least one communication channel field is visible for `schema`. */
+export function HasVisibleChannelPolicyFields(
+    schema: AgentUserPolicySettingsSchema | null | undefined,
+): boolean {
+    return (
+        IsStandardPolicyFieldVisible(schema, 'EmailChannelMode') ||
+        IsStandardPolicyFieldVisible(schema, 'CalendarChannelMode') ||
+        IsStandardPolicyFieldVisible(schema, 'PhoneChannelMode') ||
+        IsStandardPolicyFieldVisible(schema, 'MessagingChannelMode')
+    );
+}
+
+/** Returns `true` when at least one approval guardrail or standing instruction field is visible for `schema`. */
+export function HasVisibleGuardrailPolicyFields(
+    schema: AgentUserPolicySettingsSchema | null | undefined,
+): boolean {
+    return (
+        IsStandardPolicyFieldVisible(schema, 'RequireApprovalForExternalComms') ||
+        IsStandardPolicyFieldVisible(schema, 'RequireApprovalForFinancials') ||
+        IsStandardPolicyFieldVisible(schema, 'RequireApprovalForDestructiveActions') ||
+        IsStandardPolicyFieldVisible(schema, 'AllowInterAgentCoordination') ||
+        IsStandardPolicyFieldVisible(schema, 'AutoApproveAmountThreshold') ||
+        IsStandardPolicyFieldVisible(schema, 'InstructionsOverride')
+    );
 }
 
 /** The display name for any selected agent: the draft's override, 'My Chief of Staff' for Chief of Staff, or the agent's name. */
@@ -469,9 +935,20 @@ export interface ChiefOfStaffScopeFilters {
     Requests: string;
 }
 
-export function BuildChiefOfStaffScopeFilters(currentUserId: string, selectedAgentId: string): ChiefOfStaffScopeFilters {
+export function BuildChiefOfStaffScopeFilters(
+    currentUserId: string,
+    selectedAgentId: string | null,
+): ChiefOfStaffScopeFilters {
     const user = EscapeSQLString(currentUserId);
-    const agent = EscapeSQLString(selectedAgentId);
+    const trimmedAgent = selectedAgentId?.trim() ?? '';
+    if (!trimmedAgent) {
+        return {
+            Policy: `UserID = '${user}'`,
+            Routines: `UserID = '${user}'`,
+            Requests: `RequestForUserID = '${user}' AND (RequestType IS NULL OR RequestType <> 'Information')`,
+        };
+    }
+    const agent = EscapeSQLString(trimmedAgent);
     return {
         Policy: `AgentID = '${agent}' AND UserID = '${user}'`,
         Routines: `UserID = '${user}' AND TargetID = '${agent}'`,

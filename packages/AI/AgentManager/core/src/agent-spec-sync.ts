@@ -17,6 +17,7 @@ import {
     AgentActionSpec,
     AgentStep,
     AgentStepPath,
+    SubAgentOutputMapping,
     SubAgentSpec
 } from '@memberjunction/ai-core-plus';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
@@ -658,6 +659,7 @@ export class AgentSpecSync {
             DefaultPromptEffortLevel: agent.DefaultPromptEffortLevel || undefined,
             ChatHandlingOption: agent.ChatHandlingOption || undefined,
             MaxSubAgentConsultRounds: agent.MaxSubAgentConsultRounds ?? undefined,
+            Isolation: agent.Isolation ?? 'InProcess',
             DefaultArtifactTypeID: agent.DefaultArtifactTypeID || undefined,
             OwnerUserID: agent.OwnerUserID || undefined,
             InvocationMode: agent.InvocationMode,
@@ -744,7 +746,7 @@ export class AgentSpecSync {
             },
             AgentRelationshipID: relationship.ID,
             SubAgentInputMapping: this.parseJsonField<Record<string, string>>(relationship.SubAgentInputMapping),
-            SubAgentOutputMapping: this.parseJsonField<Record<string, string>>(relationship.SubAgentOutputMapping),
+            SubAgentOutputMapping: this.parseJsonField<SubAgentOutputMapping>(relationship.SubAgentOutputMapping),
             SubAgentContextPaths: this.parseJsonField<Record<string, string>>(relationship.SubAgentContextPaths),
             ChatHandlingOption: relationship.ChatHandlingOption || undefined,
             ConfigurationPresetID: relationship.ConfigurationPresetID || undefined
@@ -1021,6 +1023,9 @@ export class AgentSpecSync {
         agentEntity.DefaultPromptEffortLevel = this.Spec.DefaultPromptEffortLevel || null;
         agentEntity.ChatHandlingOption = this.Spec.ChatHandlingOption || null;
         agentEntity.MaxSubAgentConsultRounds = this.Spec.MaxSubAgentConsultRounds ?? null;
+        if (this.Spec.Isolation !== undefined) {
+            agentEntity.Isolation = this.Spec.Isolation;
+        }
         agentEntity.DefaultArtifactTypeID = this.Spec.DefaultArtifactTypeID || null;
 
         // Set OwnerUserID - always use contextUser if available (user creating/modifying the agent)
@@ -1871,6 +1876,7 @@ export class AgentSpecSync {
             DefaultPromptEffortLevel: partial.DefaultPromptEffortLevel,
             ChatHandlingOption: partial.ChatHandlingOption,
             MaxSubAgentConsultRounds: partial.MaxSubAgentConsultRounds,
+            Isolation: partial.Isolation,
             DefaultArtifactTypeID: partial.DefaultArtifactTypeID,
             OwnerUserID: partial.OwnerUserID,
             InvocationMode: partial.InvocationMode || 'Any',

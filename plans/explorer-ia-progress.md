@@ -2,7 +2,7 @@
 
 > **Branch:** `explorer-shell-subpage-chrome` (active) · **Status:** Section 10 interior chrome shipped to all Admin shells; `<mj-left-nav>` gained optional tree support; Testing Explorer migrated · **Last update:** 2026-05-20
 
-> Companion doc to [`plans/explorer-chrome-conventions.md`](explorer-chrome-conventions.md) (the rules) and [`plans/phase-2-kendo-removal.md`](phase-2-kendo-removal.md) (the parent plan).
+> Companion doc to [`plans/explorer-chrome-conventions.md`](explorer-chrome-conventions.md) (the rules) and [`plans/complete/phase-2-kendo-removal.md`](complete/phase-2-kendo-removal.md) (the parent plan).
 
 ## TL;DR
 
@@ -313,7 +313,7 @@ Lower priority than (A) — these chromes work today, they just have ~150 lines 
 
 Current branch `explorer-shell-subpage-chrome` has 8 commits of chrome work — ready for review. PR scope: the interior-chrome pattern + 5 sub-page migrations + the legacy `.mj-btn` removal.
 
-### E. Phase 2.2 carry-overs (from `plans/phase-2-kendo-removal.md`)
+### E. Phase 2.2 carry-overs (from `plans/complete/phase-2-kendo-removal.md`)
 Not part of header chrome, but adjacent:
 - `<mj-empty-state>` component (61 ad-hoc empty-state implementations)
 - `<mj-confirm-dialog>` consolidation
@@ -343,8 +343,8 @@ Resolved Section 10 with the interior chrome pattern. 8 commits to date — `git
 
 ## References
 
-- [`plans/phase-2-kendo-removal.md`](phase-2-kendo-removal.md) — parent plan; this work is Phase 2.3
+- [`plans/complete/phase-2-kendo-removal.md`](complete/phase-2-kendo-removal.md) — parent plan; this work is Phase 2.3
 - [`plans/explorer-chrome-conventions.md`](explorer-chrome-conventions.md) — chrome rules + canonical exception list
 - [`plans/explorer-sitemap.md`](explorer-sitemap.md) — app + nav-item inventory
-- ~~[`plans/explorer-layout-templates.md`](explorer-layout-templates.md)~~ — RETIRED. Superseded by chrome-conventions.md
+- ~~[`plans/complete/explorer-layout-templates.md`](complete/explorer-layout-templates.md)~~ — RETIRED. Superseded by chrome-conventions.md
 - [`plans/complete/design-mockups/`](complete/design-mockups/) — canonical design system reference

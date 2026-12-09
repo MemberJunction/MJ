@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { PGConnectionManager } from '../pgConnectionManager.js';
+import { BuildPGStartupOptions, PGConnectionManager } from '../pgConnectionManager.js';
 
 // Mock the pg module
 vi.mock('pg', () => {
@@ -78,6 +78,24 @@ describe('PGConnectionManager', () => {
             expect(manager.Config).not.toBeNull();
         });
 
+        it('passes a PasswordSource to the pool when TLS verifies the server', async () => {
+            const source = async () => 'token';
+            await manager.Initialize({
+                Host: 'db.example.com', Database: 'testdb', User: 'user', Password: '',
+                PasswordSource: source, SSL: { rejectUnauthorized: true },
+            });
+            const lastConfig = (pg.Pool as unknown as { lastConfig: Record<string, unknown> }).lastConfig;
+            expect(lastConfig.password).toBe(source);
+        });
+
+        it('refuses a PasswordSource (token login) over plain TCP or unverified TLS', async () => {
+            const source = async () => 'token';
+            const base = { Host: 'db.example.com', Database: 'testdb', User: 'user', Password: '', PasswordSource: source };
+            await expect(manager.Initialize({ ...base, SSL: false })).rejects.toThrow(/Refusing to send the token/);
+            await expect(manager.Initialize({ ...base, SSL: { rejectUnauthorized: false } })).rejects.toThrow(/Refusing to send the token/);
+            await expect(manager.Initialize({ ...base, SSL: true })).rejects.toThrow(/Refusing to send the token/);
+        });
+
         it('listens for errors on the pool so a dropped idle connection does not exit the process', async () => {
             await manager.Initialize({ Host: 'localhost', Database: 'testdb', User: 'user', Password: 'pass' });
 
@@ -117,6 +135,21 @@ describe('PGConnectionManager', () => {
             const lastConfig = (pg.Pool as unknown as { lastConfig?: Record<string, unknown> }).lastConfig;
             expect(lastConfig).not.toHaveProperty('statement_timeout');
             expect(lastConfig).not.toHaveProperty('idle_in_transaction_session_timeout');
+        });
+
+        it('disables PostgreSQL LLVM JIT by default and preserves caller startup options', async () => {
+            await manager.Initialize({
+                Host: 'localhost',
+                Database: 'testdb',
+                User: 'user',
+                Password: 'pass',
+            });
+            const defaultConfig = (pg.Pool as unknown as { lastConfig?: Record<string, unknown> }).lastConfig;
+            expect(defaultConfig?.options).toBe('-c jit=off');
+
+            expect(BuildPGStartupOptions('-c work_mem=64MB')).toBe('-c work_mem=64MB -c jit=off');
+            expect(BuildPGStartupOptions('-c jit=on')).toBe('-c jit=on');
+            expect(BuildPGStartupOptions('--jit=on -c work_mem=64MB')).toBe('--jit=on -c work_mem=64MB');
         });
 
         it('should configure numeric type parsers on the pool', async () => {

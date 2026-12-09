@@ -2,7 +2,7 @@
  * @fileoverview Integration check bundle `'semantic-graph'` (IT162) — verifies the Semantic Graph
  * substrate (`MJ: Graphs`, `MJ: Graph Edge Types`, `MJ: Graph Edge Type Endpoints`,
  * `MJ: Graph Edge Providers`, `MJ: Graph Edges`, `MJ: Graph Concepts`, and `MJ: Content Sources.GraphID`),
- * the Content Pipeline `GraphStage` overlay (`ClusterContentIntoConceptSeeds` + `ManagedPromptConceptSynthesizer`),
+ * the Content Pipeline `GraphStage` overlay (model-backed `ManagedPromptConceptSynthesizer` / `IGraphModelExtractor`),
  * and Executable Canon deterministic `TaskGraph` DAG similarity & workflow health telemetry.
  *
  * Registered check IDs:
@@ -10,12 +10,13 @@
  *   - `semantic-graph.SG2` — Physical catalog PK, UQ, FK, and CHECK constraints on all 6 Graph tables + `FK_ContentSource_Graph`
  *   - `semantic-graph.SG3` — Live `RunView` (`simple` and `count_only`) across all 6 Semantic Graph base views and `MJ: Content Sources`
  *   - `semantic-graph.SG4` — (`RequiresMutation: true`) Live DB entity CRUD (`MJGraphEntity`, `MJGraphConceptEntity`, `MJGraphEdgeTypeEntity`, `MJGraphEdgeEntity`), virtual view columns, and self-loop/self-parent CHECK enforcement
- *   - `semantic-graph.SG5` — Content Pipeline `GraphStage` end-to-end execution with live `ctx.Provider.Entities` schema grounding and cross-source authority conflict detection
+ *   - `semantic-graph.SG5` — Labelled replay of recorded model output (D59) proving Content Pipeline `GraphStage` code around the model (status `Proposed`, `Bylaws` tier, provenance/grounding/`Contradicts` writes), not extraction quality
  *   - `semantic-graph.SG6` — Executable Canon deterministic `TaskGraph` DAG fingerprinting, WL isomorphism invariance, and `DiscoverWorkflowPromotionCandidates`
  *   - `semantic-graph.SG7` — Executable Canon `EvaluateWorkflowCanonHealth` telemetry across `Dormant`, `UsageDecay` vs. seasonal slowdown, `ExceptionSpike`, `OutcomeDrift`, and `ShadowBypassed`
  */
 
 import { RunView } from '@memberjunction/core';
+import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
 import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
@@ -42,6 +43,8 @@ import {
     ClassifiedTag,
     ContentChunkSeedInput,
     ExistingGraphConceptSeed,
+    ExtractSectionConceptsRequest,
+    IGraphModelExtractor,
     SchemaGroundingTarget,
     StageContext,
     SynthesizedGraphConcept,
@@ -50,11 +53,15 @@ import {
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
 import {
+    EXTRACTION_CONTENT_ITEM_ALIAS,
+    EXTRACTION_SECTION_ALIAS,
     GRAPH_STAGE,
     GraphStage,
     GraphStageExecutionSummary,
     IGraphOverlayStore,
+    KNOWN_GRAPH_EDGE_TYPES,
     TAG_STAGE,
+    ValidateModelExtractionOutput,
 } from '@memberjunction/content-pipeline';
 import {
     Assert,
@@ -64,6 +71,7 @@ import {
     NamedCheck,
     SkipCheck,
 } from '@memberjunction/testing-integration';
+import { Sg5Replay } from './sg5-replay-fixture';
 
 interface CatalogQueryProvider {
     PlatformKey?: string;
@@ -295,7 +303,7 @@ async function checkSg2PhysicalConstraints(ctx: IntegrationCheckContext): Promis
                   FROM pg_constraint con
                   JOIN pg_namespace nsp ON nsp.oid = con.connamespace
                  WHERE nsp.nspname = '__mj'
-                   AND con.conname IN (${expectedConstraints.map((c) => `'${c.toLowerCase()}'`).join(', ')})
+                   AND lower(con.conname) IN (${expectedConstraints.map((c) => `'${c.toLowerCase()}'`).join(', ')})
             `);
             foundLower = new Set(rows.map((r) => String(r.name).toLowerCase()));
         } else {
@@ -471,7 +479,7 @@ async function checkSg4LiveEntityCrudAndConstraints(ctx: IntegrationCheckContext
         edgeType.GraphID = graph.ID;
         edgeType.Name = `__IT162_BroaderThan_${suffix}`;
         edgeType.Description = 'Parent concept is broader than child concept';
-        edgeType.InverseName = 'Narrower Than';
+        edgeType.InverseName = 'NarrowerThan';
         edgeType.IsDirected = true;
         edgeType.AllowStored = true;
         edgeType.DefaultWeight = 1.0;
@@ -549,6 +557,16 @@ class IntegrationTestGraphOverlayStore implements IGraphOverlayStore {
         return this.ExistingConcepts;
     }
 
+    /** This in-memory fixture has no readers to keep apart, so every concept counts as readable (finding 82). */
+    public async FilterConceptsReadableByItemReaders(
+        _graphID: string,
+        _isCanonGraph: boolean,
+        _contentItemID: string,
+        concepts: readonly ExistingGraphConceptSeed[],
+    ): Promise<ExistingGraphConceptSeed[]> {
+        return [...concepts];
+    }
+
     public async LoadGroundingTargets(): Promise<SchemaGroundingTarget[]> {
         return this.GroundingTargets;
     }
@@ -557,6 +575,14 @@ class IntegrationTestGraphOverlayStore implements IGraphOverlayStore {
         return this.Chunks;
     }
 
+    public async LoadRejectedConceptIDs(_g: string, conceptIDs: readonly string[]): Promise<UUIDSet> {
+        const wanted = new UUIDSet(conceptIDs);
+        return new UUIDSet(this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && wanted.Has(c.ConceptID)).map((c) => c.ConceptID));
+    }
+    public async LookupRejectedConceptsByNameOrSynonym(_g: string, names: readonly string[]): Promise<ExistingGraphConceptSeed[]> {
+        const wanted = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
+        return this.ExistingConcepts.filter((c) => c.Status === 'Rejected' && (wanted.has(c.Name.trim().toLowerCase()) || (c.Synonyms ?? []).some((s) => wanted.has(s.trim().toLowerCase()))));
+    }
     public async UpsertConcept(
         _graphID: string,
         concept: SynthesizedGraphConcept,
@@ -588,10 +614,21 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     Assert(contentSourcesMeta !== undefined, 'MJ: Content Sources must exist in Provider.Entities');
 
     const store = new IntegrationTestGraphOverlayStore();
+    store.ExistingConcepts = [
+        {
+            ConceptID: 'CONCEPT-PARENT-MEMBERSHIP-GOV',
+            Name: 'Membership Governance',
+            ConceptType: 'Domain',
+            Status: 'Approved',
+            AuthorityTier: 'Bylaws',
+        },
+    ];
     store.GroundingTargets = [
         {
             EntityName: 'MJ: Entities',
-            RecordID: contentSourcesMeta!.ID,
+            // Normalized so the prompt is the same on every platform (PostgreSQL returns lower case); the
+            // replay's rendered-prompt hash check depends on that (finding 112).
+            RecordID: NormalizeUUID(contentSourcesMeta!.ID),
             Name: 'Content Source Retention Policy',
             Description: contentSourcesMeta!.Description,
             SynonymsOrKeywords: ['Dues Grace Period Policy'],
@@ -628,18 +665,57 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     const tags: ClassifiedTag[] = [{ Name: 'Dues Grace Period Policy', Score: 0.96 }];
     record.SetExtension(TAG_STAGE, 'tags', tags);
 
+    // D59 labelled replay of real recorded Gemini 4 Hydrogen (low effort) model output committed in
+    // fixtures/sg5-gemini4-hydrogen-replay.json (proves GraphStage code around the model, not extraction quality).
+    // Sg5Replay fails the check when today's template or rendered prompt is not what the model answered (finding 112).
+    const replay = await Sg5Replay.Load(ctx.Provider, ctx.User);
+    const replayExtractor: IGraphModelExtractor = {
+        CanResolveModel: async () => ({ Resolved: true }),
+        ExtractSection: async (req: ExtractSectionConceptsRequest) => {
+            const recorded = await replay.SectionFor(req);
+            const validated = ValidateModelExtractionOutput(recorded.RawText, {
+                GraphID: req.GraphID,
+                ContentItemID: req.Section.ContentItemID,
+                ContentSourceID: req.Section.ContentSourceID,
+                SectionID: req.Section.SectionID,
+                SectionAlias: EXTRACTION_SECTION_ALIAS,
+                ContentItemAlias: EXTRACTION_CONTENT_ITEM_ALIAS,
+                HeadingPath: req.Section.Hints.HeadingPath,
+                AuthorityTier: req.Section.Hints.AuthorityTier ?? req.OverlayConfig.AuthorityTier,
+                AuthorityTierID: req.OverlayConfig.AuthorityTierID,
+                DocumentTags: req.Section.Hints.Tags,
+                ExistingConcepts: req.ExistingConcepts,
+                ConceptTypes: req.ConceptTypes,
+                GroundingTargets: req.GroundingTargets,
+                EdgeTypeRules: req.EdgeTypeRules.length > 0 ? req.EdgeTypeRules : KNOWN_GRAPH_EDGE_TYPES,
+            });
+            return {
+                Concepts: validated.Concepts,
+                Edges: validated.Edges,
+                ModelResolved: true,
+                CostUSD: recorded.CostUSD,
+                RejectedEntryCount: validated.Rejected.length,
+            };
+        },
+    };
+
     const stageCtx: StageContext = {
         ContextUser: ctx.User,
         Provider: ctx.Provider,
         Configuration: {
             GraphOverlay: {
-                EnableGraphOverlay: true,
+                Enabled: true,
                 GraphID: 'GRAPH-CANON-IT162',
                 TargetGraphType: 'Canon',
+                // The fixture graph has no MJ: Graphs row, so its type cannot be read; IsCanon is the
+                // setting for that case. A type name alone no longer decides Canon behaviour.
+                IsCanon: true,
                 AuthorityTier: 'Bylaws',
                 GroundingMode: 'full-canon',
             },
             GraphOverlayStore: store,
+            AllowLegacyInMemoryWithoutVectors: true,
+            ModelExtractor: replayExtractor,
         },
         IsTest: false,
         Signal: new AbortController().signal,
@@ -661,12 +737,11 @@ async function checkSg5ContentPipelineGraphStage(ctx: IntegrationCheckContext): 
     AssertEqual(saved.Concept.ParentConceptName, 'Membership Governance', 'ParentConceptName');
 
     const edgeTypes = new Set<string>(store.PersistedEdges.map((e) => e.Edge.EdgeTypeName));
-    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'Broader Than', 'Describes', 'Contradicts']) {
-        Assert(
-            edgeTypes.has(requiredEdge),
-            `Synthesized edges must include '${requiredEdge}', got [${Array.from(edgeTypes).join(', ')}]`,
-        );
+    // Finding 214: section does not apply Dues Grace Period Policy to the unrelated Content Source Retention Policy entity.
+    for (const requiredEdge of ['SourcedFrom', 'Mentions', 'BroaderThan', 'Contradicts']) {
+        Assert(edgeTypes.has(requiredEdge), `Synthesized edges must include '${requiredEdge}', got [${Array.from(edgeTypes).join(', ')}]`);
     }
+    Assert(!edgeTypes.has('Governs') && !edgeTypes.has('Describes'), `SG5 must not ground Dues Grace Period Policy to unrelated entity, got [${Array.from(edgeTypes).join(', ')}]`);
 }
 
 // ─── SG6: Executable Canon Deterministic DAG Similarity & Promotion Discovery ─
@@ -903,7 +978,7 @@ export const SemanticGraphChecks: NamedCheck[] = [
     },
     {
         Id: 'semantic-graph.SG5',
-        Name: 'SG5: Content Pipeline GraphStage clusters multi-source chunks, enforces AuthorityTier precedence, grounds to live Entities, and emits Contradicts edges',
+        Name: 'SG5: [Replay of recorded model output, D59] Content Pipeline GraphStage persists Proposed concepts, preserves AuthorityTier, grounds to live Entities, and emits Contradicts edges (proves code around the model, not extraction quality)',
         Fn: checkSg5ContentPipelineGraphStage,
     },
     {

@@ -15,7 +15,7 @@ const SETTING_KEY = 'mj.form.companies.headerCollapsed';
         slot: 'before-fields',
         presentation: 'bare',
         contributionKey: 'companies:header',
-        sortKey: 20,
+        sortKey: 300,
     },
 })
 @Component({

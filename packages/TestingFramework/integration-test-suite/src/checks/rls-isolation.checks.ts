@@ -27,7 +27,7 @@
  * "without including the RLS clause in the cache key, a scoped user could be served a
  * cached unscoped result set (a data leak)." These checks are the executable proof.
  *
- * The bundle also carries the API-KEY ROW FILTER checks KF1–KF6 (plans/api-key-row-filters.md
+ * The bundle also carries the API-KEY ROW FILTER checks KF1–KF6 (plans/complete/api-key-row-filters.md
  * §7.4) — same transport, fixture, and threat model — which live in the sibling file
  * keyrowfilter.checks.ts and register under this bundle's prefix after RLS10.
  *
@@ -623,7 +623,11 @@ export async function CheckRls13MixedRolesEmittedSql(ctx: IntegrationCheckContex
     const filters = entity!.GetUserRowLevelSecurityInfo(user, EntityPermissionType.Read);
     AssertEqual(filters.map(f => f.Name).join(', '), MIXED_RLS_FILTER, 'exactly the filtered role\'s read filter is collected');
     const clause = entity!.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '');
-    AssertEqual(clause, `((${filters[0].MarkupFilterText(user)}))`, 'the effective read clause is the one collected filter');
+    AssertEqual(
+        clause,
+        `((${filters[0].MarkupFilterText(user, { platform: provider.PlatformKey })}))`,
+        'the effective read clause is the one collected filter'
+    );
     Assert(clause.toLowerCase().includes(user.ID.toLowerCase()), `the effective read clause is not scoped to ${SEEDED_MIXED_EMAIL}: ${clause}`);
 
     // Emitted SQL.

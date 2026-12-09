@@ -142,6 +142,26 @@ describe('RowLevelSecurityFilterInfo.MarkupFilterText hardening', () => {
 
             expect(result).toBe('(1=0)');
         });
+
+        it('W8: fails closed to (1=0) under default MarkupFilterText(user) when any {{Acting*}} token is unresolved', () => {
+            const user = new UserInfo(null, { ID: 'u-1' });
+            expect(buildFilter("OrgID = '{{ActingOrganizationID}}'").MarkupFilterText(user)).toBe('(1=0)');
+            expect(buildFilter("PersonID = '{{ActingPersonID}}'").MarkupFilterText(user)).toBe('(1=0)');
+            expect(buildFilter("ScopeID = '{{ActingScopeID}}'").MarkupFilterText(user)).toBe('(1=0)');
+            expect(buildFilter('CompanyID IN ({{ActingCompanyIDs}})').MarkupFilterText(user)).toBe('(1=0)');
+        });
+
+        it('W3: resolves {{SupportScopeUserID}} / {{SupportScopeConversationID}} solely from SupportAccessScope (never MagicLinkScope or APIKeyActingContext)', () => {
+            const filter = buildFilter("([UserID] = '{{SupportScopeUserID}}' OR [ID] = '{{SupportScopeConversationID}}')");
+            const user = new UserInfo(null, { ID: 'u-1' });
+            user.MagicLinkScope = { ResourceType: 'SupportComplianceConversation', ResourceID: '22222222-2222-4222-8222-222222222222' };
+            user.APIKeyActingContext = { ActingPersonID: '33333333-3333-4333-8333-333333333333' };
+            // Neither MagicLinkScope nor APIKeyActingContext satisfies SupportScope tokens -> SQL NULL
+            expect(filter.MarkupFilterText(user)).toBe('([UserID] = NULL OR [ID] = NULL)');
+
+            user.SupportAccessScope = { ConversationID: '44444444-4444-4444-8444-444444444444' };
+            expect(filter.MarkupFilterText(user)).toBe("([UserID] = NULL OR [ID] = '44444444-4444-4444-8444-444444444444')");
+        });
     });
 
     describe('{{ActingCompanyIDs}} list token', () => {
@@ -215,6 +235,35 @@ describe('RowLevelSecurityFilterInfo.MarkupFilterText hardening', () => {
             const result = filter.MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' });
 
             expect(result).toBe('(1=0)');
+        });
+
+        it('fails closed to (1=0) for {{IsAnonymous}} <> 1, {{ScopeResource*}}, and {{SupportScope*}} when user is null or undefined', () => {
+            const isAnonNegation = buildFilter("'{{IsAnonymous}}' <> '1'");
+            expect(isAnonNegation.MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })).toBe('(1=0)');
+            expect(isAnonNegation.MarkupFilterText(undefined as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })).toBe('(1=0)');
+            expect(isAnonNegation.MarkupFilterText(null as unknown as UserInfo)).toBe('(1=0)');
+
+            expect(
+                buildFilter("ResourceID <> '{{ScopeResourceID}}'").MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })
+            ).toBe('(1=0)');
+            expect(
+                buildFilter("ResourceType <> '{{ScopeResourceType}}'").MarkupFilterText(undefined as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })
+            ).toBe('(1=0)');
+            expect(
+                buildFilter("UserID <> '{{SupportScopeUserID}}'").MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })
+            ).toBe('(1=0)');
+            expect(
+                buildFilter("ConvID <> '{{SupportScopeConversationID}}'").MarkupFilterText(null as unknown as UserInfo, { unresolvedBehavior: 'match-nothing' })
+            ).toBe('(1=0)');
+        });
+
+        it('fails closed for an unscoped IsMagicLinkAnonymous user on {{IsAnonymous}}', () => {
+            const filter = buildFilter("OwnerID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'");
+            const unscopedAnon = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            unscopedAnon.IsMagicLinkAnonymous = true;
+
+            const result = filter.MarkupFilterText(unscopedAnon, { unresolvedBehavior: 'match-nothing' });
+            expect(result).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND NULL <> '1'");
         });
     });
 });

@@ -8,6 +8,9 @@ import {
   FormToolbarActionLifecycleContext,
   RegisterFormToolbarAction,
 } from '../toolbar/base-form-toolbar-action';
+import type { BaseFormComponent } from '../base-form-component';
+import type { FormPanelSlot } from '../panel-slot/base-form-panel';
+import type { FormContext } from '../types/form-types';
 import { FormChromeCoordinator } from '../chrome/form-chrome-coordinator.service';
 
 /** Child stubs, copied from record-form-container.component.dom.test.ts: every input the template binds. */
@@ -55,7 +58,7 @@ class PanelManagerStub {
   @Output() FormChosen = new EventEmitter<string | null>();
 }
 @Component({ standalone: true, selector: 'mj-form-panel-slot', template: '' })
-class PanelSlotStub { @Input() Entity: unknown; @Input() Record: unknown; @Input() FormComponent: unknown; }
+class PanelSlotStub { @Input() Entity = ''; @Input() Slot: FormPanelSlot = 'after-fields'; @Input() Record: BaseEntity | null = null; @Input() FormComponent: BaseFormComponent | null = null; @Input() FormContext: FormContext | null | undefined; }
 @Component({ standalone: true, selector: 'mj-empty-state', template: '' })
 class EmptyStateStub { @Input() Message = ''; }
 @Component({ standalone: true, selector: 'mj-isa-related-panel', template: '' })
