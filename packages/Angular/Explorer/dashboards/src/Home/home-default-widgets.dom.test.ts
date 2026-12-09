@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CommonModule } from '@angular/common';
@@ -52,6 +52,13 @@ async function settle(): Promise<void> {
 
 describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
     const installProvider = UseFakeGlobalProvider();
+
+    beforeEach(() => {
+        // Isolate process-wide UserInfoEngine singleton settings so collapse/preference
+        // state written by one widget test never leaks into subsequent tests.
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    });
 
     afterEach(() => {
         vi.restoreAllMocks();

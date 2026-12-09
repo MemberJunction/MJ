@@ -57,6 +57,8 @@ const MAX_WARM_SS_VIEW_SELECT_MS = 100;
 const MAX_WARM_PG_OP_MS = 150;
 /** Logical reads (SQL Server) / shared buffer blocks (PG) ceiling per single-row SP write or indexed view read (regression was 44k–69k reads). */
 const MAX_SINGLE_OP_IO_BLOCKS = 500;
+/** Shared buffer block ceiling for PostgreSQL multi-join `vwConversations` `SELECT *` (warm PG databases with live+dead tuples touch ~600 buffers across joined tables; real regressions hit 44k–69k). */
+const MAX_PG_MULTI_JOIN_VIEW_IO_BLOCKS = 1000;
 /** SQL Server cold-compile time ceiling in ms (normal ~5–60 ms; regression was 2,000–6,900 ms). */
 const MAX_SS_COLD_COMPILE_MS = 300;
 /** SQL Server cold-compile memory ceiling in KB (50 MB; regression was 245–1,284 MB). */
@@ -708,7 +710,7 @@ function assertMetricsWithinBudgets(
     checkId: string,
     isPG: boolean,
     metrics: readonly OperationMetric[],
-    checks: ReadonlyArray<{ readonly Metric: OperationMetric; readonly IsWrite: boolean; readonly EnforceIO?: boolean }>
+    checks: ReadonlyArray<{ readonly Metric: OperationMetric; readonly IsWrite: boolean; readonly EnforceIO?: boolean; readonly MaxIOBlocks?: number }>
 ): void {
     const table = formatDiagnosticTable(checkId, isPG ? 'PostgreSQL' : 'SQL Server', metrics);
     console.log(table);
@@ -721,10 +723,11 @@ function assertMetricsWithinBudgets(
             `${item.Metric.WarmMs.toFixed(1)}ms > ${maxMs}ms\n${table}`
         );
         if (item.EnforceIO !== false) {
+            const maxIO = item.MaxIOBlocks ?? MAX_SINGLE_OP_IO_BLOCKS;
             Assert(
-                item.Metric.IOBlocks <= MAX_SINGLE_OP_IO_BLOCKS,
+                item.Metric.IOBlocks <= maxIO,
                 `${checkId}: ${item.Metric.Operation} (${item.Metric.Surface}) I/O regression ` +
-                `${item.Metric.IOBlocks} > ${MAX_SINGLE_OP_IO_BLOCKS} (${item.Metric.Detail})\n${table}`
+                `${item.Metric.IOBlocks} > ${maxIO} (${item.Metric.Detail})\n${table}`
             );
         }
     }
@@ -787,7 +790,7 @@ export async function CheckTPG1ConversationLifecycle(ctx: IntegrationCheckContex
         assertMetricsWithinBudgets('TPG1', f.IsPG, [createConv, updateConv, selectById, selectByUser], [
             { Metric: createConv, IsWrite: true },
             { Metric: updateConv, IsWrite: true },
-            { Metric: selectById, IsWrite: false },
+            { Metric: selectById, IsWrite: false, MaxIOBlocks: f.IsPG ? MAX_PG_MULTI_JOIN_VIEW_IO_BLOCKS : undefined },
             { Metric: selectByUser, IsWrite: false },
         ]);
     });

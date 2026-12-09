@@ -121,6 +121,7 @@ function makeConversationFixture(): {
         DeleteRLSFilterID: FILTER_ID,
     });
     Object.defineProperty(convPerm, 'ReadRLSFilterObject', { value: filter, configurable: true });
+    Object.defineProperty(convPerm, 'UpdateRLSFilterObject', { value: filter, configurable: true });
     Object.defineProperty(convEntity, 'Permissions', {
         value: [convPerm],
         configurable: true,
@@ -231,6 +232,9 @@ class RLSRunViewGuardProvider extends GenericDatabaseProvider {
         return 'sqlserver';
     }
     public override get Dialect(): SQLServerDialect {
+        return this._dialect;
+    }
+    protected override getDialect(): SQLServerDialect {
         return this._dialect;
     }
     public override get Entities(): EntityInfo[] {
@@ -574,6 +578,131 @@ describe('GenericDatabaseProvider RLS performance regression guards', () => {
 
             expect(sqlFor1).toContain('OPENJSON(@mj_p0)');
             expect(sqlFor1).toBe(sqlFor5);
+        });
+
+        it('coexists cleanly with rlsBinder in RunViewCore on both SQL Server and PostgreSQL with zero parameter collisions', async () => {
+            // SQL Server: ExtraFilter UUID auto-param (@mj_p0) + RLS binder (@p1) coexist cleanly
+            const ssProvider = new RLSRunViewGuardProvider(sysUser);
+            ssProvider.ConfigureRLSEnforcementRollout({ Mode: 'off' });
+            ssProvider.SetTestMetadata(fx.Entities, [fx.Filter]);
+
+            await ssProvider.RunView(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `ID = '${UUID_A}'`,
+                    ResultType: 'simple',
+                },
+                uiUser
+            );
+
+            const ssCall = ssProvider.CapturedSQL[0];
+            expect(ssCall).toBeDefined();
+            expect(ssCall.SQL).toContain('@mj_p0');
+            expect(ssCall.SQL).toContain('@p1');
+            expect(ssCall.SQL).not.toContain(`'${uiUser.ID}'`);
+            const ssParams = ssCall.Params as Array<{ Name: string; Value: unknown }>;
+            expect(ssParams).toHaveLength(2);
+            expect(ssParams[0].Value).toBe(UUID_A);
+            expect(ssParams[1].Value).toBe(uiUser.ID);
+
+            // PostgreSQL: ExtraFilter UUID auto-param ($1) + RLS binder ($2) align 1-to-1
+            class PGRLSGuardProvider extends RLSRunViewGuardProvider {
+                private readonly _pg = new PostgreSQLDialect();
+                public override get PlatformKey(): 'postgresql' {
+                    return 'postgresql' as unknown as 'sqlserver';
+                }
+                public override get Dialect(): SQLServerDialect {
+                    return this._pg as unknown as SQLServerDialect;
+                }
+                protected override getDialect(): SQLServerDialect {
+                    return this._pg as unknown as SQLServerDialect;
+                }
+                public override QuoteIdentifier(name: string): string {
+                    return `"${name}"`;
+                }
+                public override QuoteSchemaAndView(schema: string, view: string): string {
+                    return `${schema}."${view}"`;
+                }
+            }
+            const pgProvider = new PGRLSGuardProvider(sysUser);
+            pgProvider.ConfigureRLSEnforcementRollout({ Mode: 'off' });
+            pgProvider.SetTestMetadata(fx.Entities, [fx.Filter]);
+
+            await pgProvider.RunView(
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `"ID" = '${UUID_A}'`,
+                    ResultType: 'simple',
+                },
+                uiUser
+            );
+
+            const pgCall = pgProvider.CapturedSQL[0];
+            expect(pgCall).toBeDefined();
+            expect(pgCall.SQL).toContain('$1');
+            expect(pgCall.SQL).toContain('$2');
+            expect(pgCall.SQL).not.toContain(`'${uiUser.ID}'`);
+            const pgParams = pgCall.Params as Array<{ Value: unknown }>;
+            expect(pgParams).toHaveLength(2);
+            expect(pgParams[0].Value).toBe(UUID_A);
+            expect(pgParams[1].Value).toBe(uiUser.ID);
+        });
+    });
+
+    describe('CheckUpdateRLSPostImage native-op gating', () => {
+        it('skips redundant app-layer Role RLS query in CheckUpdateRLSPostImage when native Update RLS is verified active, and fails closed otherwise', async () => {
+            const fx = makeConversationFixture();
+            const convOnly = [fx.ConversationEntity];
+            const parent = new RLSRunViewGuardProvider(sysUser);
+            parent.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+            parent.SetTestMetadata(convOnly, [fx.Filter]);
+            parent.LiveState = {
+                LoginName: 'mj_api_svc',
+                LoginExempt: false,
+                ActivePolicyCount: 1,
+                PolicyHashes: new Map([['__mj.conversation', fx.ExpectedHash]]),
+                ViewHashes: new Map(),
+                ExistingIndexSignatures: new Set(),
+            };
+            await parent.VerifyRLSEnforcementRuntimeHealth();
+
+            const child = new RLSRunViewGuardProvider(sysUser);
+            child.SetTestMetadata(convOnly, [fx.Filter]);
+            child.CopyRLSSessionStampingConfigFrom(parent);
+
+            const fieldValues: Readonly<Record<string, unknown>> = {
+                ID: UUID_A,
+                UserID: uiUser.ID,
+                AnchorKey: 'updated',
+                LinkedRecordID: null,
+            };
+            const fakeEntity = {
+                EntityInfo: fx.ConversationEntity,
+                Fields: [
+                    { Name: 'ID', Value: UUID_A, Dirty: false },
+                    { Name: 'UserID', Value: uiUser.ID, Dirty: true },
+                    { Name: 'AnchorKey', Value: 'updated', Dirty: true },
+                    { Name: 'LinkedRecordID', Value: null, Dirty: false },
+                ],
+                ISAParent: null,
+                Get: (fieldName: string): unknown => fieldValues[fieldName] ?? null,
+            };
+
+            const checkPostImage = (child as unknown as {
+                CheckUpdateRLSPostImage(entity: unknown, user: UserInfo): Promise<boolean>;
+            }).CheckUpdateRLSPostImage.bind(child);
+
+            // Verified native Update RLS -> skips redundant app-layer Role RLS query cleanly
+            child.CapturedSQL = [];
+            const verifiedRes = await checkPostImage(fakeEntity, uiUser);
+            expect(verifiedRes).toBe(true);
+            expect(child.CapturedSQL).toHaveLength(0);
+
+            // Drifted entity -> fails closed and executes app-layer Role RLS post-image check
+            child.MarkDriftForTest('MJ: Conversations', 'simulated drift');
+            await checkPostImage(fakeEntity, uiUser);
+            expect(child.CapturedSQL.length).toBeGreaterThanOrEqual(1);
+            expect(child.CapturedSQL[0].SQL).toContain(APP_LAYER_RLS_SENTINEL);
         });
     });
 });

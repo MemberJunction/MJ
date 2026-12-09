@@ -3012,6 +3012,19 @@ WHERE p.prokind IN ('f', 'p')
   AND n.nspname IN (${inList});`;
     }
 
+    /** @inheritdoc */
+    public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
+        if (schemas.length === 0) return '';
+        const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
+        return `SELECT n.nspname AS schema_name, t.relname AS table_name, i.relname AS index_name
+FROM pg_index ix
+JOIN pg_class i ON i.oid = ix.indexrelid
+JOIN pg_class t ON t.oid = ix.indrelid
+JOIN pg_namespace n ON n.oid = t.relnamespace
+WHERE ix.indisvalid
+  AND n.nspname IN (${inList});`;
+    }
+
     /**
      * PG-specific base-view regeneration with 42P16 recovery.
      *

@@ -11,7 +11,7 @@
  * whether or not banners are present:
  *
  *   keep/transpile : CREATE/ALTER TABLE · CREATE INDEX/TYPE · CREATE ROLE/SCHEMA
- *                    · sp_addextendedproperty (→ COMMENT ON)
+ *                    · sp_addextendedproperty / sp_updateextendedproperty (→ COMMENT ON)
  *   drop+regenerate: CREATE VIEW/PROCEDURE/FUNCTION/TRIGGER whose name matches the
  *                    CodeGen convention (vw, spCreate, spUpdate, spDelete, fn, …)
  *                    + GRANT/REVOKE (CodeGen re-emits permissions)
@@ -24,7 +24,7 @@
 
 export type StatementKind =
   | 'schema-ddl'       // tables, indexes, types — keep + transpile
-  | 'comment'          // sp_addextendedproperty — keep, becomes COMMENT ON
+  | 'comment'          // sp_add/sp_updateextendedproperty — keep, becomes COMMENT ON
   | 'role-setup'       // CREATE ROLE/SCHEMA/USER — keep
   | 'codegen-object'   // generated view/sproc/function/trigger — drop, regenerate
   | 'grant'            // GRANT/REVOKE/DENY — drop, regenerate
@@ -98,8 +98,10 @@ function classifyBatch(batch: string, options: SplitByStatementOptions): Stateme
   const code = stripLeadingNoise(batch);
   const head = code.slice(0, 200);
 
-  if (/\bsp_addextendedproperty\b/i.test(batch)) {
-    return { kind: 'comment', sql: batch, evidence: 'sp_addextendedproperty' };
+  // An update is the same COMMENT ON as an add: PostgreSQL's COMMENT ON overwrites.
+  const extendedProperty = /\bsp_(add|update)extendedproperty\b/i.exec(batch);
+  if (extendedProperty) {
+    return { kind: 'comment', sql: batch, evidence: `sp_${extendedProperty[1].toLowerCase()}extendedproperty` };
   }
   if (/^\s*CREATE\s+TABLE\b/i.test(head)) return mk('schema-ddl', batch, 'CREATE TABLE');
   if (/^\s*ALTER\s+TABLE\b/i.test(head)) return mk('schema-ddl', batch, 'ALTER TABLE');

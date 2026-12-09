@@ -274,12 +274,40 @@ function findDistributableDisjunctiveConjunct(
 }
 
 /**
+ * Maximum character length for a hoisted `0-SELECT` scalar guard to be emitted BOTH as a SARGable
+ * outer `AND (<guard>)` predicate AND inside `CASE WHEN (<startup> AND (<guard>))` when all
+ * sibling subquery conjuncts are barrier-only (avoids duplicating long `NOT IN (...)` lists).
+ */
+const MAX_DUPLICATED_SCALAR_GUARD_CHARS = 500;
+
+/**
+ * Recursively flattens parenthesized top-level `AND` conjunctions (e.g. `((A AND B) AND C)`)
+ * into a flat ordered list of conjuncts.
+ */
+function flattenTopLevelAndConjuncts(expr: string): string[] {
+    const parts = SplitTopLevelSQLByKeyword(expr, 'AND', SQLSERVER_DIALECT);
+    if (parts.length <= 1) {
+        return parts;
+    }
+    const flat: string[] = [];
+    for (const p of parts) {
+        const nested = flattenTopLevelAndConjuncts(p);
+        if (nested.length > 1) {
+            flat.push(...nested);
+        } else {
+            flat.push(p);
+        }
+    }
+    return flat;
+}
+
+/**
  * Splits a single cold disjunct into `(cheapScalarConjuncts, heavyTailExpr)` when its top-level
  * conjunction starts with `0-SELECT` scalar guards (e.g. `AnchorType IS NOT NULL AND LinkedEntityID IS NOT NULL`),
  * allowing parent barriers to short-circuit cleanly inside nested `CASE WHEN` BEFORE calling the child UDF.
  */
 function splitConjunctPrecheck(expr: string): { readonly PrecheckExpr: string | null; readonly TailExpr: string } {
-    const conjuncts = SplitTopLevelSQLByKeyword(expr, 'AND', SQLSERVER_DIALECT);
+    const conjuncts = flattenTopLevelAndConjuncts(expr);
     if (conjuncts.length < 2) {
         return { PrecheckExpr: null, TailExpr: StripOuterSQLParens(expr, SQLSERVER_DIALECT) };
     }
@@ -419,7 +447,6 @@ function compileBarrierUDF(
         `    DECLARE @__mj_nb TINYINT = 0;`,
         `    WHILE @__mj_nb = 1 SET @__mj_nb = 0;`,
         innerStatements,
-        `    RETURN CAST(0 AS BIT);`,
         `END;`,
     ].join('\n');
 
@@ -492,12 +519,27 @@ function buildUDFReturnStatements(
                 `      END = 1;`,
                 `    IF @__mj_hit = 1`,
                 `        RETURN CAST(1 AS BIT);`,
+                `    RETURN CAST(0 AS BIT);`,
             ].join('\n');
         }
     }
 
-    // Otherwise split top-level `OR` branches inside the scalar UDF into sequential `IF (...) RETURN 1;` arms.
+    // Split top-level `OR` branches inside the scalar UDF into sequential `IF (...) RETURN 1;` arms.
     const disjuncts = SplitTopLevelSQLByKeyword(cleanExpr, 'OR', SQLSERVER_DIALECT);
+    if (disjuncts.length === 1) {
+        const andResult = tryBuildUDFAndReturnStatements(
+            ctx,
+            relationMap,
+            lineageSuffix,
+            cleanExpr,
+            depth,
+            paramTypes
+        );
+        if (andResult) {
+            return andResult;
+        }
+    }
+
     const statements: string[] = [];
     let subIdx = 0;
     const emptyAliasMap = new Map<string, EntityInfo | null>();
@@ -528,7 +570,101 @@ function buildUDFReturnStatements(
         }
     }
 
+    statements.push(`    RETURN CAST(0 AS BIT);`);
     return statements.join('\n');
+}
+
+/**
+ * Decomposes a top-level `AND` conjunction inside a scalar barrier UDF into fail-fast sequential
+ * 3VL-safe checks (`IF (... = 0) RETURN CAST(0 AS BIT);`), offloading heavy conjuncts (`>= 6 SELECT`s)
+ * into lazy child `_l`/`_s` UDFs so conjunctions never stay monolithic inside `_b0`.
+ */
+function tryBuildUDFAndReturnStatements(
+    ctx: CompileBarrierContext,
+    relationMap: ReadonlyMap<string, EntityInfo>,
+    lineageSuffix: string,
+    cleanExpr: string,
+    depth: number,
+    paramTypes: ReadonlyMap<string, string>
+): string | null {
+    if (depth >= MAX_BARRIER_DEPTH) {
+        return null;
+    }
+    const conjuncts = flattenTopLevelAndConjuncts(cleanExpr);
+    if (conjuncts.length < 2) {
+        return null;
+    }
+
+    const scalarGuards: string[] = [];
+    const subqueryConjuncts: string[] = [];
+    for (const c of conjuncts) {
+        if (CountSQLSelectKeywords(c, SQLSERVER_DIALECT) === 0) {
+            scalarGuards.push(c);
+        } else {
+            subqueryConjuncts.push(c);
+        }
+    }
+
+    const hasHeavyConjunct = subqueryConjuncts.some(
+        c => CountSQLSelectKeywords(c, SQLSERVER_DIALECT) >= HEAVY_DISJUNCT_SELECT_THRESHOLD
+    );
+    if (!hasHeavyConjunct) {
+        return null;
+    }
+
+    const statements: string[] = [];
+    if (scalarGuards.length > 0) {
+        const guardExpr = scalarGuards.map(g => `(${g})`).join(' AND ');
+        statements.push(
+            `    IF (CASE WHEN (${ctx.RewriteMSTVF(guardExpr)}) THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END = 0)\n        RETURN CAST(0 AS BIT);`
+        );
+    }
+
+    let subIdx = 0;
+    const emptyAliasMap = new Map<string, EntityInfo | null>();
+    for (const c of subqueryConjuncts) {
+        const selects = CountSQLSelectKeywords(c, SQLSERVER_DIALECT);
+        if (selects >= HEAVY_DISJUNCT_SELECT_THRESHOLD && depth < MAX_BARRIER_DEPTH) {
+            const subSuffix = `${lineageSuffix}_${depth === 1 ? 'l' : 's'}${subIdx++}`;
+            const child = compileBarrierUDF(
+                ctx,
+                relationMap,
+                subSuffix,
+                StripOuterSQLParens(c, SQLSERVER_DIALECT),
+                depth + 1,
+                paramTypes,
+                emptyAliasMap
+            );
+            statements.push(`    IF (ISNULL(${child.RewrittenAtCaller}, CAST(0 AS BIT)) <> 1)\n        RETURN CAST(0 AS BIT);`);
+        } else {
+            statements.push(
+                `    IF (CASE WHEN (${ctx.RewriteMSTVF(c)}) THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END = 0)\n        RETURN CAST(0 AS BIT);`
+            );
+        }
+    }
+
+    statements.push(`    RETURN CAST(1 AS BIT);`);
+    return statements.join('\n');
+}
+
+function buildFastOrBarrierPredicateExpr(
+    guardExpr: string,
+    inlineFastExpr: string | null,
+    barrierCallExpr: string
+): string {
+    const coldCaseExpr =
+        guardExpr.length > 0
+            ? inlineFastExpr
+                ? `CASE\n            WHEN (${inlineFastExpr}) THEN CAST(0 AS BIT)\n            WHEN (${guardExpr}) THEN ${barrierCallExpr}\n            ELSE CAST(0 AS BIT)\n        END = 1`
+                : `CASE\n            WHEN (${guardExpr}) THEN ${barrierCallExpr}\n            ELSE CAST(0 AS BIT)\n        END = 1`
+            : inlineFastExpr
+                ? `CASE\n            WHEN (${inlineFastExpr}) THEN CAST(0 AS BIT)\n            ELSE ${barrierCallExpr}\n        END = 1`
+                : `${barrierCallExpr} = 1`;
+
+    if (inlineFastExpr) {
+        return `(\n    (${inlineFastExpr})\n    OR ${coldCaseExpr}\n)`;
+    }
+    return `(\n    ${coldCaseExpr}\n)`;
 }
 
 function buildOuterFastOrBarrierBranchExpr(
@@ -537,19 +673,176 @@ function buildOuterFastOrBarrierBranchExpr(
     inlineFastExpr: string | null,
     barrierCallExpr: string
 ): string {
-    const coldCaseExpr =
-        startupGuardExpr.length > 0
-            ? inlineFastExpr
-                ? `CASE\n            WHEN (${inlineFastExpr}) THEN CAST(0 AS BIT)\n            WHEN (${startupGuardExpr}) THEN ${barrierCallExpr}\n            ELSE CAST(0 AS BIT)\n        END = 1`
-                : `CASE\n            WHEN (${startupGuardExpr}) THEN ${barrierCallExpr}\n            ELSE CAST(0 AS BIT)\n        END = 1`
-            : inlineFastExpr
-                ? `CASE\n            WHEN (${inlineFastExpr}) THEN CAST(0 AS BIT)\n            ELSE ${barrierCallExpr}\n        END = 1`
-                : `${barrierCallExpr} = 1`;
+    return `${roleMatchExpr}\nAND ${buildFastOrBarrierPredicateExpr(startupGuardExpr, inlineFastExpr, barrierCallExpr)}`;
+}
 
-    if (inlineFastExpr) {
-        return `${roleMatchExpr}\nAND (\n    (${inlineFastExpr})\n    OR ${coldCaseExpr}\n)`;
+/**
+ * Attempts Strategy 1 wrapper decomposition on a single `EXISTS (SELECT ...)` or `col IN (SELECT ...)`
+ * expression, splitting `0-SELECT` inner disjuncts onto an inline 1-hop fast path and compiling
+ * remaining cold disjuncts into a barrier UDF tree.
+ */
+function tryCompileWrapperFastAndBarrier(
+    ctx: CompileBarrierContext,
+    relationMap: ReadonlyMap<string, EntityInfo>,
+    lineagePrefix: string,
+    expr: string,
+    inlineStartupGuardExpr: string,
+    rootParamTypes: ReadonlyMap<string, string>
+): { readonly InlineFastExpr: string | null; readonly BarrierCallExpr: string } | null {
+    const wrapper = ExtractSQLWrapperExists(expr, SQLSERVER_DIALECT);
+    if (!wrapper) {
+        return null;
     }
-    return `${roleMatchExpr}\nAND (\n    ${coldCaseExpr}\n)`;
+    const split = findDistributableDisjunctiveConjunct(wrapper.Conjuncts);
+    if (!split) {
+        return null;
+    }
+
+    const fastDisjuncts: string[] = [];
+    const coldDisjuncts: string[] = [];
+    for (const d of split.Disjuncts) {
+        if (CountSQLSelectKeywords(d, SQLSERVER_DIALECT) === 0) {
+            fastDisjuncts.push(d);
+        } else {
+            coldDisjuncts.push(d);
+        }
+    }
+    if (coldDisjuncts.length === 0) {
+        return null;
+    }
+
+    const prefixExpr = split.PrefixConjuncts.map(c => `(${c})`).join(' AND ');
+    let inlineFastExpr: string | null = null;
+    if (fastDisjuncts.length > 0) {
+        const fastOr = fastDisjuncts.length === 1 ? fastDisjuncts[0] : fastDisjuncts.map(d => `(${d})`).join(' OR ');
+        const rawFastWrapper = `EXISTS (SELECT 1 FROM ${wrapper.FromJoinSQL} WHERE (${prefixExpr}) AND (${fastOr}))`;
+        inlineFastExpr = ctx.InjectStartupGuard(ctx.RewriteMSTVF(rawFastWrapper), inlineStartupGuardExpr);
+    }
+
+    const coldInnerOr = coldDisjuncts.length === 1 ? coldDisjuncts[0] : coldDisjuncts.map(d => `(${d})`).join(' OR ');
+    const coldWrapperSQL = `EXISTS (SELECT 1 FROM ${wrapper.FromJoinSQL} WHERE (${prefixExpr}) AND (${coldInnerOr}))`;
+    const helper = compileBarrierUDF(
+        ctx,
+        relationMap,
+        lineagePrefix,
+        coldWrapperSQL,
+        1,
+        rootParamTypes,
+        new Map<string, EntityInfo | null>()
+    );
+    return { InlineFastExpr: inlineFastExpr, BarrierCallExpr: helper.RewrittenAtCaller };
+}
+
+/**
+ * Decomposes a top-level `AND` conjunction (e.g. `ConversationDetail` Create/Update/Delete,
+ * `FileEntityRecordLink` Read, `RecordArtifact` Read, `CollectionArtifact` Read/Create/Update) by:
+ * 1. Hoisting `0-SELECT` scalar guards into caller prechecks (`CASE WHEN (<startup> AND (<guards>))`)
+ *    so non-matching rows short-circuit with zero UDF invocation.
+ * 2. Decomposing each heavy `EXISTS` / `IN (SELECT ...)` conjunct recursively into fast-path +
+ *    `_b`/`_l`/`_s` barrier UDFs while leaving compact single-SELECT conjuncts inline.
+ */
+function tryCompileTopLevelAndBranch(
+    ctx: CompileBarrierContext,
+    relationMap: ReadonlyMap<string, EntityInfo>,
+    branchPrefix: string,
+    input: RLSFilteredRoleBranchTransformInput,
+    rawExpr: string,
+    rootParamTypes: ReadonlyMap<string, string>
+): string | null {
+    const andConjuncts = flattenTopLevelAndConjuncts(rawExpr);
+    if (andConjuncts.length < 2) {
+        return null;
+    }
+
+    const scalarGuards: string[] = [];
+    const subqueryConjuncts: string[] = [];
+    for (const c of andConjuncts) {
+        if (CountSQLSelectKeywords(c, SQLSERVER_DIALECT) === 0) {
+            scalarGuards.push(c);
+        } else {
+            subqueryConjuncts.push(c);
+        }
+    }
+    if (subqueryConjuncts.length === 0) {
+        return null;
+    }
+
+    const scalarGuardExpr =
+        scalarGuards.length > 0
+            ? ctx.RewriteMSTVF(scalarGuards.length === 1 ? scalarGuards[0] : scalarGuards.map(g => `(${g})`).join(' AND '))
+            : null;
+    const effectiveCaseGuard =
+        input.StartupGuardExpr.length > 0 && scalarGuardExpr
+            ? `${input.StartupGuardExpr} AND (${scalarGuardExpr})`
+            : scalarGuardExpr
+                ? `(${scalarGuardExpr})`
+                : input.StartupGuardExpr;
+
+    const compiledTerms: string[] = [];
+    let hasInlineSubqueryTerm = false;
+    const helpersBefore = ctx.HelperNames.length;
+
+    for (let idx = 0; idx < subqueryConjuncts.length; idx++) {
+        const conjunct = StripOuterSQLParens(subqueryConjuncts[idx], SQLSERVER_DIALECT);
+        const selects = CountSQLSelectKeywords(conjunct, SQLSERVER_DIALECT);
+        if (selects < MIN_SELECT_COUNT_FOR_BARRIER && conjunct.length <= MAX_INLINE_SINGLE_SUBQUERY_CHARS) {
+            hasInlineSubqueryTerm = true;
+            compiledTerms.push(`(${ctx.InjectStartupGuard(ctx.RewriteMSTVF(conjunct), input.StartupGuardExpr)})`);
+            continue;
+        }
+
+        const termPrefix = subqueryConjuncts.length === 1 ? branchPrefix : `${branchPrefix}_c${idx}`;
+        const wrapperCompiled = tryCompileWrapperFastAndBarrier(
+            ctx,
+            relationMap,
+            termPrefix,
+            conjunct,
+            input.StartupGuardExpr,
+            rootParamTypes
+        );
+        if (wrapperCompiled) {
+            if (wrapperCompiled.InlineFastExpr) {
+                hasInlineSubqueryTerm = true;
+            }
+            compiledTerms.push(
+                buildFastOrBarrierPredicateExpr(
+                    effectiveCaseGuard,
+                    wrapperCompiled.InlineFastExpr,
+                    wrapperCompiled.BarrierCallExpr
+                )
+            );
+            continue;
+        }
+
+        const helper = compileBarrierUDF(
+            ctx,
+            relationMap,
+            termPrefix,
+            conjunct,
+            1,
+            rootParamTypes,
+            new Map<string, EntityInfo | null>()
+        );
+        compiledTerms.push(buildFastOrBarrierPredicateExpr(effectiveCaseGuard, null, helper.RewrittenAtCaller));
+    }
+
+    if (ctx.HelperNames.length === helpersBefore) {
+        return null;
+    }
+
+    const parts: string[] = [input.RoleMatchExpr];
+    const emitOuterScalarGuard =
+        scalarGuardExpr !== null &&
+        (hasInlineSubqueryTerm || scalarGuardExpr.length <= MAX_DUPLICATED_SCALAR_GUARD_CHARS);
+    if (emitOuterScalarGuard && scalarGuardExpr) {
+        parts.push(`AND (${scalarGuardExpr})`);
+    }
+    if (compiledTerms.length === 1) {
+        parts.push(`AND ${compiledTerms[0]}`);
+    } else {
+        parts.push(`AND (\n    ${compiledTerms.join('\n    AND ')}\n)`);
+    }
+    return parts.join('\n');
 }
 
 /**
@@ -605,57 +898,61 @@ export function BuildSQLServerCompiledBranchWithBarriers(
 
     // Strategy 1: Parent-relation EXISTS / `IN (SELECT ...)` wrapper (e.g. ConversationDetail -> Conversation,
     // ArtifactVersion -> Artifact, ConversationDetailArtifact -> ConversationDetail -> Conversation).
-    const wrapper = ExtractSQLWrapperExists(rawExpr, SQLSERVER_DIALECT);
-    if (wrapper) {
-        const split = findDistributableDisjunctiveConjunct(wrapper.Conjuncts);
-        if (split) {
-            const fastDisjuncts: string[] = [];
-            const coldDisjuncts: string[] = [];
-            for (const d of split.Disjuncts) {
-                if (CountSQLSelectKeywords(d, SQLSERVER_DIALECT) === 0) {
-                    fastDisjuncts.push(d);
-                } else {
-                    coldDisjuncts.push(d);
-                }
-            }
+    const wrapperCompiled = tryCompileWrapperFastAndBarrier(
+        ctx,
+        relationMap,
+        branchPrefix,
+        rawExpr,
+        input.StartupGuardExpr,
+        rootParamTypes
+    );
+    if (wrapperCompiled) {
+        return {
+            BranchExpr: buildOuterFastOrBarrierBranchExpr(
+                input.RoleMatchExpr,
+                input.StartupGuardExpr,
+                wrapperCompiled.InlineFastExpr,
+                wrapperCompiled.BarrierCallExpr
+            ),
+            HelperDefinitions: ctx.HelperDefs,
+            HelperNames: ctx.HelperNames,
+        };
+    }
 
-            if (coldDisjuncts.length > 0) {
-                const prefixExpr = split.PrefixConjuncts.map(c => `(${c})`).join(' AND ');
-                let inlineFastExpr: string | null = null;
-                if (fastDisjuncts.length > 0) {
-                    const fastOr = fastDisjuncts.length === 1 ? fastDisjuncts[0] : fastDisjuncts.map(d => `(${d})`).join(' OR ');
-                    const rawFastWrapper = `EXISTS (SELECT 1 FROM ${wrapper.FromJoinSQL} WHERE (${prefixExpr}) AND (${fastOr}))`;
-                    inlineFastExpr = options.InjectStartupGuard(options.RewriteMSTVF(rawFastWrapper), input.StartupGuardExpr);
-                }
-
-                const coldInnerOr = coldDisjuncts.length === 1 ? coldDisjuncts[0] : coldDisjuncts.map(d => `(${d})`).join(' OR ');
-                const coldWrapperSQL = `EXISTS (SELECT 1 FROM ${wrapper.FromJoinSQL} WHERE (${prefixExpr}) AND (${coldInnerOr}))`;
-                const helper = compileBarrierUDF(
-                    ctx,
-                    relationMap,
-                    branchPrefix,
-                    coldWrapperSQL,
-                    1,
-                    rootParamTypes,
-                    new Map<string, EntityInfo | null>()
+    // Strategy 2: Top-level OR disjuncts (e.g. Conversation, Artifact, File, Comment, FieldSuggestion).
+    // When there is only 1 top-level OR branch, first attempt Strategy 3 (top-level AND conjunction
+    // decomposition) so scalar guards hoist cleanly and heavy EXISTS/IN conjuncts decompose recursively.
+    const topDisjuncts = SplitTopLevelSQLByKeyword(rawExpr, 'OR', SQLSERVER_DIALECT);
+    if (topDisjuncts.length === 1) {
+        const andBranchExpr = tryCompileTopLevelAndBranch(
+            ctx,
+            relationMap,
+            branchPrefix,
+            input,
+            rawExpr,
+            rootParamTypes
+        );
+        if (andBranchExpr) {
+            return {
+                BranchExpr: andBranchExpr,
+                HelperDefinitions: ctx.HelperDefs,
+                HelperNames: ctx.HelperNames,
+            };
+        }
+        if (ctx.HelperNames.length === 0) {
+            const andParts = flattenTopLevelAndConjuncts(rawExpr);
+            const allSubqueriesCompact =
+                andParts.length >= 2 &&
+                andParts.every(
+                    c =>
+                        CountSQLSelectKeywords(c, SQLSERVER_DIALECT) < MIN_SELECT_COUNT_FOR_BARRIER &&
+                        c.length <= MAX_INLINE_SINGLE_SUBQUERY_CHARS
                 );
-
-                return {
-                    BranchExpr: buildOuterFastOrBarrierBranchExpr(
-                        input.RoleMatchExpr,
-                        input.StartupGuardExpr,
-                        inlineFastExpr,
-                        helper.RewrittenAtCaller
-                    ),
-                    HelperDefinitions: ctx.HelperDefs,
-                    HelperNames: ctx.HelperNames,
-                };
+            if (allSubqueriesCompact) {
+                return { BranchExpr: null, HelperDefinitions: [], HelperNames: [] };
             }
         }
     }
-
-    // Strategy 2: Top-level OR disjuncts (e.g. Conversation, Artifact, File, Comment, FieldSuggestion, RecordArtifact).
-    const topDisjuncts = SplitTopLevelSQLByKeyword(rawExpr, 'OR', SQLSERVER_DIALECT);
     const fastTop: string[] = [];
     const coldTop: string[] = [];
     for (const d of topDisjuncts) {
