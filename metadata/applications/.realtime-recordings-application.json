@@ -4,7 +4,7 @@
     "Description": "Review and replay recorded realtime sessions — listen to the captured audio alongside its time-aligned, clickable transcript.",
     "Icon": "fa-solid fa-circle-play",
     "DefaultForNewUser": false,
-    "DefaultSequence": 1020,
+    "DefaultSequence": 220,
     "Color": "#8b5cf6",
     "DefaultNavItems": [
       {

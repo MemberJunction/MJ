@@ -241,7 +241,7 @@ function toStringRecord(params: JSONObject | undefined): Record<string, string> 
 /**
  * Reusable Two-Level `Cards` realtime channel client plugin (Descriptor v2).
  *
- * - Default scoping: `DisplayPolicy: 'on-demand'`, `DefaultAvailability: 'opt-in'`, `MaxExposure: 'state'`.
+ * - Default scoping: `DisplayPolicy: 'on-demand'`, `DefaultAvailability: 'all-sessions'`, `MaxExposure: 'state'`.
  * - Hosts like Notetaker Studio opt in with `HostDisplayPolicy: 'open-on-start'` and `Channels.Only: ['Cards']`.
  * - Enforces `InvokableBy: 'user'` on user-only verbs (`PinCard`, `OpenCard`, `ThumbsUp`, `ThumbsDown`,
  *   `ExecuteProposedAction`) so the realtime model can never self-pin, self-upvote, or self-click actions.
@@ -363,7 +363,7 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
                 { Name: 'proposed_action_triggered', Description: 'The user clicked a card proposed action.' },
             ],
             DisplayPolicy: 'on-demand',
-            DefaultAvailability: 'opt-in',
+            DefaultAvailability: 'all-sessions',
             MaxExposure: 'state',
             MultiInstance: false,
         };
@@ -843,7 +843,12 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
                 NativeToolName: `${CARDS_TOOL_NAME_PREFIX}ShowCard`,
                 Description:
                     'Create and display a live assistance card (Level 1 structured fields by default, or Level 2 sanitized HTML). ' +
-                    'Pass dedupeKey to update an existing card in place instead of creating duplicates.',
+                    'Pass dedupeKey to update an existing card in place instead of creating duplicates. ' +
+                    'For Level 2 HTML cards (format="html"), use built-in themed utility classes (.mj-card-banner, .mj-card-grid, ' +
+                    '.mj-card-metric, .mj-card-metric-label, .mj-card-metric-value, .mj-card-pills, .mj-card-pill, .mj-card-badge, ' +
+                    '.mj-card-bar, .mj-card-bar-fill, .mj-card-divider, .mj-card-shimmer, .mj-card-pulse), inline styles using ' +
+                    'var(--mj-*) design tokens (including color-mix(in srgb, ...), linear-gradient()/radial-gradient(), repeat()/minmax(), ' +
+                    'and tokenized box-shadow — never raw hex/rgb), and safe inline <svg> visuals with var(--mj-*)/currentColor/none fills.',
                 ParametersSchema: {
                     type: 'object',
                     properties: {
@@ -885,7 +890,11 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
                             required: ['appNameOrId', 'label'],
                         },
                         proposedActions: { type: 'array', items: { type: 'object' } },
-                        html: { type: 'string', description: 'Sanitized Level 2 HTML body using --mj-* CSS tokens only.' },
+                        html: {
+                            type: 'string',
+                            description:
+                                'Sanitized Level 2 HTML body using .mj-card-* utilities, --mj-* CSS tokens (var(--mj-*), color-mix, linear/radial-gradient), and safe inline <svg> visuals.',
+                        },
                         reason: { type: 'string', description: 'Brief explanation of why this card surfaced.' },
                         speakerContext: { type: 'string', enum: ['user', 'remote', 'call'] },
                         sourceAgentName: { type: 'string' },

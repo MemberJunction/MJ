@@ -1,5 +1,5 @@
 import { CompositeKey, EntityInfo, IMetadataProvider, LogError, Metadata, RunView, type RunViewParameters, type RunViewParameterScalar, RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
-import { BaseSingleton, GetGlobalObjectStore, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, GetGlobalObjectStore, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, RegisterClass, UserScopedCacheKey, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 
 /**
  * Discrete permission actions supported on an `MJ: Artifacts` record.
@@ -437,9 +437,40 @@ export class ParentArtifactPermissionDelegate extends BaseArtifactPermissionDele
  * Also dispatches real-time permission change notifications so active Yjs WebSocket rooms
  * immediately disconnect or downgrade sockets when access is revoked mid-session.
  */
+/**
+ * Request-scoped memoization provider hook. Server runtimes (such as `MJServer`) wire this to an
+ * `AsyncLocalStorage`-backed per-provider `Map` so repeated permission checks within one HTTP
+ * request reuse results without introducing any cross-request staleness window.
+ */
+export type ArtifactPermissionRequestMemoProvider = (
+    provider: IMetadataProvider
+) => Map<string, ResolvedArtifactPermissions> | undefined;
+
 export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEngine> {
     private readonly _delegatesByEntityKey = new Map<string, IArtifactPermissionDelegate>();
     private readonly _changeListeners = new Set<ArtifactPermissionChangeListener>();
+    private _requestMemoProvider: ArtifactPermissionRequestMemoProvider | null = null;
+    private _inFlightPermissionMemo = new WeakMap<
+        IMetadataProvider,
+        Map<string, Promise<ResolvedArtifactPermissions>>
+    >();
+    private readonly _activeRequestMemoClearHooks = new Set<() => void>();
+
+    /**
+     * Registers a host-provided request-scoped memo getter (e.g. `MJServer`'s `AsyncLocalStorage`
+     * request context) so repeated `ResolvePermissions` calls within one HTTP request share results
+     * safely with zero cross-request staleness.
+     */
+    public SetRequestMemoProvider(
+        provider: ArtifactPermissionRequestMemoProvider | null,
+        clearActiveMemo?: () => void
+    ): void {
+        this._requestMemoProvider = provider;
+        this._activeRequestMemoClearHooks.clear();
+        if (clearActiveMemo) {
+            this._activeRequestMemoClearHooks.add(clearActiveMemo);
+        }
+    }
 
     protected constructor() {
         super();
@@ -561,6 +592,15 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         TargetUserID?: string;
         ChangedByUserID?: string;
     }): Promise<void> {
+        // Immediately invalidate all in-flight and active request-scoped memoized permissions so revocations/downgrades take effect synchronously.
+        this._inFlightPermissionMemo = new WeakMap();
+        for (const clearHook of this._activeRequestMemoClearHooks) {
+            try {
+                clearHook();
+            } catch {
+                // Ignore clear hook failures
+            }
+        }
         for (const listener of this._changeListeners) {
             try {
                 await listener(event);
@@ -690,6 +730,12 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
         const visited = new Set<string>(visitedArtifactIds ?? []);
         const normUserId = NormalizeUUID(user.ID ?? '');
         const activeMemo = memo ?? new Map<string, Promise<ResolvedArtifactPermissions>>();
+        // Strictly user-keyed request-scoped memo + in-flight coalescing (root depth, no visited exclusions or strict-throw override).
+        const userCacheKey = depth === 0 && !strictThrowOnQueryError && visited.size === 0
+            ? UserScopedCacheKey(user.ID, 'artifact-perm')
+            : null;
+        const requestMemo = userCacheKey ? this._requestMemoProvider?.(activeProvider) : undefined;
+        const providerInFlight = userCacheKey ? this._inFlightPermissionMemo.get(activeProvider) : undefined;
 
         const memoHits: Array<{ rawId: string; promise: Promise<ResolvedArtifactPermissions> }> = [];
         const toFetchByNorm = new Map<string, { normId: string; id: string; rawKeys: string[] }>();
@@ -716,6 +762,19 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                     memoHits.push({ rawId, promise: cachedPromise });
                     continue;
                 }
+                if (userCacheKey) {
+                    const scopedKey = `${userCacheKey}::${normId}`;
+                    const requestHit = requestMemo?.get(scopedKey);
+                    if (requestHit) {
+                        results.set(rawId, requestHit);
+                        continue;
+                    }
+                    const inFlightHit = providerInFlight?.get(scopedKey);
+                    if (inFlightHit) {
+                        memoHits.push({ rawId, promise: inFlightHit });
+                        continue;
+                    }
+                }
             }
             let entry = toFetchByNorm.get(normId);
             if (!entry) {
@@ -727,7 +786,12 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
 
         const toFetch = Array.from(toFetchByNorm.values());
         if (toFetch.length > 0) {
-            const resolvedByNorm = await this.resolveBatchInternal(
+            let targetInFlight = providerInFlight;
+            if (userCacheKey && !targetInFlight) {
+                targetInFlight = new Map();
+                this._inFlightPermissionMemo.set(activeProvider, targetInFlight);
+            }
+            const batchPromise = this.resolveBatchInternal(
                 activeProvider,
                 toFetch,
                 user,
@@ -736,6 +800,27 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 activeMemo,
                 strictThrowOnQueryError
             );
+            if (userCacheKey && targetInFlight) {
+                for (const item of toFetch) {
+                    const scopedKey = `${userCacheKey}::${item.normId}`;
+                    const itemPromise = batchPromise.then(
+                        (resolvedByNorm) =>
+                            resolvedByNorm.get(item.normId) ??
+                            this.buildDenied(item.id, `Artifact '${item.id}' was not found.`),
+                    );
+                    targetInFlight.set(scopedKey, itemPromise);
+                }
+            }
+            let resolvedByNorm: Map<string, ResolvedArtifactPermissions>;
+            try {
+                resolvedByNorm = await batchPromise;
+            } finally {
+                if (userCacheKey && targetInFlight) {
+                    for (const item of toFetch) {
+                        targetInFlight.delete(`${userCacheKey}::${item.normId}`);
+                    }
+                }
+            }
             for (const item of toFetch) {
                 const resolved =
                     resolvedByNorm.get(item.normId) ??
@@ -745,6 +830,9 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                 }
                 if (!strictThrowOnQueryError) {
                     activeMemo.set(`${item.normId}::${normUserId}`, Promise.resolve(resolved));
+                    if (userCacheKey && requestMemo) {
+                        requestMemo.set(`${userCacheKey}::${item.normId}`, resolved);
+                    }
                 }
             }
         }

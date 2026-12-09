@@ -34,6 +34,7 @@ import {
     ProviderBase,
     EntitySaveOptions,
     EntityDeleteOptions,
+    IsDatestampsOnlyReturnMode,
     EntityPermissionType,
     ExecuteSQLOptions,
     ILocalStorageProvider,
@@ -3551,14 +3552,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected ResolveSaveReturnContext(
         entity: BaseEntity,
         options?: EntitySaveOptions,
+        isNewRecord?: boolean,
     ): SaveReturnContext {
+        const isCreate = isNewRecord ?? !entity.IsSaved;
         const spReturnMode = entity.EntityInfo.SaveReturnMode ?? 'full';
         const effectiveReturnMode = options?.SaveReturnMode ?? spReturnMode;
-        const spReturnsDatestampsOnly = spReturnMode === 'datestamps_only';
-        const needsDatestampProjection = !spReturnsDatestampsOnly && effectiveReturnMode === 'datestamps_only';
+        const spReturnsDatestampsOnly = IsDatestampsOnlyReturnMode(spReturnMode, isCreate);
+        const effectiveReturnsDatestampsOnly = IsDatestampsOnlyReturnMode(effectiveReturnMode, isCreate);
+        const needsDatestampProjection = !spReturnsDatestampsOnly && effectiveReturnsDatestampsOnly;
         const datestampSelectColumnsSQL = this.GetDatestampSelectColumnsSQL(entity.EntityInfo);
         const routineSelectColumnsSQL = needsDatestampProjection ? datestampSelectColumnsSQL : '*';
-        const finalSelectColumnsSQL = effectiveReturnMode === 'datestamps_only' ? datestampSelectColumnsSQL : '*';
+        const finalSelectColumnsSQL = effectiveReturnsDatestampsOnly ? datestampSelectColumnsSQL : '*';
         return {
             spReturnMode,
             effectiveReturnMode,
@@ -3756,7 +3760,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         //    SQL logging / migration replay never gets polluted with runtime datestamp projection wrappers).
         //    When `returnContext.needsDatestampProjection` is true, `ProjectSaveCallToDatestamps`
         //    projects the executed result down to `datestampSelectColumnsSQL`.
-        const returnContext = this.ResolveSaveReturnContext(entity, options);
+        const returnContext = this.ResolveSaveReturnContext(entity, options, !isUpdate);
         const unprojectedSaveSQL = this.WrapSaveCallForResult(binding, entity, spName, undefined, {
             ...returnContext,
             effectiveReturnMode: returnContext.spReturnMode,
@@ -5303,7 +5307,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Includes connection string, entity/view identity, filter, orderBy, fields, resultType,
      * pagination/keyset cursor, aggregates, and effective user role/row-filter security context.
      */
-    protected buildSingleFlightRunViewKey(params: RunViewParams, contextUser?: UserInfo): string | null {
+    protected buildSingleFlightRunViewKey(
+        params: RunViewParams,
+        contextUser?: UserInfo,
+        rlsClauseOut?: { value?: string },
+    ): string | null {
         try {
             const user = contextUser ?? this.CurrentUser;
             if (!user) {
@@ -5323,6 +5331,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const rlsClause = entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function'
                 ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '')
                 : `user:${user.ID ?? ''}`;
+            if (rlsClauseOut && entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {
+                rlsClauseOut.value = rlsClause;
+            }
             const roleKey = user.UserRoles && user.UserRoles.length > 0
                 ? user.UserRoles.map(r => (r.RoleID ?? '').trim().toLowerCase()).sort().join(',')
                 : `user:${user.ID ?? ''}`;
@@ -5423,8 +5434,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                   ) as UserInfo)
                 : contextUser;
 
+        const precomputedRls: { value?: string } = {};
         const singleFlightKey = this.canCoalesceRunViewInFlight(params, countExecutor)
-            ? this.buildSingleFlightRunViewKey(params, effectiveContextUser)
+            ? this.buildSingleFlightRunViewKey(params, effectiveContextUser, precomputedRls)
             : null;
 
         if (singleFlightKey) {
@@ -5443,7 +5455,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 hasJoiners: false,
             };
 
-            const executionPromise = this.executeRunViewCore<unknown>(params, effectiveContextUser, countExecutor)
+            const executionPromise = this.executeRunViewCore<unknown>(params, effectiveContextUser, countExecutor, precomputedRls.value)
                 .finally(() => {
                     if (GenericDatabaseProvider._inFlightRunViews.get(singleFlightKey) === entry) {
                         GenericDatabaseProvider._inFlightRunViews.delete(singleFlightKey);
@@ -5458,13 +5470,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 : (result as RunViewResult<T>);
         }
 
-        return this.executeRunViewCore<T>(params, effectiveContextUser, countExecutor);
+        return this.executeRunViewCore<T>(params, effectiveContextUser, countExecutor, precomputedRls.value);
     }
 
     private async executeRunViewCore<T = unknown>(
         params: RunViewParams,
         contextUser?: UserInfo,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
+        precomputedUnboundRlsClause?: string,
     ): Promise<RunViewResult<T>> {
         if (params?.Aggregates?.length) {
             LogStatus(`[GenericDatabaseProvider] InternalRunView received aggregates: entityName=${params.EntityName}, viewID=${params.ViewID}, viewName=${params.ViewName}, aggregateCount=${params.Aggregates.length}`);
@@ -5818,14 +5831,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const rlsBinder = countExecutor || logsViewRun
                 ? null
                 : this.CreateRowFilterParameterBinder(queryParameters.length);
-            const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
-                user,
-                EntityPermissionType.Read,
-                '',
-                rlsBinder ?? undefined,
-                undefined,
-                skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
-            );
+            const rawRlsWhereClause =
+                precomputedUnboundRlsClause === '' || (!rlsBinder && !skipAppLayerRoleRLS && precomputedUnboundRlsClause !== undefined)
+                    ? precomputedUnboundRlsClause
+                    : entityInfo.GetEffectiveRowFilterWhereClause(
+                        user,
+                        EntityPermissionType.Read,
+                        '',
+                        rlsBinder ?? undefined,
+                        undefined,
+                        skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
+                    );
             const rlsWhereClause = rawRlsWhereClause
                 ? this.RewriteRLSClauseForTargetRelation(
                     rawRlsWhereClause,
@@ -12606,12 +12622,27 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * item runs no SQL and fails the dataset. An item whose ItemFilter is exactly `1=0` runs no SQL
      * either: it returns an empty, successful result.
      */
+    protected override supportsNativeDatasetItemDelta(): boolean {
+        return true;
+    }
+
+    public override async GetDatasetItemsByCode(
+        datasetName: string,
+        itemCodes: string[],
+        itemFilters?: DatasetItemFilterType[],
+        contextUser?: UserInfo,
+        providerToUse?: IMetadataProvider,
+    ): Promise<DatasetResultType> {
+        return this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse, false, itemCodes);
+    }
+
     public async GetDatasetByName(
         datasetName: string,
         itemFilters?: DatasetItemFilterType[],
         contextUser?: UserInfo,
         providerToUse?: IMetadataProvider,
         forceRefresh?: boolean,
+        itemCodes?: string[],
     ): Promise<DatasetResultType> {
         const provider = (providerToUse ?? this) as GenericDatabaseProvider;
         const schema = provider.MJCoreSchemaName;
@@ -12628,7 +12659,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             `WHERE d.${provider.QuoteIdentifier('Name')} = ${provider.BuildParameterPlaceholder(0)}`;
 
         const readOptions: ExecuteSQLOptions = { ignoreAmbientTransaction: this.datasetReadsOnPool(datasetName) };
-        const items = await provider.ExecuteSQL<Record<string, unknown>>(sSQL, [datasetName], readOptions, contextUser);
+        let items = await provider.ExecuteSQL<Record<string, unknown>>(sSQL, [datasetName], readOptions, contextUser);
 
         if (!items || items.length === 0) {
             return {
@@ -12639,6 +12670,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 LatestUpdateDate: new Date(0),
                 Results: [],
             };
+        }
+
+        if (itemCodes && itemCodes.length > 0) {
+            const wantedCodes = new Set(itemCodes.map((c) => c.trim().toLowerCase()).filter((c) => c.length > 0));
+            const datasetIDForEmpty = String(items[0]['DatasetID'] ?? '');
+            items = items.filter((item) => wantedCodes.has(String(item['Code'] ?? '').trim().toLowerCase()));
+            if (items.length === 0) {
+                return {
+                    DatasetID: datasetIDForEmpty,
+                    DatasetName: datasetName,
+                    Success: true,
+                    Status: 'Success',
+                    LatestUpdateDate: new Date(0),
+                    Results: [],
+                };
+            }
         }
 
         // Phase 1: Check LocalCacheManager for each item, build SQL only for cache misses

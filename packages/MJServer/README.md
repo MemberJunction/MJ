@@ -677,15 +677,15 @@ The server includes resolvers for the following domains:
 
 | Resolver | Operations |
 |----------|------------|
-| `EntityResolver` | CRUD operations for all entities |
-| `RunViewResolver` | RunView by ID, name, or dynamic entity. All four input types (`RunViewByIDInput`, `RunViewByNameInput`, `RunDynamicViewInput`, `RunViewGenericInput`) expose an optional `AfterKey: CompositeKeyInputType` for keyset (seek) pagination — see [KEYSET_PAGINATION_GUIDE.md](../../guides/KEYSET_PAGINATION_GUIDE.md). |
+| `EntityResolver` | Generic single-record lookup (`GetEntityRecord(EntityName, PrimaryKey)`) and schema-filtered entity metadata (`EntitiesBySchemas`). Per-entity mutations (`Create*` / `Update*` / `Delete*`) remain on generated resolvers; legacy per-entity read queries (`All<E>s`, `Find<E>ByID`, `Run<E>View*`) are no longer emitted — use `RunView*` / `RunViews` / `GetEntityRecord`. |
+| `RunViewResolver` | RunView by ID, name, or dynamic entity (`RunViewByID`, `RunViewByName`, `RunDynamicView`, `RunViews`, `RunViewsWithCacheCheck`). Supports opt-in compact columnar wire encoding (`WireFormat: "columnar"` → `Columns`, `PrimaryKeyColumnIndices`, `RowsJSON`) alongside legacy `Results` (`Data: JSONstring`), plus optional `AfterKey: CompositeKeyInputType` for keyset pagination — see [KEYSET_PAGINATION_GUIDE.md](../../guides/KEYSET_PAGINATION_GUIDE.md). |
 | `RunAIPromptResolver` | Execute AI prompts, simple prompts, text embeddings |
 | `RunAIAgentResolver` | Execute AI agents with session and streaming support |
 | `ActionResolver` | Execute MJ Actions |
 | `QueryResolver` | Execute and create saved queries |
 | `AdhocQueryResolver` | Execute ad-hoc SQL queries (SELECT/WITH only, read-only connection) |
 | `ReportResolver` | Run and manage reports |
-| `DatasetResolver` | Dataset operations |
+| `DatasetResolver` | Dataset operations (`GetDatasetByName`, `GetDatasetItemsByCode` for warm-stale item delta sync, `GetDatasetStatusByName`, `GetMultipleDatasetStatusByName`) |
 | `UserViewResolver` | User view management |
 | `UserResolver` | User profile operations |
 | `UserImpersonationResolver` | Authorization-gated temporary user impersonation (`MJCanImpersonateUsers`, `MJListImpersonatableUsers`, `MJStartUserImpersonation`, `MJEndUserImpersonation`) — see [User Impersonation](#user-impersonation) and [USER_IMPERSONATION_GUIDE.md](../../guides/USER_IMPERSONATION_GUIDE.md) |
@@ -721,6 +721,16 @@ mutation {
 # Both operations execute within the same provider's transaction scope.
 # Success: both committed together. Error: both rolled back.
 ```
+
+### Performance, Compression, Server-Timing & Telemetry Broadcast Exclusions
+
+- **Negotiated Brotli (`br`) + gzip + HTTP `ETag` / `304`**: `CreateCompressionAndEtagMiddleware()` serves Brotli (quality 4, with gzip-6 fallback) for JSON/text responses ≥ 1 KB, caches pre-compressed `Buffer`s in a 32 MB bounded LRU keyed by content hash, emits weak `ETag` headers with `If-None-Match` → `304 Not Modified` short-circuiting on 200 JSON responses, and passes SSE (`text/event-stream`) and binary streams through untouched.
+- **`Server-Timing` Response Header**: Every HTTP request runs inside `RunWithServerTiming` (`AsyncLocalStorage`), exposing `Server-Timing` (`auth`, `rls`, `sql`, `serialize`, `total`) via CORS `exposedHeaders` and providing strictly user-keyed per-request memoization for `ArtifactPermissionEngine`.
+- **Root-Only Directive Wrapping**: `ApplyBuiltInDirectivesTransformer` scopes default authentication checks to `MapperKind.ROOT_FIELD` and only wraps non-root `@ObjectType()` fields explicitly annotated with `@RequireSystemUser`, avoiding thousands of per-column resolver closures.
+- **Default Telemetry `broadcast.excludedEntities` & Downstream Extensibility**:
+  - `cacheSettings.broadcast.excludedEntities` defaults to `DEFAULT_BROADCAST_EXCLUDED_ENTITIES` (`MJ: Audit Logs`, `MJ: Record Changes`, `MJ: Error Logs`, `MJ: User Record Logs`, `MJ: AI Agent Run Steps`, `MJ: AI Prompt Runs`, `MJ: Work Queue Messages`, `MJ: Work Queue Deliveries`) to prevent high-churn telemetry writes from flooding Redis Pub/Sub or evicting the browser catch-up ring buffer.
+  - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
+  - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
 ### WebSocket Subscriptions
 

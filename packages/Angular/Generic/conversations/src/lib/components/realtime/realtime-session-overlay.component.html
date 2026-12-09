@@ -361,6 +361,21 @@
   </div>
 }
 
+<!-- SESSION REVIEW Cards pane body: the reviewed session's saved Cards channel items, rendered READ-ONLY. -->
+<ng-template #reviewCardsTpl>
+  @if (ReviewCardsEngine; as cardsEngine) {
+    <div class="review-docs-host">
+      <mj-realtime-cards-surface
+        [Engine]="cardsEngine"
+        [AgentName]="AgentName"
+        [ReadOnly]="true"
+        (EntityLinkClicked)="OnReviewCardEntityLink($event)"
+        (AppLinkClicked)="OnReviewCardAppLink($event)">
+      </mj-realtime-cards-surface>
+    </div>
+  }
+</ng-template>
+
 <!-- SESSION REVIEW Docs workspace pane body: the reviewed session's saved ArtifactWorkspace
      tabs (Docs, Spreadsheets, Slide Decks), rendered READ-ONLY so reviewers see the exact tabbed
      workspace from the past session rather than only the flat Activity list. -->

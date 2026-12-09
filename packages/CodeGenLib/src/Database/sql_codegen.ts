@@ -1,4 +1,4 @@
-import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IsValidSQLIdentifier, Metadata, UserInfo, ShouldJoinRecordGeoCodes, HasNativeLatLngFields, NativeLatitudeField, NativeLongitudeField, ListEmbeddedGeoSpecs } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, Metadata, UserInfo, ShouldJoinRecordGeoCodes, HasNativeLatLngFields, NativeLatitudeField, NativeLongitudeField, ListEmbeddedGeoSpecs } from '@memberjunction/core';
 import { logError, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner, FailSpinner } from '../Misc/status_logging';
 import * as fs from 'fs';
 import path from 'path';
@@ -3043,7 +3043,8 @@ export class SQLCodeGenBase {
             return false;
         }
         const selectsFromBaseView = def.toLowerCase().includes(`[${entity.BaseView.toLowerCase()}]`);
-        if (entity.SaveReturnMode === 'datestamps_only') {
+        const isCreateRoutine = lowerRoutine === createSpName;
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreateRoutine)) {
             return selectsFromBaseView;
         }
         return !selectsFromBaseView;

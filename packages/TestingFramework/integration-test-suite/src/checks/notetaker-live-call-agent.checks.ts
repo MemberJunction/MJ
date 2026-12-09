@@ -227,7 +227,7 @@ async function checkNarrowingAndReadOnlyPolicy(ctx: IntegrationCheckContext): Pr
 
     const scope = ResolveRealtimeChannelScope({
         Candidates: [
-            { Key: CARDS_CHANNEL_KEY, DefaultAvailability: 'opt-in', DisplayPolicy: 'on-demand', MaxExposure: 'state', Registry: 'active', HostDeclared: true },
+            { Key: CARDS_CHANNEL_KEY, DefaultAvailability: 'all-sessions', DisplayPolicy: 'on-demand', MaxExposure: 'state', Registry: 'active', HostDeclared: true },
             { Key: 'Whiteboard', DefaultAvailability: 'all-sessions', DisplayPolicy: 'on-demand', MaxExposure: 'state', Registry: 'active' },
         ],
         HostNarrowing: { Only: [CARDS_CHANNEL_KEY], Exclude: ['Whiteboard'] },

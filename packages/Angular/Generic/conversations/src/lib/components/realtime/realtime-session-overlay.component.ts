@@ -3,6 +3,8 @@ import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
 import type { RealtimeOutputMode } from '@memberjunction/ai';
 import type {
+  RealtimeCardAppLink,
+  RealtimeCardEntityLink,
   RealtimeOpenAppEvent,
   RealtimeOpenEntityRecordEvent,
   RealtimeOpenUrlEvent,
@@ -59,14 +61,17 @@ import {
 import { RealtimeAudioVisualFrame, RealtimeAudioVisualSmoother, RealtimeDirection } from './realtime-audio-visuals';
 import { RealtimeChannelTabRegistration, ShouldRemoveReviewChannelTab } from './realtime-surface-tabs.model';
 import { ChannelTabSortOrder, ShouldRegisterChannelTabUpFront } from './realtime-surface-tab-style';
-import { BaseRealtimeChannelClient } from '@memberjunction/realtime-runtime';
+import { BaseRealtimeChannelClient, CardsChannelStateEngine } from '@memberjunction/realtime-runtime';
 import { SafeJSONParse } from '@memberjunction/global';
 import { RealtimeWhiteboardBoardComponent, WhiteboardState } from '@memberjunction/ng-whiteboard';
 import { ArtifactWorkspaceEngine } from './artifact-workspace/artifact-workspace-engine';
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './artifact-workspace/realtime-artifact-workspace-surface.component';
 import { IsComponentArtifactDescriptor, type ArtifactWorkspaceOpenPayload } from './artifact-workspace/artifact-workspace-types';
 import { RealtimeCardsChannel } from './cards/realtime-cards-channel';
-import type { RealtimeCardsWorkingState } from './cards/realtime-cards-surface.component';
+import {
+  RealtimeCardsSurfaceComponent,
+  type RealtimeCardsWorkingState,
+} from './cards/realtime-cards-surface.component';
 import { IsAllowedExternalMediaUrl, MediaChannelState } from './media/media-channel-state';
 import { RealtimeMediaSurfaceComponent } from './media/realtime-media-surface.component';
 import {
@@ -214,6 +219,7 @@ export interface RealtimeAvatarCaption {
     SharePanelDirective,
     RealtimeWhiteboardBoardComponent,
     RealtimeArtifactWorkspaceSurfaceComponent,
+    RealtimeCardsSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RemoteBrowserSurfaceComponent,
     MJStorageMediaPlayerComponent,
@@ -640,6 +646,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
+   * The reviewed session's rehydrated Cards channel state, when it saved valid Cards items —
+   * rendered read-only by the review Cards tab. Null = no tab.
+   */
+  public ReviewCardsEngine: CardsChannelStateEngine | null = null;
+
+  /**
    * The reviewed session's rehydrated Docs workspace (`ArtifactWorkspace` state or deduplicated
    * non-component artifacts) — rendered read-only by the review Docs tab. Null = no tab.
    */
@@ -851,6 +863,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   private prevActive = false;
 
   /** Template hosting the read-only review Docs (`ArtifactWorkspace`) surface. */
+  @ViewChild('reviewCardsTpl') private reviewCardsTpl?: TemplateRef<unknown>;
   @ViewChild('reviewDocsTpl') private reviewDocsTpl?: TemplateRef<unknown>;
 
   /** Template hosting the read-only review Media surface. */
@@ -964,6 +977,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   private subs: Subscription[] = [];
   private readonly cardsChannelSubs = new Map<RealtimeCardsChannel, Subscription>();
+  private inFlightClientTools: readonly string[] = [];
   private thinkingStartedAtMs: number | null = null;
 
   constructor() {
@@ -1006,6 +1020,14 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       // Why the call shows no avatar its agent asked for: once per call, after it connects.
       this.realtime.AvatarNotice$.subscribe(notice => this.onAvatarNotice(notice))
     );
+    if (this.realtime.InFlightClientTools$) {
+      this.subs.push(
+        this.realtime.InFlightClientTools$.subscribe(tools => {
+          this.inFlightClientTools = tools;
+          this.pushCardsWorkingState();
+        })
+      );
+    }
   }
 
   /** The runtime's notice for this call (`null` when none). */
@@ -2288,7 +2310,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     }
     const running = this.State.Cards.filter((c) => !c.Done && c.Kind !== 'narration');
     const isThinking = this.currentConnectionState === 'thinking';
-    if (!isThinking && running.length === 0) {
+    const hasInFlightClientTools = this.inFlightClientTools.length > 0;
+    if (!isThinking && running.length === 0 && !hasInFlightClientTools) {
       this.thinkingStartedAtMs = null;
       return null;
     }
@@ -2517,6 +2540,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     this.disposeReviewModels();
     this.State.AgentName = review.AgentName;
     this.State.LoadHistoricalItems(BuildReviewThreadItems(review));
+    this.ReviewCardsEngine = this.parseReviewCards(review);
     this.ReviewWorkspaceEngine = this.parseReviewDocsWorkspace(review);
     this.ReviewWhiteboard = this.parseReviewWhiteboard(review);
     this.ReviewMedia = this.parseReviewMedia(review);
@@ -2616,6 +2640,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   /** Disposes / clears all rehydrated review models. */
   private disposeReviewModels(): void {
+    this.ReviewCardsEngine?.Dispose();
+    this.ReviewCardsEngine = null;
     this.ReviewWorkspaceEngine?.Dispose();
     this.ReviewWorkspaceEngine = null;
     this.ReviewMedia = null;
@@ -2630,16 +2656,27 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * workspace tab so past sessions open with the same tabbed workspace layout as live calls.
    */
   private registerReviewTabs(): void {
-    const focusKey = this.ReviewWorkspaceEngine
-      ? 'ArtifactWorkspace'
-      : this.ReviewWhiteboard
-        ? 'Whiteboard'
-        : this.ReviewBrowser
-          ? 'Remote Browser'
-          : this.ReviewMedia
-            ? 'Media'
-            : null;
+    const focusKey = this.ReviewCardsEngine
+      ? 'Cards'
+      : this.ReviewWorkspaceEngine
+        ? 'ArtifactWorkspace'
+        : this.ReviewWhiteboard
+          ? 'Whiteboard'
+          : this.ReviewBrowser
+            ? 'Remote Browser'
+            : this.ReviewMedia
+              ? 'Media'
+              : null;
 
+    if (this.ReviewCardsEngine && this.reviewCardsTpl) {
+      this.registerReviewTemplateTab({
+        Key: 'Cards',
+        Title: 'Cards',
+        Icon: 'fa-solid fa-layer-group',
+        Content: this.reviewCardsTpl,
+        Focus: focusKey === 'Cards'
+      });
+    }
     if (this.ReviewWorkspaceEngine && this.reviewDocsTpl) {
       this.registerReviewTemplateTab({
         Key: 'ArtifactWorkspace',
@@ -2701,6 +2738,57 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     // flips the gate on without opening any tab of its own.
     this.surfaceTabs.RegisterArtifactTab(this.reviewArtifacts[0], false);
     this.cdr.markForCheck();
+  }
+
+  /** Emits router-free entity link navigation from read-only review Cards. */
+  public OnReviewCardEntityLink(event: { CardID: string; Link: RealtimeCardEntityLink }): void {
+    if (!event.Link.Verified) {
+      return;
+    }
+    this.OpenEntityRecord.emit({
+      EntityName: event.Link.EntityName,
+      RecordID: event.Link.RecordID,
+      CardID: event.CardID,
+      SourceChannel: 'Cards',
+    });
+  }
+
+  /** Emits router-free app navigation from read-only review Cards. */
+  public OnReviewCardAppLink(event: { CardID: string; Link: RealtimeCardAppLink }): void {
+    const rawParams = event.Link.Params;
+    let routeParams: Record<string, string> | undefined;
+    if (rawParams && typeof rawParams === 'object') {
+      const entries: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawParams)) {
+        if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          entries[k] = String(v);
+        }
+      }
+      if (Object.keys(entries).length > 0) {
+        routeParams = entries;
+      }
+    }
+    this.OpenApp.emit({
+      AppNameOrID: event.Link.AppNameOrID,
+      NavItemName: event.Link.NavItemName,
+      ...(routeParams ? { RouteParams: routeParams } : {}),
+      CardID: event.CardID,
+      SourceChannel: 'Cards',
+    });
+  }
+
+  /** Rehydrates a read-only `CardsChannelStateEngine` from `review.ChannelStates` when saved Cards exist. */
+  private parseReviewCards(review: RealtimeSessionReview): CardsChannelStateEngine | null {
+    const channel = review.ChannelStates.find(c => c.ChannelName.trim().toLowerCase() === 'cards');
+    if (!channel?.StateJson) {
+      return null;
+    }
+    const engine = new CardsChannelStateEngine();
+    if (!engine.Restore(channel.StateJson) || engine.ActiveCards.length === 0) {
+      engine.Dispose();
+      return null;
+    }
+    return engine;
   }
 
   /**

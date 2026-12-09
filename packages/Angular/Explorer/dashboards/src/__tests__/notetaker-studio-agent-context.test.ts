@@ -55,7 +55,7 @@ describe('BuildNotetakerStudioAgentContext', () => {
         expect(ctx.ActiveDetailTab).toBe('transcript');
         expect(ctx.VisibleSessionTitles).toHaveLength(25);
         expect(ctx.VisibleSessionTitlesTruncated).toBe(true);
-        expect(VALID_NOTETAKER_DETAIL_TABS).toEqual(['notes', 'transcript', 'scratchpad']);
+        expect(VALID_NOTETAKER_DETAIL_TABS).toEqual(['notes', 'transcript', 'scratchpad', 'call-agent']);
     });
 });
 

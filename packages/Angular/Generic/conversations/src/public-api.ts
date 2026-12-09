@@ -251,4 +251,5 @@ export * from './lib/notetaker/graphql-notetaker-transport';
 export * from './lib/notetaker/browser-notetaker-media-host';
 export * from './lib/notetaker/notetaker-live-agent-picker.component';
 export * from './lib/notetaker/notetaker-live-agent-rail.component';
+export * from './lib/notetaker/notetaker-call-agent-tab.component';
 export * from './lib/notetaker/notetaker-studio.component';

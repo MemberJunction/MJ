@@ -218,7 +218,7 @@
   {
     "fields": {
       "Name": "Cards",
-      "Description": "Two-level live assistant cards rail for realtime sessions (Level 1 structured fields and Level 2 sanitized HTML). Agent verbs (ShowCard, UpdateCard, DismissCard, ClearCards) execute client-side while CardsChannelServer enforces server-side RLS and session-provenance verification on EntityLink references before persistence. Descriptor v2 defaults: DisplayPolicy on-demand, DefaultAvailability opt-in, MaxExposure state.",
+      "Description": "Two-level live assistant cards rail for realtime sessions (Level 1 structured fields and Level 2 sanitized HTML). Agent verbs (ShowCard, UpdateCard, DismissCard, ClearCards) execute client-side while CardsChannelServer enforces server-side RLS and session-provenance verification on EntityLink references before persistence. Descriptor v2 defaults: DisplayPolicy on-demand, DefaultAvailability all-sessions, MaxExposure state.",
       "ServerPluginClass": "CardsChannelServer",
       "ClientPluginClass": "CardsChannel",
       "TransportType": "PubSub",

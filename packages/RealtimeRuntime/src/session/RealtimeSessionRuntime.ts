@@ -954,6 +954,17 @@ export class RealtimeSessionRuntime {
    */
   public readonly ChannelActivity$: Observable<BaseRealtimeChannelClient> = this._channelActivity$.asObservable();
 
+  private readonly _inFlightClientTools$ = new BehaviorSubject<readonly string[]>([]);
+  private readonly inFlightClientTools = new Map<string, string>();
+  private clientResponseActive = false;
+
+  /**
+   * Active local client-side tool names currently executing (e.g. `['Cards_ShowCard']`).
+   * Replays the current snapshot on subscribe so surfaces can show immediate working feedback
+   * even for fast local channel tool calls.
+   */
+  public readonly InFlightClientTools$: Observable<readonly string[]> = this._inFlightClientTools$.asObservable();
+
   /** Synchronous access to the session's active interactive-channel plugins. */
   public get ActiveChannels(): readonly BaseRealtimeChannelClient[] {
     return this._activeChannels$.value;
@@ -2623,6 +2634,9 @@ export class RealtimeSessionRuntime {
       return;
     }
     client.SendText(trimmed);
+    if (this._connectionState$.value === 'listening') {
+      this.setConnectionState('thinking');
+    }
     // Relay as a user turn — same path spoken input uses (caption + persisted transcript).
     void this.onUserTranscript(trimmed, 'typed');
   }
@@ -4878,6 +4892,7 @@ export class RealtimeSessionRuntime {
   /** Subscribes this service's policy handlers to the realtime client's events. */
   private wireClientHandlers(client: BaseRealtimeClient): void {
     client.OnStateChange((state: RealtimeClientState) => this.onClientStateChange(state));
+    client.OnResponseActivity?.((active: boolean) => this.onClientResponseActivity(active));
     client.OnTranscript((transcript: RealtimeClientTranscript) => {
       void this.onClientTranscript(transcript);
     });
@@ -4956,6 +4971,24 @@ export class RealtimeSessionRuntime {
   private clearAgentVideo(): void {
     if (this._agentVideo$.value !== null) {
       this._agentVideo$.next(null);
+    }
+  }
+
+  /** Tracks internal provider response turns (`response.created` / `response.done`) for silent thinking feedback. */
+  private onClientResponseActivity(active: boolean): void {
+    this.clientResponseActive = active;
+    if (active) {
+      if (this._connectionState$.value === 'listening') {
+        this.setConnectionState('thinking');
+      }
+      return;
+    }
+    if (
+      this._connectionState$.value === 'thinking' &&
+      this.inFlightCallIds.size === 0 &&
+      this.inFlightClientTools.size === 0
+    ) {
+      this.setConnectionState('listening');
     }
   }
 
@@ -5267,10 +5300,28 @@ export class RealtimeSessionRuntime {
   private async handleToolCall(call: RealtimeClientToolCall): Promise<void> {
     const clientHandler = this.findClientToolHandler(call.ToolName);
     if (clientHandler) {
-      // Local UI tool: no server relay, no 'thinking' turn-state / narration burst, and intentionally
-      // NO thread card — these are fast, in-browser surface mutations (e.g. drawing on the whiteboard)
-      // whose visual effects are immediately visible on the dedicated canvas/surface.
-      const resultJson = await this.executeClientTool(clientHandler, call);
+      // Local UI tool: no server relay or thread delegation card, but track in-flight execution
+      // so silent Cards surfaces can reflect live thinking/updating feedback immediately.
+      this.inFlightClientTools.set(call.CallID, call.ToolName);
+      this._inFlightClientTools$.next([...this.inFlightClientTools.values()]);
+      if (this._connectionState$.value === 'listening') {
+        this.setConnectionState('thinking');
+      }
+      let resultJson: string;
+      try {
+        resultJson = await this.executeClientTool(clientHandler, call);
+      } finally {
+        this.inFlightClientTools.delete(call.CallID);
+        this._inFlightClientTools$.next([...this.inFlightClientTools.values()]);
+        if (
+          this.inFlightClientTools.size === 0 &&
+          !this.clientResponseActive &&
+          this.inFlightCallIds.size === 0 &&
+          this._connectionState$.value === 'thinking'
+        ) {
+          this.setConnectionState('listening');
+        }
+      }
       this.client?.SendToolResult(call.CallID, resultJson);
       // Observability: record the channel tool call on the co-agent's run (run-only — NOT a chat
       // turn). Without this the run shows speech but never the browser_/Whiteboard_ actions the
@@ -6246,6 +6297,9 @@ export class RealtimeSessionRuntime {
     this.callWentLive = false;
     this.sessionConversationId = null;
     this.narrationTemplate = null;
+    this.clientResponseActive = false;
+    this.inFlightClientTools.clear();
+    this._inFlightClientTools$.next([]);
     this.clientToolHandlers.clear();
     this._modelName$.next(null);
     if (this._avatarNotice$.value !== null) {

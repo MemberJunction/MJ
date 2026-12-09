@@ -15,10 +15,41 @@ export interface LazyFeatureChunk {
   readonly load: () => Promise<void>;
 }
 
+/** Extracts the base-class half of a `"BaseClassName::Key"` compound key. */
+function baseClassNameOf(compoundKey: string): string {
+  const separator = compoundKey.indexOf('::');
+  return separator < 0 ? '' : compoundKey.slice(0, separator);
+}
+
+/**
+ * Normalizes a runtime base-class name so minifier/compiler renames match the source name:
+ * strips leading underscores (`_BaseFormComponent`) and trailing collision digits (`BaseFormComponent2`).
+ */
+function normalizeBaseClassName(name: string): string {
+  return name.replace(/^_+/, '').replace(/\d+$/, '');
+}
+
 /** Extracts the subclass-key half of a `"BaseClassName::Key"` compound key. */
 function subclassKeyOf(compoundKey: string): string {
   const separator = compoundKey.indexOf('::');
   return separator < 0 ? compoundKey : compoundKey.slice(separator + 2);
+}
+
+/**
+ * Fallback delay (ms) used when `requestIdleCallback` is unavailable (e.g. Safari/jsdom).
+ * Rationale: 1500 ms yields the main thread past initial paint and first-view hydration
+ * before warming lazy chunks in the background.
+ */
+const IDLE_PREFETCH_FALLBACK_DELAY_MS = 1500;
+
+/**
+ * Maximum idle wait timeout (ms) passed to `requestIdleCallback` so background prefetch still
+ * runs within a few seconds even on continuously animated pages.
+ */
+const IDLE_PREFETCH_TIMEOUT_MS = 4000;
+
+interface IdleCallbackGlobal {
+  requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
 }
 
 /**
@@ -48,6 +79,16 @@ export class LazyModuleRegistry {
    * compound key replaces its contribution here too, matching `registry`'s replace semantics.
    */
   private chunksBySubclassKey = new Map<string, Map<string, LazyFeatureChunk>>();
+  /**
+   * Wildcard chunks keyed by normalized base-class name (e.g. `"BaseFormComponent"`).
+   * Used for large homogeneous class families (like 500+ generated entity forms) so a single
+   * lazy chunk can be registered without enumerating every entity key at startup.
+   */
+  private wildcardChunksByBaseClass = new Map<string, Map<string, LazyFeatureChunk>>();
+  /** Direct lookup from chunkId → LazyFeatureChunk for idle background prefetch. */
+  private chunksById = new Map<string, LazyFeatureChunk>();
+  /** chunkIds that have already been queued for idle background prefetch. */
+  private scheduledPrefetchChunks = new Set<string>();
   /** chunkIds that have finished loading. */
   private loadedChunks = new Set<string>();
   /** In-flight loads, keyed by chunkId, so concurrent callers share one import. */
@@ -60,6 +101,7 @@ export class LazyModuleRegistry {
    */
   Register(compoundKey: string, chunk: LazyFeatureChunk): void {
     this.registry.set(compoundKey, chunk);
+    this.chunksById.set(chunk.chunkId, chunk);
     const subclassKey = subclassKeyOf(compoundKey);
     const byCompoundKey = this.chunksBySubclassKey.get(subclassKey) ?? new Map<string, LazyFeatureChunk>();
     byCompoundKey.set(compoundKey, chunk);
@@ -72,6 +114,55 @@ export class LazyModuleRegistry {
   RegisterBulk(mappings: Record<string, LazyFeatureChunk>): void {
     for (const [compoundKey, chunk] of Object.entries(mappings)) {
       this.Register(compoundKey, chunk);
+    }
+  }
+
+  /**
+   * Register a fallback chunk for ANY subclass key under `baseClassName` (for example,
+   * `'BaseFormComponent'` → `'@memberjunction/ng-core-entity-forms'`). Checked only when
+   * exact and subclass-key lookups do not find a more specific chunk.
+   */
+  RegisterWildcard(baseClassName: string, chunk: LazyFeatureChunk): void {
+    const normalized = normalizeBaseClassName(baseClassName);
+    if (!normalized) return;
+    this.chunksById.set(chunk.chunkId, chunk);
+    const byChunkId = this.wildcardChunksByBaseClass.get(normalized) ?? new Map<string, LazyFeatureChunk>();
+    byChunkId.set(chunk.chunkId, chunk);
+    this.wildcardChunksByBaseClass.set(normalized, byChunkId);
+  }
+
+  /**
+   * Schedules silent low-priority background prefetch of registered lazy chunks after first paint.
+   * Uses `requestIdleCallback` when available (with a `setTimeout` fallback) so startup rendering
+   * is never blocked, while subsequent opens of chat or record forms resolve instantaneously.
+   */
+  ScheduleIdlePrefetch(chunkIds: readonly string[]): void {
+    const targets: LazyFeatureChunk[] = [];
+    for (const chunkId of chunkIds) {
+      if (this.loadedChunks.has(chunkId) || this.pendingLoads.has(chunkId) || this.scheduledPrefetchChunks.has(chunkId)) {
+        continue;
+      }
+      const chunk = this.chunksById.get(chunkId);
+      if (!chunk) continue;
+      this.scheduledPrefetchChunks.add(chunkId);
+      targets.push(chunk);
+    }
+    if (targets.length === 0) return;
+
+    const runPrefetch = (): void => {
+      for (const chunk of targets) {
+        this.loadChunk(chunk).catch(() => {
+          // Allow future explicit navigation or retry to re-attempt after transient failure.
+          this.scheduledPrefetchChunks.delete(chunk.chunkId);
+        });
+      }
+    };
+
+    const idleHost = globalThis as IdleCallbackGlobal;
+    if (typeof idleHost.requestIdleCallback === 'function') {
+      idleHost.requestIdleCallback(runPrefetch, { timeout: IDLE_PREFETCH_TIMEOUT_MS });
+    } else {
+      setTimeout(runPrefetch, IDLE_PREFETCH_FALLBACK_DELAY_MS);
     }
   }
 
@@ -108,6 +199,14 @@ export class LazyModuleRegistry {
       const arr = byChunk.get(chunk.chunkId) ?? [];
       arr.push(compoundKey);
       byChunk.set(chunk.chunkId, arr);
+    }
+    for (const [baseClassName, chunkMap] of this.wildcardChunksByBaseClass.entries()) {
+      const wildcardKey = `${baseClassName}::*`;
+      for (const chunk of chunkMap.values()) {
+        const arr = byChunk.get(chunk.chunkId) ?? [];
+        arr.push(wildcardKey);
+        byChunk.set(chunk.chunkId, arr);
+      }
     }
 
     const chunks = Array.from(byChunk.entries())
@@ -160,13 +259,17 @@ export class LazyModuleRegistry {
     // practice; if several chunks ever claim one, load them all so resolution can't silently
     // pick wrong — ClassFactory still decides the winner by base class afterwards.
     const candidates = this.candidateChunksFor(subclassKeyOf(compoundKey));
-    if (candidates.length === 0) return false;
+    const wildcardCandidates = candidates.length > 0
+      ? []
+      : this.wildcardChunksFor(baseClassNameOf(compoundKey));
+    const chunksToLoad = candidates.length > 0 ? candidates : wildcardCandidates;
+    if (chunksToLoad.length === 0) return false;
 
     // One candidate failing must not skip the rest — a later one may hold the class. Only
     // surface a failure if NOTHING loaded, so a partial failure can't mask a success.
     const errors: unknown[] = [];
     let loaded = false;
-    for (const chunk of candidates) {
+    for (const chunk of chunksToLoad) {
       try {
         await this.loadChunk(chunk);
         loaded = true;
@@ -176,6 +279,16 @@ export class LazyModuleRegistry {
     }
     if (!loaded) throw errors[0];
     return true;
+  }
+
+  /**
+   * Distinct wildcard chunks registered for a normalized base-class name.
+   */
+  private wildcardChunksFor(baseClassName: string): LazyFeatureChunk[] {
+    const normalized = normalizeBaseClassName(baseClassName);
+    if (!normalized) return [];
+    const byChunkId = this.wildcardChunksByBaseClass.get(normalized);
+    return byChunkId ? Array.from(byChunkId.values()) : [];
   }
 
   /**

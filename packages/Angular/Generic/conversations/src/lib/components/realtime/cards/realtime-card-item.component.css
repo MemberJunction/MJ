@@ -191,61 +191,166 @@
   color: var(--mj-text-secondary);
 }
 
-.mj-card-html :is(h1, h2, h3, h4) {
+:host ::ng-deep .mj-card-html :is(h1, h2, h3, h4) {
   margin: 0 0 6px;
   color: var(--mj-text-primary);
   font-weight: 700;
 }
 
-.mj-card-html :is(p, ul, ol) {
+:host ::ng-deep .mj-card-html :is(p, ul, ol) {
   margin: 0 0 6px;
 }
 
-.mj-card-html table {
+:host ::ng-deep .mj-card-html svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+:host ::ng-deep .mj-card-html table {
   width: 100%;
   border-collapse: collapse;
   font-size: 12px;
 }
 
-.mj-card-html th,
-.mj-card-html td {
+:host ::ng-deep .mj-card-html th,
+:host ::ng-deep .mj-card-html td {
   padding: 5px 8px;
   border-bottom: 1px solid var(--mj-border-subtle);
   text-align: left;
 }
 
-.mj-card-html th {
+:host ::ng-deep .mj-card-html th {
   color: var(--mj-text-muted);
   font-weight: 600;
 }
 
-.mj-card-html .mj-card-badge,
-.mj-card-html .mj-card-pill {
+:host ::ng-deep .mj-card-html .mj-card-banner {
+  padding: 10px 12px;
+  border-radius: var(--mj-radius-sm, 8px);
+  background: color-mix(in srgb, var(--mj-brand-primary) 9%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 26%, var(--mj-border-default));
+  border-left: 3px solid var(--mj-brand-primary);
+  color: var(--mj-text-primary);
+}
+
+:host ::ng-deep .mj-card-html .mj-card-shimmer {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface-sunken)) 0%,
+    color-mix(in srgb, var(--mj-brand-primary) 20%, var(--mj-bg-surface)) 50%,
+    color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface-sunken)) 100%
+  );
+  background-size: 200% 100%;
+  animation: mj-card-shimmer-sweep 2.4s ease-in-out infinite;
+}
+
+@keyframes mj-card-shimmer-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+:host ::ng-deep .mj-card-html .mj-card-pulse {
+  animation: mj-card-soft-pulse 2s ease-in-out infinite;
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+}
+
+@keyframes mj-card-soft-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--mj-brand-primary) 0%, transparent);
+  }
+}
+
+:host ::ng-deep .mj-card-html .mj-card-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+:host ::ng-deep .mj-card-html .mj-card-badge,
+:host ::ng-deep .mj-card-html .mj-card-pill {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 2px 8px;
   border-radius: var(--mj-radius-full, 9999px);
   font-size: 11px;
   font-weight: 600;
-  background: var(--mj-bg-surface-sunken);
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface-sunken));
   color: var(--mj-text-primary);
-  border: 1px solid var(--mj-border-subtle);
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 22%, var(--mj-border-subtle));
 }
 
-.mj-card-html .mj-card-grid {
+:host ::ng-deep .mj-card-html .mj-card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
   gap: 8px;
 }
 
-.mj-card-html .mj-card-metric {
+:host ::ng-deep .mj-card-html .mj-card-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   padding: 8px 10px;
   border-radius: var(--mj-radius-sm, 6px);
   background: var(--mj-bg-surface-sunken);
   border: 1px solid var(--mj-border-subtle);
 }
 
-.mj-card-html button[data-mj-action-id] {
+:host ::ng-deep .mj-card-html .mj-card-metric-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--mj-text-muted);
+}
+
+:host ::ng-deep .mj-card-html .mj-card-metric-value {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--mj-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+:host ::ng-deep .mj-card-html .mj-card-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: var(--mj-radius-full, 9999px);
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+  overflow: hidden;
+}
+
+:host ::ng-deep .mj-card-html .mj-card-bar-fill {
+  height: 100%;
+  border-radius: var(--mj-radius-full, 9999px);
+  background: linear-gradient(
+    90deg,
+    var(--mj-brand-primary),
+    color-mix(in srgb, var(--mj-brand-primary) 72%, var(--mj-status-info))
+  );
+  transition: width 260ms ease;
+}
+
+:host ::ng-deep .mj-card-html .mj-card-divider {
+  height: 1px;
+  width: 100%;
+  margin: 8px 0;
+  border: 0;
+  background: var(--mj-border-subtle);
+}
+
+:host ::ng-deep .mj-card-html button[data-mj-action-id] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -260,7 +365,7 @@
   cursor: pointer;
 }
 
-.mj-card-html button[data-mj-action-id]:hover {
+:host ::ng-deep .mj-card-html button[data-mj-action-id]:hover {
   background: var(--mj-bg-surface-hover);
   border-color: var(--mj-brand-primary);
 }
