@@ -76,6 +76,74 @@ describe('Phase 2 Filter Builder UI — Related, List & Relative Date Authoring'
     expect(emitted.length).toBeGreaterThanOrEqual(4);
   });
 
+  it('offers the Relative toggle only for gt/gte/lt/lte, formats boundary labels, and preserves stored non-ordering relative rules until operator changes', () => {
+    // 1. Supported ordering operators offer Relative mode; eq/neq/between do not
+    for (const op of ['gt', 'gte', 'lt', 'lte'] as const) {
+      const rule = new FilterRuleComponent();
+      rule.fields = [{ name: 'ChangedAt', displayName: 'Changed At', type: 'date' }];
+      rule.Filter = { field: 'ChangedAt', operator: op, value: '2026-09-01T00:00:00.000Z' };
+      rule.ngOnInit();
+      expect(rule.SupportsRelativeDate).toBe(true);
+      expect(rule.ShowDateModeToggle).toBe(true);
+    }
+    for (const op of ['eq', 'neq', 'between'] as const) {
+      const rule = new FilterRuleComponent();
+      rule.fields = [{ name: 'ChangedAt', displayName: 'Changed At', type: 'date' }];
+      rule.Filter = { field: 'ChangedAt', operator: op, value: '2026-09-01T00:00:00.000Z' };
+      rule.ngOnInit();
+      expect(rule.SupportsRelativeDate).toBe(false);
+      expect(rule.ShowDateModeToggle).toBe(false);
+
+      // Attempting SetDateMode('relative') on unsupported operator is a no-op
+      const emitSpy = vi.fn();
+      rule.FilterChange.subscribe(emitSpy);
+      rule.SetDateMode('relative');
+      expect(emitSpy).not.toHaveBeenCalled();
+      expect(rule.IsRelativeDateMode).toBe(false);
+    }
+
+    // 2. Boundary preset wording matches SummaryText ("30 days ago", "7 days from now")
+    const boundaryRule = new FilterRuleComponent();
+    boundaryRule.fields = [{ name: 'ChangedAt', displayName: 'Changed At', type: 'date' }];
+    boundaryRule.Filter = { field: 'ChangedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } };
+    boundaryRule.ngOnInit();
+    expect(boundaryRule.FormatRelativePresetLabel(7)).toBe('7 days ago');
+    expect(boundaryRule.FormatRelativePresetLabel(30)).toBe('30 days ago');
+    expect(boundaryRule.FormatRelativePresetLabel(1)).toBe('1 day ago');
+    boundaryRule.Filter = { field: 'ChangedAt', operator: 'lte', value: { relative: 'next', amount: 7, unit: 'days' } };
+    expect(boundaryRule.FormatRelativePresetLabel(7)).toBe('7 days from now');
+    expect(boundaryRule.FormatRelativePresetLabel(1)).toBe('1 day from now');
+
+    // 3. Stored API-authored relative value on eq loads, shows, and round-trips unchanged;
+    // changing the operator in the UI to an unsupported operator resets to an empty fixed date (null)
+    const storedRule = new FilterRuleComponent();
+    storedRule.fields = [{ name: 'ChangedAt', displayName: 'Changed At', type: 'date' }];
+    const storedVal = { relative: 'last' as const, amount: 30, unit: 'days' as const };
+    storedRule.Filter = { field: 'ChangedAt', operator: 'eq', value: storedVal };
+    storedRule.ngOnInit();
+    expect(storedRule.IsRelativeDateMode).toBe(true);
+    expect(storedRule.SupportsRelativeDate).toBe(false);
+    expect(storedRule.ShowDateModeToggle).toBe(true);
+    expect(storedRule.Filter.value).toEqual(storedVal);
+
+    const changes: unknown[] = [];
+    storedRule.FilterChange.subscribe((f) => {
+      changes.push(f);
+      storedRule.Filter = f;
+    });
+
+    // Switching operator to another ordering operator (gte) preserves the relative value
+    storedRule.OnOperatorChange('gte');
+    expect(storedRule.Filter).toEqual({ field: 'ChangedAt', operator: 'gte', value: storedVal });
+
+    // Switching operator to eq (does not offer Relative) turns the value into an empty fixed date (null)
+    storedRule.OnOperatorChange('eq');
+    expect(storedRule.Filter).toEqual({ field: 'ChangedAt', operator: 'eq', value: null });
+    expect(storedRule.IsRelativeDateMode).toBe(false);
+    expect(storedRule.ShowDateModeToggle).toBe(false);
+    expect(changes).toHaveLength(2);
+  });
+
   it('authors and mutates RelatedFilterDescriptor and ListFilterDescriptor nodes in FilterGroupComponent', () => {
     const group = new FilterGroupComponent();
     group.fields = [{ name: 'Name', displayName: 'Name', type: 'string' }];

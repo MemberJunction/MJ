@@ -195,70 +195,79 @@
         </button>
       </div>
     }
-    <!-- Date (Fixed calendar date OR rolling RelativeDateValue) -->
+    <!-- Date (Fixed calendar date, plus rolling RelativeDateValue boundary for gt/gte/lt/lte) -->
     @else if (selectedField.type === 'date') {
-      <div class="date-value-editor">
-        <div class="date-mode-toggle" role="group" aria-label="Date mode">
-          <button
-            type="button"
-            class="date-mode-btn"
-            [class.active]="!IsRelativeDateMode"
-            (click)="SetDateMode('fixed')"
-            [disabled]="disabled">
-            Fixed
-          </button>
-          <button
-            type="button"
-            class="date-mode-btn"
-            [class.active]="IsRelativeDateMode"
-            (click)="SetDateMode('relative')"
-            [disabled]="disabled">
-            Relative
-          </button>
-        </div>
-        @if (IsRelativeDateMode) {
-          <div class="relative-date-controls">
-            <select
-              class="relative-date-direction"
-              aria-label="Relative date direction"
-              [value]="RelativeDateDirection"
-              (change)="OnRelativeDateDirectionChange($any($event.target).value)"
+      @if (ShowDateModeToggle) {
+        <div class="date-value-editor">
+          <div class="date-mode-toggle" role="group" aria-label="Date mode">
+            <button
+              type="button"
+              class="date-mode-btn"
+              [class.active]="!IsRelativeDateMode"
+              (click)="SetDateMode('fixed')"
               [disabled]="disabled">
-              <option value="last">Last</option>
-              <option value="next">Next</option>
-            </select>
-            <input
-              type="number"
-              class="value-input relative-date-amount"
-              aria-label="Relative date days"
-              min="1"
-              max="3650"
-              [value]="RelativeDateAmount"
-              (input)="OnRelativeDateAmountChange($any($event.target).value)"
-              [disabled]="disabled">
-            <span class="relative-date-unit">days</span>
-            <div class="relative-date-presets">
-              @for (preset of RelativeDatePresets; track preset) {
-                <button
-                  type="button"
-                  class="relative-preset-chip"
-                  [class.active]="RelativeDateAmount === preset"
-                  (click)="OnRelativeDateAmountChange(preset)"
-                  [disabled]="disabled">
-                  {{ preset }}d
-                </button>
-              }
-            </div>
+              Fixed
+            </button>
+            <button
+              type="button"
+              class="date-mode-btn"
+              [class.active]="IsRelativeDateMode"
+              (click)="SetDateMode('relative')"
+              [disabled]="disabled || (!SupportsRelativeDate && !IsRelativeDateMode)">
+              Relative
+            </button>
           </div>
-        } @else {
-          <input
-            type="date"
-            class="value-input value-date"
-            [value]="getDateInputValue()"
-            (change)="onDateChange($event)"
-            [disabled]="disabled">
-        }
-      </div>
+          @if (IsRelativeDateMode) {
+            <div class="relative-date-controls">
+              <input
+                type="number"
+                class="value-input relative-date-amount"
+                aria-label="Relative date days"
+                min="1"
+                max="3650"
+                [value]="RelativeDateAmount"
+                (input)="OnRelativeDateAmountChange($any($event.target).value)"
+                [disabled]="disabled">
+              <span class="relative-date-unit">{{ RelativeDateAmount === 1 ? 'day' : 'days' }}</span>
+              <select
+                class="relative-date-direction"
+                aria-label="Relative date boundary"
+                [value]="RelativeDateDirection"
+                (change)="OnRelativeDateDirectionChange($any($event.target).value)"
+                [disabled]="disabled">
+                <option value="last">ago</option>
+                <option value="next">from now</option>
+              </select>
+              <div class="relative-date-presets">
+                @for (preset of RelativeDatePresets; track preset) {
+                  <button
+                    type="button"
+                    class="relative-preset-chip"
+                    [class.active]="RelativeDateAmount === preset"
+                    (click)="OnRelativeDateAmountChange(preset)"
+                    [disabled]="disabled">
+                    {{ FormatRelativePresetLabel(preset) }}
+                  </button>
+                }
+              </div>
+            </div>
+          } @else {
+            <input
+              type="date"
+              class="value-input value-date"
+              [value]="getDateInputValue()"
+              (change)="onDateChange($event)"
+              [disabled]="disabled">
+          }
+        </div>
+      } @else {
+        <input
+          type="date"
+          class="value-input value-date"
+          [value]="getDateInputValue()"
+          (change)="onDateChange($event)"
+          [disabled]="disabled">
+      }
     }
     <!-- Lookup (for now, simple text input - can be enhanced with record selector) -->
     @else if (selectedField.type === 'lookup') {
