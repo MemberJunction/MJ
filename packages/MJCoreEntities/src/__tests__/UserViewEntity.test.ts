@@ -1810,4 +1810,38 @@ describe('MJUserViewEntityExtended.GenerateWhereClauseFromFilterState FLS enforc
             ),
         ).toThrow(/Field 'Salary' does not exist on entity 'MJTestEntity' or you do not have access to it/);
     });
+
+    it('returns the fail-closed 1 = 0 placeholder for runtime-compiled FilterState (related, list, and relative-date filters)', () => {
+        const entityInfo = makeMockEntityInfo([
+            { Name: 'ID', NeedsQuotes: true, TSType: 'String' },
+            { Name: 'CreatedAt', NeedsQuotes: true, TSType: 'Date' },
+        ]);
+
+        const runtimeStates = [
+            {
+                logic: 'and',
+                filters: [
+                    {
+                        related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                        quantifier: 'any',
+                        where: { logic: 'and', filters: [] },
+                    },
+                ],
+            },
+            {
+                logic: 'and',
+                filters: [{ list: { listId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }, quantifier: 'any' }],
+            },
+            {
+                logic: 'and',
+                filters: [{ field: 'CreatedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } }],
+            },
+        ];
+
+        for (const state of runtimeStates) {
+            expect(
+                MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(JSON.stringify(state), entityInfo as never),
+            ).toBe('1 = 0');
+        }
+    });
 });

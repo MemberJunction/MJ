@@ -734,4 +734,133 @@ describe('CompositeFilterSQLCompiler — ListFilterDescriptor & RelativeDateValu
         expect(CanonicalCompositeFilterKey(f1)).toBe(CanonicalCompositeFilterKey(CompositeFilter.FromDescriptor(f1)));
         expect(CanonicalCompositeFilterKey(f1)).not.toBe(CanonicalCompositeFilterKey(f2));
     });
+
+    it('rejects reverse hops whose joinField is not a declared relationship or FK back to the parent entity', () => {
+        const fx = buildCoreFixture();
+        const owner = new UserInfo(null, { ID: 'u-owner', Name: 'Owner', Email: 'owner@example.com' });
+        const compileOpts = {
+            entities: fx.entities,
+            user: owner,
+            resolveEntityHopSecurity: () => ({}),
+        };
+
+        // 1. Plain non-FK column on the target entity
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(
+                {
+                    logic: 'and',
+                    filters: [
+                        {
+                            related: { kind: 'reverse', relatedEntity: 'MJ: Roles', joinField: 'Name' },
+                            quantifier: 'any',
+                            where: { logic: 'and', filters: [] },
+                        },
+                    ],
+                },
+                fx.users,
+                compileOpts,
+            ),
+        ).toThrow(/No declared relationship or foreign key/i);
+
+        // 2. FK column pointing to a DIFFERENT entity (RoleID -> MJ: Roles, not MJ: Users)
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(
+                {
+                    logic: 'and',
+                    filters: [
+                        {
+                            related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'RoleID' },
+                            quantifier: 'any',
+                            where: { logic: 'and', filters: [] },
+                        },
+                    ],
+                },
+                fx.users,
+                compileOpts,
+            ),
+        ).toThrow(/No declared relationship or foreign key/i);
+    });
+
+    it('enforces FLS on the polymorphic EntityID discriminator column when RecordID is readable', () => {
+        const fx = buildCoreFixture();
+        const restrictedUser = new UserInfo(null, { ID: 'u-fls', Name: 'FLS User', Email: 'fls@example.com' });
+        Object.defineProperty(fx.recordChanges, 'FieldLevelSecurityApplies', { value: true, configurable: true });
+        Object.defineProperty(fx.recordChanges, 'GetDeniedReadFields', {
+            value: () => new Set(['entityid']),
+            configurable: true,
+        });
+
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(
+                {
+                    logic: 'and',
+                    filters: [
+                        {
+                            related: { kind: 'polymorphic', relatedEntity: 'MJ: Record Changes', recordIdField: 'RecordID' },
+                            quantifier: 'any',
+                            where: { logic: 'and', filters: [] },
+                        },
+                    ],
+                },
+                fx.users,
+                {
+                    entities: fx.entities,
+                    user: restrictedUser,
+                    resolveEntityHopSecurity: () => ({}),
+                },
+            ),
+        ).toThrow(FieldSecurityError);
+    });
+
+    it('enforces FLS on the root primary key when compiling ListFilterDescriptor', () => {
+        const fx = buildCoreFixture();
+        const restrictedUser = new UserInfo(null, { ID: 'u-fls-pk', Name: 'FLS PK User', Email: 'fls-pk@example.com' });
+        Object.defineProperty(fx.users, 'FieldLevelSecurityApplies', { value: true, configurable: true });
+        Object.defineProperty(fx.users, 'GetDeniedReadFields', {
+            value: () => new Set(['id']),
+            configurable: true,
+        });
+
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(
+                {
+                    logic: 'and',
+                    filters: [{ list: { listId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }, quantifier: 'any' }],
+                },
+                fx.users,
+                {
+                    entities: fx.entities,
+                    user: restrictedUser,
+                    resolveEntityHopSecurity: () => ({}),
+                    validateListReference: () => undefined,
+                },
+            ),
+        ).toThrow(FieldSecurityError);
+    });
+
+    it('rejects a forward hop when ref.relatedEntity disagrees with the FK field target entity', () => {
+        const fx = buildCoreFixture();
+        const owner = new UserInfo(null, { ID: 'u-owner', Name: 'Owner', Email: 'owner@example.com' });
+
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(
+                {
+                    logic: 'and',
+                    filters: [
+                        {
+                            related: { kind: 'forward', field: 'ManagerID', relatedEntity: 'MJ: Roles' },
+                            quantifier: 'any',
+                            where: { logic: 'and', filters: [] },
+                        },
+                    ],
+                },
+                fx.users,
+                {
+                    entities: fx.entities,
+                    user: owner,
+                    resolveEntityHopSecurity: () => ({}),
+                },
+            ),
+        ).toThrow(/references 'MJ: Users', not 'MJ: Roles'/i);
+    });
 });

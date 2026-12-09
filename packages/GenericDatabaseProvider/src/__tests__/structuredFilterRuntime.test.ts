@@ -6,6 +6,7 @@ import {
     UserInfo,
     type CompositeFilterDescriptor,
 } from '@memberjunction/core';
+import { UUIDSet } from '@memberjunction/global';
 import { ViewInfo } from '@memberjunction/core-entities';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
 import type { RowFilterBoundParameter } from '../rowFilterParameters';
@@ -41,6 +42,25 @@ class TestStructuredFilterProvider extends GenericDatabaseProvider {
     }
     public exposeRenderViewWhereClause(viewEntity: Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0], user: UserInfo) {
         return this.RenderViewWhereClause(viewEntity, user);
+    }
+    public exposeCompileStructuredFilterForTarget(
+        filter: CompositeFilterDescriptor,
+        entityInfo: EntityInfo,
+        user: UserInfo,
+        outerRelation: { schemaName: string; viewName: string; alias?: string },
+        compileNow: Date,
+        queryParameters: RowFilterBoundParameter[],
+        allowSourcePrefix = false,
+    ) {
+        return this.compileStructuredFilterForTarget(
+            filter,
+            entityInfo,
+            user,
+            outerRelation,
+            compileNow,
+            queryParameters,
+            allowSourcePrefix,
+        );
     }
 }
 
@@ -401,5 +421,278 @@ describe('GenericDatabaseProvider — structured filter runtime security & list 
                 ]);
             }
         }
+    });
+
+    it('injects rewritten hop RLS clauses and bound parameters inside EXISTS for reverse, forward, polymorphic, nested two-hop, and list filters', async () => {
+        const USERS_ID = '10000000-0000-0000-0000-000000000001';
+        const ROLES_ID = '10000000-0000-0000-0000-000000000002';
+        const USER_ROLES_ID = '10000000-0000-0000-0000-000000000003';
+        const ACTIVITIES_ID = '10000000-0000-0000-0000-000000000004';
+        const LISTS_ID = '10000000-0000-0000-0000-000000000005';
+        const LIST_DETAILS_ID = '10000000-0000-0000-0000-000000000006';
+        const LIST_ID = 'aaaaaaaa-1111-4111-8111-111111111111';
+
+        const mkField = (init: Record<string, unknown>, tsType: 'string' | 'number' | 'boolean' | 'Date' = 'string'): EntityFieldInfo => {
+            const f = new EntityFieldInfo({
+                ID: `f-${String(init.Name)}`,
+                Sequence: 1,
+                Type: 'uniqueidentifier',
+                AllowsNull: false,
+                ...init,
+            });
+            Object.defineProperty(f, 'TSType', { value: tsType, configurable: true });
+            return f;
+        };
+
+        const buildEntities = (platform: 'sqlserver' | 'postgresql') => {
+            const q = (tbl: string, col: string) =>
+                platform === 'postgresql' ? `"${tbl}"."${col}"` : `[${tbl}].[${col}]`;
+
+            const makeEnt = (
+                id: string,
+                name: string,
+                baseTable: string,
+                baseView: string,
+                fields: EntityFieldInfo[],
+                rlsTokenVal?: { col: string; val: string },
+            ): EntityInfo => {
+                const e = new EntityInfo({ ID: id, Name: name, SchemaName: '__mj', BaseTable: baseTable, BaseView: baseView });
+                Object.defineProperty(e, '_fields', { value: fields, writable: true, configurable: true });
+                Object.defineProperty(e, 'GetUserPermisions', { value: () => ({ CanRead: true }), configurable: true });
+                Object.defineProperty(e, 'GetEffectiveRowFilterWhereClause', {
+                    value: (_u: unknown, _t: unknown, _p: unknown, binder?: { Bind: (tok: string, v: string) => string }) => {
+                        if (!rlsTokenVal) return '';
+                        const ph = binder ? binder.Bind('TenantID', rlsTokenVal.val) : `'${rlsTokenVal.val}'`;
+                        return `${q(baseTable, rlsTokenVal.col)} = ${ph}`;
+                    },
+                    configurable: true,
+                });
+                return e;
+            };
+
+            const users = makeEnt(
+                USERS_ID,
+                'MJ: Users',
+                'User',
+                'vwUsers',
+                [
+                    mkField({ Name: 'ID', IsPrimaryKey: true }),
+                    mkField({ Name: 'Name', Type: 'nvarchar' }),
+                    mkField({ Name: 'TenantID', Type: 'nvarchar' }),
+                    mkField({
+                        Name: 'ManagerID',
+                        RelatedEntityID: USERS_ID,
+                        RelatedEntity: 'MJ: Users',
+                        RelatedEntityFieldName: 'ID',
+                    }),
+                ],
+                { col: 'TenantID', val: 'tenant-users' },
+            );
+            const roles = makeEnt(
+                ROLES_ID,
+                'MJ: Roles',
+                'Role',
+                'vwRoles',
+                [
+                    mkField({ Name: 'ID', IsPrimaryKey: true }),
+                    mkField({ Name: 'Name', Type: 'nvarchar' }),
+                    mkField({ Name: 'TenantID', Type: 'nvarchar' }),
+                ],
+                { col: 'TenantID', val: 'tenant-roles' },
+            );
+            const userRoles = makeEnt(
+                USER_ROLES_ID,
+                'MJ: User Roles',
+                'UserRole',
+                'vwUserRoles',
+                [
+                    mkField({ Name: 'ID', IsPrimaryKey: true }),
+                    mkField({ Name: 'UserID', RelatedEntityID: USERS_ID, RelatedEntity: 'MJ: Users', RelatedEntityFieldName: 'ID' }),
+                    mkField({ Name: 'RoleID', RelatedEntityID: ROLES_ID, RelatedEntity: 'MJ: Roles', RelatedEntityFieldName: 'ID' }),
+                    mkField({ Name: 'TenantID', Type: 'nvarchar' }),
+                ],
+                { col: 'TenantID', val: 'tenant-user-roles' },
+            );
+            const activities = makeEnt(
+                ACTIVITIES_ID,
+                'Activities',
+                'Activity',
+                'vwActivities',
+                [
+                    mkField({ Name: 'ID', IsPrimaryKey: true }),
+                    mkField({ Name: 'EntityID', Type: 'uniqueidentifier' }),
+                    mkField({ Name: 'RecordID', Type: 'nvarchar', EntityIDFieldName: 'EntityID' }),
+                    mkField({ Name: 'TenantID', Type: 'nvarchar' }),
+                ],
+                { col: 'TenantID', val: 'tenant-activities' },
+            );
+            const lists = makeEnt(
+                LISTS_ID,
+                'MJ: Lists',
+                'List',
+                'vwLists',
+                [
+                    mkField({ Name: 'ID', IsPrimaryKey: true }),
+                    mkField({ Name: 'EntityID', Type: 'uniqueidentifier' }),
+                    mkField({ Name: 'UserID', Type: 'uniqueidentifier' }),
+                ],
+                { col: 'UserID', val: 'owner-lists' },
+            );
+            const listDetails = makeEnt(
+                LIST_DETAILS_ID,
+                'MJ: List Details',
+                'ListDetail',
+                'vwListDetails',
+                [
+                    mkField({ Name: 'ID', IsPrimaryKey: true }),
+                    mkField({ Name: 'ListID', Type: 'uniqueidentifier' }),
+                    mkField({ Name: 'RecordID', Type: 'nvarchar' }),
+                    mkField({ Name: 'TenantID', Type: 'nvarchar' }),
+                ],
+                { col: 'TenantID', val: 'tenant-list-details' },
+            );
+            return { users, roles, userRoles, activities, lists, listDetails, all: [users, roles, userRoles, activities, lists, listDetails] };
+        };
+
+        const fixedNow = new Date('2026-06-15T12:00:00.000Z');
+        for (const platform of ['sqlserver', 'postgresql'] as const) {
+            const provider = new TestStructuredFilterProvider(platform);
+            const fx = buildEntities(platform);
+            Object.defineProperty(provider, 'Entities', { get: () => fx.all, configurable: true });
+            vi.spyOn(provider, 'EntityByName').mockImplementation((name: string) => fx.all.find((e) => e.Name === name));
+            vi.spyOn(provider, 'InternalRunView').mockResolvedValue({
+                Success: true,
+                Results: [{ ID: LIST_ID, EntityID: USERS_ID }],
+                UserViewObject: null,
+                RowCount: 1,
+                TotalRowCount: 1,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            });
+
+            const combinedFilter: CompositeFilterDescriptor = {
+                logic: 'and',
+                filters: [
+                    // 1. Nested two-hop (reverse User Roles -> forward Roles)
+                    {
+                        related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                        quantifier: 'any',
+                        where: {
+                            logic: 'and',
+                            filters: [
+                                {
+                                    related: { kind: 'forward', field: 'RoleID', relatedEntity: 'MJ: Roles' },
+                                    quantifier: 'any',
+                                    where: { logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Admin' }] },
+                                },
+                            ],
+                        },
+                    },
+                    // 2. Forward self-hop (ManagerID -> MJ: Users)
+                    {
+                        related: { kind: 'forward', field: 'ManagerID', relatedEntity: 'MJ: Users' },
+                        quantifier: 'any',
+                        where: { logic: 'and', filters: [] },
+                    },
+                    // 3. Polymorphic hop (Activities)
+                    {
+                        related: { kind: 'polymorphic', relatedEntity: 'Activities', recordIdField: 'RecordID' },
+                        quantifier: 'any',
+                        where: { logic: 'and', filters: [] },
+                    },
+                    // 4. List membership (MJ: List Details + MJ: Lists)
+                    {
+                        list: { listId: LIST_ID },
+                        quantifier: 'any',
+                    },
+                ],
+            };
+
+            const params: RowFilterBoundParameter[] = [];
+            const sql = await provider.exposeCompileStructuredFilterForTarget(
+                combinedFilter,
+                fx.users,
+                readerUser,
+                { schemaName: '__mj', viewName: 'vwUsers' },
+                fixedNow,
+                params,
+            );
+
+            const qIdent = (n: string) => (platform === 'postgresql' ? `"${n}"` : `[${n}]`);
+            // Assert each hop's rewritten RLS clause sits inside its EXISTS subquery with bound parameters
+            expect(sql).toContain(`${qIdent('_mj_r0')}.${qIdent('TenantID')} = `);
+            expect(sql).toContain(`${qIdent('_mj_r1')}.${qIdent('TenantID')} = `);
+            expect(sql).toContain(`${qIdent('_mj_r2')}.${qIdent('TenantID')} = `);
+            expect(sql).toContain(`${qIdent('_mj_r3')}.${qIdent('TenantID')} = `);
+            expect(sql).toContain(`${qIdent('_mj_l0')}.${qIdent('TenantID')} = `);
+            expect(sql).toContain(`${qIdent('_mj_lh0')}.${qIdent('UserID')} = `);
+
+            const boundValues = params.map((p) => p.Value);
+            expect(boundValues).toContain('tenant-user-roles');
+            expect(boundValues).toContain('tenant-roles');
+            expect(boundValues).toContain('tenant-users');
+            expect(boundValues).toContain('tenant-activities');
+            expect(boundValues).toContain('tenant-list-details');
+            expect(boundValues).toContain('owner-lists');
+        }
+    });
+
+    it('fails closed with LIST_PERMISSION_DENIED when MJ: Lists or MJ: List Details lacks CanRead, without querying', async () => {
+        const usersEntity = makeEntity('10000000-0000-0000-0000-000000000001', 'MJ: Users', true);
+        const listFilter: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ list: { listId: '22222222-3333-4444-5555-666666666666' }, quantifier: 'any' }],
+        };
+
+        for (const [listsCanRead, detailsCanRead] of [
+            [false, true],
+            [true, false],
+        ] as const) {
+            const provider = new TestStructuredFilterProvider();
+            const listsEntity = makeEntity('10000000-0000-0000-0000-000000000005', 'MJ: Lists', listsCanRead);
+            const listDetailsEntity = makeEntity('10000000-0000-0000-0000-000000000006', 'MJ: List Details', detailsCanRead);
+            vi.spyOn(provider, 'EntityByName').mockImplementation((name: string) => {
+                if (name === 'MJ: Lists') return listsEntity;
+                if (name === 'MJ: List Details') return listDetailsEntity;
+                return undefined;
+            });
+            const rvSpy = vi.spyOn(provider, 'InternalRunView');
+
+            await expect(provider.exposeValidateListFilters(listFilter, usersEntity, readerUser)).rejects.toMatchObject({
+                name: 'ListFilterError',
+                Code: 'LIST_PERMISSION_DENIED',
+            });
+            expect(rvSpy).not.toHaveBeenCalled();
+        }
+    });
+
+    it('rejects ListFilterDescriptor in compileStructuredFilterForTarget if validatedLists does not contain the listId', async () => {
+        const provider = new TestStructuredFilterProvider();
+        const usersEntity = makeEntity('10000000-0000-0000-0000-000000000001', 'MJ: Users', true);
+        const listsEntity = makeEntity('10000000-0000-0000-0000-000000000005', 'MJ: Lists', true);
+        const listDetailsEntity = makeEntity('10000000-0000-0000-0000-000000000006', 'MJ: List Details', true);
+        Object.defineProperty(provider, 'Entities', {
+            get: () => [usersEntity, listsEntity, listDetailsEntity],
+            configurable: true,
+        });
+        // Simulate validateListFiltersForRunView returning an empty set (missing the referenced listId)
+        vi.spyOn(
+            provider as unknown as { validateListFiltersForRunView: () => Promise<UUIDSet> },
+            'validateListFiltersForRunView',
+        ).mockResolvedValue(new UUIDSet());
+
+        await expect(
+            provider.exposeCompileStructuredFilterForTarget(
+                { logic: 'and', filters: [{ list: { listId: '22222222-3333-4444-5555-666666666666' }, quantifier: 'none' }] },
+                usersEntity,
+                readerUser,
+                { schemaName: '__mj', viewName: 'vwMJUsers' },
+                new Date('2026-06-15T12:00:00.000Z'),
+                [],
+            ),
+        ).rejects.toMatchObject({
+            name: 'ListFilterError',
+            Code: 'LIST_NOT_FOUND',
+        });
     });
 });

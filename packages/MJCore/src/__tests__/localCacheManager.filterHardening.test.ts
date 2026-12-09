@@ -97,4 +97,76 @@ describe('LocalCacheManager structured-filter hardening', () => {
             }),
         ).toBe(false);
     });
+
+    it('keeps runtime-compiled filters out of local caching in ProviderBase.runViewCacheEligible', () => {
+        const providerProto = ProviderBase.prototype as unknown as {
+            runViewCacheEligible: (param: RunViewParams) => boolean;
+        };
+        const fakeProvider = Object.create(providerProto);
+        Object.defineProperty(fakeProvider, 'TrustLocalCacheCompletely', { get: () => true, configurable: true });
+        fakeProvider.isAlternateBaseViewCacheBypassed = () => false;
+        fakeProvider.IsServerCacheAllowedForEntity = () => true;
+
+        // Baseline: plain static filter is cache-eligible
+        expect(
+            fakeProvider.runViewCacheEligible({
+                EntityName: 'MJ: Users',
+                Filter: { logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'Alice' }] },
+            }),
+        ).toBe(true);
+
+        // Related-entity filter must bypass local cache
+        expect(
+            fakeProvider.runViewCacheEligible({
+                EntityName: 'MJ: Users',
+                Filter: {
+                    logic: 'and',
+                    filters: [
+                        {
+                            related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                            quantifier: 'any',
+                            where: { logic: 'and', filters: [] },
+                        },
+                    ],
+                },
+            }),
+        ).toBe(false);
+
+        // Rolling relative date filter must bypass local cache
+        expect(
+            fakeProvider.runViewCacheEligible({
+                EntityName: 'MJ: Users',
+                Filter: {
+                    logic: 'and',
+                    filters: [{ field: '__mj_CreatedAt', operator: 'gte', value: { relative: 'last', amount: 7, unit: 'days' } }],
+                },
+            }),
+        ).toBe(false);
+
+        // List membership filter must bypass local cache
+        expect(
+            fakeProvider.runViewCacheEligible({
+                EntityName: 'MJ: Users',
+                Filter: {
+                    logic: 'and',
+                    filters: [{ list: { listId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }, quantifier: 'any' }],
+                },
+            }),
+        ).toBe(false);
+
+        // Saved view with runtime FilterState must bypass local cache
+        expect(
+            fakeProvider.runViewCacheEligible({
+                EntityName: 'MJ: Users',
+                ViewEntity: {
+                    CustomWhereClause: false,
+                    SmartFilterEnabled: false,
+                    FilterState: JSON.stringify({
+                        logic: 'and',
+                        filters: [{ field: '__mj_CreatedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } }],
+                    }),
+                } as never,
+            }),
+        ).toBe(false);
+    });
 });
