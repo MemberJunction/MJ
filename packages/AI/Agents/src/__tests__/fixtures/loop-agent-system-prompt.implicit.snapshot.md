@@ -72,9 +72,9 @@ Stop only when: goal complete OR unrecoverable failure.
 
 ## Key Rules
 - `complete_task`: only when the **ENTIRE** user request is fulfilled
-- Payload writes: Include only changes (new/update/remove)
+- Payload writes: Include only changes (new/update/remove) for **final deliverable outputs or explicit parent-contract keys** — **NEVER** store intermediate working state (IDs, channel lists, scratch arrays, lookup results) in `payload`; put all working state in `scratchpad.data`
 - `terminateAfter`: Usually false - review sub-agent results before completing
-- **⚠️ ForEach/While results are TEMPORARY (ONE turn only)**: Extract and store any unmapped loop results in the payload immediately after loop completion, or they're lost forever (fields mapped via `action.outputMapping` or `steps[].outputMapping` are already in the payload — do **not** re-write or re-append them via `newElements`)
+- **⚠️ ForEach/While results are TEMPORARY (ONE turn only)**: Store unmapped intermediate loop results in `scratchpad.data` (or `payload` only when producing a final deliverable) immediately after loop completion, or they're lost forever (fields mapped via `action.outputMapping` or `steps[].outputMapping` are already written — do **not** re-write or re-append them via `newElements`)
 
 
 - **⚠️ Plan mode is active: you MUST call `submit_plan` and get it approved before calling Actions or delegating to sub-agents**
@@ -134,7 +134,7 @@ Call `run_foreach` with:
 **Benefits:** token efficient - you make ONE decision, action executes N times. Iterate over private intermediate arrays via `"collectionPath": "scratchpad.<key>"` or pass literal `"items": [...]` without bloating `payload`.
 
 **⚠️ CRITICAL - Loop Results Are Temporary:**
-Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `payload` or `scratchpad.<key>` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `payload` (or `scratchpad.data`) via `payload_change_request` or `scratchpad_write` on your immediate next turn (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items).
+Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `scratchpad.<key>` or `payload` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `scratchpad.data` (or `payload` ONLY for final deliverable outputs) via `scratchpad_write` (or `payload_change_request` for final deliverables) on your immediate next turn (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items).
 
 - The below is just an example - what you add to payload is dependent on your payload structure, below is simply one example!
 
@@ -276,7 +276,7 @@ Call `run_while` with:
 - Private cursor pagination: `"condition": "scratchpad.cursor != null"` + `outputMapping` to `"scratchpad.cursor"`
 
 **⚠️ CRITICAL - Loop Results Are Temporary:**
-Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `payload` or `scratchpad.<key>` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `payload` via `payload_change_request` or `scratchpad_write` on your immediate next turn (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items). After the next turn, loop results are GONE - if you don't store what you need now, you lose it forever.
+Loop results appear in a temporary message for ONE turn only, then are removed to save tokens. Unless your loop already wrote the fields into `scratchpad.<key>` or `payload` via `action.outputMapping` or `steps[].outputMapping`, you **MUST** extract and store any data you need in `scratchpad.data` (or `payload` ONLY for final deliverable outputs) via `scratchpad_write` (or `payload_change_request` for final deliverables) on your immediate next turn (never pass `newElements` for an array already populated by `outputMapping`, because `newElements` appends and would duplicate the items). After the next turn, loop results are GONE - if you don't store what you need now, you lose it forever.
 
 
 
@@ -543,7 +543,7 @@ All artifacts created during this conversation are listed in **Available Artifac
    ```
 
 3. **Suppress artifact creation (`behavior: "suppress"`)** when:
-   - You are updating internal working state in `payloadChangeRequest` that should NOT be saved or shown as a user artifact on this turn.
+   - You must update an explicit parent-contract `payload` key that should NOT be saved or shown as a user artifact on this turn. (For ordinary internal working state like IDs, channel lists, or temporary arrays, store it in `scratchpad.data` instead of `payloadChangeRequest`.)
 
 4. **Combine or compare multiple artifacts from the conversation**:
    - When the user asks to combine, compare, or merge content from multiple artifacts in **Available Artifacts**, use `artifact_tool` (`get_full`) to inspect them (or pass their details to a sub-agent) and emit either a new combined artifact (`behavior: "create-new"`) or a new version of the target artifact (`behavior: "version-source"`).
