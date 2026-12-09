@@ -3,18 +3,19 @@ import { UUIDsEqual } from '@memberjunction/global';
 
 /**
  * Who is administering users and roles, reduced to what the server's user and role guards
- * evaluate: the caller's user ID, `User.Type`, and the roles they hold.
+ * evaluate: the caller's user ID, whether they are an Owner, and the roles they hold.
  */
 export interface UserAdminActor {
   ID: string;
-  Type: string | null;
+  /** From `UserInfo.IsOwner`, the one place `User.Type` is trimmed and compared. */
+  IsOwner: boolean;
   RoleIDs: readonly string[];
 }
 
 /** The signed-in user as an {@link UserAdminActor}, or null when nobody is signed in. */
 export function AdminActorFor(user: UserInfo | null | undefined): UserAdminActor | null {
   if (!user) return null;
-  return { ID: user.ID, Type: user.Type, RoleIDs: (user.UserRoles ?? []).map(r => r.RoleID) };
+  return { ID: user.ID, IsOwner: user.IsOwner, RoleIDs: (user.UserRoles ?? []).map(r => r.RoleID) };
 }
 
 /**
@@ -30,9 +31,9 @@ export const USER_ADMIN_REASONS = {
   ManageRoles: 'Only an Owner can create, change or delete roles.',
 } as const;
 
-/** True when the actor is an Owner. `User.Type` is a fixed-width column, so it is compared trimmed. */
+/** True when the actor is an Owner. */
 export function IsOwner(actor: UserAdminActor | null | undefined): boolean {
-  return (actor?.Type ?? '').trim().toLowerCase() === 'owner';
+  return actor?.IsOwner ?? false;
 }
 
 /** Creating a user is Owner-only. */

@@ -32,7 +32,7 @@ const ROLES = [
   { ID: 'r2', Name: 'User', Description: 'Standard access' },
 ] as unknown as MJRoleEntity[];
 
-const OWNER: UserAdminActor = { ID: 'owner-1', Type: 'Owner          ', RoleIDs: [] };
+const OWNER: UserAdminActor = { ID: 'owner-1', IsOwner: true, RoleIDs: [] };
 const CREATE: UserDialogData = { mode: 'create', availableRoles: ROLES, actor: OWNER };
 
 const render = (data: UserDialogData = CREATE, visible = true) =>
@@ -181,7 +181,7 @@ describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
 
   it("locks another user's account and the roles a non-Owner does not hold", async () => {
     const { provider, release } = deferredProvider();
-    const admin: UserAdminActor = { ID: 'admin-1', Type: 'User', RoleIDs: ['r2'] };
+    const admin: UserAdminActor = { ID: 'admin-1', IsOwner: false, RoleIDs: ['r2'] };
     const fixture = renderEdit(provider, user('u1'), admin);
     release('u1', ['r1']);
     await flush();
@@ -199,7 +199,7 @@ describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
 
   it('lets a non-Owner edit their own names but not their username, email or type', async () => {
     const { provider, release } = deferredProvider();
-    const self: UserAdminActor = { ID: 'u1', Type: 'User', RoleIDs: [] };
+    const self: UserAdminActor = { ID: 'u1', IsOwner: false, RoleIDs: [] };
     const fixture = renderEdit(provider, user('u1'), self);
     release('u1', []);
     await flush();

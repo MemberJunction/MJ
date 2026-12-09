@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { UserInfo } from '@memberjunction/core';
 import {
+  AdminActorFor,
   CanAssignRole,
   CanChangeIdentityFields,
   CanChangeUserAccount,
@@ -14,13 +16,14 @@ const ROLE_UI = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E';
 const ROLE_DEV = 'DEAFCCEC-6A37-EF11-86D4-000D3A4E707E';
 const OTHER_USER = '5B1E1A4C-8D1F-4A47-9F0E-2C7C9C1E0A11';
 
-// User.Type is NCHAR(15): the server hands it back space-padded.
-const owner: UserAdminActor = { ID: 'A1F1E2D3-0000-4000-8000-000000000001', Type: 'Owner          ', RoleIDs: [] };
-const admin: UserAdminActor = { ID: 'A1F1E2D3-0000-4000-8000-000000000002', Type: 'User           ', RoleIDs: [ROLE_DEV] };
+const owner: UserAdminActor = { ID: 'A1F1E2D3-0000-4000-8000-000000000001', IsOwner: true, RoleIDs: [] };
+const admin: UserAdminActor = { ID: 'A1F1E2D3-0000-4000-8000-000000000002', IsOwner: false, RoleIDs: [ROLE_DEV] };
 
 describe('user-admin-permissions', () => {
   it('treats a space-padded Owner type as an Owner', () => {
-    expect(IsOwner(owner)).toBe(true);
+    // User.Type is NCHAR(15): the server hands it back space-padded.
+    const signedIn = new UserInfo(undefined, { ID: owner.ID, Name: 'Owner', Email: 'owner@example.com', Type: 'Owner          ', IsActive: true, UserRoles: [] });
+    expect(IsOwner(AdminActorFor(signedIn))).toBe(true);
     expect(IsOwner(admin)).toBe(false);
     expect(IsOwner(null)).toBe(false);
   });
