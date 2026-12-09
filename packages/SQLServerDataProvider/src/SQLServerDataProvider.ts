@@ -2649,7 +2649,7 @@ export class SQLServerDataProvider
       .map((pk) => `'${pk.CodeName}','${CompositeKey.DefaultValueDelimiter}',[${pk.Name}]`)
       .join(`,'${CompositeKey.DefaultFieldDelimiter}',`)})`;
 
-    const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options);
+    const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options, payload.type === 'Create');
 
     // The snapshot is the row the procedure returned, when @ResultTable holds the whole row;
     // otherwise the payload's in-memory snapshot. Build the inline `EXEC spCreateRecordChange_Internal`

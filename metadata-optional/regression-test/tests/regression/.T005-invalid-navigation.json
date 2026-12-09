@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "step-count": 0.3
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t005-handle-invalid-navigation-gracefully.json"
     },
     "Status": "Active",
     "Tags": "P3,regression",
@@ -51,7 +52,7 @@
     "ID": "F41D1D9B-73B1-499A-841C-E4A6E2C08FB3"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.796Z",
-    "checksum": "9f5744d93fadb27cd25cc9066b5b4d908f0e24954857aa53c5b6acd6a5989a2e"
+    "lastModified": "2026-12-05T15:55:14.673Z",
+    "checksum": "6c640af6b5a5e89e6d264466901bd2fbf6177355370fe9ea031bc1b7624d26dc"
   }
 }

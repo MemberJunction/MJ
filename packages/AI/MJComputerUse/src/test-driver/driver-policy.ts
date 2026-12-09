@@ -527,3 +527,117 @@ export function ResolveRunValidationCriteria(criteria: readonly JudgeCriterionIn
     }
     return read.Value.filter(c => c.Weight > 0).map(c => c.Criterion);
 }
+
+// ─── MJAPI healthcheck URL resolution ──────────────────────
+
+/** Tokens that explicitly disable the MJAPI pre-flight health probe (e.g. non-MJ external targets). */
+const HEALTHCHECK_DISABLED_VALUES = new Set(['off', 'none', 'disabled', 'false']);
+
+/** Options for {@link ResolveMjapiHealthcheckUrl}. */
+export interface ResolveMjapiHealthcheckUrlOptions {
+    /** Explicit per-test/suite override (`Configuration.healthcheckUrl`). */
+    ConfigHealthcheckUrl?: string;
+    /** Merged test variable values (`apiUrl`, etc.). */
+    VariableValues?: Record<string, unknown>;
+    /** Process environment (injectable for deterministic unit tests). */
+    Env?: NodeJS.ProcessEnv;
+    /** Whether the current process is running inside a Docker container. */
+    InDocker?: boolean;
+}
+
+/** Derive `<origin>/healthcheck` from a base/GraphQL URL, or return `null` if unparseable. */
+function toHealthcheckUrl(rawUrl: string): string | null {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
+        }
+        if (/\/healthcheck\/?$/i.test(parsed.pathname)) {
+            return trimmed.replace(/\/+$/, '');
+        }
+        return `${parsed.origin}/healthcheck`;
+    } catch {
+        return null;
+    }
+}
+
+/** Validate that an explicit healthcheck URL uses http or https; return null otherwise. */
+function validateExplicitHealthcheckUrl(rawUrl: string): string | null {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
+        }
+        return trimmed;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Resolve the MJAPI healthcheck URL used by pre-flight diagnostics.
+ *
+ * Precedence (first valid non-empty value wins):
+ *   1. `ConfigHealthcheckUrl` (`Configuration.healthcheckUrl`)
+ *   2. `MJAPI_HEALTHCHECK_URL`
+ *   3. `VariableValues.apiUrl` (explicit CLI `--var apiUrl=...` / `MJ_TEST_VAR_apiUrl`, origin + `/healthcheck`)
+ *   4. `MJAPI_URL` (origin + `/healthcheck`)
+ *   5. `GRAPHQL_URL` (origin + `/healthcheck`)
+ *   6. `MJ_TEST_VAR_apiUrl` (origin + `/healthcheck`)
+ *   7. Fallback: `http://mjapi:4000/healthcheck` inside Docker, or
+ *      `http://localhost:${port}/healthcheck` for local non-Docker runs
+ *      (where `port = GRAPHQL_PORT || PORT || 4000`).
+ *
+ * Returns `null` when explicitly disabled (`'off'` / `'none'` / `'disabled'` / `'false'`).
+ */
+export function ResolveMjapiHealthcheckUrl(options: ResolveMjapiHealthcheckUrlOptions = {}): string | null {
+    const env = options.Env ?? process.env;
+
+    const explicitCandidates: Array<string | undefined> = [
+        options.ConfigHealthcheckUrl,
+        env.MJAPI_HEALTHCHECK_URL,
+    ];
+    for (const candidate of explicitCandidates) {
+        const trimmed = candidate?.trim();
+        if (!trimmed) {
+            continue;
+        }
+        if (HEALTHCHECK_DISABLED_VALUES.has(trimmed.toLowerCase())) {
+            return null;
+        }
+        const validated = validateExplicitHealthcheckUrl(trimmed);
+        if (validated) {
+            return validated;
+        }
+    }
+
+    const urlCandidates: Array<string | undefined> = [
+        typeof options.VariableValues?.apiUrl === 'string' ? options.VariableValues.apiUrl : undefined,
+        env.MJAPI_URL,
+        env.GRAPHQL_URL,
+        env.MJ_TEST_VAR_apiUrl,
+    ];
+    for (const candidate of urlCandidates) {
+        if (candidate) {
+            const derived = toHealthcheckUrl(candidate);
+            if (derived) {
+                return derived;
+            }
+        }
+    }
+
+    if (options.InDocker) {
+        return 'http://mjapi:4000/healthcheck';
+    }
+    const rawPort = env.GRAPHQL_PORT?.trim() || env.PORT?.trim() || '4000';
+    const port = /^\d+$/.test(rawPort) ? rawPort : '4000';
+    return `http://localhost:${port}/healthcheck`;
+}

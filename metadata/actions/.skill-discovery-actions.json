@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Find Candidate Skills",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds the most relevant AI Skills for a given task using hybrid semantic + full-text search (backed by the 'AI Skills Search' EntityDocument) with automatic lexical fallback. Returns top N matching skills hydrated with their bundled ActionNames and SubAgentNames so agents can discover and activate the right skill from catalogs of hundreds or thousands of skills.",
       "DriverClass": "Find Candidate Skills",
       "Type": "Custom",
@@ -198,6 +201,9 @@
   {
     "fields": {
       "Name": "Find Best Skill",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds the top-matching AI Skill(s) for a given task using hybrid semantic + full-text search with automatic lexical fallback (defaults MaxResults to 3 and populates BestSkill).",
       "DriverClass": "Find Best Skill",
       "Type": "Custom",
@@ -336,6 +342,9 @@
   {
     "fields": {
       "Name": "Get Skill Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves full metadata, bundled actions, bundled sub-agents, and markdown instructions for a specific AI Skill by SkillID or SkillName. Enables progressive disclosure so agents can inspect a skill before activating it.",
       "DriverClass": "Get Skill Details",
       "Type": "Custom",

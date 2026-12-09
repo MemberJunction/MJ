@@ -4,7 +4,7 @@
     "Description": "Record meetings from your browser, pin live timestamped scratchpad notes, transcribe audio, generate enhanced notes, and publish MJ Docs.",
     "Icon": "fa-solid fa-microphone-lines",
     "DefaultForNewUser": true,
-    "DefaultSequence": 17,
+    "DefaultSequence": 30,
     "Color": "#e11d48",
     "Status": "Active",
     "DefaultNavItems": [

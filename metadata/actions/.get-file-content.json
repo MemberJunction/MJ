@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "File Storage: Get File Content",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Smart file content retrieval with automatic extraction based on file type. Returns LLM-ready content: plain text for documents (PDF/Word/Excel extraction), base64 for images, decoded text for text formats. Optimized for AI agent consumption.",
       "DriverClass": "File Storage: Get File Content",
       "Type": "Custom",

@@ -135,7 +135,14 @@
     "fields": {
       "Name": "Azure",
       "Description": "Microsoft Azure cloud platform providing AI inference services for OpenAI models",
-      "CredentialTypeID": "@lookup:MJ: Credential Types.Name=Azure Service Principal"
+      "CredentialTypeID": "@lookup:MJ: Credential Types.Name=Azure Service Principal",
+      "Configuration": {
+        "ModelDefaults": {
+          "LLM": {
+            "PrefixPromptCache": true
+          }
+        }
+      }
     },
     "primaryKey": {
       "ID": "D75ABC84-6BDB-41B9-94C7-2FE748482193"

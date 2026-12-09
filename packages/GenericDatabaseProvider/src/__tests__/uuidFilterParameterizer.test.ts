@@ -310,5 +310,36 @@ describe('AutoParameterizeLiteralUUIDs', () => {
                 )
             ).toBe(true);
         });
+        it('reuses cached relation lookup map for identical allEntities references and invalidates when allEntities grows', () => {
+            const sqlServer = new SQLServerDialect();
+            const growingEntities = [conversationEntity, conversationDetailEntity];
+
+            const first = AutoParameterizeLiteralUUIDs(
+                [`ID = '${UUID_1}' AND UserID = '${UUID_2}'`],
+                conversationEntity,
+                growingEntities,
+                sqlServer,
+            );
+            const second = AutoParameterizeLiteralUUIDs(
+                [`ID = '${UUID_1}' AND UserID = '${UUID_2}'`],
+                conversationEntity,
+                growingEntities,
+                sqlServer,
+            );
+            expect(second.Clauses).toEqual(first.Clauses);
+            expect(second.Parameters.map((p) => p.Value)).toEqual([UUID_1, UUID_2]);
+
+            // Growing the array invalidates the length-checked cache cleanly
+            growingEntities.push(detailArtifactEntity);
+            const third = AutoParameterizeLiteralUUIDs(
+                [`EXISTS (SELECT 1 FROM [__mj].[vwConversationDetailArtifacts] a WHERE a.ConversationDetailID = '${UUID_3}')`],
+                conversationDetailEntity,
+                growingEntities,
+                sqlServer,
+            );
+            expect(third.RewroteAny).toBe(true);
+            expect(third.Parameters).toHaveLength(1);
+            expect(third.Parameters[0].Value).toBe(UUID_3);
+        });
     });
 });

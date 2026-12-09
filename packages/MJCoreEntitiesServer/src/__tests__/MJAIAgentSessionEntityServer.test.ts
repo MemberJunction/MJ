@@ -85,12 +85,15 @@ describe('channel scope protection', () => {
 });
 
 describe('PROTECTED_SESSION_CONFIG_KEYS', () => {
-    it('protects the janitor deadline, verification state, channel scope, and mint snapshot', () => {
+    it('protects the janitor deadline, verification state, channel scope, mint snapshot, and realtime policy ceilings', () => {
         expect(PROTECTED_SESSION_CONFIG_KEYS).toEqual([
             'maxSessionDeadlineIso',
             'identityVerification',
             'channels',
             'realtimeMintSnapshot',
+            'toolPolicy',
+            'outputMode',
+            'hostNarrowing',
         ]);
     });
 });

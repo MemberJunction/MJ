@@ -1,4 +1,4 @@
-import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IsValidSQLIdentifier, Metadata, UserInfo, ShouldJoinRecordGeoCodes, HasNativeLatLngFields, NativeLatitudeField, NativeLongitudeField, ListEmbeddedGeoSpecs } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, Metadata, UserInfo, ShouldJoinRecordGeoCodes, HasNativeLatLngFields, NativeLatitudeField, NativeLongitudeField, ListEmbeddedGeoSpecs } from '@memberjunction/core';
 import { logError, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner, FailSpinner } from '../Misc/status_logging';
 import * as fs from 'fs';
 import path from 'path';
@@ -58,6 +58,23 @@ export interface PrecomputedEntityPhasedSQL {
     CrudDeleteSQL: string;
     FtsSQL: string;
     ViewPermSQL: string;
+}
+
+/** Parsed index name and ordered key columns extracted from generated `CREATE INDEX` DDL. */
+export interface GeneratedIndexSpec {
+    Name: string;
+    KeyColumns: string[];
+}
+
+interface ExistingIndexCatalogRow {
+    schema_name?: string | null;
+    table_name?: string | null;
+    index_name?: string | null;
+    has_filter?: boolean | number | string | null;
+    is_disabled?: boolean | number | string | null;
+    is_hypothetical?: boolean | number | string | null;
+    key_ordinal?: number | string | null;
+    column_name?: string | null;
 }
 
 /**
@@ -631,6 +648,15 @@ export class SQLCodeGenBase {
      */
     protected existingIndexes: Set<string> | null = null;
 
+    /**
+     * `schema.table` (lowercased) mapped to the ordered key-column lists (lowercased, `null` for
+     * expression key slots) of every unfiltered, enabled, non-hypothetical index present on that
+     * table at the start of this SQL-generation pass. Mirrors the leading-column `IF NOT EXISTS`
+     * guard emitted by SQL Server and PostgreSQL index DDL so indexes intentionally skipped by
+     * prefix coverage are not falsely treated as missing on subsequent CodeGen runs.
+     */
+    protected existingIndexKeyColumns: Map<string, Array<Array<string | null>>> | null = null;
+
     private _bufferedWaveLogEntries: Map<string, Array<{ Sql: string; Description: string; SchemaName: string }>> | null = null;
 
     /**
@@ -725,6 +751,7 @@ export class SQLCodeGenBase {
             this.existingRoutines = null;
             this.existingRoutineDefinitions = null;
             this.existingIndexes = null;
+            this.existingIndexKeyColumns = null;
             this.driftedRoutines = new Set();
             this.layeredEntitiesWithLoggedInnerView = new Set();
             this.sqlPassFailures = [];
@@ -2786,14 +2813,15 @@ export class SQLCodeGenBase {
     }
 
     /**
-     * Snapshot existing index names for all schemas in scope in one bulk query so
-     * {@link hasMissingGeneratedIndexes} can detect auto-generated FK / soft-PK indexes that do
-     * not yet exist in the database (for example, after `mj sync push` sets `EntityIDFieldName`
-     * on an existing table) and force-log them into the first CodeGen pass instead of deferring
-     * them to a later full-file fallback pass.
+     * Snapshot existing indexes and their ordered key columns for all schemas in scope in one bulk
+     * query so {@link hasMissingGeneratedIndexes} can detect auto-generated FK / soft-PK indexes
+     * that do not yet exist in the database (for example, after `mj sync push` sets
+     * `EntityIDFieldName` on an existing table) without falsely flagging indexes already covered
+     * by an unfiltered, enabled, non-hypothetical index leading with the same key columns.
      */
     protected async loadExistingIndexes(pool: CodeGenConnection, entities: EntityInfo[]): Promise<void> {
         this.existingIndexes = null;
+        this.existingIndexKeyColumns = null;
         const schemas = [...new Set(entities.map((e) => e.SchemaName).filter((s) => !!s))];
         const sql = this._dbProvider.GetIndexNamesBySchemaSQL(schemas);
         if (!sql || !sql.trim()) {
@@ -2801,52 +2829,190 @@ export class SQLCodeGenBase {
         }
         try {
             const result = await pool.query(sql);
-            const indexSet = new Set<string>();
-            for (const row of (result.recordset ?? []) as Array<{ schema_name?: string; table_name?: string; index_name?: string }>) {
-                const schemaName = String(row.schema_name ?? '').toLowerCase();
-                const tableName = String(row.table_name ?? '').toLowerCase();
-                const indexName = String(row.index_name ?? '').toLowerCase();
-                if (schemaName && tableName && indexName) {
-                    indexSet.add(`${schemaName}.${tableName}.${indexName}`);
-                }
-            }
-            this.existingIndexes = indexSet;
+            const rows = (result.recordset ?? []) as ExistingIndexCatalogRow[];
+            const { indexNames, keyColumnsByTable } = this.parseExistingIndexCatalogRows(rows);
+            this.existingIndexes = indexNames;
+            this.existingIndexKeyColumns = keyColumnsByTable;
         } catch (e) {
             LogWarning(`Could not load existing index names (missing-index self-heal disabled this run): ${e instanceof Error ? e.message : String(e)}`);
             this.existingIndexes = null;
+            this.existingIndexKeyColumns = null;
         }
     }
 
     /**
-     * Returns true when `generatedIndexSQL` declares at least one `CREATE ... INDEX` whose name
-     * is absent from {@link existingIndexes} for `entity`'s table.
+     * Groups catalog index rows into exact-name keys (`schema.table.index`) and per-table ordered
+     * key-column lists for unfiltered, enabled, non-hypothetical indexes.
+     */
+    private parseExistingIndexCatalogRows(rows: ExistingIndexCatalogRow[]): {
+        indexNames: Set<string>;
+        keyColumnsByTable: Map<string, Array<Array<string | null>>>;
+    } {
+        const indexNames = new Set<string>();
+        const perIndex = new Map<string, { tableKey: string; columnsByOrdinal: Map<number, string | null> }>();
+
+        for (const row of rows) {
+            const schemaName = String(row.schema_name ?? '').trim().toLowerCase();
+            const tableName = String(row.table_name ?? '').trim().toLowerCase();
+            const indexName = String(row.index_name ?? '').trim().toLowerCase();
+            if (!schemaName || !tableName || !indexName) {
+                continue;
+            }
+            const isHypothetical = this.toCatalogBoolean(row.is_hypothetical);
+            const tableKey = `${schemaName}.${tableName}`;
+            const indexKey = `${tableKey}.${indexName}`;
+            if (!isHypothetical) {
+                indexNames.add(indexKey);
+            }
+            const isCoveringCandidate = !isHypothetical
+                && !this.toCatalogBoolean(row.has_filter)
+                && !this.toCatalogBoolean(row.is_disabled);
+            if (!isCoveringCandidate || row.key_ordinal == null) {
+                continue;
+            }
+            const ordinal = Number(row.key_ordinal);
+            if (!Number.isInteger(ordinal) || ordinal < 1) {
+                continue;
+            }
+            let entry = perIndex.get(indexKey);
+            if (!entry) {
+                entry = { tableKey, columnsByOrdinal: new Map<number, string | null>() };
+                perIndex.set(indexKey, entry);
+            }
+            const colName = row.column_name == null ? null : (String(row.column_name).trim().toLowerCase() || null);
+            entry.columnsByOrdinal.set(ordinal, colName);
+        }
+
+        return { indexNames, keyColumnsByTable: this.buildKeyColumnsByTable(perIndex) };
+    }
+
+    /** Converts per-index ordinal maps into dense 0-based arrays grouped by `schema.table`. */
+    private buildKeyColumnsByTable(
+        perIndex: Map<string, { tableKey: string; columnsByOrdinal: Map<number, string | null> }>
+    ): Map<string, Array<Array<string | null>>> {
+        const keyColumnsByTable = new Map<string, Array<Array<string | null>>>();
+        for (const { tableKey, columnsByOrdinal } of perIndex.values()) {
+            if (columnsByOrdinal.size === 0) {
+                continue;
+            }
+            let maxOrdinal = 0;
+            for (const ord of columnsByOrdinal.keys()) {
+                if (ord > maxOrdinal) {
+                    maxOrdinal = ord;
+                }
+            }
+            const ordered: Array<string | null> = [];
+            for (let pos = 1; pos <= maxOrdinal; pos++) {
+                ordered.push(columnsByOrdinal.get(pos) ?? null);
+            }
+            let tableList = keyColumnsByTable.get(tableKey);
+            if (!tableList) {
+                tableList = [];
+                keyColumnsByTable.set(tableKey, tableList);
+            }
+            tableList.push(ordered);
+        }
+        return keyColumnsByTable;
+    }
+
+    private toCatalogBoolean(value: boolean | number | string | null | undefined): boolean {
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'number') return value !== 0;
+        if (typeof value === 'string') return value === '1' || value.trim().toLowerCase() === 'true';
+        return false;
+    }
+
+    /**
+     * Returns true when `generatedIndexSQL` declares at least one `CREATE ... INDEX` that is
+     * neither present by exact name in {@link existingIndexes} nor covered by an existing
+     * unfiltered, enabled, non-hypothetical index on `entity`'s table whose leading key columns
+     * match the generated index's key columns in exact ordinal order.
      */
     protected hasMissingGeneratedIndexes(entity: EntityInfo, generatedIndexSQL: string): boolean {
         if (!this.existingIndexes || !generatedIndexSQL || !generatedIndexSQL.trim()) {
             return false;
         }
-        const indexNames = this.extractGeneratedIndexNames(generatedIndexSQL);
-        if (indexNames.length === 0) {
+        const indexSpecs = this.extractGeneratedIndexSpecs(generatedIndexSQL);
+        if (indexSpecs.length === 0) {
             return false;
         }
-        const tablePrefix = `${entity.SchemaName}.${entity.BaseTable}.`.toLowerCase();
-        return indexNames.some((indexName) => !this.existingIndexes!.has(`${tablePrefix}${indexName.toLowerCase()}`));
+        const tableKey = `${entity.SchemaName}.${entity.BaseTable}`.toLowerCase();
+        return indexSpecs.some((spec) => !this.isGeneratedIndexSatisfied(tableKey, spec));
+    }
+
+    private isGeneratedIndexSatisfied(tableKey: string, spec: GeneratedIndexSpec): boolean {
+        if (this.existingIndexes?.has(`${tableKey}.${spec.Name.toLowerCase()}`)) {
+            return true;
+        }
+        if (spec.KeyColumns.length === 0) {
+            return false;
+        }
+        const tableIndexes = this.existingIndexKeyColumns?.get(tableKey);
+        if (!tableIndexes || tableIndexes.length === 0) {
+            return false;
+        }
+        const required = spec.KeyColumns.map((col) => col.toLowerCase());
+        return tableIndexes.some((existingCols) => this.indexCoversLeadingColumns(existingCols, required));
+    }
+
+    private indexCoversLeadingColumns(existingCols: ReadonlyArray<string | null>, requiredCols: ReadonlyArray<string>): boolean {
+        if (existingCols.length < requiredCols.length) {
+            return false;
+        }
+        for (let i = 0; i < requiredCols.length; i++) {
+            if (existingCols[i] !== requiredCols[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Extracts index names and ordered key columns from generated
+     * `CREATE [UNIQUE] [CLUSTERED|NONCLUSTERED] INDEX [IF NOT EXISTS] <name> ON <table> (<cols>)`
+     * statements.
+     */
+    protected extractGeneratedIndexSpecs(generatedIndexSQL: string): GeneratedIndexSpec[] {
+        const specs: GeneratedIndexSpec[] = [];
+        const stripped = generatedIndexSQL.replace(/^\s*--.*$/gm, '');
+        const pattern = /\bCREATE\s+(?:UNIQUE\s+)?(?:(?:CLUSTERED|NONCLUSTERED)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\[((?:[^\]]|\]\])+)\]|"((?:[^"]|"")+)"|([A-Za-z0-9_$#]+))(?:\s+ON\s+[^(;]+?\(([^)]*)\))?/gi;
+        let match: RegExpExecArray | null;
+        while ((match = pattern.exec(stripped)) !== null) {
+            const rawName = match[1]?.replace(/\]\]/g, ']') ?? match[2]?.replace(/""/g, '"') ?? match[3];
+            if (rawName) {
+                const keyColumns = match[4] ? this.parseIndexKeyColumns(match[4]) : [];
+                specs.push({ Name: rawName, KeyColumns: keyColumns });
+            }
+        }
+        return specs;
+    }
+
+    /** Parses a comma-separated index key column list into unquoted column names in ordinal order. */
+    private parseIndexKeyColumns(columnListSQL: string): string[] {
+        const columns: string[] = [];
+        for (const rawPart of columnListSQL.split(',')) {
+            const part = rawPart.trim();
+            if (!part) {
+                return [];
+            }
+            const colMatch = /^(?:\[((?:[^\]]|\]\])+)\]|"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$#]*))(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$/i.exec(part);
+            if (!colMatch) {
+                return [];
+            }
+            const colName = colMatch[1]?.replace(/\]\]/g, ']') ?? colMatch[2]?.replace(/""/g, '"') ?? colMatch[3];
+            if (!colName) {
+                return [];
+            }
+            columns.push(colName);
+        }
+        return columns;
     }
 
     /**
      * Extracts index names from generated `CREATE [UNIQUE] [CLUSTERED|NONCLUSTERED] INDEX [IF NOT EXISTS] <name>` statements.
      */
     protected extractGeneratedIndexNames(generatedIndexSQL: string): string[] {
-        const names: string[] = [];
-        const pattern = /\bCREATE\s+(?:UNIQUE\s+)?(?:(?:CLUSTERED|NONCLUSTERED)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\[([^\]]+)\]|"([^"]+)"|([A-Za-z0-9_]+))/gi;
-        let match: RegExpExecArray | null;
-        while ((match = pattern.exec(generatedIndexSQL)) !== null) {
-            const name = match[1] ?? match[2] ?? match[3];
-            if (name) {
-                names.push(name);
-            }
-        }
-        return names;
+        return this.extractGeneratedIndexSpecs(generatedIndexSQL).map((spec) => spec.Name);
     }
 
     protected isRoutineMissing(schema: string, routineName: string): boolean {
@@ -2877,7 +3043,8 @@ export class SQLCodeGenBase {
             return false;
         }
         const selectsFromBaseView = def.toLowerCase().includes(`[${entity.BaseView.toLowerCase()}]`);
-        if (entity.SaveReturnMode === 'datestamps_only') {
+        const isCreateRoutine = lowerRoutine === createSpName;
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreateRoutine)) {
             return selectsFromBaseView;
         }
         return !selectsFromBaseView;

@@ -1,0 +1,30 @@
+[
+  {
+    "fields": {
+      "FeatureKey": "Notetaker.Enabled",
+      "Value": "true",
+      "ValueType": "boolean",
+      "Category": "Notetaker",
+      "DisplayName": "Enable Notetaker Application",
+      "Description": "Organization-wide switch controlling availability of the Notetaker application and capture Remote Operations.",
+      "DefaultValue": "true"
+    },
+    "primaryKey": {
+      "ID": "0B340DD4-236A-4EA7-A2BE-6609DF3DB0F2"
+    }
+  },
+  {
+    "fields": {
+      "FeatureKey": "Notetaker.LiveCallAgent.Enabled",
+      "Value": "false",
+      "ValueType": "boolean",
+      "Category": "Notetaker",
+      "DisplayName": "Enable Live Call Agent in Notetaker",
+      "Description": "Organization-wide opt-in toggle for the silent read-only Live Call Agent sidecar inside Notetaker Studio. Defaults to false so organizations opt in intentionally.",
+      "DefaultValue": "false"
+    },
+    "primaryKey": {
+      "ID": "FB59CF73-6726-4B2F-9EDC-FA6ED5EC50B5"
+    }
+  }
+]

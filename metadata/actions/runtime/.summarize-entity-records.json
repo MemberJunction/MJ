@@ -8,6 +8,9 @@
     ],
     "fields": {
       "Name": "Summarize Entity Records",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Queries a sample of records from the specified entity, passes them to an AI prompt, and returns a structured summary with key themes and suggested follow-up questions. Exercises the `rv` + `ai` bridge namespaces — the most common composition agents reach for.",
       "Type": "Runtime",
       "Status": "Active",

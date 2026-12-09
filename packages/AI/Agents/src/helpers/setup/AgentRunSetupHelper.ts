@@ -150,6 +150,7 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
         ctx.EffectiveActions = [];
         ctx.EffectiveSubAgents = [];
         ctx.EffectiveCatalogComputed = false;
+        ctx.ActiveToolPolicy = params.ToolPolicy;
         ctx.DynamicActionLimits = {};
         ctx.TaintedSources = [];
         ctx.CatalogNarrowing = undefined;

@@ -37710,6 +37710,20 @@ export interface MJActionEntity_IActionConfiguration {
      * per-agent `AIAgentAction.MaxExecutionsPerRun` or dynamic `actionChanges` limit is set.
      */
     maxExecutionsPerRun?: number;
+
+    /**
+     * Declares the side-effect profile of this action for read-only tool-policy enforcement
+     * (`ToolPolicy: 'read-only'` in realtime and delegated agent runs).
+     *
+     *  - `'read'`: pure read/lookup action permitted under `ToolPolicy: 'read-only'`.
+     *  - `'write-recoverable'`: mutates state in a reversible way (blocked under `'read-only'`).
+     *  - `'irreversible'`: external or destructive side effect such as email, payments, or delete
+     *    (blocked under `'read-only'`).
+     *
+     * Absent falls back to `ResolveActionSideEffectLevel` heuristics (defaulting fail-closed for
+     * unknown actions).
+     */
+    sideEffectLevel?: 'read' | 'write-recoverable' | 'irreversible';
 }
 
 /**
@@ -72288,8 +72302,12 @@ export class MJEncryptionKeyEntity extends BaseEntity<MJEncryptionKeyEntityType>
  *   `__mj_UpdatedAt` (when present on the entity) directly from `<BaseTable>`, avoiding the
  *   expensive `BaseView` JOINs and large column reads while still returning exact DB-generated
  *   keys and timestamps for optimistic concurrency / inconsistency checks.
+ * - `'datestamps_only_on_update'`: Returns the full `<BaseView>` row on `Create` (so virtual
+ *   joined display fields and computed columns hydrate cleanly on initial insert), while returning
+ *   only the primary key(s) plus `__mj_CreatedAt` / `__mj_UpdatedAt` from `<BaseTable>` on
+ *   `Update` (skipping expensive multi-JOIN / recursive-CTE view re-reads on updates).
  */
-export type MJEntityEntity_EntitySaveReturnMode = 'full' | 'datestamps_only';
+export type MJEntityEntity_EntitySaveReturnMode = 'full' | 'datestamps_only' | 'datestamps_only_on_update';
 
 export interface MJEntityEntity_IEntityConfiguration {
     /**
@@ -72324,6 +72342,8 @@ export interface MJEntityEntity_IEntityConfiguration {
      * - `'full'` (default when omitted): Re-queries `SELECT * FROM <BaseView>` after `INSERT`/`UPDATE`.
      * - `'datestamps_only'`: Selects only the primary key(s) and `__mj_CreatedAt`/`__mj_UpdatedAt`
      *   directly from `<BaseTable>`, preserving in-memory field values on the saved entity.
+     * - `'datestamps_only_on_update'`: Returns full `<BaseView>` on `Create` and datestamps-only
+     *   from `<BaseTable>` on `Update`, preserving hydrated virtual fields in memory across updates.
      */
     SaveReturnMode?: MJEntityEntity_EntitySaveReturnMode;
 
@@ -109565,6 +109585,20 @@ export class MJNotetakerSessionEntity extends BaseEntity<MJNotetakerSessionEntit
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: LiveAgentSessionID
+    * * Display Name: Live Agent Session ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Sessions (vwAIAgentSessions.ID)
+    * * Description: Optional reference to the silent read-only Live Call Agent session (AIAgentSession) attached to this Notetaker capture session for live cards and post-call note citations.
+    */
+    get LiveAgentSessionID(): string | null {
+        return this.Get('LiveAgentSessionID');
+    }
+    set LiveAgentSessionID(value: string | null) {
+        this.Set('LiveAgentSessionID', value);
     }
 
     /**
