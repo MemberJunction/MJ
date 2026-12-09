@@ -3984,7 +3984,7 @@ export class SQLServerDataProvider
    * the `sp_executesql` signature the same for every user (an inferred one is the value's length);
    * a longer value stays literal.
    */
-  protected override CreateRowFilterParameterBinder(): RowFilterParameterCollector | null {
+  protected override CreateRowFilterParameterBinder(_startIndex: number = 0): RowFilterParameterCollector | null {
     return new RowFilterParameterCollector((index, value) => value.length > 4000
       ? null
       : { Placeholder: `@rls_p${index}`, Parameter: new TypedQueryParameter(`rls_p${index}`, 'nvarchar(4000)', value) });
