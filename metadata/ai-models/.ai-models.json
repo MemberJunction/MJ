@@ -15728,7 +15728,8 @@
   },
   {
     "fields": {
-      "Name": "Gemma 4 26B A4B Instruct"
+      "Name": "Gemma 4 26B A4B Instruct",
+      "IsActive": false
     },
     "relatedEntities": {
       "MJ: AI Model Vendors": [
@@ -15782,7 +15783,8 @@
   },
   {
     "fields": {
-      "Name": "Gemma 4 26B A4B Instruct"
+      "Name": "Gemma 4 26B A4B Instruct",
+      "IsActive": false
     },
     "relatedEntities": {
       "MJ: AI Model Vendors": [
@@ -15836,7 +15838,8 @@
   },
   {
     "fields": {
-      "Name": "Gemma 4 31B Instruct"
+      "Name": "Gemma 4 31B Instruct",
+      "IsActive": false
     },
     "relatedEntities": {
       "MJ: AI Model Vendors": [
@@ -15890,7 +15893,8 @@
   },
   {
     "fields": {
-      "Name": "Gemma 4 31B Instruct"
+      "Name": "Gemma 4 31B Instruct",
+      "IsActive": false
     },
     "relatedEntities": {
       "MJ: AI Model Vendors": [
