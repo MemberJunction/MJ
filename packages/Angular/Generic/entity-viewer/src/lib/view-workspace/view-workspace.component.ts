@@ -1,15 +1,20 @@
 import {
   Component,
+  ComponentRef,
   Input,
   Output,
   EventEmitter,
+  OnDestroy,
   OnInit,
   ChangeDetectorRef,
-  ViewChild
+  Type,
+  ViewChild,
+  ViewContainerRef
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntityFieldInfo, EntityInfo, LogError, ToPlainJSON } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EntityFieldInfo, EntityInfo, LogError, ToPlainJSON, CompositeKey } from '@memberjunction/core';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { Subscription } from 'rxjs';
 import {
   MJUserViewEntityExtended,
   UserInfoEngine,
@@ -45,6 +50,24 @@ import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
 import { SharedViewAction } from '../shared-view-warning-dialog/shared-view-warning-dialog.component';
 import { DuplicateViewEvent } from '../duplicate-view-dialog/duplicate-view-dialog.component';
+import {
+  BaseRecordDrawerDriver,
+  RECORD_DRAWER_DRIVER_KEY,
+} from '../entity-record-detail-panel/record-drawer-driver';
+import {
+  NavigateToRelatedEvent,
+  OpenForeignKeyRecordEvent,
+  OpenRelatedRecordEvent,
+} from '../entity-record-detail-panel/entity-record-detail-panel.component';
+import {
+  DataExplorerLayoutPrefsV1,
+  DEFAULT_DETAIL_DRAWER_WIDTH,
+  FlushDataExplorerLayoutPrefs,
+  GRID_DENSITY_ROW_HEIGHT,
+  GridDensityMode,
+  ReadDataExplorerLayoutPrefs,
+  WriteDataExplorerLayoutPrefsDebounced,
+} from '../models/workspace-preferences';
 
 /**
  * Generic cancelable event payload used by the workspace's `Before…` lifecycle outputs.
@@ -132,7 +155,7 @@ export interface ViewDeleteOperation {
   templateUrl: './view-workspace.component.html',
   styleUrls: ['./view-workspace.component.css']
 })
-export class ViewWorkspaceComponent extends BaseAngularComponent implements OnInit {
+export class ViewWorkspaceComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   // ========================================
   // INPUTS
   // ========================================
@@ -267,6 +290,39 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return this._alternateBaseView ?? this.CurrentViewEntity?.AlternateBaseView ?? null;
   }
 
+  /** Enables the integrated right-side record detail drawer inside `<mj-split-pane>`. */
+  @Input() EnableDetailDrawer: boolean = true;
+
+  /** Controls open/collapsed state of the integrated right-side record detail drawer. */
+  @Input() DetailPanelOpen: boolean = false;
+
+  /** Currently inspected record payload displayed in the record drawer. */
+  @Input() SelectedRecord: Record<string, unknown> | null = null;
+
+  /** Current grid density mode reflected in toolbar pills and `<mj-entity-data-grid>` `[RowHeight]`. */
+  @Input() Density: GridDensityMode = 'comfortable';
+
+  /** Width of the right-side record detail drawer in pixels. */
+  @Input() DetailWidth: number = DEFAULT_DETAIL_DRAWER_WIDTH;
+
+  /** Shows the Compact/Comfortable/Spacious density pill selector in the workspace toolbar. */
+  @Input() ShowDensitySelector: boolean = true;
+
+  /** Shows a "Save as List" button in the workspace toolbar when a saved view is active. */
+  @Input() ShowSaveAsListButton: boolean = false;
+
+  /** Shows a "New in Form" action button in the workspace toolbar. */
+  @Input() ShowNewInStandardFormButton: boolean = false;
+
+  /** Enables cell focus ring and keyboard navigation inside the grid renderer. */
+  @Input() AllowCellFocus: boolean = true;
+
+  /** Enables FLS-gated inline cell editing inside the grid renderer. */
+  @Input() EnableInlineEdit: boolean = true;
+
+  /** Controls visibility of the floating multi-select bulk action bar inside the grid renderer. */
+  @Input() ShowBulkActionBar: boolean = true;
+
   // ========================================
   // OUTPUTS — routing / host concerns (this component never routes)
   // ========================================
@@ -383,6 +439,30 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   @Output() SaveDefaultsRequested = new EventEmitter<ViewSaveEvent>();
 
+  /** Emitted when the detail drawer opens or collapses. */
+  @Output() DetailPanelOpenChange = new EventEmitter<boolean>();
+
+  /** Emitted when the user switches the toolbar grid density pill. */
+  @Output() DensityChange = new EventEmitter<GridDensityMode>();
+
+  /** Emitted when the right record detail drawer width changes. */
+  @Output() DetailWidthChange = new EventEmitter<number>();
+
+  /** Emitted when the user clicks "Save as List" in the workspace toolbar. */
+  @Output() SaveAsListRequested = new EventEmitter<void>();
+
+  /** Emitted when the user clicks "New in Form" in the workspace toolbar. */
+  @Output() CreateNewRecordInStandardFormRequested = new EventEmitter<EntityInfo>();
+
+  /** Emitted when a user clicks a foreign key jump link inside the record detail drawer. */
+  @Output() OpenForeignKeyRecordRequested = new EventEmitter<OpenForeignKeyRecordEvent>();
+
+  /** Emitted when a user navigates to a related entity list from inside the record detail drawer. */
+  @Output() NavigateToRelatedRequested = new EventEmitter<NavigateToRelatedEvent>();
+
+  /** Emitted when the inner entity viewer resolves or switches the active view type. */
+  @Output() ActiveViewTypeResolved = new EventEmitter<void>();
+
   // ========================================
   // CHILD COMPONENT REFERENCES
   // ========================================
@@ -393,8 +473,44 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Reference to the entity viewer (for flushing pending grid changes + reloading data). */
   @ViewChild(EntityViewerComponent) protected entityViewerRef?: EntityViewerComponent;
 
+  /** Public read accessor exposing the hosted `<mj-entity-viewer>` instance to Explorer wrappers. */
+  public get InnerEntityViewerRef(): EntityViewerComponent | undefined {
+    return this.entityViewerRef;
+  }
+
   /** Reference to the config panel (for building summaries + canEdit checks). */
   @ViewChild(ViewConfigPanelComponent) protected viewConfigPanelRef?: ViewConfigPanelComponent;
+
+  private recordDrawerHostVcr?: ViewContainerRef;
+  private customDrawerRef: ComponentRef<BaseRecordDrawerDriver> | null = null;
+  private customDrawerSubs: Subscription[] = [];
+  private loadedLayoutPrefs: DataExplorerLayoutPrefsV1 | null = null;
+
+  @ViewChild('recordDrawerHost', { read: ViewContainerRef })
+  protected set RecordDrawerHostRef(vcr: ViewContainerRef | undefined) {
+    if (this.recordDrawerHostVcr === vcr) {
+      return;
+    }
+    this.recordDrawerHostVcr = vcr;
+    queueMicrotask(() => {
+      this.syncDrawerDriver();
+      this.cdr.markForCheck();
+    });
+  }
+
+  public readonly DensityOptions: ReadonlyArray<{ mode: GridDensityMode; label: string }> = [
+    { mode: 'compact', label: 'Compact' },
+    { mode: 'comfortable', label: 'Comfortable' },
+    { mode: 'spacious', label: 'Spacious' },
+  ];
+
+  public get HasCustomDrawerDriver(): boolean {
+    return this.customDrawerRef !== null;
+  }
+
+  public get IsDrawerVisible(): boolean {
+    return this.EnableDetailDrawer && this.DetailPanelOpen && this.SelectedRecord !== null;
+  }
 
   /**
    * Reload the grid's rows without moving the user off their page or sort — for a
@@ -714,6 +830,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       this.ShowFallbackExportButton = next;
       this.cdr.detectChanges();
     }
+    this.ActiveViewTypeResolved.emit();
   }
 
   /** @deprecated Use {@link ShowExportDialog}. */
@@ -849,12 +966,21 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   // LIFECYCLE
   // ========================================
 
-  /** Initializes the workspace and loads the per-user default grid state for the entity. */
+  /** Initializes the workspace and loads the per-user default grid state and layout preferences. */
   ngOnInit(): void {
     this._initialized = true;
+    const prefs = ReadDataExplorerLayoutPrefs();
+    this.loadedLayoutPrefs = prefs;
+    this.Density = prefs.density;
+    this.DetailWidth = prefs.detailWidth;
     if (this._entity && !this.CurrentViewEntity) {
       this.CurrentGridState = this.loadUserDefaultGridState();
     }
+  }
+
+  ngOnDestroy(): void {
+    this.destroyCustomDrawerDriver();
+    void FlushDataExplorerLayoutPrefs();
   }
 
   /** Resets all view/selection state when the bound entity changes to a different entity. */
@@ -921,7 +1047,14 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    * workspace toolbar, not duplicated in the viewer's own header.
    */
   get InnerViewerConfig(): Partial<EntityViewerConfig> {
-    return { ...(this.ViewerConfig ?? {}), showViewModeToggle: false };
+    return {
+      ...(this.ViewerConfig ?? {}),
+      showViewModeToggle: false,
+      gridRowHeight: this.ViewerConfig?.gridRowHeight ?? GRID_DENSITY_ROW_HEIGHT[this.Density],
+      gridAllowCellFocus: this.ViewerConfig?.gridAllowCellFocus ?? this.AllowCellFocus,
+      gridEnableInlineEdit: this.ViewerConfig?.gridEnableInlineEdit ?? this.EnableInlineEdit,
+      gridShowBulkActionBar: this.ViewerConfig?.gridShowBulkActionBar ?? this.ShowBulkActionBar,
+    };
   }
 
   /** @deprecated Use {@link InnerViewerConfig}. */
@@ -1020,10 +1153,134 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   // RECORD SELECTION / OPENING / NAVIGATION (emit for host)
   // ========================================
 
-  /** Handle a record single-click — track selection and re-emit for the host. */
+  /** Handle a record single-click — track selection, update drawer payload, and re-emit for host. */
   public OnRecordSelected(event: RecordSelectedEvent): void {
     this.selectedRecordId = event.compositeKey.ToConcatenatedString();
+    this.SelectedRecord = event.record ?? null;
+    if (this.EnableDetailDrawer && this.SelectedRecord) {
+      this.DetailPanelOpen = true;
+      this.DetailPanelOpenChange.emit(true);
+    }
+    this.syncDrawerDriver();
     this.RecordSelected.emit(event);
+  }
+
+  public OnDensityChanged(density: GridDensityMode): void {
+    this.Density = density;
+    this.DensityChange.emit(density);
+    this.persistWorkspaceLayoutPrefs({ density });
+    this.cdr.markForCheck();
+  }
+
+  public OnDetailWidthSaved(width: number): void {
+    this.DetailWidth = width;
+    this.DetailWidthChange.emit(width);
+    this.persistWorkspaceLayoutPrefs({ detailWidth: width });
+    this.cdr.markForCheck();
+  }
+
+  public OnDetailCollapsedChanged(collapsed: boolean): void {
+    const nextOpen = !collapsed;
+    if (this.DetailPanelOpen !== nextOpen) {
+      this.DetailPanelOpen = nextOpen;
+      this.DetailPanelOpenChange.emit(nextOpen);
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnCloseDetailDrawer(): void {
+    this.DetailPanelOpen = false;
+    this.DetailPanelOpenChange.emit(false);
+    this.cdr.markForCheck();
+  }
+
+  public OnDrawerOpenRecord(record: Record<string, unknown>): void {
+    if (this._entity) {
+      this.OpenRecordRequested.emit({ entity: this._entity, record });
+    }
+  }
+
+  public OnDrawerOpenForeignKeyRecord(event: OpenForeignKeyRecordEvent): void {
+    this.OpenForeignKeyRecordRequested.emit(event);
+  }
+
+  public OnDrawerNavigateToRelated(event: NavigateToRelatedEvent): void {
+    this.NavigateToRelatedRequested.emit(event);
+  }
+
+  public OnDrawerOpenRelatedRecord(event: OpenRelatedRecordEvent): void {
+    const targetEntity = this.ProviderToUse?.EntityByName(event.entityName);
+    const ck = targetEntity
+      ? CompositeKey.FromEntityRecord(targetEntity, event.record)
+      : new CompositeKey();
+    this.OnOpenRelatedRecordRequested({
+      entityName: event.entityName,
+      recordKey: ck.HasValue ? ck : event.record,
+    });
+  }
+
+  public OnNewInStandardFormClicked(): void {
+    if (this._entity) {
+      this.CreateNewRecordInStandardFormRequested.emit(this._entity);
+    }
+  }
+
+  private persistWorkspaceLayoutPrefs(partial: Partial<DataExplorerLayoutPrefsV1>): void {
+    const base = this.loadedLayoutPrefs ?? ReadDataExplorerLayoutPrefs();
+    const updated: DataExplorerLayoutPrefsV1 = {
+      ...base,
+      ...partial,
+      version: 1,
+    };
+    this.loadedLayoutPrefs = updated;
+    WriteDataExplorerLayoutPrefsDebounced(updated);
+  }
+
+  private syncDrawerDriver(): void {
+    if (!this.IsDrawerVisible || !this.recordDrawerHostVcr) {
+      this.destroyCustomDrawerDriver();
+      return;
+    }
+
+    const registration = MJGlobal.Instance.ClassFactory.GetRegistration(
+      BaseRecordDrawerDriver,
+      RECORD_DRAWER_DRIVER_KEY
+    );
+    const driverClass = registration?.SubClass as Type<BaseRecordDrawerDriver> | undefined;
+    if (!driverClass) {
+      this.destroyCustomDrawerDriver();
+      return;
+    }
+
+    if (!this.customDrawerRef || this.customDrawerRef.componentType !== driverClass) {
+      this.destroyCustomDrawerDriver();
+      this.customDrawerRef = this.recordDrawerHostVcr.createComponent(driverClass);
+      const inst = this.customDrawerRef.instance;
+      this.customDrawerSubs.push(
+        inst.Close.subscribe(() => this.OnCloseDetailDrawer()),
+        inst.OpenRecord.subscribe((r) => this.OnDrawerOpenRecord(r)),
+        inst.NavigateToRelated.subscribe((nav) => this.OnDrawerNavigateToRelated(nav)),
+        inst.OpenRelatedRecord.subscribe((rel) => this.OnDrawerOpenRelatedRecord(rel)),
+        inst.OpenForeignKeyRecord.subscribe((fk) => this.OnDrawerOpenForeignKeyRecord(fk))
+      );
+    }
+
+    const driver = this.customDrawerRef.instance;
+    driver.Provider = this.ProviderToUse ?? null;
+    driver.Entity = this._entity;
+    driver.Record = this.SelectedRecord;
+    this.customDrawerRef.changeDetectorRef.markForCheck();
+  }
+
+  private destroyCustomDrawerDriver(): void {
+    for (const sub of this.customDrawerSubs) {
+      sub.unsubscribe();
+    }
+    this.customDrawerSubs = [];
+    if (this.customDrawerRef) {
+      this.customDrawerRef.destroy();
+      this.customDrawerRef = null;
+    }
   }
 
   /** @deprecated Use {@link OnRecordSelected}. */

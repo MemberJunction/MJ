@@ -333,6 +333,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   set Config(value: Partial<EntityViewerConfig>) {
     this._config = value;
     this.applyConfig();
+    this.pushDynamicRendererInputs();
   }
 
   /**
@@ -2233,7 +2234,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return seeded;
     }
     const gridState = this.resolveCanonicalGridState(seeded);
-    return gridState ? { ...seeded, gridState } : seeded;
+    const gridInteractionOverrides: Record<string, unknown> = {
+      rowHeight: this.EffectiveConfig.gridRowHeight,
+      allowCellFocus: this.EffectiveConfig.gridAllowCellFocus,
+      enableInlineEdit: this.EffectiveConfig.gridEnableInlineEdit,
+      showBulkActionBar: this.EffectiveConfig.gridShowBulkActionBar,
+    };
+    return gridState
+      ? { ...seeded, ...gridInteractionOverrides, gridState }
+      : { ...seeded, ...gridInteractionOverrides };
   }
 
   /**

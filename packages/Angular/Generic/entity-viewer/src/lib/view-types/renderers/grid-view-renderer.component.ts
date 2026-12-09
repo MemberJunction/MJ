@@ -52,6 +52,14 @@ export interface GridViewConfig {
    * dynamic-view params object from {@link entity}. Fed into `[Params]`.
    */
   params?: RunViewParams;
+  /** Row height in pixels bound to `[RowHeight]`. */
+  rowHeight?: number;
+  /** Enables cell focus & keyboard navigation on `[AllowCellFocus]`. */
+  allowCellFocus?: boolean;
+  /** Enables FLS-gated inline cell editing on `[EnableInlineEdit]`. */
+  enableInlineEdit?: boolean;
+  /** Enables floating bulk action bar on `[ShowBulkActionBar]`. */
+  showBulkActionBar?: boolean;
 }
 
 /**
@@ -137,6 +145,10 @@ export interface GridViewConfig {
       [PageSize]="effectivePageSize"
       [TotalRowCount]="totalRecordCount ?? 0"
       [PagerPageNumber]="page ?? 1"
+      [RowHeight]="EffectiveRowHeight"
+      [AllowCellFocus]="EffectiveAllowCellFocus"
+      [EnableInlineEdit]="EffectiveEnableInlineEdit"
+      [ShowBulkActionBar]="EffectiveShowBulkActionBar"
       (AfterRowClick)="onAfterRowClick($event)"
       (AfterRowDoubleClick)="onAfterRowDoubleClick($event)"
       (AfterSort)="onAfterSort($event)"
@@ -493,6 +505,26 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   /** Effective page size — config wins, else the generic `pageSize` input, else the grid's own default. */
   get EffectivePageSize(): number {
     return this.config.pageSize ?? this.pageSize ?? 100;
+  }
+
+  /** Effective row height in pixels — defaults to comfortable 40px when not overridden. */
+  get EffectiveRowHeight(): number {
+    return this.config.rowHeight ?? 40;
+  }
+
+  /** Effective cell focus setting — enables keyboard nav when explicitly enabled by host config. */
+  get EffectiveAllowCellFocus(): boolean {
+    return this.config.allowCellFocus ?? false;
+  }
+
+  /** Effective inline editing flag propagated into `<mj-entity-data-grid>`. */
+  get EffectiveEnableInlineEdit(): boolean {
+    return this.config.enableInlineEdit ?? false;
+  }
+
+  /** Effective floating bulk action bar flag propagated into `<mj-entity-data-grid>`. */
+  get EffectiveShowBulkActionBar(): boolean {
+    return this.config.showBulkActionBar ?? false;
   }
 
   /** @deprecated Use {@link EffectivePageSize}. */

@@ -10,7 +10,11 @@ import { ListManagementModule } from '@memberjunction/ng-list-management';
 import { MapViewModule } from '@memberjunction/ng-map-view';
 import { RecordChangesModule } from '@memberjunction/ng-record-changes';
 import { RecordMergeModule } from '@memberjunction/ng-record-merge';
-import { MjSlidePanelComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
+import { MjSlidePanelComponent, MJSplitPaneComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
+import { GridContextMenuComponent } from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
+import { MjGridFkCellEditorComponent } from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
+import { GridBulkActionBarComponent } from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
+import { GridBulkEditDialogComponent } from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 
@@ -113,6 +117,11 @@ LoadEntityActionUX();
     RecordChangesModule,
     RecordMergeModule,
     MjSlidePanelComponent,
+    MJSplitPaneComponent,
+    GridContextMenuComponent,
+    MjGridFkCellEditorComponent,
+    GridBulkActionBarComponent,
+    GridBulkEditDialogComponent,
     MJDialogComponent,
     MJButtonDirective,
     MJAccordionModule,
@@ -129,6 +138,10 @@ LoadEntityActionUX();
     EntityRecordDetailPanelComponent,
     PillComponent,
     EntityDataGridComponent,
+    GridContextMenuComponent,
+    MjGridFkCellEditorComponent,
+    GridBulkActionBarComponent,
+    GridBulkEditDialogComponent,
     ViewConfigPanelComponent,
     ViewPropertiesEditorComponent,
     AggregatePanelComponent,

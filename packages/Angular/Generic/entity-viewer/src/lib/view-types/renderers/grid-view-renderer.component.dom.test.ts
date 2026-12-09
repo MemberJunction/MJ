@@ -22,6 +22,7 @@ class GridStub {
   @Input() AutoLoadEntityActions = false; @Input() ShowToolbar = false; @Input() ShowSearch = false;
   @Input() ToolbarConfig: unknown; @Input() SelectionMode = 'single'; @Input() ShowAddToListButton = false;
   @Input() ShowPager = false; @Input() PageSize = 100; @Input() TotalRowCount = 0; @Input() PagerPageNumber = 1;
+  @Input() RowHeight = 40; @Input() AllowCellFocus = false; @Input() EnableInlineEdit = false; @Input() ShowBulkActionBar = false;
   @Input() ShowMergeButton = false; @Input() SavedViewID: string | null = null;
   @Output() MergeRecordsRequested = new EventEmitter<unknown>();
 }

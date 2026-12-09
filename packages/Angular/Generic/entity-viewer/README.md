@@ -451,6 +451,14 @@ Standard `<mj-combobox>` and `<mj-dropdown>` components render single-line text 
 
 Accordingly, these pickers intentionally use purpose-built custom searchable dropdowns (`role="listbox"` / `role="option"`) and visual choice cards (`role="radiogroup"` / `role="radio"`) with full keyboard navigation (`ArrowDown`/`ArrowUp`/`Enter`/`Escape` containment) rather than generic single-line comboboxes.
 
+### Workspace Layout, Density, Inline Editing & Bulk Operations
+
+- **`ViewWorkspaceComponent` (`<mj-view-workspace>`)**: Hosts `<mj-entity-viewer>` alongside an integrated record inspector drawer inside an accessible `<mj-split-pane>`, persists grid density (`compact` / `comfortable` / `spacious`) and drawer width via `UserInfoEngine.Instance` (`mj.dataExplorer.layout.v1`), exposes a `[workspaceActions]` toolbar content slot plus optional `ShowSaveAsListButton` / `ShowNewInStandardFormButton` actions, and resolves `BaseRecordDrawerDriver` via `MJGlobal.Instance.ClassFactory` with fallback to `<mj-entity-record-detail-panel>`.
+- **FLS-Gated Inline Editing (`grid-edit-session.util.ts`)**: Precomputes `entityInfo.GetDeniedReadFields(user)` and `entityInfo.GetDeniedUpdateFields(user)` once per `(EntityInfo, UserInfo)` session, blocks PK/encrypted/virtual/auto-increment/read-only/FLS-denied fields, persists via `LoadFromData` -> `GetFieldByName` -> `Save()`, and surfaces optimistic `ConcurrencyConflict` rollback with one-click row reload recovery.
+- **Grid Cell & Header Context Menu (`<mj-grid-context-menu>`)**: Provides WAI-ARIA `menu` actions for cell quick-filter, exclude, copy, FLS-gated inline edit, and open record, as well as column header sort, pin left/right/unpin, auto-size, and hide column.
+- **Foreign Key Cell Editor (`<mj-grid-fk-cell-editor>`)**: Provider-scoped `RunView` lookup editor (`MaxRows: 20`) supporting keyboard navigation and nullable clearing.
+- **Bulk Selection Bar & Dialog (`<mj-grid-bulk-action-bar>`, `<mj-grid-bulk-edit-dialog>`)**: Multi-select floating action bar and atomic `TransactionGroup` bulk editor (chunked up to `MAX_BULK_EDIT_RECORDS = 100` records per transaction group).
+
 ## Type Exports
 
 ```typescript
