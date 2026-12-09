@@ -682,4 +682,73 @@ describeIfLiveDB('Relationship-aware structured filters, rolling dates & list me
             Object.defineProperty(rolesEntity, 'GetEffectiveRowFilterWhereClause', { value: origRolesRls, configurable: true });
         }
     });
+
+    it('executes a nested {%UserView%} pointing at a runtime-compiled inner view when the inner entity has a table-qualified RLS clause', async () => {
+        const usersEntity = provider.EntityByName('MJ: Users')!;
+        const innerView = await provider.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', systemUser);
+        innerView.NewRecord();
+        innerView.Name = `${runTag}_inner_rls_runtime`;
+        innerView.EntityID = usersEntity.ID;
+        innerView.UserID = systemUser.ID;
+        innerView.FilterState = JSON.stringify({
+            logic: 'and',
+            filters: [
+                { field: 'Name', operator: 'startswith', value: `${runTag}_user_` },
+                { field: '__mj_CreatedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } },
+            ],
+        });
+        expect(await innerView.Save()).toBe(true);
+        createdViewIds.push(innerView.ID);
+
+        const outerView = await provider.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', systemUser);
+        outerView.NewRecord();
+        outerView.Name = `${runTag}_outer_rls_nested_ref`;
+        outerView.EntityID = usersEntity.ID;
+        outerView.UserID = systemUser.ID;
+        outerView.WhereClause = `ID IN ({%UserView "${innerView.ID}"%})`;
+        expect(await outerView.Save()).toBe(true);
+        createdViewIds.push(outerView.ID);
+
+        const restrictedUser = new UserInfo(null, {
+            ID: userCId,
+            Name: `${runTag}_user_C`,
+            Email: `${runTag}_C@example.test`,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [],
+        });
+
+        const origUsersPerm = usersEntity.GetUserPermisions.bind(usersEntity);
+        const origUsersRls = usersEntity.GetEffectiveRowFilterWhereClause.bind(usersEntity);
+        const rv = new RunView(provider);
+        try {
+            Object.defineProperty(usersEntity, 'GetUserPermisions', {
+                value: (u: UserInfo) =>
+                    UUIDsEqual(u.ID, restrictedUser.ID)
+                        ? { CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }
+                        : origUsersPerm(u),
+                configurable: true,
+            });
+            Object.defineProperty(usersEntity, 'GetEffectiveRowFilterWhereClause', {
+                value: (u: UserInfo, _type: unknown, _prefix: unknown, binder?: { Bind?: (t: string, v: string) => string }, ...rest: unknown[]) => {
+                    if (UUIDsEqual(u.ID, restrictedUser.ID)) {
+                        const ph = binder?.Bind ? binder.Bind('UserID', userAId) : `'${userAId}'`;
+                        return `[${usersEntity.BaseTable}].[ID] = ${ph}`;
+                    }
+                    return (origUsersRls as (...a: unknown[]) => string)(u, _type, _prefix, binder, ...rest);
+                },
+                configurable: true,
+            });
+
+            const res = await rv.RunView<{ ID: string }>(
+                { EntityName: 'MJ: Users', ViewID: outerView.ID, Fields: ['ID', 'Name'] },
+                restrictedUser,
+            );
+            expect(res.Success).toBe(true);
+            expect(res.Results.map((r) => r.ID.toLowerCase())).toEqual([userAId.toLowerCase()]);
+        } finally {
+            Object.defineProperty(usersEntity, 'GetUserPermisions', { value: origUsersPerm, configurable: true });
+            Object.defineProperty(usersEntity, 'GetEffectiveRowFilterWhereClause', { value: origUsersRls, configurable: true });
+        }
+    });
 });

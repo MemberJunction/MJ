@@ -5163,7 +5163,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         filter: FilterNode | CompositeFilter | null | undefined,
         entityInfo: EntityInfo,
         user: UserInfo,
-        outerRelation: { schemaName: string; viewName: string },
+        outerRelation: { schemaName: string; viewName: string; alias?: string },
         compileNow: Date,
         queryParameters?: RowFilterBoundParameter[],
         allowSourcePrefix: boolean = false,
@@ -6928,8 +6928,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         queryParameters?: RowFilterBoundParameter[],
         compileNow: Date = new Date(),
         runtimeFragments?: Map<string, string>,
+        outerAlias?: string,
+        aliasCounter?: { next: number },
     ): Promise<string> {
         try {
+            const innerAliasCounter = aliasCounter ?? { next: 0 };
             const runtimeFilter = this.parseRuntimeCompiledViewFilter(viewEntity);
             if (runtimeFilter) {
                 if (!queryParameters) {
@@ -6948,7 +6951,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     runtimeFilter,
                     targetEntityInfo,
                     user,
-                    { schemaName: target.schemaName, viewName: target.viewName },
+                    { schemaName: target.schemaName, viewName: target.viewName, alias: outerAlias },
                     compileNow,
                     queryParameters,
                     true,
@@ -6974,6 +6977,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             const innerViewEntity = variableValue ? await ViewInfo.GetViewEntity(variableValue, user) : null;
                             if (innerViewEntity) {
                                 const innerIsRuntime = this.parseRuntimeCompiledViewFilter(innerViewEntity) != null;
+                                const innerRawAlias = innerIsRuntime ? `_mj_uv${innerAliasCounter.next++}` : undefined;
                                 const innerWhere = await this.RenderViewWhereClause(
                                     innerViewEntity,
                                     user,
@@ -6981,6 +6985,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                     queryParameters,
                                     compileNow,
                                     runtimeFragments,
+                                    innerRawAlias,
+                                    innerAliasCounter,
                                 );
                                 // The template is substituted into a `<column> IN ({%UserView "x"%})` predicate, which
                                 // takes a one-column subquery — an entity with a composite key has no single column to return.
@@ -6994,16 +7000,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                 );
                                 let innerSQL: string;
                                 if (innerIsRuntime) {
+                                    const quotedInnerAlias = this.QuoteIdentifier(innerRawAlias!);
                                     const innerClauses: string[] = [];
                                     if (innerWhere.trim().length > 0) {
                                         innerClauses.push(`(${innerWhere})`);
                                     }
                                     // Runtime-compiled inner view bypasses the outer ScreenClientClause (via runtimeFragments),
                                     // so enforce read permission, system/protected gates, and RLS on the inner view's target entity too.
+                                    // Pass the bare alias (matching `_mj_rN` in related hops) so RewriteRLSClauseForTargetRelation
+                                    // quotes it once rather than double-quoting a pre-quoted `[schema].[view]` reference.
                                     const hopSecurity = this.buildEntityHopSecurityCallback(user);
                                     const innerTargetSecurity = hopSecurity({
                                         entityInfo: innerEntityInfo,
-                                        alias: this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName),
+                                        alias: innerRawAlias!,
                                         user,
                                     });
                                     if (innerTargetSecurity?.rlsWhereClause && innerTargetSecurity.rlsWhereClause.trim().length > 0) {
@@ -7015,7 +7024,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                         innerClauses.push(`(${boundRls})`);
                                     }
                                     const innerWherePart = innerClauses.length > 0 ? ` WHERE ${innerClauses.join(' AND ')}` : '';
-                                    innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)}${innerWherePart}`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
+                                    innerSQL = `SELECT ${quotedInnerAlias}.${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)} AS ${quotedInnerAlias}${innerWherePart}`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
                                 } else {
                                     // P2: preserve exact BASE output for non-runtime inner views (including empty innerWhere).
                                     innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)} WHERE (${innerWhere})`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced

@@ -91,9 +91,11 @@ export interface CompositeFilterSQLCompileOptions {
     /**
      * Effective outer schema and view name (e.g. an Alternate Base View) used to correlate depth-0
      * `EXISTS` / `NOT EXISTS` subqueries without adding an alias to the outer `SELECT`.
+     * When `alias` is supplied (e.g. for an aliased nested `{%UserView%}` subquery), depth-0
+     * columns and child-hop correlations qualify against that bare alias instead.
      * Defaults to `entityInfo.SchemaName` and `entityInfo.BaseView`.
      */
-    outerRelation?: { schemaName: string; viewName: string };
+    outerRelation?: { schemaName: string; viewName: string; alias?: string };
     /**
      * Maximum nesting depth for {@link RelatedFilterDescriptor} chains.
      * Defaults to {@link CompositeFilterSQLCompiler.DefaultMaxRelatedDepth} (4) and cannot exceed
@@ -210,6 +212,7 @@ export class CompositeFilterSQLCompiler {
 
         const outerSchema = options?.outerRelation?.schemaName ?? entityInfo.SchemaName;
         const outerView = options?.outerRelation?.viewName ?? entityInfo.BaseView;
+        const outerAlias = options?.outerRelation?.alias?.trim();
         const state: CompileState = {
             platform,
             dialect,
@@ -239,10 +242,12 @@ export class CompositeFilterSQLCompiler {
         const scope: ScopeContext = {
             entityInfo,
             deniedFields: CompositeFilterSQLCompiler.resolveDeniedFields(entityInfo, options?.user),
-            qualifier: outerSchema && outerView
-                ? CompositeFilterSQLCompiler.quoteSchemaAndView(dialect, outerSchema, outerView)
-                : '',
-            qualifyColumns: false,
+            qualifier: outerAlias
+                ? dialect.QuoteIdentifier(outerAlias)
+                : (outerSchema && outerView
+                    ? CompositeFilterSQLCompiler.quoteSchemaAndView(dialect, outerSchema, outerView)
+                    : ''),
+            qualifyColumns: Boolean(outerAlias),
             depth: 0,
         };
 

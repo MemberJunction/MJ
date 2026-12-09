@@ -8,16 +8,23 @@ import {
 } from '@memberjunction/core';
 import { ViewInfo } from '@memberjunction/core-entities';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
+import type { RowFilterBoundParameter } from '../rowFilterParameters';
+import { NamedQueryParameter } from '../typedQueryParameter';
 
 class TestStructuredFilterProvider extends GenericDatabaseProvider {
+    private readonly _platform: 'sqlserver' | 'postgresql';
+    constructor(platform: 'sqlserver' | 'postgresql' = 'sqlserver') {
+        super();
+        this._platform = platform;
+    }
     public override get PlatformKey(): 'sqlserver' | 'postgresql' {
-        return 'sqlserver';
+        return this._platform;
     }
     public override QuoteIdentifier(name: string): string {
-        return `[${name}]`;
+        return this._platform === 'postgresql' ? `"${name.replace(/"/g, '""')}"` : `[${name.replace(/\]/g, ']]')}]`;
     }
     public override QuoteSchemaAndView(schemaName: string, viewName: string): string {
-        return `[${schemaName}].[${viewName}]`;
+        return `${this.QuoteIdentifier(schemaName)}.${this.QuoteIdentifier(viewName)}`;
     }
     public async ExecuteSQL<T>(): Promise<T[]> {
         return [];
@@ -266,5 +273,133 @@ describe('GenericDatabaseProvider — structured filter runtime security & list 
         // P2: Legacy non-runtime inner view with empty WhereClause emits exact BASE `WHERE ()` text
         const renderedLegacy = await provider.RenderViewWhereClause(outerLegacyView, readerUser, []);
         expect(renderedLegacy).toBe('ID IN (SELECT [ID] FROM [__mj].[vwMJUsers] WHERE ())');
+    });
+
+    it('aliases nested runtime-compiled {%UserView%} subqueries with bare _mj_uvN so qualified RLS clauses rewrite cleanly on both SQL Server and PostgreSQL without double-quoting', async () => {
+        const makeContactEntity = (platform: 'sqlserver' | 'postgresql'): EntityInfo => {
+            const entity = new EntityInfo({
+                ID: '10000000-0000-0000-0000-000000000010',
+                Name: 'Contacts',
+                BaseTable: 'Contact',
+                BaseView: 'vwContacts',
+                SchemaName: 'crm',
+            });
+            const pk = new EntityFieldInfo({
+                ID: 'c-pk',
+                Name: 'ID',
+                Sequence: 1,
+                Type: 'uniqueidentifier',
+                IsPrimaryKey: true,
+                AllowsNull: false,
+            });
+            const createdAt = new EntityFieldInfo({
+                ID: 'c-created',
+                Name: 'CreatedAt',
+                Sequence: 2,
+                Type: 'datetimeoffset',
+                AllowsNull: false,
+            });
+            Object.defineProperty(createdAt, 'TSType', { value: 'Date', configurable: true });
+            const ownerId = new EntityFieldInfo({
+                ID: 'c-owner',
+                Name: 'OwnerID',
+                Sequence: 3,
+                Type: 'uniqueidentifier',
+                AllowsNull: false,
+            });
+            Object.defineProperty(entity, '_fields', { value: [pk, createdAt, ownerId], writable: true, configurable: true });
+            Object.defineProperty(entity, 'GetUserPermisions', {
+                value: () => ({ CanRead: true }),
+                configurable: true,
+            });
+            Object.defineProperty(entity, 'GetEffectiveRowFilterWhereClause', {
+                value: (_user: unknown, _type: unknown, _prefix: unknown, binder?: { Bind: (t: string, v: string) => string }) => {
+                    const ph = binder ? binder.Bind('UserID', readerUser.ID) : `'${readerUser.ID}'`;
+                    return platform === 'postgresql'
+                        ? `"Contact"."OwnerID" = ${ph}`
+                        : `[Contact].[OwnerID] = ${ph}`;
+                },
+                configurable: true,
+            });
+            return entity;
+        };
+
+        const fixedNow = new Date('2026-06-15T12:00:00.000Z');
+        const expectedDate = new Date('2026-06-08T00:00:00.000Z');
+
+        for (const platform of ['sqlserver', 'postgresql'] as const) {
+            const provider = new TestStructuredFilterProvider(platform);
+            const contactEntity = makeContactEntity(platform);
+            const innerViewA = {
+                ID: '11111111-1111-4111-8111-111111111111',
+                Name: 'Recent Contacts A',
+                EntityID: contactEntity.ID,
+                ViewEntityInfo: contactEntity,
+                CustomWhereClause: false,
+                SmartFilterEnabled: false,
+                WhereClause: '1 = 0',
+                FilterState: JSON.stringify({
+                    logic: 'and',
+                    filters: [{ field: 'CreatedAt', operator: 'gte', value: { relative: 'last', amount: 7, unit: 'days' } }],
+                }),
+            } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+            const innerViewB = {
+                ...innerViewA,
+                ID: '22222222-2222-4222-8222-222222222222',
+                Name: 'Recent Contacts B',
+            } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+            const outerView = {
+                ID: '33333333-3333-4333-8333-333333333333',
+                Name: 'Outer Referencing Two Runtime Views',
+                EntityID: contactEntity.ID,
+                ViewEntityInfo: contactEntity,
+                CustomWhereClause: false,
+                SmartFilterEnabled: false,
+                WhereClause: `ID IN ({%UserView "${innerViewA.ID}"%}) OR ID IN ({%UserView "${innerViewB.ID}"%})`,
+                FilterState: null,
+            } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+
+            vi.spyOn(ViewInfo, 'GetViewEntity').mockImplementation(async (id: string) => {
+                if (id === innerViewA.ID) return innerViewA as never;
+                if (id === innerViewB.ID) return innerViewB as never;
+                return null;
+            });
+
+            const queryParameters: RowFilterBoundParameter[] = [];
+            const runtimeFragments = new Map<string, string>();
+            await provider.RenderViewWhereClause(outerView, readerUser, [], queryParameters, fixedNow, runtimeFragments);
+
+            expect(runtimeFragments.size).toBe(2);
+            const [sqlA, sqlB] = [...runtimeFragments.values()];
+            if (platform === 'sqlserver') {
+                expect(sqlA).toBe(
+                    'SELECT [_mj_uv0].[ID] FROM [crm].[vwContacts] AS [_mj_uv0] WHERE (([_mj_uv0].[CreatedAt] >= @p0)) AND ([_mj_uv0].[OwnerID] = @p1)',
+                );
+                expect(sqlB).toBe(
+                    'SELECT [_mj_uv1].[ID] FROM [crm].[vwContacts] AS [_mj_uv1] WHERE (([_mj_uv1].[CreatedAt] >= @p2)) AND ([_mj_uv1].[OwnerID] = @p3)',
+                );
+                expect(sqlA).not.toContain('[[');
+                expect(queryParameters).toEqual([
+                    new NamedQueryParameter('p0', expectedDate),
+                    new NamedQueryParameter('p1', readerUser.ID),
+                    new NamedQueryParameter('p2', expectedDate),
+                    new NamedQueryParameter('p3', readerUser.ID),
+                ]);
+            } else {
+                expect(sqlA).toBe(
+                    'SELECT "_mj_uv0"."ID" FROM "crm"."vwContacts" AS "_mj_uv0" WHERE (("_mj_uv0"."CreatedAt" >= $1)) AND ("_mj_uv0"."OwnerID" = $2)',
+                );
+                expect(sqlB).toBe(
+                    'SELECT "_mj_uv1"."ID" FROM "crm"."vwContacts" AS "_mj_uv1" WHERE (("_mj_uv1"."CreatedAt" >= $3)) AND ("_mj_uv1"."OwnerID" = $4)',
+                );
+                expect(sqlA).not.toContain('""');
+                expect(queryParameters).toEqual([
+                    new NamedQueryParameter('$1', expectedDate),
+                    new NamedQueryParameter('$2', readerUser.ID),
+                    new NamedQueryParameter('$3', expectedDate),
+                    new NamedQueryParameter('$4', readerUser.ID),
+                ]);
+            }
+        }
     });
 });
