@@ -17,16 +17,16 @@
   {
     "fields": {
       "Name": "UI: Own or Shared Projects",
-      "Description": "Restricts MJ: Projects to legacy unowned projects, projects owned by the current user, or projects shared via an approved MJ: Resource Permissions grant.",
-      "FilterText": "([OwnerUserID] IS NULL OR [OwnerUserID] = '{{UserID}}' OR LOWER(CAST([ID] AS VARCHAR(36))) IN (SELECT LOWER([rp].[ResourceRecordID]) FROM [__mj].[ResourcePermission] [rp] WHERE [rp].[ResourceTypeID] = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND [rp].[Status] = N'Approved' AND ([rp].[StartSharingAt] IS NULL OR [rp].[StartSharingAt] <= GETUTCDATE()) AND ([rp].[EndSharingAt] IS NULL OR [rp].[EndSharingAt] > GETUTCDATE()) AND (([rp].[Type] = N'User' AND [rp].[UserID] = '{{UserID}}') OR ([rp].[Type] = N'Role' AND [rp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')))))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" IS NULL OR \\\"OwnerUserID\\\" = '{{UserID}}' OR LOWER(CAST(\\\"ID\\\" AS VARCHAR(36))) IN (SELECT LOWER(rp.\\\"ResourceRecordID\\\") FROM \\\"__mj\\\".\\\"ResourcePermission\\\" rp WHERE rp.\\\"ResourceTypeID\\\" = '88D0DF27-AF8F-43AC-9EC4-2AC314F49355' AND rp.\\\"Status\\\" = 'Approved' AND (rp.\\\"StartSharingAt\\\" IS NULL OR rp.\\\"StartSharingAt\\\" <= NOW()) AND (rp.\\\"EndSharingAt\\\" IS NULL OR rp.\\\"EndSharingAt\\\" > NOW()) AND ((rp.\\\"Type\\\" = 'User' AND rp.\\\"UserID\\\" = '{{UserID}}') OR (rp.\\\"Type\\\" = 'Role' AND rp.\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Allows reading MJ: Projects via unified RecordAccessGrant (owned projects, unowned public Everyone projects, and approved ResourcePermission or ACL shares).",
+      "FilterText": "([ID] IN (SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] WHERE [rag].[EntityID] = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND [rag].[RecordUUID] IS NOT NULL AND [uep].[UserID] = '{{UserID}}' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1 AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier] AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0) AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())) OR [ID] IN (SELECT [rag_b].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag_b] WHERE [rag_b].[EntityID] = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND [rag_b].[RecordUUID] IS NOT NULL AND [rag_b].[CanRead] = 1 AND ([rag_b].[ExpiresAt] IS NULL OR [rag_b].[ExpiresAt] > GETUTCDATE()) AND ([rag_b].[PrincipalType] = N'Public' OR ([rag_b].[PrincipalType] = N'Everyone' AND EXISTS (SELECT 1 FROM [__mj].[User] AS [eu] WHERE [eu].[ID] = '{{UserID}}' AND [eu].[ID] <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1')))))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"ID\\\" IN (SELECT rag.\\\"RecordUUID\\\" FROM \\\"__mj\\\".\\\"RecordAccessGrant\\\" AS rag INNER JOIN \\\"__mj\\\".\\\"UserEffectivePrincipal\\\" AS uep ON uep.\\\"PrincipalType\\\" = rag.\\\"PrincipalType\\\" AND uep.\\\"PrincipalID\\\" = rag.\\\"PrincipalID\\\" WHERE rag.\\\"EntityID\\\" = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND rag.\\\"RecordUUID\\\" IS NOT NULL AND uep.\\\"UserID\\\" = '{{UserID}}' AND (uep.\\\"ExpiresAt\\\" IS NULL OR uep.\\\"ExpiresAt\\\" > NOW()) AND rag.\\\"CanRead\\\" = TRUE AND uep.\\\"MaxVisibilityTier\\\" <= rag.\\\"MaxVisibilityTier\\\" AND (rag.\\\"InheritUpHierarchy\\\" = TRUE OR uep.\\\"ViaHierarchy\\\" = FALSE) AND (rag.\\\"ExpiresAt\\\" IS NULL OR rag.\\\"ExpiresAt\\\" > NOW())) OR \\\"ID\\\" IN (SELECT rag_b.\\\"RecordUUID\\\" FROM \\\"__mj\\\".\\\"RecordAccessGrant\\\" AS rag_b WHERE rag_b.\\\"EntityID\\\" = 'B7E7DBA2-C9C1-4536-B71C-D50CDFE7673A' AND rag_b.\\\"RecordUUID\\\" IS NOT NULL AND rag_b.\\\"CanRead\\\" = TRUE AND (rag_b.\\\"ExpiresAt\\\" IS NULL OR rag_b.\\\"ExpiresAt\\\" > NOW()) AND (rag_b.\\\"PrincipalType\\\" = 'Public' OR (rag_b.\\\"PrincipalType\\\" = 'Everyone' AND EXISTS (SELECT 1 FROM \\\"__mj\\\".\\\"User\\\" AS eu WHERE eu.\\\"ID\\\" = '{{UserID}}' AND eu.\\\"ID\\\" <> '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '{{IsAnonymous}}' <> '1')))))\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "7596823D-CA3B-4CE5-A66E-FC929E0FEB02"
     },
     "sync": {
-      "lastModified": "2026-12-03T23:21:57.164Z",
-      "checksum": "d876bd435d555f96b74c0148ab3313b6ef25003af9a1dafd151016bc864d40bd"
+      "lastModified": "2026-12-09T01:42:19.422Z",
+      "checksum": "db4b64de5933fea297ed3b1c94439cf21f96a1958fc41bef6ceb339d337985d9"
     }
   },
   {
@@ -130,8 +130,8 @@
       "ID": "B2F7E3D5-5A2C-4D8F-AF4B-2E3C4D5E6F70"
     },
     "sync": {
-      "lastModified": "2026-12-03T23:21:57.865Z",
-      "checksum": "b2b0d4809375d7b47c62db86074a525c835e9d44fdfb1bdee23cb9e9aca9c7a7"
+      "lastModified": "2026-12-08T10:40:29.173Z",
+      "checksum": "b47fe9fec1ec07fb98bdb79ed74f0a5409a71778ae18e520a9c34b8593f79141"
     }
   },
   {
@@ -145,8 +145,8 @@
       "ID": "D401A7C8-1A5B-4A9D-B931-AFBEEE5F2F6E"
     },
     "sync": {
-      "lastModified": "2026-12-03T23:21:57.936Z",
-      "checksum": "c6bec88657d0689a713681a8347002e7474b3e8d08f6ffa953d338f3e8c50ae0"
+      "lastModified": "2026-12-08T10:40:29.174Z",
+      "checksum": "cc13c29c9be8442ade4850fc17f78381c5888540022af8ce9bb8a0488c278743"
     }
   },
   {
@@ -160,8 +160,8 @@
       "ID": "48078109-E006-456D-A877-F254EA447B34"
     },
     "sync": {
-      "lastModified": "2026-12-03T23:21:58.028Z",
-      "checksum": "dbdaa52c6749bd9d867c09c353908ef2309c76fc65a26f49354c5349b0299b3a"
+      "lastModified": "2026-12-08T10:40:29.175Z",
+      "checksum": "dcee79d76a3d025d5b32e230d32e20b42baa44b6b5d8c476ec4bd19fd228d899"
     }
   },
   {
@@ -175,8 +175,8 @@
       "ID": "1E0E85CD-6DAE-4BEC-A543-6EB68DD51BEF"
     },
     "sync": {
-      "lastModified": "2026-12-03T23:21:58.090Z",
-      "checksum": "c8e0ab72f9f0c9a99f802f35fe1d5a1068c46cf8473b5ceb2f3452fe72f775b4"
+      "lastModified": "2026-12-08T10:40:29.177Z",
+      "checksum": "c8532798b07aa3d8857ab8bb242257912a6ffd26c382ef399721d65370fb24b9"
     }
   },
   {
@@ -190,8 +190,53 @@
       "ID": "269C124C-6FB8-474B-A34E-174D0D341815"
     },
     "sync": {
-      "lastModified": "2026-12-03T23:21:58.152Z",
-      "checksum": "b78b2da60ea72ce84e6100e5057886a035ea839de675067166040780382aa009"
+      "lastModified": "2026-12-08T10:40:29.178Z",
+      "checksum": "0dfb8227ac097aed24fa9f1f96ce0198b397ade8e11f1661309d5fc2029a62b6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Magic Link: Own Application Roles",
+      "Description": "Restricts Application Roles to rows for roles the current user actually holds (Application Roles has no UserID column, so it scopes via the user's roles). Attached to the Magic Link Baseline role's read permission on Application Roles so a magic-link guest can confirm its role can reach its app without reading every application's role grants.",
+      "FilterText": "[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "C04BCFB7-B880-44A6-9D6E-1633A4D03469"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:19.477Z",
+      "checksum": "451aeec864983716ccf72b13d52bd844533ab0eceb4e1857839b03d687dc37ce"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Conversation Skills",
+      "Description": "Limits a public web-widget guest to the MJ: Conversation Skills of its own session Conversation, the one whose ExternalID equals the per-session scope ({{ScopeResourceID}}) on the signed guest token. Attached to the Widget Guest role's read and update permission on MJ: Conversation Skills.",
+      "FilterText": "[ConversationID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ConversationID\\\" IN (SELECT c.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Conversation\\\" c WHERE c.\\\"ExternalID\\\" = '{{ScopeResourceID}}' AND c.\\\"__mj_DeletedAt\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "71EA442F-ED8E-46E9-9AC4-6C8D8F919D73"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:19.488Z",
+      "checksum": "1d461e033fcc99c2f6bc6be7c2542b6b5db6722ed41f82d44dc364da77948024"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Widget-Pinned Agents",
+      "Description": "Restricts a public web-widget guest to reading ONLY the agents pinned to an active widget instance (the agents intentionally exposed to the public), never the full internal agent roster. Attached to the Widget Guest role's read permission on MJ: AI Agents so the client-side ConversationsRuntime can resolve the pinned agent without exposing other agents.",
+      "FilterText": "[ID] IN (SELECT [cwi].[PinnedAgentID] FROM [__mj].[ConversationWidgetInstance] [cwi] WHERE [cwi].[Status] = N'Active' AND [cwi].[PinnedAgentID] IS NOT NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"ID\\\" IN (SELECT cwi.\\\"PinnedAgentID\\\" FROM \\\"__mj\\\".\\\"ConversationWidgetInstance\\\" cwi WHERE cwi.\\\"Status\\\" = 'Active' AND cwi.\\\"PinnedAgentID\\\" IS NOT NULL)\"},\"_meta\":{\"translatedBy\":\"generator\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "D3A9E2C4-5F6B-4C7D-AE8F-9A0B1C2D3E4F"
+    },
+    "sync": {
+      "lastModified": "2026-12-09T01:42:19.501Z",
+      "checksum": "0e6d53901d9743a481cd76d5f64017dc0e17db1c9ebfd9d147ad5d72be0ce0fe"
     }
   }
 ]

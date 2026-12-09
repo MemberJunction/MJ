@@ -174,6 +174,31 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'Skips only on PostgreSQL: spConsumeMagicLinkInvite exists only on SQL Server, and the PostgreSQL consume statement lives in MJServer, which this suite does not import.'
     },
     {
+        CheckId: 'nested-transactions.NT9',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: asserts the deprecated SQL-Server-only RxJS transactionState$ observable; PostgreSQLDataProvider intentionally has no rxjs dependency.'
+    },
+    {
+        CheckId: 'sqlpipe-extraction-fixtures.EF16',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: SQL-Server-only TRY_CAST extraction fixture (Platforms: [sqlserver]).'
+    },
+    {
+        CheckId: 'sqlpipe-extraction-fixtures.EF17',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: SQL-Server-only FOR JSON PATH extraction fixture (Platforms: [sqlserver]).'
+    },
+    {
+        CheckId: 'sqlpipe-extraction-fixtures.EF18',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: SQL-Server-only STRING_AGG ... WITHIN GROUP / OPTION (RECOMPILE) extraction fixture (Platforms: [sqlserver]).'
+    },
+    {
+        CheckId: 'sqlpipe-extraction-fixtures.EF19',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: SQL-Server-only TOP ... PERCENT WITH TIES extraction fixture (Platforms: [sqlserver]).'
+    },
+    {
         CheckId: 'runquery-rendering-client.RRC4',
         Gate: 'not-applicable',
         Reason: 'PostgreSQL-only leg; SQL Server applies the timeout in the driver, so there is nothing to read.'

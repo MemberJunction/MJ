@@ -77,6 +77,10 @@ const UNDETERMINED_PRIOR_BINDING_MESSAGE =
  */
 @RegisterClass(BaseEntity, 'MJ: Entity Field Permissions')
 export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermissionEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     /** This write's place in its transaction group, held from the group check until the write enrols. */
     private pendingGroupWrite: PendingGuardedGroupWrite | null = null;
 

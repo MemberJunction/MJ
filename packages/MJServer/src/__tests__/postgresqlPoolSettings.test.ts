@@ -92,8 +92,15 @@ describe('ToPGPoolConfig', () => {
             host: 'db', port: 5432, database: 'mj', user: 'api', password: 'secret',
             max: 50, min: 5, idleTimeoutMillis: 30000, connectionTimeoutMillis: 30000,
             statement_timeout: 30000, idle_in_transaction_session_timeout: 60000,
-            ssl: false
+            ssl: false,
+            options: '-c jit=off'
         });
+    });
+
+    it('preserves explicit jit startup options when supplied on config.Options', () => {
+        const cfg = BuildPostgreSQLConnectionConfig(endpoint, defaults, 'api', {});
+        const pool = ToPGPoolConfig({ ...cfg, Options: '-c jit=on' });
+        expect(pool.options).toBe('-c jit=on');
     });
 
     it('leaves the timeouts out when they are 0', () => {

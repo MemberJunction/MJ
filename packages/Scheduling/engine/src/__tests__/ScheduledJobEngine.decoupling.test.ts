@@ -167,7 +167,7 @@ const singletonStore: Record<string, unknown> = {};
 let createInstanceImpl: (base: unknown, driverClass: string) => unknown = () => undefined;
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -183,7 +183,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         // nothing, and a hand-rolled copy would drift from the contract MJGlobal's own
         // util.toEpochMs.test.ts pins. importOriginal only evaluates the module; the
         // singletons this mock replaces are created lazily, so none are instantiated.
-        ToEpochMs,
+        ToEpochMs, UUIDSet,
         MJGlobal: {
             Instance: {
                 ClassFactory: {
@@ -940,7 +940,9 @@ describe('T14: Late-settling hung promise does not free fresh dispatch slot', ()
         // @ts-expect-error
         expect(engine.inflightJobPromises.has('job-rd')).toBe(false);
 
-        // Re-dispatch with same ID
+        // Re-dispatch with same ID, once the sweep's background close of the swept run has
+        // settled: until then the dispatch loop leaves the job alone (sweptRunsClosing).
+        await new Promise(r => setTimeout(r, 0));
         job.NextRunAt = new Date(Date.now() - 1000);
         queueAcquireRelease([1], [1]);
         await engine.DispatchScheduledJobs(mockUser as never);

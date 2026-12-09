@@ -8,7 +8,7 @@
  * unit-testable with a mocked provider + synthetic users. The rls-isolation bundle imports
  * these same helpers back from here.
  */
-import { EntityPermissionType } from '@memberjunction/core';
+import { EntityPermissionType, IsPostRunViewProtectedEntity } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider, RowLevelSecurityFilterInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { RlsFixture } from './check';
@@ -91,13 +91,18 @@ export function DiscoverRlsFixture(provider: IMetadataProvider, users: UserInfo[
         return attach({ UserA: users[0], UserB: users[0], EntityName: '', Usable: false, ClauseA: '', ClauseB: '', Reason: 'fewer than two distinct users in the user cache' });
     }
 
-    // Prefer cache-eligible entities (AllowCaching !== false) so RunViewCache isolation checks
-    // (RLS4 / RLS7) exercise an entity that actually writes cache slots rather than a sensitive
-    // entity whose shared RunView caching is deliberately disabled (AllowCaching = false).
+    // Prefer truly cache-eligible entities (AllowCaching !== false, TrustServerCacheCompletely !== false,
+    // and not PostRunView-protected) so RunViewCache isolation checks (RLS4 / RLS7) exercise an entity
+    // that actually writes cache slots rather than a sensitive or PostRunView-protected entity whose
+    // shared RunView caching is deliberately disabled.
     // Fall back to non-cacheable entities when no cacheable entity yields divergent clauses.
+    const isCacheEligible = (e: typeof provider.Entities[number]): boolean =>
+        e.AllowCaching !== false &&
+        e.TrustServerCacheCompletely !== false &&
+        !IsPostRunViewProtectedEntity(e.Name);
     const entityPasses: ReadonlyArray<readonly typeof provider.Entities[number][]> = [
-        provider.Entities.filter(e => e.AllowCaching !== false),
-        provider.Entities.filter(e => e.AllowCaching === false),
+        provider.Entities.filter(isCacheEligible),
+        provider.Entities.filter(e => !isCacheEligible(e)),
     ];
 
     for (const entities of entityPasses) {
