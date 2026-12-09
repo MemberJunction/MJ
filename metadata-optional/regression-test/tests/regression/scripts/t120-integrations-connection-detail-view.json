@@ -2,8 +2,8 @@
   "TestId": "BB482345-E6E1-4C69-8D09-4C72C9C18C43",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "a4ddfe67",
-  "RecordedAt": "2026-11-22T21:08:20.419Z",
+  "GoalHash": "17a7a0ec",
+  "RecordedAt": "2026-12-09T17:09:46.353Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,36 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the Integrations application. Element [45] is the Integrations app button on the page (or [1] for the dropdown, but [45] is right there under My Applications or dropdown). Let's click e",
-      "UrlBefore": "http://localhost:4200/",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Integrations",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[32]",
-          "BoundingBox": {
-            "XMin": 928,
-            "YMin": 1265,
-            "XMax": 1198,
-            "YMax": 1351
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/integrations/Overview"
-      }
-    },
-    {
-      "Instruction": "We are now in the Integrations app overview. Goal instructions state: 'open its Integrations (Connections) section, and click a connection card body (the icon/name area, not the footer buttons) to ope",
-      "UrlBefore": "http://localhost:4200/app/integrations/Overview",
+      "Instruction": "The Integrations Overview page has loaded. Next, I need to open the 'Integrations' (Connections) section by clicking the 'Integrations' tab in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/integrations",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -53,24 +25,24 @@
           "Name": "Integrations",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
           "BoundingBox": {
-            "XMin": 408,
+            "XMin": 418,
             "YMin": 13,
-            "XMax": 540,
-            "YMax": 46
+            "XMax": 558,
+            "YMax": 47
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/integrations/Overview"
+        "UrlPattern": "http://localhost:4200/app/integrations"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/integrations/Integrations"
       }
     },
     {
-      "Instruction": "I am in the Integrations section. Now I need to click the body of a connection card (e.g. 'Regression People Feed', element [17]) to open its detail view.",
+      "Instruction": "We are on the Integrations (Connections) page showing the 'Regression People Feed' card. I will click the card body (icon/name area, avoiding footer buttons) to open its detail view.",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "click",
@@ -78,13 +50,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "INACTIVE\nRegression People Feed\nRegression Test Company\nAPI\u00b7API Key configured\n Syncing 1 entities",
+          "Name": "INACTIVE\nRegression People Feed\nRegression Test Company\nAPI·API Key configured\n Syncing 1 entities",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-integration-connections[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 25,
             "YMin": 166,
             "XMax": 420,
-            "YMax": 350
+            "YMax": 352
           }
         }
       },
@@ -95,7 +67,7 @@
       }
     },
     {
-      "Instruction": "We are now on the connection detail page for 'Regression People Feed', confirming checkpoint 1 (connection-detail-maps). Next sub-action (2): entity-map-filter \u2014 type text matching an entity/external ",
+      "Instruction": "We have arrived at the connection detail screen with the back arrow, header, Sync Schedule section, and entity-maps toolbar ('1 entity map · 1 active' and 'Filter entity maps...'). This satisfies chec",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "type",
@@ -123,11 +95,11 @@
       ]
     },
     {
-      "Instruction": "I have typed 'people' into the filter box and confirmed the list shows matching maps ('people_export'). Now typing a non-matching string 'xyz123' to confirm the empty filter message.",
+      "Instruction": "The filter box now shows 'people' and the list still shows the people_export row, so the match case narrows correctly (one row matches). Next I need to type a non-matching string to verify the 'No ent",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "type",
-        "Text": "xyz123",
+        "Text": "zzzz",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
@@ -148,12 +120,12 @@
       }
     },
     {
-      "Instruction": "Sub-action (2) entity-map-filter is complete: we typed 'people' to filter matching maps, then typed 'xyz123' to confirm 'No entity maps match your filter' is shown. Now setting checkpoint 'entity-map-",
+      "Instruction": "The filter box shows 'zzzz' and the list displays 'No entity maps match your filter.', which completes the 'entity-map-filter' checkpoint. Next, I will clear the filter box so the entity map row reapp",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "type",
         "Text": "",
-        "PressEnter": true,
+        "PressEnter": false,
         "Target": {
           "Role": "textbox",
           "Name": "Filter entity maps...",
@@ -176,7 +148,7 @@
       ]
     },
     {
-      "Instruction": "The filter box is now cleared and the entity map row 'people_export' is visible. I will click element [22] (or the row) to open the visual field-mapping editor.",
+      "Instruction": "The filter is cleared and the entity map row is visible. I will click the 'Open field mapping for people_export to MJ_BizApps_Common: People' button (index 22) to open the visual field-mapping editor.",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "click",
@@ -201,7 +173,7 @@
       }
     },
     {
-      "Instruction": "The visual field-mapping editor has loaded completely showing two columns (Source Fields, MJ Entity Fields), SVG lines, stats headers, and filter inputs. I will type into the 'Filter source fields...'",
+      "Instruction": "The visual field-mapping editor is open with Source Fields, MJ Entity Fields, SVG connection lines/badges, header stats (5 mapped, 1 key, 3 required), and per-column filter inputs. Setting checkpointR",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "type",
@@ -214,9 +186,9 @@
           "Scope": "region:Field Mappings5 mapped",
           "BoundingBox": {
             "XMin": 66,
-            "YMin": 315,
+            "YMin": 316,
             "XMax": 528,
-            "YMax": 343
+            "YMax": 344
           }
         }
       },
@@ -227,7 +199,7 @@
       }
     },
     {
-      "Instruction": "We typed 'email' in the source field filter box, and the field list narrowed to just 'email'. This completes sub-action (3) visual-field-editor! We report checkpoint 'visual-field-editor' and now move",
+      "Instruction": "Typing 'email' narrowed the Source Fields list to just 'email', confirming the visual-field-editor filter works. Now I will click 'Back to entity maps' (index 12) to return to the entity-maps toolbar.",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "click",
@@ -255,7 +227,7 @@
       ]
     },
     {
-      "Instruction": "We are back on the connection detail page for 'Regression People Feed'. Now we need to test sub-action (4): auto-map-panel by clicking 'Auto-Map Schema' (element index 19).",
+      "Instruction": "We are back on the entity-maps toolbar. Next, I will click 'Auto-Map Schema' (index 19) to open its inline panel.",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "click",
@@ -280,7 +252,7 @@
       }
     },
     {
-      "Instruction": "The Auto-Map Schema inline panel is now visible with 'Target Schema' dropdown, direction buttons (Pull/Bidirectional/Push), 'Auto-Map' button, and close (X) button. This fulfills sub-action 4! I will ",
+      "Instruction": "The Auto-Map Schema inline panel is open with Target Schema dropdown, Pull/Bidirectional/Push direction buttons, Auto-Map button, and close (X) button. This satisfies 'auto-map-panel'. Next, I will cl",
       "UrlBefore": "http://localhost:4200/app/integrations/Integrations",
       "Action": {
         "Method": "click",

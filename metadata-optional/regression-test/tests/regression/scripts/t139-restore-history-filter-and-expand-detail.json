@@ -2,8 +2,8 @@
   "TestId": "545BD460-1611-40FD-A36C-15D5455144E1",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "f1a1abd9",
-  "RecordedAt": "2026-12-02T08:28:48.514Z",
+  "GoalHash": "5c600a17",
+  "RecordedAt": "2026-12-09T17:10:54.534Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,36 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. The Interactive Elements list shows [49] button 'Version History'. Clicking it will open the Version History app.",
-      "UrlBefore": "http://localhost:4200/",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Version History",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[35]",
-          "BoundingBox": {
-            "XMin": 646,
-            "YMin": 1357,
-            "XMax": 916,
-            "YMax": 1444
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
-      }
-    },
-    {
-      "Instruction": "We are in the Version History app on the Labels tab. Restore History is likely under the 'More navigation items' menu ([5]) in the top bar. Let's click it.",
-      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Instruction": "I am in the Version History app on the Labels tab. To find 'Restore History', I need to open the 'More navigation items' menu in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -63,12 +35,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+        "UrlPattern": "http://localhost:4200/app/version-history"
       }
     },
     {
-      "Instruction": "The 'More 2' dropdown is open, showing 'Restore History' ([6]). Clicking it will navigate to Restore History.",
-      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Instruction": "The 'More' menu is open and 'Restore History' is visible at index 6. I will click it to navigate to Restore History.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -88,14 +60,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+        "UrlPattern": "http://localhost:4200/app/version-history"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/version-history/Restore%20History"
       }
     },
     {
-      "Instruction": "We are on the Restore History page. I can see the four KPI cards (Total Restores, Successful, Failed, Partial) and the empty state ('No restore operations found'). Next, I will click the 'Filters' but",
+      "Instruction": "We are now on the Restore History page. I can see the four KPI cards (Total Restores, Successful, Failed, Partial) and the empty state ('No restore operations found'). Next, I will click the 'Filters'",
       "UrlBefore": "http://localhost:4200/app/version-history/Restore%20History",
       "Action": {
         "Method": "click",
@@ -120,7 +92,7 @@
       }
     },
     {
-      "Instruction": "The Filters popover is open showing status chips (All, Complete, Error, Partial) and Reset filters. I will click 'Complete' ([14]) to apply a status filter and confirm the list responds.",
+      "Instruction": "The Filters popover is open and displays the status chips (All, Complete, Error, Partial) and a Reset filters button. I will click 'Complete' (index 14) to apply a status filter and verify the list re",
       "UrlBefore": "http://localhost:4200/app/version-history/Restore%20History",
       "Action": {
         "Method": "click",

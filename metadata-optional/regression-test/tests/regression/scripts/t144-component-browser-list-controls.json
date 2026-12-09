@@ -2,8 +2,8 @@
   "TestId": "183EA69E-6D61-45AC-9460-5089DEFDE214",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "f8ff9df7",
-  "RecordedAt": "2026-11-22T18:54:45.087Z",
+  "GoalHash": "e2f7633b",
+  "RecordedAt": "2026-12-09T17:07:53.386Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,36 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Open Component Studio via application switcher or app card.",
-      "UrlBefore": "http://localhost:4200/",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Component Studio",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[26]",
-          "BoundingBox": {
-            "XMin": 364,
-            "YMin": 1167,
-            "XMax": 634,
-            "YMax": 1253
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
-      }
-    },
-    {
-      "Instruction": "We are in Component Studio > Components. We need to complete checkpoint (1) search-narrows: type a query into 'Search components...' box and confirm count/list narrows.",
-      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Instruction": "We are in Component Studio -> Components. First, let's type 'Account' into the 'Search components...' textbox (index 17) to test the search-narrows checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
       "Action": {
         "Method": "type",
         "Text": "Account",
@@ -63,12 +35,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+        "UrlPattern": "http://localhost:4200/app/component-studio"
       }
     },
     {
-      "Instruction": "The search input 'Account' narrowed the component list from 33 to 5 matching components ('5 of 45' shown). This completes the 'search-narrows' checkpoint. Next, click the filter toggle button (sliders",
-      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Instruction": "Typing 'Account' narrowed the component list from '41 of 53' to '5 of 53', confirming the search-narrows checkpoint. Next, click the 'Show filters' button (index 16) to expand the collapsible filter p",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -88,15 +60,15 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+        "UrlPattern": "http://localhost:4200/app/component-studio"
       },
       "CheckpointsSeen": [
         "search-narrows"
       ]
     },
     {
-      "Instruction": "The filter panel is expanded, showing 'Favorites only', 'Show deprecated', and CATEGORIES pills (CRM 34, AI 4, Admin 3, etc.). I will click the 'Favorites only' checkbox (element index 17) or a catego",
-      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Instruction": "The filter panel is expanded and renders 'Favorites only', 'Show deprecated (12)', and category pill buttons. Next, I will toggle the 'Favorites only' checkbox (index 18) to confirm the component list",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -115,14 +87,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+        "UrlPattern": "http://localhost:4200/app/component-studio"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/component-studio/Components",
+      "UrlPattern": "http://localhost:4200/app/component-studio",
       "Description": "final URL of the passing run"
     }
   ],

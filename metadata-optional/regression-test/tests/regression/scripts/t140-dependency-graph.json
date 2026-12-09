@@ -2,8 +2,8 @@
   "TestId": "0743F4C5-D23C-4A57-AA30-8C16D8D0004F",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "8cc73ac2",
-  "RecordedAt": "2026-12-02T08:28:23.856Z",
+  "GoalHash": "16dfb6f7",
+  "RecordedAt": "2026-12-09T17:12:24.005Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,36 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Version History is visible in the interactive elements list as [49]. Clicking it will open the Version History app.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Version History",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[35]",
-          "BoundingBox": {
-            "XMin": 646,
-            "YMin": 1357,
-            "XMax": 916,
-            "YMax": 1444
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
-      }
-    },
-    {
-      "Instruction": "We are in the Version History app. Dependency Graph is not visible in the top nav tabs, so it is likely under 'More navigation items' ([5]). Let's click it.",
-      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Instruction": "We are in Version History app. The top navigation shows Labels, Diff Viewer, and More 2. Dependency Graph is likely under More navigation items (index 5). Let's click it.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -63,12 +35,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+        "UrlPattern": "http://localhost:4200/app/version-history"
       }
     },
     {
-      "Instruction": "The 'More 2' dropdown is open, showing 'Dependency Graph' at index [7]. Clicking it will navigate to the Dependency Graph view.",
-      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Instruction": "The More dropdown is open and 'Dependency Graph' (index 7) is visible. Clicking it to navigate to the Dependency Graph.",
+      "UrlBefore": "http://localhost:4200/app/version-history",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -88,28 +60,28 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+        "UrlPattern": "http://localhost:4200/app/version-history"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/version-history/Dependency%20Graph"
       }
     },
     {
-      "Instruction": "We are on the Entity Dependency Graph page. Stat badges (680 entities, 343 with dependents, 1484 relationships) and the scrollable entity list are visible. Let's select 'Dimension Values' (index [27])",
+      "Instruction": "The Dependency Graph page loaded with stat badges (727 entities, 368 with dependents, 1651 relationships), a filter box, schema chips, and a scrollable entity list. Next, I'll use the filter box to fi",
       "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "div",
-          "Name": "Dimension Values\n5\n1",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[6]",
+          "Role": "textbox",
+          "Name": "Filter entities...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 33,
-            "YMin": 501,
-            "XMax": 355,
-            "YMax": 539
+            "XMin": 146,
+            "YMin": 193,
+            "XMax": 348,
+            "YMax": 216
           }
         }
       },
@@ -120,20 +92,69 @@
       }
     },
     {
-      "Instruction": "Dimension Values is selected and its detail panel shows 'Referenced By' and 'Depends On' sections, satisfying depgraph-entity-select. Next, I will type 'Tax' into the 'Filter entities...' box to test ",
+      "Instruction": "The Dependency Graph page loaded with stat badges (727 entities, 368 with dependents, 1651 relationships), a filter box, schema chips, and a scrollable entity list. Next, I'll use the filter box to fi",
       "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
       "Action": {
         "Method": "type",
-        "Text": "Tax",
+        "Text": "Users",
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
           "Name": "Filter entities...",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 144,
+            "XMin": 146,
             "YMin": 193,
-            "XMax": 346,
+            "XMax": 348,
+            "YMax": 216
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The entity list is filtered to 'Users' (index 22). Clicking it to select it and load its dependency relationships in the detail panel.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Users\n202\n2",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 33,
+            "YMin": 311,
+            "XMax": 355,
+            "YMax": 349
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Dependency%20Graph"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Users' populated the detail panel with 'MJ: Users' and 'Referenced By (202)', completing depgraph-entity-select. Next, I will clear the 'Filter entities...' box and click a schema filter chi",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Filter entities...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 146,
+            "YMin": 193,
+            "XMax": 348,
             "YMax": 216
           }
         }
@@ -148,7 +169,55 @@
       ]
     },
     {
-      "Instruction": "Typing 'Tax' narrowed the entity list to 5 items. Now I will click the active '__mj_BizAppsAccounting' schema chip ([14]) to toggle it off and clear the 'Filter entities...' box ([12]) to restore the ",
+      "Instruction": "Clicking 'Users' populated the detail panel with 'MJ: Users' and 'Referenced By (202)', completing depgraph-entity-select. Next, I will clear the 'Filter entities...' box and click a schema filter chi",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+a"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Clicking 'Users' populated the detail panel with 'MJ: Users' and 'Referenced By (202)', completing depgraph-entity-select. Next, I will clear the 'Filter entities...' box and click a schema filter chi",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Backspace"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Clicking 'Users' populated the detail panel with 'MJ: Users' and 'Referenced By (202)', completing depgraph-entity-select. Next, I will clear the 'Filter entities...' box and click a schema filter chi",
+      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "__mj_BizAppsAccounting\n(26)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-chip[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 474,
+            "YMin": 190,
+            "XMax": 682,
+            "YMax": 219
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Filter box cleared, Accounting chip is active and the list narrowed to 26 Accounting entities. Search filter and chip toggle verified. Now click the chip again to deselect and restore the full list.",
       "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
       "Action": {
         "Method": "click",
@@ -173,31 +242,7 @@
       }
     },
     {
-      "Instruction": "Typing 'Tax' narrowed the entity list to 5 items. Now I will click the active '__mj_BizAppsAccounting' schema chip ([14]) to toggle it off and clear the 'Filter entities...' box ([12]) to restore the ",
-      "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
-      "Action": {
-        "Method": "type",
-        "Text": "",
-        "PressEnter": false,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Filter entities...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
-          "BoundingBox": {
-            "XMin": 144,
-            "YMin": 193,
-            "XMax": 346,
-            "YMax": 216
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false
-      }
-    },
-    {
-      "Instruction": "The full entity list is restored. Now I will click on 'MJ_BizApps_Accounting: Intercompany Account Match Dimensions' ([52]) in the 'Referenced By' list to navigate to that related entity.",
+      "Instruction": "The '__mj_BizAppsAccounting (26)' chip is deactivated and the full entity list is restored. Now, in the detail panel for 'MJ: Users', I will click the first related entity in 'Referenced By' ('MJ_BizA",
       "UrlBefore": "http://localhost:4200/app/version-history/Dependency%20Graph",
       "Action": {
         "Method": "click",
@@ -205,7 +250,7 @@
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "MJ_BizApps_Accounting: Intercompany Account Match Dimensions\nDimensionValueID",
+          "Name": "MJ_BizApps_Accounting: Accounting Company Profiles\nApprovalCFOUserID",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-graph-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[2]/div[2]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 409,
