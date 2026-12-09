@@ -79,6 +79,7 @@ export * from './ArtifactToolManager';
 export * from './ActionLifecycleResolver';
 export * from './ActionResultSpilloverManager';
 export * from './ConversationCompactionManager';
+export * from './realtime/realtime-rolling-compactor';
 export * from './HomeConversationService';
 export * from './turn-source-provenance';
 export * from './ConversationToolManager';

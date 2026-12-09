@@ -11,6 +11,7 @@ import {
     RealtimeConversationMemory,
     RealtimeDiagLog,
     RealtimeMemorySeed,
+    RealtimeOutputMode,
     RealtimeReconnectContext,
     RealtimeReconnectController,
     RealtimeReconnectFailureCode,
@@ -556,6 +557,41 @@ export abstract class BaseRealtimeClient {
     protected inputAudioMeter: IRealtimeAudioMeter | null = null;
     /** Meter over the AGENT's audio output, when the driver attached one. */
     protected outputAudioMeter: IRealtimeAudioMeter | null = null;
+    /** Active server-stamped output modality for this client session. */
+    protected outputMode: RealtimeOutputMode = 'audio-and-text';
+    /** True when an external audio tap (e.g. `INotetakerAudioTap`) streams PCM directly via `SendExternalAudioPcm`. */
+    protected externalAudioFeedActive = false;
+
+    /** Effective output modality (`'audio-and-text'` or `'listen-only'`). */
+    public get OutputMode(): RealtimeOutputMode {
+        return this.outputMode;
+    }
+
+    /** True when the session runs strictly silent (`OutputMode === 'listen-only'`). */
+    public get IsListenOnly(): boolean {
+        return this.outputMode === 'listen-only';
+    }
+
+    /**
+     * Marks that the host will feed raw PCM16 frames via {@link SendExternalAudioPcm} instead of
+     * having the WebSocket driver open its own `AudioWorklet` capture over `micStream`.
+     */
+    public SetExternalAudioFeedActive(active: boolean): void {
+        this.externalAudioFeedActive = active;
+    }
+
+    /**
+     * Optional wire-level pruning helper for drivers that support deleting individual conversation
+     * items from the active socket context (e.g. OpenAI `conversation.item.delete`) after rolling
+     * compaction folds older turns into a summary.
+     */
+    public DeleteConversationItem?(_itemId: string): boolean;
+
+    /**
+     * Optional PCM16 audio uplink hook for external audio taps (e.g. `INotetakerAudioTap`) on
+     * WebSocket-based drivers, avoiding a duplicate `AudioWorklet` / `getUserMedia` capture pipeline.
+     */
+    public SendExternalAudioPcm?(_pcm16: Int16Array, _sampleRate: number): void;
 
     /**
      * The session's current audible activity, or `null` when this driver attached no
@@ -1078,6 +1114,7 @@ export abstract class BaseRealtimeClient {
         this.connectionsOnCredential = 1;
         this.connectionCredential = this.currentCredential;
         const fromSessionConfig = ExtractRealtimeTimingConfig(config.SessionConfig);
+        this.outputMode = config.OutputMode === 'listen-only' ? 'listen-only' : 'audio-and-text';
         this.applyTimingFields({
             ConnectionMaxSeconds: config.ConnectionMaxSeconds ?? fromSessionConfig.ConnectionMaxSeconds,
             SessionMaxSeconds: config.SessionMaxSeconds ?? config.MaxSessionSeconds ?? fromSessionConfig.SessionMaxSeconds,

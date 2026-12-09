@@ -32,6 +32,7 @@ export * from './json-schema-subset';
 export * from './realtime-channel-descriptor';
 export * from './realtime-channel-exposure';
 export * from './realtime-channel-scope';
+export * from './realtime-host-narrowing';
 export * from './realtime-session-policy';
 export * from './realtime-session-events';
 export * from './client-tool-media';
