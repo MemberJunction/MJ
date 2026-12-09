@@ -274,4 +274,53 @@ describe('ResolveVisibility (U3 / D6 core unified visibility resolver)', () => {
         });
         expect(overDepth.get(FormatVisibilityNodeKey(normalRefs[0], provider))?.Outcome).toBe('Hidden');
     });
+
+    it('sends only the PK filter in ExtraFilter (never duplicating raw base-table-qualified RLS like [Artifact].Delegate*) when running Step 1 as the principal', async () => {
+        const artifactRls =
+            '([Artifact].[DelegateEntityID] IS NOT NULL AND [Artifact].[DelegateRecordUUID] IS NOT NULL AND [Artifact].[DelegateRecordID] IS NOT NULL)';
+        const artifactEntity = {
+            ...makeEntity({ Name: 'MJ: Artifacts', ID: 'e-artifacts', CanReadFor: { 'u-alice': true } }),
+            BaseTable: 'Artifact',
+            BaseView: 'vwArtifacts',
+            GetEffectiveRowFilterWhereClause: () => artifactRls,
+        } as unknown as EntityInfo;
+
+        const capturedCalls: Array<{ params: RunViewParams; user?: UserInfo }> = [];
+        const provider = {
+            EntityByName: (name: string) => (name === 'MJ: Artifacts' ? artifactEntity : undefined),
+            EntityByID: (id: string) => (id === 'e-artifacts' ? artifactEntity : undefined),
+            Entities: [artifactEntity],
+            ProviderType: 'Database',
+            AuditLogTypes: [],
+        } as unknown as IMetadataProvider;
+
+        const runView = {
+            RunViews: async <T = FakeRow>(list: RunViewParams[], user?: UserInfo): Promise<RunViewResult<T>[]> =>
+                list.map((p) => {
+                    capturedCalls.push({ params: p, user });
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'art-1' }] as T[],
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                        UserViewRunID: '',
+                    };
+                }),
+        } as unknown as RunView;
+
+        const ref = { EntityName: 'MJ: Artifacts', RecordID: 'art-1' };
+        const res = await ResolveVisibility([ref], alice, {
+            Provider: provider,
+            Caller: 'DSG4Test',
+            RunViewFactory: () => runView,
+        });
+
+        expect(res.get(FormatVisibilityNodeKey(ref, provider))?.Outcome).toBe('Allowed');
+        expect(capturedCalls).toHaveLength(1);
+        expect(capturedCalls[0].user).toBe(alice);
+        expect(capturedCalls[0].params.ExtraFilter).toBe("ID IN ('art-1')");
+        expect(String(capturedCalls[0].params.ExtraFilter)).not.toContain('[Artifact].');
+    });
 });

@@ -228,4 +228,38 @@ describe('ResolverBase.getRowLevelSecurityWhereClause', () => {
 
         expect(result).toBe('');
     });
+
+    it('rewrites base-table-qualified RLS predicates against BaseView when provider implements RewriteRowFilterForTargetRelation', () => {
+        const artifactEntity = {
+            Name: 'MJ: Artifacts',
+            SchemaName: '__mj',
+            BaseTable: 'Artifact',
+            BaseView: 'vwArtifacts',
+            GetEffectiveRowFilterWhereClause: (_u: UserInfo, _t: EntityPermissionType, prefix: string) =>
+                `${prefix ? prefix + ' ' : ''}([Artifact].[DelegateEntityID] IS NOT NULL AND [Artifact].[DelegateRecordUUID] IS NOT NULL)`,
+        } as unknown as EntityInfo;
+
+        const rewriteSpy = vi.fn((clause: string, _entity: EntityInfo, targetView: string) =>
+            clause.replace(/\[Artifact\]\./g, `[${targetView}].`),
+        );
+        const provider = {
+            Entities: [artifactEntity],
+            RewriteRowFilterForTargetRelation: rewriteSpy,
+        } as unknown as DatabaseProviderBase;
+
+        const result = resolver.TestGetRLSWhereClause(
+            provider, 'MJ: Artifacts', { email: 'test@example.com' }, 'Read', 'AND',
+        );
+
+        expect(rewriteSpy).toHaveBeenCalledTimes(1);
+        expect(rewriteSpy).toHaveBeenCalledWith(
+            '([Artifact].[DelegateEntityID] IS NOT NULL AND [Artifact].[DelegateRecordUUID] IS NOT NULL)',
+            artifactEntity,
+            'vwArtifacts',
+            '__mj',
+            expect.objectContaining({ ID: 'user-1' }),
+        );
+        expect(result).toBe('AND ([vwArtifacts].[DelegateEntityID] IS NOT NULL AND [vwArtifacts].[DelegateRecordUUID] IS NOT NULL)');
+        expect(result).not.toContain('[Artifact].');
+    });
 });
