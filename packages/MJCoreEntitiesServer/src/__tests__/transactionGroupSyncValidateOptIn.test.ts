@@ -7,12 +7,16 @@ import { MJUserRoleEntityServer } from '../custom/MJUserRoleEntityServer.server'
 import { MJDataContextItemEntityServer } from '../custom/MJDataContextItemEntityServer.server';
 import { MJUserViewEntityServer } from '../custom/MJUserViewEntityServer.server';
 import { MJUserRoutineEntityServer } from '../custom/MJUserRoutineEntityServer.server';
+import { MJConversationEntityServer } from '../custom/MJConversationEntityServer.server';
+import { MJAIAgentSessionEntityServer } from '../custom/MJAIAgentSessionEntityServer.server';
 
 const OPTED_IN: Array<[string, { prototype: object }]> = [
     ['MJUserRoleEntityServer', MJUserRoleEntityServer],
     ['MJDataContextItemEntityServer', MJDataContextItemEntityServer],
     ['MJUserViewEntityServer', MJUserViewEntityServer],
     ['MJUserRoutineEntityServer', MJUserRoutineEntityServer],
+    ['MJConversationEntityServer', MJConversationEntityServer],
+    ['MJAIAgentSessionEntityServer', MJAIAgentSessionEntityServer],
 ];
 
 describe('EnforceSyncValidateOnTransactionVariable opt-ins', () => {
