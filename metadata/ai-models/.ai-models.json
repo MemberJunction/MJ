@@ -15728,6 +15728,222 @@
   },
   {
     "fields": {
+      "Name": "Gemma 4 26B A4B Instruct"
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 0,
+            "Status": "Inactive",
+            "DriverClass": "VertexLLM",
+            "APIName": "gemma-4-26b-a4b-it",
+            "MaxInputTokens": 262144,
+            "MaxOutputTokens": 8192,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "441F1D6F-B7A8-4ED3-B54F-0E82A20BF9EC"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "StartedAt": "2026-04-02T00:00:00.000Z",
+            "Status": "Expired",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.08,
+            "OutputPricePerUnit": 0.35,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemma 4 26B A4B Instruct pricing on Vertex AI as of April 2026. 26B total / 4B active MoE, optimized for speed and cost. 256K context, multilingual (140+). Open-weights under Gemma Terms of Use. EXPIRED 2026-10-06: duplicate of the Gemma 4 26B A4B Instruct record 4E826B27-5A88-4320-8440-D15BB112A367. Publisher model gemma-4-26b-a4b-it returns 404 in global and us-central1; Vertex serves this model as gemma-4-26b-a4b-it-maas, which the tracked record uses.",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null,
+            "EndedAt": "2026-10-06T00:00:00.000Z"
+          },
+          "primaryKey": {
+            "ID": "BB12E651-DC13-409F-B4CB-11D26FB202B3"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "1B002C0A-BAA0-4FA4-A13E-475645C740FA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gemma 4 26B A4B Instruct"
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 0,
+            "Status": "Inactive",
+            "DriverClass": "VertexLLM",
+            "APIName": "gemma-4-26b-a4b-it",
+            "MaxInputTokens": 262144,
+            "MaxOutputTokens": 8192,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "0D723CEF-5309-4554-A679-CD95DA74D122"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "StartedAt": "2026-04-02T00:00:00.000Z",
+            "Status": "Expired",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.08,
+            "OutputPricePerUnit": 0.35,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemma 4 26B A4B Instruct pricing on Vertex AI as of April 2026. 26B total / 4B active MoE, optimized for speed and cost. 256K context, multilingual (140+). Open-weights under Gemma Terms of Use. EXPIRED 2026-10-06: duplicate of the Gemma 4 26B A4B Instruct record 4E826B27-5A88-4320-8440-D15BB112A367. Publisher model gemma-4-26b-a4b-it returns 404 in global and us-central1; Vertex serves this model as gemma-4-26b-a4b-it-maas, which the tracked record uses.",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null,
+            "EndedAt": "2026-10-06T00:00:00.000Z"
+          },
+          "primaryKey": {
+            "ID": "F5DE36F5-9F8A-42D0-95A3-6A3B2E658093"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "EDBE22A5-AD7E-4B0C-A05D-11E8DEF9A06F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gemma 4 31B Instruct"
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 0,
+            "Status": "Inactive",
+            "DriverClass": "VertexLLM",
+            "APIName": "gemma-4-31b-it",
+            "MaxInputTokens": 262144,
+            "MaxOutputTokens": 8192,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "AC35BB19-3CE7-47C2-B635-184BF1388750"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "StartedAt": "2026-04-02T00:00:00.000Z",
+            "Status": "Expired",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.13,
+            "OutputPricePerUnit": 0.38,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemma 4 31B Instruct pricing on Vertex AI as of April 2026. Dense 31B open-weights model under Gemma Terms of Use. 256K context, multilingual (140+), vision-in/text-out. EXPIRED 2026-10-06: duplicate of the Gemma 4 31B Instruct record D4D993DA-764C-4037-B311-07BDE89056C6. Vertex AI offers Gemma 4 31B only as a self-deployed Model Garden endpoint; publisher model gemma-4-31b-it (and -maas) returns 404 in global and us-central1.",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null,
+            "EndedAt": "2026-10-06T00:00:00.000Z"
+          },
+          "primaryKey": {
+            "ID": "802CC7ED-C70F-492F-A37A-92B464B90DFB"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "A0239704-1D04-4427-9FDE-CC0C670D5577"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Gemma 4 31B Instruct"
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 0,
+            "Status": "Inactive",
+            "DriverClass": "VertexLLM",
+            "APIName": "gemma-4-31b-it",
+            "MaxInputTokens": 262144,
+            "MaxOutputTokens": 8192,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B0EA3ED8-61DF-4370-9A87-D134B2F70BD7"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "StartedAt": "2026-04-02T00:00:00.000Z",
+            "Status": "Expired",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.13,
+            "OutputPricePerUnit": 0.38,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemma 4 31B Instruct pricing on Vertex AI as of April 2026. Dense 31B open-weights model under Gemma Terms of Use. 256K context, multilingual (140+), vision-in/text-out. EXPIRED 2026-10-06: duplicate of the Gemma 4 31B Instruct record D4D993DA-764C-4037-B311-07BDE89056C6. Vertex AI offers Gemma 4 31B only as a self-deployed Model Garden endpoint; publisher model gemma-4-31b-it (and -maas) returns 404 in global and us-central1.",
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null,
+            "EndedAt": "2026-10-06T00:00:00.000Z"
+          },
+          "primaryKey": {
+            "ID": "B9CC8A8C-95B0-4123-A769-E38E6007E94A"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "3FB2319B-073A-4B5A-AB48-DBF5314B0710"
+    }
+  },
+  {
+    "fields": {
       "Name": "Mercury 2",
       "PowerRank": 15,
       "Description": "Inception Labs' most powerful model, positioned as the fastest reasoning LLM. Uses a diffusion-based architecture to achieve 1000+ tokens per second on commercial NVIDIA GPUs while supporting reasoning, tool use, and structured output. Features a 128K token context window and is well-suited for rapid coding iteration, workflow subagents, customer support, realtime voice, and enterprise search. Released April 23, 2026.",
