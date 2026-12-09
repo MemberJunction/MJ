@@ -266,10 +266,12 @@ function makeMockViewEntity(initial: Partial<MockViewStub> = {}, saveResult = tr
 }
 
 function makeProvider(entities: EntityInfo[], viewStubFactory: () => MockViewStub): IMetadataProvider {
+    const getEntityObject: IMetadataProvider['GetEntityObject'] = async <T>(_entityName: string) =>
+        viewStubFactory() as never as T;
     const providerStub: Partial<IMetadataProvider> = {
         Entities: entities,
         EntityByName: (name: string) => entities.find((e) => e.Name.trim().toLowerCase() === name.trim().toLowerCase()),
-        GetEntityObject: vi.fn(async () => viewStubFactory()) as unknown as IMetadataProvider['GetEntityObject'],
+        GetEntityObject: vi.fn(getEntityObject),
     };
     return providerStub as IMetadataProvider;
 }
@@ -833,7 +835,10 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             fields: { Name: string; DriverClass: string; Config?: { sideEffectLevel?: string } };
             primaryKey?: { ID?: string };
             sync?: unknown;
-            relatedEntities?: Record<string, Array<{ primaryKey?: { ID?: string }; sync?: unknown }>>;
+            relatedEntities?: {
+                'MJ: Action Params'?: Array<{ fields: { Name: string; Type: string }; primaryKey?: { ID?: string }; sync?: unknown }>;
+                'MJ: Action Result Codes'?: Array<{ fields: { ResultCode: string }; primaryKey?: { ID?: string }; sync?: unknown }>;
+            };
         }>;
         expect(actionsJson.map((a) => a.fields.Name)).toEqual([
             'Create User View',
@@ -848,12 +853,20 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             const expectedLevel = action.fields.Name === 'List User Views' ? 'read' : 'write-recoverable';
             expect(action.fields.Config?.sideEffectLevel).toBe(expectedLevel);
             for (const relList of Object.values(action.relatedEntities ?? {})) {
-                for (const child of relList) {
+                for (const child of relList ?? []) {
                     expect(child.primaryKey?.ID).toMatch(uuidRegex);
                     expect(child.sync).toBeUndefined();
                 }
             }
         }
+        const listResultCodes = actionsJson[2].relatedEntities?.['MJ: Action Result Codes']?.map((r) => r.fields.ResultCode);
+        expect(listResultCodes).toContain('LIST_FAILED');
+        expect(
+            actionsJson[0].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'EntityName')?.fields.Type
+        ).toBe('Both');
+        expect(
+            actionsJson[1].relatedEntities?.['MJ: Action Params']?.find((p) => p.fields.Name === 'ViewID')?.fields.Type
+        ).toBe('Both');
 
         const agentJson = JSON.parse(fs.readFileSync(agentPath, 'utf8')) as Array<{
             fields: { TypeConfiguration: { realtime: { directActions: { actionNames: string[] } } } };
@@ -894,5 +907,18 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         expect(stratPrompt).toContain('MJ: User View');
         expect(stratPrompt).toContain('MJ: Query');
         expect(stratPrompt).toContain('List User Views');
+    });
+
+    it('returns LIST_FAILED when List User Views RunView query fails', async () => {
+        const provider = makeProvider([buildEmployeesEntity(), buildUserViewsEntityInfo()], () => makeMockViewEntity());
+        runViewMock.mockImplementation(async () => ({
+            Success: false,
+            ErrorMessage: 'Simulated query failure',
+        }));
+        const res = await new ListUserViewsAction().Run(
+            makeRunParams('List User Views', hrUser, [], provider)
+        );
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('LIST_FAILED');
     });
 });

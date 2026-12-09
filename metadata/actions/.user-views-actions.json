@@ -18,7 +18,7 @@
           "fields": {
             "ActionID": "@parent:ID",
             "Name": "EntityName",
-            "Type": "Input",
+            "Type": "Both",
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "Exact MJ entity name for the view (e.g. 'MJ: Companies', 'Contacts'). Either EntityName or EntityID is required.",
@@ -494,7 +494,7 @@
           "fields": {
             "ActionID": "@parent:ID",
             "Name": "ViewID",
-            "Type": "Input",
+            "Type": "Both",
             "ValueType": "Scalar",
             "IsArray": false,
             "Description": "UUID of the existing MJ: User Views record to update.",
@@ -1114,6 +1114,17 @@
           },
           "primaryKey": {
             "ID": "F3D0F053-42FB-4ECB-A991-F133C9654BF7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "LIST_FAILED",
+            "IsSuccess": false,
+            "Description": "Querying MJ: User Views failed."
+          },
+          "primaryKey": {
+            "ID": "3D05181F-5787-4B8E-AF00-AF92D1F25DDE"
           }
         }
       ]

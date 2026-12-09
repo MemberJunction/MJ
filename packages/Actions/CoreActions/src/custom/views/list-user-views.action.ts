@@ -9,7 +9,7 @@ import {
     MJUserViewEntity_ISortStateItem,
     MJViewTypeEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import { BaseUserViewAction } from './base-user-view.action';
 import {
@@ -123,9 +123,9 @@ export class ListUserViewsAction extends BaseUserViewAction {
         }
 
         const viewTypeMap = await this.loadViewTypeNameMap(params, contextUser);
-        const entityDeniedPatternCache = new Map<string, string[]>();
+        const entityDeniedPatternCache = new UUIDMap<string[]>();
         if (filterEntity) {
-            entityDeniedPatternCache.set(filterEntity.ID.toLowerCase(), filterEntityDeniedPatterns);
+            entityDeniedPatternCache.Set(filterEntity.ID, filterEntityDeniedPatterns);
         }
 
         const projected: UserViewListItemDTO[] = [];
@@ -152,15 +152,14 @@ export class ListUserViewsAction extends BaseUserViewAction {
             }
 
             const targetEnt = entityAccess.entityInfo;
-            const cacheKey = targetEnt.ID.toLowerCase();
-            let deniedPatterns = entityDeniedPatternCache.get(cacheKey);
+            let deniedPatterns = entityDeniedPatternCache.Get(targetEnt.ID);
             if (!deniedPatterns) {
                 const entPolicy = await this.EvaluateAgentReadPolicy(targetEnt.Name, contextUser, provider, params);
                 if ('error' in entPolicy) {
                     continue;
                 }
                 deniedPatterns = entPolicy.deniedPatterns;
-                entityDeniedPatternCache.set(cacheKey, deniedPatterns);
+                entityDeniedPatternCache.Set(targetEnt.ID, deniedPatterns);
             }
 
             projected.push(
