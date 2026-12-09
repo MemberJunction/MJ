@@ -1592,11 +1592,12 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (25 classes)
+// @memberjunction/content-pipeline (26 classes)
 import {
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
+    DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
@@ -3409,6 +3410,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
+    DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
@@ -3480,11 +3482,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentLearningCycleProposalEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
-    MJAIAgentNoteEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
