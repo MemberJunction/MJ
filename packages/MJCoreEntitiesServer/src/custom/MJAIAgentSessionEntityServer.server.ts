@@ -12,6 +12,10 @@ import { CheckAnonymousOwnershipKeyChange } from './anonymousOwnershipKeyGuard';
  */
 @RegisterClass(BaseEntity, 'MJ: AI Agent Sessions')
 export class MJAIAgentSessionEntityServer extends MJAIAgentSessionEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         const violation = CheckAnonymousOwnershipKeyChange(this, 'ConversationID');
