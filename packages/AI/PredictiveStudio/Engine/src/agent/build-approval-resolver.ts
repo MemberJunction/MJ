@@ -18,9 +18,16 @@
  *  5. the plan is the one presented: the presenting run's stored `PlanHash` equals the current payload's, and the
  *     answering save's `ResponseData.plan`, when present, equals the presented text — `plan-changed`, `plan-edited`;
  *
- * plus consumption: a claim of the request exists — `consumed`. The approval is read from the answering save's Record
+ * plus consumption: a claim of the request exists — `consumed`, checked first (F-003), so a turn after a claim sees the
+ * claim whatever the request's row says now. The approval is read from the answering save's Record
  * Change, never the current row, so a later save of `ResponseData`, `ResponseByUserID` or `ResumingAgentRunID` changes
  * nothing.
+ *
+ * **Chat (PR 6).** Explorer's chat sends no `lastRunId`, so a chat turn's run has no `LastRunID`: it joins the session of
+ * its conversation's presenting run ({@link BuildApprovalResolver.SessionRuns}), its request is the one its plan-card
+ * answer names ({@link ChatPlanAnswer.MatchRequest}), and rule 2's answer for a request still `Requested` is the
+ * person's approving card answer in the conversation ({@link ChatPlanAnswer.ForRequest}), whose authorship
+ * `PlanAnswerAuthorshipGuard` checks when it is saved.
  *
  * Rule 3 needs to know that a save was a person's: the answering-save hook (`CheckAnsweringSave`, a PS `PreSave` hook)
  * records an answer to the orchestrator's request made by anything else — an API-key session, the MJ system user, server
@@ -37,6 +44,7 @@ import { JsonParse, type BuildApproval, type BuildApprovalPermissionEntity, type
 
 import { PreSaveHookRegistration } from '../registry/pre-save-hook-registration';
 import { BuildApprovalClaims } from './build-approval-claims';
+import { ChatPlanAnswer, type ChatPlanApproval, type PresentingRequest } from './chat-plan-answer';
 import { PlanApprovalAnswer } from './plan-approval-answer';
 import type { AgentBuildApprovalRefusal } from './control-path';
 
@@ -53,13 +61,20 @@ interface PlanStepRow { readonly ID: string; readonly AgentRunID: string; readon
 /** A Record Change of the request, as stored. */
 interface RequestChangeRow { readonly Type: string; readonly UserID: string; readonly ChangedAt: Date | string; readonly FullRecordJSON: string | null }
 
-/** The save that answered the request: who made it and the row as it saved it. */
-interface AnsweringSave { readonly UserID: string; readonly Row: JsonObject; readonly ChangedAt: Date | string }
+/** The save that answered the request: who made it and the row as it saved it (for a chat answer, its detail). */
+interface AnsweringSave { readonly UserID: string; readonly Row: JsonObject; readonly ChangedAt: Date | string; readonly DetailID?: string }
 
 /** The request rows of a session and what the rules read beside them. */
 interface RequestEvidence {
   readonly Step: PlanStepRow | null;
   readonly Changes: readonly RequestChangeRow[];
+}
+
+/** The request a turn answers, with its session's runs and requests (oldest first). */
+interface SelectedRequest {
+  readonly Session: SessionRun[];
+  readonly Requests: RequestRow[];
+  readonly Request: RequestRow;
 }
 
 /** Set once this copy of the module has registered (or found) its hook. */
@@ -68,9 +83,9 @@ let registered = false;
 /** The approval rule (D-090 rules 1–5 and consumption), as statics. */
 export class BuildApprovalResolver {
   /** The orchestrator agent whose Plan-step requests the rule reads (and the hook guards). */
-  public static readonly ORCHESTRATOR_AGENT_NAME = 'Model Development Agent';
+  public static readonly ORCHESTRATOR_AGENT_NAME = ChatPlanAnswer.ORCHESTRATOR_AGENT_NAME;
   /** The run step `BaseAgent.executePlanStep` writes for a presented plan. */
-  public static readonly PLAN_STEP_NAME = 'Plan Presented for Approval';
+  public static readonly PLAN_STEP_NAME = ChatPlanAnswer.PLAN_STEP_NAME;
   /** The global mark of the answering-save hook. */
   public static readonly HookMark: symbol = Symbol.for('@memberjunction/predictive-studio:agent-request-answer-guard');
   /** The entities a responder must be able to create rows of (D-090 rule 4). */
@@ -86,15 +101,15 @@ export class BuildApprovalResolver {
    * @throws Error when a read fails (a database failure is not a refusal)
    */
   public static async Resolve(run: MJAIAgentRunEntity, planHash: string, provider: IMetadataProvider, contextUser: UserInfo): Promise<BuildApproval | AgentBuildApprovalRefusal> {
-    const session = await BuildApprovalResolver.SessionRuns(run, provider, contextUser);
-    const requests = await BuildApprovalResolver.sessionRequests(session, provider, contextUser);
-    const request = requests[requests.length - 1];
-    if (!request) return { kind: 'no-request' };
+    const selected = await BuildApprovalResolver.SelectRequest(run, provider, contextUser);
+    if ('kind' in selected) return selected;
+    const { Session: session, Requests: requests, Request: request } = selected;
+    const claimId = await BuildApprovalResolver.NotClaimed(request.ID, provider, contextUser);
+    if (claimId !== null) return { kind: 'consumed', claimId };
     const evidence = await BuildApprovalResolver.evidenceFor(request, provider, contextUser);
     if (!BuildApprovalResolver.CreatedByOrchestratorRun(request, requests, session, evidence.Step, run)) return { kind: 'not-agent-created', requestId: request.ID };
-    if (!BuildApprovalResolver.approvingStatuses.includes(request.Status)) return { kind: 'not-approved', status: request.Status };
-    const answer = BuildApprovalResolver.AnsweredInSeparateSave(evidence.Changes);
-    if (!answer) return request.Status === 'Approved' ? { kind: 'not-two-step', requestId: request.ID } : { kind: 'not-approved', status: request.Status };
+    const answer = await BuildApprovalResolver.answerOf(request, evidence, provider, contextUser);
+    if ('kind' in answer) return answer;
     const notHuman = BuildApprovalResolver.ResponderIsSessionPerson(answer, request, run);
     if (notHuman !== null) return { kind: 'not-human', userId: notHuman };
     const responder = UserCache.Instance.UserByID(answer.UserID);
@@ -104,19 +119,62 @@ export class BuildApprovalResolver {
     const presenting = session.find((r) => UUIDsEqual(r.ID, request.OriginatingAgentRunID ?? ''));
     const planRefusal = BuildApprovalResolver.PlanHashMatches(presenting?.FinalPayload ?? null, planHash, answer, evidence.Step, request.ID);
     if (planRefusal !== null) return planRefusal;
-    const claimId = await BuildApprovalResolver.NotClaimed(request.ID, provider, contextUser);
-    if (claimId !== null) return { kind: 'consumed', claimId };
     return BuildApprovalResolver.approvalOf(request, answer, presenting?.FinalPayload ?? null, planHash, run);
   }
 
   /**
+   * The request the turn of `run` answers, with its session's runs and requests. A turn continuing a session
+   * (`LastRunID`) and a chat turn whose newest user message is not a plan-card answer take the session's newest request,
+   * as before. A chat turn (no `LastRunID`) whose newest user message answers a plan card takes the request that card
+   * presented ({@link ChatPlanAnswer.MatchRequest}, by plan text, never the newest), and that request's session;
+   * a card that matches several is `not-approved` (Review Focus 1), one that matches none is `plan-edited` when a request
+   * is open (the card's plan is not the presented text: edited, or an older plan's card), else `not-approved`.
+   */
+  protected static async SelectRequest(run: MJAIAgentRunEntity, provider: IMetadataProvider, contextUser: UserInfo): Promise<SelectedRequest | AgentBuildApprovalRefusal> {
+    const answer = !run.LastRunID ? await ChatPlanAnswer.TurnAnswer(run, provider, contextUser) : null;
+    if (answer === null || !run.ConversationID) {
+      const session = await BuildApprovalResolver.SessionRuns(run, provider, contextUser);
+      const requests = await BuildApprovalResolver.sessionRequests(session, provider, contextUser);
+      const request = requests[requests.length - 1];
+      return request ? { Session: session, Requests: requests, Request: request } : { kind: 'no-request' };
+    }
+    const presenting = await ChatPlanAnswer.PresentingRequests(run.ConversationID, run.AgentID, provider, contextUser);
+    const match = ChatPlanAnswer.MatchRequest(presenting, answer);
+    if ('Refusal' in match) return BuildApprovalResolver.unmatchedAnswer(presenting, match.Refusal);
+    const matched = presenting.find((p) => UUIDsEqual(p.RequestID, match.RequestID));
+    const session = await BuildApprovalResolver.sessionThrough(run, matched?.OriginatingAgentRunID ?? null, provider, contextUser);
+    const requests = await BuildApprovalResolver.sessionRequests(session, provider, contextUser);
+    const request = requests.find((r) => UUIDsEqual(r.ID, match.RequestID));
+    return request ? { Session: session, Requests: requests, Request: request } : { kind: 'no-request' };
+  }
+
+  /** The refusal of a card answer that matches no request, or several. */
+  private static unmatchedAnswer(presenting: readonly PresentingRequest[], refusal: 'no-match' | 'ambiguous'): AgentBuildApprovalRefusal {
+    if (presenting.length === 0) return { kind: 'no-request' };
+    const open = presenting.find((p) => p.Status === 'Requested');
+    if (refusal === 'no-match' && open) return { kind: 'plan-edited', requestId: open.RequestID };
+    return { kind: 'not-approved', status: 'Requested' };
+  }
+
+  /**
    * The session's runs: the current run, then each `LastRunID` predecessor in turn (D5-24). Each hop's ID is known only
-   * once the previous run is read, so the walk reads one run at a time; a repeated ID ends it.
+   * once the previous run is read, so the walk reads one run at a time; a repeated ID ends it. A run with no `LastRunID`
+   * in a conversation (a chat turn: Explorer's chat sends no `lastRunId`) joins the session of the conversation's
+   * presenting run — the originating run of the newest Plan-step request of this agent there that is `Requested` or
+   * claimed (a request closed by `RecordChatAnswer` still links, F-015) — and that run's own `LastRunID` chain.
    */
   public static async SessionRuns(run: MJAIAgentRunEntity, provider: IMetadataProvider, contextUser: UserInfo): Promise<SessionRun[]> {
+    if (run.LastRunID || !run.ConversationID) return BuildApprovalResolver.sessionThrough(run, run.LastRunID, provider, contextUser);
+    const presenting = await ChatPlanAnswer.PresentingRequests(run.ConversationID, run.AgentID, provider, contextUser);
+    const newest = presenting.find((p) => p.Status === 'Requested' || p.HasClaim);
+    return BuildApprovalResolver.sessionThrough(run, newest?.OriginatingAgentRunID ?? null, provider, contextUser);
+  }
+
+  /** `run`, then `first` and each `LastRunID` predecessor of it; a repeated ID (or `run` itself) ends the walk. */
+  private static async sessionThrough(run: MJAIAgentRunEntity, first: string | null, provider: IMetadataProvider, contextUser: UserInfo): Promise<SessionRun[]> {
     const runs: SessionRun[] = [run];
     const seen = new UUIDSet([run.ID]);
-    let next = run.LastRunID;
+    let next = first;
     while (next && !seen.Has(next)) {
       seen.Add(next);
       const found = await BuildApprovalResolver.readRun(next, provider, contextUser);
@@ -125,6 +183,34 @@ export class BuildApprovalResolver {
       next = found.LastRunID;
     }
     return runs;
+  }
+
+  /**
+   * Rule 2's answer: the request's own answering save (an `Approved` or approving `Responded` request, read from its
+   * Record Changes — the inbox and `RespondToAgentRequest`), or, for a request still `Requested`, the person's approving
+   * plan-card answer in the conversation ({@link ChatPlanAnswer.ForRequest}; its authorship is checked at save time by
+   * `PlanAnswerAuthorshipGuard`). Neither → the refusal.
+   */
+  private static async answerOf(request: RequestRow, evidence: RequestEvidence, provider: IMetadataProvider, contextUser: UserInfo): Promise<AnsweringSave | AgentBuildApprovalRefusal> {
+    if (request.Status === 'Requested') {
+      const chat = await ChatPlanAnswer.ForRequest(request, ChatPlanAnswer.PlanTextOf(evidence.Step?.InputData ?? null), provider, contextUser);
+      return chat ? BuildApprovalResolver.chatAnswer(chat) : { kind: 'not-approved', status: request.Status };
+    }
+    if (!BuildApprovalResolver.approvingStatuses.includes(request.Status)) return { kind: 'not-approved', status: request.Status };
+    const answer = BuildApprovalResolver.AnsweredInSeparateSave(evidence.Changes);
+    if (answer) return answer;
+    return request.Status === 'Approved' ? { kind: 'not-two-step', requestId: request.ID } : { kind: 'not-approved', status: request.Status };
+  }
+
+  /** A chat approval as the answering save the rules read: the person, the card's answer and when it was saved. */
+  private static chatAnswer(chat: ChatPlanApproval): AnsweringSave {
+    const respondedAt = chat.RespondedAt.toISOString();
+    return {
+      UserID: chat.UserID,
+      Row: { Status: 'Responded', ResponseByUserID: chat.UserID, ResponseData: chat.ResponseData, RespondedAt: respondedAt },
+      ChangedAt: respondedAt,
+      DetailID: chat.DetailID,
+    };
   }
 
   /** True when the agent named on a request is the orchestrator (the request view's `Agent` name). */
@@ -221,7 +307,7 @@ export class BuildApprovalResolver {
     if (editedPlan === null) return null;
     const stepInput = BuildApprovalResolver.jsonObject(step?.InputData ?? null);
     const presentedText = stepInput ? JsonParse.JsonString(stepInput, 'plan') : null;
-    return BuildApprovalResolver.sameText(editedPlan, presentedText) ? null : { kind: 'plan-edited', requestId };
+    return ChatPlanAnswer.SameText(editedPlan, presentedText) ? null : { kind: 'plan-edited', requestId };
   }
 
   /** Consumption: the ID of the request's claim, or null when it is unclaimed. */
@@ -237,7 +323,7 @@ export class BuildApprovalResolver {
       planId: (presented ? JsonParse.JsonString(presented, 'PlanId') : null) || request.OriginatingAgentRunID || request.ID,
       planHash,
       approvedBy: { kind: 'human', userId: JsonParse.JsonString(answer.Row, 'ResponseByUserID') ?? answer.UserID },
-      conversationDetailId: run.ConversationDetailID ?? null,
+      conversationDetailId: answer.DetailID ?? run.ConversationDetailID ?? null,
       approvedAt: new Date(respondedAt ?? answer.ChangedAt).toISOString(),
       requestId: request.ID,
     };
@@ -315,11 +401,5 @@ export class BuildApprovalResolver {
     if (!text) return null;
     const parsed = JsonParse.ParseJsonText(text, 'json');
     return parsed.Ok && JsonParse.IsJsonObject(parsed.Value) ? parsed.Value : null;
-  }
-
-  /** Two plan texts are the same when they differ only in line endings and surrounding whitespace. */
-  private static sameText(a: string, b: string | null): boolean {
-    const norm = (s: string): string => s.replace(/\r\n/g, '\n').trim();
-    return b !== null && norm(a) === norm(b);
   }
 }
