@@ -1790,3 +1790,6 @@ export * from './geminiEmbedding';
 
 // Export the Gemini Decisions API driver (Gemini Decision 1)
 export * from './geminiDecision';
+
+// Export speech-to-text driver
+export * from './models/geminiSpeechToText';

@@ -7,7 +7,8 @@
   "types": "dist/index.d.ts",
   "files": [
     "/dist",
-    "/src/python"
+    "/src/python",
+    "/scripts"
   ],
   "scripts": {
     "build": "tsc && tsc-alias -f",

@@ -29,6 +29,7 @@ import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
 import { FindActiveAgentRelationship } from '../../agent-relationship-lookup';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
 import { ComputeSubAgentUpstreamDownstreamPaths } from './SubAgentPayloadPathHelper';
@@ -829,6 +830,13 @@ export class AgentSubAgentExecutionHelper {
                 if (ctx.AgentRun) {
                     ctx.AgentRun.FinalPayloadObject = mergedPayload;
                 }
+                AnswerNativeStepToolCall(
+                    ctx,
+                    params,
+                    previousDecision,
+                    subAgentResult.agentRun?.Message || `Sub-agent '${subAgentRequest.name}' parked awaiting workflow task.`,
+                    false
+                );
                 return {
                     ...subAgentResult,
                     step: 'Success',
@@ -920,6 +928,13 @@ export class AgentSubAgentExecutionHelper {
             stepEntity.PayloadAtEnd = ctx.Hooks.SerializePayloadAtEnd(payload);
             stepEntity.PayloadAtEndSourceStepID = null;
             await ctx.Hooks.FinalizeStepEntity(stepEntity, false, errMsg);
+            AnswerNativeStepToolCall(
+                ctx,
+                params,
+                previousDecision,
+                `Sub-agent execution failed: ${errMsg}`,
+                true
+            );
 
             return {
                 errorMessage: `Sub-agent execution failed: ${errMsg}`,

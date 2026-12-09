@@ -349,7 +349,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['search-provider-trust', SearchProviderTrustChecks, 2], // SPT1 external-index hits verified, SPT2 unresolvable scope refused (IT118)
         ['search-scope-bound', SearchScopeBoundChecks, 3], // SSB1-SSB3 a scoped search is bounded by its scope's rows (IT123)
         ['agent-consult', AgentConsultChecks, 1], // AC1 deterministic sub-agent consult, escalation, request resume, open-consult reload, and resumeRunId chain (IT153)
-        ['agent-relationship-mapping', AgentRelationshipMappingChecks, 2], // RM1-RM2 a Flow parent's relationship row: whole-payload input, replace and append merge-back, starting validation (IT233)
+        ['agent-relationship-mapping', AgentRelationshipMappingChecks, 2], // RM1-RM2 a Flow parent's relationship row: whole-payload input, replace and append merge-back, starting validation (IT234)
         ['agent-handoff', AgentHandoffChecks, 6], // AH1-AH6 top-level peer-to-peer handoff, FollowHandoffs, preset precedence, continuity, refusals, and non-handoff host guard (IT125)
         ['video-data-snapshot', VideoDataSnapshotChecks, 3], // VDS1-VDS3 CaptureDataSnapshot + LoadDataSnapshotValues RLS and permission enforcement per contextUser (IT154)
         ['video-generation-cost', VideoGenerationCostChecks, 2], // VGC1-VGC2 AIVideoRunner.RunGenerateVideo server-calculated Per Second cost and driver-reported cost preservation (IT155)
@@ -547,7 +547,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'comms-v2-wire': 6,
         'concurrency-conflict-client': 5,
         'concurrent': 2,
-        'content-pipeline': 22,
+        'content-pipeline': 25,
         'content-vectorization': 10,
         'conversation-authorship-client': 13,
         'conversation-delete-client': 3,
@@ -925,6 +925,9 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'content-pipeline.CP21',
         'content-pipeline.CP22',
         'content-pipeline.CP23',
+        'content-pipeline.CP24',
+        'content-pipeline.CP25',
+        'content-pipeline.CP26',
         'content-pipeline.CP3',
         'content-pipeline.CP4',
         'content-pipeline.CP5',
@@ -1514,6 +1517,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'chief-of-staff-live.COSL2',
         'chief-of-staff-live.COSL3',
         'chief-of-staff-live.COSL4',
+        'content-pipeline.CP26',
         'fp-live-jobtitle.L1',
         'native-tool-calling-live.NTC1',
         'native-tool-calling-live.NTC2',
@@ -1566,7 +1570,6 @@ describe('skip allowlist', () => {
         'conversation-authorship-client.CA12',
         'graph-runtime.GR6',
         'livekit-room.LKR1',
-        'nested-transactions.NT9',
         'permission-engine.PE11',
         'permission-engine.PE12',
         'permission-engine.PE13',

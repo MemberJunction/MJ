@@ -1535,6 +1535,9 @@ importers:
         specifier: ^7.8.2
         version: 7.8.2
     devDependencies:
+      '@memberjunction/graphql-dataprovider':
+        specifier: 6.3.0-edge.3
+        version: link:../../../GraphQLDataProvider
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.3
         version: link:../../../UnitTesting
@@ -11727,6 +11730,9 @@ importers:
 
   packages/ContentPipeline/engine:
     dependencies:
+      '@memberjunction/ai':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/Core
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.3
         version: link:../../AI/CorePlus
@@ -11800,9 +11806,6 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
     devDependencies:
-      '@memberjunction/ai':
-        specifier: 6.3.0-edge.3
-        version: link:../../AI/Core
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11

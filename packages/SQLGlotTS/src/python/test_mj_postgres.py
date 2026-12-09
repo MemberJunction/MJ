@@ -989,6 +989,22 @@ check("computed column in CREATE TABLE is reported (never emits type-less GENERA
       "CREATE TABLE ${flyway:defaultSchema}.T (ID INT, Total AS (Qty * Price) PERSISTED);",
       must_not_contain=['GENERATED ALWAYS'],
       expect_unhandled=1)
+check("non-PERSISTED UUID computed column stays reported as COMPUTED-COLUMN",
+      "ALTER TABLE ${flyway:defaultSchema}.Conversation ADD LinkedRecordUUID AS (TRY_CONVERT(UNIQUEIDENTIFIER, LinkedRecordID));",
+      must_not_contain=['GENERATED ALWAYS'],
+      expect_unhandled=1)
+check("PERSISTED UUID computed column in ALTER ADD transpiles to UUID GENERATED ALWAYS AS (...) STORED",
+      "ALTER TABLE ${flyway:defaultSchema}.Conversation ADD LinkedRecordUUID AS "
+      "(TRY_CONVERT(UNIQUEIDENTIFIER, CASE WHEN LOWER(LinkedRecordID) LIKE N'id|%' THEN SUBSTRING(LinkedRecordID, 4, 37) ELSE LinkedRecordID END)) PERSISTED;",
+      must_contain=['ADD COLUMN "LinkedRecordUUID" UUID GENERATED ALWAYS AS', '~*', 'STORED'],
+      must_not_contain=['TRY_CONVERT', 'TRY_CAST'],
+      expect_unhandled=0)
+check("PERSISTED UUID computed column in CREATE TABLE transpiles to UUID GENERATED ALWAYS AS (...) STORED",
+      "CREATE TABLE ${flyway:defaultSchema}.T (ID UNIQUEIDENTIFIER NOT NULL, RawID NVARCHAR(700) NULL, "
+      "RecordUUID AS (TRY_CAST(RawID AS UNIQUEIDENTIFIER)) PERSISTED);",
+      must_contain=['"RecordUUID" UUID GENERATED ALWAYS AS', '~*', 'STORED'],
+      must_not_contain=['TRY_CAST', 'TRY_CONVERT'],
+      expect_unhandled=0)
 
 # CREATE CLUSTERED INDEX — PG has no CLUSTERED/NONCLUSTERED qualifier on CREATE INDEX; sqlglot
 # emits the keyword verbatim (invalid). Strip it to a plain CREATE INDEX. (The in-CREATE-TABLE

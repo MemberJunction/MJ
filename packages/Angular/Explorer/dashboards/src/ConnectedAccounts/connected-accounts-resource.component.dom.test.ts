@@ -541,7 +541,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         }
     });
 
-    it('renders 1:M Work Surfaces woven into active accounts (M365=3, Google=3, Slack=1, GitHub=0) with DM controls, missing scope hint, cap editing, and turn-off confirmation', async () => {
+    it('renders 1:M Work Surfaces woven into active accounts (M365=3, Google=3, Slack=1, GitHub=0) with DM controls, missing scope hint, turn-off confirmation, and zero AI budget cap UI', async () => {
         const GITHUB_TYPE_ID = '41431084-3060-4A8A-92C7-C3641FB2EA60';
         const WORK_SURFACE_ROWS = [
             {
@@ -815,6 +815,9 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         expect(sections).toHaveLength(3);
         const allSurfaceRows = QueryAll(fixture, '.ca-ws-row');
         expect(allSurfaceRows).toHaveLength(7);
+        // AI budget cap controls MUST NOT appear on connected accounts
+        expect(fixture.nativeElement.textContent).not.toContain('/day');
+        expect(Query(fixture, '.ca-ws-cap-input')).toBeNull();
 
         // Provenance + exclusions badge rendered on Microsoft 365 Mail; Opted out badge on Calendar
         const mailRow = Query(fixture, '[data-surface-code="MicrosoftMail"]') as HTMLElement;
@@ -889,55 +892,7 @@ describe('ConnectedAccountsResourceComponent (DOM)', () => {
         expect(disableSave?.['IsEnabled']).toBe(false);
         expect(disableSave?.['IncludeDirectMessages']).toBe(false);
 
-        // Daily cap editor: auto-focuses input, handles cleared null value, rejects above ceiling, preserves draft on save failure, then saves $0.75/day
-        const m365Item = fixture.componentInstance.MyAccountsResult.Items.find(
-            (i) => i.Account.ID === 'acct-m365-1'
-        )!;
-        const capEditBtn = Query(
-            fixture,
-            '[data-surface-code="MicrosoftMail"] .ca-ws-row__meta button[mjButton]'
-        ) as HTMLButtonElement;
-        capEditBtn.click();
-        fixture.detectChanges(false);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        const capInputEl = Query(fixture, '.ca-ws-cap-input') as HTMLInputElement | null;
-        expect(capInputEl).not.toBeNull();
-        expect(document.activeElement).toBe(capInputEl);
-
-        // Cleared <input type="number"> emits null via Angular NumberValueAccessor — must not throw TypeError
-        fixture.componentInstance.EditingCapValue = null;
-        await fixture.componentInstance.CommitDailyCapEdit(m365Item, m365Item.WorkSurfaces[0]);
-        fixture.detectChanges(false);
-        expect(Query(fixture, '.ca-ws-cap-error')?.textContent).toContain('Enter a daily cost cap');
-
-        // Exceeds non-Owner org ceiling
-        fixture.componentInstance.EditingCapValue = '5.00';
-        await fixture.componentInstance.CommitDailyCapEdit(m365Item, m365Item.WorkSurfaces[0]);
-        fixture.detectChanges(false);
-        expect(Query(fixture, '.ca-ws-cap-error')?.textContent).toContain('ceiling');
-
-        // Failed cap Save() keeps the inline editor open with the draft value preserved and calls Revert()
-        nextSaveSucceeds = false;
-        nextSaveError = 'Cap save rejected by server.';
-        fixture.componentInstance.EditingCapValue = '0.60';
-        await fixture.componentInstance.CommitDailyCapEdit(m365Item, m365Item.WorkSurfaces[0]);
-        await vi.waitFor(() => expect(fixture.componentInstance.BusyKeys.size).toBe(0));
-        fixture.detectChanges(false);
-        expect(fixture.componentInstance.EditingCapKey).not.toBeNull();
-        expect(fixture.componentInstance.EditingCapValue).toBe('0.60');
-        expect(Query(fixture, '.ca-ws-cap-error')?.textContent).toContain('Cap save rejected by server.');
-        expect(prefStore[0]['Revert']).toHaveBeenCalledTimes(1);
-
-        // Valid cap Save() closes the inline editor and persists $0.75/day
-        nextSaveSucceeds = true;
-        fixture.componentInstance.EditingCapValue = '0.75';
-        await fixture.componentInstance.CommitDailyCapEdit(m365Item, m365Item.WorkSurfaces[0]);
-        await vi.waitFor(() => expect(fixture.componentInstance.BusyKeys.size).toBe(0));
-        fixture.detectChanges(false);
-        expect(fixture.componentInstance.EditingCapKey).toBeNull();
-        expect(savedRecords.at(-1)?.['DailyCostCapUSD']).toBe(0.75);
-
-        // Server Save() failure surfaces LatestResult.CompleteMessage in inline alert banner
+        // Server Save() failure on an existing preference calls Revert() and surfaces LatestResult.CompleteMessage
         nextSaveSucceeds = false;
         nextSaveError = 'Organization policy blocked direct message opt-in.';
         const slackRow = Query(fixture, '[data-surface-code="Slack"]') as HTMLElement;

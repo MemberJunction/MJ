@@ -88,10 +88,22 @@ function world(overrides: Partial<ArtifactWorld> = {}): ArtifactWorld {
     };
 }
 
-/** Pulls the value out of a `Field='value'` fragment so the fake can answer by id. */
-function filterValue(filter: string | undefined, field: string): string {
-    const match = new RegExp(`${field}='([^']*)'`).exec(filter ?? '');
-    return match ? match[1] : '';
+/** Pulls the value out of either a literal `Field='value'` or parameterized `Field=@param` fragment so the fake can answer by id. */
+function filterValue(view: RunViewParams, field: string): string {
+    const filter = (view.ExtraFilter as string | undefined) ?? '';
+    const literalMatch = new RegExp(`${field}='([^']*)'`).exec(filter);
+    if (literalMatch) {
+        return literalMatch[1];
+    }
+    const paramMatch = new RegExp(`${field}=@([A-Za-z0-9_]+)`).exec(filter);
+    if (paramMatch && view.Parameters) {
+        const raw = view.Parameters[paramMatch[1]];
+        if (Array.isArray(raw)) {
+            return raw.length > 0 ? String(raw[0]) : '';
+        }
+        return raw != null ? String(raw) : '';
+    }
+    return '';
 }
 
 /**
@@ -110,7 +122,7 @@ function makeProvider(factory: (entityName: string) => FakeEntity, w: ArtifactWo
     const runViewsCalls: RunViewParams[][] = [];
     const answerView = (view: RunViewParams): RunViewResult => {
         if (view.EntityName === 'MJ: Artifacts') {
-            const id = filterValue(view.ExtraFilter as string, 'ID');
+            const id = filterValue(view, 'ID');
             const owner = w.owners.get(id.toLowerCase());
             return {
                 Success: true,
@@ -118,7 +130,7 @@ function makeProvider(factory: (entityName: string) => FakeEntity, w: ArtifactWo
             } as unknown as RunViewResult;
         }
         if (view.EntityName === 'MJ: Artifact Permissions') {
-            const id = filterValue(view.ExtraFilter as string, 'ArtifactID');
+            const id = filterValue(view, 'ArtifactID');
             return {
                 Success: true,
                 Results: w.grants.has(id.toLowerCase())
@@ -442,7 +454,7 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
             RunView: vi.fn(async (params: RunViewParams): Promise<RunViewResult> => {
                 runViewCalls.push(params);
                 if (params.EntityName === 'MJ: Artifacts') {
-                    const id = filterValue(params.ExtraFilter as string, 'ID');
+                    const id = filterValue(params, 'ID');
                     return {
                         Success: true,
                         Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
@@ -465,7 +477,7 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
             RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> => {
                 return params.map((view) => {
                     if (view.EntityName === 'MJ: Artifacts') {
-                        const id = filterValue(view.ExtraFilter as string, 'ID');
+                        const id = filterValue(view, 'ID');
                         return {
                             Success: true,
                             Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
@@ -711,7 +723,7 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
             RunView: vi.fn(async (params: RunViewParams): Promise<RunViewResult> => {
                 runViewCalls.push(params);
                 if (params.EntityName === 'MJ: Artifacts') {
-                    const id = filterValue(params.ExtraFilter as string, 'ID');
+                    const id = filterValue(params, 'ID');
                     return {
                         Success: true,
                         Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001', TypeID: null }],
@@ -743,7 +755,7 @@ describe('AgentRunner.ProcessAgentArtifacts — duplicate content reuses the ver
             RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> =>
                 params.map((view) => {
                     if (view.EntityName === 'MJ: Artifacts') {
-                        const id = filterValue(view.ExtraFilter as string, 'ID');
+                        const id = filterValue(view, 'ID');
                         return {
                             Success: true,
                             Results: [{ ID: id, UserID: '11111111-0001-4000-8000-000000000001' }],
@@ -1052,8 +1064,12 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
                 .find((v) => v.EntityName === 'MJ: Artifact Permissions');
             expect(permQuery).toBeDefined();
             const grantFilter = permQuery?.ExtraFilter as string;
-            expect(grantFilter).toContain(`ArtifactID='${TARGET_UUID}'`);
-            expect(grantFilter).toContain("UserID='11111111-0001-4000-8000-000000000001'");
+            expect(grantFilter).toContain('ArtifactID=@ids');
+            expect(grantFilter).toContain('UserID=@userId');
+            expect(permQuery?.Parameters).toMatchObject({
+                ids: TARGET_UUID,
+                userId: '11111111-0001-4000-8000-000000000001',
+            });
             expect(permQuery?.Fields).toContain('CanEdit');
         });
 
@@ -1186,7 +1202,8 @@ describe('AgentRunner.ProcessAgentArtifacts — artifactDirective (#529)', () =>
 
             expect(info).toEqual({ artifactId: TARGET_UUID, versionId: 'ver-24', versionNumber: 1 });
             expect(version.ArtifactID).toBe(TARGET_UUID);
-            expect(runViewsCalls[0][0].ExtraFilter).toBe(`ID='${TARGET_UUID}'`);
+            expect(runViewsCalls[0][0].ExtraFilter).toBe('ID=@ids');
+            expect(runViewsCalls[0][0].Parameters).toEqual({ ids: TARGET_UUID });
             expect(runner.MaxVersionSpy).toHaveBeenCalledWith(TARGET_UUID);
         });
     });
