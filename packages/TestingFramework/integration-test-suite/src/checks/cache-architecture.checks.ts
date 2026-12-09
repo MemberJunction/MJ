@@ -14,7 +14,7 @@ import type { BaseEntity, BaseEnginePropertyConfig, EngineStateCensus, IEntityDa
 import { uuidv4 } from '@memberjunction/global';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import type { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
-import type { MJActionCategoryEntity, MJAIAgentNoteEntity, MJScheduledJobEntity, MJScheduledJobRunEntity } from '@memberjunction/core-entities';
+import type { MJActionCategoryEntity, MJAIPromptCategoryEntity, MJScheduledJobEntity, MJScheduledJobRunEntity } from '@memberjunction/core-entities';
 import { UserRoutineDispatcherDriver, ScheduledJobExecutionContext } from '@memberjunction/scheduling-engine';
 import { Assert, AssertEqual, SEEDED_SCOPED_A_EMAIL } from '@memberjunction/testing-integration';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -82,9 +82,10 @@ function loadedEngines(): Array<{ Name: string; Engine: EngineCacheKeyAccess }> 
         .map(e => ({ Name: e.constructor.name, Engine: e as unknown as EngineCacheKeyAccess }));
 }
 
-const NOTES_ENTITY = 'MJ: AI Agent Notes';
+/** Cacheable, non-RLS entity cached by AIEngineBase (replaces MJ: AI Agent Notes after its RLS AllowCaching=0 opt-out). */
+const PROMPT_CATEGORY_ENTITY = 'MJ: AI Prompt Categories';
 
-/** The second entity CA8 writes in the same group as notes, and the entity CA9–CA11 write. */
+/** The second entity CA8 writes in the same group as prompt categories, and the entity CA9–CA11 write. */
 const CATEGORY_ENTITY = 'MJ: Action Categories';
 
 /**
@@ -125,22 +126,21 @@ async function seedPrivateSlot(ctx: IntegrationCheckContext, entityName: string,
     return fingerprint;
 }
 
-async function newNote(ctx: IntegrationCheckContext, label: string): Promise<MJAIAgentNoteEntity> {
-    const note = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>(NOTES_ENTITY, ctx.User);
-    note.NewRecord();
-    note.Type = 'Preference';
-    note.Status = 'Active';
-    note.Comments = `${label} ${TAG}`; // Note text stays empty: a non-empty Note triggers embedding generation
-    return note;
+async function newPromptCategory(ctx: IntegrationCheckContext, label: string): Promise<MJAIPromptCategoryEntity> {
+    const category = await ctx.Provider.GetEntityObject<MJAIPromptCategoryEntity>(PROMPT_CATEGORY_ENTITY, ctx.User);
+    category.NewRecord();
+    category.Name = `${label} ${uuidv4()} ${TAG}`;
+    category.Description = `${label} ${TAG}`;
+    return category;
 }
 
-async function saveNotesInTransaction(ctx: IntegrationCheckContext, provider: IEntityDataProvider, fingerprint: string): Promise<string[]> {
+async function savePromptCategoriesInTransaction(ctx: IntegrationCheckContext, provider: IEntityDataProvider, fingerprint: string): Promise<string[]> {
     const ids: string[] = [];
     await RunInEntityTransaction(provider, async () => {
         for (let i = 0; i < BATCH_NOTES; i++) {
-            const note = await newNote(ctx, `CA4 batch ${i}`);
-            Assert(await note.Save(), `note save failed: ${note.LatestResult?.CompleteMessage}`);
-            ids.push(note.ID.toUpperCase());
+            const category = await newPromptCategory(ctx, `CA4 batch ${i}`);
+            Assert(await category.Save(), `prompt category save failed: ${category.LatestResult?.CompleteMessage}`);
+            ids.push(category.ID.toUpperCase());
         }
         AssertEqual(JSON.stringify(await storedSlotIds(ctx, fingerprint)), '[]',
             'inside the transaction the stored slot is untouched — no per-save rewrite, no uncommitted rows');
@@ -172,14 +172,14 @@ async function submitInTransactionGroup(ctx: IntegrationCheckContext, records: B
     Assert(await group.Submit(), 'the transaction group failed to submit');
 }
 
-/** Queues GROUP_NOTES new notes in one transaction group and submits it. Returns their IDs. */
-async function saveNotesInTransactionGroup(ctx: IntegrationCheckContext): Promise<string[]> {
-    const notes: MJAIAgentNoteEntity[] = [];
+/** Queues GROUP_NOTES new prompt categories in one transaction group and submits it. Returns their IDs. */
+async function savePromptCategoriesInTransactionGroup(ctx: IntegrationCheckContext): Promise<string[]> {
+    const categories: MJAIPromptCategoryEntity[] = [];
     for (let i = 0; i < GROUP_NOTES; i++) {
-        notes.push(await newNote(ctx, `CA7 group ${i}`));
+        categories.push(await newPromptCategory(ctx, `CA7 group ${i}`));
     }
-    await submitInTransactionGroup(ctx, notes);
-    return notes.map(n => n.ID.toUpperCase()).sort();
+    await submitInTransactionGroup(ctx, categories);
+    return categories.map(c => c.ID.toUpperCase()).sort();
 }
 
 async function newCategory(ctx: IntegrationCheckContext, label: string): Promise<MJActionCategoryEntity> {
@@ -371,15 +371,15 @@ export const CacheArchitectureChecks: NamedCheck[] = [
         RequiresMutation: true,
         Name: 'CA4: a transaction updates cached slots once, on commit, and never with rolled-back rows',
         Fn: async (ctx): Promise<void> => {
-            const fingerprint = await seedPrivateSlot(ctx, NOTES_ENTITY, 'ca4');
-            const provider = (await newNote(ctx, 'CA4 provider probe')).ProviderToUse;
+            const fingerprint = await seedPrivateSlot(ctx, PROMPT_CATEGORY_ENTITY, 'ca4');
+            const provider = (await newPromptCategory(ctx, 'CA4 provider probe')).ProviderToUse;
             let ids: string[] = [];
             try {
-                ids = await saveNotesInTransaction(ctx, provider, fingerprint);
+                ids = await savePromptCategoriesInTransaction(ctx, provider, fingerprint);
                 AssertEqual(JSON.stringify(await storedSlotIds(ctx, fingerprint)), JSON.stringify(ids),
-                    'after commit the slot holds every note the transaction saved');
+                    'after commit the slot holds every row the transaction saved');
 
-                await deleteInTransaction(ctx, provider, NOTES_ENTITY, ids);
+                await deleteInTransaction(ctx, provider, PROMPT_CATEGORY_ENTITY, ids);
                 AssertEqual(JSON.stringify(await storedSlotIds(ctx, fingerprint)), '[]',
                     'after the delete transaction commits the slot holds none of them');
                 ids = [];
@@ -388,22 +388,22 @@ export const CacheArchitectureChecks: NamedCheck[] = [
                 const failure = 'CA4 deliberate rollback';
                 try {
                     await RunInEntityTransaction(provider, async () => {
-                        const note = await newNote(ctx, 'CA4 rolled back');
-                        Assert(await note.Save(), `note save failed: ${note.LatestResult?.CompleteMessage}`);
-                        rolledBackId = note.ID;
+                        const category = await newPromptCategory(ctx, 'CA4 rolled back');
+                        Assert(await category.Save(), `prompt category save failed: ${category.LatestResult?.CompleteMessage}`);
+                        rolledBackId = category.ID;
                         throw new Error(failure);
                     });
                 } catch (e) {
                     if (!(e instanceof Error) || e.message !== failure) throw e;
                 }
-                Assert(rolledBackId !== '', 'precondition: the rolled-back note was saved inside the transaction');
+                Assert(rolledBackId !== '', 'precondition: the rolled-back row was saved inside the transaction');
                 AssertEqual(await storedSlotIds(ctx, fingerprint), null,
                     'a rolled-back transaction invalidates the slot instead of writing its uncommitted row');
-                const probe = await ctx.Provider.GetEntityObject<MJAIAgentNoteEntity>(NOTES_ENTITY, ctx.User);
-                AssertEqual(await probe.Load(rolledBackId), false, 'precondition: the rollback removed the note from the database');
+                const probe = await ctx.Provider.GetEntityObject<MJAIPromptCategoryEntity>(PROMPT_CATEGORY_ENTITY, ctx.User);
+                AssertEqual(await probe.Load(rolledBackId), false, 'precondition: the rollback removed the row from the database');
             } finally {
                 if (ids.length > 0) {
-                    await deleteInTransaction(ctx, provider, NOTES_ENTITY, ids);
+                    await deleteInTransaction(ctx, provider, PROMPT_CATEGORY_ENTITY, ids);
                 }
                 await LocalCacheManager.Instance.InvalidateRunViewResult(fingerprint);
             }
@@ -489,31 +489,24 @@ export const CacheArchitectureChecks: NamedCheck[] = [
             // The engine keeps its own slot for the entity and syncs it on every change, so it is
             // checked alongside the check's private slot.
             await AIEngineBase.Instance.Config(false, ctx.User);
-            const engineFingerprint = await seedEngineSlot(ctx, NOTES_ENTITY);
-            const fingerprint = await seedPrivateSlot(ctx, NOTES_ENTITY, 'ca7');
-            const writesBefore = await slotWriteCounts(ctx, NOTES_ENTITY);
+            const engineFingerprint = await seedEngineSlot(ctx, PROMPT_CATEGORY_ENTITY);
+            const fingerprint = await seedPrivateSlot(ctx, PROMPT_CATEGORY_ENTITY, 'ca7');
+            const writesBefore = await slotWriteCounts(ctx, PROMPT_CATEGORY_ENTITY);
             const writesSince = (key: string): number => ctx.Storage.SetCountForKey(key) - (writesBefore.get(key) ?? 0);
-            const provider = (await newNote(ctx, 'CA7 provider probe')).ProviderToUse;
+            const provider = (await newPromptCategory(ctx, 'CA7 provider probe')).ProviderToUse;
             let ids: string[] = [];
             try {
-                ids = await saveNotesInTransactionGroup(ctx);
+                ids = await savePromptCategoriesInTransactionGroup(ctx);
                 AssertEqual(JSON.stringify(await waitForSlotIds(ctx, fingerprint, ids)), JSON.stringify(ids),
-                    'after the group commits the slot holds every note it saved');
+                    'after the group commits the slot holds every row it saved');
                 AssertEqual(writesSince(fingerprint), 1, `the slot is written once for the whole group of ${GROUP_NOTES} rows`);
-                // On the server the engine loads the notes' binary vector column, so its slot is keyed
-                // with the binary-width segment. A slot with a segment the cache cannot prove safe is
-                // invalidated on save rather than updated in place, so the batch may drop it instead
-                // of rewriting it. Either way the engine must not rewrite it once per row. Because the
-                // engine does not rewrite such a slot at all, this assertion is a guard here; CA8 and
-                // CA11, whose engine slots carry no binary columns, pin the engine leaving its slot to
-                // the batch.
                 const engineWrites = writesSince(engineFingerprint);
                 Assert(engineWrites <= 1, `the engine's slot is written at most once for the whole group of ${GROUP_NOTES} rows, got ${engineWrites}`);
                 const rewritten = [...writesBefore.keys()].filter(key => writesSince(key) > 1).map(key => `${writesSince(key)}× ${key}`);
                 AssertEqual(rewritten.join('; '), '', 'no slot of the entity is written more than once for the group');
             } finally {
                 if (ids.length > 0) {
-                    await deleteInTransaction(ctx, provider, NOTES_ENTITY, ids);
+                    await deleteInTransaction(ctx, provider, PROMPT_CATEGORY_ENTITY, ids);
                 }
                 await LocalCacheManager.Instance.InvalidateRunViewResult(fingerprint);
                 await LocalCacheManager.Instance.InvalidateRunViewResult(engineFingerprint);
@@ -525,38 +518,38 @@ export const CacheArchitectureChecks: NamedCheck[] = [
         RequiresMutation: true,
         Name: 'CA8: a transaction group spanning two entities writes each entity\'s cached slots once',
         Fn: async (ctx): Promise<void> => {
-            const notesSlot = await seedPrivateSlot(ctx, NOTES_ENTITY, 'ca8');
+            const promptCategoriesSlot = await seedPrivateSlot(ctx, PROMPT_CATEGORY_ENTITY, 'ca8');
             const categoriesSlot = await seedPrivateSlot(ctx, CATEGORY_ENTITY, 'ca8');
-            const writesBefore = new Map([...await slotWriteCounts(ctx, NOTES_ENTITY), ...await slotWriteCounts(ctx, CATEGORY_ENTITY)]);
+            const writesBefore = new Map([...await slotWriteCounts(ctx, PROMPT_CATEGORY_ENTITY), ...await slotWriteCounts(ctx, CATEGORY_ENTITY)]);
             const writesSince = (key: string): number => ctx.Storage.SetCountForKey(key) - (writesBefore.get(key) ?? 0);
-            const notes: MJAIAgentNoteEntity[] = [];
+            const promptCategories: MJAIPromptCategoryEntity[] = [];
             const categories: MJActionCategoryEntity[] = [];
             for (let i = 0; i < GROUP_ROWS_PER_ENTITY; i++) {
-                notes.push(await newNote(ctx, `CA8 group ${i}`));
+                promptCategories.push(await newPromptCategory(ctx, `CA8 group ${i}`));
                 categories.push(await newCategory(ctx, `CA8 group ${i}`));
             }
-            const provider = notes[0].ProviderToUse;
+            const provider = promptCategories[0].ProviderToUse;
             let submitted = false;
             try {
                 // Interleaved, so each entity's rows are spread across the group.
-                await submitInTransactionGroup(ctx, notes.flatMap((note, i) => [note, categories[i]]));
+                await submitInTransactionGroup(ctx, promptCategories.flatMap((pc, i) => [pc, categories[i]]));
                 submitted = true;
-                const noteIds = notes.map(n => n.ID.toUpperCase()).sort();
+                const promptCategoryIds = promptCategories.map(pc => pc.ID.toUpperCase()).sort();
                 const categoryIds = categories.map(c => c.ID.toUpperCase()).sort();
-                AssertEqual(JSON.stringify(await waitForSlotIds(ctx, notesSlot, noteIds)), JSON.stringify(noteIds),
-                    'the notes slot holds exactly the notes the group saved');
+                AssertEqual(JSON.stringify(await waitForSlotIds(ctx, promptCategoriesSlot, promptCategoryIds)), JSON.stringify(promptCategoryIds),
+                    'the prompt categories slot holds exactly the prompt categories the group saved');
                 AssertEqual(JSON.stringify(await waitForSlotIds(ctx, categoriesSlot, categoryIds)), JSON.stringify(categoryIds),
                     'the categories slot holds exactly the categories the group saved');
-                AssertEqual(writesSince(notesSlot), 1, 'the notes slot is written once for the group');
+                AssertEqual(writesSince(promptCategoriesSlot), 1, 'the prompt categories slot is written once for the group');
                 AssertEqual(writesSince(categoriesSlot), 1, 'the categories slot is written once for the group');
                 const rewritten = [...writesBefore.keys()].filter(key => writesSince(key) > 1).map(key => `${writesSince(key)}× ${key}`);
                 AssertEqual(rewritten.join('; '), '', 'no slot of either entity is written more than once for the group');
             } finally {
                 if (submitted) {
-                    await deleteInTransaction(ctx, provider, NOTES_ENTITY, notes.map(n => n.ID));
+                    await deleteInTransaction(ctx, provider, PROMPT_CATEGORY_ENTITY, promptCategories.map(pc => pc.ID));
                     await deleteInTransaction(ctx, provider, CATEGORY_ENTITY, categories.map(c => c.ID));
                 }
-                await LocalCacheManager.Instance.InvalidateRunViewResult(notesSlot);
+                await LocalCacheManager.Instance.InvalidateRunViewResult(promptCategoriesSlot);
                 await LocalCacheManager.Instance.InvalidateRunViewResult(categoriesSlot);
             }
         }
