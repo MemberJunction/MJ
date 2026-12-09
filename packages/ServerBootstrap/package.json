@@ -142,6 +142,7 @@
     "@memberjunction/health": "6.3.0-edge.3",
     "@memberjunction/integration-actions": "6.3.0-edge.3",
     "@memberjunction/integration-engine": "6.3.0-edge.3",
+    "@memberjunction/meeting-providers": "6.3.0-edge.3",
     "@memberjunction/messaging-adapters": "6.3.0-edge.3",
     "@memberjunction/postgresql-dataprovider": "6.3.0-edge.3",
     "@memberjunction/predictive-studio": "6.3.0-edge.3",

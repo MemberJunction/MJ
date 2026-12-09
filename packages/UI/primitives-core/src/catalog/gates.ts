@@ -28,6 +28,7 @@ import {
 } from './generator.js';
 import {
   BuildCrossPlatformTokensDocument,
+  CompileTokensCssFromScss,
   FormatTokensJson,
   GenerateCoreTokensTs,
 } from './token-generator.js';
@@ -76,6 +77,7 @@ export function RunGateG1SchemaValidation(
 export function RunGateG2RegenerateDiff(params: {
   CommittedCatalogJson: string;
   CommittedAiDeclarations?: string;
+  SourceTokensScss?: string;
   TokensCss?: string;
   CommittedTokensJson?: string;
   CommittedCoreTokensTs?: string;
@@ -92,6 +94,12 @@ export function RunGateG2RegenerateDiff(params: {
     params.CommittedAiDeclarations !== expectedAi
   ) {
     violations.push('catalog/ai-declarations.d.ts differs from deterministic generator output');
+  }
+  if (params.SourceTokensScss !== undefined && params.TokensCss !== undefined) {
+    const expectedTokensCss = CompileTokensCssFromScss(params.SourceTokensScss);
+    if (params.TokensCss !== expectedTokensCss) {
+      violations.push('styles/tokens.css differs from compiled packages/Angular/Generic/shared/src/lib/_tokens.scss');
+    }
   }
   if (params.TokensCss !== undefined) {
     const tokenDoc = BuildCrossPlatformTokensDocument(params.TokensCss);
@@ -350,6 +358,14 @@ function buildGrammarTokenRegex(catalog: ComponentCatalogDocument): RegExp {
   );
 }
 
+/**
+ * Tier-1 palette, shadow, overlay, viz, logo, and dark status-tint token definitions in `_tokens.scss`
+ * are the authorized single source of raw hex/rgba literals in `styles/tokens.css`.
+ * Semantic surface/text/border/brand/tone tokens must still reference Tier-1 tokens via `var()`.
+ */
+const ALLOWED_RAW_LITERAL_TOKEN_RE =
+  /^--mj-(?:color-[a-z0-9-]+|viz-[0-9]+|logo-color|shadow-[a-z0-9-]+|bg-overlay|status-(?:success|warning|error|info)-bg)$/;
+
 function collectAstFindings(params: {
   cssText: string;
   fileLabel: string;
@@ -357,6 +373,7 @@ function collectAstFindings(params: {
   allowedTokens: ReadonlySet<string>;
   grammarRegex: RegExp;
   enforceNoOrphanClasses: boolean;
+  isTokenFoundationSheet: boolean;
 }): {
   violations: string[];
   sawAppRegionNoDrag: boolean;
@@ -414,17 +431,20 @@ function collectAstFindings(params: {
         declaredControlHeights.add(prop);
       }
 
-      if (RAW_HEX_RE.test(valText) || RAW_RGB_HSL_RE.test(valText)) {
+      const allowRawHere = params.isTokenFoundationSheet && ALLOWED_RAW_LITERAL_TOKEN_RE.test(prop);
+      if (!allowRawHere && (RAW_HEX_RE.test(valText) || RAW_RGB_HSL_RE.test(valText))) {
         violations.push(`${params.fileLabel}: forbidden raw hex/rgb/hsl literal in '${prop}: ${valText}'`);
       }
 
-      if (prop.startsWith('--mj-')) {
-        validatePublicTokenName(prop, params.fileLabel, params.allowedTokens, params.grammarRegex, violations);
-      }
+      if (!params.isTokenFoundationSheet) {
+        if (prop.startsWith('--mj-')) {
+          validatePublicTokenName(prop, params.fileLabel, params.allowedTokens, params.grammarRegex, violations);
+        }
 
-      const varRefs = valText.match(/--mj-[a-z0-9-]+/g) ?? [];
-      for (const ref of varRefs) {
-        validatePublicTokenName(ref, params.fileLabel, params.allowedTokens, params.grammarRegex, violations);
+        const varRefs = valText.match(/--mj-[a-z0-9-]+/g) ?? [];
+        for (const ref of varRefs) {
+          validatePublicTokenName(ref, params.fileLabel, params.allowedTokens, params.grammarRegex, violations);
+        }
       }
     }
   });
@@ -468,6 +488,7 @@ export function RunGateG5CssParser(params: {
     allowedTokens,
     grammarRegex,
     enforceNoOrphanClasses: true,
+    isTokenFoundationSheet: true,
   });
 
   const primitivesResult = collectAstFindings({
@@ -477,6 +498,7 @@ export function RunGateG5CssParser(params: {
     allowedTokens,
     grammarRegex,
     enforceNoOrphanClasses: true,
+    isTokenFoundationSheet: false,
   });
 
   const violations = [...tokensResult.violations, ...primitivesResult.violations];
