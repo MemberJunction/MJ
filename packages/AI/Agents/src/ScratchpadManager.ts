@@ -28,6 +28,29 @@ import { IsUnsafeObjectKey, StripUnsafeObjectKeys } from './unsafe-object-keys';
 const SCRATCHPAD_DATA_ENTRY_PREVIEW_CHARS = 1_500;
 // Tuning: total character budget across all working-data entries injected into the turn prompt
 const SCRATCHPAD_DATA_PROMPT_BUDGET_CHARS = 6_000;
+// Concise single-line character cap when deriving a fallback task title from task notes
+const MAX_FALLBACK_TASK_TITLE_CHARS = 80;
+
+/**
+ * Derives a concise single-line fallback task title from `notes` when a model creates a new
+ * scratchpad task with `notes` but omits `title`. Returns an empty string when `notes` is blank.
+ */
+export function DeriveFallbackTaskTitle(notes: string): string {
+    if (typeof notes !== 'string') return '';
+    const firstLine = notes
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+    if (!firstLine) return '';
+    const compact = firstLine.replace(/\s+/g, ' ');
+    if (compact.length <= MAX_FALLBACK_TASK_TITLE_CHARS) {
+        return compact;
+    }
+    return `${compact.slice(0, MAX_FALLBACK_TASK_TITLE_CHARS - 1).trimEnd()}…`;
+}
+
+/** Task upsert input allowing `title` to be omitted on status-only updates or notes-backed new tasks. */
+type AgentTaskUpsertInput = Omit<AgentTask, 'title'> & Partial<Pick<AgentTask, 'title'>>;
 
 /** Safely deep-clones a scratchpad value and strips any prototype-pollution keys (`__proto__`, `constructor`, `prototype`). */
 function cloneSafeDataValue<T>(value: T): T {
@@ -195,21 +218,60 @@ export class ScratchpadManager {
 
     /**
      * Add new tasks or update existing ones (matched by id).
-     * If a task with the same id exists, it is replaced entirely.
+     * When `title` is omitted on an existing task id, its original title (and existing notes if omitted)
+     * are preserved. When `title` is omitted on a brand-new task that supplies non-empty `notes`, a concise
+     * fallback title is derived from `notes`. Brand-new tasks missing both `title` and `notes` are skipped.
      */
-    UpsertTasks(tasks: AgentTask[]): void {
+    UpsertTasks(tasks: AgentTaskUpsertInput[]): void {
         if (!tasks || tasks.length === 0) return;
 
         for (const task of tasks) {
-            if (!task.id || !task.title || !task.status) continue;
+            if (!task || !task.id || !task.status) continue;
 
             const existingIndex = this._tasks.findIndex(t => t.id === task.id);
+            const existing = existingIndex >= 0 ? this._tasks[existingIndex] : undefined;
+            const resolvedTitle = this.resolveUpsertTaskTitle(task, existing);
+            if (!resolvedTitle) continue;
+
+            const nextTask = this.buildUpsertedTask(task, resolvedTitle, existing);
             if (existingIndex >= 0) {
-                this._tasks[existingIndex] = { ...task };
+                this._tasks[existingIndex] = nextTask;
             } else {
-                this._tasks.push({ ...task });
+                this._tasks.push(nextTask);
             }
         }
+    }
+
+    private resolveUpsertTaskTitle(task: AgentTaskUpsertInput, existing: AgentTask | undefined): string | undefined {
+        if (typeof task.title === 'string' && task.title.trim().length > 0) {
+            return task.title;
+        }
+        if (existing) {
+            return existing.title;
+        }
+        if (typeof task.notes === 'string' && task.notes.trim().length > 0) {
+            return DeriveFallbackTaskTitle(task.notes);
+        }
+        return undefined;
+    }
+
+    private buildUpsertedTask(
+        task: AgentTaskUpsertInput,
+        title: string,
+        existing: AgentTask | undefined
+    ): AgentTask {
+        const hasExplicitTitle = typeof task.title === 'string' && task.title.trim().length > 0;
+        const notes = task.notes !== undefined
+            ? task.notes
+            : !hasExplicitTitle && existing?.notes !== undefined
+                ? existing.notes
+                : undefined;
+        return {
+            id: task.id,
+            title,
+            status: task.status,
+            ...(notes !== undefined ? { notes } : {}),
+        };
     }
 
     /**
