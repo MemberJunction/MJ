@@ -458,7 +458,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public async ReconnectItem(item: MyConnectedAccountItem): Promise<void> {
-        if (!item.Type || !item.Type.Available) {
+        if (!item.CanReconnect || !item.Type) {
             return;
         }
         if (IsSecretAuthFlow(item.Type.AuthFlow) || IsOAuthAuthFlow(item.Type.AuthFlow)) {
