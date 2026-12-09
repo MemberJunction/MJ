@@ -3,6 +3,7 @@ import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { MJCompanyIntegrationEntity, MJIntegrationObjectEntity, MJIntegrationObjectFieldEntity } from '@memberjunction/core-entities';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { ComputeContentHash } from './ContentHash.js';
+import type { ConnectorRunRecorder } from './ConnectorRunRecorder.js';
 import { SerializeKeyValue } from './KeySerialization.js';
 import { PK_STAT_MIN_ROWS_FOR_SIGNIFICANCE } from './StreamingDiscovery.js';
 import {
@@ -135,6 +136,45 @@ export abstract class BaseRESTIntegrationConnector extends BaseIntegrationConnec
         headers: Record<string, string>,
         body?: unknown
     ): Promise<RESTResponse>;
+
+    private runRecorder: ConnectorRunRecorder | null = null;
+    private lastFailedRequest: string | null = null;
+
+    /**
+     * Records every later HTTP call of this connector in the given recorder.
+     * A call is counted as a retry when the same method and URL failed immediately before it.
+     * A call that throws is recorded with status 0.
+     */
+    public AttachRunRecorder(recorder: ConnectorRunRecorder): void {
+        if (!this.runRecorder) this.recordTransportCalls();
+        this.runRecorder = recorder;
+    }
+
+    /** Replaces MakeHTTPRequest on this instance with a version that reports each call. */
+    private recordTransportCalls(): void {
+        const send = this.MakeHTTPRequest.bind(this);
+        this.MakeHTTPRequest = async (auth, url, method, headers, body) => {
+            const request = `${method} ${url}`;
+            const isRetry = this.lastFailedRequest === request;
+            const startedAt = Date.now();
+            let status = 0;
+            let retryAfterSeen = false;
+            try {
+                const response = await send(auth, url, method, headers, body);
+                status = response.Status;
+                retryAfterSeen = response.Headers?.['retry-after'] !== undefined;
+                return response;
+            } finally {
+                this.lastFailedRequest = status === 0 || status >= 400 ? request : null;
+                this.runRecorder?.RecordHTTPCall({
+                    Status: status,
+                    DurationMs: Date.now() - startedAt,
+                    IsRetry: isRetry,
+                    RetryAfterSeen: retryAfterSeen,
+                });
+            }
+        };
+    }
 
     /**
      * Extract the data array from the vendor-specific response envelope.

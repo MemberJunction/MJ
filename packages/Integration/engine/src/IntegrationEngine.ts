@@ -42,6 +42,8 @@ import { WithRetry } from '@memberjunction/network-utils';
 import { DecideKeylessRefusal, DescribeKeylessRefusal, MissingKeyFieldNames, type KeyFieldLike } from './KeylessRecordGuard.js';
 import { WithTimeout, OperationTimeoutError, DEFAULT_OPERATION_TIMEOUTS } from './BaseIntegrationConnector.js';
 import { ConnectorFactory } from './ConnectorFactory.js';
+import { ConnectorRunRecorder } from './ConnectorRunRecorder.js';
+import { BaseRESTIntegrationConnector } from './BaseRESTIntegrationConnector.js';
 import { FieldMappingEngine } from './FieldMappingEngine.js';
 import { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';
 import { MatchEngine } from './MatchEngine.js';
@@ -1545,6 +1547,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         logger.emit('sync.connector.built', {
             connectorClass: config.connector?.constructor?.name ?? null,
         });
+        this.startRunRecorder(config);
 
         // IsActive gate (single authoritative engine-level enforcement). A deactivated
         // CompanyIntegration must not sync regardless of which path triggered it — the GQL
@@ -1649,6 +1652,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
 
         try {
             const result = await this.executeEntityMaps(config, run, contextUser, onProgress, abortSignal, logger);
+            result.Analytics = config.recorder?.BuildSummary();
             result.RunID = run.ID;
             result.Duration = Date.now() - startTime;
             if (result.RecordsErrored > 0) {
@@ -2872,20 +2876,54 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         logger?: SyncLogger
     ): Promise<SyncResult> {
         const direction = config.syncDirection ?? entityMap.SyncDirection ?? 'Pull';
+        const pull = () => this.recordObjectOutcome(config, entityMap, 'Pull', () =>
+            this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger));
+        const push = () => this.recordObjectOutcome(config, entityMap, 'Push', () =>
+            this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger));
 
-        if (direction === 'Pull') {
-            return this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        }
-
-        if (direction === 'Push') {
-            return this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        }
+        if (direction === 'Pull') return pull();
+        if (direction === 'Push') return push();
 
         // Bidirectional: pull first, then push
-        const pullResult = await this.processPullSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
-        const pushResult = await this.processPushSync(config, entityMap, run, contextUser, entityMapIndex, totalEntityMaps, onProgress, abortSignal, logger);
+        const pullResult = await pull();
+        const pushResult = await push();
         this.mergeResult(pullResult, pushResult);
         return pullResult;
+    }
+
+    /** Makes the recorder of a run and connects it to the HTTP calls of a REST connector. */
+    private startRunRecorder(config: RunConfiguration): void {
+        config.recorder = new ConnectorRunRecorder();
+        if (config.connector instanceof BaseRESTIntegrationConnector) {
+            config.connector.AttachRunRecorder(config.recorder);
+        }
+    }
+
+    /** Runs the sync of one object in one direction and reports its result to the run recorder. */
+    private async recordObjectOutcome(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        direction: 'Pull' | 'Push',
+        syncObject: () => Promise<SyncResult>
+    ): Promise<SyncResult> {
+        const startedAt = Date.now();
+        const result = await syncObject();
+        const objectName = entityMap.ExternalObjectName ?? entityMap.ID;
+        config.recorder?.RecordObjectOutcome({
+            ObjectName: objectName,
+            ObjectID: this.GetIntegrationObject(config.companyIntegration.IntegrationID, objectName)?.ID ?? null,
+            Mode: config.fullSync ? 'Full' : 'Incremental',
+            Direction: direction,
+            DurationMs: Date.now() - startedAt,
+            RecordsCreated: result.RecordsCreated,
+            RecordsUpdated: result.RecordsUpdated,
+            RecordsDeleted: result.RecordsDeleted,
+            RecordsSkipped: result.RecordsSkipped,
+            RecordsErrored: result.RecordsErrored,
+            Incomplete: (result.IncompleteObjects?.length ?? 0) > 0,
+            ErrorCodes: result.Errors.map(e => e.ErrorCode),
+        });
+        return result;
     }
 
 
@@ -7717,6 +7755,8 @@ interface RunConfiguration {
      * table fetching twelve consecutive pages never reaches a between-tables checkpoint.
      */
     memoryControl?: RunMemoryControl;
+    /** Collects what the connector does during this run. */
+    recorder?: ConnectorRunRecorder;
 }
 
 /** Shape of a validation result from BaseEntity.Validate() */

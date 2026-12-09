@@ -1,4 +1,5 @@
 import type { TransformStep } from './transforms.js';
+import type { ConnectorRunSummary } from './ConnectorRunRecorder.js';
 
 /** Direction of data synchronization between MJ and external system */
 export type SyncDirection = 'Pull' | 'Push' | 'Bidirectional';
@@ -277,6 +278,8 @@ export interface SyncResult {
     WatermarkAfter?: string;
     /** Per-entity-map results breakdown */
     EntityMapResults?: EntityMapSyncResult[];
+    /** What the connector did during the run. Set on the result of a full run only. */
+    Analytics?: ConnectorRunSummary;
     /** Duration of the sync in milliseconds */
     Duration?: number;
     /**

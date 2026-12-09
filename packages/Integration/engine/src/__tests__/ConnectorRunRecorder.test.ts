@@ -7,6 +7,7 @@ import {
 
 function objectOutcome(overrides: Partial<ConnectorObjectOutcome> = {}): ConnectorObjectOutcome {
     return {
+        ObjectName: 'contacts',
         ObjectID: 'obj-1',
         Mode: 'Full',
         Direction: 'Pull',

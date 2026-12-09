@@ -44,8 +44,10 @@ export interface ConnectorHTTPCall {
 
 /** The result of one object in a run, as the engine reports it. */
 export interface ConnectorObjectOutcome {
-    /** ID of the `MJ: Integration Objects` record. */
-    ObjectID: string;
+    /** Name of the object in the source system. */
+    ObjectName: string;
+    /** ID of the `MJ: Integration Objects` record, or null when the connector does not declare the object. */
+    ObjectID: string | null;
     Mode: 'Full' | 'Incremental';
     Direction: 'Pull' | 'Push';
     DurationMs: number;
