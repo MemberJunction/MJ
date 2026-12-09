@@ -31,7 +31,7 @@ import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
 import { FindQueryContextTokens, QueryContextCacheValues } from "./queryTemplateContext";
 import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
-import { RequiresRuntimeFilterCompilation, type FilterNode } from "./filters/filter.types";
+import { RequiresRuntimeFilterCompilation, UserViewRequiresRuntimeFilterCompilation, type RuntimeFilterUserViewLike } from "./filters/filter.types";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { RLSSessionContext } from "./rlsSessionIdentity";
 
@@ -2819,27 +2819,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (param.Filter && RequiresRuntimeFilterCompilation(param.Filter)) {
             return true;
         }
-        const view = param.ViewEntity as
-            | { CustomWhereClause?: boolean | number | null; SmartFilterEnabled?: boolean | number | null; FilterState?: string | null }
-            | null
-            | undefined;
-        if (view && !view.CustomWhereClause && !view.SmartFilterEnabled && typeof view.FilterState === 'string' && view.FilterState.trim().length > 0) {
-            // P7/P14 fast-path: skip JSON.parse on the hot cache-eligibility path only when no runtime token
-            // ('"related"', '"list"', '"relative"') AND no backslash escape (e.g. "\u0072elated") is present.
-            const raw = view.FilterState;
-            if (!raw.includes('\\') && !raw.includes('"related"') && !raw.includes('"list"') && !raw.includes('"relative"')) {
-                return false;
-            }
-            try {
-                const parsed = JSON.parse(raw) as FilterNode;
-                if (RequiresRuntimeFilterCompilation(parsed)) {
-                    return true;
-                }
-            } catch {
-                // Malformed JSON is handled by the view save/run path, not the cache gate.
-            }
-        }
-        return false;
+        return UserViewRequiresRuntimeFilterCompilation(
+            param.ViewEntity as RuntimeFilterUserViewLike | null | undefined,
+        );
     }
 
     /**

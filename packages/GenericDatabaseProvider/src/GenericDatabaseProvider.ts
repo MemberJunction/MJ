@@ -120,6 +120,7 @@ import {
     CompositeFilterSQLCompiler,
     IsPostRunViewProtectedEntity,
     ListFilterError,
+    ParseRuntimeCompiledUserViewFilter,
     RequiresRuntimeFilterCompilation,
     type CompositeFilterDescriptor,
     type CompositeFilterSQLCompileOptions,
@@ -4985,19 +4986,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected parseRuntimeCompiledViewFilter(
         viewEntity: MJUserViewEntityExtended | null | undefined,
     ): FilterNode | null {
-        if (!viewEntity || viewEntity.CustomWhereClause || viewEntity.SmartFilterEnabled) {
-            return null;
-        }
-        const raw = viewEntity.FilterState?.trim();
-        if (!raw) {
-            return null;
-        }
-        try {
-            const parsed = JSON.parse(raw) as FilterNode;
-            return RequiresRuntimeFilterCompilation(parsed) ? parsed : null;
-        } catch {
-            return null;
-        }
+        return ParseRuntimeCompiledUserViewFilter(viewEntity);
     }
 
     /**

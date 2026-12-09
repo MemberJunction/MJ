@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { CompositeFilter } from '../compositeFilter';
-import { FormatFilterField, IsRelativeDateValue, ParseFilterField, ResolveRelativeDateValue } from '../filter.types';
+import {
+    FormatFilterField,
+    IsRelativeDateValue,
+    ParseFilterField,
+    ParseRuntimeCompiledUserViewFilter,
+    ResolveRelativeDateValue,
+    UserViewRequiresRuntimeFilterCompilation,
+} from '../filter.types';
 import type { CompositeFilterDescriptor } from '../filter.types';
 
 describe('ParseFilterField', () => {
@@ -331,5 +338,33 @@ describe('CompositeFilter summary', () => {
 
     it('empty filter is empty text', () => {
         expect(new CompositeFilter().SummaryText(options)).toBe('');
+    });
+});
+
+describe('UserViewRequiresRuntimeFilterCompilation / ParseRuntimeCompiledUserViewFilter', () => {
+    it('detects runtime-compiled saved views consistently across all caller shapes', () => {
+        const runtimeJson = JSON.stringify({
+            logic: 'and',
+            filters: [{ field: 'CreatedAt', operator: 'gte', value: { relative: 'last', amount: 7, unit: 'days' } }],
+        });
+        const escapedJson = '{"logic":"and","filters":[{"\\u0072elated":{"kind":"reverse","relatedEntity":"MJ: User Roles","joinField":"UserID"},"quantifier":"any","where":{"logic":"and","filters":[]}}]}';
+        const staticJson = JSON.stringify({
+            logic: 'and',
+            filters: [{ field: 'Status', operator: 'eq', value: 'Active' }],
+        });
+
+        expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: false, SmartFilterEnabled: false, FilterState: runtimeJson })).toBe(true);
+        expect(ParseRuntimeCompiledUserViewFilter({ CustomWhereClause: false, SmartFilterEnabled: false, FilterState: runtimeJson })).not.toBeNull();
+        expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: false, SmartFilterEnabled: false, FilterState: escapedJson })).toBe(true);
+
+        // CustomWhereClause / SmartFilterEnabled override FilterState
+        expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: true, SmartFilterEnabled: false, FilterState: runtimeJson })).toBe(false);
+        expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: false, SmartFilterEnabled: true, FilterState: runtimeJson })).toBe(false);
+
+        // Static, empty, null, and malformed FilterState return false / null
+        expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: false, SmartFilterEnabled: false, FilterState: staticJson })).toBe(false);
+        expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: false, SmartFilterEnabled: false, FilterState: '' })).toBe(false);
+        expect(UserViewRequiresRuntimeFilterCompilation({ CustomWhereClause: false, SmartFilterEnabled: false, FilterState: '{not-json' })).toBe(false);
+        expect(UserViewRequiresRuntimeFilterCompilation(null)).toBe(false);
     });
 });

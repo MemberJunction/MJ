@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { CompositeKey, IMetadataProvider, Metadata, RequiresRuntimeFilterCompilation, RunView, RunViewResult, type FilterNode } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, Metadata, RunView, RunViewResult, UserViewRequiresRuntimeFilterCompilation } from '@memberjunction/core';
 import type {
   MJAuditLogEntity,
   MJListEntity,
@@ -349,14 +349,7 @@ export function ToHistoryEntry(row: AuditRow): ListRefreshHistoryEntry {
 
 /** A view's fingerprinted filter fields as readable text, one field per block. */
 export function DescribeViewDefinition(view: Partial<Record<(typeof VIEW_DEFINITION_FIELDS)[number], unknown>>): string {
-  let includeFilterState = false;
-  if (typeof view.FilterState === 'string' && view.FilterState.trim().length > 0) {
-    try {
-      includeFilterState = RequiresRuntimeFilterCompilation(JSON.parse(view.FilterState) as FilterNode);
-    } catch {
-      includeFilterState = false;
-    }
-  }
+  const includeFilterState = UserViewRequiresRuntimeFilterCompilation(view);
   return VIEW_DEFINITION_FIELDS
     .map((f) => {
       if (f === 'FilterState' && !includeFilterState) return null;

@@ -16,7 +16,7 @@ import type { EntityActionUXContext, EntityActionUXResult } from '@memberjunctio
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { ExportColumnTypeForSQLType } from '../utils/export-column.util';
-import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, RequiresRuntimeFilterCompilation, type FilterNode } from '@memberjunction/core';
+import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
 import { EntityActionEngineBase } from '@memberjunction/actions-base';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
@@ -2976,18 +2976,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   private viewRequiresRuntimeFilterCompilation(view: MJUserViewEntityExtended | null | undefined): boolean {
-    if (!view || view.CustomWhereClause || view.SmartFilterEnabled) {
-      return false;
-    }
-    const raw = view.FilterState?.trim();
-    if (!raw) {
-      return false;
-    }
-    try {
-      return RequiresRuntimeFilterCompilation(JSON.parse(raw) as FilterNode);
-    } catch {
-      return false;
-    }
+    return UserViewRequiresRuntimeFilterCompilation(view);
   }
 
   private onFilterTextChanged(): void {

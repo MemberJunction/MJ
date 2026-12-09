@@ -313,6 +313,59 @@ export function RequiresRuntimeFilterCompilation(
     return HasRelatedFilters(node) || HasRelativeDateValues(node) || HasListFilters(node);
 }
 
+/**
+ * Minimal User View shape needed to check whether a saved view's `FilterState` must be compiled
+ * at runtime rather than executed via its static `WhereClause`.
+ */
+export interface RuntimeFilterUserViewLike {
+    CustomWhereClause?: unknown;
+    SmartFilterEnabled?: unknown;
+    FilterState?: unknown;
+}
+
+/**
+ * Parses a saved User View's `FilterState` and returns the root {@link FilterNode} when the view
+ * requires runtime parameterized compilation (related hops, list memberships, or rolling dates).
+ *
+ * Returns `null` when `view` is absent, uses `CustomWhereClause` or `SmartFilterEnabled`, has a
+ * blank/malformed `FilterState`, or uses only static single-entity filters. Uses a lossless
+ * pre-parse guard (checking for any runtime token OR backslash escape such as `\\u0072elated`)
+ * to skip `JSON.parse` on hot legacy paths.
+ */
+export function ParseRuntimeCompiledUserViewFilter(
+    view: RuntimeFilterUserViewLike | null | undefined,
+): FilterNode | null {
+    if (!view || view.CustomWhereClause || view.SmartFilterEnabled) {
+        return null;
+    }
+    if (typeof view.FilterState !== 'string') {
+        return null;
+    }
+    const raw = view.FilterState.trim();
+    if (raw.length === 0) {
+        return null;
+    }
+    if (!raw.includes('\\') && !raw.includes('"related"') && !raw.includes('"list"') && !raw.includes('"relative"')) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(raw) as FilterNode;
+        return RequiresRuntimeFilterCompilation(parsed) ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Returns `true` when a saved User View must be compiled at runtime from `FilterState` rather
+ * than executed via its stored `WhereClause`.
+ */
+export function UserViewRequiresRuntimeFilterCompilation(
+    view: RuntimeFilterUserViewLike | null | undefined,
+): boolean {
+    return ParseRuntimeCompiledUserViewFilter(view) !== null;
+}
+
 /** Collects every `listId` referenced by {@link ListFilterDescriptor} nodes in `node`. */
 export function CollectListFilterIds(
     node: FilterNode | { ToDescriptor(): CompositeFilterDescriptor } | null | undefined,

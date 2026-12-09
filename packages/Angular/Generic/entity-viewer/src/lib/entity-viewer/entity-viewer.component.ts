@@ -2,7 +2,7 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewIni
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject } from 'rxjs';
 import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
-import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, LogError, ViewPropertyValues, ViewPropertyValuesKey, RequiresRuntimeFilterCompilation, type FilterNode } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
@@ -533,19 +533,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * passing its fail-closed placeholder `WhereClause` (`1 = 0`) as `ExtraFilter`.
    */
   public get ViewRequiresRuntimeFilterCompilation(): boolean {
-    const view = this._viewEntity;
-    if (!view || view.CustomWhereClause || view.SmartFilterEnabled) {
-      return false;
-    }
-    const raw = view.FilterState?.trim();
-    if (!raw) {
-      return false;
-    }
-    try {
-      return RequiresRuntimeFilterCompilation(JSON.parse(raw) as FilterNode);
-    } catch {
-      return false;
-    }
+    return UserViewRequiresRuntimeFilterCompilation(this._viewEntity);
   }
 
   /** The read-only chips above the grid: one per view property, with the value this run gives it. */
