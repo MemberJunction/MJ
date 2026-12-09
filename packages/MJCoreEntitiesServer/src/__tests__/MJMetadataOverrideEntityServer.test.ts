@@ -14,6 +14,10 @@ import {
     RunView,
     type RunViewParams,
     type RunViewResult,
+    TransactionGroupBase,
+    TransactionItem,
+    TransactionResult,
+    TransactionVariable,
     UserInfo,
     ValidationErrorInfo,
     ValidationErrorType,
@@ -832,5 +836,264 @@ describe('MJMetadataOverrideEntityServer', () => {
         expect(failDeleted).toBe(false);
         expect(failH.txEvents).toEqual(['begin', 'rollback']);
         expect(failH.record.LatestResult?.CompleteMessage).toMatch(/Failed to re-parent child/);
+    });
+
+    describe('TransactionGroup Use-variable rejection', () => {
+        class TestTransactionGroup extends TransactionGroupBase {
+            public ShouldFailNextHandleSubmit = false;
+            public LastVariableError: Error | null = null;
+
+            protected override async HandleSubmit(): Promise<TransactionResult[]> {
+                if (this.ShouldFailNextHandleSubmit) {
+                    this.ShouldFailNextHandleSubmit = false;
+                    return this.PendingTransactions.map(
+                        (item) => new TransactionResult(item, new Error('Simulated transient submit failure'), false),
+                    );
+                }
+                const results: TransactionResult[] = [];
+                for (const item of this.PendingTransactions) {
+                    try {
+                        this.SetEntityValuesFromVariables(item.BaseEntity);
+                    } catch (err) {
+                        this.LastVariableError = err instanceof Error ? err : new Error(String(err));
+                        throw err;
+                    }
+                    results.push(new TransactionResult(item, {}, true));
+                }
+                return results;
+            }
+
+            public ApplyVariables(entity: BaseEntity): number {
+                return this.SetEntityValuesFromVariables(entity);
+            }
+        }
+
+        it('opts into EnforceSyncValidateOnTransactionVariable', () => {
+            const { record } = createHarness();
+            expect(record.EnforceSyncValidateOnTransactionVariable).toBe(true);
+        });
+
+        it.each([
+            'ParentID',
+            'EntityID',
+            'RecordID',
+            'FieldName',
+            'OverrideValue',
+            'ApplicationID',
+            'Status',
+        ] as const)(
+            "rejects a 'Use' TransactionVariable targeting %s during Validate() and Save()",
+            async (fieldName) => {
+                const { record, provider } = createHarness();
+                const tg = new TestTransactionGroup();
+                const sourceEntity = createHarness().record;
+
+                const defineVar = new TransactionVariable('SourceVal', sourceEntity, 'ID', 'Define');
+                const useVar = new TransactionVariable('SourceVal', record, fieldName, 'Use');
+                tg.AddVariable(defineVar);
+                tg.AddVariable(useVar);
+                record.TransactionGroup = tg;
+
+                const valResult = record.Validate();
+                expect(valResult.Success).toBe(false);
+                expect(valResult.Errors.some((e) => e.Source === fieldName)).toBe(true);
+                expect(valResult.Errors.map((e) => e.Message).join(' ')).toMatch(/TransactionVariable \('Use'\) substitution/i);
+
+                const saved = await record.Save();
+                expect(saved).toBe(false);
+                expect(record.LatestResult?.CompleteMessage).toMatch(/TransactionVariable \('Use'\) substitution/i);
+                expect(provider.Save).not.toHaveBeenCalled();
+
+                const replaySaved = await record.Save({ ReplayOnly: true });
+                expect(replaySaved).toBe(false);
+                expect(record.LatestResult?.CompleteMessage).toMatch(/TransactionVariable \('Use'\) substitution/i);
+            },
+        );
+
+        it("rejects a 'Use' TransactionVariable even on safe deactivation or orphaned entityless rows", async () => {
+            const { record } = createHarness({ SkipSeedDefaults: true });
+            await record.LoadFromData(
+                {
+                    ID: OVR_LEAF_ID,
+                    ParentID: null,
+                    ApplicationID: null,
+                    EntityID: AGENT_ENTITY_ID,
+                    EntityName: 'MJ: AI Agents',
+                    RecordID: `ID|${AGENT_REC_ID}`,
+                    FieldName: 'InstantiationMode',
+                    OverrideValue: 'Required',
+                    Status: 'Active',
+                },
+                true,
+            );
+            record.Status = 'Disabled';
+
+            const tg = new TestTransactionGroup();
+            const sourceEntity = createHarness().record;
+            tg.AddVariable(new TransactionVariable('LateField', sourceEntity, 'ID', 'Define'));
+            tg.AddVariable(new TransactionVariable('LateField', record, 'ParentID', 'Use'));
+            record.TransactionGroup = tg;
+
+            const deactivateVal = record.Validate();
+            expect(deactivateVal.Success).toBe(false);
+            expect(deactivateVal.Errors.map((e) => e.Message).join(' ')).toMatch(/TransactionVariable \('Use'\) substitution/i);
+
+            // Also verify NULL EntityID orphaned row cannot bypass the Use-variable check
+            record.EntityID = null;
+            record.Status = 'Orphaned';
+            const orphanVal = record.Validate();
+            expect(orphanVal.Success).toBe(false);
+            expect(orphanVal.Errors.map((e) => e.Message).join(' ')).toMatch(/TransactionVariable \('Use'\) substitution/i);
+        });
+
+        it("blocks a 'Use' TransactionVariable added after Save() when SetEntityValuesFromVariables() runs at Submit() time", async () => {
+            const { record } = createHarness();
+            const tg = new TestTransactionGroup();
+            const sourceEntity = createHarness().record;
+
+            // Step 1: Enlist override cleanly with no Use variables present yet
+            record.TransactionGroup = tg;
+            vi.spyOn(MJMetadataOverrideEntity.prototype, 'Save').mockResolvedValue(true);
+            expect(await record.Save()).toBe(true);
+
+            // Step 2: Caller attaches a post-enlistment 'Use' variable (the bypass vector) targeting ParentID
+            const defineVar = new TransactionVariable('NewParentID', sourceEntity, 'ID', 'Define');
+            defineVar.ProcessedValue = OVR_ROOT_ID;
+            const useVar = new TransactionVariable('NewParentID', record, 'ParentID', 'Use');
+            tg.AddVariable(defineVar);
+            tg.AddVariable(useVar);
+
+            // Step 3: SetEntityValuesFromVariables() re-runs Validate() via EnforceSyncValidateOnTransactionVariable and throws!
+            expect(() => tg.ApplyVariables(record)).toThrow(/TransactionVariable \('Use'\) substitution/i);
+        });
+
+        it("still blocks post-enlistment 'Use' substitution even if caller detaches record.TransactionGroup after Save()", async () => {
+            const { record } = createHarness();
+            const tg = new TestTransactionGroup();
+            const sourceEntity = createHarness().record;
+
+            record.TransactionGroup = tg;
+            vi.spyOn(MJMetadataOverrideEntity.prototype, 'Save').mockResolvedValue(true);
+            expect(await record.Save()).toBe(true);
+
+            // Adversarially clear TransactionGroup before adding the Use variable and submitting
+            record.TransactionGroup = null;
+
+            const defineVar = new TransactionVariable('DetachedOverrideVal', sourceEntity, 'ID', 'Define');
+            defineVar.ProcessedValue = OVR_ROOT_ID;
+            const useVar = new TransactionVariable('DetachedOverrideVal', record, 'ParentID', 'Use');
+            tg.AddVariable(defineVar);
+            tg.AddVariable(useVar);
+
+            expect(() => tg.ApplyVariables(record)).toThrow(/TransactionVariable \('Use'\) substitution/i);
+        });
+
+        it("still blocks post-enlistment 'Use' substitution on a Failed group retried via Submit(true) after detach and Validate()", async () => {
+            const { record } = createHarness();
+            const tg = new TestTransactionGroup();
+            const sourceEntity = createHarness().record;
+
+            record.TransactionGroup = tg;
+            vi.spyOn(MJMetadataOverrideEntity.prototype, 'Save').mockImplementation(async function (this: MJMetadataOverrideEntity) {
+                tg.AddTransaction(new TransactionItem(this, 'Create', '', {}, {}, () => { /* no-op */ }));
+                return true;
+            });
+            expect(await record.Save()).toBe(true);
+
+            // Step 1: First Submit() fails, leaving tg.Status === 'Failed' (which is retryable via Submit(true))
+            tg.ShouldFailNextHandleSubmit = true;
+            expect(await tg.Submit()).toBe(false);
+            expect(tg.Status).toBe('Failed');
+
+            // Step 2: Adversarially detach TransactionGroup and trigger Validate() to attempt pruning the Failed group
+            record.TransactionGroup = null;
+            expect(record.Validate().Success).toBe(true);
+
+            // Step 3: Attach a 'Use' variable targeting ParentID and retry via Submit(true)
+            const defineVar = new TransactionVariable('RetryParentID', sourceEntity, 'ID', 'Define');
+            defineVar.ProcessedValue = OVR_ROOT_ID;
+            const useVar = new TransactionVariable('RetryParentID', record, 'ParentID', 'Use');
+            tg.AddVariable(defineVar);
+            tg.AddVariable(useVar);
+
+            // Direct SetEntityValuesFromVariables() must throw, and Submit(true) must fail and reject the write
+            expect(() => tg.ApplyVariables(record)).toThrow(/TransactionVariable \('Use'\) substitution/i);
+            const retryOk = await tg.Submit(true);
+            expect(retryOk).toBe(false);
+            expect(tg.LastVariableError?.message).toMatch(/TransactionVariable \('Use'\) substitution/i);
+        });
+
+        it("still blocks post-enlistment 'Use' substitution on tg1 when record.TransactionGroup is swapped to tg2 between Save() and Submit()", async () => {
+            const { record } = createHarness();
+            const tg1 = new TestTransactionGroup();
+            const tg2 = new TestTransactionGroup();
+            const sourceEntity = createHarness().record;
+
+            record.TransactionGroup = tg1;
+            vi.spyOn(MJMetadataOverrideEntity.prototype, 'Save').mockResolvedValue(true);
+            expect(await record.Save()).toBe(true);
+
+            // Adversarially swap TransactionGroup to a different clean group before submitting tg1
+            record.TransactionGroup = tg2;
+
+            const defineVar = new TransactionVariable('SwappedGroupVal', sourceEntity, 'ID', 'Define');
+            defineVar.ProcessedValue = OVR_ROOT_ID;
+            const useVar = new TransactionVariable('SwappedGroupVal', record, 'ParentID', 'Use');
+            tg1.AddVariable(defineVar);
+            tg1.AddVariable(useVar);
+
+            expect(() => tg1.ApplyVariables(record)).toThrow(/TransactionVariable \('Use'\) substitution/i);
+        });
+
+        it("also tracks a TransactionGroup assigned during async Save() execution", async () => {
+            const { record } = createHarness();
+            const tg = new TestTransactionGroup();
+            const sourceEntity = createHarness().record;
+
+            // TransactionGroup starts null before Save(), then gets assigned inside super.Save()
+            record.TransactionGroup = null;
+            vi.spyOn(MJMetadataOverrideEntity.prototype, 'Save').mockImplementation(async function (this: MJMetadataOverrideEntity) {
+                this.TransactionGroup = tg;
+                return true;
+            });
+            expect(await record.Save()).toBe(true);
+
+            // Detach afterward, then attach a late 'Use' variable
+            record.TransactionGroup = null;
+            const defineVar = new TransactionVariable('MidSaveGroupVal', sourceEntity, 'ID', 'Define');
+            defineVar.ProcessedValue = OVR_ROOT_ID;
+            const useVar = new TransactionVariable('MidSaveGroupVal', record, 'ParentID', 'Use');
+            tg.AddVariable(defineVar);
+            tg.AddVariable(useVar);
+
+            expect(() => tg.ApplyVariables(record)).toThrow(/TransactionVariable \('Use'\) substitution/i);
+        });
+
+        it("allows a 'Define' TransactionVariable on MJ: Metadata Overrides so downstream entities can consume its ID", async () => {
+            const { record } = createHarness();
+            const downstreamEntity = createHarness().record;
+            const tg = new TestTransactionGroup();
+
+            const defineVar = new TransactionVariable('CreatedOverrideID', record, 'ID', 'Define');
+            const downstreamUseVar = new TransactionVariable('CreatedOverrideID', downstreamEntity, 'Reason', 'Use');
+            tg.AddVariable(defineVar);
+            tg.AddVariable(downstreamUseVar);
+            record.TransactionGroup = tg;
+
+            expect(record.Validate().Success).toBe(true);
+            vi.spyOn(MJMetadataOverrideEntity.prototype, 'Save').mockResolvedValue(true);
+            expect(await record.Save()).toBe(true);
+        });
+
+        it('allows a normal MJ: Metadata Overrides save inside a TransactionGroup with no Use variables targeting it', async () => {
+            const { record } = createHarness();
+            const tg = new TestTransactionGroup();
+            record.TransactionGroup = tg;
+
+            expect(record.Validate().Success).toBe(true);
+            expect((await record.ValidateAsync()).Success).toBe(true);
+            vi.spyOn(MJMetadataOverrideEntity.prototype, 'Save').mockResolvedValue(true);
+            expect(await record.Save()).toBe(true);
+        });
     });
 });

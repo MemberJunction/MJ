@@ -1,15 +1,27 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { EntityInfo, RLS_PROTECTED_BOOTSTRAP_ENTITIES, UserInfo } from '@memberjunction/core';
 import {
+    CORE_CONVERSATION_TYPE_ID_AGENT_CHANNEL,
+    CORE_ENTITY_ID_AGENT_CHANNEL_PARTICIPANTS,
+    CORE_ENTITY_ID_ARTIFACTS,
     CORE_ENTITY_ID_COLLECTIONS,
+    CORE_ENTITY_ID_CONVERSATIONS,
     CORE_ENTITY_ID_EMPLOYEES,
+    CORE_ENTITY_ID_NOTETAKER_SESSION_PARTICIPANTS,
+    CORE_ENTITY_ID_NOTETAKER_SESSIONS,
+    CORE_ENTITY_ID_PROJECTS,
+    CORE_ENTITY_ID_TRANSCRIPTS,
     CORE_GRANT_SOURCE_SPECS,
+    CORE_HIERARCHY_CLOSURE_SPECS,
     RECORD_ACCESS_KEY_MAX_LENGTH,
     RECORD_ACCESS_SOURCE_KEY_MAX_LENGTH,
     BuildCoreGrantDriftCheckQuery,
     BuildCoreGrantReconcileStatements,
     BuildCoreHierarchyDriftCheckQuery,
     BuildCoreHierarchyReconcileStatements,
+    BuildExpectedCoreGrantSelectSql,
+    BuildSourceRecordKeyExprSql,
+    CompileSafePrincipalUuidExprSql,
 } from '../custom/RecordAccessCoreSql';
 import {
     BaseRecordAccessProjector,
@@ -319,7 +331,7 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
             const report = await RecordAccessEngine.Instance.CheckGrants(ADMIN_USER, undefined, exec);
             expect(txLog).toEqual([]); // Strictly read-only: zero transactions
             expect(calls.every((c) => !c.isMutation)).toBe(true);
-            expect(report.Sources).toHaveLength(7); // 5 Core grant sources + 2 hierarchy closures
+            expect(report.Sources).toHaveLength(16); // 13 Core grant sources + 3 hierarchy closures
             expect(report.Healthy).toBe(false);
             expect(report.TotalMissing).toBe(1);
             expect(RecordAccessEngine.Instance.LastDriftReport).toEqual(report);
@@ -491,5 +503,140 @@ describe('RecordAccessEngine & RecordAccessCoreSql', () => {
         expect(empRecPg.AcquireLock.Sql).toContain('pg_advisory_xact_lock');
         expect(empRecPg.InsertMissing.Sql).toContain('$1::uuid');
         expect(empRecPg.InsertMissing.Sql).toContain('$2::varchar(30)');
+    });
+
+    it('B5: percent-escapes composite PK delimiters (|, =) in BuildSourceRecordKeyExprSql and guards PG text PrincipalIDs via regex', () => {
+        const compositeSrc = new EntityInfo({
+            ID: '55555555-5555-4555-8555-555555555501',
+            Name: 'Composite Key Items',
+            SchemaName: 'sales',
+            BaseTable: 'CompositeKeyItem',
+            BaseView: 'vwCompositeKeyItems',
+            EntityFields: [
+                { ID: 'ck-1', Name: 'PartA', Type: 'nvarchar', IsPrimaryKey: true, IsVirtual: false, Sequence: 1 },
+                { ID: 'ck-2', Name: 'PartB', Type: 'nvarchar', IsPrimaryKey: true, IsVirtual: false, Sequence: 2 },
+                { ID: 'ck-3', Name: 'TextUserID', Type: 'nvarchar', IsPrimaryKey: false, IsVirtual: false, Sequence: 3 },
+            ],
+        });
+        const ssExpr = BuildSourceRecordKeyExprSql('sqlserver', '__mj', compositeSrc, 'src');
+        const pgExpr = BuildSourceRecordKeyExprSql('postgresql', '__mj', compositeSrc, 'src');
+        expect(ssExpr).toContain("N'%7C'");
+        expect(ssExpr).toContain("N'%3D'");
+        expect(ssExpr).toContain("N'%25'");
+        expect(pgExpr).toContain("'%7C'");
+        expect(pgExpr).toContain("'%3D'");
+        expect(pgExpr).toContain("'%25'");
+
+        const textField = compositeSrc.Fields.find((f) => f.Name === 'TextUserID')!;
+        const pgPrincipal = CompileSafePrincipalUuidExprSql('postgresql', textField, 'src."TextUserID"');
+        expect(pgPrincipal).toContain("~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'");
+        expect(pgPrincipal).toContain('ELSE NULL::uuid END');
+    });
+
+    it('generates Slice 4 Core projections (Projects, Conversations, AgentChannels, Artifacts, Transcripts, Notetaker) + gated ResourcePermission + Artifact closure', () => {
+        const expectedIds = [
+            'ProjectOwner',
+            'ConversationOwner',
+            'AgentChannelParticipant',
+            'ArtifactOwner',
+            'TranscriptOwner',
+            'TranscriptParticipant',
+            'NotetakerSessionOwner',
+            'NotetakerSessionParticipant',
+        ] as const;
+
+        for (const sourceId of expectedIds) {
+            const spec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === sourceId);
+            expect(spec, `Missing CoreGrantSourceSpec ${sourceId}`).toBeDefined();
+            const ss = BuildExpectedCoreGrantSelectSql('sqlserver', '__mj', spec!, null);
+            const pg = BuildExpectedCoreGrantSelectSql('postgresql', '__mj', spec!, null);
+            expect(ss.length).toBeGreaterThan(50);
+            expect(pg.length).toBeGreaterThan(50);
+        }
+
+        // ProjectOwner maps NULL OwnerUserID -> Everyone (Tier 3, CanRead only) & OwnerUserID -> User (Tier 0, full CRUD)
+        const projSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'ProjectOwner')!;
+        expect(BuildExpectedCoreGrantSelectSql('sqlserver', '__mj', projSpec, null)).toContain(
+            `WHEN p.[OwnerUserID] IS NULL THEN N'Everyone' ELSE N'User'`
+        );
+        expect(BuildExpectedCoreGrantSelectSql('postgresql', '__mj', projSpec, null)).toContain(
+            `WHEN p."OwnerUserID" IS NULL THEN 'Everyone' ELSE 'User'`
+        );
+
+        // ConversationOwner excludes deleted & anchored rows; AgentChannelParticipant targets AGENT_CHANNEL conversations
+        const convOwnerSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'ConversationOwner')!;
+        const convOwnerSs = BuildExpectedCoreGrantSelectSql('sqlserver', '__mj', convOwnerSpec, null);
+        expect(convOwnerSs).toContain(`'${CORE_ENTITY_ID_CONVERSATIONS}'`);
+        expect(convOwnerSs).toContain(`[__mj_DeletedAt] IS NULL`);
+        expect(convOwnerSs).toContain(`[AnchorType] IS NULL`);
+
+        const acpSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'AgentChannelParticipant')!;
+        const acpPg = BuildExpectedCoreGrantSelectSql('postgresql', '__mj', acpSpec, null);
+        expect(acpPg).toContain(`'${CORE_CONVERSATION_TYPE_ID_AGENT_CHANNEL}'::uuid`);
+        expect(acpPg).toContain(`'${CORE_ENTITY_ID_AGENT_CHANNEL_PARTICIPANTS}'::uuid`);
+
+        // ArtifactOwner & ArtifactPermission both exclude delegated artifacts EXCEPT NotetakerSessions with VisibilityScope='Shared' (Defer),
+        // project CanRead = 1/TRUE whenever any permission bit is granted, and clamp CanUpdate/CanDelete/CanShare to 0/FALSE on delegated Notetaker artifacts.
+        const artOwnerSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'ArtifactOwner')!;
+        const artOwnerSs = BuildExpectedCoreGrantSelectSql('sqlserver', '__mj', artOwnerSpec, null);
+        expect(artOwnerSs).toContain(`((a.[DelegateEntityID] IS NULL OR a.[DelegateRecordID] IS NULL) OR (a.[DelegateEntityID] = CAST('${CORE_ENTITY_ID_NOTETAKER_SESSIONS}' AS UNIQUEIDENTIFIER) AND EXISTS (SELECT 1 FROM [__mj].[NotetakerSession] AS ns WHERE ns.[ID] = a.[DelegateRecordUUID] AND ns.[VisibilityScope] = N'Shared')))`);
+        expect(artOwnerSs).toContain(`CAST(CASE WHEN a.[DelegateEntityID] IS NULL OR a.[DelegateRecordID] IS NULL THEN 1 ELSE 0 END AS BIT) AS [CanUpdate]`);
+        const artPermSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'ArtifactPermission')!;
+        const artPermPg = BuildExpectedCoreGrantSelectSql('postgresql', '__mj', artPermSpec, null);
+        expect(artPermPg).toContain(`INNER JOIN "__mj"."Artifact" AS a ON a."ID" = ap."ArtifactID"`);
+        expect(artPermPg).toContain(`a."DelegateEntityID" = '${CORE_ENTITY_ID_NOTETAKER_SESSIONS}'::uuid`);
+        expect(artPermPg).toContain(`ns."VisibilityScope" = 'Shared'`);
+        expect(artPermPg).toContain(`TRUE AS "CanRead"`);
+        expect(artPermPg).toContain(`CASE WHEN a."DelegateEntityID" IS NOT NULL AND a."DelegateRecordID" IS NOT NULL THEN FALSE ELSE ap."CanEdit" END AS "CanUpdate"`);
+
+        const rpSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'ResourcePermission')!;
+        const rpPg = BuildExpectedCoreGrantSelectSql('postgresql', '__mj', rpSpec, null);
+        expect(rpPg).toContain(`'${CORE_ENTITY_ID_CONVERSATIONS}'::uuid`);
+        expect(rpPg).toContain(`'${CORE_ENTITY_ID_TRANSCRIPTS}'::uuid`);
+        expect(rpPg).toContain(`'${CORE_ENTITY_ID_NOTETAKER_SESSIONS}'::uuid`);
+        expect(rpPg).toContain(`"VisibilityScope" = 'Shared'`);
+        expect(rpPg).toContain(`rt."EntityID" NOT IN ('${CORE_ENTITY_ID_TRANSCRIPTS.toLowerCase()}'::uuid, '${CORE_ENTITY_ID_NOTETAKER_SESSIONS.toLowerCase()}'::uuid)`);
+
+        // Both NotetakerSessionParticipant & TranscriptParticipant share SourceEntityID, so FixedTargetEntityID MUST filter actual grants per target EntityID
+        const nspSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'NotetakerSessionParticipant')!;
+        const tpSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'TranscriptParticipant')!;
+        expect(nspSpec.SourceEntityID).toBe(CORE_ENTITY_ID_NOTETAKER_SESSION_PARTICIPANTS);
+        expect(tpSpec.SourceEntityID).toBe(CORE_ENTITY_ID_NOTETAKER_SESSION_PARTICIPANTS);
+
+        const nspReconcile = BuildCoreGrantReconcileStatements('postgresql', '__mj', nspSpec, null);
+        const tpReconcile = BuildCoreGrantReconcileStatements('postgresql', '__mj', tpSpec, null);
+        expect(nspReconcile.DeleteOrphans.Sql).toContain('a."EntityID" = $1::uuid');
+        expect(nspReconcile.DeleteOrphans.Parameters[0].Value).toBe(CORE_ENTITY_ID_NOTETAKER_SESSIONS);
+        expect(tpReconcile.DeleteOrphans.Parameters[0].Value).toBe(CORE_ENTITY_ID_TRANSCRIPTS);
+
+        // Artifact closure restricts edges strictly to DelegateEntityID = ARTIFACTS and non-null DelegateRecordUUID
+        const artClosure = CORE_HIERARCHY_CLOSURE_SPECS.find((h) => h.EntityID === CORE_ENTITY_ID_ARTIFACTS)!;
+        expect(artClosure).toBeDefined();
+        const artClosureDriftSs = BuildCoreHierarchyDriftCheckQuery('sqlserver', '__mj', artClosure);
+        expect(artClosureDriftSs.Sql).toContain(`c.[DelegateEntityID] = '${CORE_ENTITY_ID_ARTIFACTS}'`);
+        expect(artClosureDriftSs.Sql).toContain(`c.[DelegateRecordUUID] IS NOT NULL`);
+        expect(artClosureDriftSs.Sql).toContain(`t.[DelegateEntityID] = '${CORE_ENTITY_ID_ARTIFACTS}'`);
+
+        const projectMetaCheck = CORE_ENTITY_ID_PROJECTS;
+        expect(projectMetaCheck).toBeDefined();
+    });
+
+    it('emits single-scan FULL OUTER JOIN drift queries for Core grants and hierarchy closures on both dialects', () => {
+        for (const platform of ['sqlserver', 'postgresql'] as const) {
+            const apSpec = CORE_GRANT_SOURCE_SPECS.find((s) => s.SourceId === 'ArtifactPermission')!;
+            const grantDrift = BuildCoreGrantDriftCheckQuery(platform, '__mj', apSpec, null);
+            expect(grantDrift.Sql).toContain('FULL OUTER JOIN actual AS a ON');
+            // Must reference expected/actual only once in FROM/JOIN rather than 5 separate subqueries
+            expect(grantDrift.Sql.match(/\bFROM expected\b/g)?.length ?? 0).toBe(1);
+            expect(grantDrift.Sql).not.toContain('NOT EXISTS (SELECT 1 FROM actual');
+
+            const artClosure = CORE_HIERARCHY_CLOSURE_SPECS.find((h) => h.EntityID === CORE_ENTITY_ID_ARTIFACTS)!;
+            const closureDrift = BuildCoreHierarchyDriftCheckQuery(platform, '__mj', artClosure);
+            expect(closureDrift.Sql).toContain('FULL OUTER JOIN actual AS a ON');
+            // 1 reference inside the recursive CTE (AS w) + 1 outer scan (AS e), zero separate expected/violation CTE subqueries
+            expect(closureDrift.Sql.match(/FROM closure_walk AS e\b/g)?.length ?? 0).toBe(1);
+            expect(closureDrift.Sql).not.toContain('expected AS (');
+            expect(closureDrift.Sql).not.toContain('NOT EXISTS (SELECT 1 FROM actual');
+        }
     });
 });

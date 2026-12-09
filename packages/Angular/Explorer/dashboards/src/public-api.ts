@@ -328,6 +328,7 @@ export {
   type AgentConnectedAccountRow,
 } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 export * from './ConnectedAccounts/connected-accounts-helpers';
+export * from './ConnectedAccounts/connected-accounts-work-surfaces.helpers';
 export * from './ConnectedAccounts/connected-accounts-view-models';
 export * from './ConnectedAccounts/connected-accounts-api';
 
