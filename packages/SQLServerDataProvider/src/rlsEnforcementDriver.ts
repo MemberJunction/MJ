@@ -274,7 +274,19 @@ export class SQLServerRLSEnforcementDriver implements IRowLevelSecurityEnforceme
             `-- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
         ];
         if (!options?.KeepNativeWritePolicies) {
+            const tableIdent = sanitizeIdent(rules.BaseTable);
             blocks.push(`DROP SECURITY POLICY IF EXISTS ${policyQ};`);
+            for (const spec of SQLSERVER_OP_SPECS) {
+                const fnQ = `${schemaQ}.${quoteTSQLIdent(`fn_rls_${tableIdent}_${spec.FnSuffix}`)}`;
+                blocks.push(`DROP FUNCTION IF EXISTS ${fnQ};`);
+            }
+            blocks.push(
+                buildDynamicDropBarrierHelpersSQL(
+                    rules.SchemaName,
+                    tableIdent,
+                    SQLSERVER_OP_SPECS.map(s => s.FnSuffix)
+                )
+            );
         }
         blocks.push(
             `CREATE OR ALTER VIEW ${unfilteredViewQ}\nAS\n${innerSelect};`,
@@ -686,17 +698,31 @@ function buildDynamicDropBarrierHelpersSQL(
         return `SUBSTRING(o.name, LEN(N'${helperPrefix}') + 1, ${suffix.length + 1}) = N'${opToken}'`;
     });
     return [
-        `DECLARE @__mj_drop_rls_h_sql NVARCHAR(MAX) = (`,
-        `    SELECT STRING_AGG(CAST(N'DROP FUNCTION ' + QUOTENAME(s.name) + N'.' + QUOTENAME(o.name) + N';' AS NVARCHAR(MAX)), CHAR(10))`,
-        `           WITHIN GROUP (ORDER BY LEN(o.name) ASC, o.name ASC)`,
-        `    FROM sys.objects o`,
-        `    INNER JOIN sys.schemas s ON s.schema_id = o.schema_id`,
-        `    WHERE s.name = N'${s}'`,
-        `      AND LEFT(o.name, LEN(N'${helperPrefix}')) = N'${helperPrefix}'`,
-        `      AND (${opChecks.join(' OR ')})`,
-        `);`,
-        `IF @__mj_drop_rls_h_sql IS NOT NULL AND LEN(@__mj_drop_rls_h_sql) > 0`,
+        `DECLARE @__mj_drop_rls_h_pass INT = 0;`,
+        `WHILE @__mj_drop_rls_h_pass < 10`,
+        `BEGIN`,
+        `    DECLARE @__mj_drop_rls_h_sql NVARCHAR(MAX) = (`,
+        `        SELECT STRING_AGG(CAST(N'DROP FUNCTION ' + QUOTENAME(s.name) + N'.' + QUOTENAME(o.name) + N';' AS NVARCHAR(MAX)), CHAR(10))`,
+        `               WITHIN GROUP (ORDER BY LEN(o.name) ASC, o.name ASC)`,
+        `        FROM sys.objects o`,
+        `        INNER JOIN sys.schemas s ON s.schema_id = o.schema_id`,
+        `        WHERE s.name = N'${s}'`,
+        `          AND o.type IN ('FN', 'IF', 'TF')`,
+        `          AND LEFT(o.name, LEN(N'${helperPrefix}')) = N'${helperPrefix}'`,
+        `          AND (${opChecks.join(' OR ')})`,
+        `          AND NOT EXISTS (`,
+        `              SELECT 1`,
+        `              FROM sys.sql_expression_dependencies d`,
+        `              WHERE d.referenced_id = o.object_id`,
+        `                AND d.referencing_id <> o.object_id`,
+        `                AND d.is_schema_bound_reference = 1`,
+        `          )`,
+        `    );`,
+        `    IF @__mj_drop_rls_h_sql IS NULL OR LEN(@__mj_drop_rls_h_sql) = 0`,
+        `        BREAK;`,
         `    EXEC sys.sp_executesql @__mj_drop_rls_h_sql;`,
+        `    SET @__mj_drop_rls_h_pass += 1;`,
+        `END;`,
     ].join('\n');
 }
 

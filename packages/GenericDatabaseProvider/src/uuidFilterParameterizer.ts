@@ -174,7 +174,6 @@ function parseColumnRefBackward(tokens: readonly SqlToken[], endIdx: number, cla
             colUpper === 'NULL' ||
             colUpper === 'TRUE' ||
             colUpper === 'FALSE' ||
-            colUpper === 'WHEN' ||
             colUpper === 'CASE' ||
             colUpper === 'WHEN' ||
             colUpper === 'THEN' ||
