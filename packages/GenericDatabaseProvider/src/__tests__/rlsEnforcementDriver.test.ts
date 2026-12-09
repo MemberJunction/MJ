@@ -1093,8 +1093,8 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         }
     });
 
-    it('ComputeRLSEntityRuleHash incorporates bumped RLS_RULE_HASH_FORMAT_VERSION so warm reconciles re-apply helper ACL hardening', () => {
-        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v6-sqlserver-compile-barrier');
+    it('ComputeRLSEntityRuleHash incorporates bumped RLS_RULE_HASH_FORMAT_VERSION so warm reconciles re-apply helper ACL hardening and compile-barrier upgrades', () => {
+        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v7-ss-compile-barriers');
         const convEntity = makeEntity({
             ID: '11111111-1111-4111-8111-111111111111',
             Name: 'MJ: Conversations',
@@ -1283,5 +1283,83 @@ describe('Generic RLS Enforcement Orchestrator', () => {
             .toThrow(/cannot be queried directly/);
         expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "__mj"."vwConversations_Unfiltered"' }, systemUser))
             .toThrow(/cannot be queried directly/);
+    });
+
+    it('CompileRLSEntityEnforcementRules preserves SQLParser selectivity ordering on RequiredIndexes (TargetLogID leads AIAgentRunStep; __mj_DeletedAt never leads Conversation)', () => {
+        const promptRunEntity = makeEntity({
+            ID: 'a1111111-1111-4111-8111-111111111111',
+            Name: 'MJ: AI Prompt Runs',
+            SchemaName: '__mj',
+            BaseTable: 'AIPromptRun',
+            BaseView: 'vwAIPromptRuns',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'RunByUserID' },
+            ],
+        });
+        const agentRunStepEntity = makeEntity({
+            ID: 'a2222222-2222-4222-8222-222222222222',
+            Name: 'MJ: AI Agent Run Steps',
+            SchemaName: '__mj',
+            BaseTable: 'AIAgentRunStep',
+            BaseView: 'vwAIAgentRunSteps',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'AgentRunID' },
+                { Name: 'StepType', Type: 'nvarchar', SQLFullType: 'NVARCHAR(50)' },
+                { Name: 'TargetLogID' },
+            ],
+        });
+        const softConvEntity = makeEntity({
+            ID: 'a3333333-3333-4333-8333-333333333333',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+                { Name: '__mj_DeletedAt', Type: 'datetimeoffset', SQLFullType: 'DATETIMEOFFSET' },
+            ],
+        });
+        const all = [promptRunEntity, agentRunStepEntity, softConvEntity];
+        const cat = BuildRLSFilterCatalogFromMetadata(all);
+
+        const promptRunFilter = new RowLevelSecurityFilterInfo({
+            ID: 'f-pr-selectivity',
+            Name: 'Prompt Run via Step TargetLogID',
+            FilterText:
+                "RunByUserID = '{{UserID}}' OR ID IN (SELECT s.TargetLogID FROM __mj.AIAgentRunStep s WHERE s.StepType = N'Prompt' AND s.AgentRunID IS NOT NULL)",
+        });
+        const prRules = CompileRLSEntityEnforcementRules(
+            promptRunEntity,
+            [new EntityPermissionInfo({ EntityID: promptRunEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: promptRunFilter.ID })],
+            new Map([[promptRunFilter.ID, promptRunFilter]]),
+            cat,
+            'sqlserver',
+            all
+        );
+        const stepIdx = prRules.RequiredIndexes.find(i => i.TableName === 'AIAgentRunStep');
+        expect(stepIdx).toBeDefined();
+        expect(stepIdx!.Columns[0]).toBe('TargetLogID');
+        expect(stepIdx!.Columns).toEqual(['TargetLogID', 'AgentRunID', 'StepType']);
+
+        const convSoftFilter = new RowLevelSecurityFilterInfo({
+            ID: 'f-conv-selectivity',
+            Name: 'Active Own Conversations',
+            FilterText: "UserID = '{{UserID}}' AND __mj_DeletedAt IS NULL",
+        });
+        const convRules = CompileRLSEntityEnforcementRules(
+            softConvEntity,
+            [new EntityPermissionInfo({ EntityID: softConvEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: convSoftFilter.ID })],
+            new Map([[convSoftFilter.ID, convSoftFilter]]),
+            cat,
+            'sqlserver',
+            all
+        );
+        const convIdx = convRules.RequiredIndexes.find(i => i.TableName === 'Conversation');
+        expect(convIdx).toBeDefined();
+        expect(convIdx!.Columns[0]).toBe('UserID');
+        expect(convIdx!.Columns[0]).not.toBe('__mj_DeletedAt');
     });
 });

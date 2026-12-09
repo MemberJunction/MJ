@@ -17123,6 +17123,9 @@ importers:
       '@memberjunction/sql-dialect':
         specifier: 6.3.0-edge.3
         version: link:../SQLDialect
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -17277,6 +17280,9 @@ importers:
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.3
         version: link:../../AI/Agents
+      '@memberjunction/computer-use-engine':
+        specifier: 6.3.0-edge.3
+        version: link:../../AI/MJComputerUse
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../../MJCore

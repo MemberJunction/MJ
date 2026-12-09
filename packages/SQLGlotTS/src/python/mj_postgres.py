@@ -936,6 +936,8 @@ def _first_keyword(text: str) -> str:
     low = text.lower()
     if "sp_addextendedproperty" in low:
         return "sp_addextendedproperty"
+    if "sp_updateextendedproperty" in low:
+        return "sp_updateextendedproperty"
     if token in ("IF", "BEGIN", "DECLARE", "PRINT", "EXEC", "EXECUTE", "WHILE"):
         return token
     return token
@@ -956,16 +958,21 @@ def _first_keyword(text: str) -> str:
 _CODEGEN_OBJECT_NAME = _re.compile(r"^(spCreate|spUpdate|spDelete|spRecompile|vw|fn|trgUpdate|trgCreate|trgDelete)", _re.IGNORECASE)
 
 # EXEC sp_addextendedproperty @name=N'MS_Description', @value=N'...', ... ;
+# sp_updateextendedproperty takes the same arguments and maps to the same COMMENT ON, since
+# PostgreSQL's COMMENT ON overwrites an existing comment.
 # The terminating `;` must be the one OUTSIDE the quoted args — description @values
 # routinely contain semicolons ("applies to all apps; when set, …"). A naive `.*?;`
 # cuts at the first in-string semicolon, corrupting this and every later envelope
 # boundary. Match args as a run of (whole single-quoted string | non-quote/non-`;` char).
+# An escaped quote (`''`) is read as one string closing and the next opening: the boundary
+# is the same, and there is only one way to match, so a value full of `''` can't backtrack
+# exponentially.
 # The terminator itself is optional when the EXEC is the last statement of its chunk
 # (end-of-input, a GO separator, or the END of a surrounding BEGIN block) — T-SQL does
 # not require it, and a missing `;` must not skip the comment. Args are lazy so the
 # match stops at the first such boundary rather than swallowing following statements.
 _SP_EXTPROP = _re.compile(
-    r"EXEC(?:UTE)?\s+sp_addextendedproperty\b(?P<args>(?:'(?:[^']|'')*'|[^';])*?)"
+    r"EXEC(?:UTE)?\s+sp_(?:add|update)extendedproperty\b(?P<args>(?:'[^']*'|[^';])*?)"
     r"(?:;|(?=\s*(?:\Z|GO\b|END\b)))",
     _re.IGNORECASE | _re.DOTALL,
 )
@@ -1800,7 +1807,7 @@ def _drop_dependent_views_block(table: str, col: str) -> str:
 # Map to `COMMENT ON … IS NULL`; dropped today, so 7 stale column comments survive.
 # Terminator semantics match _SP_EXTPROP (optional at chunk boundaries).
 _SP_DROPEXTPROP = _re.compile(
-    r"EXEC(?:UTE)?\s+sp_dropextendedproperty\b(?P<args>(?:'(?:[^']|'')*'|[^';])*?)"
+    r"EXEC(?:UTE)?\s+sp_dropextendedproperty\b(?P<args>(?:'[^']*'|[^';])*?)"
     r"(?:;|(?=\s*(?:\Z|GO\b|END\b)))",
     _re.IGNORECASE | _re.DOTALL,
 )

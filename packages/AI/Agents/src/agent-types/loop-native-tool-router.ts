@@ -17,30 +17,35 @@ import {
     type AgentPayloadChangeRequest,
     type AgentPipelineRequest,
     type AgentSkillActivationRequest,
-    type AgentToolCallRequest,
     type AIPromptRunResult,
-    type ArtifactDirective,
-    type ArtifactJsonValue,
     type BaseAgentNextStep,
     type ExecuteAgentParams,
     type ForEachOperation,
     type TaskGraphSpec,
     type WhileOperation,
 } from '@memberjunction/ai-core-plus';
-import { LogStatusEx } from '@memberjunction/core';
 import { GetToolCallingDecision } from '@memberjunction/ai-prompts';
-import { CoerceActionArguments } from '../native-tools/action-tool-builder';
 import { COMPLETE_TASK_TOOL, PAYLOAD_CHANGE_TOOL, type NativeToolBinding } from '../native-tools/control-tools';
-import { FRAMEWORK_TOOL_NAMES } from '../native-tools/framework-tools';
+import { FRAMEWORK_TOOL_NAMES, MEMORY_WRITE_TOOL, SCRATCHPAD_TOOL } from '../native-tools/framework-tools';
 import { DecodeJSONArgument } from '../native-tools/json-argument';
-import { EMIT_UI_COMMANDS_TOOL, ParseCommandArrayArgument } from '../native-tools/loop-control-tools';
+import { EMIT_UI_COMMANDS_TOOL } from '../native-tools/loop-control-tools';
 import { TurnToolCallingMode } from '../native-tools/turn-mode';
-import { ValidateAndSanitizeAskUserResponseForm } from '../helpers/AgentApprovalFormBridgeHelper';
+import {
+    BuildActionsStep,
+    BuildAgentToolCallRequests,
+    BuildAgentToolsStep,
+    BuildAskUserStep,
+    BuildCompleteTaskStep,
+    BuildPayloadOnlyStep,
+    BuildSubAgentStep,
+    BuildWithAskUserStep,
+    BuildWithCompleteTaskStep,
+} from './loop-native-tool-step-builders';
 
 /** A native tool call paired with the binding it resolved to. */
-interface ResolvedNativeCall<B extends NativeToolBinding = NativeToolBinding> {
-    call: ChatToolCall;
-    binding: B;
+export interface ResolvedNativeCall<B extends NativeToolBinding = NativeToolBinding> {
+    Call: ChatToolCall;
+    Binding: B;
 }
 
 /** A resolved turn's calls, grouped by what they ask the loop to do. */
@@ -195,7 +200,7 @@ function resolveNativeCalls(
     for (const call of calls) {
         const binding = bindings.get(call.name);
         if (binding && (implicit || DispatchableOnHybrid(binding))) {
-            resolved.push({ call, binding });
+            resolved.push({ Call: call, Binding: binding });
         } else {
             unknown.push(call);
         }
@@ -205,7 +210,7 @@ function resolveNativeCalls(
 
 function groupResolvedCalls(resolved: ResolvedNativeCall[]): GroupedNativeCalls {
     const ofKind = <K extends NativeToolBinding['kind']>(kind: K) =>
-        resolved.filter((r): r is ResolvedNativeCall<Extract<NativeToolBinding, { kind: K }>> => r.binding.kind === kind);
+        resolved.filter((r): r is ResolvedNativeCall<Extract<NativeToolBinding, { kind: K }>> => r.Binding.kind === kind);
     return {
         askUser: ofKind('askUser'),
         complete: ofKind('complete'),
@@ -213,8 +218,44 @@ function groupResolvedCalls(resolved: ResolvedNativeCall[]): GroupedNativeCalls 
         subAgents: ofKind('subAgent'),
         actions: ofKind('action'),
         payloads: ofKind('payloadChange'),
-        writes: resolved.filter((r) => r.binding.kind === 'agentTool' || r.binding.kind === 'payloadChange'),
+        writes: resolved.filter((r) => r.Binding.kind === 'agentTool' || r.Binding.kind === 'payloadChange'),
     };
+}
+
+/**
+ * Zero-turn inline write tools whose side effects (scratchpad updates, durable memories, queued UI
+ * commands) do not return data the model must read before pausing or finishing, so they may execute
+ * inline on the same turn as `ask_user` or `complete_task` without an extra LLM round-trip.
+ * Read-oriented framework tools (`artifact_tool`, `conversation_tool`, `ask_decisions`) are
+ * intentionally excluded because the model must observe their results on a follow-up turn.
+ */
+const INLINE_TERMINAL_WRITE_TOOLS: ReadonlySet<string> = new Set([
+    SCRATCHPAD_TOOL,
+    MEMORY_WRITE_TOOL,
+    EMIT_UI_COMMANDS_TOOL,
+]);
+
+/**
+ * When every call in `resolved` other than `terminalCall` is a zero-turn inline write tool,
+ * returns those inline calls in order; otherwise returns `allowed: false` so strict routing rejects
+ * mixing work/read calls with a terminal control call.
+ */
+function splitTerminalInlineWrites(
+    resolved: ResolvedNativeCall[],
+    terminalCall: ResolvedNativeCall
+): { allowed: true; inlineWrites: ResolvedNativeCall[] } | { allowed: false } {
+    const inlineWrites: ResolvedNativeCall[] = [];
+    for (const entry of resolved) {
+        if (entry === terminalCall) {
+            continue;
+        }
+        if (entry.Binding.kind === 'agentTool' && INLINE_TERMINAL_WRITE_TOOLS.has(entry.Binding.toolName)) {
+            inlineWrites.push(entry);
+        } else {
+            return { allowed: false };
+        }
+    }
+    return { allowed: true, inlineWrites };
 }
 
 function routeStrict(
@@ -225,14 +266,32 @@ function routeStrict(
 ): BaseAgentNextStep {
     const calls = groupResolvedCalls(resolved);
     if (calls.askUser.length > 0) {
-        return resolved.length > 1
-            ? host.CreateRetryStep('ask_user must be the only call on its turn: either ask the user, or do the work — not both at once.')
-            : askUserStep(calls.askUser[0], host);
+        if (calls.askUser.length > 1) {
+            return host.CreateRetryStep('ask_user must be the only call on its turn: either ask the user, or do the work — not both at once.');
+        }
+        const split = splitTerminalInlineWrites(resolved, calls.askUser[0]);
+        if (!split.allowed) {
+            return host.CreateRetryStep('ask_user must be the only call on its turn: either ask the user, or do the work — not both at once.');
+        }
+        const chat = BuildAskUserStep(calls.askUser[0], host);
+        if (chat.step !== 'Chat' || split.inlineWrites.length === 0) {
+            return chat;
+        }
+        return { ...chat, ...BuildAgentToolCallRequests(split.inlineWrites) };
     }
     if (calls.complete.length > 0) {
-        return resolved.length > 1
-            ? host.CreateRetryStep('complete_task must be the only call on its turn. Finish any other tool calls first, then call complete_task on its own.')
-            : completeTaskStep(calls.complete[0], host);
+        if (calls.complete.length > 1) {
+            return host.CreateRetryStep('complete_task must be the only call on its turn. Finish any other tool calls first, then call complete_task on its own.');
+        }
+        const split = splitTerminalInlineWrites(resolved, calls.complete[0]);
+        if (!split.allowed) {
+            return host.CreateRetryStep('complete_task must be the only call on its turn. Finish any other tool calls first, then call complete_task on its own.');
+        }
+        const success = BuildCompleteTaskStep(calls.complete[0], host);
+        if (success.step !== 'Success' || split.inlineWrites.length === 0) {
+            return success;
+        }
+        return { ...success, ...BuildAgentToolCallRequests(split.inlineWrites) };
     }
     if (calls.loopControls.length > 1) {
         return host.CreateRetryStep(
@@ -247,7 +306,7 @@ function routeStrict(
         const loopCall = calls.loopControls[0];
         if (calls.actions.length > 0 || calls.subAgents.length > 0) {
             return host.CreateRetryStep(
-                `${loopCall.call.name} cannot share a turn with Actions or Sub-Agent delegations. Execute ${loopCall.call.name} on its own (optionally alongside inline tools like scratchpad_write).`
+                `${loopCall.Call.name} cannot share a turn with Actions or Sub-Agent delegations. Execute ${loopCall.Call.name} on its own (optionally alongside inline tools like scratchpad_write).`
             );
         }
         return loopControlWithInlineWrites(loopCall, calls, params, false, host);
@@ -255,7 +314,7 @@ function routeStrict(
     if (calls.subAgents.length > 0 && calls.actions.length > 0) {
         return host.CreateRetryStep('Delegate or act — not both in one turn. Call the sub-agent tool(s) on their own, or the action tool(s) on their own.');
     }
-    return workStep(calls, false, completeTaskDeclared, params, host) ?? payloadOnlyStep(undefined, undefined, completeTaskDeclared, host);
+    return workStep(calls, false, completeTaskDeclared, params, host) ?? BuildPayloadOnlyStep(undefined, undefined, completeTaskDeclared, host);
 }
 
 function routeRelaxed(
@@ -271,12 +330,12 @@ function routeRelaxed(
     const terminal = calls.askUser.length > 0 || calls.complete.length > 0;
     const work = workStep(calls, terminal, completeTaskDeclared, params, host);
     if (calls.askUser.length > 0) {
-        return withAskUser(calls.askUser[0], work, host);
+        return BuildWithAskUserStep(calls.askUser[0], work, host);
     }
     if (calls.complete.length > 0) {
-        return withCompleteTask(calls.complete[0], work, host);
+        return BuildWithCompleteTaskStep(calls.complete[0], work, host);
     }
-    return work ?? payloadOnlyStep(undefined, undefined, completeTaskDeclared, host);
+    return work ?? BuildPayloadOnlyStep(undefined, undefined, completeTaskDeclared, host);
 }
 
 function workStep(
@@ -287,36 +346,36 @@ function workStep(
     host: LoopNativeToolHost
 ): BaseAgentNextStep | undefined {
     const ordered = calls.payloads.length > 1 || terminal;
-    const payloadChangeRequest = ordered ? undefined : (calls.payloads[0]?.call.arguments as AgentPayloadChangeRequest | undefined);
-    const payloadToolCallId = ordered ? undefined : calls.payloads[0]?.call.id;
-    const writes = agentToolCallRequests(ordered ? calls.writes : calls.writes.filter((w) => w.binding.kind === 'agentTool'));
+    const payloadChangeRequest = ordered ? undefined : (calls.payloads[0]?.Call.arguments as AgentPayloadChangeRequest | undefined);
+    const payloadToolCallId = ordered ? undefined : calls.payloads[0]?.Call.id;
+    const writes = BuildAgentToolCallRequests(ordered ? calls.writes : calls.writes.filter((w) => w.Binding.kind === 'agentTool'));
     if (calls.actions.length > 0) {
         const declined = [
-            ...calls.subAgents.map(({ call }) => ({
+            ...calls.subAgents.map(({ Call: call }) => ({
                 toolCallId: call.id,
                 toolName: call.name,
                 reason: 'Delegations are not run on a turn that also calls Actions. The Actions ran; read their results, then delegate on a turn of its own.',
             })),
-            ...calls.loopControls.map(({ call }) => ({
+            ...calls.loopControls.map(({ Call: call }) => ({
                 toolCallId: call.id,
                 toolName: call.name,
                 reason: `${call.name} was not run on a turn that also calls Actions. The Actions ran; read their results first.`,
             })),
         ];
         return {
-            ...actionsStep(calls.actions, payloadChangeRequest, payloadToolCallId),
+            ...BuildActionsStep(calls.actions, payloadChangeRequest, payloadToolCallId),
             ...writes,
             ...(declined.length ? { declinedToolCalls: declined } : {}),
         };
     }
     if (calls.subAgents.length > 0) {
-        const declined = calls.loopControls.map(({ call }) => ({
+        const declined = calls.loopControls.map(({ Call: call }) => ({
             toolCallId: call.id,
             toolName: call.name,
             reason: `${call.name} was not run on a turn that also delegates to Sub-Agents. Read their results first.`,
         }));
         return {
-            ...subAgentStep(calls.subAgents, payloadChangeRequest, payloadToolCallId, host),
+            ...BuildSubAgentStep(calls.subAgents, payloadChangeRequest, payloadToolCallId, host),
             ...writes,
             ...(declined.length ? { declinedToolCalls: declined } : {}),
         };
@@ -326,19 +385,19 @@ function workStep(
         if (step.step === 'Retry' && !step.stepToolCall) {
             return step;
         }
-        const declinedExtras = calls.loopControls.slice(1).map(({ call }) => ({
+        const declinedExtras = calls.loopControls.slice(1).map(({ Call: call }) => ({
             toolCallId: call.id,
             toolName: call.name,
-            reason: `Only one Loop step-transition tool runs per turn; '${calls.loopControls[0].call.name}' ran instead.`,
+            reason: `Only one Loop step-transition tool runs per turn; '${calls.loopControls[0].Call.name}' ran instead.`,
         }));
         return declinedExtras.length > 0
             ? { ...step, declinedToolCalls: [...(step.declinedToolCalls ?? []), ...declinedExtras] }
             : step;
     }
     if (writes.agentToolCalls) {
-        return agentToolsStep(writes.agentToolCalls, payloadChangeRequest, payloadToolCallId, host);
+        return BuildAgentToolsStep(writes.agentToolCalls, payloadChangeRequest, payloadToolCallId, host);
     }
-    return payloadChangeRequest ? payloadOnlyStep(payloadChangeRequest, payloadToolCallId, completeTaskDeclared, host) : undefined;
+    return payloadChangeRequest ? BuildPayloadOnlyStep(payloadChangeRequest, payloadToolCallId, completeTaskDeclared, host) : undefined;
 }
 
 function loopControlWithInlineWrites(
@@ -349,9 +408,9 @@ function loopControlWithInlineWrites(
     host: LoopNativeToolHost
 ): BaseAgentNextStep {
     const ordered = forceOrderedWrites || calls.payloads.length > 1;
-    const payloadChangeRequest = ordered ? undefined : (calls.payloads[0]?.call.arguments as AgentPayloadChangeRequest | undefined);
-    const payloadToolCallId = ordered ? undefined : calls.payloads[0]?.call.id;
-    const writes = agentToolCallRequests(ordered ? calls.writes : calls.writes.filter((w) => w.binding.kind === 'agentTool'));
+    const payloadChangeRequest = ordered ? undefined : (calls.payloads[0]?.Call.arguments as AgentPayloadChangeRequest | undefined);
+    const payloadToolCallId = ordered ? undefined : calls.payloads[0]?.Call.id;
+    const writes = BuildAgentToolCallRequests(ordered ? calls.writes : calls.writes.filter((w) => w.Binding.kind === 'agentTool'));
     const built = loopControlStep(loopCall, params, host);
     if (built.step === 'Retry' && !built.stepToolCall) {
         return built;
@@ -369,7 +428,7 @@ function loopControlStep(
     params: ExecuteAgentParams<unknown, unknown>,
     host: LoopNativeToolHost
 ): BaseAgentNextStep {
-    const { call, binding } = entry;
+    const { Call: call, Binding: binding } = entry;
     const args = (call.arguments ?? {}) as Record<string, unknown>;
     const stepToolCall = { toolCallId: call.id, toolName: call.name };
 
@@ -744,251 +803,5 @@ function decodeExpandMessageToolCall(
         messageIndex: idx,
         ...(reason ? { expandReason: reason } : {}),
         stepToolCall,
-    });
-}
-
-function isWritesOnly(step: BaseAgentNextStep): boolean {
-    return (
-        step.step === 'Retry' &&
-        !step.actions?.length &&
-        !step.subAgent &&
-        !step.subAgents?.length &&
-        !step.pipeline &&
-        step.messageIndex === undefined &&
-        !step.stepToolCall
-    );
-}
-
-function withAskUser(
-    ask: ResolvedNativeCall<Extract<NativeToolBinding, { kind: 'askUser' }>>,
-    work: BaseAgentNextStep | undefined,
-    host: LoopNativeToolHost
-): BaseAgentNextStep {
-    const chat = askUserStep(ask, host);
-    if (!work || chat.step !== 'Chat') {
-        return chat;
-    }
-    if (isWritesOnly(work)) {
-        return { ...chat, agentToolCalls: work.agentToolCalls };
-    }
-    const reason =
-        'ask_user was called with other tools on the same turn. They ran first; read their results, then ask on a turn of its own if you still need to.';
-    return withDeclined(work, { toolCallId: ask.call.id, toolName: ask.call.name, reason });
-}
-
-function withDeclined(
-    step: BaseAgentNextStep,
-    declined: NonNullable<BaseAgentNextStep['declinedToolCalls']>[number]
-): BaseAgentNextStep {
-    return { ...step, declinedToolCalls: [...(step.declinedToolCalls ?? []), declined] };
-}
-
-function withCompleteTask(
-    complete: ResolvedNativeCall<Extract<NativeToolBinding, { kind: 'complete' }>>,
-    work: BaseAgentNextStep | undefined,
-    host: LoopNativeToolHost
-): BaseAgentNextStep {
-    const success = completeTaskStep(complete, host);
-    if (!work || success.step !== 'Success') {
-        return success;
-    }
-    if (isWritesOnly(work) && !success.payloadChangeRequest) {
-        return { ...success, agentToolCalls: work.agentToolCalls };
-    }
-    const reason = isWritesOnly(work)
-        ? 'complete_task was called with other writes on the same turn. They ran; call complete_task again, on its own, with its final payload change.'
-        : 'complete_task was called with other tools on the same turn. They ran first; read their results, then call complete_task on its own if the task is done.';
-    return withDeclined(work, { toolCallId: complete.call.id, toolName: complete.call.name, reason });
-}
-
-function agentToolCallRequests(calls: ResolvedNativeCall[]): { agentToolCalls?: AgentToolCallRequest[] } {
-    if (calls.length === 0) {
-        return {};
-    }
-    return {
-        agentToolCalls: calls.map(({ call }) => ({ toolCallId: call.id, toolName: call.name, arguments: call.arguments ?? {} })),
-    };
-}
-
-function agentToolsStep(
-    agentToolCalls: AgentToolCallRequest[],
-    payloadChangeRequest: AgentPayloadChangeRequest | undefined,
-    payloadToolCallId: string | undefined,
-    host: LoopNativeToolHost
-): BaseAgentNextStep {
-    return host.CreateNextStep('Retry', {
-        terminate: false,
-        agentToolCalls,
-        payloadChangeRequest,
-        payloadToolCallId,
-        retryReason: 'Agent tools ran',
-    });
-}
-
-function askUserStep(
-    ask: ResolvedNativeCall<Extract<NativeToolBinding, { kind: 'askUser' }>>,
-    host: LoopNativeToolHost
-): BaseAgentNextStep {
-    const message = typeof ask.call.arguments?.message === 'string' ? ask.call.arguments.message.trim() : '';
-    if (!message) {
-        return host.CreateRetryStep('ask_user requires a message — the question or request for the user.');
-    }
-    const form = ask.call.arguments?.responseForm;
-    if (form !== undefined && form !== null) {
-        const { form: sanitizedForm, retryError } = ValidateAndSanitizeAskUserResponseForm(form);
-        if (retryError) {
-            return host.CreateRetryStep(retryError);
-        }
-        return host.CreateNextStep('Chat', { message, terminate: true, responseForm: sanitizedForm });
-    }
-    return host.CreateNextStep('Chat', { message, terminate: true });
-}
-
-function completeTaskStep(
-    complete: ResolvedNativeCall<Extract<NativeToolBinding, { kind: 'complete' }>>,
-    host: LoopNativeToolHost
-): BaseAgentNextStep {
-    const message = typeof complete.call.arguments?.message === 'string' ? complete.call.arguments.message.trim() : '';
-    const decoded = decodePayloadChangeArgument(complete.call.arguments?.payloadChangeRequest);
-    if ('error' in decoded) {
-        return host.CreateRetryStep(
-            'complete_task.payloadChangeRequest must be an object (newElements / updateElements / replaceElements / removeElements), or be omitted.' +
-                ` Problem: ${decoded.error}`
-        );
-    }
-    const directiveDecoded = decodeArtifactDirectiveArgument(
-        complete.call.arguments?.artifactDirective as ArtifactJsonValue | ArtifactDirective | undefined
-    );
-    if ('error' in directiveDecoded) {
-        return host.CreateRetryStep(
-            'complete_task.artifactDirective must be an object ({ behavior, targetArtifactId?, name?, description? }), or be omitted.' +
-                ` Problem: ${directiveDecoded.error}`
-        );
-    }
-    const actionableDecoded = ParseCommandArrayArgument(complete.call.arguments?.actionableCommands, 'actionableCommands');
-    if (actionableDecoded.Error) {
-        return host.CreateRetryStep(`complete_task.${actionableDecoded.Error}`);
-    }
-    const automaticDecoded = ParseCommandArrayArgument(complete.call.arguments?.automaticCommands, 'automaticCommands');
-    if (automaticDecoded.Error) {
-        return host.CreateRetryStep(`complete_task.${automaticDecoded.Error}`);
-    }
-    return host.CreateSuccessStep({
-        ...(message ? { message } : {}),
-        payloadChangeRequest: decoded.payloadChangeRequest,
-        ...(directiveDecoded.artifactDirective ? { artifactDirective: directiveDecoded.artifactDirective } : {}),
-        ...(actionableDecoded.Commands?.length ? { actionableCommands: actionableDecoded.Commands } : {}),
-        ...(automaticDecoded.Commands?.length ? { automaticCommands: automaticDecoded.Commands } : {}),
-        payloadToolCallId: complete.call.id,
-    });
-}
-
-function decodeArtifactDirectiveArgument(
-    value: ArtifactJsonValue | ArtifactDirective | undefined
-): { artifactDirective?: ArtifactDirective } | { error: string } {
-    if (value === undefined || value === null) {
-        return {};
-    }
-    if (typeof value === 'string' && (value.trim() === '' || value.trim() === 'null')) {
-        return {};
-    }
-    let candidate: ArtifactJsonValue | ArtifactDirective | undefined = value;
-    if (typeof value === 'string') {
-        const decoded = DecodeJSONArgument(value);
-        if ('Error' in decoded) {
-            return { error: decoded.Error };
-        }
-        candidate = decoded.Value as ArtifactJsonValue;
-    }
-    if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
-        return { error: 'the value is not a JSON object' };
-    }
-    return { artifactDirective: candidate as ArtifactDirective };
-}
-
-function decodePayloadChangeArgument(value: unknown): { payloadChangeRequest?: AgentPayloadChangeRequest } | { error: string } {
-    if (value === undefined || value === null) {
-        return {};
-    }
-    if (typeof value === 'string' && (value.trim() === '' || value.trim() === 'null')) {
-        return {};
-    }
-    let candidate: unknown = value;
-    if (typeof value === 'string') {
-        const decoded = DecodeJSONArgument(value);
-        if ('Error' in decoded) {
-            return { error: decoded.Error };
-        }
-        if (decoded.Repaired) {
-            LogStatusEx({ message: '🩹 Loop Agent: complete_task.payloadChangeRequest had layout escapes outside its strings — repaired' });
-        }
-        candidate = decoded.Value;
-    }
-    return candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate)
-        ? { payloadChangeRequest: candidate as AgentPayloadChangeRequest }
-        : { error: 'the value is not a JSON object' };
-}
-
-function subAgentStep(
-    subAgents: ResolvedNativeCall<Extract<NativeToolBinding, { kind: 'subAgent' }>>[],
-    payloadChangeRequest: AgentPayloadChangeRequest | undefined,
-    payloadToolCallId: string | undefined,
-    host: LoopNativeToolHost
-): BaseAgentNextStep {
-    const requests = subAgents.map(({ call, binding }) => {
-        const rawResumeRunId = call.arguments?.resumeRunId;
-        const resumeRunId =
-            typeof rawResumeRunId === 'string' && rawResumeRunId.trim().length > 0 ? rawResumeRunId.trim() : undefined;
-        const rawPresetName = call.arguments?.presetName;
-        const presetName =
-            typeof rawPresetName === 'string' && rawPresetName.trim().length > 0 ? rawPresetName.trim() : undefined;
-        return {
-            name: binding.agent.Name,
-            message: typeof call.arguments?.message === 'string' ? call.arguments.message : '',
-            terminateAfter: call.arguments?.terminateAfter === true,
-            ...(resumeRunId ? { resumeRunId } : {}),
-            ...(presetName ? { presetName } : {}),
-            toolCallId: call.id,
-        };
-    });
-    return host.CreateNextStep('Sub-Agent', {
-        terminate: false,
-        ...(requests.length === 1 ? { subAgent: requests[0] } : { subAgents: requests }),
-        payloadChangeRequest,
-        payloadToolCallId,
-    });
-}
-
-function actionsStep(
-    actions: ResolvedNativeCall<Extract<NativeToolBinding, { kind: 'action' }>>[],
-    payloadChangeRequest: AgentPayloadChangeRequest | undefined,
-    payloadToolCallId?: string
-): BaseAgentNextStep {
-    return {
-        terminate: false,
-        step: 'Actions',
-        actions: actions.map(({ call, binding }) => ({
-            name: binding.action.Name,
-            params: CoerceActionArguments(binding.params, call.arguments),
-            toolCallId: call.id,
-        })),
-        payloadChangeRequest,
-        payloadToolCallId,
-    };
-}
-
-function payloadOnlyStep(
-    payloadChangeRequest: AgentPayloadChangeRequest | undefined,
-    payloadToolCallId: string | undefined,
-    completeTaskDeclared: boolean,
-    host: LoopNativeToolHost
-): BaseAgentNextStep {
-    const finish = completeTaskDeclared ? 'call complete_task' : 'reply in plain text';
-    return host.CreateNextStep('Retry', {
-        terminate: false,
-        payloadChangeRequest,
-        payloadToolCallId,
-        retryReason: 'Payload change applied',
-        retryInstructions: `Your payload change was applied. Continue: call another tool if there is more to do, or ${finish} when the task is complete.`,
     });
 }

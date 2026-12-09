@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "List My Connected Chat Channels",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists channels, spaces, and (when opted in via MJ: User Work Surface Preferences) direct messages across the calling user's connected Microsoft Teams, Slack, and/or Google Chat accounts strictly under the caller's own OAuth permissions.",
       "DriverClass": "List My Connected Chat Channels",
       "Type": "Custom",
@@ -185,6 +188,9 @@
   {
     "fields": {
       "Name": "Read Connected Chat Messages",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Reads recent messages or thread replies from a Microsoft Teams channel/chat, Slack channel/DM, or Google Chat space/DM strictly under the calling user's own connected account token, enforcing work-surface exclusions, DM opt-in gating, bounded caps, and prompt-injection boundary wrapping.",
       "DriverClass": "Read Connected Chat Messages",
       "Type": "Custom",

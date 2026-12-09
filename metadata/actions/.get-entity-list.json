@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Entity List",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns a lightweight list of all entities in the system with only name, schema, and description. Perfect for discovering available entities before exploring details. Uses cached metadata - extremely fast with no database queries.",
       "DriverClass": "Get Entity List",
       "Type": "Custom",

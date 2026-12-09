@@ -6,6 +6,7 @@
       "Icon": "fa-solid fa-video",
       "Color": "#0076b6",
       "DefaultForNewUser": false,
+      "DefaultSequence": 210,
       "Status": "Active",
       "DefaultNavItems": [
         {

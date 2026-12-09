@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Search",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Executes a universal search across the organization's knowledge base using vector similarity, full-text, and entity LIKE-based search with Reciprocal Rank Fusion (RRF). Returns ranked, scored, and enriched results. Designed for AI agents, MCP connectors, A2A connectors, and workflow orchestration.",
       "DriverClass": "__Internal_Search",
       "Type": "Custom",

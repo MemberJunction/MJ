@@ -320,13 +320,15 @@ describe('recordAccessTemplateCompiler', () => {
         expect(generated.SqlServerFilterText).toContain('[rag_b].[PrincipalType] = N\'Public\'');
         expect(generated.SqlServerFilterText).toContain('\'{{IsAnonymous}}\' <> \'1\'');
         expect(generated.SqlServerFilterText).toContain('[te].[HasContainmentClosure] = 1');
-        expect(generated.SqlServerFilterText).toContain('INNER JOIN [__mj].[RecordAccessGrant] AS [rag_b]');
+        expect(generated.SqlServerFilterText).toContain('INNER JOIN [__mj].[RecordAccessGrant] AS [rag]');
+        expect(generated.SqlServerFilterText).toContain('[__mj].[UserEffectivePrincipal] AS [uep]');
         expect(generated.SqlServerFilterText).toContain('[te_scoped].[RecordAccessModel] <> N\'Catalog\'');
         expect(generated.SqlServerFilterText).toContain('[ID] IN (');
         expect(generated.SqlServerFilterText).not.toContain('= [ID]');
         expect(generated.PostgresFilterText).toContain('"LoggedByUserID" = \'{{UserID}}\'');
         expect(generated.PostgresFilterText).toContain('te."HasContainmentClosure" = TRUE');
-        expect(generated.PostgresFilterText).toContain('INNER JOIN "__mj"."RecordAccessGrant" AS rag_b');
+        expect(generated.PostgresFilterText).toContain('INNER JOIN "__mj"."RecordAccessGrant" AS rag');
+        expect(generated.PostgresFilterText).toContain('"__mj"."UserEffectivePrincipal" AS uep');
         expect(generated.PostgresFilterText).toContain('"ID" IN (');
         expect(generated.PostgresFilterText).not.toContain('= "ID"');
 
@@ -921,7 +923,7 @@ describe('recordAccessTemplateCompiler', () => {
             },
         });
         expect(generated.SqlServerFilterText).toContain(`[rag_f].[EntityID] = '${PROJECT_ENTITY_ID.toUpperCase()}'`);
-        expect(generated.SqlServerFilterText).toContain(`[rag_fb].[PrincipalType] = N'Everyone'`);
+        expect(generated.SqlServerFilterText).toContain(`[rag_f].[PrincipalType] = N'Everyone'`);
         expect(generated.PostgresFilterText).toContain(`rag_f."EntityID" = '${PROJECT_ENTITY_ID.toUpperCase()}'`);
 
         const filterInfo = new RowLevelSecurityFilterInfo({
@@ -1083,11 +1085,11 @@ describe('recordAccessTemplateCompiler', () => {
                 ExcludeAnchoredColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
             },
         });
-        expect(aliasedConv.SqlServerFilterText).toContain('[c].[ID] IN (');
+        expect(aliasedConv.SqlServerFilterText).toContain('[rag].[RecordUUID] = [c].[ID]');
         expect(aliasedConv.SqlServerFilterText).toContain('[c].[UserID] = ');
         expect(aliasedConv.SqlServerFilterText).toContain('[c].[LinkedRecordUUID]');
         expect(aliasedConv.SqlServerFilterText).toContain(`N'type''quoted'`);
-        expect(aliasedConv.PostgresFilterText).toContain(`c."ID" IN (`);
+        expect(aliasedConv.PostgresFilterText).toContain(`rag."RecordUUID" = c."ID"`);
         expect(aliasedConv.PostgresFilterText).toContain(`'type''quoted'`);
 
         // Verify reserved alias collision throws on OuterTableAlias
@@ -1715,7 +1717,8 @@ describe('recordAccessTemplateCompiler', () => {
         const convOutput = JSON.parse(outputs.artifactFileContent) as Array<{ fields: Record<string, string> }>;
         expect(convOutput.length).toBeGreaterThan(0);
         expect(outputs.conversationRlsTargetsContent).not.toContain('FROM 4 FOR 36');
-        expect(outputs.conversationRlsTargetsContent).toContain(', 4, 36)');
+        expect(outputs.conversationRlsTargetsContent).not.toContain('vwUserEffectivePrincipals');
+        expect(outputs.conversationRlsTargetsContent).toContain('UserEffectivePrincipal');
 
         const { SQLExpressionValidator } = await import('@memberjunction/global');
         const convPgFilter = await import(pathToFileURL(path.join(filterDir, 'conversation-rls-targets.mjs')).href) as {
@@ -1901,5 +1904,56 @@ describe('recordAccessTemplateCompiler', () => {
         expect(agentRunTarget!.RoleFilters[0].PostgresReadFilterSQL).toContain('lt_0_0."UserID"');
         expect(agentRunTarget!.RoleFilters[0].SqlServerReadFilterSQL).not.toContain('lt_0_1');
         expect(agentRunTarget!.RoleFilters[0].PostgresReadFilterSQL).not.toContain('lt_0_1');
+    });
+
+    it('GeneratePolymorphicAttachmentFilter supports LinkOperation override (Operation=Update + LinkOperation=Read) for anchored Comments/Conversations', () => {
+        const CONV_ENTITY_ID = '13248f34-2837-ef11-86d4-6045bdee16e6';
+        const compiled = GeneratePolymorphicAttachmentFilter({
+            AnchorEntityID: CONV_ENTITY_ID,
+            DirectOwnerField: 'UserID',
+            DirectNonAnchoredGuardColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Conversation',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'AnchorType',
+            TargetEntityIDColumn: 'LinkedEntityID',
+            TargetRecordIDColumn: 'LinkedRecordID',
+            TargetRecordUUIDColumn: 'LinkedRecordUUID',
+            Operation: 'Update',
+            LinkOperation: 'Read',
+            OuterTableAlias: 'c',
+        });
+
+        // Direct Conversation RecordAccessGrant MUST still require CanUpdate = 1 (blocking View-only shares)
+        expect(compiled.SqlServerFilterText).toContain('[rag].[CanUpdate] = 1');
+        expect(compiled.PostgresFilterText).toContain('rag."CanUpdate" = TRUE');
+
+        // Anchored target Catalog / RecordGrant link propagation MUST check Read (CanRead), NOT CanUpdate (ep_op)
+        expect(compiled.SqlServerFilterText).not.toContain('[ep_op]');
+        expect(compiled.SqlServerFilterText).not.toContain('[ep_lop]');
+        expect(compiled.PostgresFilterText).not.toContain('ep_op');
+        expect(compiled.PostgresFilterText).not.toContain('ep_lop');
+        expect(compiled.SqlServerFilterText).toContain('[ep].[CanRead] = 1');
+        expect(compiled.PostgresFilterText).toContain('ep."CanRead" = TRUE');
+        expect(compiled.SqlServerFilterText).toContain('[rag].[CanRead] = 1');
+        expect(compiled.PostgresFilterText).toContain('rag."CanRead" = TRUE');
+
+        // Contrast: without LinkOperation override, Operation='Update' propagates CanUpdate to anchored targets
+        const strictWrite = GeneratePolymorphicAttachmentFilter({
+            AnchorEntityID: CONV_ENTITY_ID,
+            DirectOwnerField: 'UserID',
+            DirectNonAnchoredGuardColumns: ['AnchorType', 'LinkedEntityID', 'LinkedRecordID'],
+            LinkTableSchema: '__mj',
+            LinkTableName: 'Conversation',
+            IsSelfAnchoredLink: true,
+            SelfAnchorConditionColumn: 'AnchorType',
+            TargetEntityIDColumn: 'LinkedEntityID',
+            TargetRecordIDColumn: 'LinkedRecordID',
+            TargetRecordUUIDColumn: 'LinkedRecordUUID',
+            Operation: 'Update',
+            OuterTableAlias: 'c',
+        });
+        expect(strictWrite.SqlServerFilterText).toContain('[ep_op].[CanUpdate] = 1');
+        expect(strictWrite.PostgresFilterText).toContain('ep_op."CanUpdate" = TRUE');
     });
 });

@@ -1085,7 +1085,14 @@
   background: transparent;
   color: var(--mj-status-success);
   border: 1px solid var(--mj-status-success);
-  cursor: default !important;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.pinned-badge:hover {
+  background: color-mix(in srgb, var(--mj-status-error) 8%, transparent);
+  color: var(--mj-status-error);
+  border-color: var(--mj-status-error);
 }
 
 

@@ -1,4 +1,4 @@
-import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IsValidSQLIdentifier, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildBoundedConstraintName,
@@ -856,9 +856,9 @@ $do$;
             (pk) => `${pgDialect.QuoteIdentifier(pk.Name)} = v_${this.toSnakeCase(pk.CodeName)}`
         ).join(' AND ');
 
-        const returnType = this.buildCRUDReturnType(entity, viewName);
-        const variableConflictDirective = entity.SaveReturnMode === 'datestamps_only' ? '\n#variable_conflict use_column' : '';
-        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, whereClause);
+        const returnType = this.buildCRUDReturnType(entity, viewName, false);
+        const variableConflictDirective = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false) ? '\n#variable_conflict use_column' : '';
+        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, whereClause, false);
 
         return `
 ------------------------------------------------------------
@@ -980,9 +980,9 @@ ${trigger}
     END IF;
     ${v.varName} := (p_data->>'${v.field.Name}')::${v.pgType};`).join('\n');
 
-        const returnType = this.buildCRUDReturnType(entity, viewName);
-        const variableConflictDirective = entity.SaveReturnMode === 'datestamps_only' ? '\n#variable_conflict use_column' : '';
-        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, pkWhere);
+        const returnType = this.buildCRUDReturnType(entity, viewName, true);
+        const variableConflictDirective = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, true) ? '\n#variable_conflict use_column' : '';
+        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, pkWhere, true);
 
         return `
 ------------------------------------------------------------
@@ -1086,8 +1086,8 @@ ${permissions}
         const strategy = this.buildCreateInsertStrategy(
             entity, firstKey, insertColumns, insertValues
         );
-        const returnType = this.buildCRUDReturnType(entity, viewName);
-        const variableConflictDirective = entity.SaveReturnMode === 'datestamps_only' ? '\n#variable_conflict use_column' : '';
+        const returnType = this.buildCRUDReturnType(entity, viewName, true);
+        const variableConflictDirective = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, true) ? '\n#variable_conflict use_column' : '';
 
         return `
 ------------------------------------------------------------
@@ -1125,8 +1125,8 @@ ${permissions}
      * - When `entity.SaveReturnMode` is `'datestamps_only'`, returns `TABLE(...)` listing only the
      *   primary key column(s) plus `__mj_CreatedAt` and `__mj_UpdatedAt` (via {@link EntityInfo.DatestampReturnFields}).
      */
-    protected buildCRUDReturnType(entity: EntityInfo, viewName: string): string {
-        if (entity.SaveReturnMode === 'datestamps_only') {
+    protected buildCRUDReturnType(entity: EntityInfo, viewName: string, isCreate: boolean = true): string {
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreate)) {
             const cols = entity.DatestampReturnFields
                 .map((f: EntityFieldInfo) => `${pgDialect.QuoteIdentifier(f.Name)} ${this.mapSQLType(f.SQLFullType)}`)
                 .join(', ');
@@ -1144,8 +1144,8 @@ ${permissions}
      *   directly from `"schema"."BaseTable"`, avoiding the post-write `BaseView` joins and large
      *   payload columns while still returning DB-generated key and timestamp values.
      */
-    protected buildCRUDReturnSelect(entity: EntityInfo, viewName: string, whereClause: string): string {
-        if (entity.SaveReturnMode === 'datestamps_only') {
+    protected buildCRUDReturnSelect(entity: EntityInfo, viewName: string, whereClause: string, isCreate: boolean = true): string {
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreate)) {
             const cols = entity.DatestampReturnFields.map((f: EntityFieldInfo) => pgDialect.QuoteIdentifier(f.Name)).join(', ');
             return `SELECT ${cols} FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause}`;
         }
@@ -1175,9 +1175,9 @@ ${permissions}
         const updateFields = this.generateUpdateFieldString(entity.Fields, entity);
         const whereClause = this.buildPrimaryKeyWhereClause(entity);
         const selectWhereClause = this.buildPrimaryKeyWhereClause(entity);
-        const returnType = this.buildCRUDReturnType(entity, viewName);
-        const variableConflictDirective = entity.SaveReturnMode === 'datestamps_only' ? '\n#variable_conflict use_column' : '';
-        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, selectWhereClause);
+        const returnType = this.buildCRUDReturnType(entity, viewName, false);
+        const variableConflictDirective = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false) ? '\n#variable_conflict use_column' : '';
+        const returnSelect = this.buildCRUDReturnSelect(entity, viewName, selectWhereClause, false);
 
         const trigger = this.generateTimestampTrigger(entity);
 
@@ -3012,6 +3012,33 @@ WHERE p.prokind IN ('f', 'p')
   AND n.nspname IN (${inList});`;
     }
 
+    /** @inheritdoc */
+    public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
+        if (schemas.length === 0) return '';
+        const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
+        return `SELECT n.nspname AS schema_name,
+       t.relname AS table_name,
+       i.relname AS index_name,
+       (ix.indpred IS NOT NULL) AS has_filter,
+       (NOT ix.indisready) AS is_disabled,
+       false AS is_hypothetical,
+       k.ord::int AS key_ordinal,
+       a.attname::text AS column_name
+FROM pg_index ix
+JOIN pg_class i ON i.oid = ix.indexrelid
+JOIN pg_class t ON t.oid = ix.indrelid
+JOIN pg_namespace n ON n.oid = t.relnamespace
+LEFT JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+       ON k.ord <= ix.indnkeyatts
+LEFT JOIN pg_attribute a
+       ON a.attrelid = ix.indrelid
+      AND a.attnum = k.attnum
+      AND k.attnum > 0
+WHERE ix.indisvalid
+  AND n.nspname IN (${inList})
+ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
+    }
+
     /**
      * PG-specific base-view regeneration with 42P16 recovery.
      *
@@ -3612,7 +3639,10 @@ WHERE p.prokind IN ('f', 'p')
         for (const pk of entity.PrimaryKeys) {
             cols.add(pk.Name);
         }
-        if ((type === CRUDType.Create || type === CRUDType.Update) && entity.SaveReturnMode === 'datestamps_only') {
+        const isCreateOrUpdateDatestamps =
+            (type === CRUDType.Create && IsDatestampsOnlyReturnMode(entity.SaveReturnMode, true)) ||
+            (type === CRUDType.Update && IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false));
+        if (isCreateOrUpdateDatestamps) {
             for (const f of entity.DatestampReturnFields) {
                 cols.add(f.Name);
             }

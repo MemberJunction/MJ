@@ -14,6 +14,7 @@ import { NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import {
     ClassifyRowLevelSecurityFilterForPlatform,
     MostRestrictiveRLSLayer,
+    OrderRLSIndexColumnsBySelectivity,
     RewriteFilterForNativeEnforcement,
     RewriteOuterQualifiedColumnsForRelation,
     RLS_FILTER_CLASSIFIER_VERSION,
@@ -55,16 +56,25 @@ export const DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS: Readonly<
         maxvisibilitytier: 'numeric' as const,
         viahierarchy: 'boolean' as const,
     }),
+    usereffectiveprincipal: Object.freeze({
+        userid: 'uuid' as const,
+        principaltype: 'text' as const,
+        principalid: 'uuid' as const,
+        maxvisibilitytier: 'numeric' as const,
+        viahierarchy: 'boolean' as const,
+        expiresat: 'other' as const,
+    }),
 });
 
 /**
- * Built-in core helper views verified to be schema-bound (`WITH SCHEMABINDING` on SQL Server;
- * pure base-table views with `security_invoker = true, security_barrier = true` on PostgreSQL)
- * so RLS filters referencing them classify as `Native`.
+ * Built-in core helper views and materialized RLS projection tables verified to be schema-bound
+ * (`WITH SCHEMABINDING` on SQL Server; pure base-table objects on PostgreSQL) so RLS filters
+ * referencing them classify as `Native`.
  */
 export const DEFAULT_SCHEMA_BOUND_HELPER_VIEWS: readonly string[] = Object.freeze([
     'vwUserHeldAuthorizations',
     'vwUserEffectivePrincipals',
+    'UserEffectivePrincipal',
 ]);
 
 /**
@@ -245,6 +255,10 @@ export interface RLSDialectPrimitives {
     readonly Platform: RLSFilterPlatform;
     /** Renders bypass-role membership predicate (e.g. `IS_MEMBER(N'...') = 1` or `pg_has_role(...)`). */
     RenderBypassRoleCheck(bypassRoleName: string): string;
+    /** Optional negated bypass-role predicate pushed into subqueries as a startup short-circuit guard. */
+    RenderNotBypassRoleCheck?(bypassRoleName: string): string;
+    /** Optional hook pushing a lightweight scalar startup guard into top-level subqueries of a filtered-role branch. */
+    InjectSubqueryStartupGuard?(filterSQL: string, startupGuardExpr: string): string;
     /** Renders whether the stamped session carries a non-empty `mj.user_id`. */
     RenderUserPresentCheck(): string;
     /** Renders whether the stamped `mj.role_ids` contains ANY of `roleIds` (normalized lowercase). */
@@ -266,6 +280,23 @@ export interface RLSDialectPrimitives {
     ): string;
 }
 
+/** Input handed to {@link BuildRLSAllowedExpressionOptions.TransformFilteredRoleBranch}. */
+export interface RLSFilteredRoleBranchTransformInput {
+    readonly Entity: EntityInfo;
+    readonly Rules: RLSEntityEnforcementRules;
+    readonly OperationRule: RLSOperationEnforcementRule;
+    readonly BranchIndex: number;
+    readonly FilterID: string;
+    readonly FilterName: string;
+    readonly RoleIDs: readonly string[];
+    readonly RoleLabels: readonly string[];
+    readonly RoleMatchExpr: string;
+    readonly StartupGuardExpr: string;
+    readonly FilterSQL: string;
+    readonly OuterColumnMap?: Readonly<Record<string, string>>;
+    readonly PreserveViews?: boolean;
+}
+
 /**
  * Options for the single generic {@link BuildRLSAllowedExpression} compiler.
  */
@@ -278,6 +309,13 @@ export interface BuildRLSAllowedExpressionOptions {
     readonly PreserveViews?: boolean;
     /** When true, applies inline IS-A parent joins via `primitives.RenderInlineParentJoin` if present. */
     readonly InlineParentJoins?: boolean;
+    /**
+     * Optional platform hook to transform each grouped filtered-role branch (e.g. decomposing
+     * SQL Server multi-subquery branches into non-inlineable compile barriers). Returning a string
+     * replaces the default branch body (`<RoleMatchExpr>\n    AND (<FilterSQL>)`); returning
+     * `null`/`undefined` keeps default rendering + `InjectSubqueryStartupGuard`.
+     */
+    readonly TransformFilteredRoleBranch?: (input: RLSFilteredRoleBranchTransformInput) => string | null | undefined;
 }
 
 /**
@@ -300,7 +338,7 @@ export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
  * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
  * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
  */
-export const RLS_RULE_HASH_FORMAT_VERSION = 'v6-sqlserver-compile-barrier';
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v7-ss-compile-barriers';
 
 /**
  * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,
@@ -497,49 +535,29 @@ export function BuildRLSViewWrapperOuterColumnMap(
     return outerColMap;
 }
 
-export function BuildRLSAllowedExpression(
+export interface RLSGroupedFilteredRoleBranch {
+    readonly FilterID: string;
+    readonly FilterName: string;
+    readonly FilterSQL: string;
+    readonly RoleIDs: string[];
+    readonly RoleLabels: string[];
+}
+
+/**
+ * Rewrites and groups filtered role branches sharing identical filter SQL for a single RLS
+ * operation. Shared by {@link BuildRLSAllowedExpression} and dialect-specific PL/pgSQL helpers.
+ */
+export function BuildRLSFilteredRoleBranches(
     primitives: RLSDialectPrimitives,
     options: BuildRLSAllowedExpressionOptions
-): string {
-    const { Entity, Rules, OperationRule, BypassRoleName } = options;
+): RLSGroupedFilteredRoleBranch[] {
+    const { Entity, Rules, OperationRule } = options;
     const outerColMap = options.OuterColumnMap ?? {};
     const preserveViews = options.PreserveViews ?? false;
-    const bypassBranch = BypassRoleName
-        ? `${primitives.RenderBypassRoleCheck(BypassRoleName)} /* Bypass role: ${SanitizeSQLBlockComment(BypassRoleName)} */`
-        : null;
-
-    if (!OperationRule.HasAnyGrant) {
-        return bypassBranch ?? 'FALSE';
-    }
-
-    const roleBranches: string[] = [];
-    if (OperationRule.ExemptRoleIDs.length > 0) {
-        const exemptNames = (
-            OperationRule.ExemptRoles && OperationRule.ExemptRoles.length > 0
-                ? OperationRule.ExemptRoles
-                : OperationRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
-        ).map(r => SanitizeSQLBlockComment(r.RoleName));
-        const exemptComment = exemptNames.length === 1
-            ? `/* Role: ${exemptNames[0]} (exempt — no filter) */`
-            : `/* Roles: ${exemptNames.join(', ')} (exempt — no filter) */`;
-        roleBranches.push(
-            `(\n    ${exemptComment}\n    ${primitives.RenderAnyRoleMatch(OperationRule.ExemptRoleIDs)}\n)`
-        );
-    }
-
     const pkCol = Entity.FirstPrimaryKey?.Name ?? 'ID'; // first-pk-ok: IS-A parent-child join uses MJ single-column shared primary key
     const pkExpr = outerColMap[pkCol.toLowerCase()] ?? `${primitives.QuoteIdent(Rules.BaseTable)}.${primitives.QuoteIdent(pkCol)}`;
 
-    const groupedClauses = new Map<
-        string,
-        {
-            FilterID: string;
-            FilterName: string;
-            FilterSQL: string;
-            RoleIDs: string[];
-            RoleLabels: string[];
-        }
-    >();
+    const groupedClauses = new Map<string, RLSGroupedFilteredRoleBranch>();
 
     for (const clause of OperationRule.FilteredRoles) {
         let filterSQL: string;
@@ -595,8 +613,6 @@ export function BuildRLSAllowedExpression(
         const roleIdLower = clause.RoleID.toLowerCase();
         const roleLabel = SanitizeSQLBlockComment(clause.RoleName || clause.RoleID);
         const filterLabel = SanitizeSQLBlockComment(clause.FilterName || clause.FilterID);
-        // Group distinct roles sharing the exact same filter SQL into one RenderAnyRoleMatch predicate
-        // to avoid duplicating deep polymorphic/record-grant subtrees 3x-4x in SQL Server SCHEMABINDING TVFs.
         const groupKey = `${clause.FilterID.toLowerCase()}::${filterSQL}`;
         let group = groupedClauses.get(groupKey);
         if (!group) {
@@ -615,7 +631,50 @@ export function BuildRLSAllowedExpression(
         }
     }
 
-    for (const group of groupedClauses.values()) {
+    return [...groupedClauses.values()];
+}
+
+export function BuildRLSAllowedExpression(
+    primitives: RLSDialectPrimitives,
+    options: BuildRLSAllowedExpressionOptions
+): string {
+    const { OperationRule, BypassRoleName } = options;
+    const bypassBranch = BypassRoleName
+        ? `${primitives.RenderBypassRoleCheck(BypassRoleName)} /* Bypass role: ${SanitizeSQLBlockComment(BypassRoleName)} */`
+        : null;
+
+    if (!OperationRule.HasAnyGrant) {
+        return bypassBranch ?? 'FALSE';
+    }
+
+    const roleBranches: string[] = [];
+    if (OperationRule.ExemptRoleIDs.length > 0) {
+        const exemptNames = (
+            OperationRule.ExemptRoles && OperationRule.ExemptRoles.length > 0
+                ? OperationRule.ExemptRoles
+                : OperationRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        const exemptComment = exemptNames.length === 1
+            ? `/* Role: ${exemptNames[0]} (exempt — no filter) */`
+            : `/* Roles: ${exemptNames.join(', ')} (exempt — no filter) */`;
+        roleBranches.push(
+            `(\n    ${exemptComment}\n    ${primitives.RenderAnyRoleMatch(OperationRule.ExemptRoleIDs)}\n)`
+        );
+    }
+
+    const groupedBranches = BuildRLSFilteredRoleBranches(primitives, options);
+
+    const subqueryStartupGuards: string[] = [];
+    if (BypassRoleName && primitives.RenderNotBypassRoleCheck) {
+        subqueryStartupGuards.push(primitives.RenderNotBypassRoleCheck(BypassRoleName));
+    }
+    if (OperationRule.ExemptRoleIDs.length > 0) {
+        subqueryStartupGuards.push(`NOT (${primitives.RenderAnyRoleMatch(OperationRule.ExemptRoleIDs)})`);
+    }
+    const startupGuardExpr = subqueryStartupGuards.join(' AND ');
+
+    for (let branchIdx = 0; branchIdx < groupedBranches.length; branchIdx++) {
+        const group = groupedBranches[branchIdx];
         const commentLine =
             group.RoleLabels.length === 1
                 ? `    /* Role: ${group.RoleLabels[0]} | Filter: ${group.FilterName} */`
@@ -624,15 +683,45 @@ export function BuildRLSAllowedExpression(
             group.RoleIDs.length === 1
                 ? primitives.RenderSingleRoleMatch(group.RoleIDs[0])
                 : primitives.RenderAnyRoleMatch(group.RoleIDs);
-        roleBranches.push(
-            [
-                `(`,
-                commentLine,
-                `    ${roleMatchExpr}`,
-                `    AND (${group.FilterSQL})`,
-                `)`,
-            ].join('\n')
-        );
+        const transformedBranch = options.TransformFilteredRoleBranch?.({
+            Entity: options.Entity,
+            Rules: options.Rules,
+            OperationRule,
+            BranchIndex: branchIdx,
+            FilterID: group.FilterID,
+            FilterName: group.FilterName,
+            RoleIDs: group.RoleIDs,
+            RoleLabels: group.RoleLabels,
+            RoleMatchExpr: roleMatchExpr,
+            StartupGuardExpr: startupGuardExpr,
+            FilterSQL: group.FilterSQL,
+            OuterColumnMap: options.OuterColumnMap,
+            PreserveViews: options.PreserveViews,
+        });
+        if (transformedBranch != null) {
+            roleBranches.push(
+                [
+                    `(`,
+                    commentLine,
+                    IndentSQLBlock(transformedBranch.trim(), 4),
+                    `)`,
+                ].join('\n')
+            );
+        } else {
+            const effectiveFilterSQL =
+                startupGuardExpr.length > 0 && primitives.InjectSubqueryStartupGuard
+                    ? primitives.InjectSubqueryStartupGuard(group.FilterSQL, startupGuardExpr)
+                    : group.FilterSQL;
+            roleBranches.push(
+                [
+                    `(`,
+                    commentLine,
+                    `    ${roleMatchExpr}`,
+                    `    AND (${effectiveFilterSQL})`,
+                    `)`,
+                ].join('\n')
+            );
+        }
     }
 
     if (roleBranches.length === 0) {
@@ -780,6 +869,8 @@ export interface RLSEnforcementDDLOptions {
     readonly ExtraDependentViews?: readonly RLSDependentViewRef[];
     /** Deterministic compiled rule-set hash embedded in generated policies/TVFs for idempotency & drift checks (W5). */
     readonly RuleHash?: string;
+    /** Full entity metadata list used by drivers to resolve cross-table or parent column SQL types. */
+    readonly AllEntities?: readonly EntityInfo[];
 }
 
 /**
@@ -1575,7 +1666,16 @@ export function CompileRLSEntityEnforcementRules(
     const appLayerOnlyOps: RLSOperationType[] = [];
     const baseColsUsed = new Set<string>();
     const parentJoins = new Set<string>();
-    const indexMap = new Map<string, { SchemaName: string; TableName: string; Columns: Set<string>; Reason: string }>();
+    const indexMap = new Map<
+        string,
+        {
+            SchemaName: string;
+            TableName: string;
+            Columns: Set<string>;
+            HighPriorityColumns: Set<string>;
+            Reason: string;
+        }
+    >();
     let requiresSelfRefHelper = false;
 
     for (const op of opList) {
@@ -1617,9 +1717,18 @@ export function CompileRLSEntityEnforcementRules(
                         SchemaName: idx.SchemaName,
                         TableName: idx.TableName,
                         Columns: new Set<string>(),
+                        HighPriorityColumns: new Set<string>(),
                         Reason: idx.Reason,
                     };
                     indexMap.set(key, entry);
+                }
+                // Preserve any column that SQLParser explicitly elevated to leading position via
+                // HighPriorityColumns ahead of default selectivity order (e.g. correlated join keys).
+                if (indexableCols.length > 1) {
+                    const defaultLead = OrderRLSIndexColumnsBySelectivity(indexableCols)[0]?.toLowerCase();
+                    if (defaultLead && indexableCols[0].toLowerCase() !== defaultLead) {
+                        entry.HighPriorityColumns.add(indexableCols[0].toLowerCase());
+                    }
                 }
                 for (const col of indexableCols) {
                     entry.Columns.add(col);
@@ -1637,7 +1746,10 @@ export function CompileRLSEntityEnforcementRules(
         .map(entry => ({
             SchemaName: entry.SchemaName,
             TableName: entry.TableName,
-            Columns: [...entry.Columns].sort((a, b) => a.localeCompare(b)),
+            Columns: OrderRLSIndexColumnsBySelectivity(
+                [...entry.Columns],
+                entry.HighPriorityColumns.size > 0 ? entry.HighPriorityColumns : undefined
+            ),
             Reason: entry.Reason,
         }))
         .sort((a, b) => `${a.SchemaName}.${a.TableName}`.localeCompare(`${b.SchemaName}.${b.TableName}`));
@@ -1775,9 +1887,14 @@ export function GenerateEntityRLSEnforcementPlan(
         };
     }
 
+    const resolvedOptions: RLSEnforcementDDLOptions = {
+        ...options,
+        ...(options?.AllEntities ?? allEntities ? { AllEntities: options?.AllEntities ?? allEntities } : {}),
+    };
+
     if (hasNativeOpsToEnforce) {
         const nativeDDL = driver.GenerateNativeEnforcement(entity, rules, {
-            ...options,
+            ...resolvedOptions,
             NativeOperations: rules.NativeOperations,
             RuleHash: ruleHash,
         });
@@ -1788,7 +1905,7 @@ export function GenerateEntityRLSEnforcementPlan(
 
     if (needsReadViewWrapper) {
         const viewDDL = driver.GenerateViewWrapper(entity, rules, {
-            ...options,
+            ...resolvedOptions,
             KeepNativeWritePolicies: hasNativeOpsToEnforce,
             RuleHash: ruleHash,
         });
@@ -2344,7 +2461,7 @@ function mergePlatformClassifications(
             .map(e => ({
                 SchemaName: e.SchemaName,
                 TableName: e.TableName,
-                Columns: [...e.Columns].sort((a, b) => a.localeCompare(b)),
+                Columns: OrderRLSIndexColumnsBySelectivity([...e.Columns]),
                 Reason: e.Reason,
             }))
             .sort((a, b) => `${a.SchemaName}.${a.TableName}`.localeCompare(`${b.SchemaName}.${b.TableName}`)),

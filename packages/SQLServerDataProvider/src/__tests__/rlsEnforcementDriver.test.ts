@@ -9,11 +9,7 @@ import {
     TypedQueryParameter,
 } from '@memberjunction/generic-database-provider';
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
-import {
-    RewriteEffectivePrincipalsViewToMSTVF,
-    SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS,
-    SQLServerRLSEnforcementDriver,
-} from '../rlsEnforcementDriver';
+import { RewriteEffectivePrincipalsViewToMSTVF, SQLServerRLSEnforcementDriver } from '../rlsEnforcementDriver';
 import { SQLServerDataProvider } from '../SQLServerDataProvider';
 
 function makeEntity(init: {
@@ -238,9 +234,9 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('sp_addextendedproperty');
         expect(plan.EnforcementDDL).toContain('sp_updateextendedproperty');
         expect(plan.EnforcementDDL).toContain("HASHBYTES('SHA2_256'");
-        // Exact 8-name TVF list matches IntrospectLiveEnforcement and avoids SQL LIKE '_' wildcard prefix collisions (e.g. Conversation vs ConversationDetail, AIAgentUserPolicy vs AIAgentUserPolicyCommunicationChannel)
+        // Exact TVF name list avoids SQL LIKE '_' wildcard prefix collisions (e.g. Conversation vs ConversationDetail, AIAgentUserPolicy vs AIAgentUserPolicyCommunicationChannel)
         expect(plan.EnforcementDDL).toContain(
-            "o.name IN (N'fn_rls_Conversation_read', N'fn_rls_Conversation_create', N'fn_rls_Conversation_update', N'fn_rls_Conversation_delete', N'fn_rls_Conversation_read_eval', N'fn_rls_Conversation_create_eval', N'fn_rls_Conversation_update_eval', N'fn_rls_Conversation_delete_eval')"
+            "o.name IN (N'fn_rls_Conversation_read', N'fn_rls_Conversation_create', N'fn_rls_Conversation_update', N'fn_rls_Conversation_delete')"
         );
         expect(plan.EnforcementDDL).not.toContain("LIKE N'fn_rls_Conversation_%'");
 
@@ -648,210 +644,50 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect((fallbackRes.parameter as NamedQueryParameter).Value).toBe('<a/>');
     });
 
-    it('isolates large (>= threshold) SQL Server predicates behind a SCHEMABINDING _eval MSTVF while keeping bypass/exempt/deny inline', () => {
-        const ROLE_DENY = '99999999-9999-4999-8999-999999999999';
-        const largeFilterId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
-        // Construct a valid filter exceeding SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS
-        const repeatCount = Math.ceil(SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS / 20) + 20;
-        const largeBranches = Array.from({ length: repeatCount }, (_, i) => `ExternalID = 'branch_${i}'`).join(' OR ');
-        const largeFilter = new RowLevelSecurityFilterInfo({
-            ID: largeFilterId,
-            Name: 'Large Polymorphic Filter',
-            FilterText: `(UserID = '{{UserID}}' OR ${largeBranches})`,
+    it('Pillar 2 & 3: injects IS_MEMBER bypass + NOT(ExemptRole) startup guards into depth-1 subqueries and queries UserEffectivePrincipal directly without MSTVF rewrite', () => {
+        const grantEntity = makeEntity({
+            ID: '99999999-9999-4999-8999-111111111111',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'EntityID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'RecordUUID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'PrincipalType', SQLFullType: 'NVARCHAR(50)', Type: 'nvarchar' },
+                { Name: 'PrincipalID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'CanRead', SQLFullType: 'BIT', Type: 'bit' },
+            ],
         });
-
-        const perms = [
-            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_ADMIN, Type: 'Allow', CanRead: true, CanCreate: true }),
-            new EntityPermissionInfo({ EntityID: CONV_ID, RoleID: ROLE_DENY, Type: 'Deny', CanRead: true }),
-            new EntityPermissionInfo({
-                EntityID: CONV_ID,
-                RoleID: ROLE_UI,
-                Type: 'Allow',
-                CanRead: true,
-                ReadRLSFilterID: largeFilterId,
-                CanCreate: true,
-                CreateRLSFilterID: FILTER_OWN_ID,
-            }),
-        ];
+        const uepFilter = new RowLevelSecurityFilterInfo({
+            ID: '88888888-8888-4888-8888-999999999999',
+            Name: 'Direct UEP Table Filter',
+            FilterText:
+                `[UserID] = '{{UserID}}' OR [ID] IN (` +
+                `SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+                `INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ` +
+                `ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] ` +
+                `WHERE [uep].[UserID] = '{{UserID}}' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1)`,
+        });
+        const fullCatalog = BuildRLSFilterCatalogFromMetadata([convEntity, grantEntity]);
         const plan = GenerateEntityRLSEnforcementPlan(
             driver,
             convEntity,
-            perms,
-            new Map([
-                [largeFilterId, largeFilter],
-                [FILTER_OWN_ID, ownFilter],
-            ]),
-            catalog,
+            [
+                new EntityPermissionInfo({ EntityID: convEntity.ID, RoleID: ROLE_ADMIN, CanRead: true }),
+                new EntityPermissionInfo({ EntityID: convEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: uepFilter.ID }),
+            ],
+            new Map([[uepFilter.ID, uepFilter]]),
+            fullCatalog,
             { Mode: 'sensitive' }
         );
-
-        expect(plan.Enabled).toBe(true);
         expect(plan.EffectiveLayer).toBe('Native');
-
-        // Read (>= threshold): drops outer TVF before creating SCHEMABINDING _eval MSTVF, then recreates small inline wrapper
-        expect(plan.EnforcementDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_read];');
-        expect(plan.EnforcementDDL).toContain('CREATE OR ALTER FUNCTION [__mj].[fn_rls_Conversation_read_eval]');
-        expect(plan.EnforcementDDL).toContain('RETURNS @out TABLE ([fn_rls_result] BIT NOT NULL)');
-        expect(plan.EnforcementDDL).toContain('DECLARE @__mj_rls_eval_roles NVARCHAR(4000)');
-        expect(plan.EnforcementDDL).toContain('INSERT INTO @out ([fn_rls_result]) VALUES (1);');
-        expect(plan.EnforcementDDL).toContain('EXISTS (SELECT 1 FROM [__mj].[fn_rls_Conversation_read_eval](@ExternalID, @UserID))');
-
-        // Outer wrapper stays small and retains inline bypass, denied-role, and exempt-role short-circuits
-        const wrapperMatch = plan.EnforcementDDL.match(
-            /CREATE OR ALTER FUNCTION \[__mj\]\.\[fn_rls_Conversation_read\]\([\s\S]*?\n\);/
-        );
-        expect(wrapperMatch).not.toBeNull();
-        expect(wrapperMatch![0].length).toBeLessThan(2500);
-        expect(wrapperMatch![0]).toContain("IS_MEMBER(N'mj_rls_bypass') = 1");
-        expect(wrapperMatch![0]).toContain('/* Denied Role(s):');
-        expect(wrapperMatch![0]).toContain('(exempt — no filter)');
-
-        // Create (< threshold): stays inline without an _eval MSTVF, and drops any stale _eval
-        expect(plan.EnforcementDDL).not.toContain('CREATE OR ALTER FUNCTION [__mj].[fn_rls_Conversation_create_eval]');
-        expect(plan.EnforcementDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_create_eval];');
-
-        // Integrity digest always covers the fixed 8-name list matching IntrospectLiveEnforcement
-        expect(plan.EnforcementDDL).toContain(
-            "o.name IN (N'fn_rls_Conversation_read', N'fn_rls_Conversation_create', N'fn_rls_Conversation_update', N'fn_rls_Conversation_delete', N'fn_rls_Conversation_read_eval', N'fn_rls_Conversation_create_eval', N'fn_rls_Conversation_update_eval', N'fn_rls_Conversation_delete_eval')"
-        );
-
-        // Drop DDL cleans up both base and _eval functions
-        const dropDDL = driver.GenerateDropEnforcement(convEntity);
-        expect(dropDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_read_eval];');
-        expect(dropDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_delete_eval];');
-    });
-
-    it('drops stale inactive outer and _eval functions on Native -> View transition and keeps digest name list aligned with live introspection', async () => {
-        const perms = [
-            new EntityPermissionInfo({
-                EntityID: CONV_ID,
-                RoleID: ROLE_UI,
-                CanRead: true,
-                ReadRLSFilterID: FILTER_VIEW_ID,
-                CanCreate: true,
-                CreateRLSFilterID: FILTER_OWN_ID,
-                CanUpdate: true,
-                UpdateRLSFilterID: FILTER_OWN_ID,
-                CanDelete: true,
-                DeleteRLSFilterID: FILTER_OWN_ID,
-            }),
-        ];
-        const plan = GenerateEntityRLSEnforcementPlan(
-            driver,
-            convEntity,
-            perms,
-            new Map([
-                [FILTER_VIEW_ID, viewFilter],
-                [FILTER_OWN_ID, ownFilter],
-            ]),
-            catalog,
-            { Mode: 'sensitive' },
-            { BaseViewSelectSQL: 'SELECT c.*, u.Email AS [User] FROM [__mj].[Conversation] c LEFT JOIN [__mj].[User] u ON u.ID = c.UserID' }
-        );
-
-        expect(plan.EffectiveLayer).toBe('View');
-        expect(plan.NativeOperations).toEqual(['Create', 'Update', 'Delete']);
-        // Inactive Read op's outer TVF and `_eval` MSTVF are both dropped so no stale function can drift the digest
-        expect(plan.EnforcementDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_read];');
-        expect(plan.EnforcementDDL).toContain('DROP FUNCTION IF EXISTS [__mj].[fn_rls_Conversation_read_eval];');
-        expect(plan.EnforcementDDL).toContain(
-            "o.name IN (N'fn_rls_Conversation_read', N'fn_rls_Conversation_create', N'fn_rls_Conversation_update', N'fn_rls_Conversation_delete', N'fn_rls_Conversation_read_eval', N'fn_rls_Conversation_create_eval', N'fn_rls_Conversation_update_eval', N'fn_rls_Conversation_delete_eval')"
-        );
-
-        // Verify IntrospectLiveRLSEnforcementStateWithRunner queries the exact same 8 suffix names
-        let capturedDigestSQL = '';
-        await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(async <T extends Record<string, unknown>>(sqlText: string): Promise<T[]> => {
-            if (sqlText.includes('MJ_RLS_IntegrityDigest')) {
-                capturedDigestSQL = sqlText;
-            }
-            return [] as T[];
-        });
-        for (const suffix of ['read', 'create', 'update', 'delete', 'read_eval', 'create_eval', 'update_eval', 'delete_eval']) {
-            expect(capturedDigestSQL).toContain(`+ N'_${suffix}'`);
-        }
-    });
-
-    it('covers compile-barrier security branches: no-bypass mode, grouped multi-role + distinct filters, and IS-A parent joins', () => {
-        const ROLE_SECOND = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-        const ROLE_THIRD = '77777777-7777-4777-8777-777777777777';
-        const parentId = '33333333-3333-4333-8333-333333333333';
-        const childId = '44444444-4444-4444-8444-444444444444';
-        const parentEntity = makeEntity({
-            ID: parentId,
-            Name: 'MJ: Base Items',
-            SchemaName: '__mj',
-            BaseTable: 'BaseItem',
-            BaseView: 'vwBaseItems',
-            Fields: [
-                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
-                { Name: 'OwnerUserID', SQLFullType: 'UNIQUEIDENTIFIER' },
-            ],
-        });
-        const childEntity = makeEntity({
-            ID: childId,
-            Name: 'MJ: Child Items',
-            SchemaName: '__mj',
-            BaseTable: 'ChildItem',
-            BaseView: 'vwChildItems',
-            Fields: [
-                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
-                { Name: 'Code', SQLFullType: 'NVARCHAR(255)', Type: 'nvarchar' },
-            ],
-        });
-        Object.defineProperty(childEntity, 'ParentID', { value: parentId, configurable: true });
-        Object.defineProperty(childEntity, 'ParentEntityInfo', { value: parentEntity, configurable: true });
-        const isaCatalog = BuildRLSFilterCatalogFromMetadata([parentEntity, childEntity]);
-
-        const repeatCount = Math.ceil(SQLSERVER_RLS_COMPILE_BARRIER_THRESHOLD_CHARS / 20) + 20;
-        const largeBranches = Array.from({ length: repeatCount }, (_, i) => `Code = 'b_${i}'`).join(' OR ');
-        const largeSharedFilterId = 'f1111111-1111-4111-8111-111111111111';
-        const secondFilterId = 'f2222222-2222-4222-8222-222222222222';
-        const largeSharedFilter = new RowLevelSecurityFilterInfo({
-            ID: largeSharedFilterId,
-            Name: 'Large IS-A Filter',
-            FilterText: `(OwnerUserID = '{{UserID}}' OR ${largeBranches})`,
-        });
-        const secondFilter = new RowLevelSecurityFilterInfo({
-            ID: secondFilterId,
-            Name: 'Owner Only Filter',
-            FilterText: `OwnerUserID = '{{UserID}}'`,
-        });
-
-        const perms = [
-            new EntityPermissionInfo({ EntityID: childId, RoleID: ROLE_UI, Type: 'Allow', CanRead: true, ReadRLSFilterID: largeSharedFilterId }),
-            new EntityPermissionInfo({ EntityID: childId, RoleID: ROLE_SECOND, Type: 'Allow', CanRead: true, ReadRLSFilterID: largeSharedFilterId }),
-            new EntityPermissionInfo({ EntityID: childId, RoleID: ROLE_THIRD, Type: 'Allow', CanRead: true, ReadRLSFilterID: secondFilterId }),
-        ];
-
-        const rules = CompileRLSEntityEnforcementRules(
-            childEntity,
-            perms,
-            new Map([
-                [largeSharedFilterId, largeSharedFilter],
-                [secondFilterId, secondFilter],
-            ]),
-            isaCatalog,
-            'sqlserver'
-        );
-        const ddl = driver.GenerateNativeEnforcement(childEntity, rules, { BypassRoleName: '', NativeOperations: ['Read'] });
-
-        // No bypass role -> outer wrapper omits IS_MEMBER and starts directly with userPresent check
-        const wrapperMatch = ddl.match(/CREATE OR ALTER FUNCTION \[__mj\]\.\[fn_rls_ChildItem_read\]\([\s\S]*?\n\);/);
-        expect(wrapperMatch).not.toBeNull();
-        expect(wrapperMatch![0]).not.toContain('IS_MEMBER(');
-        expect(wrapperMatch![0]).toContain("SESSION_CONTEXT(N'mj.user_id')");
-        expect(wrapperMatch![0]).toContain('EXISTS (SELECT 1 FROM [__mj].[fn_rls_ChildItem_read_eval](@Code, @ID))');
-
-        // Grouped roles share one IF (CHARINDEX(...) OR CHARINDEX(...)) block; distinct filter gets a second IF block
-        const evalMatch = ddl.match(/CREATE OR ALTER FUNCTION \[__mj\]\.\[fn_rls_ChildItem_read_eval\]\([\s\S]*?\nEND;/);
-        expect(evalMatch).not.toBeNull();
-        expect(evalMatch![0]).toContain(
-            `IF (CHARINDEX(N',${ROLE_UI},', @__mj_rls_eval_roles) > 0 OR CHARINDEX(N',${ROLE_SECOND},', @__mj_rls_eval_roles) > 0)`
-        );
-        expect(evalMatch![0]).toContain(`IF CHARINDEX(N',${ROLE_THIRD},', @__mj_rls_eval_roles) > 0`);
-
-        // IS-A parent join is preserved cleanly inside `_eval` MSTVF
-        expect(evalMatch![0]).toContain('SELECT 1\n            FROM (SELECT 1 AS [_rls_seed]) AS [_seed]\n            LEFT JOIN [__mj].[BaseItem] AS [_isa_0] ON [_isa_0].[ID] = @ID');
-        expect(evalMatch![0]).toContain('[_isa_0].[OwnerUserID]');
+        // Pillar 2: reads materialized UserEffectivePrincipal table directly — NO MSTVF rewrite
+        expect(plan.EnforcementDDL).toContain('[__mj].[UserEffectivePrincipal]');
+        expect(plan.EnforcementDDL).not.toContain('fn_mj_rls_user_effective_principals');
+        // Pillar 3: depth-1 subquery WHERE clause carries IS_MEMBER bypass + NOT(ExemptRole) startup guard
+        expect(plan.EnforcementDDL).toContain("WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (");
+        expect(plan.EnforcementDDL).toContain(ROLE_ADMIN.toLowerCase());
     });
 });
