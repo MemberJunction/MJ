@@ -13,8 +13,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseEntity, BaseEntityEvent, RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
-import { BuildTaskGraphParentInputPayload } from '../TaskGraphService';
+import { BuildTaskGraphParentInputPayload, TaskGraphService } from '../TaskGraphService';
 import { IdleGraphBackoff } from '../idle-graph-backoff';
+import { RegisterTaskGraphKick } from '../task-graph-kick';
 import type { TaskAgentRunner } from '../types';
 
 const TEST_USER = { ID: '00000000-0000-4000-8000-000000000001', Name: 'Tester', IsActive: true } as UserInfo;
@@ -26,7 +27,7 @@ const T0 = new Date('2026-12-08T12:00:00Z').getTime();
 type MutableTask = Record<string, unknown> & { ID: string; Status: string; __mj_UpdatedAt: Date };
 
 function makeChild(id: string, status: string, extra: Record<string, unknown> = {}): MutableTask {
-    return {
+    const row: MutableTask = {
         ID: id,
         ParentID: GRAPH_ID,
         TypeID: WORKFLOW_TYPE_ID,
@@ -49,6 +50,9 @@ function makeChild(id: string, status: string, extra: Record<string, unknown> = 
         Load: vi.fn().mockResolvedValue(true),
         ...extra,
     };
+    // A BaseEntity's GetAll(): its field values, without the methods.
+    row.GetAll = () => Object.fromEntries(Object.entries(row).filter(([, v]) => typeof v !== 'function'));
+    return row;
 }
 
 /** One workflow graph whose only live step is running on ANOTHER instance — nothing for this one to do. */
@@ -144,8 +148,17 @@ function buildHarness(options: { maxConcurrent?: number; idleMaxBackoffSeconds?:
         vi.setSystemTime(Date.now() + POLL_MS);
         await internals.pollOnce();
     };
-    return { dispatcher, children, parent, tick, childReads: () => childReads, pollOnce: () => internals.pollOnce() };
+    return { dispatcher, children, parent, rv, tick, childReads: () => childReads, pollOnce: () => internals.pollOnce() };
 }
+
+/** The dispatcher's private parts these tests reach into. */
+type DispatcherInternals = {
+    idleGraphs: IdleGraphBackoff;
+    claims: Record<string, ReturnType<typeof vi.fn>>;
+    governance: { HasPendingPausePersistence(id: string): boolean; FlushPendingPausePersistence(...args: unknown[]): Promise<unknown> };
+    reconcileOnce(): Promise<void>;
+    announceReclaims(...args: unknown[]): Promise<void>;
+};
 
 describe('TaskGraphDispatcher — idle graphs are not reloaded on every poll', () => {
     beforeEach(() => {
@@ -233,6 +246,145 @@ describe('TaskGraphDispatcher — idle graphs are not reloaded on every poll', (
     });
 });
 
+describe('TaskGraphDispatcher — a resting graph is never slept through real work (PR #7440 review)', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(T0);
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it('a wake that lands while a pass is in flight is not overwritten by that pass', async () => {
+        const h = buildHarness();
+        const internals = h.dispatcher as unknown as DispatcherInternals;
+        await h.tick(); // first observation
+        // The next pass loads the graph; while it is still running, a step of it finishes here.
+        const realRunView = h.rv.RunView.getMockImplementation()!;
+        h.rv.RunView.mockImplementationOnce(async (params: RunViewParams) => {
+            const result = await realRunView(params);
+            internals.idleGraphs.Wake(GRAPH_ID);
+            return result;
+        });
+        await h.tick();
+        const before = h.childReads();
+        await h.tick(); // the poll right after the wake must read the graph
+        expect(h.childReads()).toBe(before + 1);
+    });
+
+    it('a claim heartbeat (ClaimExpiresAt and __mj_UpdatedAt only) does not reset the rest', async () => {
+        const h = buildHarness();
+        for (let i = 0; i < 12; i++) {
+            // Worst case: the running step's owner heartbeats before every poll.
+            h.children[1].ClaimExpiresAt = new Date(Date.now() + 120_000);
+            h.children[1].__mj_UpdatedAt = new Date(Date.now());
+            await h.tick();
+        }
+        expect(h.childReads()).toBeLessThanOrEqual(5);
+    });
+
+    it('keeps reading a graph whose scheduled retry is past due but was not claimed (app clock ahead of the DB)', async () => {
+        const due = new Date(T0 + 30_000);
+        const h = buildHarness({
+            children: [makeChild('C1', 'Complete'), makeChild('C2', 'In Progress'), makeChild('C3', 'Pending', { NextAttemptAt: due, AgentID: null, ActionID: 'act-1' })],
+        });
+        // TryClaim is refused (the harness default) — the database clock says the retry is not due yet.
+        for (let i = 0; i < 7; i++) await h.tick(); // to +35s
+        const before = h.childReads();
+        for (let i = 0; i < 5; i++) await h.tick(); // +40s..+60s
+        expect(h.childReads()).toBe(before + 5);
+    });
+
+    it('keeps reading a graph whose governance pause checkpoint is not yet persisted', async () => {
+        const h = buildHarness();
+        const internals = h.dispatcher as unknown as DispatcherInternals;
+        vi.spyOn(internals.governance, 'HasPendingPausePersistence').mockReturnValue(true);
+        vi.spyOn(internals.governance, 'FlushPendingPausePersistence').mockResolvedValue({});
+        for (let i = 0; i < 6; i++) await h.tick();
+        expect(h.childReads()).toBe(6);
+    });
+
+    it('wakes resting graphs when reconciliation releases an expired claim', async () => {
+        const h = buildHarness();
+        const internals = h.dispatcher as unknown as DispatcherInternals;
+        for (let i = 0; i < 6; i++) await h.tick();
+        const before = h.childReads();
+        await h.tick();
+        expect(h.childReads()).toBe(before); // resting
+        internals.claims.ReleaseExpiredClaims = vi.fn().mockResolvedValue([{ TaskID: 'C2', ParentID: GRAPH_ID }]);
+        internals.claims.FindOrphanedInProgress = vi.fn().mockResolvedValue([]);
+        vi.spyOn(internals, 'announceReclaims').mockResolvedValue(undefined);
+        await internals.reconcileOnce();
+        await h.pollOnce(); // same instant: only a wake explains a read
+        expect(h.childReads()).toBe(before + 1);
+    });
+});
+
+describe('TaskGraphService — control verbs that write by stored procedure kick the dispatchers', () => {
+    type ServiceInternals = {
+        ensureTaskType(): Promise<string>;
+        cancelOpenRequests(): Promise<void>;
+        cancelWithDepth(): Promise<{ Success: boolean }>;
+        loadWorkflowParent(): Promise<{ inputPayload: string | null; typeID: string } | null>;
+        writeDebugFields(id: string, context: unknown, build: () => { Fields: readonly unknown[]; Next: unknown }): Promise<{ Success: boolean }>;
+        debugWrites: Record<string, ReturnType<typeof vi.fn>>;
+    };
+    const context = {
+        Provider: { GetEntityObject: vi.fn(async () => ({ Load: vi.fn().mockResolvedValue(true), UserID: null })) },
+        ContextUser: TEST_USER,
+    } as unknown as Parameters<TaskGraphService['SkipTask']>[1];
+
+    let kick: ReturnType<typeof vi.fn>;
+    let unregister: () => void;
+    let service: TaskGraphService;
+    let internals: ServiceInternals;
+    beforeEach(() => {
+        kick = vi.fn();
+        unregister = RegisterTaskGraphKick(kick);
+        service = new TaskGraphService();
+        internals = service as unknown as ServiceInternals;
+        internals.ensureTaskType = vi.fn().mockResolvedValue(WORKFLOW_TYPE_ID);
+        internals.cancelOpenRequests = vi.fn().mockResolvedValue(undefined);
+        internals.loadWorkflowParent = vi.fn().mockResolvedValue({ inputPayload: null, typeID: WORKFLOW_TYPE_ID });
+        internals.debugWrites = {
+            TrySkipPending: vi.fn().mockResolvedValue(true),
+            TryForceComplete: vi.fn().mockResolvedValue(true),
+            TryUpdateInputPayload: vi.fn().mockResolvedValue(true),
+            TryWriteDebugFields: vi.fn().mockResolvedValue(true),
+        };
+    });
+    afterEach(() => {
+        unregister();
+        vi.restoreAllMocks();
+    });
+
+    it('SkipTask, ForceCompleteTask and UpdateTaskInput kick on success', async () => {
+        expect((await service.SkipTask('C1', context)).Success).toBe(true);
+        expect((await service.ForceCompleteTask('C1', { done: true }, context)).Success).toBe(true);
+        expect((await service.UpdateTaskInput('C1', { brief: 'x' }, context)).Success).toBe(true);
+        expect(kick).toHaveBeenCalledTimes(3);
+    });
+
+    it('a debug-state write (pause, resume, step, breakpoints, edge override) kicks on success', async () => {
+        const result = await internals.writeDebugFields(GRAPH_ID, context, () => ({ Fields: [], Next: {} }));
+        expect(result.Success).toBe(true);
+        expect(kick).toHaveBeenCalledTimes(1);
+    });
+
+    it('Cancel kicks on success', async () => {
+        internals.cancelWithDepth = vi.fn().mockResolvedValue({ Success: true, Cancelled: true, UncancelledTaskNames: [] });
+        await service.Cancel(GRAPH_ID, context);
+        expect(kick).toHaveBeenCalledTimes(1);
+    });
+
+    it('a refused write does not kick', async () => {
+        internals.debugWrites.TrySkipPending = vi.fn().mockResolvedValue(false);
+        expect((await service.SkipTask('C1', context)).Success).toBe(false);
+        expect(kick).not.toHaveBeenCalled();
+    });
+});
+
 describe('IdleGraphBackoff', () => {
     const G = 'AAAAAAAA-0000-4000-8000-000000000001';
     const idle = { Fingerprint: 'f1', CanRest: true, NextDueAt: null };
@@ -287,6 +439,20 @@ describe('IdleGraphBackoff', () => {
         const b = new IdleGraphBackoff(5_000, 5_000);
         b.Observe(G, idle, 0);
         b.Observe(G, idle, 5_000);
+        expect(b.IsResting(G, 5_001)).toBe(false);
+    });
+
+    it('a zero poll interval never rests and never produces NaN, however long the streak', () => {
+        const b = new IdleGraphBackoff(0, 60_000);
+        for (let i = 0; i < 1_100; i++) b.Observe(G, idle, i);
+        expect(b.RestUntil(G)).toBe(0);
+    });
+
+    it('a woken graph needs two fresh identical observations before it rests again', () => {
+        const b = new IdleGraphBackoff(5_000, 60_000);
+        b.Observe(G, idle, 0);
+        b.Wake(G);
+        b.Observe(G, idle, 5_000); // may be a snapshot taken before the wake
         expect(b.IsResting(G, 5_001)).toBe(false);
     });
 

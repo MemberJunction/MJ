@@ -56,8 +56,9 @@ export class IdleGraphBackoff {
         }
     }
 
+    /** Off when the cap does not exceed the poll interval, and with a zero poll interval (no doubling base). */
     private get enabled(): boolean {
-        return this.maxBackoffMs > this.pollIntervalMs;
+        return this.pollIntervalMs > 0 && this.maxBackoffMs > this.pollIntervalMs;
     }
 
     /** Whether a poll at `now` should skip the graph. */
@@ -85,10 +86,13 @@ export class IdleGraphBackoff {
         this.graphs.Set(graphID, { Fingerprint: observation.Fingerprint, Streak: streak, RestUntil: restUntil });
     }
 
-    /** Ends the graph's rest and its streak, so the next poll reads it. */
+    /**
+     * Ends the graph's rest and its streak, so the next poll reads it. The fingerprint is dropped too:
+     * a pass already in flight may have loaded the graph before the change that caused this wake, and
+     * its observation must not count as "unchanged" and put the graph straight back to rest.
+     */
     public Wake(graphID: string): void {
-        const entry = this.graphs.Get(graphID);
-        if (entry) this.graphs.Set(graphID, { ...entry, Streak: 0, RestUntil: 0 });
+        if (this.graphs.Get(graphID)) this.graphs.Set(graphID, { Fingerprint: '', Streak: 0, RestUntil: 0 });
     }
 
     /** {@link Wake} for every graph. */

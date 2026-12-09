@@ -1295,7 +1295,11 @@ export class TaskGraphService {
      * graph stays active, so retrying is meaningful rather than cosmetic.
      */
     public async Cancel(parentTaskID: string, context: TaskGraphSubmitContext): Promise<TaskGraphCancelResult> {
-        return this.cancelWithDepth(parentTaskID, context, 0, new Set());
+        const result = await this.cancelWithDepth(parentTaskID, context, 0, new Set());
+        // The cancel writes by stored procedure, which raises no entity event: kick so a dispatcher
+        // resting this graph reads it now instead of when its idle back-off ends.
+        if (result.Success) KickTaskGraphDispatchers();
+        return result;
     }
 
     /**
@@ -1726,6 +1730,9 @@ export class TaskGraphService {
             context.Provider, parentTaskID, Fields, parent.typeID, context.ContextUser,
         );
         if (!ok) return this.controlResult(false, undefined, 'The debug state could not be written; see the server log.');
+        // Written by stored procedure (no entity event): kick so pause, resume, step, breakpoints and
+        // edge overrides take effect on the next pass, not when the graph's idle back-off ends.
+        KickTaskGraphDispatchers();
         return this.controlResult(true, Next);
     }
 
@@ -1931,6 +1938,7 @@ export class TaskGraphService {
             return { Success: false, ErrorMessage: 'Only a step that has not started can be skipped.' };
         }
         await this.cancelOpenRequests([taskID], context);
+        KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
         return { Success: true };
     }
 
@@ -1962,6 +1970,7 @@ export class TaskGraphService {
                 ErrorMessage: 'The step is running with a live claim, or already finished. Cancel it or wait for the claim to lapse.',
             };
         }
+        KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
         return { Success: true };
     }
 
@@ -1993,6 +2002,7 @@ export class TaskGraphService {
                     ErrorMessage: 'Only a workflow step that has not started can have its input edited.',
                 };
             }
+            KickTaskGraphDispatchers(); // stored-procedure write: see writeDebugFields
             return { Success: true };
         } catch (e) {
             return { Success: false, ErrorMessage: e instanceof Error ? e.message : String(e) };

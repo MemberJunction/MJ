@@ -1205,6 +1205,9 @@ export class TaskGraphDispatcher implements IShutdownable {
         try {
             provider = await this.providerFactory.CreateProvider();
             const released = await this.claims.ReleaseExpiredClaims(provider, this.contextUser);
+            // A released claim makes its step claimable again with no event in this process. The
+            // release reports which tasks, not reliably which graphs, so every resting graph is read.
+            if (released.length > 0) this.idleGraphs.WakeAll();
             const orphaned = await this.claims.FindOrphanedInProgress(provider, this.contextUser);
             if (released.length > 0 || orphaned.length > 0) {
                 LogStatus(
@@ -1673,6 +1676,12 @@ export class TaskGraphDispatcher implements IShutdownable {
      * not get to claim everything eligible (no capacity, or claims could not be written). A graph with
      * claimable work only waits for capacity, and capacity frees without any row of it changing, so a
      * graph must never rest on such a pass.
+     *
+     * A graph also never rests while something the next pass must retry would change no row: a pause
+     * checkpoint not yet persisted, or a scheduled retry whose moment has passed on this clock but was
+     * not claimed (the claim procedure decides on the DATABASE clock, which may be behind this one).
+     * A graph that is settling cannot rest either, but it never gets here: every settlement-retry path
+     * leaves it out of the live graphs.
      */
     private observeIdleGraphs(graphs: readonly GraphState[], claimStats: ReadonlyMap<string, unknown> | null): void {
         const now = Date.now();
@@ -1681,7 +1690,8 @@ export class TaskGraphDispatcher implements IShutdownable {
             const canRest = claimStats !== null
                 && claimStats.has(graphID)
                 && this.reachedWaitingStepsOf(graph).length === 0
-                && !this.retryingSettlement.has(graphID);
+                && !this.governance.HasPendingPausePersistence(graphID)
+                && !this.hasUnclaimedDueRetry(graph, now);
             this.idleGraphs.Observe(graphID, {
                 Fingerprint: this.fingerprintGraph(graph),
                 CanRest: canRest,
@@ -1691,10 +1701,13 @@ export class TaskGraphDispatcher implements IShutdownable {
     }
 
     /**
-     * A digest of every row a pass read for the graph: the parent, each child's identity, status,
-     * claim, retry moment and last write, and the edges. Any write — by this dispatcher, another
-     * instance, a person — moves `__mj_UpdatedAt` or `Status`, so an unchanged digest means an
-     * untouched graph. A claim's heartbeat may move it too, which only costs a read.
+     * A digest of every row a pass read for the graph: the parent's status and last write, every field
+     * of every child, and the edges. Any write by this dispatcher, another instance or a person changes
+     * one of these, so an unchanged digest means an untouched graph.
+     *
+     * Two child fields are left out on purpose. A claim heartbeat (`spTaskGraphHeartbeat`) writes only
+     * `ClaimExpiresAt`, and the update trigger then moves `__mj_UpdatedAt`; with either in the digest,
+     * every heartbeat of a step running for an hour restarted the rest from the beginning.
      */
     private fingerprintGraph(graph: GraphState): string {
         const time = (d: Date | string | null | undefined): number => (d ? new Date(d).getTime() : 0);
@@ -1702,13 +1715,22 @@ export class TaskGraphDispatcher implements IShutdownable {
         hash.update(`${graph.parent?.Status ?? ''}|${time(graph.parent?.__mj_UpdatedAt)}\n`);
         const children = [...graph.entityById.values()].sort((a, b) => a.ID.localeCompare(b.ID));
         for (const t of children) {
-            hash.update(`${t.ID.toUpperCase()}|${t.Status}|${t.ClaimedBy ?? ''}|${time(t.NextAttemptAt)}|${time(t.__mj_UpdatedAt)}\n`);
+            const { ClaimExpiresAt: _heartbeat, __mj_UpdatedAt: _touched, ...fields } = t.GetAll();
+            hash.update(`${JSON.stringify(fields)}\n`);
         }
         const edges = [...graph.rawDependencies].sort((a, b) => a.ID.localeCompare(b.ID));
         for (const d of edges) {
             hash.update(`${d.ID.toUpperCase()}|${time(d.__mj_UpdatedAt)}\n`);
         }
         return hash.digest('hex');
+    }
+
+    /** Whether a Pending, unclaimed step has a scheduled retry whose moment has passed on this clock. */
+    private hasUnclaimedDueRetry(graph: GraphState, now: number): boolean {
+        for (const t of graph.entityById.values()) {
+            if (t.Status === 'Pending' && !t.ClaimedBy && t.NextAttemptAt && new Date(t.NextAttemptAt).getTime() <= now) return true;
+        }
+        return false;
     }
 
     /** The earliest future `NextAttemptAt` of the graph's Pending steps (epoch ms), or null. */
