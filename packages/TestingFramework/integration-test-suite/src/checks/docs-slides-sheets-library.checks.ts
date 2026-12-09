@@ -3994,47 +3994,45 @@ async function checkDslc14ChildDelegateCountOracleAndStoredQueries(ctx: Integrat
             anchoredConv.AnchorType = 'Record';
             anchoredConv.LinkedEntityID = userEntity.ID;
             anchoredConv.LinkedRecordID = ctx.User.ID;
-            if (await anchoredConv.Save()) {
-                try {
-                    const granteeRq = new RunQuery(granteeProvider);
-                    const b3CompleteRes = await granteeRq.RunQuery(
-                        {
-                            QueryName: 'GetConversationComplete',
-                            CategoryPath: 'MJ/Conversations',
-                            Parameters: { ConversationID: anchoredConv.ID },
-                        },
-                        granteeProvider.CurrentUser,
-                    );
-                    Assert(
-                        b3CompleteRes.Success,
-                        `Grantee GetConversationComplete failed unexpectedly: ${b3CompleteRes.ErrorMessage}`,
-                    );
-                    AssertEqual(
-                        b3CompleteRes.Results.length,
-                        0,
-                        'Grantee calling GetConversationComplete on an unreadable non-artifact anchored conversation must return 0 rows (B3)',
-                    );
+            Assert(
+                await anchoredConv.Save(),
+                `Failed to create anchored conversation for B3 check: ${anchoredConv.LatestResult?.CompleteMessage ?? ''}`,
+            );
+            try {
+                const granteeRq = new RunQuery(granteeProvider);
+                const b3CompleteRes = await granteeRq.RunQuery(
+                    {
+                        QueryName: 'GetConversationComplete',
+                        CategoryPath: 'MJ/Conversations',
+                        Parameters: { ConversationID: anchoredConv.ID },
+                    },
+                    granteeProvider.CurrentUser,
+                );
+                const b3CompleteRefused =
+                    !b3CompleteRes.Success &&
+                    /does not exist or you do not have permission to run it/i.test(b3CompleteRes.ErrorMessage ?? '');
+                Assert(
+                    b3CompleteRefused || (b3CompleteRes.Success && b3CompleteRes.Results.length === 0),
+                    `Grantee GetConversationComplete must either be refused fail-closed or return 0 rows (B3); got Success=${b3CompleteRes.Success}, rows=${b3CompleteRes.Results.length}, err=${b3CompleteRes.ErrorMessage ?? ''}`,
+                );
 
-                    const b3ForAgentRes = await granteeRq.RunQuery(
-                        {
-                            QueryName: 'GetConversationArtifactsForAgent',
-                            CategoryPath: 'MJ/Conversations',
-                            Parameters: { ConversationID: anchoredConv.ID },
-                        },
-                        granteeProvider.CurrentUser,
-                    );
-                    Assert(
-                        b3ForAgentRes.Success,
-                        `Grantee GetConversationArtifactsForAgent failed unexpectedly: ${b3ForAgentRes.ErrorMessage}`,
-                    );
-                    AssertEqual(
-                        b3ForAgentRes.Results.length,
-                        0,
-                        'Grantee calling GetConversationArtifactsForAgent on an unreadable non-artifact anchored conversation must return 0 rows (N1/B3)',
-                    );
-                } finally {
-                    await anchoredConv.Delete();
-                }
+                const b3ForAgentRes = await granteeRq.RunQuery(
+                    {
+                        QueryName: 'GetConversationArtifactsForAgent',
+                        CategoryPath: 'MJ/Conversations',
+                        Parameters: { ConversationID: anchoredConv.ID },
+                    },
+                    granteeProvider.CurrentUser,
+                );
+                const b3ForAgentRefused =
+                    !b3ForAgentRes.Success &&
+                    /does not exist or you do not have permission to run it/i.test(b3ForAgentRes.ErrorMessage ?? '');
+                Assert(
+                    b3ForAgentRefused || (b3ForAgentRes.Success && b3ForAgentRes.Results.length === 0),
+                    `Grantee GetConversationArtifactsForAgent must either be refused fail-closed or return 0 rows (N1/B3); got Success=${b3ForAgentRes.Success}, rows=${b3ForAgentRes.Results.length}, err=${b3ForAgentRes.ErrorMessage ?? ''}`,
+                );
+            } finally {
+                await anchoredConv.Delete();
             }
         }
     } finally {
