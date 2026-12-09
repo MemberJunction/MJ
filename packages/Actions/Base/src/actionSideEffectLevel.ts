@@ -36,10 +36,11 @@ const READ_INTEGRATION_VERBS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Extended view of `MJActionEntity_IActionConfiguration` carrying the optional `sideEffectLevel`
- * field ahead of CodeGen regeneration.
+ * Permissive structural view of `MJActionEntity_IActionConfiguration` allowing untrusted string
+ * values for `sideEffectLevel` so {@link ResolveActionSideEffectLevel} can validate them fail-closed.
  */
-export interface ActionSideEffectConfigObject extends Partial<MJActionEntity_IActionConfiguration> {
+export interface ActionSideEffectConfigObject
+    extends Omit<Partial<MJActionEntity_IActionConfiguration>, 'sideEffectLevel'> {
     sideEffectLevel?: ActionSideEffectLevel | string; // case-violation-ok-legacy-back-compat: mirrors persisted MJ: Actions.Config JSON key
 }
 

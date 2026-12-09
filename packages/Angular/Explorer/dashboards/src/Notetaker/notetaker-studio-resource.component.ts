@@ -14,9 +14,9 @@ import type {
     RealtimeRunProposedActionEvent,
 } from '@memberjunction/ai-core-plus';
 import { CompositeKey } from '@memberjunction/core';
-import { ResourceData } from '@memberjunction/core-entities';
+import { InstanceConfigEngine, ResourceData } from '@memberjunction/core-entities';
 import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { ApplicationManager } from '@memberjunction/ng-base-application';
+import { ApplicationManager, NOTETAKER_ENABLED_CONFIG_KEY } from '@memberjunction/ng-base-application';
 import {
     NotetakerArtifactOpenRequestedEventArgs,
     NotetakerSessionSelectedEventArgs,
@@ -79,6 +79,9 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
     /** Currently selected session ID bound downward to `<mj-notetaker-studio>` and synced with `?sessionId=`. */
     public SelectedSessionID: string | null = null;
 
+    /** False when `Notetaker.Enabled` is explicitly set to `false` in `MJ: Instance Configurations`. */
+    public IsNotetakerEnabledByOrg = true;
+
     /** Proposed action awaiting explicit human confirmation in the confirmation dialog. */
     public PendingProposedAction: RealtimeRunProposedActionEvent | null = null;
 
@@ -104,8 +107,35 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
 
     public override ngOnInit(): void {
         super.ngOnInit();
+        this.IsNotetakerEnabledByOrg = this.resolveNotetakerEnabledByOrg();
         const params = this.GetQueryParams();
         this.SelectedSessionID = params['sessionId']?.trim() || null;
+    }
+
+    /** Re-evaluates the org-level `Notetaker.Enabled` switch from `InstanceConfigEngine`. */
+    public RefreshOrgEnabledState(): boolean {
+        this.IsNotetakerEnabledByOrg = this.resolveNotetakerEnabledByOrg();
+        this.cdr.markForCheck();
+        return this.IsNotetakerEnabledByOrg;
+    }
+
+    private resolveNotetakerEnabledByOrg(): boolean {
+        try {
+            const provider = this.ProviderToUse;
+            const engine =
+                provider && typeof InstanceConfigEngine.GetProviderInstance === 'function'
+                    ? (InstanceConfigEngine.GetProviderInstance<InstanceConfigEngine>(
+                          provider,
+                          InstanceConfigEngine,
+                      ) as InstanceConfigEngine)
+                    : InstanceConfigEngine.Instance;
+            if (!engine || typeof engine.GetBoolean !== 'function') {
+                return true;
+            }
+            return engine.GetBoolean(NOTETAKER_ENABLED_CONFIG_KEY, true);
+        } catch {
+            return true;
+        }
     }
 
     public ngAfterViewInit(): void {

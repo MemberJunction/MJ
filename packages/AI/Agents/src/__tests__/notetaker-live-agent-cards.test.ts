@@ -221,6 +221,7 @@ describe('LoadNotetakerSessionCardContext & AttachNotetakerLiveAgentSession', ()
             ID: NOTETAKER_SESSION_ID,
             OwnerUserID: OWNER_ID,
             Status: 'Recording',
+            LiveAgentSessionID: null as string | null,
             ConfigurationJSON: JSON.stringify({ existingKey: true }),
             Load: vi.fn(async () => true),
             Save: vi.fn(async () => true),
@@ -254,7 +255,11 @@ describe('LoadNotetakerSessionCardContext & AttachNotetakerLiveAgentSession', ()
             LiveAgentSessionID: LIVE_AGENT_SESSION_ID,
             Attached: true,
         });
-        expect(ReadAttachedLiveAgentSessionId(ntSession as never)).toBe(LIVE_AGENT_SESSION_ID);
+        expect(ntSession.LiveAgentSessionID).toBe(LIVE_AGENT_SESSION_ID);
+        expect(ReadAttachedLiveAgentSessionId(ntSession)).toBe(LIVE_AGENT_SESSION_ID);
+        expect(ReadAttachedLiveAgentSessionId({ LiveAgentSessionID: LIVE_AGENT_SESSION_ID, ConfigurationJSON: null })).toBe(
+            LIVE_AGENT_SESSION_ID,
+        );
         expect(JSON.parse(ntSession.ConfigurationJSON)).toEqual({
             existingKey: true,
             [NOTETAKER_LIVE_AGENT_SESSION_CONFIG_KEY]: LIVE_AGENT_SESSION_ID,
@@ -296,7 +301,8 @@ describe('LoadNotetakerSessionCardContext & AttachNotetakerLiveAgentSession', ()
             TemplateID: null,
             ScratchpadMarkdown: 'Follow up on renewal discount',
             ScratchpadAnchorsJSONObject: [],
-            ConfigurationJSON: JSON.stringify({ [NOTETAKER_LIVE_AGENT_SESSION_CONFIG_KEY]: LIVE_AGENT_SESSION_ID }),
+            LiveAgentSessionID: LIVE_AGENT_SESSION_ID,
+            ConfigurationJSON: null,
             ErrorMessage: null,
             __mj_UpdatedAt: new Date(),
             Load: vi.fn(async () => true),

@@ -115,12 +115,17 @@ export async function VerifyOwnedAIAgentSession(
 }
 
 /**
- * Reads an attached `liveAgentSessionId` from `NotetakerSession.ConfigurationJSON` (non-invasive
- * Phase 3 storage, forward-compatible with Phase 4's dedicated `LiveAgentSessionID` FK column).
+ * Reads an attached `LiveAgentSessionID` from a `NotetakerSession`, preferring the dedicated
+ * `LiveAgentSessionID` FK column (Phase 4) and falling back to `ConfigurationJSON.liveAgentSessionId`
+ * for sessions created prior to Phase 4.
  */
 export function ReadAttachedLiveAgentSessionId(
-    session: Pick<MJNotetakerSessionEntity, 'ConfigurationJSON'> | null | undefined,
+    session: Partial<Pick<MJNotetakerSessionEntity, 'LiveAgentSessionID' | 'ConfigurationJSON'>> | null | undefined,
 ): string | null {
+    const columnValue = session?.LiveAgentSessionID;
+    if (typeof columnValue === 'string' && IsValidUUID(columnValue.trim())) {
+        return columnValue.trim();
+    }
     const raw = session?.ConfigurationJSON;
     if (!raw || typeof raw !== 'string') {
         return null;
@@ -138,8 +143,9 @@ export function ReadAttachedLiveAgentSessionId(
 
 /**
  * Verifies caller owns both the `MJ: Notetaker Sessions` record (in `'Recording'` or `'Paused'`
- * status) and the `MJ: AI Agent Sessions` record, then records the link on the session's
- * configuration payload so post-call note enhancement automatically pulls Live Call Agent cards.
+ * status) and the `MJ: AI Agent Sessions` record, then persists `session.LiveAgentSessionID`
+ * (under server-managed System authority) and mirrors the link on `ConfigurationJSON` so post-call
+ * note enhancement automatically pulls Live Call Agent cards.
  */
 export async function AttachNotetakerLiveAgentSession(
     input: AttachNotetakerLiveAgentSessionInput,
@@ -156,6 +162,7 @@ export async function AttachNotetakerLiveAgentSession(
     }
     const agentSession = await VerifyOwnedAIAgentSession(input.LiveAgentSessionID, contextUser, provider);
 
+    session.LiveAgentSessionID = agentSession.ID;
     const existingConfig = SafeJSONParse<Record<string, unknown>>(session.ConfigurationJSON ?? '', false);
     const nextConfig: Record<string, unknown> = IsPlainObject(existingConfig) ? { ...existingConfig } : {};
     nextConfig[NOTETAKER_LIVE_AGENT_SESSION_CONFIG_KEY] = agentSession.ID;
@@ -226,11 +233,12 @@ export async function LoadNotetakerSessionCardContext(
 
 /**
  * Resolves optional Live Call Agent card context for {@link BaseNotetaker.GenerateEnhancedNotes},
- * checking explicit `inputLiveAgentSessionId` first and falling back to an attached session ID on
- * `session.ConfigurationJSON`. Merges non-empty card context into `DomainContext.AdditionalPromptContext`.
+ * checking explicit `inputLiveAgentSessionId` first, then `session.LiveAgentSessionID`, and finally
+ * falling back to `session.ConfigurationJSON.liveAgentSessionId`. Merges non-empty card context
+ * into `DomainContext.AdditionalPromptContext`.
  */
 export async function ResolveNotetakerCardEnhancementContext(
-    session: Pick<MJNotetakerSessionEntity, 'ConfigurationJSON'>,
+    session: Partial<Pick<MJNotetakerSessionEntity, 'LiveAgentSessionID' | 'ConfigurationJSON'>>,
     inputLiveAgentSessionId: string | null | undefined,
     domainContext: NotetakerDomainContext,
     contextUser: UserInfo,
