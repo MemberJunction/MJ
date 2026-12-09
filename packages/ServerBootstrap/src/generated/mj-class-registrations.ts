@@ -1592,11 +1592,12 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (25 classes)
+// @memberjunction/content-pipeline (26 classes)
 import {
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
+    DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
@@ -3408,6 +3409,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ArchiveExtractor,
     BrowserLoginAccessDriver,
     CredentialAccessDriver,
+    DecisionTaxonomyClassifier,
     DeleteContentItemStage,
     DeleteStage,
     DeterministicMarkdownKeywordClassifier,
@@ -3479,11 +3481,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentLearningCycleProposalEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
-    MJAIAgentNoteEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
     MJAIAgentRelationshipEntityServer,
@@ -3683,11 +3685,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     VideoStudioCriticAgent,
     VideoStudioMotionEngineerAgent,
     VideoStudioPreProductionAgent,
-    VideoStudioRenderAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
     BraveWebSearchProvider,
     DuckDuckGoWebSearchProvider,
@@ -3887,11 +3889,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
-    RunRecordProcessAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RunRecordProcessAction,
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
@@ -4011,7 +4013,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1700;
+export const CLASS_REGISTRATIONS_COUNT = 1701;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
