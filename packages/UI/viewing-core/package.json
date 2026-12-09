@@ -1,0 +1,54 @@
+{
+  "name": "@memberjunction/viewing-core",
+  "version": "6.3.0-edge.3",
+  "description": "Framework-agnostic L0 runtime for MemberJunction entity viewing: view type registry, filter pill AST adapter, query planner, inline/bulk edit session, workspace draft state, field formatting, column layout, and Kanban/Pivot/Chart/Calendar projections.",
+  "type": "module",
+  "mjUILayer": "runtime",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "memberjunction",
+    "viewing",
+    "entity-viewer",
+    "query-planner",
+    "filter-ast",
+    "kanban",
+    "pivot",
+    "charts",
+    "calendar"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/core": "6.3.0-edge.3",
+    "@memberjunction/core-entities": "6.3.0-edge.3",
+    "@memberjunction/global": "6.3.0-edge.3"
+  },
+  "devDependencies": {
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}
