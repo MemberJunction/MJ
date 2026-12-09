@@ -12,6 +12,7 @@ export const NOTETAKER_REMOTE_OP_KEYS = Object.freeze({
     START_SESSION: 'Notetaker.StartSession',
     INGEST_SHARD: 'Notetaker.IngestShard',
     APPEND_SCRATCHPAD_ANCHOR: 'Notetaker.AppendScratchpadAnchor',
+    ATTACH_LIVE_AGENT_SESSION: 'Notetaker.AttachLiveAgentSession',
     FINALIZE_AND_TRANSCRIBE: 'Notetaker.FinalizeAndTranscribe',
     GENERATE_ENHANCED_NOTES: 'Notetaker.GenerateEnhancedNotes',
     PUBLISH_NOTE_TO_ARTIFACT: 'Notetaker.PublishNoteToArtifact',
@@ -24,6 +25,7 @@ export const NOTETAKER_ENTITY_NAMES = Object.freeze({
     NOTES: 'MJ: Notetaker Notes',
     TRANSCRIPTS: 'MJ: Transcripts',
     TRANSCRIPT_SEGMENTS: 'MJ: Transcript Segments',
+    AGENT_SESSIONS: 'MJ: AI Agent Sessions',
 } as const);
 
 /** Supported non-null disclosure methods derived directly from `MJNotetakerSessionEntity`. */
@@ -153,12 +155,26 @@ export interface NotetakerFinalizeAndTranscribeResponse {
     AudioFileID: string | null;
 }
 
+/** Wire input for `Notetaker.AttachLiveAgentSession`. */
+export interface NotetakerAttachLiveAgentSessionRequest {
+    SessionID: string;
+    LiveAgentSessionID: string;
+}
+
+/** Wire output for `Notetaker.AttachLiveAgentSession`. */
+export interface NotetakerAttachLiveAgentSessionResponse {
+    SessionID: string;
+    LiveAgentSessionID: string;
+    Attached: boolean;
+}
+
 /** Wire input for `Notetaker.GenerateEnhancedNotes`. */
 export interface NotetakerGenerateEnhancedNotesRequest {
     SessionID: string;
     TemplateID?: string | null;
     Kind?: MJNotetakerNoteEntity['Kind'];
     Title?: string | null;
+    LiveAgentSessionID?: string | null;
 }
 
 /** Wire output for `Notetaker.GenerateEnhancedNotes`. */

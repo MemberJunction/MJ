@@ -7,6 +7,9 @@
     ],
     "fields": {
       "Name": "Calculate Array Statistics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Takes an array of numbers and returns summary statistics: count, min, max, sum, mean, median, stdDev, variance, and outliers detected via n-sigma distance from the mean. Pure compute — runs entirely inside the sandbox, no MJ metadata or entity access required. Useful as a building block for numeric summarization inside agent workflows, and as a smoke test for the Runtime Actions pipeline.",
       "Type": "Runtime",
       "Status": "Active",

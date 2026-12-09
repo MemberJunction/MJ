@@ -1033,6 +1033,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // metadata form contributions off. Applied here, before workspace initialization opens a form.
     InteractiveFormsEngine.ApplyInstanceConfiguration(InstanceConfigEngine.Instance);
 
+    // Re-apply org-level application visibility (e.g. Notetaker.Enabled) once InstanceConfigEngine has loaded.
+    if (typeof this.appManager?.ApplyInstanceConfiguration === 'function') {
+      this.appManager.ApplyInstanceConfiguration();
+    }
+
     // Resolve the record-open style EAGERLY, before workspace initialization.
     // The first workspace configuration emission fires synchronously inside
     // Initialize() below, and everything that partitions tabs between the

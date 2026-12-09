@@ -7,9 +7,16 @@ import {
     OnInit,
     ViewChild,
 } from '@angular/core';
+import type {
+    RealtimeOpenAppEvent,
+    RealtimeOpenEntityRecordEvent,
+    RealtimeOpenUrlEvent,
+    RealtimeRunProposedActionEvent,
+} from '@memberjunction/ai-core-plus';
 import { CompositeKey } from '@memberjunction/core';
-import { ResourceData } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { InstanceConfigEngine, ResourceData } from '@memberjunction/core-entities';
+import { IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { ApplicationManager, NOTETAKER_ENABLED_CONFIG_KEY } from '@memberjunction/ng-base-application';
 import {
     NotetakerArtifactOpenRequestedEventArgs,
     NotetakerSessionSelectedEventArgs,
@@ -23,6 +30,19 @@ import {
     VALID_NOTETAKER_DETAIL_TABS,
 } from './notetaker-studio-agent-context';
 
+/** Validates that an external URL strictly uses the `https:` protocol before opening in a new tab. */
+export function IsSafeHttpsExternalUrl(rawUrl: string | null | undefined): boolean {
+    if (!rawUrl || typeof rawUrl !== 'string') {
+        return false;
+    }
+    try {
+        const parsed = new URL(rawUrl.trim());
+        return parsed.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Thin L3 MJ Explorer resource surface wrapping `<mj-notetaker-studio>`.
  *
@@ -30,13 +50,16 @@ import {
  * - Page chrome (`<mj-page-layout>` / `<mj-page-header>` / `<mj-page-body>`)
  * - `NotifyLoadComplete()` lifecycle signal
  * - `sessionId` query-param round-trip (`GetQueryParams` / `UpdateQueryParams` / `OnQueryParamsChanged`)
- * - Translating `ArtifactOpenRequested` into `NavigationService.OpenEntityRecord('MJ: Artifacts', ...)`
+ * - Translating `ArtifactOpenRequested` & Live Call Agent card events (`OpenEntityRecord`, `OpenApp`,
+ *   `OpenUrl`, `RunProposedAction`) into `NavigationService`, safe `https://` new-tab open, and
+ *   human-confirmed proposed action handling
  * - Publishing read-only agent context and navigational client tools
  *
  * 🚨 SAFETY BOUNDARY 🚨
  * Exposes ONLY read-only navigational, filter, tab-switch, and refresh client tools to the co-agent.
  * Recording start/stop/cancel, mandatory participant disclosure confirmation, transcription,
- * note generation, scratchpad editing, and MJ Doc publishing remain strictly human-driven in the UI.
+ * note generation, scratchpad editing, MJ Doc publishing, and any proposed action execution
+ * remain strictly human-driven in the UI.
  */
 @RegisterClass(BaseResourceComponent, 'NotetakerStudioResource')
 @Component({
@@ -48,12 +71,29 @@ import {
 })
 export class NotetakerStudioResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit {
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly appManager = inject(ApplicationManager, { optional: true });
 
     @ViewChild(NotetakerStudioComponent)
     public StudioComponent?: NotetakerStudioComponent;
 
     /** Currently selected session ID bound downward to `<mj-notetaker-studio>` and synced with `?sessionId=`. */
     public SelectedSessionID: string | null = null;
+
+    /** False when `Notetaker.Enabled` is explicitly set to `false` in `MJ: Instance Configurations`. */
+    public IsNotetakerEnabledByOrg = true;
+
+    /** Proposed action awaiting explicit human confirmation in the confirmation dialog. */
+    public PendingProposedAction: RealtimeRunProposedActionEvent | null = null;
+
+    /** Injectable external-window opener (defaults to `window.open(..., '_blank', 'noopener,noreferrer')`). */
+    public OpenExternalUrl: (url: string) => void = (url: string) => {
+        if (typeof window !== 'undefined' && typeof window.open === 'function') {
+            window.open(url, '_blank', 'noopener,noreferrer');
+        }
+    };
+
+    /** Optional callback invoked ONLY after a human explicitly confirms a proposed action in the dialog. */
+    public OnProposedActionConfirmed?: (action: RealtimeRunProposedActionEvent) => Promise<void> | void;
 
     private lastStudioState: NotetakerStudioStateChangedEventArgs | null = null;
 
@@ -67,8 +107,35 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
 
     public override ngOnInit(): void {
         super.ngOnInit();
+        this.IsNotetakerEnabledByOrg = this.resolveNotetakerEnabledByOrg();
         const params = this.GetQueryParams();
         this.SelectedSessionID = params['sessionId']?.trim() || null;
+    }
+
+    /** Re-evaluates the org-level `Notetaker.Enabled` switch from `InstanceConfigEngine`. */
+    public RefreshOrgEnabledState(): boolean {
+        this.IsNotetakerEnabledByOrg = this.resolveNotetakerEnabledByOrg();
+        this.cdr.markForCheck();
+        return this.IsNotetakerEnabledByOrg;
+    }
+
+    private resolveNotetakerEnabledByOrg(): boolean {
+        try {
+            const provider = this.ProviderToUse;
+            const engine =
+                provider && typeof InstanceConfigEngine.GetProviderInstance === 'function'
+                    ? (InstanceConfigEngine.GetProviderInstance<InstanceConfigEngine>(
+                          provider,
+                          InstanceConfigEngine,
+                      ) as InstanceConfigEngine)
+                    : InstanceConfigEngine.Instance;
+            if (!engine || typeof engine.GetBoolean !== 'function') {
+                return true;
+            }
+            return engine.GetBoolean(NOTETAKER_ENABLED_CONFIG_KEY, true);
+        } catch {
+            return true;
+        }
     }
 
     public ngAfterViewInit(): void {
@@ -104,9 +171,150 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
         await this.navigationService.OpenEntityRecord('MJ: Artifacts', CompositeKey.FromID(event.ArtifactID));
     }
 
+    /** Routes Live Call Agent card `OpenEntityRecord` events through Explorer's `NavigationService`. */
+    public async OnOpenEntityRecord(event: RealtimeOpenEntityRecordEvent): Promise<void> {
+        const entityName = event.EntityName?.trim();
+        const recordId = event.RecordID?.trim();
+        if (!entityName || !recordId) {
+            return;
+        }
+        const entityInfo = this.ProviderToUse?.EntityByName(entityName);
+        if (!entityInfo) {
+            return;
+        }
+        const key = CompositeKey.FromURLSegment(entityInfo, recordId);
+        if (!key.HasValue) {
+            return;
+        }
+        await this.navigationService.OpenEntityRecord(entityInfo.Name, key);
+    }
+
+    /** Routes Live Call Agent card `OpenApp` events through Explorer's `NavigationService.SwitchToApp`. */
+    public async OnOpenApp(event: RealtimeOpenAppEvent): Promise<void> {
+        const rawTarget = event.AppNameOrID?.trim();
+        if (!rawTarget) {
+            return;
+        }
+        const appId = this.resolveTargetAppId(rawTarget);
+        if (!appId) {
+            return;
+        }
+        await this.navigationService.SwitchToApp(appId, event.NavItemName, event.RouteParams);
+    }
+
+    /** Opens strictly validated `https://` URLs from Live Call Agent cards in a safe new tab. */
+    public OnOpenUrl(event: RealtimeOpenUrlEvent): void {
+        const url = event.Url?.trim();
+        if (!IsSafeHttpsExternalUrl(url)) {
+            return;
+        }
+        this.OpenExternalUrl(url);
+    }
+
+    /**
+     * Handles human-clicked proposed actions from Live Call Agent cards.
+     * Navigational/read intents route immediately; action execution requires explicit confirmation.
+     */
+    public async OnRunProposedAction(event: RealtimeRunProposedActionEvent): Promise<void> {
+        const params = event.Params ?? {};
+        switch (event.ActionType) {
+            case 'open-entity': {
+                const entityName = readStringParam(params, 'EntityName', 'entityName');
+                const recordId = readStringParam(params, 'RecordID', 'recordID', 'recordId');
+                if (entityName && recordId) {
+                    await this.OnOpenEntityRecord({
+                        EntityName: entityName,
+                        RecordID: recordId,
+                        CardID: event.CardID,
+                        SourceChannel: event.SourceChannel ?? 'Cards',
+                    });
+                }
+                return;
+            }
+            case 'open-app': {
+                const appNameOrId = readStringParam(params, 'AppNameOrID', 'appNameOrID', 'appNameOrId');
+                const navItemName = readStringParam(params, 'NavItemName', 'navItemName') ?? undefined;
+                if (appNameOrId) {
+                    await this.OnOpenApp({
+                        AppNameOrID: appNameOrId,
+                        NavItemName: navItemName,
+                        CardID: event.CardID,
+                        SourceChannel: event.SourceChannel ?? 'Cards',
+                    });
+                }
+                return;
+            }
+            case 'open-url': {
+                const url = readStringParam(params, 'Url', 'url');
+                if (url) {
+                    this.OnOpenUrl({
+                        Url: url,
+                        CardID: event.CardID,
+                        SourceChannel: event.SourceChannel ?? 'Cards',
+                    });
+                }
+                return;
+            }
+            case 'ask-agent': {
+                const prompt = event.ActionName?.trim() || readStringParam(params, 'Prompt', 'prompt');
+                if (prompt) {
+                    this.StudioComponent?.SubmitAskLiveAgent(prompt);
+                }
+                return;
+            }
+            case 'execute-action':
+            default: {
+                this.PendingProposedAction = event;
+                this.cdr.markForCheck();
+                return;
+            }
+        }
+    }
+
+    /** Confirms and dispatches a pending proposed action after explicit human click in the dialog. */
+    public async ConfirmPendingProposedAction(): Promise<void> {
+        const pending = this.PendingProposedAction;
+        if (!pending) {
+            return;
+        }
+        this.PendingProposedAction = null;
+        this.cdr.markForCheck();
+        if (this.OnProposedActionConfirmed) {
+            await this.OnProposedActionConfirmed(pending);
+        }
+    }
+
+    /** Cancels a pending proposed action confirmation dialog without executing anything. */
+    public CancelPendingProposedAction(): void {
+        if (!this.PendingProposedAction) {
+            return;
+        }
+        this.PendingProposedAction = null;
+        this.cdr.markForCheck();
+    }
+
     public OnStudioStateChanged(event: NotetakerStudioStateChangedEventArgs): void {
         this.lastStudioState = event;
         this.publishAgentContext();
+    }
+
+    private resolveTargetAppId(appNameOrId: string): string | null {
+        const apps = this.appManager?.GetAllApps?.() ?? [];
+        const lower = appNameOrId.toLowerCase();
+        const matched =
+            apps.find((a) => UUIDsEqual(a.ID, appNameOrId)) ??
+            apps.find((a) => (a.Name ?? '').trim().toLowerCase() === lower);
+        if (matched) {
+            return matched.ID;
+        }
+        const metadataApps = this.ProviderToUse?.Applications ?? [];
+        const metaMatch =
+            metadataApps.find((a) => UUIDsEqual(a.ID, appNameOrId)) ??
+            metadataApps.find((a) => (a.Name ?? '').trim().toLowerCase() === lower);
+        if (metaMatch) {
+            return metaMatch.ID;
+        }
+        return IsValidUUID(appNameOrId) ? appNameOrId : null;
     }
 
     private publishAgentContext(): void {
@@ -268,6 +476,16 @@ export class NotetakerStudioResourceComponent extends BaseResourceComponent impl
             null
         );
     }
+}
+
+function readStringParam(params: Record<string, unknown>, ...keys: string[]): string | null {
+    for (const key of keys) {
+        const value = params[key];
+        if (typeof value === 'string' && value.trim().length > 0) {
+            return value.trim();
+        }
+    }
+    return null;
 }
 
 /** Tree-shaking anchor preserving `@RegisterClass(BaseResourceComponent, 'NotetakerStudioResource')`. */

@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Find Candidate Agents",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds the best-matching AI agents for a given task using embedding-based semantic search. Returns agents ranked by similarity score.",
       "DriverClass": "Find Candidate Agents",
       "Type": "Custom",

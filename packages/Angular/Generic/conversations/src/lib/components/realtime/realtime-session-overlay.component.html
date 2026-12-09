@@ -2,6 +2,7 @@
   <div class="call-overlay"
        [class.call-overlay--hidden]="Hidden"
        [class.call-overlay--review]="IsReviewing"
+       [class.call-overlay--surface-only]="Ui.surfaceOnly"
        [class.board-focus]="ChannelFocusMode"
        role="region" [attr.aria-label]="IsReviewing ? 'Past session review' : 'Live voice session'">
 
@@ -14,8 +15,10 @@
          first agent activity (e.g. the first whiteboard write), which opens the panel as
          a peek with that tab focused — the left column stays exactly as it was.
          REVIEW always renders the full console. -->
-    <div class="call-main">
+    <div class="call-main" [hidden]="Ui.surfaceOnly">
+      @if (!Ui.surfaceOnly) {
       <!-- The UNIFIED APP-BAR: identity + state + every session action (Redesign A). -->
+      @if (Ui.showHeader) {
       <mj-realtime-agent-banner
         [State]="state"
         [Compact]="!IsReviewing && Ui.compact && Ui.chrome === 'orb'"
@@ -42,6 +45,7 @@
         (StartLiveRequested)="OnStartLive()"
         (CloseRequested)="OnReviewClose()">
       </mj-realtime-agent-banner>
+      }
 
       <!-- No microphone works: the call lost its microphone, so the agent hears nothing until the user picks one in the
            device menu. It stays for as long as that lasts, with no dismiss button, and goes once a microphone is on.
@@ -152,8 +156,9 @@
 
       <!-- The call's controls along the foot of the column. The stage starts its picture-in-picture boxes clear of
            them, so a camera or a shared screen never opens over End call (#5408). Empty, so with no size, in review. -->
+      }
       <div class="call-controls" #callControls>
-        @if (!IsReviewing) {
+        @if (!Ui.surfaceOnly && !IsReviewing) {
           <!-- "Agent can see": what the agent is looking at, with a switch per source. Shown while the user
                captures camera/screen (or when [ShowPerceptionChip]="true"). -->
           <mj-realtime-perception-chip [Sources]="VisibleVideoSources"
@@ -169,6 +174,7 @@
 
           <!-- The BOTTOM DOCK: phone-call strip ⇄ fused minis+composer — the user's own
                two-way toggle (Type opens, hide closes), never level-forced. -->
+          @if (Ui.showComposer) {
           <mj-realtime-composer
             [Open]="ComposerOpen"
             [Compact]="Ui.chrome === 'orb' || Ui.compact"
@@ -197,6 +203,7 @@
             (MuteChanged)="OnComposerMuteChanged($event)"
             (EndRequested)="OnEndCall()">
           </mj-realtime-composer>
+          }
         }
       </div>
     </div>
@@ -217,10 +224,12 @@
              (dblclick)="OnPanelResizeReset()"></div>
       }
 
-      <div class="call-panel" [style.width.px]="PanelAreaSize">
+      <div class="call-panel" [style.width.px]="Ui.surfaceOnly ? null : PanelAreaSize">
         <mj-realtime-surface-tabs
           [State]="State"
           [DevMode]="Ui.showDevLinks"
+          [Fill]="Ui.surfaceOnly"
+          [ShowChannelTabs]="Ui.showChannelTabs"
           [CurrentUser]="CurrentUser"
           [EnvironmentID]="EnvironmentID"
           [ShowActivityTab]="ShowActivityTab"
@@ -254,7 +263,7 @@
                     [StageSlot]="StageSurfaceSlot"
                     [ActiveTabKey]="StageSlot?.Key ?? null"
                     [PipRects]="PipRects"
-                    [PipKeepClear]="callControls"
+                    [PipKeepClear]="Ui.surfaceOnly ? null : callControls"
                     (PipRectChange)="OnPipRectChange($event)">
       <ng-template mjMediaStageSurface let-key let-visible="Visible" let-placement="Placement">
         @if (SurfaceStage.PluginFor(key); as plugin) {

@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "List Storage Providers",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves a list of active file storage providers configured in the system. Returns provider names, descriptions, and search support status. Useful for agents to discover available storage before searching or accessing files.",
       "DriverClass": "List Storage Providers",
       "Type": "Custom",

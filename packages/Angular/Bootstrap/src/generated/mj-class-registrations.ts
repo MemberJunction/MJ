@@ -752,7 +752,7 @@ import {
     XlsxArtifactViewerComponent,
 } from '@memberjunction/ng-artifacts';
 
-// @memberjunction/ng-conversations (14 classes)
+// @memberjunction/ng-conversations (15 classes)
 import {
     AgentMentionProvider,
     ArtifactWorkspaceChannel,
@@ -761,6 +761,7 @@ import {
     InteractiveComponentChannel,
     RealtimeAvatarChannel,
     RealtimeCameraChannel,
+    RealtimeCardsChannel,
     RealtimeMediaChannel,
     RealtimeScreenShareChannel,
     RealtimeWhiteboardChannel,
@@ -1761,6 +1762,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     InteractiveComponentChannel,
     RealtimeAvatarChannel,
     RealtimeCameraChannel,
+    RealtimeCardsChannel,
     RealtimeMediaChannel,
     RealtimeScreenShareChannel,
     RealtimeWhiteboardChannel,
@@ -2049,7 +2051,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 949;
+export const CLASS_REGISTRATIONS_COUNT = 950;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

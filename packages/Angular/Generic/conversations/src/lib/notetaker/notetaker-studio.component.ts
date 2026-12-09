@@ -13,6 +13,13 @@ import {
     ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import type {
+    MJAIAgentEntityExtended,
+    RealtimeOpenAppEvent,
+    RealtimeOpenEntityRecordEvent,
+    RealtimeOpenUrlEvent,
+    RealtimeRunProposedActionEvent,
+} from '@memberjunction/ai-core-plus';
 import { RunView } from '@memberjunction/core';
 import {
     MJNotetakerNoteEntity,
@@ -22,7 +29,7 @@ import {
     MJTranscriptSegmentEntity,
     UserInfoEngine,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
@@ -30,11 +37,33 @@ import {
     NotetakerBrowserCaptureSession,
     type IBrowserNotetakerMediaHost,
 } from '@memberjunction/realtime-runtime';
+import { RealtimeSessionOverlayComponent } from '../components/realtime/realtime-session-overlay.component';
+import { RealtimeSessionService } from '../services/realtime-session.service';
+import type {
+    BrowserNotetakerActiveSpeakerState,
+    BrowserNotetakerAudioTap,
+} from './browser-notetaker-audio-tap';
 import { BrowserNotetakerMediaHost } from './browser-notetaker-media-host';
 import { GraphQLNotetakerTransport, NotetakerTransportError } from './graphql-notetaker-transport';
 import {
+    BuildLiveCallAgentConfigOverridesJson,
+    BuildLiveCallAgentStartOptions,
+    BuildPostCallDebriefStartOptions,
+    IsNotetakerLiveCallAgentEnabledByOrg,
+    NOTETAKER_APPLICATION_ID,
+    ParseAgentSessionTargetAgentId,
+    PersistNotetakerAutoJoinLiveAgent,
+    PersistNotetakerSelectedLiveAgentIds,
+    ResolveNotetakerLiveAgentState,
+    type NotetakerDefaultAgentResolverLike,
+} from './notetaker-live-agent-prefs';
+import { NotetakerLiveAgentPickerComponent } from './notetaker-live-agent-picker.component';
+import { NotetakerLiveAgentRailComponent } from './notetaker-live-agent-rail.component';
+import {
     ClampNotetakerLeftRailWidth,
     ClampNotetakerScratchpadWidthPct,
+    DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE,
+    NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY,
     NOTETAKER_LAYOUT_PREF_KEY,
     NOTETAKER_LEFT_RAIL_DEFAULT_WIDTH_PX,
     NOTETAKER_LEFT_RAIL_KEYBOARD_STEP_PX,
@@ -44,6 +73,7 @@ import {
     NOTETAKER_SCRATCHPAD_KEYBOARD_STEP_PCT,
     NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT,
     NOTETAKER_SCRATCHPAD_MIN_WIDTH_PCT,
+    ParseNotetakerAudioSourceMode,
     ParseNotetakerLayoutPrefs,
     SerializeNotetakerLayoutPrefs,
 } from './notetaker-layout-prefs';
@@ -101,10 +131,14 @@ const STATE_SNAPSHOT_TITLE_CAP = 25;
         MJButtonDirective,
         MJAlertComponent,
         MJEmptyStateComponent,
+        NotetakerLiveAgentPickerComponent,
+        NotetakerLiveAgentRailComponent,
+        RealtimeSessionOverlayComponent,
     ],
 })
 export class NotetakerStudioComponent extends BaseAngularComponent implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly realtimeSession = inject(RealtimeSessionService, { optional: true });
 
     // ── Inputs (getter/setter pattern; no ngOnChanges) ─────────────────────────
     private _selectedSessionID: string | null = null;
@@ -130,6 +164,27 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     /** Optional custom media-host factory (primarily for unit tests and custom hosts). */
     @Input() public MediaHostFactory: (() => IBrowserNotetakerMediaHost) | null = null;
 
+    private _liveCallAgentEnabledOverride: boolean | null = null;
+
+    /** Optional override for org-level `Notetaker.LiveCallAgent.Enabled` flag (primarily for Storybook/tests). */
+    @Input()
+    public set LiveCallAgentEnabledOverride(value: boolean | null) {
+        if (value === this._liveCallAgentEnabledOverride) {
+            return;
+        }
+        this._liveCallAgentEnabledOverride = value;
+        if (this.isInitialized && this.IsLiveCallAgentEnabled && (this.RunnableLiveAgents?.length ?? 0) === 0) {
+            void this.loadLiveCallAgentPreferences();
+        }
+        this.markForCheck();
+    }
+    public get LiveCallAgentEnabledOverride(): boolean | null {
+        return this._liveCallAgentEnabledOverride ?? null;
+    }
+
+    /** Optional custom default-agent resolver override (primarily for unit tests). */
+    @Input() public DefaultAgentResolverOverride: NotetakerDefaultAgentResolverLike | null = null;
+
     // ── Outputs (L2 -> L3 intent events) ───────────────────────────────────────
     /** Fired when the active selected session changes (or clears to setup mode). */
     @Output() public SessionSelected = new EventEmitter<NotetakerSessionSelectedEventArgs>();
@@ -139,6 +194,18 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
 
     /** Fired whenever high-level studio state changes so hosts can sync agent context. */
     @Output() public StudioStateChanged = new EventEmitter<NotetakerStudioStateChangedEventArgs>();
+
+    /** Router-free semantic event bubbled when a Live Call Agent card requests opening an entity record. */
+    @Output() public OpenEntityRecord = new EventEmitter<RealtimeOpenEntityRecordEvent>();
+
+    /** Router-free semantic event bubbled when a Live Call Agent card requests opening an application. */
+    @Output() public OpenApp = new EventEmitter<RealtimeOpenAppEvent>();
+
+    /** Router-free semantic event bubbled when a Live Call Agent card requests opening an external URL. */
+    @Output() public OpenUrl = new EventEmitter<RealtimeOpenUrlEvent>();
+
+    /** Router-free semantic event bubbled when a human clicks a proposed action on a Live Call Agent card. */
+    @Output() public RunProposedAction = new EventEmitter<RealtimeRunProposedActionEvent>();
 
     // ── Static option catalogs for templates ───────────────────────────────────
     public readonly DisclosureMethods = NOTETAKER_DISCLOSURE_METHODS;
@@ -183,7 +250,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     // ── Pre-capture setup form state ───────────────────────────────────────────
     public DraftTitle = '';
     public DraftTemplateID: string | null = null;
-    public DraftAudioSourceMode: NotetakerAudioSourceMode = 'mic-and-tab';
+    public DraftAudioSourceMode: NotetakerAudioSourceMode = DEFAULT_NOTETAKER_AUDIO_SOURCE_MODE;
+    private audioSourceUserModified = false;
     public DraftDisclosureMethod: NotetakerDisclosureMethod = 'Spoken Notice Confirmed By Owner';
     public DraftDisclosureNoticeText: string =
         DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD['Spoken Notice Confirmed By Owner'];
@@ -207,6 +275,26 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     public QuickAnchorText = '';
     public IsPinningAnchor = false;
     public LiveAnchors: NotetakerScratchpadAnchorDisplay[] = [];
+
+    // ── Live Call Agent state (gated by Notetaker.LiveCallAgent.Enabled) ──────
+    public RunnableLiveAgents: MJAIAgentEntityExtended[] = [];
+    public DefaultLiveAgentId: string | null = null;
+    public SelectedLiveAgentIds: string[] = [];
+    public LiveAgentAutoJoin = false;
+    public IsLiveAgentActive = false;
+    public IsStartingLiveAgent = false;
+    public LiveAgentError: string | null = null;
+    public ActiveLiveAgentSessionID: string | null = null;
+    public ActiveLiveSpeakerState: BrowserNotetakerActiveSpeakerState = 'silence';
+    public ActiveAudioTap: BrowserNotetakerAudioTap | null = null;
+    private activeSpeakerStateUnsub: (() => void) | null = null;
+    private lastRecordedLiveAgentSessionByNotetakerId = new Map<string, string>();
+
+    // ── Post-call interactive debrief state ────────────────────────────────────
+    public IsDebriefActive = false;
+    public IsStartingDebrief = false;
+    public DebriefAgentName = 'Assistant';
+    public DebriefError: string | null = null;
 
     // ── Post-session enhancement & publish state ───────────────────────────────
     public EnhanceTemplateID: string | null = null;
@@ -337,6 +425,35 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         return Boolean(this.SelectedSession && this.IsSelectedSessionOwner);
     }
 
+    /** True ONLY when `Notetaker.LiveCallAgent.Enabled` is explicitly enabled for this org (default `false`). */
+    public get IsLiveCallAgentEnabled(): boolean {
+        return IsNotetakerLiveCallAgentEnabledByOrg(this.ProviderToUse, this.LiveCallAgentEnabledOverride ?? null);
+    }
+
+    /** Linked `MJ: AI Agent Sessions` ID for the currently viewed Notetaker session, if any. */
+    public get SelectedLiveAgentSessionID(): string | null {
+        const session = this.SelectedSession;
+        if (!session) {
+            return null;
+        }
+        const persisted = session.LiveAgentSessionID?.trim() || null;
+        if (persisted) {
+            return persisted;
+        }
+        return this.resolveLinkedLiveAgentSessionId(session.ID);
+    }
+
+    /** Display name of the selected lead Live Call Agent (or `'Assistant'` fallback). */
+    public get LeadLiveAgentName(): string {
+        const ids = this.SelectedLiveAgentIds ?? [];
+        const agents = this.RunnableLiveAgents ?? [];
+        if (ids.length === 0) {
+            return 'Assistant';
+        }
+        const lead = agents.find((a) => UUIDsEqual(a.ID, ids[0]));
+        return lead?.Name?.trim() || 'Assistant';
+    }
+
     // ── Lifecycle ──────────────────────────────────────────────────────────────
     public async ngOnInit(): Promise<void> {
         this.isInitialized = true;
@@ -348,6 +465,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.isDestroyed = true;
         this.stopElapsedTimer();
         this.stopActiveResize();
+        void this.teardownLiveCallAgent();
+        void this.teardownPostCallDebrief();
         void this.disposeActiveMediaHost();
     }
 
@@ -357,12 +476,190 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.RefreshSessions(),
             this.loadTemplates(),
             this.ensureLayoutPrefsLoaded(),
+            this.loadLiveCallAgentPreferences(),
         ]);
         if (this._selectedSessionID) {
             await this.applySelectedSessionInput(this._selectedSessionID);
         } else {
             this.emitStateChanged();
         }
+    }
+
+    public OnLiveAgentSelectionChanged(agentIds: string[]): void {
+        this.SelectedLiveAgentIds = [...agentIds];
+        PersistNotetakerSelectedLiveAgentIds(this.SelectedLiveAgentIds, this.ProviderToUse);
+        this.markForCheck();
+    }
+
+    public OnLiveAgentAutoJoinChanged(autoJoin: boolean): void {
+        this.LiveAgentAutoJoin = autoJoin;
+        PersistNotetakerAutoJoinLiveAgent(autoJoin, this.ProviderToUse);
+        this.markForCheck();
+    }
+
+    public async StartLiveCallAgent(): Promise<void> {
+        if (!this.IsLiveCallAgentEnabled || !this.IsRecording || this.IsLiveAgentActive || this.IsStartingLiveAgent) {
+            return;
+        }
+        if (!this.realtimeSession) {
+            this.LiveAgentError = 'Realtime session runtime is unavailable.';
+            this.markForCheck();
+            return;
+        }
+        const selectedAgents = this.resolveSelectedLiveAgentEntities();
+        if (selectedAgents.length === 0) {
+            this.LiveAgentError = 'Select at least one runnable agent before starting Live Call Agent.';
+            this.markForCheck();
+            return;
+        }
+
+        this.IsStartingLiveAgent = true;
+        this.LiveAgentError = null;
+        this.markForCheck();
+
+        try {
+            const tap = this.createActiveAudioTap();
+            const lead = selectedAgents[0];
+            const configOverridesJson = BuildLiveCallAgentConfigOverridesJson(selectedAgents);
+            const startOptions = BuildLiveCallAgentStartOptions(tap);
+
+            await this.realtimeSession.StartRealtimeSession(
+                lead.ID,
+                null,
+                null,
+                lead.Name,
+                null,
+                null,
+                null,
+                configOverridesJson,
+                false,
+                null,
+                NOTETAKER_APPLICATION_ID,
+                null,
+                startOptions,
+            );
+
+            if (this.isDestroyed || !this.IsRecording) {
+                await this.teardownLiveCallAgent();
+                return;
+            }
+
+            this.IsLiveAgentActive = true;
+            const liveSessionId = this.realtimeSession.CurrentAgentSessionId ?? null;
+            this.ActiveLiveAgentSessionID = liveSessionId;
+            if (liveSessionId && this.ActiveRecordingSessionID) {
+                this.recordLiveAgentSessionLink(this.ActiveRecordingSessionID, liveSessionId);
+                void this.attachLiveAgentSessionToServer(this.ActiveRecordingSessionID, liveSessionId);
+            }
+        } catch (error) {
+            this.disposeActiveAudioTap();
+            this.IsLiveAgentActive = false;
+            this.LiveAgentError = this.formatErrorMessage(error, 'Failed to start Live Call Agent.');
+        } finally {
+            this.IsStartingLiveAgent = false;
+            this.markForCheck();
+        }
+    }
+
+    public async StopLiveCallAgent(): Promise<void> {
+        await this.teardownLiveCallAgent();
+        this.markForCheck();
+    }
+
+    public OnLiveAgentSessionEnded(): void {
+        this.disposeActiveAudioTap();
+        this.IsLiveAgentActive = false;
+        this.markForCheck();
+    }
+
+    public SubmitAskLiveAgent(prompt: string): void {
+        const trimmed = prompt.trim();
+        if (!trimmed || !this.IsLiveAgentActive || !this.realtimeSession) {
+            return;
+        }
+        this.realtimeSession.SendText(trimmed);
+    }
+
+    /** Emits router-free `OpenEntityRecord` for the selected session's linked `MJ: AI Agent Sessions` record. */
+    public RequestOpenLiveAgentSession(): void {
+        const liveSessionId = this.SelectedLiveAgentSessionID;
+        if (!liveSessionId) {
+            return;
+        }
+        this.OpenEntityRecord.emit({
+            EntityName: NOTETAKER_ENTITY_NAMES.AGENT_SESSIONS,
+            RecordID: liveSessionId,
+            SourceChannel: 'Notetaker',
+        });
+    }
+
+    /**
+     * Launches an interactive (non-listen-only, `'audio-and-text'`) realtime session resumed from
+     * the completed call's linked `LiveAgentSessionID` so the user can debrief by voice or text
+     * with the exact agent and hydrated call context / Cards state.
+     */
+    public async StartPostCallDebrief(): Promise<void> {
+        const liveSessionId = this.SelectedLiveAgentSessionID;
+        if (!liveSessionId || this.IsRecording || this.IsDebriefActive || this.IsStartingDebrief) {
+            return;
+        }
+        if (!this.realtimeSession) {
+            this.DebriefError = 'Realtime session runtime is unavailable.';
+            this.markForCheck();
+            return;
+        }
+
+        this.IsStartingDebrief = true;
+        this.DebriefError = null;
+        this.markForCheck();
+
+        try {
+            const target = await this.resolveDebriefTargetAgent(liveSessionId);
+            if (!target) {
+                this.DebriefError = 'Unable to resolve the call agent for post-call debrief.';
+                return;
+            }
+            const startOptions = BuildPostCallDebriefStartOptions();
+            await this.realtimeSession.StartRealtimeSession(
+                target.AgentID,
+                null,
+                liveSessionId,
+                target.AgentName,
+                null,
+                null,
+                null,
+                null,
+                false,
+                null,
+                NOTETAKER_APPLICATION_ID,
+                null,
+                startOptions,
+            );
+            if (this.isDestroyed) {
+                await this.teardownPostCallDebrief();
+                return;
+            }
+            this.DebriefAgentName = target.AgentName;
+            this.IsDebriefActive = true;
+        } catch (error) {
+            this.IsDebriefActive = false;
+            this.DebriefError = this.formatErrorMessage(error, 'Failed to start post-call debrief.');
+        } finally {
+            this.IsStartingDebrief = false;
+            this.markForCheck();
+        }
+    }
+
+    /** Ends the active post-call interactive debrief session and closes the debrief panel. */
+    public async ClosePostCallDebrief(): Promise<void> {
+        await this.teardownPostCallDebrief();
+        this.markForCheck();
+    }
+
+    /** Handles natural end of the embedded post-call debrief overlay. */
+    public OnDebriefEnded(): void {
+        this.IsDebriefActive = false;
+        this.markForCheck();
     }
 
     // ── Layout Controls (Collapsible / Resizable Rail & Scratchpad) ────────────
@@ -508,8 +805,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         if (this.IsRecording) {
             return;
         }
+        void this.teardownPostCallDebrief();
         this.ErrorMessage = null;
         this.StatusBannerMessage = null;
+        this.DebriefError = null;
         this.PublishedArtifactBanner = null;
         this.SelectedSession = null;
         this._selectedSessionID = null;
@@ -546,8 +845,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         if (this.IsRecording) {
             return;
         }
+        await this.teardownPostCallDebrief();
         this.ErrorMessage = null;
         this.StatusBannerMessage = null;
+        this.DebriefError = null;
         this.PublishedArtifactBanner = null;
         this.IsEditingScratchpad = false;
         this.SelectedSession = session;
@@ -594,6 +895,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
 
     public SelectAudioSourceMode(mode: NotetakerAudioSourceMode): void {
         this.DraftAudioSourceMode = mode;
+        this.audioSourceUserModified = true;
+        this.persistAudioSourceModePref(mode);
         this.markForCheck();
     }
 
@@ -660,6 +963,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this._selectedSessionID = SessionId;
             this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(SessionId, title));
             this.emitStateChanged();
+
+            if (this.IsLiveCallAgentEnabled && this.LiveAgentAutoJoin) {
+                void this.StartLiveCallAgent();
+            }
         } catch (error) {
             await this.disposeActiveMediaHost();
             this.resetCaptureRuntime();
@@ -719,6 +1026,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.ErrorMessage = null;
         this.StatusBannerMessage = 'Flushing final audio shards…';
         this.stopElapsedTimer();
+        await this.teardownLiveCallAgent();
         this.markForCheck();
 
         try {
@@ -785,6 +1093,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.ErrorMessage = null;
         this.StatusBannerMessage = null;
         this.stopElapsedTimer();
+        await this.teardownLiveCallAgent();
         this.markForCheck();
 
         try {
@@ -851,11 +1160,13 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
 
         try {
             const transport = this.createTransport();
+            const linkedLiveSessionId = this.resolveLinkedLiveAgentSessionId(sessionId);
             const res = await transport.GenerateEnhancedNotes({
                 SessionID: sessionId,
                 TemplateID: this.EnhanceTemplateID,
                 Kind: this.EnhanceNoteKind,
                 Title: this.SelectedSession.Title,
+                ...(linkedLiveSessionId ? { LiveAgentSessionID: linkedLiveSessionId } : {}),
             });
             this.ActiveNoteID = res.NoteID;
             this.ActiveDetailTab = 'notes';
@@ -1349,6 +1660,26 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         } catch {
             // Engine not configured yet or unavailable in unit test; keep defaults.
         }
+        if (!this.audioSourceUserModified) {
+            this.loadAudioSourceModeFromEngine();
+        }
+    }
+
+    private loadAudioSourceModeFromEngine(): void {
+        try {
+            const raw = UserInfoEngine.Instance.GetSetting(NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY);
+            this.DraftAudioSourceMode = ParseNotetakerAudioSourceMode(raw);
+        } catch {
+            // Keep default ('mic-only') when UserInfoEngine is unavailable.
+        }
+    }
+
+    private persistAudioSourceModePref(mode: NotetakerAudioSourceMode): void {
+        try {
+            UserInfoEngine.Instance.SetSettingDebounced(NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY, mode);
+        } catch {
+            // Non-fatal: never block UI interaction if settings persistence fails.
+        }
     }
 
     private async ensureLayoutPrefsLoaded(): Promise<void> {
@@ -1359,6 +1690,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             }
             if (!this.layoutUserModified) {
                 this.loadLayoutPrefsFromEngine();
+                this.markForCheck();
+            } else if (!this.audioSourceUserModified) {
+                this.loadAudioSourceModeFromEngine();
                 this.markForCheck();
             }
         } catch {
@@ -1439,6 +1773,159 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     private markForCheck(): void {
         if (!this.isDestroyed) {
             this.cdr.markForCheck();
+        }
+    }
+
+    private async loadLiveCallAgentPreferences(): Promise<void> {
+        if (!this.IsLiveCallAgentEnabled) {
+            return;
+        }
+        try {
+            const resolved = await ResolveNotetakerLiveAgentState({
+                Provider: this.ProviderToUse,
+                ContextUser: this.ProviderToUse?.CurrentUser,
+                Resolver: this.DefaultAgentResolverOverride ?? undefined,
+            });
+            this.RunnableLiveAgents = resolved.RunnableAgents;
+            this.DefaultLiveAgentId = resolved.DefaultAgentId;
+            this.SelectedLiveAgentIds = resolved.SelectedAgentIds;
+            this.LiveAgentAutoJoin = resolved.AutoJoin;
+            this.markForCheck();
+        } catch {
+            // Non-fatal: studio remains fully usable for standard recording even if agent discovery fails.
+        }
+    }
+
+    private resolveSelectedLiveAgentEntities(): MJAIAgentEntityExtended[] {
+        const ids = this.SelectedLiveAgentIds ?? [];
+        const byId = IndexByUUID(this.RunnableLiveAgents ?? []);
+        const selected: MJAIAgentEntityExtended[] = [];
+        for (const id of ids) {
+            const match = byId.Get(id);
+            if (match) {
+                selected.push(match);
+            }
+        }
+        return selected;
+    }
+
+    private createActiveAudioTap(): BrowserNotetakerAudioTap | null {
+        this.disposeActiveAudioTap();
+        const host = this.activeMediaHost;
+        if (!(host instanceof BrowserNotetakerMediaHost)) {
+            return null;
+        }
+        const tap = host.CreateRealtimeAudioTap();
+        this.ActiveAudioTap = tap;
+        this.ActiveLiveSpeakerState = tap.ActiveSpeakerState;
+        this.activeSpeakerStateUnsub = tap.SubscribeActiveSpeakerState((state) => {
+            this.ActiveLiveSpeakerState = state;
+            this.markForCheck();
+        });
+        return tap;
+    }
+
+    private disposeActiveAudioTap(): void {
+        if (this.activeSpeakerStateUnsub) {
+            this.activeSpeakerStateUnsub();
+            this.activeSpeakerStateUnsub = null;
+        }
+        if (this.ActiveAudioTap) {
+            this.ActiveAudioTap.Dispose();
+            this.ActiveAudioTap = null;
+        }
+        this.ActiveLiveSpeakerState = 'silence';
+    }
+
+    private async teardownLiveCallAgent(): Promise<void> {
+        const wasActive = Boolean(this.IsLiveAgentActive);
+        this.IsLiveAgentActive = false;
+        this.IsStartingLiveAgent = false;
+        this.disposeActiveAudioTap();
+        if (wasActive && this.realtimeSession?.IsActive) {
+            await this.realtimeSession.EndRealtimeSession('explicit').catch(() => undefined);
+        }
+    }
+
+    private recordLiveAgentSessionLink(notetakerSessionId: string, liveAgentSessionId: string): void {
+        if (!this.lastRecordedLiveAgentSessionByNotetakerId) {
+            this.lastRecordedLiveAgentSessionByNotetakerId = new Map<string, string>();
+        }
+        this.lastRecordedLiveAgentSessionByNotetakerId.set(notetakerSessionId.toLowerCase(), liveAgentSessionId);
+    }
+
+    private resolveLinkedLiveAgentSessionId(notetakerSessionId: string): string | null {
+        const fromSession =
+            this.SelectedSession && UUIDsEqual(this.SelectedSession.ID, notetakerSessionId)
+                ? this.SelectedSession.LiveAgentSessionID?.trim() || null
+                : null;
+        return fromSession ?? this.lastRecordedLiveAgentSessionByNotetakerId?.get(notetakerSessionId.toLowerCase()) ?? null;
+    }
+
+    private async teardownPostCallDebrief(): Promise<void> {
+        const wasActive = Boolean(this.IsDebriefActive);
+        this.IsDebriefActive = false;
+        this.IsStartingDebrief = false;
+        if (wasActive && this.realtimeSession?.IsActive) {
+            await this.realtimeSession.EndRealtimeSession('explicit').catch(() => undefined);
+        }
+    }
+
+    private async resolveDebriefTargetAgent(
+        liveAgentSessionId: string,
+    ): Promise<{ AgentID: string; AgentName: string } | null> {
+        let sessionAgentId: string | null = null;
+        let sessionAgentName: string | null = null;
+
+        try {
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+            const result = await rv.RunView<{
+                ID: string;
+                AgentID: string | null;
+                Agent: string | null;
+                Config: string | null;
+            }>(
+                {
+                    EntityName: NOTETAKER_ENTITY_NAMES.AGENT_SESSIONS,
+                    ExtraFilter: `ID = '${EscapeSQLString(liveAgentSessionId)}'`,
+                    Fields: ['ID', 'AgentID', 'Agent', 'Config'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                this.ProviderToUse.CurrentUser,
+            );
+            const row = result.Success ? result.Results?.[0] : undefined;
+            if (row) {
+                sessionAgentId = ParseAgentSessionTargetAgentId(row.Config, row.AgentID);
+                sessionAgentName = row.Agent?.trim() || null;
+            }
+        } catch {
+            // Fall back to loaded runnable/selected lead agent below.
+        }
+
+        const fallbackAgentId =
+            this.SelectedLiveAgentIds?.[0] ??
+            this.DefaultLiveAgentId ??
+            this.RunnableLiveAgents?.[0]?.ID ??
+            null;
+        const resolvedId = sessionAgentId ?? fallbackAgentId;
+        if (!resolvedId) {
+            return null;
+        }
+        const matched = (this.RunnableLiveAgents ?? []).find((a) => UUIDsEqual(a.ID, resolvedId));
+        const resolvedName = matched?.Name?.trim() || sessionAgentName || this.LeadLiveAgentName || 'Assistant';
+        return { AgentID: resolvedId, AgentName: resolvedName };
+    }
+
+    private async attachLiveAgentSessionToServer(
+        notetakerSessionId: string,
+        liveAgentSessionId: string,
+    ): Promise<void> {
+        try {
+            const transport = this.activeTransport ?? this.createTransport();
+            await transport.AttachLiveAgentSession(notetakerSessionId, liveAgentSessionId);
+        } catch {
+            // Best-effort live attachment: LiveAgentSessionID is also passed explicitly on GenerateEnhancedNotes.
         }
     }
 }

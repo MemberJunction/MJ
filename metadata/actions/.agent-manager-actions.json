@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Find Candidate Actions",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds the most relevant actions for a given task using semantic search with embeddings. Returns top N most similar actions based on task description. Used by Planning Designer Agent to discover relevant actions without searching through hundreds of options.",
       "DriverClass": "Find Candidate Actions",
       "Type": "Custom",
@@ -144,6 +147,9 @@
   {
     "fields": {
       "Name": "Load Agent Spec",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Loads the complete AgentSpec structure for an existing agent by ID. Returns full agent specification including all nested structures: Actions, SubAgents, Prompts, Steps, and Paths. Used by Agent Manager for modification workflow.",
       "DriverClass": "Load Agent Spec",
       "Type": "Custom",

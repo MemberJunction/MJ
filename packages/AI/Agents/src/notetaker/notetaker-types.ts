@@ -13,6 +13,7 @@ import type {
     MJTranscriptSegmentEntity,
 } from '@memberjunction/core-entities';
 import type { SpeechDiarizationMethod, SpeechTranscriptSegment } from '@memberjunction/ai';
+import type { NotetakerCardCitation } from './notetaker-live-agent-cards';
 
 export const NOTETAKER_SESSION_ENTITY = 'MJ: Notetaker Sessions';
 export const NOTETAKER_TYPE_ENTITY = 'MJ: Notetaker Types';
@@ -30,6 +31,7 @@ export class NotetakerPolicyError extends Error {
         | 'DISCLOSURE_REQUIRED'
         | 'DISCLOSURE_METHOD_DISALLOWED'
         | 'BOT_JOIN_FORBIDDEN'
+        | 'DISABLED_BY_ORG'
         | 'UNAUTHORIZED'
         | 'SHARD_CONFLICT'
         | 'INVALID_STATE';
@@ -133,6 +135,8 @@ export interface GenerateNotetakerNotesInput {
     TemplateID?: string | null;
     Kind?: MJNotetakerNoteEntity['Kind'];
     Title?: string | null;
+    /** Optional Live Call Agent session ID (`MJ: AI Agent Sessions.ID`) whose verified cards enrich notes. */
+    LiveAgentSessionID?: string | null;
 }
 
 /** Result of {@link BaseNotetaker.GenerateEnhancedNotes}. */
@@ -141,6 +145,8 @@ export interface GenerateNotetakerNotesResult {
     VersionNumber: number;
     MarkdownBody: string;
     Citations: MJNotetakerNoteEntity_INotetakerNoteCitation[];
+    /** Prioritized Live Call Agent card citations with verified entity links only (when a live session was linked). */
+    CardCitations?: NotetakerCardCitation[];
     AIPromptRunID: string | null;
     /** Always equals the session's pre-enhancement `ScratchpadMarkdown` (immutable to AI). */
     ScratchpadPreserved: boolean;
@@ -197,6 +203,8 @@ export interface INotetakerEnhancementAdapter {
         ScratchpadAnchors: ReadonlyArray<MJNotetakerSessionEntity_INotetakerScratchpadAnchor>;
         TranscriptChunks: ReadonlyArray<string>;
         DomainContext: NotetakerDomainContext;
+        /** Bounded prompt context section of prioritized Live Call Agent cards (verified links only). */
+        LiveCallCardContext?: string | null;
         EnhancementPromptID: string | null;
         ContextUser: UserInfo;
     }): Promise<{

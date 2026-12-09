@@ -115,6 +115,7 @@ import { AgentRunWatchdog } from '../agent-run-watchdog';
 import { DelegationNarrator } from './realtime-delegation-narrator';
 import { FilterAllowedAgentsByCanRun } from './realtime-coagent-resolution';
 import { BridgeRealtimeUsageRecorder } from './bridge-realtime-usage-recorder';
+import { RealtimeSessionProvenanceRegistry } from './realtime-session-provenance';
 import {
     CollectDelegatedRunArtifacts,
     ExtractDirectActionArtifacts,
@@ -183,6 +184,11 @@ import {
 import { RealtimePlatformCredentials, ResolveRealtimePlatformCredentials } from './realtime-platform-credentials';
 import { AIEngineBase, MergeRealtimeUsageRecord, type RealtimeUsageMergeResult, type RealtimeUsageRecord } from '@memberjunction/ai-engine-base';
 import { BuildSessionChannelPolicy, type RealtimeChannelRegistryRow } from './realtime-channel-policy';
+import {
+    IsNotetakerEnabledByOrg,
+    IsNotetakerLiveCallAgentEnabledByOrg,
+    IsNotetakerLiveCallAgentMintTarget,
+} from '../notetaker/notetaker-org-governance';
 
 /**
  * How many seconds of avatar video a run may store beyond its elapsed time: usage is client-reported, so the stored
@@ -1170,6 +1176,14 @@ export class RealtimeClientSessionService {
         contextUser: UserInfo,
         provider: IMetadataProvider
     ): Promise<RealtimeClientSessionPrepResult> {
+        if (IsNotetakerLiveCallAgentMintTarget(input.ApplicationID)) {
+            if (!(await IsNotetakerEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Notetaker is disabled for this organization.' };
+            }
+            if (!(await IsNotetakerLiveCallAgentEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Live Call Agent is disabled for this organization.' };
+            }
+        }
         // Build the canonical session params via the ONE shared producer (identity + cascade + tools +
         // voice + memory) — then do the client-direct-specific bits: SupportsClientDirect gate, mint, obs.
         const prep = await this.PrepareRealtimeSessionParams(input, contextUser, provider);
@@ -1934,6 +1948,7 @@ export class RealtimeClientSessionService {
             if (input.ConversationArtifacts?.length) {
                 this.RecordSessionArtifacts(sessionKey, input.ConversationArtifacts);
             }
+            RealtimeSessionProvenanceRegistry.Instance.RecordSessionOpenProvenance(sessionKey, input.ConversationArtifacts, input.AppContext);
         }
 
         const coAgent = this.resolveCoAgent(input);
@@ -4316,11 +4331,19 @@ export class RealtimeClientSessionService {
         }
 
         try {
+            if (input.AgentSessionID?.trim() && input.AppContext) {
+                RealtimeSessionProvenanceRegistry.Instance.RecordFromAppContext(input.AgentSessionID, input.AppContext);
+            }
             const result = await this.runDelegatedAgent(input, request, resolution.Agent, contextUser, provider);
             const artifacts = await this.createDelegatedRunArtifacts(result, contextUser, provider);
             if (artifacts?.length && input.AgentSessionID?.trim()) {
                 this.RecordSessionArtifacts(input.AgentSessionID, artifacts);
             }
+            RealtimeSessionProvenanceRegistry.Instance.RecordDelegationOutcomeProvenance(
+                input.AgentSessionID,
+                artifacts,
+                [result.payload, result.agentRun?.FinalPayload, result.agentRun?.Message],
+            );
             return this.buildDelegatedResult(request.CallID, result, artifacts);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -5004,6 +5027,14 @@ export class RealtimeClientSessionService {
             if (actionArtifacts?.length && input.AgentSessionID?.trim()) {
                 this.RecordSessionArtifacts(input.AgentSessionID, actionArtifacts);
             }
+            RealtimeSessionProvenanceRegistry.Instance.RecordDirectActionOutcomeProvenance(
+                input.AgentSessionID,
+                actionArtifacts,
+                result.Success,
+                rawParams,
+                outputText,
+                result.Params,
+            );
 
             return {
                 CallID: call.CallID,
