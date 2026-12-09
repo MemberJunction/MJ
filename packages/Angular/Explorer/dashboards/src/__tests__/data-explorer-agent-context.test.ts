@@ -3,9 +3,13 @@
  * - buildDataExplorerAgentContext: state snapshot → agent context object
  * - isValidViewMode: view-mode validation for the SetViewMode client tool
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import type { EntityInfo } from '@memberjunction/core';
+import { EntityFieldTSType } from '@memberjunction/core';
+import { ViewTypeEngine } from '@memberjunction/ng-entity-viewer';
 import {
     BuildDataExplorerAgentContext,
+    GetAvailableViewModesForEntity,
     IsValidViewMode,
     IsValidEntityBrowserMode,
     ComputeTotalPages,
@@ -556,5 +560,46 @@ describe('resolveRecordSelection (FIX 2: pick a row)', () => {
             expect(r.Error).toContain('No loaded record matches "zebra"');
             expect(r.Error).toContain('Betty Bot');
         }
+    });
+});
+
+describe('GetAvailableViewModesForEntity (ViewTypeEngine dynamic discovery)', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('returns view mode keys dynamically discovered via ViewTypeEngine.Instance.GetAvailableViewTypeRows', () => {
+        vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockReturnValue([
+            {
+                ViewType: { Name: 'Grid' } as never,
+                Descriptor: { DisplayName: 'Grid', Name: 'GridViewType' } as never,
+            },
+            {
+                ViewType: { Name: 'Kanban' } as never,
+                Descriptor: { DisplayName: 'Kanban', Name: 'KanbanViewType' } as never,
+            },
+            {
+                ViewType: { Name: 'Gallery' } as never,
+                Descriptor: { DisplayName: '', Name: 'GalleryViewType' } as never,
+            },
+        ]);
+
+        const fakeEntity = { ID: 'e-1', Name: 'Contacts', Fields: [], SupportsGeoCoding: false } as unknown as EntityInfo;
+        const modes = GetAvailableViewModesForEntity(fakeEntity);
+        expect(modes).toEqual(['grid', 'kanban', 'gallery']);
+        expect(IsValidViewMode('kanban', modes)).toBe(true);
+        expect(IsValidViewMode('unknown', modes)).toBe(false);
+    });
+
+    it('falls back to entity capability metadata when ViewTypeEngine returns no rows', () => {
+        vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockReturnValue([]);
+        const geoEntity = {
+            ID: 'e-2',
+            Name: 'Addresses',
+            Fields: [{ TSType: EntityFieldTSType.Date }],
+            SupportsGeoCoding: true,
+        } as unknown as EntityInfo;
+
+        expect(GetAvailableViewModesForEntity(geoEntity)).toEqual(['grid', 'cards', 'timeline', 'map']);
     });
 });
