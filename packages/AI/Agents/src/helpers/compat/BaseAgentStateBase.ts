@@ -14,6 +14,7 @@
 import type { ActionRunScope, MJActionEntityExtended } from '@memberjunction/actions-base';
 import {
     AgentRunStepSaveQueue,
+    type ActionableCommand,
     type AgentChatMessage,
     type AgentConfiguration,
     type AgentHandoffResult,
@@ -24,6 +25,7 @@ import {
     type AIModelSelectionInfo,
     type AIPromptExecutionScope,
     type ArtifactDirective,
+    type AutomaticCommand,
     type BaseAgentNextStep,
     type BudgetCostEvent,
     type ExecuteAgentParams,
@@ -242,6 +244,8 @@ export abstract class BaseAgentStateBase {
     protected _subAgentRuns: ExecuteAgentResult[] = [];
     protected _mediaOutputs: MediaOutput[] = [];
     protected _fileOutputs: FileOutputRef[] = [];
+    protected _queuedActionableCommands: ActionableCommand[] = [];
+    protected _queuedAutomaticCommands: AutomaticCommand[] = [];
 
     protected _payloadManager: PayloadManager = new PayloadManager();
     protected _scratchpadManager: ScratchpadManager = new ScratchpadManager();
