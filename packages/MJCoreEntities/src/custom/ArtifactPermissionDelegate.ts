@@ -1955,6 +1955,11 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
 
         const ids = items.map((i) => i.id);
         const contextLabel = ids.length === 1 ? `artifact '${ids[0]}'` : `batch of ${ids.length} artifacts`;
+        // Use system actor on Database providers strictly to read the 4 minimal authorization routing
+        // fields (ID, UserID, DelegateEntityID, DelegateRecordID) so active native RLS on MJ: Artifacts
+        // cannot hide delegated or shared rows before ArtifactPermissionEngine evaluates delegates/grants.
+        // Never exposes artifact content or bypasses permission evaluation; falls back to `user` if systemUser is unavailable.
+        const queryActor = (await this.resolvePermissionQueryActor(provider, user, contextLabel)) ?? user;
         const rv = RunView.FromMetadataProvider(provider);
         const artifactQueries: RunViewParams[] = chunkArray(ids, IN_CLAUSE_CHUNK_SIZE).map((chunk) => {
             const filter = buildParameterizedEqOrInFilter('ID', chunk);
@@ -1988,8 +1993,8 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
 
         try {
             const results = canUseRunViews(provider, rv)
-                ? await rv.RunViews(artifactQueries, user)
-                : await Promise.all(artifactQueries.map((q) => rv.RunView<ArtifactRowProjection>(q, user)));
+                ? await rv.RunViews(artifactQueries, queryActor)
+                : await Promise.all(artifactQueries.map((q) => rv.RunView<ArtifactRowProjection>(q, queryActor)));
             for (const res of results) {
                 ingest(res);
             }
@@ -2115,12 +2120,15 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
             }
         };
 
+        const directActor = queryActor ?? user;
         if (canUseRunViews(provider, rv)) {
-            if (provider.ProviderType !== 'Database') {
-                // On Network/GraphQL providers, queryActor === user: send Direct Perms + Versions in ONE RunViews call.
+            if (provider.ProviderType !== 'Database' || queryActor !== null) {
+                // On Network providers (queryActor === user) or Database providers with systemUser available,
+                // send Direct Perms (strictly filtered by ArtifactID + UserID) + Versions in ONE RunViews call
+                // so active native RLS on MJ: Artifact Permissions cannot hide grants for uncompiled/custom roles.
                 const combined = [...directQueries, ...versionQueries];
                 try {
-                    const batchRes = await rv.RunViews(combined, user);
+                    const batchRes = await rv.RunViews(combined, directActor);
                     const directCount = directQueries.length;
                     for (let i = 0; i < directCount; i++) {
                         ingestDirectResult(batchRes[i]);
@@ -2139,59 +2147,33 @@ export class ArtifactPermissionEngine extends BaseSingleton<ArtifactPermissionEn
                     }
                 }
             } else {
-                // On Database providers, run MJ: Artifact Permissions as `user` (preserving entity CanRead and RLS)
-                // and MJ: Artifact Versions as `queryActor` (systemUser, avoiding ArtifactVersionPostRunViewHook recursion) in parallel.
-                const runDirectBatch = async (): Promise<void> => {
-                    try {
-                        const resList =
-                            directQueries.length === 1
-                                ? [await rv.RunView<ArtifactPermissionRowProjection>(directQueries[0], user)]
-                                : await rv.RunViews(directQueries, user);
-                        for (const res of resList) {
-                            ingestDirectResult(res);
-                        }
-                    } catch (err: unknown) {
-                        LogError(
-                            `ArtifactPermissionEngine.loadDirectPermissionRows error for ${contextLabel} (user '${user.ID}'): ${
-                                err instanceof Error ? err.message : String(err)
-                            }`
-                        );
-                        if (!directQueryError) {
-                            directQueryError = err instanceof Error ? err : new Error(String(err));
-                        }
+                // Database provider where GetSystemUser() returned null: fall back to `user` for direct
+                // permission rows (strictly more restrictive) while keeping version/collection queries skipped.
+                try {
+                    const resList =
+                        directQueries.length === 1
+                            ? [await rv.RunView<ArtifactPermissionRowProjection>(directQueries[0], user)]
+                            : await rv.RunViews(directQueries, user);
+                    for (const res of resList) {
+                        ingestDirectResult(res);
                     }
-                };
-                const runVersionBatch = async (): Promise<void> => {
-                    if (versionQueries.length === 0 || !queryActor) {
-                        return;
+                } catch (err: unknown) {
+                    LogError(
+                        `ArtifactPermissionEngine.loadDirectPermissionRows error for ${contextLabel} (user '${user.ID}'): ${
+                            err instanceof Error ? err.message : String(err)
+                        }`
+                    );
+                    if (!directQueryError) {
+                        directQueryError = err instanceof Error ? err : new Error(String(err));
                     }
-                    try {
-                        const verRes =
-                            versionQueries.length === 1
-                                ? [await rv.RunView<ArtifactVersionArtifactProjection>(versionQueries[0], queryActor)]
-                                : await rv.RunViews(versionQueries, queryActor);
-                        for (const res of verRes) {
-                            ingestVersionResult(res);
-                        }
-                    } catch (err: unknown) {
-                        LogError(
-                            `ArtifactPermissionEngine.loadCollectionPermissionRows error for ${contextLabel} (user '${user.ID}'): ${
-                                err instanceof Error ? err.message : String(err)
-                            }`
-                        );
-                        if (!versionQueryError) {
-                            versionQueryError = err instanceof Error ? err : new Error(String(err));
-                        }
-                    }
-                };
-                await Promise.all([runDirectBatch(), runVersionBatch()]);
+                }
             }
         } else {
             // Fallback for test doubles that stub only RunView without RunViews
             await Promise.all([
                 ...directQueries.map(async (q) => {
                     try {
-                        ingestDirectResult(await rv.RunView<ArtifactPermissionRowProjection>(q, user));
+                        ingestDirectResult(await rv.RunView<ArtifactPermissionRowProjection>(q, directActor));
                     } catch (err: unknown) {
                         LogError(
                             `ArtifactPermissionEngine.loadDirectPermissionRows error: ${err instanceof Error ? err.message : String(err)}`
