@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Graph Context",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns a bounded neighborhood of active semantic graphs (all active Canon graphs the caller can see when GraphName/GraphNames are omitted) around concepts matching a natural-language Question and/or explicit seed nodes: the nodes and edges as JSON and as compact prompt text. Every node is one the caller may see. Use it to find the canonical definition of a business term and the views, queries and entities that define, measure or describe it. Returns AMBIGUOUS_CONCEPT with the candidate concepts and their graphs when the question fits several equally well, NO_MATCH when nothing matches, and fails with GRAPH_NOT_FOUND when an explicitly named graph is unknown or not active.",
       "DriverClass": "Get Graph Context",
       "Type": "Custom",

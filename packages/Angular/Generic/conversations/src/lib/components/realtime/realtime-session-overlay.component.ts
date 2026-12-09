@@ -66,6 +66,7 @@ import { ArtifactWorkspaceEngine } from './artifact-workspace/artifact-workspace
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './artifact-workspace/realtime-artifact-workspace-surface.component';
 import { IsComponentArtifactDescriptor, type ArtifactWorkspaceOpenPayload } from './artifact-workspace/artifact-workspace-types';
 import { RealtimeCardsChannel } from './cards/realtime-cards-channel';
+import type { RealtimeCardsWorkingState } from './cards/realtime-cards-surface.component';
 import { IsAllowedExternalMediaUrl, MediaChannelState } from './media/media-channel-state';
 import { RealtimeMediaSurfaceComponent } from './media/realtime-media-surface.component';
 import {
@@ -963,6 +964,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
 
   private subs: Subscription[] = [];
   private readonly cardsChannelSubs = new Map<RealtimeCardsChannel, Subscription>();
+  private thinkingStartedAtMs: number | null = null;
 
   constructor() {
     super();
@@ -1430,6 +1432,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
     }
     this.currentConnectionState = state;
     this.ConnectionStateChanged.emit(this.mapConnectionState(state));
+    this.pushCardsWorkingState();
     this.recomputeUi();
   }
 
@@ -1790,6 +1793,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    */
   private onSessionStateChanged(): void {
     // State.Cards drives the resolver's hasActivity signal — re-resolve (also marks for check).
+    this.pushCardsWorkingState();
     this.recomputeUi();
   }
 
@@ -2263,6 +2267,56 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
         this.cardsChannelSubs.delete(ch);
       }
     }
+    this.pushCardsWorkingState();
+  }
+
+  /** Pushes live thinking/delegation status into every mounted `RealtimeCardsChannel` surface. */
+  private pushCardsWorkingState(): void {
+    if (this.cardsChannelSubs.size === 0) {
+      return;
+    }
+    const next = this.computeCardsWorkingState();
+    for (const ch of this.cardsChannelSubs.keys()) {
+      ch.SetWorkingState(next);
+    }
+  }
+
+  private computeCardsWorkingState(): RealtimeCardsWorkingState | null {
+    if (this.IsReviewing) {
+      this.thinkingStartedAtMs = null;
+      return null;
+    }
+    const running = this.State.Cards.filter((c) => !c.Done && c.Kind !== 'narration');
+    const isThinking = this.currentConnectionState === 'thinking';
+    if (!isThinking && running.length === 0) {
+      this.thinkingStartedAtMs = null;
+      return null;
+    }
+    if (this.thinkingStartedAtMs === null) {
+      this.thinkingStartedAtMs = Date.now();
+    }
+    // Preserve oldest-first order for display labels so concurrent delegations don't jump around.
+    const activeLabels: string[] = [];
+    const seen = new Set<string>();
+    let earliestStartedAt: number | null = null;
+    for (let i = running.length - 1; i >= 0; i--) {
+      const card = running[i];
+      const label = card.AgentName?.trim();
+      if (label && !seen.has(label)) {
+        seen.add(label);
+        activeLabels.push(label);
+      }
+      if (typeof card.StartedAt === 'number' && (earliestStartedAt === null || card.StartedAt < earliestStartedAt)) {
+        earliestStartedAt = card.StartedAt;
+      }
+    }
+    const latestDetail = running[0]?.LatestMessage?.trim() || null;
+    return {
+      IsWorking: true,
+      ActiveLabels: activeLabels,
+      StartedAtMs: earliestStartedAt ?? this.thinkingStartedAtMs,
+      DetailText: latestDetail,
+    };
   }
 
   // ── Moving surfaces: "Move to…", saved per user ────────────────────────────

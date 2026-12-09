@@ -94,4 +94,66 @@ describe('RealtimeCardItemComponent & RealtimeCardsSurfaceComponent DOM behavior
         fixture.destroy();
         engine.Dispose();
     });
+
+    it('renders the in-progress working banner when thinking or delegating and clears on completion', async () => {
+        const engine = new CardsChannelStateEngine({ Now: () => 1000 });
+        const startedAt = Date.now() - 14_000;
+
+        const fixture = await RenderComponentFixture(RealtimeCardsSurfaceComponent, {
+            inputs: {
+                Engine: engine,
+                AgentName: 'Sage',
+                WorkingState: {
+                    IsWorking: true,
+                    ActiveLabels: ['Query Builder', 'Research Agent'],
+                    StartedAtMs: startedAt,
+                    DetailText: 'Running query against AI Models',
+                },
+            },
+        });
+        const host = fixture.nativeElement as HTMLElement;
+        const banner = host.querySelector('.rc-surface__working');
+        expect(banner).not.toBeNull();
+        expect(banner?.textContent).toContain('Working with Query Builder, Research Agent…');
+        expect(banner?.textContent).toContain('(14s)');
+        expect(banner?.textContent).toContain('Running query against AI Models');
+
+        // Thinking-only state (no active delegation labels yet) falls back to "<AgentName> is thinking…"
+        fixture.componentRef.setInput('WorkingState', {
+            IsWorking: true,
+            ActiveLabels: [],
+            StartedAtMs: Date.now() - 3_000,
+        });
+        fixture.detectChanges();
+        expect(host.querySelector('.rc-surface__working')?.textContent).toContain('Sage is thinking…');
+
+        // Clearing WorkingState removes the banner smoothly once the turn finishes
+        fixture.componentRef.setInput('WorkingState', null);
+        fixture.detectChanges();
+        expect(host.querySelector('.rc-surface__working')).toBeNull();
+
+        fixture.destroy();
+        engine.Dispose();
+    });
+
+    it('hides the working banner in ReadOnly review mode', async () => {
+        const engine = new CardsChannelStateEngine({ Now: () => 1000 });
+        const fixture = await RenderComponentFixture(RealtimeCardsSurfaceComponent, {
+            inputs: {
+                Engine: engine,
+                AgentName: 'Sage',
+                ReadOnly: true,
+                WorkingState: {
+                    IsWorking: true,
+                    ActiveLabels: ['Query Builder'],
+                    StartedAtMs: Date.now() - 5_000,
+                },
+            },
+        });
+        const host = fixture.nativeElement as HTMLElement;
+        expect(host.querySelector('.rc-surface__working')).toBeNull();
+
+        fixture.destroy();
+        engine.Dispose();
+    });
 });

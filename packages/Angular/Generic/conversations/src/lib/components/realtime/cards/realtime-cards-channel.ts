@@ -1,5 +1,5 @@
 import type { Type } from '@angular/core';
-import { Observable, Subject, Subscription } from 'rxjs';
+import { BehaviorSubject, Observable, Subject, Subscription } from 'rxjs';
 import type { JSONObject, JSONValue, RealtimeToolDefinition } from '@memberjunction/ai';
 import {
     CARDS_CHANNEL_CLIENT_PLUGIN_CLASS,
@@ -39,7 +39,10 @@ import {
     type ChannelOnboardingDetails,
     type RealtimeChannelVerbResult,
 } from '@memberjunction/realtime-runtime';
-import { RealtimeCardsSurfaceComponent } from './realtime-cards-surface.component';
+import {
+    RealtimeCardsSurfaceComponent,
+    type RealtimeCardsWorkingState,
+} from './realtime-cards-surface.component';
 
 /** GraphQL query used to verify card entity links server-side against RLS + session provenance. */
 export const VALIDATE_REALTIME_CARD_LINKS_QUERY = `
@@ -259,6 +262,15 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
     private readonly openAppSubject = new Subject<RealtimeOpenAppEvent>();
     private readonly openUrlSubject = new Subject<RealtimeOpenUrlEvent>();
     private readonly runProposedActionSubject = new Subject<RealtimeRunProposedActionEvent>();
+    private readonly workingStateSubject = new BehaviorSubject<RealtimeCardsWorkingState | null>(null);
+
+    /** Live working/delegation state forwarded into the mounted `RealtimeCardsSurfaceComponent`. */
+    public readonly WorkingState$: Observable<RealtimeCardsWorkingState | null> = this.workingStateSubject.asObservable();
+
+    /** Updates the in-progress working indicator rendered at the top of the Cards rail. */
+    public SetWorkingState(state: RealtimeCardsWorkingState | null): void {
+        this.workingStateSubject.next(state);
+    }
 
     /** Router-free stream emitted when the user clicks a server-verified entity link. */
     public readonly OpenEntityRecord$: Observable<RealtimeOpenEntityRecordEvent> = this.openEntityRecordSubject.asObservable();
@@ -374,7 +386,13 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
         this.surface = instance;
         instance.Engine = this.Engine;
         instance.AgentName = this.Context?.AgentName ?? 'Assistant';
+        instance.WorkingState = this.workingStateSubject.value;
         this.surfaceSubs = new Subscription();
+        this.surfaceSubs.add(
+            this.workingStateSubject.subscribe((working) => {
+                instance.WorkingState = working;
+            }),
+        );
         this.surfaceSubs.add(
             instance.CardPinToggled.subscribe(({ CardID, Pinned }) => {
                 void this.ApplyVerb('PinCard', { cardId: CardID, pinned: Pinned }, 'user');
@@ -486,6 +504,7 @@ export class RealtimeCardsChannel extends BaseRealtimeChannelClient<RealtimeCard
         this.openAppSubject.complete();
         this.openUrlSubject.complete();
         this.runProposedActionSubject.complete();
+        this.workingStateSubject.complete();
         this.Engine.Dispose();
         super.Dispose();
     }

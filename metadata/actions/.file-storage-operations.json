@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "File Storage: List Objects",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "List files and directories in a storage provider path. Active providers: Azure Blob Storage, Google Drive, Dropbox, Box.com, SharePoint Storage. Inactive: AWS S3 Storage, Google Cloud Storage.",
       "DriverClass": "File Storage: List Objects",
       "Type": "Custom",
@@ -214,6 +217,9 @@
   {
     "fields": {
       "Name": "File Storage: Get Object Metadata",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieve metadata about a file object in a storage provider. Returns size, content type, last modified date, and other properties.",
       "DriverClass": "File Storage: Get Object Metadata",
       "Type": "Custom",
@@ -529,6 +535,9 @@
   {
     "fields": {
       "Name": "File Storage: Get Object",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Download file content from a storage provider. Returns the file content as base64-encoded data.",
       "DriverClass": "File Storage: Get Object",
       "Type": "Custom",
@@ -718,6 +727,9 @@
   {
     "fields": {
       "Name": "File Storage: Get Download URL",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Generate a pre-authenticated download URL for a file. The URL can be used to download the file without additional authentication.",
       "DriverClass": "File Storage: Get Download URL",
       "Type": "Custom",
@@ -1042,6 +1054,9 @@
   {
     "fields": {
       "Name": "File Storage: Check Object Exists",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Check if a file object exists in a storage provider.",
       "DriverClass": "File Storage: Check Object Exists",
       "Type": "Custom",
@@ -1195,6 +1210,9 @@
   {
     "fields": {
       "Name": "File Storage: Check Directory Exists",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Check if a directory exists in a storage provider.",
       "DriverClass": "File Storage: Check Directory Exists",
       "Type": "Custom",

@@ -140,6 +140,9 @@
   {
     "fields": {
       "Name": "Get Architecture Diagram Reference",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns the MJ Diagram Spec authoring guide and required fields for Render Architecture Diagram (workflow, lifecycle, sequence, or dataflow).",
       "DriverClass": "__GetArchitectureDiagramReference",
       "Type": "Custom",

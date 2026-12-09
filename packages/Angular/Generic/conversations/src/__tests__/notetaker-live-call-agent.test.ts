@@ -1,4 +1,5 @@
 import '@angular/compiler';
+import { BehaviorSubject, Subject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     CARDS_CHANNEL_CLIENT_PLUGIN_CLASS,
@@ -15,18 +16,24 @@ import { InstanceConfigEngine, UserInfoEngine } from '@memberjunction/core-entit
 import { BrowserNotetakerMediaHost } from '../lib/notetaker/browser-notetaker-media-host';
 import { NotetakerLiveAgentPickerComponent } from '../lib/notetaker/notetaker-live-agent-picker.component';
 import {
+    NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY,
+} from '../lib/notetaker/notetaker-layout-prefs';
+import {
     BuildLiveCallAgentConfigOverridesJson,
     BuildLiveCallAgentStartOptions,
+    BuildPostCallDebriefStartOptions,
     FilterRunnableNotetakerAgents,
     IsNotetakerLiveCallAgentEnabledByOrg,
     NOTETAKER_LIVE_AGENT_AUTO_JOIN_PREF_KEY,
     NOTETAKER_LIVE_AGENT_SELECTED_IDS_PREF_KEY,
     NOTETAKER_LIVE_CALL_AGENT_ORG_CONFIG_KEY,
+    ParseAgentSessionTargetAgentId,
     ResolveNotetakerLiveAgentState,
 } from '../lib/notetaker/notetaker-live-agent-prefs';
 import { NotetakerLiveAgentRailComponent } from '../lib/notetaker/notetaker-live-agent-rail.component';
 import { NotetakerStudioComponent } from '../lib/notetaker/notetaker-studio.component';
-import { NOTETAKER_REMOTE_OP_KEYS } from '../lib/notetaker/notetaker-types';
+import { NOTETAKER_ENTITY_NAMES, NOTETAKER_REMOTE_OP_KEYS } from '../lib/notetaker/notetaker-types';
+import type { RealtimeSessionService } from '../lib/services/realtime-session.service';
 
 const COS_AGENT_ID = '11111111-1111-4111-8111-111111111111';
 const SALES_AGENT_ID = '22222222-2222-4222-8222-222222222222';
@@ -356,5 +363,171 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
         expect(studio.OpenApp.emit).toHaveBeenCalledWith(appEvt);
         expect(studio.OpenUrl.emit).toHaveBeenCalledWith(urlEvt);
         expect(studio.RunProposedAction.emit).toHaveBeenCalledWith(actionEvt);
+    });
+
+    it('Phase 4B: reflects live thinking and delegation activity in NotetakerLiveAgentRailComponent StatusLabel', () => {
+        const connection$ = new BehaviorSubject<'connecting' | 'listening' | 'speaking' | 'thinking' | 'error' | 'closed'>('listening');
+        const progress$ = new Subject<{ CallID: string; Step: string; Message: string }>();
+        const result$ = new Subject<{ CallID: string; Success: boolean; Output: string }>();
+        const mockRuntime = {
+            ConnectionState$: connection$.asObservable(),
+            DelegationProgress$: progress$.asObservable(),
+            DelegationResult$: result$.asObservable(),
+        } as unknown as RealtimeSessionService;
+
+        const rail = new NotetakerLiveAgentRailComponent(undefined, mockRuntime);
+        rail.IsActive = true;
+        rail.ngOnInit();
+
+        expect(rail.IsAgentWorking).toBe(false);
+        expect(rail.StatusLabel).toBe('Listening silently');
+
+        // Thinking state flips rail status to Working…
+        connection$.next('thinking');
+        expect(rail.IsAgentWorking).toBe(true);
+        expect(rail.StatusLabel).toBe('Working…');
+
+        // Active delegation keeps rail Working… even while connection state returns to listening
+        progress$.next({ CallID: 'call-1', Step: 'action_execution', Message: 'Query Builder running' });
+        connection$.next('listening');
+        expect(rail.IsAgentWorking).toBe(true);
+        expect(rail.StatusLabel).toBe('Working…');
+
+        // Delegation completion returns rail to Listening silently
+        result$.next({ CallID: 'call-1', Success: true, Output: 'Done' });
+        expect(rail.IsAgentWorking).toBe(false);
+        expect(rail.StatusLabel).toBe('Listening silently');
+
+        rail.ngOnDestroy();
+    });
+
+    it('Phase 4B: defaults DraftAudioSourceMode to mic-only and persists changes via UserInfoEngine.Instance', () => {
+        const setSettingDebounced = vi.fn();
+        const getSetting = vi.fn((key: string) =>
+            key === NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY ? 'mic-and-tab' : undefined,
+        );
+        vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+            Loaded: true,
+            GetSetting: getSetting,
+            SetSettingDebounced: setSettingDebounced,
+        } as unknown as UserInfoEngine);
+
+        const studio = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+        Object.assign(studio, {
+            cdr: { markForCheck: vi.fn() },
+            isDestroyed: false,
+            DraftAudioSourceMode: 'mic-only',
+            audioSourceUserModified: false,
+            LeftRailCollapsed: false,
+            LeftRailWidthPx: 296,
+            ScratchpadWidthPct: 62,
+        });
+
+        expect(studio.DraftAudioSourceMode).toBe('mic-only');
+
+        // Switching mode persists via UserInfoEngine under mj.notetaker.audioSourceMode.v1
+        studio.SelectAudioSourceMode('mic-and-tab');
+        expect(studio.DraftAudioSourceMode).toBe('mic-and-tab');
+        expect(setSettingDebounced).toHaveBeenCalledWith(NOTETAKER_AUDIO_SOURCE_MODE_PREF_KEY, 'mic-and-tab');
+
+        // Fresh studio hydrates persisted preference from UserInfoEngine
+        const freshStudio = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+        Object.assign(freshStudio, {
+            cdr: { markForCheck: vi.fn() },
+            isDestroyed: false,
+            DraftAudioSourceMode: 'mic-only',
+            audioSourceUserModified: false,
+            LeftRailCollapsed: false,
+            LeftRailWidthPx: 296,
+            ScratchpadWidthPct: 62,
+        });
+        (freshStudio as unknown as { loadLayoutPrefsFromEngine: () => void }).loadLayoutPrefsFromEngine();
+        expect(freshStudio.DraftAudioSourceMode).toBe('mic-and-tab');
+    });
+
+    it('Phase 4B: emits router-free OpenEntityRecord for LiveAgentSessionID and launches interactive non-listen-only post-call debrief', async () => {
+        const provider = makeProvider();
+        (provider.RunView as ReturnType<typeof vi.fn>).mockResolvedValue({
+            Success: true,
+            Results: [
+                {
+                    ID: LIVE_SESSION_ID,
+                    AgentID: REALTIME_COAGENT_ID,
+                    Agent: 'Chief of Staff',
+                    Config: JSON.stringify({ targetAgentID: COS_AGENT_ID }),
+                },
+            ],
+        });
+
+        const startRealtimeSession = vi.fn(async () => undefined);
+        const endRealtimeSession = vi.fn(async () => undefined);
+        const realtimeMock = {
+            StartRealtimeSession: startRealtimeSession,
+            EndRealtimeSession: endRealtimeSession,
+            IsActive: true,
+        };
+
+        const openEntityRecordEmit = vi.fn();
+        const studio = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+        Object.assign(studio, {
+            cdr: { markForCheck: vi.fn() },
+            realtimeSession: realtimeMock,
+            Provider: provider,
+            isInitialized: true,
+            isDestroyed: false,
+            IsRecording: false,
+            IsDebriefActive: false,
+            IsStartingDebrief: false,
+            DebriefAgentName: 'Assistant',
+            DebriefError: null,
+            RunnableLiveAgents: [makeAgent({ ID: COS_AGENT_ID, Name: 'Chief of Staff' })],
+            SelectedLiveAgentIds: [COS_AGENT_ID],
+            DefaultLiveAgentId: COS_AGENT_ID,
+            SelectedSession: {
+                ID: NOTETAKER_SESSION_ID,
+                LiveAgentSessionID: LIVE_SESSION_ID,
+                Title: 'Quarterly Review',
+            },
+            lastRecordedLiveAgentSessionByNotetakerId: new Map<string, string>(),
+            OpenEntityRecord: { emit: openEntityRecordEmit },
+        });
+
+        expect(studio.SelectedLiveAgentSessionID).toBe(LIVE_SESSION_ID);
+
+        // 1. Clicking "View Call Agent Session" emits router-free OpenEntityRecord for MJ: AI Agent Sessions
+        studio.RequestOpenLiveAgentSession();
+        expect(openEntityRecordEmit).toHaveBeenCalledWith({
+            EntityName: NOTETAKER_ENTITY_NAMES.AGENT_SESSIONS,
+            RecordID: LIVE_SESSION_ID,
+            SourceChannel: 'Notetaker',
+        });
+
+        // 2. Helper verification
+        expect(ParseAgentSessionTargetAgentId(JSON.stringify({ targetAgentID: COS_AGENT_ID }), SALES_AGENT_ID)).toBe(
+            COS_AGENT_ID,
+        );
+        expect(ParseAgentSessionTargetAgentId(null, SALES_AGENT_ID)).toBe(SALES_AGENT_ID);
+        const debriefOpts = BuildPostCallDebriefStartOptions();
+        expect(debriefOpts.OutputMode).toBe('audio-and-text');
+        expect(debriefOpts.ListenOnly).toBeUndefined();
+        expect(debriefOpts.HostNarrowing).toBeUndefined();
+
+        // 3. Clicking "Debrief with Agent" resumes from LiveAgentSessionID with interactive audio-and-text mode (NO listen-only!)
+        await studio.StartPostCallDebrief();
+        expect(startRealtimeSession).toHaveBeenCalledTimes(1);
+        const args = startRealtimeSession.mock.calls[0];
+        expect(args[0]).toBe(COS_AGENT_ID);
+        expect(args[2]).toBe(LIVE_SESSION_ID);
+        expect(args[3]).toBe('Chief of Staff');
+        expect(args[12].OutputMode).toBe('audio-and-text');
+        expect(args[12].ListenOnly).toBeUndefined();
+        expect(args[12].HostNarrowing).toBeUndefined();
+        expect(studio.IsDebriefActive).toBe(true);
+        expect(studio.DebriefAgentName).toBe('Chief of Staff');
+
+        // 4. Closing debrief ends the active realtime session cleanly
+        await studio.ClosePostCallDebrief();
+        expect(studio.IsDebriefActive).toBe(false);
+        expect(endRealtimeSession).toHaveBeenCalledWith('explicit');
     });
 });
