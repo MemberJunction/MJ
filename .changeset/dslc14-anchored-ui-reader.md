@@ -1,5 +1,6 @@
 ---
 "@memberjunction/integration-test-suite": patch
+"@memberjunction/sql-parser": patch
 ---
 
-DSLC14's anchored-conversation step (B3) now runs as a seeded UI-role reader (`it-artifact-ui-reader@integration.test`) instead of the artifact-only grantee, which lacks Read on the conversation stored queries' entities and was refused outright. The step also asserts that its anchored conversation saves instead of silently skipping, adds one message and requires the owner to see it, so the non-owner's 0 rows tests the queries' anchor gate.
+Support TransactSQL multi-column `FOR JSON` / `FOR XML` scalar subqueries, PostgreSQL aggregate `ORDER BY` clauses, bare `at` identifiers, and `AT TIME ZONE '<literal>'` in `StrictFragmentValidator` grammar-gap rewrites so non-Owner callers (including ordinary `UI` users) can run shipped conversation and artifact stored queries through `RunQuery`'s relation gate. Also run DSLC14's anchored-conversation step (B3) as a seeded UI-role reader (`it-artifact-ui-reader@integration.test`), assert that its anchored conversation saves instead of silently skipping, and verify the owner sees the message so the non-owner's 0-row result tests the anchor gate.

@@ -1,8 +1,14 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 import { SQLParser } from '../../sql-parser.js';
+import { IsKeyword, LexSQL, SignificantTokens } from '../../sqlLexer.js';
 import { StrictFragmentValidator } from '../../strict/strictFragmentValidator.js';
 import type { StrictRelation } from '../../strict/strictTypes.js';
+
+const SHIPPED_SQL_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../metadata/queries/SQL');
 
 const ss = new SQLServerDialect();
 const pg = new PostgreSQLDialect();
@@ -272,6 +278,55 @@ describe('StrictFragmentValidator.ValidateReadOnlyStatement', () => {
     it('still refuses a write inside a MATERIALIZED CTE on PostgreSQL', () => {
         const result = StrictFragmentValidator.ValidateReadOnlyStatement('WITH x AS MATERIALIZED (DELETE FROM public.users RETURNING id) SELECT id FROM x', pg);
         expect(result.IsValid).toBe(false);
+    });
+
+    it('accepts a multi-column FOR JSON PATH scalar subquery on SQL Server, preserving SelectCount and inner reads', () => {
+        const sql = 'SELECT u.ID, (SELECT ar.ID, ar.Status FROM dbo.vwAIAgentRuns ar WHERE ar.UserID = u.ID ORDER BY ar.ID DESC FOR JSON PATH) AS RunsJSON FROM dbo.vwUsers u';
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, ss, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, ParsedSQL: sql });
+        expect(result.Reads?.SelectCount).toBe(2);
+        expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(['dbo|vwAIAgentRuns||table', 'dbo|vwUsers||table']);
+    });
+
+    it('still refuses a SELECT INTO inside a FOR JSON PATH scalar subquery on SQL Server', () => {
+        const sql = 'SELECT (SELECT a, b INTO #tmp FROM dbo.vwUsers FOR JSON PATH) AS J FROM dbo.vwAccounts';
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, ss, { CollectReads: true });
+        expect(result.IsValid).toBe(false);
+    });
+
+    it('accepts PostgreSQL aggregate ORDER BY (including subqueries), bare at aliases, and AT TIME ZONE literals', () => {
+        const sql =
+            'SELECT at."ID", json_agg(at."Name" ORDER BY (SELECT MAX(o."ID") FROM public.orders o) DESC NULLS LAST)::text ' +
+            'FROM public.artifact_types at WHERE at."CreatedAt" >= CAST(\'2026-01-01\' AS TIMESTAMPTZ) AT TIME ZONE \'UTC\'';
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, pg, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: true, ParsedSQL: sql });
+        expect(result.Reads?.SelectCount).toBe(2);
+        expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(['public|artifact_types||table', 'public|orders||table']);
+    });
+
+    it.each([
+        ['get-conversation-complete.sql', 'get-conversation-complete.pg.sql'],
+        ['get-conversation-artifacts-for-agent.sql', 'get-conversation-artifacts-for-agent.pg.sql'],
+        ['get-conversations-for-memory-manager.sql', 'get-conversations-for-memory-manager.pg.sql'],
+        ['get-artifact-versions-by-id.sql', 'get-artifact-versions-by-id.pg.sql'],
+    ])('validates shipped query pair (%s / %s) with identical non-CTE tables and exact SelectCount', (tsFile, pgFile) => {
+        const render = (file: string): string =>
+            readFileSync(resolve(SHIPPED_SQL_DIR, file), 'utf8')
+                .replace(/\{%[\s\S]*?%\}/g, '')
+                .replace(/\{\{[^}]+\}\}/g, "'00000000-0000-0000-0000-000000000000'");
+        const tsSql = render(tsFile);
+        const pgSql = render(pgFile);
+        const tsRes = StrictFragmentValidator.ValidateReadOnlyStatement(tsSql, ss, { CollectReads: true });
+        const pgRes = StrictFragmentValidator.ValidateReadOnlyStatement(pgSql, pg, { CollectReads: true });
+        expect(tsRes.IsValid).toBe(true);
+        expect(pgRes.IsValid).toBe(true);
+        const countSelects = (s: string, d: SQLParserDialect): number =>
+            SignificantTokens(LexSQL(s, d)).filter((t) => IsKeyword(t, 'SELECT')).length;
+        expect(tsRes.Reads?.SelectCount).toBe(countSelects(tsSql, ss));
+        expect(pgRes.Reads?.SelectCount).toBe(countSelects(pgSql, pg));
+        const tablesOf = (rels: readonly StrictRelation[] | undefined): string[] =>
+            [...new Set((rels ?? []).filter((r) => !r.IsCTEReference).map((r) => `${r.SchemaName}.${r.TableName}`))].sort();
+        expect(tablesOf(pgRes.Reads?.Relations)).toEqual(tablesOf(tsRes.Reads?.Relations));
     });
 
     it('reports the same facts with and without the fallback parse for text that parses directly', () => {
