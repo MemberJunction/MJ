@@ -608,7 +608,13 @@ describe('QA hardening regressions (plan A-items, HF-specific)', () => {
     it('A2: HF reports CanReconfigureTurnMode false and Reconfigure sends nothing', async () => {
         const driver = new TestHuggingFaceRealtime('');
         const session = await startSession(driver, makeParams());
-        expect(session.Capabilities).toEqual({ CanReconfigureTurnMode: false });
+        // Listen-only capabilities are inherited from the shared OpenAI protocol session: the HF profile
+        // leaves supportsTextOnlyOutput unset, which the base treats as supported.
+        expect(session.Capabilities).toEqual({
+            CanReconfigureTurnMode: false,
+            SupportsTextOnlyOutput: true,
+            SupportsSilentAudioMode: true,
+        });
         const before = driver.Fake.Sent.length;
         session.Reconfigure({ DisableAutoResponse: true });
         expect(driver.Fake.Sent.length).toBe(before);
