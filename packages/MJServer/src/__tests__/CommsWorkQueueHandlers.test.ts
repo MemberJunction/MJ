@@ -16,7 +16,13 @@
 import crypto from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { NormalizedActivityEvent, SendingEnvelope, SendV2Result } from '@memberjunction/communication-types';
+import type {
+  DelegatedSenderTokenResolver,
+  NormalizedActivityEvent,
+  SendingEnvelope,
+  SendV2Result,
+} from '@memberjunction/communication-types';
+import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import type { RenderBatchPayload } from '@memberjunction/entity-communications-server';
 import type { PublishRequest, PublishResult, WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-queue-core';
 import type { CommsActivityWorkPayload } from '../rest/CommsWebhookHandler.js';
@@ -1008,5 +1014,76 @@ describe('ConfigureCommsV2WorkQueue', () => {
     // Unknown user: undefined, never a fallback to the system user. HandleRenderBatch then
     // fails the batch ("Acting user ... could not be resolved").
     expect(resolveUser?.('user-deleted')).toBeUndefined();
+  });
+
+  it('wires ResolveDelegatedToken via DefaultUserDelegatedOAuthTokenResolver and fails closed on missing or inactive users', async () => {
+    ConfigureCommsV2WorkQueue('https://api.example.com/comms', 'hmac-secret');
+    const dispatchCfg = state.dispatchConfig[state.dispatchConfig.length - 1] as {
+      ResolveDelegatedToken?: DelegatedSenderTokenResolver;
+    };
+    expect(typeof dispatchCfg.ResolveDelegatedToken).toBe('function');
+
+    const resolveSpy = vi
+      .spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenDecisionForCommunicationProvider')
+      .mockResolvedValue({
+        Status: 'resolved',
+        Token: {
+          Provider: 'Microsoft 365',
+          TypeID: 'type-1',
+          ConnectedAccountID: 'acct-1',
+          ExternalEmail: 'rae@example.com',
+          AccessToken: 'delegated-tok-1',
+          ExpiresAt: null,
+        },
+      });
+
+    // Missing user -> denied without invoking OAuth resolver
+    const missing = await dispatchCfg.ResolveDelegatedToken!({
+      ProviderName: 'Microsoft Graph',
+      UserID: 'user-missing',
+      RequireExplicitBinding: true,
+      ContextUser: SYSTEM_USER,
+    });
+    expect(missing).toEqual({ Status: 'denied', Reason: 'target_user_not_found_or_inactive' });
+    expect(resolveSpy).not.toHaveBeenCalled();
+
+    // Active user -> resolves through DefaultUserDelegatedOAuthTokenResolver
+    const resolved = await dispatchCfg.ResolveDelegatedToken!({
+      ProviderName: 'Microsoft Graph',
+      UserID: REQUESTING_USER.ID,
+      AgentID: 'agent-1',
+      RequiredScopes: ['Mail.Send'],
+      RequireExplicitBinding: true,
+      ContextUser: SYSTEM_USER,
+    });
+    expect(resolved).toEqual({
+      Status: 'resolved',
+      AccessToken: 'delegated-tok-1',
+      ExternalEmail: 'rae@example.com',
+      DisplayName: 'Rae',
+      ConnectedAccountID: 'acct-1',
+    });
+    expect(resolveSpy).toHaveBeenCalledWith(
+      'Microsoft Graph',
+      REQUESTING_USER,
+      undefined,
+      {
+        AgentId: 'agent-1',
+        RequiredScopes: ['Mail.Send'],
+        RequireExplicitBinding: true,
+      },
+    );
+
+    // Denied decision maps cleanly
+    resolveSpy.mockResolvedValueOnce({ Status: 'denied', Reason: 'explicit_binding_required' });
+    const denied = await dispatchCfg.ResolveDelegatedToken!({
+      ProviderName: 'Microsoft Graph',
+      UserID: REQUESTING_USER.ID,
+      RequireExplicitBinding: true,
+      ContextUser: SYSTEM_USER,
+    });
+    expect(denied).toEqual({ Status: 'denied', Reason: 'explicit_binding_required' });
+
+    resolveSpy.mockRestore();
   });
 });

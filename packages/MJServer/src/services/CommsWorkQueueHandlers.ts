@@ -20,11 +20,14 @@ import {
     InboundCommsProcessor,
     type CommsInboundWorkPayload,
 } from '@memberjunction/communication-engine';
+import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import { CredentialEngine } from '@memberjunction/credentials';
 import type { MJCredentialEntity } from '@memberjunction/core-entities';
 import { RunView } from '@memberjunction/core';
 import { NormalizeSendGridWebhookEvents } from '@memberjunction/communication-sendgrid';
 import type {
+    DelegatedSenderTokenRequest,
+    DelegatedSenderTokenResult,
     MessagePayload,
     NormalizedActivityEvent,
     ProviderCredentialsBase,
@@ -143,10 +146,44 @@ export function ConfigureCommsV2WorkQueue(
         }
         : undefined;
 
+    const delegatedTokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+    const resolveDelegatedToken = async (
+        request: DelegatedSenderTokenRequest,
+    ): Promise<DelegatedSenderTokenResult> => {
+        const targetUser = UserCache.Instance.UserByID(request.UserID);
+        if (!targetUser || targetUser.IsActive === false) {
+            return { Status: 'denied', Reason: 'target_user_not_found_or_inactive' };
+        }
+        const decision = await delegatedTokenResolver.ResolveTokenDecisionForCommunicationProvider(
+            request.ProviderName,
+            targetUser,
+            request.Provider,
+            {
+                AgentId: request.AgentID,
+                RequiredScopes: request.RequiredScopes,
+                RequireExplicitBinding: request.RequireExplicitBinding,
+            },
+        );
+        if (decision.Status === 'resolved') {
+            return {
+                Status: 'resolved',
+                AccessToken: decision.Token.AccessToken,
+                ExternalEmail: decision.Token.ExternalEmail,
+                DisplayName: targetUser.Name || null,
+                ConnectedAccountID: decision.Token.ConnectedAccountID,
+            };
+        }
+        if (decision.Status === 'no_account') {
+            return { Status: 'no_account', Reason: 'no_connected_account' };
+        }
+        return { Status: 'denied', Reason: decision.Reason };
+    };
+
     CommunicationEngine.Instance.ConfigureV2Dispatch({
         BaseTrackingURL: baseTrackingUrl,
         TrackingHMACSecret: resolvedSecret,
         EnqueueWork: enqueueWork,
+        ResolveDelegatedToken: resolveDelegatedToken,
     });
     CommunicationEngine.Instance.StartScheduledDeferralSweep();
 
