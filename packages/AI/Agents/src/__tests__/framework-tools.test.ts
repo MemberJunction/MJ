@@ -47,12 +47,28 @@ describe('BuildFrameworkTools', () => {
         const host = fakeHost();
         const tool = toolNamed(BuildFrameworkTools(host, all), SCRATCHPAD_TOOL);
 
-        const ok = await tool.Execute({ notes: 'n', taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] } }, context);
+        const ok = await tool.Execute({
+            notes: 'n',
+            taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] },
+            data: { replace: { stale: 1 }, set: { channels: ['c1', 'c2'] }, remove: ['stale'] },
+        }, context);
         expect(ok.IsError).toBe(false);
-        expect(host.ApplyScratchpad).toHaveBeenCalledWith({ notes: 'n', taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] } });
+        expect(host.ApplyScratchpad).toHaveBeenCalledWith({
+            notes: 'n',
+            taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] },
+            data: { replace: { stale: 1 }, set: { channels: ['c1', 'c2'] }, remove: ['stale'] },
+        });
 
         const bad = await tool.Execute({ taskList: { upsert: [{ id: 't1', title: 'Do it' }] } }, context);
         expect(bad.IsError).toBe(true);
+
+        const pollutedPayload = JSON.parse('{"data":{"set":{"__proto__":{"polluted":true}}}}') as Record<string, unknown>;
+        const badProto = await tool.Execute(pollutedPayload, context);
+        expect(badProto.IsError).toBe(true);
+        expect(badProto.Content).toContain('__proto__');
+
+        const badRemove = await tool.Execute({ data: { remove: [123] } }, context);
+        expect(badRemove.IsError).toBe(true);
         expect(host.ApplyScratchpad).toHaveBeenCalledTimes(1);
     });
 
@@ -114,10 +130,10 @@ describe('framework tools against the agent\'s Actions', () => {
     it('names the Action and the fix when an Action takes a declared framework tool\'s name', () => {
         const actions = BuildActionToolSet([action('Memory Write')], new Map([['Memory Write', []]]));
         expect(() => BuildNativeToolSet(actions, [], DEFAULT_NATIVE_CONTROL_CONFIG, [], BuildFrameworkTools(fakeHost(), all)))
-            .toThrow(/Action 'Memory Write' sanitizes to 'memory_write'.*NativeOnly off/);
+            .toThrow(/Action 'Memory Write' sanitizes to 'memory_write', the framework control tool of that name\. Rename the Action\./);
     });
 
-    it('leaves an agent without native-only alone, whatever its Actions are called', () => {
+    it('leaves Actions untouched when no framework tools are declared on the native tool set', () => {
         const actions = BuildActionToolSet([action('Memory Write')], new Map([['Memory Write', []]]));
         expect(BuildNativeToolSet(actions, [], DEFAULT_NATIVE_CONTROL_CONFIG).byToolName.get('memory_write')?.kind).toBe('action');
     });
