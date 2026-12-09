@@ -9,9 +9,18 @@ import {
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
     type TranscriptSourceReference,
-} from './base-transcript-source';
-import type { ResolvedMeetingCredential } from './meeting-provider-credentials';
-import { ParseWebVttTranscript } from './transcript-parsing';
+} from '../../base/base-transcript-source.js';
+import type { ResolvedMeetingCredential } from '../../base/meeting-provider-credentials.js';
+import {
+    DownloadBoundedRecording,
+    ZOOM_RECORDING_HOST_POLICY,
+} from '../../base/meeting-recording-download.js';
+import type {
+    DownloadedRecordingContent,
+    MeetingRecordingDescriptor,
+    MeetingRecordingMediaKind,
+} from '../../base/meeting-recording-types.js';
+import { ParseWebVttTranscript } from '../../base/transcript-parsing.js';
 
 const ZOOM_API_BASE = 'https://api.zoom.us/v2';
 const ZOOM_OAUTH_TOKEN_URL = 'https://zoom.us/oauth/token';
@@ -41,6 +50,7 @@ interface ZoomRecordingFile {
     file_type?: string;
     recording_type?: string;
     status?: string;
+    file_size?: number;
     download_url?: string;
     recording_start?: string;
     recording_end?: string;
@@ -116,8 +126,48 @@ interface ZoomCachedRecordingInstance {
     topic: string | null;
     hostEmail: string | null;
     durationMinutes: number | null;
-    transcriptFile: ZoomRecordingFile;
-    trustedDownloadUrl: string;
+    recordingFiles: ZoomRecordingFile[];
+    transcriptFile: ZoomRecordingFile | null;
+    trustedDownloadUrl: string | null;
+}
+
+const ZOOM_VIDEO_RECORDING_TYPES = new Set<string>([
+    'shared_screen_with_speaker_view',
+    'shared_screen_with_gallery_view',
+    'shared_screen_with_speaker_view(cc)',
+    'active_speaker',
+    'gallery_view',
+    'shared_screen',
+    'speaker_view',
+]);
+
+const ZOOM_AUDIO_RECORDING_TYPES = new Set<string>([
+    'audio_only',
+    'audio_interpretation',
+]);
+
+function classifyZoomRecordingFile(
+    file: ZoomRecordingFile
+): { MediaKind: MeetingRecordingMediaKind; FileExtension: string; MimeType: string } | null {
+    const fileType = (file.file_type ?? '').trim().toUpperCase();
+    const recordingType = (file.recording_type ?? '').trim().toLowerCase();
+
+    if (fileType === 'TRANSCRIPT' || recordingType === 'audio_transcript') {
+        return { MediaKind: 'transcript', FileExtension: 'vtt', MimeType: 'text/vtt' };
+    }
+    if (ZOOM_AUDIO_RECORDING_TYPES.has(recordingType) || fileType === 'M4A' || fileType === 'MP3' || fileType === 'WAV') {
+        if (fileType === 'MP3') {
+            return { MediaKind: 'audio', FileExtension: 'mp3', MimeType: 'audio/mpeg' };
+        }
+        if (fileType === 'WAV') {
+            return { MediaKind: 'audio', FileExtension: 'wav', MimeType: 'audio/wav' };
+        }
+        return { MediaKind: 'audio', FileExtension: 'm4a', MimeType: 'audio/mp4' };
+    }
+    if (fileType === 'MP4' || ZOOM_VIDEO_RECORDING_TYPES.has(recordingType)) {
+        return { MediaKind: 'video', FileExtension: 'mp4', MimeType: 'video/mp4' };
+    }
+    return null;
 }
 
 /**
@@ -254,7 +304,12 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             return status === 'completed' && Boolean(file.download_url);
         });
 
-        if (!transcriptFile?.download_url) {
+        const hasCompletedMedia = files.some((file) => {
+            const status = (file.status ?? 'completed').toLowerCase();
+            return status === 'completed' && Boolean(file.download_url) && classifyZoomRecordingFile(file) !== null;
+        });
+
+        if (!transcriptFile?.download_url && !hasCompletedMedia) {
             return null;
         }
 
@@ -264,14 +319,17 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             return null;
         }
 
-        const trustedDownloadUrl = assertTrustedZoomDownloadUrl(transcriptFile.download_url).toString();
+        const trustedDownloadUrl = transcriptFile?.download_url
+            ? assertTrustedZoomDownloadUrl(transcriptFile.download_url).toString()
+            : null;
         this.pinnedRecordingsByUuid.set(instanceUuid, {
             meetingId: String(data.id ?? zoomMeetingId),
             instanceUuid,
             topic: data.topic ?? request.Title ?? null,
             hostEmail: data.host_email?.trim() || null,
             durationMinutes: typeof data.duration === 'number' && data.duration > 0 ? data.duration : null,
-            transcriptFile,
+            recordingFiles: files,
+            transcriptFile: transcriptFile ?? null,
             trustedDownloadUrl,
         });
 
@@ -516,7 +574,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
         }
 
         const cached = this.pinnedRecordingsByUuid.get(pinnedInstance.InstanceID);
-        if (!cached) {
+        if (!cached || !cached.transcriptFile || !cached.trustedDownloadUrl) {
             return null;
         }
 
@@ -604,6 +662,147 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             ContentType: 'text/vtt',
             DurationMs: parsed.DurationMs ?? reference.DurationMs ?? null,
         };
+    }
+
+    /**
+     * Extracts downloadable audio (`M4A` / `audio_only`), video (`MP4` / speaker/gallery/screen views),
+     * and transcript entries from Zoom `/meetings/{id}/recordings` (`recording_files[]`).
+     */
+    public override async FetchRecordingCatalog(
+        request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential | null,
+        _contextUser: UserInfo,
+        pinnedInstance?: PinnedMeetingInstance | null
+    ): Promise<MeetingRecordingDescriptor[]> {
+        if (!credential) {
+            return [];
+        }
+
+        const cached = pinnedInstance?.InstanceID
+            ? this.pinnedRecordingsByUuid.get(pinnedInstance.InstanceID)
+            : undefined;
+        let files: ZoomRecordingFile[];
+        let meetingId: string;
+        let instanceUuid: string;
+
+        if (cached) {
+            files = cached.recordingFiles;
+            meetingId = cached.meetingId;
+            instanceUuid = cached.instanceUuid;
+        } else {
+            const loaded = await this.fetchRecordingsPayload(request, credential, pinnedInstance);
+            if (!loaded) {
+                return [];
+            }
+            files = loaded.recording_files ?? [];
+            meetingId = String(loaded.id ?? this.resolveZoomMeetingId(request) ?? '');
+            instanceUuid = loaded.uuid?.trim() || pinnedInstance?.InstanceID || meetingId;
+        }
+
+        return this.mapZoomRecordingFilesToDescriptors(files, meetingId, instanceUuid);
+    }
+
+    /**
+     * Downloads a Zoom cloud recording file using Zoom Bearer authentication with strict
+     * `*.zoom.us` / `*.zoomgov.com` host validation and bounded byte streaming.
+     */
+    public override async DownloadRecordingContent(
+        descriptor: MeetingRecordingDescriptor,
+        credential: ResolvedMeetingCredential | null,
+        _contextUser: UserInfo,
+        maxBytes?: number
+    ): Promise<DownloadedRecordingContent> {
+        if (!credential) {
+            throw new Error('ZoomTranscriptSource requires resolved credentials to download recordings.');
+        }
+
+        const accessToken = await this.getAccessToken(credential);
+        return DownloadBoundedRecording({
+            DownloadUrl: descriptor.DownloadUrl,
+            AccessToken: accessToken,
+            Policy: ZOOM_RECORDING_HOST_POLICY,
+            FallbackMimeType: descriptor.MimeType,
+            MaxBytes: maxBytes,
+            BuildError: (actionLabel, status, detail) =>
+                this.BuildSanitizedProviderError(actionLabel, status, detail),
+        });
+    }
+
+    private async fetchRecordingsPayload(
+        request: TranscriptMeetingRequest,
+        credential: ResolvedMeetingCredential,
+        pinnedInstance?: PinnedMeetingInstance | null
+    ): Promise<ZoomRecordingsResponse | null> {
+        const lookupId = pinnedInstance?.InstanceID?.trim() || this.resolveZoomMeetingId(request);
+        if (!lookupId) {
+            return null;
+        }
+        const accessToken = await this.getAccessToken(credential);
+        const pathParam = /^\d{9,12}$/.test(lookupId)
+            ? encodeURIComponent(lookupId)
+            : EncodeZoomMeetingUuid(lookupId);
+        const response = await fetch(`${ZOOM_API_BASE}/meetings/${pathParam}/recordings`, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+        });
+        if (response.status === 404) {
+            return null;
+        }
+        if (!response.ok) {
+            const detail = await response.text();
+            if (response.status === 400 && detail.includes('3301')) {
+                return null;
+            }
+            throw this.BuildSanitizedProviderError('recordings catalog lookup', response.status, detail);
+        }
+        return (await response.json()) as ZoomRecordingsResponse;
+    }
+
+    private mapZoomRecordingFilesToDescriptors(
+        files: readonly ZoomRecordingFile[],
+        meetingId: string,
+        instanceUuid: string
+    ): MeetingRecordingDescriptor[] {
+        const descriptors: MeetingRecordingDescriptor[] = [];
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            const status = (file.status ?? 'completed').trim().toLowerCase();
+            if (status !== 'completed' || !file.download_url?.trim()) {
+                continue;
+            }
+            const classified = classifyZoomRecordingFile(file);
+            if (!classified) {
+                continue;
+            }
+            const recordingType = file.recording_type?.trim() || file.file_type?.trim() || classified.MediaKind;
+            const durationMs = this.ComputeIsoDurationMs(file.recording_start, file.recording_end);
+            descriptors.push({
+                ProviderRecordingID: file.id?.trim() || `${instanceUuid}:${recordingType}:${i + 1}`,
+                MediaKind: classified.MediaKind,
+                RecordingType: recordingType,
+                FileExtension: classified.FileExtension,
+                MimeType: classified.MimeType,
+                SizeBytes:
+                    typeof file.file_size === 'number' && Number.isFinite(file.file_size) && file.file_size >= 0
+                        ? file.file_size
+                        : undefined,
+                DownloadUrl: file.download_url.trim(),
+                RecordingStart: file.recording_start,
+                RecordingEnd: file.recording_end,
+                DurationMs: durationMs ?? undefined,
+                ProviderMetadata: {
+                    zoomMeetingId: meetingId,
+                    zoomInstanceUuid: instanceUuid,
+                    ...(file.file_type ? { fileType: file.file_type } : {}),
+                    ...(file.recording_type ? { recordingType: file.recording_type } : {}),
+                },
+            });
+        }
+        return descriptors;
     }
 
     private resolveZoomMeetingId(request: TranscriptMeetingRequest): string | null {
