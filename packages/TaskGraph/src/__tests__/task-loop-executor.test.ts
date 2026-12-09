@@ -19,6 +19,7 @@ import {
     type LoopBodyInvoker,
 } from '../TaskLoopExecutor';
 import type { ForEachOperation, WhileOperation } from '@memberjunction/ai-core-plus';
+import { NormalizeForEachCollectionPath } from '../TaskGraphService';
 
 /** Records what each iteration was handed, so binding and ordering can be asserted. */
 const recorder = (behaviour?: (index: number) => { Success: boolean; ErrorMessage?: string }) => {
@@ -57,6 +58,25 @@ describe('RunForEachLoop', () => {
         const { seen, invoke } = recorder();
         await RunForEachLoop({ collectionPath: 'payload.accounts' }, { payload: { accounts: ['x', 'y'] } }, invoke);
         expect(seen).toHaveLength(2);
+    });
+
+    it('iterates inline items when collectionPath is empty', async () => {
+        const { seen, invoke } = recorder();
+        const result = await RunForEachLoop({ collectionPath: '', items: ['dm-1', 'dm-2'] }, {}, invoke);
+        expect(result.Success).toBe(true);
+        expect(result.Output.iterations).toBe(2);
+        expect(seen.map((s) => s.Bindings)).toEqual([
+            { item: 'dm-1', index: 0 },
+            { item: 'dm-2', index: 1 },
+        ]);
+    });
+
+    it('NormalizeForEachCollectionPath preserves explicit collectionPath and encodes inline items as static JSON', () => {
+        expect(NormalizeForEachCollectionPath({ collectionPath: 'scratchpad.ids', items: ['x'] }).collectionPath).toBe('scratchpad.ids');
+        expect(NormalizeForEachCollectionPath({ collectionPath: '', items: ['dm-1', 'dm-2'] })).toEqual({
+            items: ['dm-1', 'dm-2'],
+            collectionPath: 'static:["dm-1","dm-2"]',
+        });
     });
 
     it('FAILS when the collection does not resolve, rather than reporting zero iterations', async () => {

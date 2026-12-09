@@ -1706,7 +1706,11 @@ export class SharedTabKernelHost {
             }
         }
 
-        const allowWrite = entry ? entry.AllowL1Write && !this.hasEntityMutatedSince(scope, entry) : msg.AllowL1Write;
+        // The completing tab can withhold a result from L1 (a failed view) even when the slot
+        // was acquired as cacheable; it is still delivered to the waiters below.
+        const allowWrite = entry
+            ? entry.AllowL1Write && msg.AllowL1Write && !this.hasEntityMutatedSince(scope, entry)
+            : msg.AllowL1Write;
         if (msg.Success && allowWrite) {
             const entitySet = entry
                 ? entry.EntityNames

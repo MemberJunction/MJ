@@ -13,3 +13,6 @@ export * from './EvaluateSampledAgentRunsDriver';
 export * from './RecordProcessScheduledJobDriver';
 export * from './MaterializationRefreshScheduledJobDriver';
 export * from './UserRoutineDispatcherDriver';
+export * from './NotetakerAudioRetentionJanitorDriver';
+export * from './WorkActivityAttentionPassDriver';
+export * from './WorkSurfacePollScheduledJob';

@@ -7,7 +7,6 @@
  */
 
 import {
-    ParseAgentConfiguration,
     WithoutHostOnlyAgentRunDataKeys,
     type AgentChatMessage,
     type AgentChatMessageMetadata,
@@ -23,15 +22,17 @@ import {
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/core';
-import type { MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
 import { AgentRunner } from '../../AgentRunner';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
+import { FindActiveAgentRelationship } from '../../agent-relationship-lookup';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
+import { ComputeSubAgentUpstreamDownstreamPaths } from './SubAgentPayloadPathHelper';
 
 /**
  * Collaborator handling sub-agent message preparation, runner invocation, and child sub-agent steps.
@@ -87,29 +88,10 @@ export class AgentSubAgentExecutionHelper {
         contextMessage?: ChatMessage,
         consultQuestion?: string | null
     ): ChatMessage[] {
-        const engine = AIEngine.Instance;
         let messages: ChatMessage[] = [];
 
-        const chainIDs =
-            typeof engine.GetAgentInheritanceChain === 'function'
-                ? engine.GetAgentInheritanceChain(params.agent.ID).map((a) => a.ID).reverse()
-                : [params.agent.ID];
-        const relByAgentId = new Map<string, MJAIAgentRelationshipEntity>();
-        for (const r of engine.AgentRelationships) {
-            if (UUIDsEqual(r.SubAgentID, subAgent.ID)) {
-                const key = r.AgentID.toLowerCase();
-                if (!relByAgentId.has(key)) {
-                    relByAgentId.set(key, r);
-                }
-            }
-        }
-        let relationship: MJAIAgentRelationshipEntity | undefined;
-        for (const cid of chainIDs) {
-            relationship = relByAgentId.get(cid.toLowerCase());
-            if (relationship) {
-                break;
-            }
-        }
+        // A row's MessageMode / MaxMessages apply to every dispatch of the pair, child-style included.
+        const relationship = FindActiveAgentRelationship(params.agent.ID, subAgent.ID);
 
         const effectiveSubProps = SafeResolveEffectiveAgentProperties(subAgent);
         const messageMode = relationship?.MessageMode || effectiveSubProps?.MessageMode || subAgent.MessageMode || 'None';
@@ -488,44 +470,7 @@ export class AgentSubAgentExecutionHelper {
         subAgentEntity: MJAIAgentEntityExtended,
         subAgentRequest: AgentSubAgentRequest<SC>
     ): { downstreamPaths: string[]; upstreamPaths: string[] } {
-        let downstreamPaths: string[] = ['*'];
-        let upstreamPaths: string[] = ['*'];
-
-        const effectivePayload = SafeResolveEffectiveAgentProperties(subAgentEntity);
-        try {
-            // Preserve legacy single-node malformed-JSON fail-open contract (PG9):
-            const subCfg = !subAgentEntity.BaseAgentID ? ParseAgentConfiguration(subAgentEntity.Configuration) : null;
-            if (!subAgentEntity.BaseAgentID && subCfg?.payload?.downstreamPaths === undefined && subAgentEntity.PayloadDownstreamPaths) {
-                JSON.parse(subAgentEntity.PayloadDownstreamPaths);
-            }
-            if (effectivePayload?.PayloadDownstreamPaths) {
-                downstreamPaths = effectivePayload.PayloadDownstreamPaths;
-            } else if (subAgentEntity.PayloadDownstreamPaths) {
-                downstreamPaths = JSON.parse(subAgentEntity.PayloadDownstreamPaths);
-            }
-            if (!subAgentEntity.BaseAgentID && subCfg?.payload?.upstreamPaths === undefined && subAgentEntity.PayloadUpstreamPaths) {
-                JSON.parse(subAgentEntity.PayloadUpstreamPaths);
-            }
-            if (effectivePayload?.PayloadUpstreamPaths) {
-                upstreamPaths = effectivePayload.PayloadUpstreamPaths;
-            } else if (subAgentEntity.PayloadUpstreamPaths) {
-                upstreamPaths = JSON.parse(subAgentEntity.PayloadUpstreamPaths);
-            }
-        } catch (parseError) {
-            const errMsg = parseError instanceof Error ? parseError.message : String(parseError);
-            ctx.Hooks.LogError(`Failed to parse payload paths for sub-agent ${subAgentRequest.name}: ${errMsg}`, {
-                category: 'SubAgentExecution',
-                metadata: {
-                    agentName: params.agent.Name,
-                    subAgentName: subAgentRequest.name,
-                    subAgentId: subAgentEntity.ID,
-                    downstreamPaths: subAgentEntity.PayloadDownstreamPaths,
-                    upstreamPaths: subAgentEntity.PayloadUpstreamPaths,
-                },
-            });
-        }
-
-        return { downstreamPaths, upstreamPaths };
+        return ComputeSubAgentUpstreamDownstreamPaths(ctx, params, subAgentEntity, subAgentRequest);
     }
 
     public async ComputeChildSubAgentPayload<SC = unknown, SR = unknown>(
@@ -662,6 +607,8 @@ export class AgentSubAgentExecutionHelper {
                 scopedPayload = subAgentPayloadOverride;
             }
 
+            const childStartSnapshot = scopedPayload != null ? ctx.Hooks.CloneSubAgentPayload(scopedPayload) : scopedPayload;
+
             const subAgentResult = await ctx.Hooks.ExecuteSubAgent<SC, SR>(
                 params,
                 subAgentRequest,
@@ -685,18 +632,25 @@ export class AgentSubAgentExecutionHelper {
                     ) as SR;
                 }
 
-                const mergeTargetPayload =
+                const isCreateNew =
                     previousDecision?.artifactDirective?.behavior === 'create-new' ||
-                    (subAgentRequest.terminateAfter && subAgentResult.artifactDirective?.behavior === 'create-new')
-                        ? ({} as SR)
-                        : (previousDecision?.newPayload as SR);
+                    (subAgentRequest.terminateAfter && subAgentResult.artifactDirective?.behavior === 'create-new');
+                const mergeTargetPayload = isCreateNew
+                    ? ({} as SR)
+                    : (previousDecision?.newPayload as SR);
+                const childStartBaseline = !isCreateNew && childStartSnapshot != null
+                    ? (effectiveReverseScope
+                        ? ctx.PayloadManager.reversePayloadScope(childStartSnapshot, effectiveReverseScope)
+                        : childStartSnapshot)
+                    : undefined;
 
                 const mergeResult = ctx.PayloadManager.mergeUpstreamPayload(
                     subAgentRequest.name,
                     mergeTargetPayload,
                     resultPayloadForMerge,
                     upstreamPaths,
-                    params.verbose === true || IsVerboseLoggingEnabled()
+                    params.verbose === true || IsVerboseLoggingEnabled(),
+                    childStartBaseline as Partial<SR> | undefined
                 );
 
                 mergedPayload = mergeResult.result;
@@ -723,11 +677,13 @@ export class AgentSubAgentExecutionHelper {
                     }
                 }
 
-                if (
+                const hasMergedChanges =
                     Object.keys(newElements).length > 0 ||
                     Object.keys(updateElements).length > 0 ||
-                    Object.keys(removeElements).length > 0
-                ) {
+                    Object.keys(removeElements).length > 0;
+                const hasBlockedOperations = (mergeResult.blockedOperations?.length ?? 0) > 0;
+
+                if (hasMergedChanges) {
                     const mergeChangeRequest: AgentPayloadChangeRequest<SR> = {
                         newElements: newElements as Partial<SR>,
                         updateElements: updateElements as Partial<SR>,
@@ -751,21 +707,30 @@ export class AgentSubAgentExecutionHelper {
                         mergeAnalysis
                     );
 
-                    if (mergeResult.blockedOperations && mergeResult.blockedOperations.length > 0) {
-                        if (!currentStepPayloadChangeResult.payloadValidation) {
-                            currentStepPayloadChangeResult.payloadValidation = {};
-                        }
-                        currentStepPayloadChangeResult.payloadValidation.upstreamMergeViolations = {
-                            subAgentName: subAgentRequest.name,
-                            attemptedOperations: mergeResult.blockedOperations,
-                            authorizedPaths: upstreamPaths,
-                            timestamp: new Date().toISOString(),
-                        };
-                    }
-
                     if (mergeAnalysis.warnings.length > 0 && (params.verbose === true || IsVerboseLoggingEnabled())) {
                         LogStatus(`Sub-agent merge warnings: ${mergeAnalysis.warnings.join('; ')}`);
                     }
+                } else if (hasBlockedOperations) {
+                    // Record upstream violations even when every attempted child write/delete was blocked
+                    // so security audits never disappear on blocked-only merges.
+                    currentStepPayloadChangeResult = {
+                        applied: mergeResult.applied,
+                        warnings: mergeResult.warnings,
+                        requiresFeedback: Boolean(mergeResult.requiresFeedback),
+                        timestamp: mergeResult.timestamp,
+                    };
+                }
+
+                if (currentStepPayloadChangeResult && hasBlockedOperations) {
+                    if (!currentStepPayloadChangeResult.payloadValidation) {
+                        currentStepPayloadChangeResult.payloadValidation = {};
+                    }
+                    currentStepPayloadChangeResult.payloadValidation.upstreamMergeViolations = {
+                        subAgentName: subAgentRequest.name,
+                        attemptedOperations: mergeResult.blockedOperations!,
+                        authorizedPaths: upstreamPaths,
+                        timestamp: new Date().toISOString(),
+                    };
                 }
             } else {
                 const errDetail = subAgentResult.agentRun?.ErrorMessage || subAgentResult.errorMessage || 'Unknown error';
@@ -865,6 +830,13 @@ export class AgentSubAgentExecutionHelper {
                 if (ctx.AgentRun) {
                     ctx.AgentRun.FinalPayloadObject = mergedPayload;
                 }
+                AnswerNativeStepToolCall(
+                    ctx,
+                    params,
+                    previousDecision,
+                    subAgentResult.agentRun?.Message || `Sub-agent '${subAgentRequest.name}' parked awaiting workflow task.`,
+                    false
+                );
                 return {
                     ...subAgentResult,
                     step: 'Success',
@@ -956,6 +928,13 @@ export class AgentSubAgentExecutionHelper {
             stepEntity.PayloadAtEnd = ctx.Hooks.SerializePayloadAtEnd(payload);
             stepEntity.PayloadAtEndSourceStepID = null;
             await ctx.Hooks.FinalizeStepEntity(stepEntity, false, errMsg);
+            AnswerNativeStepToolCall(
+                ctx,
+                params,
+                previousDecision,
+                `Sub-agent execution failed: ${errMsg}`,
+                true
+            );
 
             return {
                 errorMessage: `Sub-agent execution failed: ${errMsg}`,

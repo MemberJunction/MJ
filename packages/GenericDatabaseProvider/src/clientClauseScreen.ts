@@ -1,4 +1,4 @@
-import { CurrentFieldSecurityGeneration, EntityPermissionType, IsPlatformSQL, IsPostRunViewProtectedEntity, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
+import { CurrentFieldSecurityGeneration, EntityPermissionType, IsPlatformSQL, IsPostRunViewProtectedEntity, WellKnownUserSource, type EntityInfo, type PlatformSQL, type UserInfo } from '@memberjunction/core';
 import {
     FindForbiddenFunctionCalls,
     FindForbiddenRLSObjectReferences,
@@ -322,6 +322,11 @@ export class ClientClauseScreen {
                     `Invalid ${label}: caller SQL under RLS enforcement may reference only registered entity base views, CTEs, or explicitly allow-listed relations; '${qualified}' is not allow-listed`,
                 );
             }
+            if (ClientClauseScreen.RECORD_ACCESS_SUBSTRATE_ENTITIES.has(matched.Name.trim().toLowerCase())) {
+                throw new Error(
+                    `Invalid ${label}: caller SQL cannot read internal record-access substrate entity '${matched.Name}' ('${qualified}') without explicit allow-listing`,
+                );
+            }
         }
     }
 
@@ -528,6 +533,22 @@ export class ClientClauseScreen {
         if (!entity) {
             throw new Error(`Invalid ${label}: subquery must use an entity base view, not '${reference}'`);
         }
+        if (
+            ClientClauseScreen.SYSTEM_ONLY_ENTITIES.has(entity.Name.trim().toLowerCase()) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            throw new Error(
+                `Invalid ${label}: entity '${entity.Name}' is a server-only D41 blind-sample holdout store and cannot be read by non-system callers (Decision A50)`,
+            );
+        }
+        if (
+            ClientClauseScreen.IsRecordAccessIndexEntity(entity.Name) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            throw new Error(
+                `Invalid ${label}: internal record-access index entity '${entity.Name}' cannot be read directly by non-system callers`,
+            );
+        }
         if (user && !entity.GetUserPermisions(user).CanRead) {
             throw new Error(`Invalid ${label}: you do not have read permission on entity '${entity.Name}' referenced by '${reference}'`);
         }
@@ -540,7 +561,82 @@ export class ClientClauseScreen {
      * as a subquery in a client clause or an ad-hoc query, applies neither; RunView on that entity
      * does. For any other entity, a granted read covers every row and field of its base view.
      */
+    private static readonly SYSTEM_ONLY_ENTITIES = new Set<string>([
+        'mj: ai agent proposal blind reviews',
+    ]);
+
+    /**
+     * System-only record-access index entities whose base views must never be queried by client/non-system
+     * SQL even when a caller omits explicit allow-listing checks.
+     */
+    private static readonly RECORD_ACCESS_INDEX_ENTITIES = new Set<string>([
+        'mj: principal group members',
+        'mj: record hierarchy closures',
+        'mj: record access grants',
+    ]);
+
+    /**
+     * Returns true when `entityName` is one of the internal server-only record-access index
+     * entities (`PrincipalGroupMember`, `RecordHierarchyClosure`, `RecordAccessGrant`) that
+     * non-system callers may never read directly via RunView, RunQuery, Datasets, or subqueries.
+     */
+    public static IsRecordAccessIndexEntity(entityName: string | null | undefined): boolean {
+        return typeof entityName === 'string' && ClientClauseScreen.RECORD_ACCESS_INDEX_ENTITIES.has(entityName.trim().toLowerCase());
+    }
+
+    /**
+     * Record-access and policy substrate entities whose base views must not be queried directly
+     * by caller SQL (`AssertStatementRelationsAllowListed`) without explicit allow-listing.
+     */
+    private static readonly RECORD_ACCESS_SUBSTRATE_ENTITIES = new Set<string>([
+        ...ClientClauseScreen.RECORD_ACCESS_INDEX_ENTITIES,
+        'mj: entity access policies',
+    ]);
+
+    /**
+     * Finding 809: detects dynamic SQL execution keywords (`EXEC`, `EXECUTE`, `sp_executesql`,
+     * PostgreSQL anonymous `DO` block) outside comments and string literals using dialect-aware
+     * lexing so a saved query cannot smuggle reads of server-only tables via string concatenation.
+     */
+    public static ContainsDynamicSQL(sql: string, dialect: SQLParserDialect): boolean {
+        if (!sql || sql.trim().length === 0) {
+            return false;
+        }
+        const tokens = SignificantTokens(LexSQL(sql, dialect));
+        for (let i = 0; i < tokens.length; i++) {
+            const tok = tokens[i];
+            const prev = i > 0 ? tokens[i - 1] : undefined;
+            if (prev?.Text === '.') {
+                continue;
+            }
+            const upper = tok.Text.toUpperCase();
+            if (upper === 'EXEC' || upper === 'EXECUTE' || upper === 'SP_EXECUTESQL') {
+                return true;
+            }
+            if (upper === 'DO' && (i === 0 || prev?.Text === ';')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static AssertUnscopedRead(entity: EntityInfo, user: UserInfo, label: string): void {
+        if (
+            ClientClauseScreen.SYSTEM_ONLY_ENTITIES.has(entity.Name.trim().toLowerCase()) &&
+            !WellKnownUserSource.Instance.IsSystemUser(user)
+        ) {
+            throw new Error(
+                `Invalid ${label}: entity '${entity.Name}' is a server-only D41 blind-sample holdout store and cannot be read by non-system callers (Decision A50)`,
+            );
+        }
+        if (
+            ClientClauseScreen.IsRecordAccessIndexEntity(entity.Name) &&
+            (!user || !WellKnownUserSource.Instance.IsSystemUser(user))
+        ) {
+            throw new Error(
+                `Invalid ${label}: internal record-access index entity '${entity.Name}' cannot be read directly by non-system callers`,
+            );
+        }
         if (IsPostRunViewProtectedEntity(entity.Name)) {
             throw new Error(
                 `Invalid ${label}: entity '${entity.Name}' enforces row-level access via server RunView hooks — SQL that reads its base view directly cannot apply those hooks; read that entity with RunView`,

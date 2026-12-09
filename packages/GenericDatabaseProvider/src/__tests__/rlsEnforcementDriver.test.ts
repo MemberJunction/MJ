@@ -3,24 +3,35 @@ import {
     EntityInfo,
     EntityPermissionInfo,
     RowLevelSecurityFilterInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import type { RLSFilterCatalog } from '@memberjunction/sql-parser';
 import {
     BuildProtectedRLSBaseTableSet,
     BuildRLSFilterCatalogFromMetadata,
+    BuildRLSFilterEntitySchema,
     ClassifyRLSFilterRecord,
     CompileRLSEntityEnforcementRules,
+    ComputeRLSEntityRuleHash,
+    DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS,
+    DEFAULT_SCHEMA_BOUND_HELPER_VIEWS,
     EvaluateRLSEntityRollout,
     FindDependentViewsForEntity,
     GenerateEntityRLSEnforcementPlan,
+    IsRLSHelperViewSourceEntity,
+    RLS_HELPER_VIEW_SOURCE_ENTITIES,
+    RLS_RULE_HASH_FORMAT_VERSION,
+    SanitizeSQLBlockComment,
+    SanitizeSQLLineComment,
     ValidateRLSRolloutAtStartup,
     type IRowLevelSecurityEnforcementDriver,
     type RLSEntityEnforcementRules,
 } from '../rlsEnforcementDriver.js';
 import { SafetyGate } from '../composition/safetyGate.js';
 import { ClientClauseScreen } from '../clientClauseScreen.js';
+import { GenericDatabaseProvider } from '../GenericDatabaseProvider.js';
 import { RenderPipeline } from '../renderPipeline.js';
-import { GetDialect } from '@memberjunction/sql-dialect';
+import { GetDialect, type SQLServerDialect } from '@memberjunction/sql-dialect';
 import type { UserInfo } from '@memberjunction/core';
 
 function makeEntity(init: {
@@ -30,7 +41,8 @@ function makeEntity(init: {
     BaseTable: string;
     BaseView: string;
     ParentID?: string | null;
-    Fields: Array<{ Name: string; IsVirtual?: boolean; IsPrimaryKey?: boolean; Type?: string; Length?: number; SQLFullType?: string }>;
+    Fields: Array<{ Name: string; IsVirtual?: boolean; IsComputed?: boolean; IsPrimaryKey?: boolean; Type?: string; Length?: number; SQLFullType?: string }>;
+    Permissions?: EntityPermissionInfo[];
 }): EntityInfo {
     const entity = new EntityInfo({
         ID: init.ID,
@@ -40,10 +52,17 @@ function makeEntity(init: {
         BaseView: init.BaseView,
         ParentID: init.ParentID ?? null,
     });
+    if (init.Permissions) {
+        Object.defineProperty(entity, 'Permissions', {
+            value: init.Permissions,
+            configurable: true,
+        });
+    }
     Object.defineProperty(entity, 'Fields', {
         value: init.Fields.map(f => ({
             Name: f.Name,
             IsVirtual: Boolean(f.IsVirtual),
+            IsComputed: Boolean(f.IsComputed),
             IsPrimaryKey: Boolean(f.IsPrimaryKey),
             Type: f.Type ?? 'uniqueidentifier',
             ...(typeof f.Length === 'number' ? { Length: f.Length } : {}),
@@ -130,10 +149,292 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(EvaluateRLSEntityRollout(convEntity, { Mode: 'off', EntityOverrides: { 'MJ: Conversations': 'on' } }).Enabled).toBe(true);
     });
 
-    it('blocks enabling bootstrap entities MJ: Users and MJ: User Roles without AllowBootstrapEntities: true', () => {
-        expect(() => EvaluateRLSEntityRollout(usersEntity, { Mode: 'all' })).toThrow(/bootstrap entity 'MJ: Users'/);
-        expect(EvaluateRLSEntityRollout(usersEntity, { Mode: 'all', AllowBootstrapEntities: true }).Enabled).toBe(true);
-        expect(EvaluateRLSEntityRollout(usersEntity, { Mode: 'off' }).Enabled).toBe(false);
+    it('unconditionally excludes all RLS_HELPER_VIEW_SOURCE_ENTITIES (bootstrap + record-access tables) across off, sensitive, all, AllowBootstrapEntities, and EntityOverrides', () => {
+        for (const entityName of RLS_HELPER_VIEW_SOURCE_ENTITIES) {
+            expect(IsRLSHelperViewSourceEntity(entityName)).toBe(true);
+            expect(IsRLSHelperViewSourceEntity(`  ${entityName.toLowerCase()}  `)).toBe(true);
+
+            const target = { Name: entityName };
+            expect(EvaluateRLSEntityRollout(target, { Mode: 'off' }).Enabled).toBe(false);
+            expect(EvaluateRLSEntityRollout(target, { Mode: 'sensitive' }).Enabled).toBe(false);
+            expect(EvaluateRLSEntityRollout(target, { Mode: 'all' }).Enabled).toBe(false);
+            expect(EvaluateRLSEntityRollout(target, { Mode: 'all', AllowBootstrapEntities: true }).Enabled).toBe(false);
+
+            const overrideRes = EvaluateRLSEntityRollout(target, {
+                Mode: 'all',
+                AllowBootstrapEntities: true,
+                EntityOverrides: { [entityName]: 'on' },
+            });
+            expect(overrideRes.Enabled).toBe(false);
+            expect(overrideRes.Warning).toContain(entityName);
+        }
+
+        const infraEntities = Array.from(RLS_HELPER_VIEW_SOURCE_ENTITIES, (name, idx) =>
+            makeEntity({
+                ID: `aaaaaaaa-0000-4000-8000-00000000000${idx + 1}`,
+                Name: name,
+                SchemaName: '__mj',
+                BaseTable: `Infra${idx + 1}`,
+                BaseView: `vwInfra${idx + 1}`,
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+            })
+        );
+        const allProtected = BuildProtectedRLSBaseTableSet([convEntity, ...infraEntities], {
+            Mode: 'all',
+            AllowBootstrapEntities: true,
+            EntityOverrides: Object.fromEntries(Array.from(RLS_HELPER_VIEW_SOURCE_ENTITIES, n => [n, 'on' as const])),
+        });
+        expect(allProtected.has('conversation')).toBe(true);
+        for (let idx = 0; idx < infraEntities.length; idx++) {
+            expect(allProtected.has(`infra${idx + 1}`)).toBe(false);
+            expect(allProtected.has(`__mj.infra${idx + 1}`)).toBe(false);
+
+            const plan = GenerateEntityRLSEnforcementPlan(
+                makeFakeDriver('postgresql'),
+                infraEntities[idx],
+                [],
+                new Map(),
+                catalog,
+                { Mode: 'all', AllowBootstrapEntities: true, EntityOverrides: { [infraEntities[idx].Name]: 'on' } },
+            );
+            expect(plan.Enabled).toBe(false);
+        }
+    });
+
+    it('registers vwUserEffectivePrincipals typed ColumnTypes in DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS and BuildRLSFilterCatalogFromMetadata', () => {
+        expect(DEFAULT_SCHEMA_BOUND_HELPER_VIEWS).toContain('vwUserEffectivePrincipals');
+        expect(DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS.vwusereffectiveprincipals).toEqual({
+            userid: 'uuid',
+            principaltype: 'text',
+            principalid: 'uuid',
+            maxvisibilitytier: 'numeric',
+            viahierarchy: 'boolean',
+        });
+
+        const grantEntity = makeEntity({
+            ID: '99999999-1111-4111-8111-111111111111',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                { Name: 'EntityID', Type: 'uniqueidentifier' },
+                { Name: 'RecordUUID', Type: 'uniqueidentifier' },
+                { Name: 'PrincipalType', Type: 'nvarchar' },
+                { Name: 'PrincipalID', Type: 'uniqueidentifier' },
+                { Name: 'CanRead', Type: 'bit' },
+                { Name: 'MaxVisibilityTier', Type: 'tinyint' },
+                { Name: 'InheritUpHierarchy', Type: 'bit' },
+                { Name: 'ExpiresAt', Type: 'datetimeoffset' },
+            ],
+        });
+        const dealEntity = makeEntity({
+            ID: '99999999-2222-4222-8222-222222222222',
+            Name: 'Deals',
+            SchemaName: 'dbo',
+            BaseTable: 'Deal',
+            BaseView: 'vwDeals',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
+        });
+
+        const builtCatalog = BuildRLSFilterCatalogFromMetadata([usersEntity, grantEntity, dealEntity]);
+        const uepSpec = builtCatalog.SchemaBoundViews?.find(v => v.ViewName === 'vwUserEffectivePrincipals');
+        expect(uepSpec?.ColumnTypes).toEqual(DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS.vwusereffectiveprincipals);
+
+        const grantFilter = new RowLevelSecurityFilterInfo({
+            ID: 'ffffffff-1111-4111-8111-111111111111',
+            Name: 'Deal Grant Filter',
+            FilterText: `(
+                EXISTS (
+                    SELECT 1
+                    FROM [__mj].[RecordAccessGrant] AS [rag]
+                    INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep]
+                        ON [uep].[PrincipalType] = [rag].[PrincipalType]
+                       AND [uep].[PrincipalID] = [rag].[PrincipalID]
+                    WHERE [rag].[EntityID] = '99999999-2222-4222-8222-222222222222'
+                      AND [rag].[RecordUUID] = [ID]
+                      AND [uep].[UserID] = '{{UserID}}'
+                      AND [rag].[CanRead] = 1
+                      AND [uep].[MaxVisibilityTier] <= [rag].[MaxVisibilityTier]
+                      AND ([rag].[InheritUpHierarchy] = 1 OR [uep].[ViaHierarchy] = 0)
+                      AND ([rag].[ExpiresAt] IS NULL OR [rag].[ExpiresAt] > GETUTCDATE())
+                )
+            )`,
+            PlatformVariants: JSON.stringify({
+                FilterText: {
+                    postgresql: `(
+                        EXISTS (
+                            SELECT 1
+                            FROM "__mj"."RecordAccessGrant" AS rag
+                            INNER JOIN "__mj"."vwUserEffectivePrincipals" AS uep
+                                ON uep."PrincipalType" = rag."PrincipalType"
+                               AND uep."PrincipalID" = rag."PrincipalID"
+                            WHERE rag."EntityID" = '99999999-2222-4222-8222-222222222222'
+                              AND rag."RecordUUID" = "ID"
+                              AND uep."UserID" = '{{UserID}}'
+                              AND rag."CanRead" = TRUE
+                              AND uep."MaxVisibilityTier" <= rag."MaxVisibilityTier"
+                              AND (rag."InheritUpHierarchy" = TRUE OR uep."ViaHierarchy" = FALSE)
+                              AND (rag."ExpiresAt" IS NULL OR rag."ExpiresAt" > NOW())
+                        )
+                    )`,
+                },
+            }),
+        });
+
+        const analysis = ClassifyRLSFilterRecord(grantFilter, [dealEntity], builtCatalog);
+        expect(analysis.Platforms.sqlserver.Layer).toBe('Native');
+        expect(analysis.Platforms.postgresql.Layer).toBe('Native');
+        expect(analysis.Platforms.sqlserver.Reasons).toEqual([]);
+        expect(analysis.Platforms.postgresql.Reasons).toEqual([]);
+    });
+
+    it('blocks direct client queries against record-access substrate views in ClientClauseScreen unless explicitly allow-listed', async () => {
+        const substrateSpecs: Array<{ name: string; table: string; view: string }> = [
+            { name: 'MJ: Principal Group Members', table: 'PrincipalGroupMember', view: 'vwPrincipalGroupMembers' },
+            { name: 'MJ: Record Hierarchy Closures', table: 'RecordHierarchyClosure', view: 'vwRecordHierarchyClosures' },
+            { name: 'MJ: Record Access Grants', table: 'RecordAccessGrant', view: 'vwRecordAccessGrants' },
+            { name: 'MJ: Entity Access Policies', table: 'EntityAccessPolicy', view: 'vwEntityAccessPolicies' },
+        ];
+        const entities = substrateSpecs.map((s, idx) => {
+            const entId = `88888888-0000-4000-8000-00000000000${idx + 1}`;
+            return makeEntity({
+                ID: entId,
+                Name: s.name,
+                SchemaName: '__mj',
+                BaseTable: s.table,
+                BaseView: s.view,
+                Fields: [{ Name: 'ID', IsPrimaryKey: true }],
+                Permissions: [
+                    new EntityPermissionInfo({
+                        EntityID: entId,
+                        RoleID: ROLE_UI,
+                        Role: 'UI',
+                        CanRead: true,
+                    }),
+                ],
+            });
+        });
+        const tsql = GetDialect('sqlserver');
+        const pg = GetDialect('postgresql');
+
+        for (const s of substrateSpecs) {
+            expect(() =>
+                ClientClauseScreen.AssertStatementRelationsAllowListed(`SELECT ID FROM __mj.${s.view}`, entities, tsql)
+            ).toThrow(/internal record-access substrate entity/);
+            expect(() =>
+                ClientClauseScreen.AssertStatementRelationsAllowListed(`SELECT "ID" FROM "__mj"."${s.view}"`, entities, pg)
+            ).toThrow(/internal record-access substrate entity/);
+
+            // Explicitly allow-listed server paths still permit the view
+            expect(() =>
+                ClientClauseScreen.AssertStatementRelationsAllowListed(`SELECT ID FROM __mj.${s.view}`, entities, tsql, {
+                    AllowedRelations: new Set([`__mj.${s.view.toLowerCase()}`]),
+                })
+            ).not.toThrow();
+        }
+
+        // Index entities (non-policy) are also blocked in AssertClauseUsesEntityBaseViews and AssertUnscopedRead
+        // for non-system callers (including Owner under mode='off'), and refused in RunView/Datasets/RunQuery.
+        const ownerUser = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'Owner Alice',
+            Email: 'owner@example.com',
+            Type: 'Owner',
+            UserRoles: [{ UserID: '11111111-1111-4111-8111-111111111111', RoleID: ROLE_UI, Role: 'UI' }],
+        } as unknown as UserInfo;
+        const sysUser = {
+            ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e',
+            Name: 'System',
+            Email: 'system@example.com',
+            Type: 'Owner',
+            UserRoles: [{ UserID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e', RoleID: ROLE_UI, Role: 'UI' }],
+        } as unknown as UserInfo;
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
+            (u) => Boolean(u && u.ID === sysUser.ID)
+        );
+        try {
+            expect(() =>
+                ClientClauseScreen.AssertClauseUsesEntityBaseViews(
+                    `ID IN (SELECT ID FROM __mj.vwRecordAccessGrants)`,
+                    'ExtraFilter',
+                    entities,
+                    tsql,
+                    ownerUser
+                )
+            ).toThrow(/internal record-access index entity/);
+
+            for (const indexEntity of entities.slice(0, 3)) {
+                expect(() =>
+                    ClientClauseScreen.AssertUnscopedRead(indexEntity, ownerUser, 'ExtraFilter')
+                ).toThrow(/internal record-access index entity/);
+                expect(() =>
+                    ClientClauseScreen.AssertUnscopedRead(indexEntity, sysUser, 'ExtraFilter')
+                ).not.toThrow();
+                expect(() =>
+                    ClientClauseScreen.AssertStatementReadsUnscopedEntityViews(
+                        `SELECT ID FROM __mj.${indexEntity.BaseView}`,
+                        entities,
+                        tsql,
+                        ownerUser,
+                        'ad-hoc query'
+                    )
+                ).toThrow(/internal record-access/i);
+            }
+
+            const mockProv = Object.create(GenericDatabaseProvider.prototype) as unknown as {
+                Entities: EntityInfo[];
+                PlatformKey: string;
+                Dialect: SQLServerDialect;
+                CurrentUser: UserInfo;
+                EntityByName: (n: string) => EntityInfo | undefined;
+                ValidateUserProvidedSQLClause: () => boolean;
+                RunViewCore: (params: { EntityName: string }, contextUser?: UserInfo) => Promise<{ Success: boolean; ErrorMessage?: string }>;
+                readPermissionError: (entityInfo: EntityInfo, user: UserInfo) => string | null;
+                resolveDatasetItemScope: (
+                    datasetName: string,
+                    item: Record<string, unknown>,
+                    itemFilters: unknown,
+                    contextUser: UserInfo | undefined
+                ) => { Refusal: string | null };
+            };
+            Object.defineProperties(mockProv, {
+                Entities: { value: entities, configurable: true },
+                PlatformKey: { value: 'sqlserver', configurable: true },
+                Dialect: { value: tsql, configurable: true },
+                CurrentUser: { value: ownerUser, configurable: true },
+                EntityByName: { value: (n: string) => entities.find((e) => e.Name === n), configurable: true },
+                ValidateUserProvidedSQLClause: { value: () => true, configurable: true },
+                IsCallerInAmbientTransaction: { value: () => false, configurable: true },
+                _inFlightRunViews: { value: new Map(), configurable: true },
+            });
+            for (const indexEntity of entities.slice(0, 3)) {
+                const refusal = mockProv.resolveDatasetItemScope(
+                    'CustomDataset',
+                    { Code: 'IdxItem', Entity: indexEntity.Name },
+                    undefined,
+                    ownerUser
+                );
+                expect(refusal.Refusal).toMatch(/internal server-only entity/i);
+                const sysRefusal = mockProv.resolveDatasetItemScope(
+                    'CustomDataset',
+                    { Code: 'IdxItem', Entity: indexEntity.Name },
+                    undefined,
+                    sysUser
+                );
+                expect(sysRefusal.Refusal).toBeNull();
+
+                expect(mockProv.readPermissionError(indexEntity, ownerUser)).toMatch(/internal server-only entity/i);
+                expect(mockProv.readPermissionError(indexEntity, sysUser)).toBeNull();
+
+                const runViewResult = await mockProv.RunViewCore({ EntityName: indexEntity.Name }, ownerUser);
+                expect(runViewResult.Success).toBe(false);
+                expect(runViewResult.ErrorMessage).toMatch(/internal server-only entity/i);
+            }
+        } finally {
+            sysSpy.mockRestore();
+        }
     });
 
     it('compiles exempt roles and OR-across-filtered-roles per operation', () => {
@@ -774,5 +1075,291 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(idxCols).toContain('UserID');
         expect(idxCols).not.toContain('AdditionalData');
         expect(idxCols).not.toContain('Notes');
+    });
+
+    it('SanitizeSQLBlockComment and SanitizeSQLLineComment neutralize block/line comments, newlines, control chars, and PostgreSQL dollar-quote delimiters', () => {
+        const hostile = "Role */ DROP TABLE x; /* -- $$ $mj_rls_fn$ $tag$\r\nSELECT 1\x00";
+        for (const fn of [SanitizeSQLBlockComment, SanitizeSQLLineComment]) {
+            const cleaned = fn(hostile);
+            expect(cleaned).not.toContain('/*');
+            expect(cleaned).not.toContain('*/');
+            expect(cleaned).not.toContain('--');
+            expect(cleaned).not.toContain('$$');
+            expect(cleaned).not.toContain('$mj_rls_fn$');
+            expect(cleaned).not.toContain('$tag$');
+            expect(cleaned).not.toMatch(/[\r\n\t\x00-\x1F\x7F]/);
+            // Nested/constructed breakout patterns must also converge to fixed point
+            expect(fn('/*/ *//* $$$ $a$$b$')).not.toMatch(/\/\*|\*\/|--|\$[A-Za-z0-9_]*\$/);
+        }
+    });
+
+    it('ComputeRLSEntityRuleHash incorporates bumped RLS_RULE_HASH_FORMAT_VERSION so warm reconciles re-apply helper ACL hardening and compile-barrier upgrades', () => {
+        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v7-ss-compile-barriers');
+        const convEntity = makeEntity({
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+            ],
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'Own Conversations',
+            FilterText: "UserID = '{{UserID}}'",
+        });
+        const perm = new EntityPermissionInfo({
+            EntityID: convEntity.ID,
+            RoleID: ROLE_UI,
+            CanRead: true,
+            ReadRLSFilterID: filter.ID,
+        });
+        const catalog = BuildRLSFilterCatalogFromMetadata([convEntity]);
+        const rules = CompileRLSEntityEnforcementRules(
+            convEntity,
+            [perm],
+            new Map([[filter.ID, filter]]),
+            catalog,
+            'postgresql',
+            [convEntity]
+        );
+        const hash = ComputeRLSEntityRuleHash(rules);
+        expect(hash).toMatch(/^[a-f0-9]{16,}$/);
+        // Deterministic on repeat calls
+        expect(ComputeRLSEntityRuleHash(rules)).toBe(hash);
+    });
+
+    it('treats persisted/stored computed columns (IsVirtual=true, IsComputed=true) as BaseTableColumns across entity and IS-A ParentChain for Native classification', () => {
+        const ragEntity = makeEntity({
+            ID: '66666666-6666-4666-8666-666666666666',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'EntityID' },
+                { Name: 'RecordUUID' },
+                { Name: 'RecordKey', Type: 'nvarchar' },
+                { Name: 'CanRead', Type: 'bit' },
+            ],
+        });
+        const convWithComputed = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'LinkedEntityID' },
+                { Name: 'LinkedRecordID', Type: 'nvarchar' },
+                { Name: 'LinkedRecordUUID', IsVirtual: true, IsComputed: true, Type: 'uniqueidentifier', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'User', IsVirtual: true, IsComputed: false, Type: 'nvarchar' },
+            ],
+        });
+        const commentChild = makeEntity({
+            ID: '77777777-7777-4777-8777-777777777777',
+            Name: 'MJ: Comments',
+            SchemaName: '__mj',
+            BaseTable: 'Comment',
+            BaseView: 'vwComments',
+            ParentID: CONV_ID,
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'Body', Type: 'nvarchar' },
+            ],
+        });
+
+        const byId = new Map([
+            [convWithComputed.ID.toLowerCase(), convWithComputed],
+            [commentChild.ID.toLowerCase(), commentChild],
+        ]);
+        const convSchema = BuildRLSFilterEntitySchema(convWithComputed, byId);
+        expect(convSchema.BaseTableColumns).toContain('LinkedRecordUUID');
+        expect(convSchema.ViewOnlyColumns).not.toContain('LinkedRecordUUID');
+        expect(convSchema.ViewOnlyColumns).toContain('User');
+
+        const commentSchema = BuildRLSFilterEntitySchema(commentChild, byId);
+        expect(commentSchema.ParentChain?.[0]?.BaseTableColumns).toContain('LinkedRecordUUID');
+
+        const computedFilter = new RowLevelSecurityFilterInfo({
+            ID: '88888888-8888-4888-8888-888888888888',
+            Name: 'Linked Grant Seek',
+            FilterText:
+                `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+                `WHERE [rag].[EntityID] = [LinkedEntityID] AND [rag].[RecordUUID] = [LinkedRecordUUID] AND [rag].[CanRead] = 1)`,
+            PlatformVariants: JSON.stringify({
+                FilterText: {
+                    postgresql:
+                        `EXISTS (SELECT 1 FROM "__mj"."RecordAccessGrant" AS rag ` +
+                        `WHERE rag."EntityID" = "LinkedEntityID" AND rag."RecordUUID" = "LinkedRecordUUID" AND rag."CanRead" = TRUE)`,
+                },
+            }),
+        });
+        const cat = BuildRLSFilterCatalogFromMetadata([ragEntity, convWithComputed, commentChild]);
+        const convCompiled = CompileRLSEntityEnforcementRules(
+            convWithComputed,
+            [new EntityPermissionInfo({ EntityID: convWithComputed.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: computedFilter.ID })],
+            new Map([[computedFilter.ID, computedFilter]]),
+            cat,
+            'sqlserver',
+            [ragEntity, convWithComputed, commentChild]
+        );
+        expect(convCompiled.EffectiveLayer).toBe('Native');
+        expect(convCompiled.BaseTableColumnsUsed).toContain('LinkedRecordUUID');
+
+        const pgConvCompiled = CompileRLSEntityEnforcementRules(
+            convWithComputed,
+            [new EntityPermissionInfo({ EntityID: convWithComputed.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: computedFilter.ID })],
+            new Map([[computedFilter.ID, computedFilter]]),
+            cat,
+            'postgresql',
+            [ragEntity, convWithComputed, commentChild]
+        );
+        expect(pgConvCompiled.EffectiveLayer).toBe('Native');
+        expect(pgConvCompiled.BaseTableColumnsUsed).toContain('LinkedRecordUUID');
+
+        const commentCompiled = CompileRLSEntityEnforcementRules(
+            commentChild,
+            [new EntityPermissionInfo({ EntityID: commentChild.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: computedFilter.ID })],
+            new Map([[computedFilter.ID, computedFilter]]),
+            cat,
+            'postgresql',
+            [ragEntity, convWithComputed, commentChild]
+        );
+        expect(commentCompiled.EffectiveLayer).toBe('Native');
+        expect(commentCompiled.RequiredParentJoins).toContain('__mj.Conversation');
+    });
+
+    it('resolveSpecParameters parity with runAdhocSQL: System skips non-protected allow-list while still refusing protected base tables and *_Unfiltered views; non-System enforces full allow-list', () => {
+        const convEntity = makeEntity({
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+        });
+        const protectedSet = BuildProtectedRLSBaseTableSet([convEntity], { Mode: 'sensitive' });
+        const entities = [convEntity];
+        const systemUser: UserInfo = {
+            ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e',
+            Email: 'system@memberjunction.com',
+            Type: 'System',
+            UserRoles: [],
+        } as unknown as UserInfo;
+        const regularUser: UserInfo = {
+            ID: '11111111-2222-3333-4444-555555555555',
+            Email: 'reader@example.com',
+            Type: 'User',
+            UserRoles: [{ RoleID: ROLE_UI, Role: 'UI' }],
+        } as unknown as UserInfo;
+
+        const fakeProvider = {
+            PlatformKey: 'postgresql',
+            Entities: entities,
+            GetProtectedRLSBaseTables: () => protectedSet,
+        };
+        const resolveSpec = (GenericDatabaseProvider.prototype as unknown as {
+            resolveSpecParameters: (
+                this: typeof fakeProvider,
+                spec: { SQL: string },
+                contextUser?: UserInfo
+            ) => { finalSQL: string };
+        }).resolveSpecParameters;
+
+        // Non-System caller is refused on unregistered scratch relations
+        expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "mjit_security"."Canary"' }, regularUser))
+            .toThrow(/is not allow-listed/);
+        // System caller is allowed on unregistered non-protected scratch relations (parity with runAdhocSQL)
+        expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "mjit_security"."Canary"' }, systemUser))
+            .not.toThrow();
+        // System caller is STILL refused on RLS-protected base tables and *_Unfiltered views
+        expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "__mj"."Conversation"' }, systemUser))
+            .toThrow(/cannot be queried directly/);
+        expect(() => resolveSpec.call(fakeProvider, { SQL: 'SELECT "ID" FROM "__mj"."vwConversations_Unfiltered"' }, systemUser))
+            .toThrow(/cannot be queried directly/);
+    });
+
+    it('CompileRLSEntityEnforcementRules preserves SQLParser selectivity ordering on RequiredIndexes (TargetLogID leads AIAgentRunStep; __mj_DeletedAt never leads Conversation)', () => {
+        const promptRunEntity = makeEntity({
+            ID: 'a1111111-1111-4111-8111-111111111111',
+            Name: 'MJ: AI Prompt Runs',
+            SchemaName: '__mj',
+            BaseTable: 'AIPromptRun',
+            BaseView: 'vwAIPromptRuns',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'RunByUserID' },
+            ],
+        });
+        const agentRunStepEntity = makeEntity({
+            ID: 'a2222222-2222-4222-8222-222222222222',
+            Name: 'MJ: AI Agent Run Steps',
+            SchemaName: '__mj',
+            BaseTable: 'AIAgentRunStep',
+            BaseView: 'vwAIAgentRunSteps',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'AgentRunID' },
+                { Name: 'StepType', Type: 'nvarchar', SQLFullType: 'NVARCHAR(50)' },
+                { Name: 'TargetLogID' },
+            ],
+        });
+        const softConvEntity = makeEntity({
+            ID: 'a3333333-3333-4333-8333-333333333333',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true },
+                { Name: 'UserID' },
+                { Name: '__mj_DeletedAt', Type: 'datetimeoffset', SQLFullType: 'DATETIMEOFFSET' },
+            ],
+        });
+        const all = [promptRunEntity, agentRunStepEntity, softConvEntity];
+        const cat = BuildRLSFilterCatalogFromMetadata(all);
+
+        const promptRunFilter = new RowLevelSecurityFilterInfo({
+            ID: 'f-pr-selectivity',
+            Name: 'Prompt Run via Step TargetLogID',
+            FilterText:
+                "RunByUserID = '{{UserID}}' OR ID IN (SELECT s.TargetLogID FROM __mj.AIAgentRunStep s WHERE s.StepType = N'Prompt' AND s.AgentRunID IS NOT NULL)",
+        });
+        const prRules = CompileRLSEntityEnforcementRules(
+            promptRunEntity,
+            [new EntityPermissionInfo({ EntityID: promptRunEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: promptRunFilter.ID })],
+            new Map([[promptRunFilter.ID, promptRunFilter]]),
+            cat,
+            'sqlserver',
+            all
+        );
+        const stepIdx = prRules.RequiredIndexes.find(i => i.TableName === 'AIAgentRunStep');
+        expect(stepIdx).toBeDefined();
+        expect(stepIdx!.Columns[0]).toBe('TargetLogID');
+        expect(stepIdx!.Columns).toEqual(['TargetLogID', 'AgentRunID', 'StepType']);
+
+        const convSoftFilter = new RowLevelSecurityFilterInfo({
+            ID: 'f-conv-selectivity',
+            Name: 'Active Own Conversations',
+            FilterText: "UserID = '{{UserID}}' AND __mj_DeletedAt IS NULL",
+        });
+        const convRules = CompileRLSEntityEnforcementRules(
+            softConvEntity,
+            [new EntityPermissionInfo({ EntityID: softConvEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: convSoftFilter.ID })],
+            new Map([[convSoftFilter.ID, convSoftFilter]]),
+            cat,
+            'sqlserver',
+            all
+        );
+        const convIdx = convRules.RequiredIndexes.find(i => i.TableName === 'Conversation');
+        expect(convIdx).toBeDefined();
+        expect(convIdx!.Columns[0]).toBe('UserID');
+        expect(convIdx!.Columns[0]).not.toBe('__mj_DeletedAt');
     });
 });

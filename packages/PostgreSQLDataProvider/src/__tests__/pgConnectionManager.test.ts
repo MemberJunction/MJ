@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { PGConnectionManager } from '../pgConnectionManager.js';
+import { BuildPGStartupOptions, PGConnectionManager } from '../pgConnectionManager.js';
 
 // Mock the pg module
 vi.mock('pg', () => {
@@ -135,6 +135,21 @@ describe('PGConnectionManager', () => {
             const lastConfig = (pg.Pool as unknown as { lastConfig?: Record<string, unknown> }).lastConfig;
             expect(lastConfig).not.toHaveProperty('statement_timeout');
             expect(lastConfig).not.toHaveProperty('idle_in_transaction_session_timeout');
+        });
+
+        it('disables PostgreSQL LLVM JIT by default and preserves caller startup options', async () => {
+            await manager.Initialize({
+                Host: 'localhost',
+                Database: 'testdb',
+                User: 'user',
+                Password: 'pass',
+            });
+            const defaultConfig = (pg.Pool as unknown as { lastConfig?: Record<string, unknown> }).lastConfig;
+            expect(defaultConfig?.options).toBe('-c jit=off');
+
+            expect(BuildPGStartupOptions('-c work_mem=64MB')).toBe('-c work_mem=64MB -c jit=off');
+            expect(BuildPGStartupOptions('-c jit=on')).toBe('-c jit=on');
+            expect(BuildPGStartupOptions('--jit=on -c work_mem=64MB')).toBe('--jit=on -c work_mem=64MB');
         });
 
         it('should configure numeric type parsers on the pool', async () => {

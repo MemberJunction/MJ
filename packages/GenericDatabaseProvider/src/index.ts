@@ -21,6 +21,7 @@ export { RunWithServerRequestCache, GetServerRequestCache } from './requestCache
 export {
     PrepareSameBatchRLSStampForProvider,
     ExecuteWithTransactionLocalRLSStampForProvider,
+    ShouldApplyLightweightUserAuditStamp,
     type IRLSStampableProvider,
     type SameBatchRLSStampResult,
     type TransactionLocalRLSExecutionParams,
@@ -28,17 +29,24 @@ export {
 export {
     DEFAULT_RLS_BYPASS_ROLE,
     DEFAULT_SCHEMA_BOUND_HELPER_VIEWS,
+    DEFAULT_SCHEMA_BOUND_HELPER_VIEW_SPECS,
+    RLS_HELPER_VIEW_SOURCE_ENTITIES,
+    IsRLSHelperViewSourceEntity,
     SENSITIVE_RLS_ENTITY_NAMES,
     RLS_RULE_HASH_MARKER_PREFIX,
     RLS_EXPR_MD5_MARKER_PREFIX,
+    RLS_RULE_HASH_FORMAT_VERSION,
     SanitizeSQLBlockComment,
+    SanitizeSQLLineComment,
     ExtractRLSRuleHashFromSQL,
     ExtractRLSExprMd5FromSQL,
     ComputeRLSEntityRuleHash,
     IndentSQLBlock,
     FormatRLSOperationRoleSummary,
     AuditBaseEngineConfigsForSensitiveEntities,
+    BuildRLSFilteredRoleBranches,
     BuildRLSAllowedExpression,
+    BuildRLSViewWrapperOuterColumnMap,
     BuildProtectedRLSBaseTableSet,
     FindDependentViewsForEntity,
     MapFieldTypeToRLSColumnValueKind,
@@ -47,6 +55,7 @@ export {
     GetEffectiveRLSFilterTextForPlatform,
     ClassifyRLSFilterForDriver,
     RewriteRLSFilterWithOuterColumnMap,
+    RewriteRLSClauseForTargetRelation,
     ClassifyRLSFilterRecord,
     EvaluateRLSEntityRollout,
     ValidateRLSRolloutAtStartup,
@@ -55,7 +64,9 @@ export {
     type RLSOperationType,
     type RLSDependentViewRef,
     type RLSDialectPrimitives,
+    type RLSFilteredRoleBranchTransformInput,
     type BuildRLSAllowedExpressionOptions,
+    type RLSGroupedFilteredRoleBranch,
     type RLSEnforcementDriverCapabilities,
     type RLSRoleRef,
     type RLSRoleFilterClause,
@@ -68,6 +79,18 @@ export {
 } from './rlsEnforcementDriver.js';
 export { RecordChangeSnapshotColumnKindOf } from './recordChangeSnapshot.js';
 export type { RecordChangeSnapshotColumnKind, RecordChangeSnapshotPlatform } from './recordChangeSnapshot.js';
+export { AutoParameterizeLiteralUUIDs, type UUIDAutoParameterizationResult } from './uuidFilterParameterizer.js';
+export {
+    StripOuterSQLParens,
+    SplitTopLevelSQLByKeyword,
+    CountSQLSelectKeywords,
+    ExtractSQLWrapperExists,
+    ExtractTSQLParameterAndAliasRefs,
+    ExtractFromJoinTableAliases,
+    type ParsedSQLWrapperExists,
+    type ExtractedTSQLBarrierRefs,
+    type ExtractedFromJoinAlias,
+} from './sqlClauseStructure.js';
 // Side-effect import: registers DatabaseWellKnownUserSource with the class factory so any
 // process holding a database provider can resolve MJ's built-in accounts.
 export { DatabaseWellKnownUserSource } from './DatabaseWellKnownUserSource.js';

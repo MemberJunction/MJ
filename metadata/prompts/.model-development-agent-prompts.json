@@ -11,7 +11,9 @@
       "OutputExample": "@file:output/model-development-agent/model-development-agent.example.json",
       "PromptRole": "System",
       "PromptPosition": "First",
-      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Predictive Studio"
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Predictive Studio",
+      "TimeoutMS": 120000,
+      "MaxRetries": 2
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [
@@ -102,7 +104,9 @@
       "OutputExample": "@file:output/model-development-agent/goal-analyst.example.json",
       "PromptRole": "System",
       "PromptPosition": "First",
-      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Predictive Studio"
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Predictive Studio",
+      "TimeoutMS": 120000,
+      "MaxRetries": 2
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [
@@ -189,7 +193,9 @@
       "OutputExample": "@file:output/model-development-agent/data-scout.example.json",
       "PromptRole": "System",
       "PromptPosition": "First",
-      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Predictive Studio"
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Predictive Studio",
+      "TimeoutMS": 120000,
+      "MaxRetries": 2
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [
@@ -276,7 +282,9 @@
       "OutputExample": "@file:output/model-development-agent/experiment-designer.example.json",
       "PromptRole": "System",
       "PromptPosition": "First",
-      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Predictive Studio"
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=Predictive Studio",
+      "TimeoutMS": 120000,
+      "MaxRetries": 2
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [

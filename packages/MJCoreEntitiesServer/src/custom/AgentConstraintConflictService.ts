@@ -377,6 +377,7 @@ export async function ResolveConceptTypeNameForConstraintScan(
             Fields: ['ID', 'Name'],
             ExtraFilter: `${quoteColumnForProvider(provider, 'ID')} = '${EscapeSQLString(conceptTypeId)}'`,
             MaxRows: 1,
+            SkipTotalRowCount: true,
             ResultType: 'simple',
         },
         readUser,

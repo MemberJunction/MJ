@@ -43,6 +43,7 @@ import {
 } from '../../ConversationToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { BuildActionToolSet, FilterDeclarableActions } from '../../native-tools/action-tool-builder';
+import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import type { AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildNativeToolSet, COMPLETE_TASK_TOOL } from '../../native-tools/control-tools';
 import { LooksLikeLoopEnvelope } from '../../native-tools/dual-channel';
@@ -51,6 +52,11 @@ import {
     type FrameworkToolAvailability,
     type FrameworkToolHost,
 } from '../../native-tools/framework-tools';
+import {
+    BuildEmitUICommandsTool,
+    BuildLoopControlTools,
+    type LoopControlToolAvailability,
+} from '../../native-tools/loop-control-tools';
 import {
     NATIVE_CONTROL_TEMPLATE_DATA,
     NATIVE_ONLY_TEMPLATE_FLAG,
@@ -173,20 +179,37 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         const subAgents = ctx.Hooks.GetEffectiveSubAgentsForValidation(params.agent.ID);
         const agentTools = ctx.Hooks.GetAgentTools(params);
         const control = ctx.Hooks.GetNativeControlConfig(params);
-        if (actions.length === 0 && subAgents.length === 0 && agentTools.length === 0 && !control.NativeOnly) {
-            return;
-        }
         try {
+            const frameworkTools = BuildFrameworkTools(
+                this.FrameworkToolHost(ctx, promptHelper, params),
+                this.FrameworkToolAvailability(ctx, promptHelper, promptParams, params)
+            );
+            const loopAvailability = this.LoopControlToolAvailability(ctx, promptParams, actions.length, control);
+            const loopControlTools = BuildLoopControlTools(loopAvailability);
+            const emitUICommandsTool = loopAvailability.Commands
+                ? BuildEmitUICommandsTool((actionable, automatic) => {
+                      if (!Array.isArray(ctx.QueuedActionableCommands)) ctx.QueuedActionableCommands = [];
+                      if (!Array.isArray(ctx.QueuedAutomaticCommands)) ctx.QueuedAutomaticCommands = [];
+                      ctx.QueuedActionableCommands.push(...actionable);
+                      ctx.QueuedAutomaticCommands.push(...automatic);
+                      return `Queued UI commands (${actionable.length} actionable, ${automatic.length} automatic).`;
+                  })
+                : undefined;
+
+            const hasAnyNonControl = actions.length > 0 || subAgents.length > 0 || agentTools.length > 0;
+            const hasAnyUnifiedControl =
+                frameworkTools.length > 0 ||
+                loopControlTools.length > 0 ||
+                Boolean(emitUICommandsTool) ||
+                control.NativeOnly;
+            if (!hasAnyNonControl && !hasAnyUnifiedControl) {
+                return;
+            }
+
             const paramsByAction = new Map(
                 actions.map((a) => [a.ID, UnboundParams(a.Params.Items, BindingsForAction(params.boundActionParams, a.ID))])
             );
             const actionSet = BuildActionToolSet(actions, paramsByAction);
-            const frameworkTools = control.NativeOnly
-                ? BuildFrameworkTools(
-                      this.FrameworkToolHost(ctx, promptHelper, params),
-                      this.FrameworkToolAvailability(ctx, promptHelper, promptParams, params)
-                  )
-                : [];
             const toolSet = BuildNativeToolSet(
                 actionSet,
                 subAgents,
@@ -201,11 +224,16 @@ export class AgentNativeToolsAndPrefixCacheHelper {
                     };
                 },
                 {
-                    IncludeArtifactDirective: control.NativeOnly && ctx.Hooks.IsArtifactSupportEnabled(params.agent),
+                    IncludeArtifactDirective: ctx.Hooks.IsArtifactSupportEnabled(params.agent),
+                    IncludeCommands: loopAvailability.Commands,
+                    InlineControlTools: emitUICommandsTool ? [emitUICommandsTool] : undefined,
+                    LoopControlTools: loopControlTools,
                 }
             );
-            if (control.NativeOnly && promptParams.data) {
-                promptParams.data[NATIVE_ONLY_TEMPLATE_FLAG] = true;
+            if (promptParams.data) {
+                if (control.NativeOnly) {
+                    promptParams.data[NATIVE_ONLY_TEMPLATE_FLAG] = true;
+                }
                 promptParams.data[NATIVE_CONTROL_TEMPLATE_DATA] = {
                     Terminal: control.Terminal,
                     PayloadChangeTool: control.PayloadChangeTool,
@@ -223,6 +251,50 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         }
     }
 
+    public LoopControlToolAvailability(
+        ctx: AgentRunContext,
+        promptParams: AIPromptParams,
+        declarableActionCount: number,
+        control: NativeControlConfig
+    ): LoopControlToolAvailability {
+        if (control.NativeOnly) {
+            return {
+                ActivateSkill: false,
+                ForEach: false,
+                While: false,
+                Pipeline: false,
+                Tasks: false,
+                Handoff: false,
+                Plan: false,
+                ClientTools: false,
+                ExpandMessage: false,
+                Commands: false,
+            };
+        }
+        const d = promptParams.data;
+        const p = d?.__agentTypePromptParams as Record<string, unknown> | undefined;
+        const rt = p?.includeResponseTypeDefinition as Record<string, unknown> | undefined;
+        const hasPipelineSources =
+            Boolean(d?._PIPELINE_TOOLS) ||
+            declarableActionCount > 0 ||
+            ctx.ArtifactToolManager.GetAvailableToolNames().length > 0;
+        const planModeActive = d?.planModeActive === true || ctx.PlanModeActive === true;
+        const planApproved = d?.planApproved === true || ctx.PlanApproved === true;
+
+        return {
+            ActivateSkill: typeof d?.skillCount === 'number' && d.skillCount > 0,
+            ForEach: rt?.forEach !== false && p?.includeForEachDocs !== false,
+            While: rt?.while !== false && p?.includeWhileDocs !== false,
+            Pipeline: rt?.pipeline !== false && p?.includePipelineDocs !== false && hasPipelineSources,
+            Tasks: p?.enableTaskGraphs === true && rt?.tasks !== false,
+            Handoff: p?.enableHandoff === true && rt?.handoff !== false,
+            Plan: planModeActive && !planApproved,
+            ClientTools: typeof d?.clientToolDetails === 'string' && d.clientToolDetails.trim().length > 0,
+            ExpandMessage: p?.includeMessageExpansionDocs !== false,
+            Commands: rt?.commands !== false && p?.includeCommandDocs !== false,
+        };
+    }
+
     public GetAgentTools(_params: ExecuteAgentParams): AgentToolDefinition[] {
         return [];
     }
@@ -237,7 +309,10 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         return {
             Scratchpad: p?.includeScratchpadDocs !== false,
             MemoryWrites: p?.includeMemoryWritesDocs !== false && promptHelper.MemoryWriteSkip(ctx, params) === null,
-            ArtifactTools: p?.includeArtifactToolsDocs !== false && ctx.ArtifactToolManager.IsWorkspaceEnabled(),
+            ArtifactTools:
+                p?.includeArtifactToolsDocs !== false &&
+                ctx.ArtifactToolManager.IsWorkspaceEnabled() &&
+                !IsUntrustedExternalSenderRun(params),
             ConversationTools: p?.includeConversationToolsDocs !== false && ctx.ConversationToolManager.IsAvailable,
             Decisions: ctx.Hooks.DecisionsEnabled(p) && p?.includeDecisionsDocs !== false,
         };
@@ -250,6 +325,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
     ): FrameworkToolHost {
         return {
             ApplyScratchpad: (changes) => this.ApplyScratchpadFromTool(ctx, changes),
+            GetScratchpadTasks: () => ctx.ScratchpadManager.GetTasks(),
             WriteMemory: (note, type, scopeHint) => this.WriteMemoryFromTool(ctx, promptHelper, { note, type, scopeHint }, params),
             RunArtifactTool: (artifactId, tool, input) => ctx.Hooks.ExecuteNativeArtifactTool({ artifactId, tool, input }),
             RunConversationTool: (tool, input) => this.RunConversationToolFromTool(ctx, tool, input),
@@ -274,7 +350,10 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             return { Content: `Not saved: ${skip.Told}.`, IsError: true };
         }
         const result = await ctx.MemoryWriteManager.ExecuteWrite(write, promptHelper.MemoryWriteOptions(ctx, params));
-        const failed = result.disposition === 'error' || result.disposition === 'rejected-type';
+        const failed =
+            result.disposition === 'error' ||
+            result.disposition === 'rejected-type' ||
+            result.disposition === 'rejected-untrusted';
         return { Content: `${result.disposition}${result.reason ? `: ${result.reason}` : ''}`, IsError: failed };
     }
 

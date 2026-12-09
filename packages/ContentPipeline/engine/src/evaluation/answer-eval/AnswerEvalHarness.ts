@@ -10,6 +10,7 @@
  */
 
 import { NormalizeUUID, UUIDSet } from '@memberjunction/global';
+import { RunWithBoundedConcurrency } from '../../BoundedConcurrency.js';
 import { LiveModelWeeklyAnswerDriver } from './AnswerEvalDrivers.js';
 import {
     BuildAnswerEvalRunReport,
@@ -104,7 +105,7 @@ export class AnswerEvalHarness {
         const concurrency = resolveEffectiveConcurrency(this.driver, options.Concurrency);
 
         const scoredResults = new Array<QuestionPairScoreReport>(scheduled.length);
-        await runWithBoundedConcurrency(scheduled, concurrency, async (item) => {
+        await RunWithBoundedConcurrency(scheduled, concurrency, async (item) => {
             const pair = await this.driver.EvaluateQuestionPair(item.Question, item.EvalSet);
             scoredResults[item.Index] = ScoreQuestionPair(
                 item.Question,
@@ -154,23 +155,4 @@ function resolveEffectiveConcurrency(
     return driver instanceof LiveModelWeeklyAnswerDriver
         ? Math.min(clampedRequested, driverLimit)
         : clampedRequested;
-}
-
-async function runWithBoundedConcurrency<T>(
-    items: readonly T[],
-    concurrency: number,
-    worker: (item: T) => Promise<void>,
-): Promise<void> {
-    if (items.length === 0) {
-        return;
-    }
-    let cursor = 0;
-    const workerCount = Math.min(Math.max(1, concurrency), items.length);
-    const runners = Array.from({ length: workerCount }, async () => {
-        while (cursor < items.length) {
-            const currentIndex = cursor++;
-            await worker(items[currentIndex]);
-        }
-    });
-    await Promise.all(runners);
 }

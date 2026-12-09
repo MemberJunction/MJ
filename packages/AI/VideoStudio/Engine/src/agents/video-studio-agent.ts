@@ -58,6 +58,11 @@ import {
     type VideoStudioSettings,
 } from '../settings.js';
 import { INLINE_EPHEMERAL_FILE_PREFIX, StoreFile } from '../storage.js';
+import {
+    FormatRootCompositionAttributes,
+    ResolveDeliverableFormats,
+    ResolveRenderParameters,
+} from '../render/bundle.js';
 import { ValidateVideoGenerationSpecAsync } from '../validate-spec-async.js';
 
 export { VIDEO_STUDIO_STAGES, type VideoStudioStageName };
@@ -957,13 +962,11 @@ export class VideoStudioAgent extends BaseAgent {
             ...(seeded.Assets?.Generate !== undefined ? { Generate: seeded.Assets.Generate } : {}),
         };
 
+        const initialRenderParams = ResolveRenderParameters(seeded, settings);
         seeded.Render = {
             Renderer: 'HyperFrames',
-            Fps:
-                typeof seeded.Render?.Fps === 'number' && seeded.Render.Fps > 0
-                    ? seeded.Render.Fps
-                    : settings.Fps,
-            Quality: seeded.Render?.Quality ?? settings.RenderQuality,
+            Fps: initialRenderParams.Fps,
+            Quality: initialRenderParams.Quality,
             Seed: typeof seeded.Render?.Seed === 'number' ? seeded.Render.Seed : 1,
             RendererVersion: seeded.Render?.RendererVersion ?? '',
         };
@@ -1559,13 +1562,19 @@ export class VideoStudioAgent extends BaseAgent {
         }
 
         if (normalizedStage === 'Motion Engineer') {
+            const { Quality, Fps, DurationSeconds } = ResolveRenderParameters(
+                spec,
+                this._currentSettings,
+            );
+            const formats = ResolveDeliverableFormats(spec);
+            const targetFormatSpecs = formats
+                .map((fmt) => `- \`${fmt}\` (${Quality}): \`${FormatRootCompositionAttributes(fmt, Quality, Fps, DurationSeconds)}\``)
+                .join('\n');
             const repairBrief = BuildRepairBrief(spec);
-            if (repairBrief.length > 0) {
-                return {
-                    repairBrief,
-                };
-            }
-            return {};
+            return {
+                targetFormatSpecs,
+                ...(repairBrief.length > 0 ? { repairBrief } : {}),
+            };
         }
 
         return {};

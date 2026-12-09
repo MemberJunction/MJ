@@ -67,6 +67,11 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     WidgetPinDesktop: 'mj:widget:pin-desktop',
     WidgetUnpinDesktop: 'mj:widget:unpin-desktop',
     WidgetEmitIntent: 'mj:widget:emit-intent',
+    NotetakerGetState: 'mj:notetaker:get-state',
+    NotetakerToggleScratchpadHud: 'mj:notetaker:toggle-scratchpad-hud',
+    NotetakerAddScratchpadAnchor: 'mj:notetaker:add-scratchpad-anchor',
+    NotetakerStopCapture: 'mj:notetaker:stop-capture',
+    NotetakerStateChanged: 'mj:notetaker:state-changed',
 } as const);
 
 /** Union of all valid desktop IPC channel identifiers. */

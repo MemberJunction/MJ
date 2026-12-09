@@ -2,7 +2,7 @@
 
 # @memberjunction/ai-gemini
 
-MemberJunction AI provider for Google Gemini models. Provides LLM, image generation, embedding, decision (Gemini Decisions API) and realtime (Gemini Live) capabilities, supporting Gemini 2.5, Gemini 3, and Flash model families with native multimodal support, thinking/reasoning, and streaming.
+MemberJunction AI provider for Google Gemini models. Provides LLM, image generation, speech-to-text, embedding, decision (Gemini Decisions API) and realtime (Gemini Live) capabilities, supporting Gemini 2.5, Gemini 3, and Flash model families with native multimodal support, thinking/reasoning, and streaming.
 
 ## Architecture
 
@@ -44,8 +44,14 @@ graph TD
 - **Text-to-Image**: Generate images using Gemini image models
 - **Image Editing**: Edit existing images using multimodal context
 - **Image Variations**: Create variations of existing images
-- **Resolution Control**: Support for sizes up to 4K (3840x2160)
+- **Resolution Control**: Support for sizes up to 8K (7680x4320)
 - **Style and Quality**: Configurable style and quality parameters
+
+### Speech-to-Text (GeminiSpeechToText)
+- **Multimodal Transcription**: Structured JSON transcription with verbatim text, millisecond-bounded `SpeechTranscriptSegment` output, and `DurationSeconds`
+- **Cloud Speaker Diarization**: Optional speaker attribution (`Diarize: true`, `SpeakerCountHint`) reporting `DiarizationMethod: 'CloudDiarization'`
+- **Inline & Large Recordings**: Sends payloads up to 18 MiB inline and uploads larger recordings through the Gemini Files API with automatic cleanup
+- **Environment Variable / Credentials**: Uses MJ Platform Credentials bound to the Google vendor/model (`{"apiKey":"..."}`) or `AI_VENDOR_API_KEY__GeminiSpeechToText`
 
 ### Embeddings (GeminiEmbedding)
 - **Multimodal Embeddings**: Map text, images, video, audio, and PDF into one shared 3072-dimensional vector space
@@ -119,9 +125,30 @@ const generator = new GeminiImageGenerator("your-google-api-key");
 
 const result = await generator.GenerateImage({
     prompt: "A futuristic city at night",
-    model: "gemini-3-pro-image-preview",
+    model: "gemini-nano-banana-3",
     size: "2048x2048",
 });
+```
+
+### Speech-to-Text
+
+```typescript
+import { GeminiSpeechToText } from "@memberjunction/ai-gemini";
+import { SpeechToTextParams } from "@memberjunction/ai";
+
+// Accepts a raw Google API key or an MJ Platform Credentials JSON object (`{"apiKey":"..."}`).
+// Through AISpeechToTextRunner, set a Google vendor/model credential or `AI_VENDOR_API_KEY__GeminiSpeechToText`.
+const stt = new GeminiSpeechToText("your-google-api-key");
+
+const params = new SpeechToTextParams();
+params.model = "gemini-3.8-flash";
+params.audioData = audioBuffer;
+params.fileName = "meeting.wav";
+params.Diarize = true;
+params.SpeakerCountHint = 2;
+
+const result = await stt.SpeechToText(params);
+console.log(result.content, result.Segments, result.DiarizationMethod);
 ```
 
 ### Embeddings
@@ -287,6 +314,7 @@ A browser session on Gemini Enterprise runs through MJAPI's realtime relay (see 
 - `GeminiEmbedding` -- Registered via `@RegisterClass(BaseEmbeddings, 'GeminiEmbedding')`
 - `GeminiRealtime` -- Registered via `@RegisterClass(BaseRealtimeModel, 'GeminiRealtime')`
 - `GeminiDecision` -- Registered via `@RegisterClass(BaseDecision, 'GeminiDecision')`
+- `GeminiSpeechToText` -- Registered via `@RegisterClass(BaseSpeechToText, 'GeminiSpeechToText')`
 
 ## Dependencies
 

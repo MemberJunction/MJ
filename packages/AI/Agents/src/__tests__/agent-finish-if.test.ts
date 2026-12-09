@@ -226,9 +226,17 @@ describe('finishIf', () => {
             expect(step.finishIf).toEqual(FINISH_IF);
         });
 
-        it('with taskComplete and no finishIf, completes as today', async () => {
+        it('with taskComplete and no finishIf, still runs pending Actions instead of silently dropping them', async () => {
             const step = await determine({ taskComplete: true, message: 'All done', nextStep: { type: 'Actions', actions: [{ name: 'Create Record' }] } });
+            expect(step.step).toBe('Actions');
+            expect(step.terminate).toBe(false);
+            expect(step.finishIf).toBeUndefined();
+        });
+
+        it('with taskComplete and no executable nextStep, completes immediately', async () => {
+            const step = await determine({ taskComplete: true, message: 'All done' });
             expect(step.step).toBe('Success');
+            expect(step.terminate).toBe(true);
         });
 
         it('a Chat step carrying stray actions and a finishIf behaves exactly as it would without them', async () => {
