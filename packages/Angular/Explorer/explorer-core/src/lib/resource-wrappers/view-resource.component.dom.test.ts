@@ -1,0 +1,175 @@
+import { CommonModule } from '@angular/common';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Subject } from 'rxjs';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { EntityInfo } from '@memberjunction/core';
+import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { NavigationService } from '@memberjunction/ng-shared';
+import { FormResolverService } from '@memberjunction/ng-base-forms';
+import { ExportService } from '@memberjunction/ng-export-service';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { createFakeProvider, renderComponentFixture, query, queryAll, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { UserViewResource } from './view-resource.component';
+
+@Component({
+  standalone: true,
+  selector: 'mj-view-workspace',
+  template: `
+    <div class="mock-view-workspace">
+      <ng-content select="[workspaceActions]"></ng-content>
+    </div>
+  `,
+})
+class ViewWorkspaceStubComponent {
+  @Input() Provider: unknown;
+  @Input() Entity: unknown;
+  @Input() SelectedView: unknown;
+  @Input() AlternateBaseView: unknown;
+  @Input() AutoSaveView = false;
+  @Input() ShowSaveAsListButton = false;
+  @Input() ShowNewInStandardFormButton = false;
+  @Output() OpenRecordRequested = new EventEmitter<unknown>();
+  @Output() CreateNewRecordRequested = new EventEmitter<unknown>();
+  @Output() CreateNewRecordInStandardFormRequested = new EventEmitter<unknown>();
+  @Output() OpenRelatedRecordRequested = new EventEmitter<unknown>();
+  @Output() OpenForeignKeyRecordRequested = new EventEmitter<unknown>();
+  @Output() NavigateToRelatedRequested = new EventEmitter<unknown>();
+  @Output() SaveAsListRequested = new EventEmitter<void>();
+  @Output() OpenViewInTabRequested = new EventEmitter<string>();
+  @Output() ViewSelected = new EventEmitter<unknown>();
+  @Output() ActiveViewTypeResolved = new EventEmitter<void>();
+  @Output() DataLoaded = new EventEmitter<unknown>();
+}
+
+@Component({
+  standalone: true,
+  selector: 'mj-save-view-as-list-dialog',
+  template: '<div class="mock-save-as-list-dialog"></div>',
+})
+class SaveAsListDialogStubComponent {
+  @Input() Provider: unknown;
+  @Input() Visible = false;
+  @Input() ViewId: string | null = null;
+  @Input() ViewName: string | null = null;
+  @Input() RecordCount: number | null = null;
+  @Output() Save = new EventEmitter<unknown>();
+  @Output() Cancel = new EventEmitter<void>();
+}
+
+function makeEntity(): EntityInfo {
+  const e = Object.create(EntityInfo.prototype) as EntityInfo;
+  Object.defineProperties(e, {
+    ID: { value: '11111111-1111-1111-1111-111111111111', configurable: true },
+    Name: { value: 'Contacts', configurable: true },
+    DisplayNamePlural: { value: 'Contacts', configurable: true },
+    Fields: { value: [], configurable: true },
+    PrimaryKeys: { value: [], configurable: true },
+  });
+  return e;
+}
+
+function renderViewResource(setup?: (comp: UserViewResource) => void) {
+  const navStub = {
+    OpenEntityRecord: vi.fn(),
+    OpenDynamicView: vi.fn(),
+    OpenView: vi.fn(),
+    OpenNewEntityRecord: vi.fn(),
+    QueryParamsChanged$: new Subject<Record<string, string>>(),
+    QueryParamChanged$: new Subject<{ TabId: string; Params: Record<string, string>; Force?: boolean }>(),
+    IsTabShowingResource: vi.fn(() => false),
+    UpdateTabQueryParams: vi.fn(),
+    GetQueryParams: vi.fn(() => ({})),
+    SetAgentContext: vi.fn(),
+    SetAgentClientTools: vi.fn(),
+  };
+
+  return renderComponentFixture(UserViewResource, {
+    imports: [
+      CommonModule,
+      MJButtonDirective,
+      StubLoadingComponent,
+      ViewWorkspaceStubComponent,
+      SaveAsListDialogStubComponent,
+    ],
+    declarations: [UserViewResource],
+    providers: [
+      { provide: NavigationService, useValue: navStub },
+      { provide: ExportService, useValue: { exportToExcel: vi.fn() } },
+      { provide: FormResolverService, useValue: { hasCustomForm: vi.fn(() => false) } },
+    ],
+    setup: (comp) => {
+      // Prevent constructor-time LoadResource errors while keeping ngOnInit harmless
+      comp.Provider = createFakeProvider();
+      comp.EntityInfo = makeEntity();
+      comp.ViewEntity = {
+        ID: 'view-123',
+        Name: 'Active Contacts',
+        Description: 'Contacts in active pipeline',
+      } as MJUserViewEntityExtended;
+      comp.isLoading = false;
+      setup?.(comp);
+    },
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('UserViewResource (DOM)', () => {
+  it('renders <mj-view-workspace> instead of bare <mj-entity-viewer> and displays view header metadata', () => {
+    const f = renderViewResource();
+    expect(query(f, 'mj-view-workspace')).not.toBeNull();
+    expect(query(f, 'mj-entity-viewer')).toBeNull();
+    expect(query(f, '.view-title')?.textContent?.trim()).toBe('Active Contacts');
+    expect(query(f, '.view-description')?.textContent?.trim()).toBe('Contacts in active pipeline');
+  });
+
+  it('uses mjButton on every workspace action button and shows fallback Export only when needed', () => {
+    const f = renderViewResource((comp) => {
+      comp.ShowFallbackExportButton = true;
+    });
+
+    const buttons = queryAll(f, 'button');
+    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    for (const btn of buttons) {
+      expect(btn.classList.contains('mj-btn') || btn.hasAttribute('mjbutton')).toBe(true);
+    }
+  });
+
+  it('routes workspace OpenRecordRequested and OpenForeignKeyRecordRequested through NavigationService', () => {
+    const f = renderViewResource();
+    const comp = f.componentInstance as UserViewResource;
+    const openSpy = vi.fn();
+    (comp as unknown as { navigationService: { OpenEntityRecord: typeof openSpy } }).navigationService = {
+      OpenEntityRecord: openSpy,
+    };
+
+    comp.OnWorkspaceOpenRecordRequested({
+      entity: makeEntity(),
+      record: { ID: 'rec-42' },
+    });
+    expect(openSpy).toHaveBeenCalledTimes(1);
+
+    comp.OnWorkspaceOpenForeignKeyRecord({
+      entityName: 'Accounts',
+      recordId: 'acc-9',
+    });
+    expect(openSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('updates header title and triggers NotifyLoadComplete on DataLoaded', () => {
+    const f = renderViewResource();
+    const comp = f.componentInstance as UserViewResource;
+    const notifySpy = vi.spyOn(comp, 'NotifyLoadComplete');
+
+    comp.OnWorkspaceViewSelected({
+      ID: 'view-999',
+      Name: 'VIP Contacts',
+    } as MJUserViewEntityExtended);
+    expect(query(f, '.view-title')?.textContent?.trim()).toBe('VIP Contacts');
+
+    comp.OnDataLoaded();
+    expect(notifySpy).toHaveBeenCalledTimes(1);
+  });
+});
