@@ -135,6 +135,31 @@ describe('discoverRlsFixture', () => {
         expect(fx.EntityName).toBe('MJ: AI Agent Runs');
     });
 
+    it('prefers SEEDED_CACHEABLE_RLS_ENTITY (MJ: User Roles) ahead of alphabetically earlier cache-eligible entities when MJ: AI Agent Runs has AllowCaching=false', () => {
+        const users = [user('u1', 'a@x'), user('u2', 'b@x')];
+        const earlierEmpty = {
+            Name: 'MJ: AI Agent Notes',
+            AllowCaching: true,
+            GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `UserID = '${u.ID}'`,
+        } as unknown as EntityInfo;
+        const sensitiveRuns = {
+            Name: 'MJ: AI Agent Runs',
+            AllowCaching: false,
+            GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `UserID = '${u.ID}'`,
+        } as unknown as EntityInfo;
+        const seededCacheable = {
+            Name: 'MJ: User Roles',
+            AllowCaching: true,
+            GetUserRowLevelSecurityWhereClause: (u: UserInfo) => `UserID = '${u.ID}'`,
+        } as unknown as EntityInfo;
+        const provider = { Entities: [earlierEmpty, sensitiveRuns, seededCacheable] } as unknown as IMetadataProvider;
+
+        const fx = DiscoverRlsFixture(provider, users);
+
+        expect(fx.Usable).toBe(true);
+        expect(fx.EntityName).toBe('MJ: User Roles');
+    });
+
     it('prefers cache-eligible entities over PostRunView-protected entities', () => {
         const users = [user('u1', 'a@x'), user('u2', 'b@x')];
         const protectedName = 'MJ: Test PostRunView Protected Entity';

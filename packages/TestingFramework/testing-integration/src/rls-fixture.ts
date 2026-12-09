@@ -26,6 +26,14 @@ export const SEEDED_SCOPED_B_EMAIL = 'it-rls-b@integration.test';
 export const SEEDED_NOGRANT_EMAIL = 'it-nogrant@integration.test';
 /** The entity the seeded scoped role grants read on (with the `{{UserID}}` RLS filter). */
 export const SEEDED_RLS_ENTITY = 'MJ: AI Agent Runs';
+/**
+ * The cacheable, always-populated entity the seeded scoped role also grants read on
+ * (`Integration Test: Own Rows by UserID` in `metadata-optional/integration-test`).
+ * `MJ: AI Agent Runs` has `AllowCaching = false` (sensitive entity), so RunViewCache
+ * isolation checks (RLS4 / RLS7) need a cache-eligible seeded entity that is guaranteed
+ * to have rows (non-empty `maxUpdatedAt`) on every database.
+ */
+export const SEEDED_CACHEABLE_RLS_ENTITY = 'MJ: User Roles';
 /** The exact command that seeds the RLS principals — printed in every skip-as-pass warning below. */
 export const SEED_FIXTURES_COMMAND = 'npx mj sync push --dir=metadata-optional/integration-test';
 
@@ -95,10 +103,11 @@ export function DiscoverRlsFixture(provider: IMetadataProvider, users: UserInfo[
     // and not PostRunView-protected) so RunViewCache isolation checks (RLS4 / RLS7) exercise an entity
     // that actually writes cache slots rather than a sensitive or PostRunView-protected entity whose
     // shared RunView caching is deliberately disabled.
-    // Within cache-eligible entities, prefer SEEDED_RLS_ENTITY ('MJ: AI Agent Runs') first: it is the
-    // purpose-built seeded RLS entity and has rows (so maxUpdatedAt is non-empty for RLS7's client
-    // RunViewCache write), rather than letting an alphabetically earlier empty UI-role table hijack
-    // discovery whenever 2+ UI-role users exist in UserCache.
+    // Within cache-eligible entities, prefer the seeded cacheable entity ('MJ: User Roles' —
+    // guaranteed populated on every DB so maxUpdatedAt is non-empty for RLS7's client RunViewCache
+    // write) and SEEDED_RLS_ENTITY ('MJ: AI Agent Runs', when still cacheable on older DBs) ahead
+    // of arbitrary alphabetically earlier UI-role tables (which may be empty on a clean DB whenever
+    // 2+ UI-role users exist in UserCache).
     // Fall back to non-cacheable entities when no cacheable entity yields divergent clauses.
     const isCacheEligible = (e: typeof provider.Entities[number]): boolean =>
         e.AllowCaching !== false &&
@@ -106,8 +115,9 @@ export function DiscoverRlsFixture(provider: IMetadataProvider, users: UserInfo[
         !IsPostRunViewProtectedEntity(e.Name);
     const cacheEligible = provider.Entities.filter(isCacheEligible);
     const entityPasses: ReadonlyArray<readonly typeof provider.Entities[number][]> = [
+        cacheEligible.filter(e => e.Name === SEEDED_CACHEABLE_RLS_ENTITY),
         cacheEligible.filter(e => e.Name === SEEDED_RLS_ENTITY),
-        cacheEligible.filter(e => e.Name !== SEEDED_RLS_ENTITY),
+        cacheEligible.filter(e => e.Name !== SEEDED_CACHEABLE_RLS_ENTITY && e.Name !== SEEDED_RLS_ENTITY),
         provider.Entities.filter(e => !isCacheEligible(e)),
     ];
 
