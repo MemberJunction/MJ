@@ -10,6 +10,29 @@ CREATE SCHEMA IF NOT EXISTS __mj;
 SET search_path TO __mj, public;
 SET standard_conforming_strings = on;
 
+-- Temporarily disable FORCE ROW LEVEL SECURITY on NotetakerSession and AIAgentSession
+-- for the duration of this migration so non-superuser managed-host owners (without BYPASSRLS)
+-- can run ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY cleanly; restored at end of file.
+DROP TABLE IF EXISTS _mj_notetaker_live_agent_1045_forced_rls;
+CREATE TEMP TABLE _mj_notetaker_live_agent_1045_forced_rls (tbl regclass PRIMARY KEY);
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN
+    SELECT c.oid::regclass AS tbl
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = '__mj'
+      AND c.relkind = 'r'
+      AND c.relname IN ('NotetakerSession', 'AIAgentSession')
+      AND c.relforcerowsecurity = true
+  LOOP
+    INSERT INTO _mj_notetaker_live_agent_1045_forced_rls (tbl) VALUES (r.tbl);
+    EXECUTE format('ALTER TABLE %s NO FORCE ROW LEVEL SECURITY', r.tbl);
+  END LOOP;
+END $$;
+
 ALTER TABLE __mj."NotetakerSession"
   ADD COLUMN "LiveAgentSessionID" UUID NULL,
   ADD CONSTRAINT "FK_NotetakerSession_LiveAgentSession" FOREIGN KEY ("LiveAgentSessionID") REFERENCES __mj."AIAgentSession" (
@@ -1139,3 +1162,15 @@ BEGIN
         EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."NotetakerSession" TO "cdp_UI"';
     END IF;
 END $$;
+
+-- Restore FORCE ROW LEVEL SECURITY on NotetakerSession / AIAgentSession if enabled prior to this migration.
+DO $$
+DECLARE
+  r RECORD;
+BEGIN
+  FOR r IN SELECT tbl FROM _mj_notetaker_live_agent_1045_forced_rls
+  LOOP
+    EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', r.tbl);
+  END LOOP;
+END $$;
+DROP TABLE IF EXISTS _mj_notetaker_live_agent_1045_forced_rls;
