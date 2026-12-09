@@ -115,6 +115,7 @@ import { AgentRunWatchdog } from '../agent-run-watchdog';
 import { DelegationNarrator } from './realtime-delegation-narrator';
 import { FilterAllowedAgentsByCanRun } from './realtime-coagent-resolution';
 import { BridgeRealtimeUsageRecorder } from './bridge-realtime-usage-recorder';
+import { RealtimeSessionProvenanceRegistry } from './realtime-session-provenance';
 import {
     CollectDelegatedRunArtifacts,
     ExtractDirectActionArtifacts,
@@ -1934,6 +1935,7 @@ export class RealtimeClientSessionService {
             if (input.ConversationArtifacts?.length) {
                 this.RecordSessionArtifacts(sessionKey, input.ConversationArtifacts);
             }
+            RealtimeSessionProvenanceRegistry.Instance.RecordSessionOpenProvenance(sessionKey, input.ConversationArtifacts, input.AppContext);
         }
 
         const coAgent = this.resolveCoAgent(input);
@@ -4316,11 +4318,19 @@ export class RealtimeClientSessionService {
         }
 
         try {
+            if (input.AgentSessionID?.trim() && input.AppContext) {
+                RealtimeSessionProvenanceRegistry.Instance.RecordFromAppContext(input.AgentSessionID, input.AppContext);
+            }
             const result = await this.runDelegatedAgent(input, request, resolution.Agent, contextUser, provider);
             const artifacts = await this.createDelegatedRunArtifacts(result, contextUser, provider);
             if (artifacts?.length && input.AgentSessionID?.trim()) {
                 this.RecordSessionArtifacts(input.AgentSessionID, artifacts);
             }
+            RealtimeSessionProvenanceRegistry.Instance.RecordDelegationOutcomeProvenance(
+                input.AgentSessionID,
+                artifacts,
+                [result.payload, result.agentRun?.FinalPayload, result.agentRun?.Message],
+            );
             return this.buildDelegatedResult(request.CallID, result, artifacts);
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
@@ -5004,6 +5014,14 @@ export class RealtimeClientSessionService {
             if (actionArtifacts?.length && input.AgentSessionID?.trim()) {
                 this.RecordSessionArtifacts(input.AgentSessionID, actionArtifacts);
             }
+            RealtimeSessionProvenanceRegistry.Instance.RecordDirectActionOutcomeProvenance(
+                input.AgentSessionID,
+                actionArtifacts,
+                result.Success,
+                rawParams,
+                outputText,
+                result.Params,
+            );
 
             return {
                 CallID: call.CallID,

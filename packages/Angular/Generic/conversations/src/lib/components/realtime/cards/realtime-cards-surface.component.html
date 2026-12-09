@@ -1,0 +1,57 @@
+<section class="rc-surface" aria-label="Live assistance cards">
+  @if (TotalActiveCount === 0) {
+    <div class="rc-surface__empty" role="status">
+      <i class="fa-solid fa-layer-group rc-surface__empty-icon" aria-hidden="true"></i>
+      <h4 class="rc-surface__empty-title">Live Cards</h4>
+      <p class="rc-surface__empty-copy">
+        Relevant context, coaching tips, and verified record links from {{ AgentName }} will appear here as the conversation unfolds.
+      </p>
+    </div>
+  } @else {
+    <div class="rc-surface__scroll">
+      @if (PinnedCards.length > 0) {
+        <div class="rc-surface__group">
+          <div class="rc-surface__group-label">
+            <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+            <span>Pinned ({{ PinnedCards.length }})</span>
+          </div>
+          @for (card of PinnedCards; track card.ID) {
+            <mj-realtime-card-item
+              [Card]="card"
+              [ReadOnly]="ReadOnly"
+              (PinToggled)="OnCardPinToggled(card.ID, $event)"
+              (DismissClicked)="OnCardDismissed(card.ID)"
+              (FeedbackSelected)="OnCardFeedback(card.ID, $event)"
+              (CardOpened)="OnCardOpened(card.ID)"
+              (EntityLinkClicked)="OnEntityLinkClicked(card.ID, $event)"
+              (AppLinkClicked)="OnAppLinkClicked(card.ID, $event)"
+              (ProposedActionClicked)="OnProposedActionClicked(card.ID, $event)" />
+          }
+        </div>
+      }
+
+      @if (RecentCards.length > 0) {
+        <div class="rc-surface__group">
+          @if (PinnedCards.length > 0) {
+            <div class="rc-surface__group-label">
+              <i class="fa-solid fa-clock" aria-hidden="true"></i>
+              <span>Recent ({{ RecentCards.length }})</span>
+            </div>
+          }
+          @for (card of RecentCards; track card.ID) {
+            <mj-realtime-card-item
+              [Card]="card"
+              [ReadOnly]="ReadOnly"
+              (PinToggled)="OnCardPinToggled(card.ID, $event)"
+              (DismissClicked)="OnCardDismissed(card.ID)"
+              (FeedbackSelected)="OnCardFeedback(card.ID, $event)"
+              (CardOpened)="OnCardOpened(card.ID)"
+              (EntityLinkClicked)="OnEntityLinkClicked(card.ID, $event)"
+              (AppLinkClicked)="OnAppLinkClicked(card.ID, $event)"
+              (ProposedActionClicked)="OnProposedActionClicked(card.ID, $event)" />
+          }
+        </div>
+      }
+    </div>
+  }
+</section>

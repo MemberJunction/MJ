@@ -33,7 +33,7 @@
  *
  * @module @memberjunction/server
  */
-import { Resolver, Mutation, Arg, Ctx, Int, Float, ObjectType, Field, PubSub, PubSubEngine } from 'type-graphql';
+import { Resolver, Query, Mutation, Arg, Ctx, Int, Float, ObjectType, InputType, Field, PubSub, PubSubEngine } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
 import { AuthorizationEvaluator, UserInfo, IMetadataProvider, DatabaseProviderBase, LogError, LogErrorEx, LogStatus, RunView, BaseEntity } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual, IsValidUUID, NormalizeUUID, MJLruCache, GetGlobalObjectStore } from '@memberjunction/global';
@@ -58,6 +58,7 @@ import {
     type PersistedRealtimeMintSnapshot,
     DelegatedRunArtifact,
     RealtimeChannelServerHost,
+    ValidateRealtimeCardEntityLinks,
     RealtimeCoAgentConfig,
     EvaluateRuntimeOverrideAuthorization,
     FindIgnoredRealtimeConfigKeys,
@@ -603,6 +604,32 @@ export class RefreshRealtimeClientSessionTokenResult {
 
     @Field(() => String, { nullable: true })
     ErrorMessage?: string;
+}
+
+/** Input link pair for {@link RealtimeClientSessionResolver.ValidateRealtimeCardLinks}. */
+@InputType()
+export class RealtimeCardLinkInput {
+    @Field(() => String)
+    EntityName: string;
+
+    @Field(() => String)
+    RecordID: string;
+}
+
+/** Per-link server verification result for {@link RealtimeClientSessionResolver.ValidateRealtimeCardLinks}. */
+@ObjectType()
+export class RealtimeCardLinkVerificationOutput {
+    @Field(() => String)
+    EntityName: string;
+
+    @Field(() => String)
+    RecordID: string;
+
+    @Field(() => Boolean)
+    Verified: boolean;
+
+    @Field(() => String, { nullable: true })
+    Reason?: string;
 }
 
 const REFRESH_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
@@ -1870,6 +1897,30 @@ export class RealtimeClientSessionResolver extends ResolverBase {
 
         const stateToPersist = await this.applyChannelServerPlugin(session.ID, channelName, stateJson);
         return this.upsertSessionChannelState(session.ID, channelID, stateToPersist, contextUser, provider);
+    }
+
+    /**
+     * Live server-side verification for `Cards` channel entity links: checks `EntityByName`,
+     * `CanRead`, session provenance, and live RLS `RunView` as the authenticated session owner
+     * so hallucinated or unauthorized UUIDs never render as verified one-click links.
+     */
+    @Query(() => [RealtimeCardLinkVerificationOutput])
+    async ValidateRealtimeCardLinks(
+        @Arg('agentSessionId', () => String) agentSessionId: string,
+        @Arg('links', () => [RealtimeCardLinkInput]) links: RealtimeCardLinkInput[],
+        @Ctx() { userPayload, providers }: AppContext,
+    ): Promise<RealtimeCardLinkVerificationOutput[]> {
+        const { contextUser, provider } = this.requireUserAndProvider(userPayload, providers);
+        const session = await LoadOwnedRealtimeSession(agentSessionId, contextUser, provider);
+        await this.CheckAPIKeyScopeAuthorization('agent:execute', session.AgentID, userPayload);
+
+        const outcomes = await ValidateRealtimeCardEntityLinks(links, session.ID, contextUser, provider);
+        return outcomes.map((o) => ({
+            EntityName: o.EntityName,
+            RecordID: o.RecordID,
+            Verified: o.Verified,
+            ...(o.Reason ? { Reason: o.Reason } : {}),
+        }));
     }
 
     /**
