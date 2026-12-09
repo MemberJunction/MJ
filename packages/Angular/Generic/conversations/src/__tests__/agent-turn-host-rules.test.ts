@@ -631,8 +631,8 @@ describe('MessageInputComponent — host rules for an agent turn', () => {
             expect(h.invokeSubAgent.mock.calls[0][10]).toBe(researchFast.ID);
 
             // Host handler path (AgentTurnHandler)
-            const calls = vi.fn(async () => ({ Success: true }));
-            h.set({ AgentTurnHandler: calls as unknown as AgentTurnHandler });
+            const calls = vi.fn<AgentTurnHandler>(async () => ({ Success: true }));
+            h.set({ AgentTurnHandler: calls });
             await h.route(userMessage('@Research analyze this'), mentionsOf(RESEARCH));
             expect(calls).toHaveBeenCalledOnce();
             expect(calls.mock.calls[0][0]).toMatchObject({
@@ -651,8 +651,8 @@ describe('MessageInputComponent — host rules for an agent turn', () => {
             expect(h.invokeSubAgent.mock.calls[0][10]).toBeUndefined();
 
             // Host handler path (AgentTurnHandler)
-            const calls = vi.fn(async () => ({ Success: true }));
-            h.set({ AgentTurnHandler: calls as unknown as AgentTurnHandler });
+            const calls = vi.fn<AgentTurnHandler>(async () => ({ Success: true }));
+            h.set({ AgentTurnHandler: calls });
             await h.route(userMessage('@Research analyze this'), mentionsOf(RESEARCH));
             expect(calls).toHaveBeenCalledOnce();
             expect(calls.mock.calls[0][0]).toMatchObject({
@@ -671,8 +671,8 @@ describe('MessageInputComponent — host rules for an agent turn', () => {
             expect(h.invokeSubAgent.mock.calls[0][10]).toBe(researchHigh.ID);
 
             // Host handler path
-            const calls = vi.fn(async () => ({ Success: true }));
-            h.set({ AgentTurnHandler: calls as unknown as AgentTurnHandler });
+            const calls = vi.fn<AgentTurnHandler>(async () => ({ Success: true }));
+            h.set({ AgentTurnHandler: calls });
             await h.route(userMessage('@Research /high analyze'), mentionsOf({ ...RESEARCH, Preset: researchHigh.ID }));
             expect(calls).toHaveBeenCalledOnce();
             expect(calls.mock.calls[0][0]).toMatchObject({
