@@ -118,13 +118,17 @@ export class FormResolverService {
     ): Promise<FormResolution> {
         const variants = await this.listApplicableVariants(entity, user, provider);
         const active = this.pickActive(entity, variants);
+
+        let reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseFormComponent, entity.Name);
+        if (!reg && typeof MJGlobal.Instance.ClassFactory.GetRegistrationAsync === 'function') {
+            reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseFormComponent, entity.Name);
+        }
         const standard = this.ResolveStandardForm(entity);
 
         if (active) {
             return { kind: 'interactive', override: active, variants, standard };
         }
 
-        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseFormComponent, entity.Name);
         return reg
             ? { kind: 'class', subClass: reg.SubClass as Type<BaseFormComponent>, variants, standard }
             : { kind: 'none', variants, standard };

@@ -5,20 +5,20 @@ import { RunQuery } from '@memberjunction/core';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 
 export interface FeedbackRow {
-  ratingID: string;
-  rating: number;
-  comments: string | null;
-  createdAt: string;
-  raterName: string | null;
-  raterEmail: string | null;
-  conversationDetailID: string;
-  conversationID: string | null;
-  conversationName: string | null;
-  messageText: string | null;
-  messageSnippet: string | null;
-  messageRole: string | null;
-  agentID: string | null;
-  agentName: string | null;
+  RatingID: string;
+  Rating: number;
+  Comments: string | null;
+  CreatedAt: string;
+  RaterName: string | null;
+  RaterEmail: string | null;
+  ConversationDetailID: string;
+  ConversationID: string | null;
+  ConversationName: string | null;
+  MessageText: string | null;
+  MessageSnippet: string | null;
+  MessageRole: string | null;
+  AgentID: string | null;
+  AgentName: string | null;
 }
 
 export type RatingBand = 'all' | 'high' | 'mid' | 'low';
@@ -273,8 +273,8 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
   }
 
   async OpenConversation(): Promise<void> {
-    if (!this.SelectedRow?.conversationID) return;
-    const conversationID = this.SelectedRow.conversationID;
+    if (!this.SelectedRow?.ConversationID) return;
+    const conversationID = this.SelectedRow.ConversationID;
 
     // The Chat app owns the Conversations nav item; the active app (Agent
     // Feedback) does not, so we must target Chat explicitly. Fall back to
@@ -325,7 +325,7 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
     return this.BandClassFor(rating);
   }
 
-  TrackByRatingID = (_: number, row: FeedbackRow): string => row.ratingID;
+  TrackByRatingID = (_: number, row: FeedbackRow): string => row.RatingID;
 
   /** @deprecated Use {@link TrackByRatingID}. */
   get trackByRatingID() {
@@ -509,20 +509,20 @@ export class ConversationFeedbackResource extends BaseResourceComponent implemen
       ? (message.length > 160 ? message.slice(0, 160) + '…' : message)
       : null;
     return {
-      ratingID: r.RatingID,
-      rating: r.Rating,
-      comments: r.Comments ?? null,
-      createdAt: r.RatedAt ?? '',
-      raterName: r.RaterName ?? null,
-      raterEmail: r.RaterEmail ?? null,
-      conversationDetailID: r.ConversationDetailID,
-      conversationID: r.ConversationID ?? null,
-      conversationName: r.ConversationName ?? null,
-      messageText: message,
-      messageSnippet: snippet,
-      messageRole: r.MessageRole ?? null,
-      agentID: r.AgentID ?? null,
-      agentName: r.AgentName ?? null
+      RatingID: r.RatingID,
+      Rating: r.Rating,
+      Comments: r.Comments ?? null,
+      CreatedAt: r.RatedAt ?? '',
+      RaterName: r.RaterName ?? null,
+      RaterEmail: r.RaterEmail ?? null,
+      ConversationDetailID: r.ConversationDetailID,
+      ConversationID: r.ConversationID ?? null,
+      ConversationName: r.ConversationName ?? null,
+      MessageText: message,
+      MessageSnippet: snippet,
+      MessageRole: r.MessageRole ?? null,
+      AgentID: r.AgentID ?? null,
+      AgentName: r.AgentName ?? null
     };
   }
 }

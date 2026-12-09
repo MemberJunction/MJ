@@ -609,6 +609,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'native-tool-loop': 14,
         'native-tool-loop-live': 3,
         'nested-transactions': 11,
+        'notetaker-live-call-agent': 4,
         'notetaker-security': 3,
         'open-app-local-source': 11,
         'open-app-teardown': 2,
@@ -829,7 +830,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(346);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(347);
     });
 });
 

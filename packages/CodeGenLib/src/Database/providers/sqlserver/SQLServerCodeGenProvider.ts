@@ -1,4 +1,4 @@
-import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode, IsDatestampsOnlyReturnMode } from '@memberjunction/core';
 import {
     BuildBoundedConstraintName,
     CodeGenDatabaseProvider,
@@ -510,9 +510,9 @@ GO${permissions}
      *   directly from `[schema].[BaseTable]`, avoiding the post-write `BaseView` joins and large
      *   payload columns while still returning DB-generated key and timestamp values.
      */
-    protected buildCRUDReturnSelect(entity: EntityInfo, whereClause: string, topZero: boolean = false): string {
+    protected buildCRUDReturnSelect(entity: EntityInfo, whereClause: string, topZero: boolean = false, isCreate: boolean = true): string {
         const topPrefix = topZero ? 'TOP 0 ' : '';
-        if (entity.SaveReturnMode === 'datestamps_only') {
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreate)) {
             const cols = entity.DatestampReturnFields.map(f => `[${f.Name}]`).join(', ');
             return `SELECT ${topPrefix}${cols} FROM [${entity.SchemaName}].[${entity.BaseTable}] WHERE ${whereClause}`;
         }
@@ -539,9 +539,9 @@ GO${permissions}
         const updatedAtTrigger = (hasUpdatedAtField || hasActiveUpdatedByField) ? this.generateTimestampTrigger(entity) : '';
         const updateFields = this.generateUpdateFieldString(entity.Fields, entity);
         const pkWhereClause = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
-        const isDatestampsOnly = entity.SaveReturnMode === 'datestamps_only';
+        const isDatestampsOnly = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false);
         const selectUpdatedRecord = isDatestampsOnly
-            ? this.buildCRUDReturnSelect(entity, pkWhereClause)
+            ? this.buildCRUDReturnSelect(entity, pkWhereClause, false, false)
             : `SELECT
                                         *
                                     FROM
@@ -549,7 +549,7 @@ GO${permissions}
                                     WHERE
                                         ${pkWhereClause}
                                     `;
-        const selectEmptyRecord = this.buildCRUDReturnSelect(entity, '1=0', true);
+        const selectEmptyRecord = this.buildCRUDReturnSelect(entity, '1=0', true, false);
 
         // PK-only entities (e.g. junction tables with only PK + __mj timestamp columns)
         // have no updatable fields. Generate a no-op SP that just returns the existing row
@@ -1741,14 +1741,30 @@ WHERE s.name IN (${inList})`;
     public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
         if (schemas.length === 0) return '';
         const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
-        return `SELECT s.name AS schema_name, t.name AS table_name, i.name AS index_name
+        return `SELECT s.name AS schema_name,
+       t.name AS table_name,
+       i.name AS index_name,
+       i.has_filter AS has_filter,
+       i.is_disabled AS is_disabled,
+       i.is_hypothetical AS is_hypothetical,
+       CAST(ic.key_ordinal AS INT) AS key_ordinal,
+       c.name AS column_name
 FROM sys.indexes i
 INNER JOIN sys.tables t ON t.object_id = i.object_id
 INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+LEFT JOIN sys.index_columns ic
+       ON ic.object_id = i.object_id
+      AND ic.index_id = i.index_id
+      AND ic.is_included_column = 0
+      AND ic.key_ordinal > 0
+LEFT JOIN sys.columns c
+       ON c.object_id = ic.object_id
+      AND c.column_id = ic.column_id
 WHERE i.type > 0
   AND i.is_hypothetical = 0
   AND i.name IS NOT NULL
-  AND s.name IN (${inList})`;
+  AND s.name IN (${inList})
+ORDER BY s.name, t.name, i.name, ic.key_ordinal`;
     }
 
     /** @inheritdoc */

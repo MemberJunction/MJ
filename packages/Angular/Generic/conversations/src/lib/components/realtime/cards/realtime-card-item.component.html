@@ -1,0 +1,184 @@
+<article class="rc-card"
+         [class.rc-card--pinned]="Card.Pinned"
+         [attr.data-kind]="Card.Kind"
+         [attr.data-card-id]="Card.ID">
+  <header class="rc-card__header">
+    <div class="rc-card__meta">
+      <span class="rc-card__kind-badge" [attr.data-kind]="Card.Kind">
+        <i [class]="KindIcon" aria-hidden="true"></i>
+        <span>{{ KindLabel }}</span>
+      </span>
+      @if (Card.SourceAgentName) {
+        <span class="rc-card__agent">{{ Card.SourceAgentName }}</span>
+      }
+      @if (Card.Pinned) {
+        <span class="rc-card__pin-pill" title="Pinned card">
+          <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+        </span>
+      }
+    </div>
+
+    @if (!ReadOnly) {
+      <div class="rc-card__toolbar" role="toolbar" aria-label="Card actions">
+        <button type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                [class.rc-card__tool--active]="Card.Pinned"
+                [attr.aria-pressed]="Card.Pinned"
+                [title]="Card.Pinned ? 'Unpin card' : 'Pin card'"
+                aria-label="Pin card"
+                (click)="OnTogglePin($event)">
+          <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+        </button>
+        <button type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                [class.rc-card__tool--active]="Card.Feedback === 'up'"
+                [attr.aria-pressed]="Card.Feedback === 'up'"
+                title="Helpful card"
+                aria-label="Thumbs up"
+                (click)="OnFeedback('up', $event)">
+          <i class="fa-solid fa-thumbs-up" aria-hidden="true"></i>
+        </button>
+        <button type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                [class.rc-card__tool--active]="Card.Feedback === 'down'"
+                [attr.aria-pressed]="Card.Feedback === 'down'"
+                title="Not helpful"
+                aria-label="Thumbs down"
+                (click)="OnFeedback('down', $event)">
+          <i class="fa-solid fa-thumbs-down" aria-hidden="true"></i>
+        </button>
+        <button type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                title="Dismiss card"
+                aria-label="Dismiss card"
+                (click)="OnDismiss($event)">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+    }
+  </header>
+
+  <div class="rc-card__heading">
+    <h4 class="rc-card__title">{{ Card.Title }}</h4>
+    @if (Card.Subtitle) {
+      <p class="rc-card__subtitle">{{ Card.Subtitle }}</p>
+    }
+  </div>
+
+  @if (Card.Format === 'html' && Card.Html) {
+    <div class="mj-card-html"
+         [innerHTML]="Card.Html | mjSafeRealtimeCardHtml"
+         (click)="OnHtmlContainerClick($event)"></div>
+  } @else {
+    @if (Card.Body) {
+      <p class="rc-card__body">{{ Card.Body }}</p>
+    }
+
+    @if (Card.Fields && Card.Fields.length > 0) {
+      <dl class="rc-card__fields">
+        @for (field of Card.Fields; track field.Label) {
+          <div class="rc-card__field">
+            <dt class="rc-card__field-label">{{ field.Label }}</dt>
+            <dd class="rc-card__field-value">
+              <span>{{ field.Value }}</span>
+              @if (field.Copyable) {
+                <button type="button"
+                        mjButton
+                        Variant="flat"
+                        Size="sm"
+                        title="Copy value"
+                        [attr.aria-label]="'Copy ' + field.Label"
+                        (click)="OnCopyFieldValue(field.Label, field.Value, $event)">
+                  <i class="fa-solid"
+                     [class.fa-check]="CopiedFieldLabel === field.Label"
+                     [class.fa-copy]="CopiedFieldLabel !== field.Label"
+                     aria-hidden="true"></i>
+                </button>
+              }
+            </dd>
+          </div>
+        }
+      </dl>
+    }
+
+    @if (Card.Bullets && Card.Bullets.length > 0) {
+      <ul class="rc-card__bullets">
+        @for (bullet of Card.Bullets; track $index) {
+          <li>{{ bullet }}</li>
+        }
+      </ul>
+    }
+  }
+
+  @if (Card.EntityLink || Card.AppLink) {
+    <div class="rc-card__links">
+      @if (Card.EntityLink; as link) {
+        @if (link.Verified === true) {
+          <button type="button"
+                  mjButton
+                  Variant="outline"
+                  Size="sm"
+                  class="rc-card__entity-link"
+                  [title]="'Open ' + link.EntityName"
+                  (click)="OnEntityLinkClick($event)">
+            <i class="fa-solid fa-circle-check rc-card__verified-icon" aria-hidden="true"></i>
+            <span>{{ link.DisplayText || link.EntityName }}</span>
+          </button>
+        } @else {
+          <span class="rc-card__unverified-link"
+                role="status"
+                title="Link could not be verified against session provenance and your permissions">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span>Unverified link: {{ link.DisplayText || link.EntityName }}</span>
+          </span>
+        }
+      }
+
+      @if (Card.AppLink; as appLink) {
+        <button type="button"
+                mjButton
+                Variant="outline"
+                Size="sm"
+                (click)="OnAppLinkClick($event)">
+          <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+          <span>{{ appLink.Label }}</span>
+        </button>
+      }
+    </div>
+  }
+
+  @if (Card.ProposedActions && Card.ProposedActions.length > 0) {
+    <div class="rc-card__actions">
+      @for (action of Card.ProposedActions; track action.ID) {
+        <button type="button"
+                mjButton
+                [Variant]="ActionButtonVariant(action.Style)"
+                Size="sm"
+                [disabled]="IsActionDisabled(action)"
+                [attr.data-action-id]="action.ID"
+                [title]="action.Kind === 'open-entity' && action.Verified !== true ? 'Unverified entity link' : action.Label"
+                (click)="OnProposedActionClick(action, $event)">
+          @if (action.Icon) {
+            <i [class]="action.Icon" aria-hidden="true"></i>
+          }
+          <span>{{ action.Label }}</span>
+        </button>
+      }
+    </div>
+  }
+
+  @if (Card.Reason) {
+    <footer class="rc-card__reason">
+      <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+      <span>{{ Card.Reason }}</span>
+    </footer>
+  }
+</article>

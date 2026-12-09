@@ -33,6 +33,7 @@ import {
     ParseConversationAnchorMetadata
 } from "../custom/AnchoredConversationSecurity";
 import { OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID } from "../custom/workSurfaceConstants";
+import { DEFAULT_ENVIRONMENT_ID } from "../custom/environmentConstants";
 
 /**
  * `MJ: Resource Types.ID` for Conversations. Conversations that the current
@@ -2940,7 +2941,10 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const conversation = await md.GetEntityObject<MJConversationEntity>('MJ: Conversations', contextUser);
 
         conversation.Name = name;
-        conversation.EnvironmentID = environmentId;
+        conversation.EnvironmentID =
+            environmentId?.trim() ||
+            this._lastEnvironmentId?.trim() ||
+            DEFAULT_ENVIRONMENT_ID;
         conversation.UserID = contextUser.ID;
         const resolvedTypeId =
             options?.typeId ??
@@ -3191,11 +3195,10 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             || params.anchorKey
             || `${params.anchorType} Comment`;
         conversation.Name = (params.name?.trim() || fallbackName).slice(0, 255);
-        if (params.environmentId) {
-            conversation.EnvironmentID = params.environmentId;
-        } else if (this._lastEnvironmentId) {
-            conversation.EnvironmentID = this._lastEnvironmentId;
-        }
+        conversation.EnvironmentID =
+            params.environmentId?.trim() ||
+            this._lastEnvironmentId?.trim() ||
+            DEFAULT_ENVIRONMENT_ID;
         conversation.UserID = contextUser.ID;
         conversation.TypeID =
             this.ResolveConversationTypeID(CONVERSATION_TYPE_CODES.COMMENT) ??
@@ -3423,11 +3426,10 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const cleanFieldName = params.fieldName.trim();
         const fallbackTitle = `${params.anchorMetadata?.anchorDisplayName || cleanFieldName} Suggestion`;
         suggestion.Name = (params.name?.trim() || fallbackTitle).slice(0, 255);
-        if (params.environmentId) {
-            suggestion.EnvironmentID = params.environmentId;
-        } else if (this._lastEnvironmentId) {
-            suggestion.EnvironmentID = this._lastEnvironmentId;
-        }
+        suggestion.EnvironmentID =
+            params.environmentId?.trim() ||
+            this._lastEnvironmentId?.trim() ||
+            DEFAULT_ENVIRONMENT_ID;
         suggestion.UserID = contextUser.ID;
         suggestion.TypeID =
             this.ResolveConversationTypeID(CONVERSATION_TYPE_CODES.COMMENT) ??

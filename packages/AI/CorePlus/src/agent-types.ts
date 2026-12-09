@@ -16,6 +16,7 @@ import {  } from '@memberjunction/core-entities';
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, UserInfo, IMetadataProvider, type MJLimitsOverride } from '@memberjunction/core';
 import type { MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
 import type { LimitsDiagnosticsSnapshot } from './limits-diagnostics';
+import type { RealtimeToolPolicy } from './realtime-host-narrowing';
 import type { WorkflowBudgetBreachDiagnostic } from './workflow-budget';
 import type {
     BudgetBreachDetail,
@@ -362,6 +363,11 @@ export interface ClientToolMetadata {
     DefaultTimeoutMs?: number;
     /** Optional output trust classification; when 'Untrusted' or 'SemiTrusted', tool output is wrapped in <untrusted_external_data> */
     TrustLevel?: ActionOutputTrustLevel;
+    /**
+     * Authoritative side-effect declaration for client-executed tools. Defaults to `false` (fail-closed)
+     * when omitted so `'read-only'` sessions only admit client tools explicitly declared read-only.
+     */
+    ReadOnly?: boolean;
 }
 
 /**
@@ -443,6 +449,11 @@ export interface ClientToolResultSummary {
     ErrorMessage?: string;
     /** Optional output trust classification; when 'Untrusted' or 'SemiTrusted', tool output is wrapped in <untrusted_external_data> */
     TrustLevel?: ActionOutputTrustLevel;
+    /**
+     * Authoritative side-effect declaration for client-executed tools. Defaults to `false` (fail-closed)
+     * when omitted so `'read-only'` sessions only admit client tools explicitly declared read-only.
+     */
+    ReadOnly?: boolean;
 }
 
 /**
@@ -1742,6 +1753,14 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * and `TypedActionPolicyGuard`.
      */
     policyCeilingAgentIDs?: readonly string[];
+    /**
+     * Authoritative execution tool policy ceiling for this run (`'full'` or `'read-only'`).
+     * Propagates monotonically to every child sub-agent (`'read-only'` is sticky and can never
+     * widen back to `'full'`). When `'read-only'`, non-read actions are pruned from prompts,
+     * refused at execution time with `POLICY_DENIED`, and enforced via a virtual `'ReadOnly'`
+     * `AgentUserPolicy` ceiling across `TypedActionPolicyGuard` and `AgentDataPolicyGuard`.
+     */
+    ToolPolicy?: RealtimeToolPolicy;
     /**
      * Set when the PARENT run was tainted (had read untrusted content) when it invoked this sub-agent and
      * runs outside any task graph. It starts this run tainted, so its memory writes land `Pending` and any

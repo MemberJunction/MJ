@@ -34,6 +34,7 @@ import {
     ProviderBase,
     EntitySaveOptions,
     EntityDeleteOptions,
+    IsDatestampsOnlyReturnMode,
     EntityPermissionType,
     ExecuteSQLOptions,
     ILocalStorageProvider,
@@ -1635,7 +1636,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             this.ExecuteSQL<Record<string, unknown>>(
                                 probeSQL,
                                 undefined,
-                                { description: `RLS startup unstamped probe (${probeEntity.Name})`, ignoreLogging: true },
+                                MarkInternalRLSSessionStampSkip(
+                                    { description: `RLS startup unstamped probe (${probeEntity.Name})`, ignoreLogging: true },
+                                    'clear-only'
+                                ),
                                 undefined
                             )
                         );
@@ -3540,14 +3544,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected ResolveSaveReturnContext(
         entity: BaseEntity,
         options?: EntitySaveOptions,
+        isNewRecord?: boolean,
     ): SaveReturnContext {
+        const isCreate = isNewRecord ?? !entity.IsSaved;
         const spReturnMode = entity.EntityInfo.SaveReturnMode ?? 'full';
         const effectiveReturnMode = options?.SaveReturnMode ?? spReturnMode;
-        const spReturnsDatestampsOnly = spReturnMode === 'datestamps_only';
-        const needsDatestampProjection = !spReturnsDatestampsOnly && effectiveReturnMode === 'datestamps_only';
+        const spReturnsDatestampsOnly = IsDatestampsOnlyReturnMode(spReturnMode, isCreate);
+        const effectiveReturnsDatestampsOnly = IsDatestampsOnlyReturnMode(effectiveReturnMode, isCreate);
+        const needsDatestampProjection = !spReturnsDatestampsOnly && effectiveReturnsDatestampsOnly;
         const datestampSelectColumnsSQL = this.GetDatestampSelectColumnsSQL(entity.EntityInfo);
         const routineSelectColumnsSQL = needsDatestampProjection ? datestampSelectColumnsSQL : '*';
-        const finalSelectColumnsSQL = effectiveReturnMode === 'datestamps_only' ? datestampSelectColumnsSQL : '*';
+        const finalSelectColumnsSQL = effectiveReturnsDatestampsOnly ? datestampSelectColumnsSQL : '*';
         return {
             spReturnMode,
             effectiveReturnMode,
@@ -3745,7 +3752,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         //    SQL logging / migration replay never gets polluted with runtime datestamp projection wrappers).
         //    When `returnContext.needsDatestampProjection` is true, `ProjectSaveCallToDatestamps`
         //    projects the executed result down to `datestampSelectColumnsSQL`.
-        const returnContext = this.ResolveSaveReturnContext(entity, options);
+        const returnContext = this.ResolveSaveReturnContext(entity, options, !isUpdate);
         const unprojectedSaveSQL = this.WrapSaveCallForResult(binding, entity, spName, undefined, {
             ...returnContext,
             effectiveReturnMode: returnContext.spReturnMode,
@@ -5069,7 +5076,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * Includes connection string, entity/view identity, filter, orderBy, fields, resultType,
      * pagination/keyset cursor, aggregates, and effective user role/row-filter security context.
      */
-    protected buildSingleFlightRunViewKey(params: RunViewParams, contextUser?: UserInfo): string | null {
+    protected buildSingleFlightRunViewKey(
+        params: RunViewParams,
+        contextUser?: UserInfo,
+        rlsClauseOut?: { value?: string },
+    ): string | null {
         try {
             const user = contextUser ?? this.CurrentUser;
             if (!user) {
@@ -5089,6 +5100,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const rlsClause = entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function'
                 ? entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '')
                 : `user:${user.ID ?? ''}`;
+            if (rlsClauseOut && entityInfo && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {
+                rlsClauseOut.value = rlsClause;
+            }
             const roleKey = user.UserRoles && user.UserRoles.length > 0
                 ? user.UserRoles.map(r => (r.RoleID ?? '').trim().toLowerCase()).sort().join(',')
                 : `user:${user.ID ?? ''}`;
@@ -5189,8 +5203,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                   ) as UserInfo)
                 : contextUser;
 
+        const precomputedRls: { value?: string } = {};
         const singleFlightKey = this.canCoalesceRunViewInFlight(params, countExecutor)
-            ? this.buildSingleFlightRunViewKey(params, effectiveContextUser)
+            ? this.buildSingleFlightRunViewKey(params, effectiveContextUser, precomputedRls)
             : null;
 
         if (singleFlightKey) {
@@ -5209,7 +5224,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 hasJoiners: false,
             };
 
-            const executionPromise = this.executeRunViewCore<unknown>(params, effectiveContextUser, countExecutor)
+            const executionPromise = this.executeRunViewCore<unknown>(params, effectiveContextUser, countExecutor, precomputedRls.value)
                 .finally(() => {
                     if (GenericDatabaseProvider._inFlightRunViews.get(singleFlightKey) === entry) {
                         GenericDatabaseProvider._inFlightRunViews.delete(singleFlightKey);
@@ -5224,13 +5239,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 : (result as RunViewResult<T>);
         }
 
-        return this.executeRunViewCore<T>(params, effectiveContextUser, countExecutor);
+        return this.executeRunViewCore<T>(params, effectiveContextUser, countExecutor, precomputedRls.value);
     }
 
     private async executeRunViewCore<T = unknown>(
         params: RunViewParams,
         contextUser?: UserInfo,
         countExecutor?: (countSQL: string) => Promise<CountOnlyRow[]>,
+        precomputedUnboundRlsClause?: string,
     ): Promise<RunViewResult<T>> {
         if (params?.Aggregates?.length) {
             LogStatus(`[GenericDatabaseProvider] InternalRunView received aggregates: entityName=${params.EntityName}, viewID=${params.ViewID}, viewName=${params.ViewName}, aggregateCount=${params.Aggregates.length}`);
@@ -5550,14 +5566,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const rlsBinder = countExecutor || logsViewRun
                 ? null
                 : this.CreateRowFilterParameterBinder(queryParameters.length);
-            const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
-                user,
-                EntityPermissionType.Read,
-                '',
-                rlsBinder ?? undefined,
-                undefined,
-                skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
-            );
+            const rawRlsWhereClause =
+                precomputedUnboundRlsClause === '' || (!rlsBinder && !skipAppLayerRoleRLS && precomputedUnboundRlsClause !== undefined)
+                    ? precomputedUnboundRlsClause
+                    : entityInfo.GetEffectiveRowFilterWhereClause(
+                        user,
+                        EntityPermissionType.Read,
+                        '',
+                        rlsBinder ?? undefined,
+                        undefined,
+                        skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
+                    );
             const rlsWhereClause = rawRlsWhereClause
                 ? this.RewriteRLSClauseForTargetRelation(
                     rawRlsWhereClause,
@@ -11603,7 +11622,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const parentFieldNames = entity.EntityInfo?.ParentEntityFieldNames;
         const nonIsaVirtualNames = new Set(
             (entity.EntityInfo?.Fields ?? [])
-                .filter(f => f.IsVirtual && !f.IsComputed && !parentFieldNames?.has(f.Name))
+                .filter(f =>
+                    f.IsVirtual &&
+                    !this.isFieldComputedIncludingISAParents(entity.EntityInfo, f) &&
+                    !parentFieldNames?.has(f.Name)
+                )
                 .map(f => f.Name.trim().toLowerCase())
         );
         if (nonIsaVirtualNames.size > 0) {
@@ -11666,6 +11689,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /**
      * Rewrites table-qualified outer entity or IS-A parent column references inside an RLS
+     * WHERE clause (e.g. `[Artifact].[DelegateRecordUUID]`, `[Conversation].[LinkedRecordUUID]`)
+     * so they bind cleanly against `targetRelationName` (such as `entityInfo.BaseView`).
+     */
+    public override RewriteRowFilterForTargetRelation(
+        rlsClause: string,
+        entityInfo: EntityInfo,
+        targetRelationName: string,
+        targetSchemaName?: string,
+        user?: UserInfo
+    ): string {
+        return this.RewriteRLSClauseForTargetRelation(
+            rlsClause,
+            entityInfo,
+            targetRelationName,
+            targetSchemaName,
+            user,
+            null
+        );
+    }
+
+    /**
+     * Rewrites table-qualified outer entity or IS-A parent column references inside an RLS
      * WHERE clause (e.g. `[Conversation].[LinkedRecordUUID]`) to target the executing SQL
      * statement's outer `FROM` relation (`BaseView`, `AlternateBaseView`, `BaseTable`, or
      * synthetic `newrow`) while keeping columns qualified to preserve anti-shadowing.
@@ -11723,19 +11768,114 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private static readonly _computedRecordIdPrefixLength = 3; // Character length of 'id|' prefix on composite single-PK RecordID values
     private static readonly _computedRecordPrefixedLength = GenericDatabaseProvider._computedRecordIdPrefixLength + GenericDatabaseProvider._computedRecordUuidLength; // Combined length (39) of 'id|<36-char-uuid>' composite strings
 
-    private static isFieldComputedIncludingISAParents(entityInfo: EntityInfo, field: EntityFieldInfo): boolean {
+    private resolveISAParentEntity(entityInfo: EntityInfo): EntityInfo | null {
+        if (entityInfo.ParentEntityInfo) {
+            return entityInfo.ParentEntityInfo;
+        }
+        if (entityInfo.ParentID && typeof this.EntityByID === 'function') {
+            return this.EntityByID(entityInfo.ParentID) ?? null;
+        }
+        return null;
+    }
+
+    private findFieldOnEntityOrISAParents(entityInfo: EntityInfo, fieldName: string): EntityFieldInfo | undefined {
+        const lower = fieldName.trim().toLowerCase();
+        const visited = new Set<EntityInfo>();
+        for (let cur: EntityInfo | null = entityInfo; cur && !visited.has(cur); cur = this.resolveISAParentEntity(cur)) {
+            visited.add(cur);
+            const found = typeof cur.FieldByName === 'function'
+                ? cur.FieldByName(fieldName)
+                : (cur.Fields ?? []).find(f => f.Name.trim().toLowerCase() === lower);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
+    }
+
+    private isFieldComputedIncludingISAParents(entityInfo: EntityInfo, field: EntityFieldInfo): boolean {
         if (field.IsComputed) {
             return true;
         }
+        const lower = field.Name.trim().toLowerCase();
         const visited = new Set<EntityInfo>([entityInfo]);
-        for (let parent = entityInfo.ParentEntityInfo; parent && !visited.has(parent); parent = parent.ParentEntityInfo) {
+        for (let parent = this.resolveISAParentEntity(entityInfo); parent && !visited.has(parent); parent = this.resolveISAParentEntity(parent)) {
             visited.add(parent);
-            const parentField = typeof parent.FieldByName === 'function' ? parent.FieldByName(field.Name) : undefined;
+            const parentField = typeof parent.FieldByName === 'function'
+                ? parent.FieldByName(field.Name)
+                : (parent.Fields ?? []).find(f => f.Name.trim().toLowerCase() === lower);
             if (parentField?.IsComputed) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Collects the ordered list of fields to project into the synthetic `newrow` subquery for
+     * write-side RLS evaluation. Includes physical columns, persisted computed columns (both on
+     * `entityInfo` itself and inherited from any ancestor in its IS-A parent chain — note that
+     * `EntityInfo.ParentEntityFieldNames` intentionally omits virtual/computed parent columns
+     * because they are read-only), and IS-A parent columns when `includeISAParentFields` is true.
+     */
+    private collectSyntheticRowFields(
+        entityInfo: EntityInfo,
+        includeISAParentFields: boolean
+    ): EntityFieldInfo[] {
+        const parentFieldNames = includeISAParentFields ? entityInfo.ParentEntityFieldNames : undefined;
+        const projected: EntityFieldInfo[] = [];
+        const seenLower = new Set<string>();
+
+        for (const field of entityInfo.Fields ?? []) {
+            const isComputed = includeISAParentFields
+                ? this.isFieldComputedIncludingISAParents(entityInfo, field)
+                : Boolean(field.IsComputed);
+            if (field.IsVirtual && !isComputed && !parentFieldNames?.has(field.Name)) {
+                continue;
+            }
+            const lower = field.Name.trim().toLowerCase();
+            if (seenLower.has(lower)) {
+                continue;
+            }
+            seenLower.add(lower);
+            projected.push(field);
+        }
+
+        if (includeISAParentFields) {
+            const visited = new Set<EntityInfo>([entityInfo]);
+            for (let parent = this.resolveISAParentEntity(entityInfo); parent && !visited.has(parent); parent = this.resolveISAParentEntity(parent)) {
+                visited.add(parent);
+                for (const parentField of parent.Fields ?? []) {
+                    if (!parentField.IsComputed) {
+                        continue;
+                    }
+                    const lower = parentField.Name.trim().toLowerCase();
+                    if (seenLower.has(lower)) {
+                        continue;
+                    }
+                    seenLower.add(lower);
+                    projected.push(parentField);
+                }
+            }
+        }
+
+        return projected;
+    }
+
+    private readEntityOrISAParentValue(entity: BaseEntity, fieldName: string): unknown {
+        const direct = entity.Get(fieldName);
+        if (direct !== undefined) {
+            return direct;
+        }
+        const visited = new Set<BaseEntity>([entity]);
+        for (let cur = entity.ISAParent; cur && !visited.has(cur); cur = cur.ISAParent) {
+            visited.add(cur);
+            const val = cur.Get(fieldName);
+            if (val !== undefined) {
+                return val;
+            }
+        }
+        return undefined;
     }
 
     private static parsePersistedComputedRecordUuid(rawValue: unknown): string | null {
@@ -11770,8 +11910,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**
      * Resolves the synthetic `newrow` projection value for pre-write RLS checks, deriving
      * persisted computed `*RecordUUID` columns (`LinkedRecordUUID`, `DelegateRecordUUID`,
-     * `RecordUUID` — including IS-A inherited computed parent columns) from their companion
-     * `*RecordID` field so newly created or modified rows evaluate with exact DB parity.
+     * `ScopeRecordUUID`, `RecordUUID` — including IS-A inherited computed parent columns) from
+     * their companion `*RecordID` field so newly created or modified rows evaluate with exact DB parity.
      */
     private resolveSyntheticRowFieldValue(
         entity: BaseEntity,
@@ -11779,18 +11919,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         field: EntityFieldInfo
     ): unknown {
         if (
-            GenericDatabaseProvider.isFieldComputedIncludingISAParents(entityInfo, field) &&
+            this.isFieldComputedIncludingISAParents(entityInfo, field) &&
             /RecordUUID$/i.test(field.Name)
         ) {
             const sourceFieldName = field.Name.replace(/RecordUUID$/i, 'RecordID');
-            const sourceField = typeof entityInfo.FieldByName === 'function'
-                ? entityInfo.FieldByName(sourceFieldName)
-                : undefined;
+            const sourceField = this.findFieldOnEntityOrISAParents(entityInfo, sourceFieldName);
             if (sourceField) {
-                return GenericDatabaseProvider.parsePersistedComputedRecordUuid(entity.Get(sourceField.Name));
+                return GenericDatabaseProvider.parsePersistedComputedRecordUuid(
+                    this.readEntityOrISAParentValue(entity, sourceField.Name)
+                );
             }
         }
-        return entity.Get(field.Name);
+        return this.readEntityOrISAParentValue(entity, field.Name);
     }
 
     /**
@@ -11807,10 +11947,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const dialect = this.getDialect();
         const parts: string[] = [];
         const parameters: RowFilterBoundParameter[] = [];
-        const parentFieldNames = includeISAParentFields ? entityInfo.ParentEntityFieldNames : undefined;
+        const fieldsToProject = this.collectSyntheticRowFields(entityInfo, includeISAParentFields);
 
-        for (const field of entityInfo.Fields) {
-            if (field.IsVirtual && !field.IsComputed && !parentFieldNames?.has(field.Name)) continue;
+        for (const field of fieldsToProject) {
             const val = this.resolveSyntheticRowFieldValue(entity, entityInfo, field);
 
             if (val == null) {
@@ -11877,9 +12016,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         includeISAParentFields: boolean = false
     ): string {
         const parts: string[] = [];
-        const parentFieldNames = includeISAParentFields ? entityInfo.ParentEntityFieldNames : undefined;
-        for (const field of entityInfo.Fields) {
-            if (field.IsVirtual && !field.IsComputed && !parentFieldNames?.has(field.Name)) continue;
+        const fieldsToProject = this.collectSyntheticRowFields(entityInfo, includeISAParentFields);
+        for (const field of fieldsToProject) {
             const val = this.resolveSyntheticRowFieldValue(entity, entityInfo, field);
             parts.push(`${this.renderRLSProjectionValue(field, val)} AS ${this.QuoteIdentifier(field.Name)}`);
         }
@@ -12133,12 +12271,27 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * item runs no SQL and fails the dataset. An item whose ItemFilter is exactly `1=0` runs no SQL
      * either: it returns an empty, successful result.
      */
+    protected override supportsNativeDatasetItemDelta(): boolean {
+        return true;
+    }
+
+    public override async GetDatasetItemsByCode(
+        datasetName: string,
+        itemCodes: string[],
+        itemFilters?: DatasetItemFilterType[],
+        contextUser?: UserInfo,
+        providerToUse?: IMetadataProvider,
+    ): Promise<DatasetResultType> {
+        return this.GetDatasetByName(datasetName, itemFilters, contextUser, providerToUse, false, itemCodes);
+    }
+
     public async GetDatasetByName(
         datasetName: string,
         itemFilters?: DatasetItemFilterType[],
         contextUser?: UserInfo,
         providerToUse?: IMetadataProvider,
         forceRefresh?: boolean,
+        itemCodes?: string[],
     ): Promise<DatasetResultType> {
         const provider = (providerToUse ?? this) as GenericDatabaseProvider;
         const schema = provider.MJCoreSchemaName;
@@ -12155,7 +12308,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             `WHERE d.${provider.QuoteIdentifier('Name')} = ${provider.BuildParameterPlaceholder(0)}`;
 
         const readOptions: ExecuteSQLOptions = { ignoreAmbientTransaction: this.datasetReadsOnPool(datasetName) };
-        const items = await provider.ExecuteSQL<Record<string, unknown>>(sSQL, [datasetName], readOptions, contextUser);
+        let items = await provider.ExecuteSQL<Record<string, unknown>>(sSQL, [datasetName], readOptions, contextUser);
 
         if (!items || items.length === 0) {
             return {
@@ -12166,6 +12319,22 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 LatestUpdateDate: new Date(0),
                 Results: [],
             };
+        }
+
+        if (itemCodes && itemCodes.length > 0) {
+            const wantedCodes = new Set(itemCodes.map((c) => c.trim().toLowerCase()).filter((c) => c.length > 0));
+            const datasetIDForEmpty = String(items[0]['DatasetID'] ?? '');
+            items = items.filter((item) => wantedCodes.has(String(item['Code'] ?? '').trim().toLowerCase()));
+            if (items.length === 0) {
+                return {
+                    DatasetID: datasetIDForEmpty,
+                    DatasetName: datasetName,
+                    Success: true,
+                    Status: 'Success',
+                    LatestUpdateDate: new Date(0),
+                    Results: [],
+                };
+            }
         }
 
         // Phase 1: Check LocalCacheManager for each item, build SQL only for cache misses

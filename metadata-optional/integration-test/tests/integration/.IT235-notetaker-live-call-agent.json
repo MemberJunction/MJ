@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT235 - Notetaker Live Call Agent Narrowing, Read-Only Policy, Cards Provenance and Org Governance",
+    "Description": "Deterministic ($0) cross-DB integration suite for Live Call Agent in the Notetaker (LCA1-LCA4): verifies monotonic host narrowing non-widening, read-only ToolPolicy side-effect blocking and protected session config keys, CardsChannelServer live RLS + session provenance stripping forged and cross-tenant EntityLinks, org-level Notetaker.Enabled and fail-closed Notetaker.LiveCallAgent.Enabled governance with durable LiveAgentSessionID persistence and SERVER_MANAGED CRUD protection, and seeded Cards channel + Rolling Summary Compactor metadata.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All four deterministic Live Call Agent checks (LCA1-LCA4) pass on both SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "notetaker-live-call-agent"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "89DF8663-8F4B-4AD1-9A3C-36723E9DB6BA"
+  }
+}

@@ -2781,9 +2781,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (!this._owningEntity) {
             return false;
         }
-        return this._owningEntity.Indexes.some(
-            (idx) => idx.IsActive && idx.KeyFields.some((f) => this.matchesIndexField(f)),
-        );
+        return this._owningEntity.IsFieldIndexed(this);
     }
 
     /**
@@ -2795,13 +2793,7 @@ export class EntityFieldInfo extends BaseInfo {
         if (!this._owningEntity) {
             return false;
         }
-        return this._owningEntity.Indexes.some((idx) => {
-            if (!idx.IsActive) {
-                return false;
-            }
-            const leading = idx.KeyFields[0];
-            return leading != null && this.matchesIndexField(leading);
-        });
+        return this._owningEntity.IsFieldLeadingIndexColumn(this);
     }
 
     /**
@@ -4063,10 +4055,14 @@ export class EntityInfo extends BaseInfo {
     /**
      * Controls which columns a save operation (`spCreate` / `spUpdate`) returns from the database
      * for this entity. Defaults to `'full'` when `Configuration.SaveReturnMode` is omitted or not
-     * `'datestamps_only'`.
+     * `'datestamps_only'` / `'datestamps_only_on_update'`.
      */
     get SaveReturnMode(): EntitySaveReturnMode {
-        return this.ConfigurationObject?.SaveReturnMode === 'datestamps_only' ? 'datestamps_only' : 'full';
+        const mode = this.ConfigurationObject?.SaveReturnMode;
+        if (mode === 'datestamps_only' || mode === 'datestamps_only_on_update') {
+            return mode;
+        }
+        return 'full';
     }
 
     /**
@@ -4350,7 +4346,15 @@ export class EntityInfo extends BaseInfo {
     private _fieldCategories: Record<string, FieldCategoryInfo> | null = null
     private _organicKeys: EntityOrganicKeyInfo[] = []
     private _uniqueKeySets: EntityUniqueKeyInfo[] = []
-    private _indexes: EntityIndexInfo[] = []
+    // Named without matching `Indexes` getter name so `BaseInfo.toJSON()` does NOT serialize
+    // lazily-loaded index metadata into browser local metadata snapshots (#7118 Item 8).
+    private _loadedIndexes: EntityIndexInfo[] = []
+    private _activeIndexFieldLookup: {
+        indexedIds: Set<string>;
+        indexedNames: Set<string>;
+        leadingIds: Set<string>;
+        leadingNames: Set<string>;
+    } | null = null;
     private _alternateBaseViews: EntityAlternateBaseViewInfo[] = []
 
     /**
@@ -5164,7 +5168,7 @@ export class EntityInfo extends BaseInfo {
      * @returns {EntityIndexInfo[]} Array of index definitions
      */
     get Indexes(): EntityIndexInfo[] {
-        return this._indexes;
+        return this._loadedIndexes;
     }
 
     /**
@@ -5172,7 +5176,7 @@ export class EntityInfo extends BaseInfo {
      * @returns {EntityIndexInfo[]} Array of active index definitions
      */
     get ActiveIndexes(): EntityIndexInfo[] {
-        return this._indexes.filter(idx => idx.IsActive);
+        return this._loadedIndexes.filter(idx => idx.IsActive);
     }
 
     /**
@@ -5180,7 +5184,76 @@ export class EntityInfo extends BaseInfo {
      * `ProviderBase.EnsureEntityIndexesLoaded` to hydrate indexes lazily after initial metadata boot.
      */
     public SetIndexes(indexes: EntityIndexInfo[]): void {
-        this._indexes = [...indexes].sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+        this._loadedIndexes = [...indexes].sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+        this._activeIndexFieldLookup = null;
+    }
+
+    /**
+     * Lazily builds and caches O(1) lookup sets of indexed / leading-index columns across
+     * all Active indexes on this entity (#7118 Item 11). Invalidated by {@link SetIndexes}.
+     */
+    private getActiveIndexFieldLookup(): {
+        indexedIds: Set<string>;
+        indexedNames: Set<string>;
+        leadingIds: Set<string>;
+        leadingNames: Set<string>;
+    } {
+        if (this._activeIndexFieldLookup) {
+            return this._activeIndexFieldLookup;
+        }
+        const indexedIds = new Set<string>();
+        const indexedNames = new Set<string>();
+        const leadingIds = new Set<string>();
+        const leadingNames = new Set<string>();
+
+        for (const idx of this._loadedIndexes) {
+            if (!idx.IsActive) {
+                continue;
+            }
+            const keyFields = idx.KeyFields;
+            for (let i = 0; i < keyFields.length; i++) {
+                const kf = keyFields[i];
+                if (kf.IsExpression) {
+                    continue;
+                }
+                const normId = kf.EntityFieldID ? NormalizeUUID(kf.EntityFieldID) : null;
+                const normName = kf.EntityField ? kf.EntityField.trim().toLowerCase() : null;
+                if (normId) {
+                    indexedIds.add(normId);
+                    if (i === 0) leadingIds.add(normId);
+                }
+                if (normName) {
+                    indexedNames.add(normName);
+                    if (i === 0) leadingNames.add(normName);
+                }
+            }
+        }
+        this._activeIndexFieldLookup = { indexedIds, indexedNames, leadingIds, leadingNames };
+        return this._activeIndexFieldLookup;
+    }
+
+    /** O(1) cached check used by {@link EntityFieldInfo.IsIndexed}. */
+    public IsFieldIndexed(field: EntityFieldInfo): boolean {
+        const lookup = this.getActiveIndexFieldLookup();
+        if (field.ID && lookup.indexedIds.has(NormalizeUUID(field.ID))) {
+            return true;
+        }
+        if (field.Name && lookup.indexedNames.has(field.Name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
+    }
+
+    /** O(1) cached check used by {@link EntityFieldInfo.IsLeadingIndexColumn}. */
+    public IsFieldLeadingIndexColumn(field: EntityFieldInfo): boolean {
+        const lookup = this.getActiveIndexFieldLookup();
+        if (field.ID && lookup.leadingIds.has(NormalizeUUID(field.ID))) {
+            return true;
+        }
+        if (field.Name && lookup.leadingNames.has(field.Name.trim().toLowerCase())) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -6577,15 +6650,16 @@ export class EntityInfo extends BaseInfo {
             }
 
             // copy the Entity Indexes, sorted by name so consumers see a stable order
-            this._indexes = [];
+            this._loadedIndexes = [];
+            this._activeIndexFieldLookup = null;
             const idx = initData.EntityIndexes || initData._Indexes || initData.Indexes;
             if (idx && Array.isArray(idx)) {
                 for (const item of idx) {
-                    this._indexes.push(item instanceof EntityIndexInfo
+                    this._loadedIndexes.push(item instanceof EntityIndexInfo
                         ? item
                         : new EntityIndexInfo(item as Record<string, unknown>));
                 }
-                this._indexes.sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
+                this._loadedIndexes.sort((a, b) => ordinalCompare(a.Name, b.Name) || ordinalCompare(a.ID, b.ID));
             }
 
             // copy the Alternate Base Views (sorted by Sequence, Name, ID, then linked via ParentID)

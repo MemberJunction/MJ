@@ -2352,8 +2352,14 @@ export abstract class CodeGenDatabaseProvider {
     }
 
     /**
-     * Returns SQL querying all existing non-heap relational index names in the given schemas.
-     * Result rows MUST expose `schema_name`, `table_name`, and `index_name`.
+     * Returns SQL querying all existing non-heap relational indexes and their ordered key columns
+     * in the given schemas.
+     * Result rows MUST expose `schema_name`, `table_name`, and `index_name`, and SHOULD also
+     * expose `has_filter`, `is_disabled`, `is_hypothetical`, `key_ordinal` (1-based key position,
+     * excluding `INCLUDE`d columns), and `column_name` so `SQLCodeGenBase` can recognize both exact
+     * index names AND unfiltered, enabled, non-hypothetical indexes whose leading key columns
+     * already cover a generated index (matching the `IF NOT EXISTS` guard emitted by
+     * `formatIndexStatement` / `formatCompositeIndexStatement`).
      *
      * Used by `SQLCodeGenBase` to detect missing generated FK / soft-PK indexes on unmodified
      * entities so Run 1 force-logs and creates them inside `TempBatchFile` rather than deferring

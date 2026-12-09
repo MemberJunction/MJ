@@ -5,7 +5,7 @@
       "Description": "Manage database archiving configurations, view run history, and restore archived records.",
       "Icon": "fa-solid fa-box-archive",
       "DefaultForNewUser": false,
-      "DefaultSequence": 1050,
+      "DefaultSequence": 1070,
       "Status": "Active",
       "DefaultNavItems": [
         {
