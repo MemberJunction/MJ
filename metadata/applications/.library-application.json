@@ -6,7 +6,7 @@
     "Icon": "fa-solid fa-book-open",
     "DefaultForNewUser": true,
     "Color": "#0284c7",
-    "DefaultSequence": 2,
+    "DefaultSequence": 20,
     "Status": "Active",
     "NavigationStyle": "Both",
     "HideNavBarIconWhenActive": true,

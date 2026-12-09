@@ -6,6 +6,7 @@
       "Icon": "fa-solid fa-comment-dots",
       "Color": "#634e79",
       "DefaultForNewUser": false,
+      "DefaultSequence": 930,
       "Status": "Active",
       "DefaultNavItems": [
         {
