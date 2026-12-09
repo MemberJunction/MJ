@@ -2108,6 +2108,24 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
+     * Rewrites table-qualified outer entity or IS-A parent column references inside an RLS
+     * WHERE clause (for example `[Artifact].[DelegateRecordUUID]` or `"Artifact"."DelegateRecordUUID"`)
+     * so they bind against the target query's outer `FROM` relation (such as `entityInfo.BaseView`).
+     *
+     * Base implementation returns `rlsClause` unchanged; {@link GenericDatabaseProvider} overrides
+     * this with dialect-aware AST rewriting.
+     */
+    public RewriteRowFilterForTargetRelation(
+        rlsClause: string,
+        _entityInfo: EntityInfo,
+        _targetRelationName: string,
+        _targetSchemaName?: string,
+        _user?: UserInfo,
+    ): string {
+        return rlsClause;
+    }
+
+    /**
      * Builds the query that reads a record's name fields by its primary key.
      *
      * Key columns are written from the entity's metadata and key values are bound as parameters,
@@ -2137,7 +2155,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         }
 
         const conditions = keyFields.map((f, i) => this.QuoteIdentifier(f.Name) + '=' + this.BuildParameterPlaceholder(i));
-        const rowFilter = contextUser ? e.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') : '';
+        const rawRowFilter = contextUser ? e.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') : '';
+        const rowFilter = rawRowFilter
+            ? this.RewriteRowFilterForTargetRelation(rawRowFilter, e, e.BaseView, e.SchemaName, contextUser)
+            : '';
         if (rowFilter) {
             conditions.push('(' + rowFilter + ')');
         }
