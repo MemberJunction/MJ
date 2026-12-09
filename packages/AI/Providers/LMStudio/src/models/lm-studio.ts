@@ -33,17 +33,50 @@ function isPredictionEnd(chunk: unknown): chunk is LMStudioPredictionEnd {
  */
 @RegisterClass(BaseLLM, "LMStudioLLM")
 export class LMStudioLLM extends BaseLLM {
-    private _client: LMStudioClient;
+    /** Default local LM Studio WebSocket endpoint; explicit baseUrl avoids @lmstudio/sdk's constructor-time guessBaseUrl() unhandled rejections. */
+    public static readonly DEFAULT_BASE_URL = 'ws://127.0.0.1:1234';
+
+    private _client: LMStudioClient | null = null;
+    private _baseUrl: string | undefined;
 
     constructor(apiKey?: string) {
         super(apiKey || ''); // LM Studio doesn't require API key for local usage
-        this._client = new LMStudioClient();
+    }
+
+    /**
+     * Normalizes an LM Studio URL into a WebSocket URL (`ws:` / `wss:`) without a trailing slash,
+     * as required by `LMStudioClient`.
+     */
+    private normalizeBaseUrl(rawUrl: string): string {
+        const trimmed = rawUrl.trim().replace(/\/+$/, '');
+        if (trimmed.startsWith('http://')) {
+            return `ws://${trimmed.slice('http://'.length)}`;
+        }
+        if (trimmed.startsWith('https://')) {
+            return `wss://${trimmed.slice('https://'.length)}`;
+        }
+        return trimmed;
+    }
+
+    /** Resolves the explicit WebSocket base URL used to construct `LMStudioClient`. */
+    private resolveBaseUrl(): string {
+        if (this._baseUrl) {
+            return this._baseUrl;
+        }
+        const envBaseUrl = typeof process !== 'undefined' ? process.env?.LMSTUDIO_BASE_URL : undefined;
+        if (envBaseUrl && envBaseUrl.trim().length > 0) {
+            return this.normalizeBaseUrl(envBaseUrl);
+        }
+        return LMStudioLLM.DEFAULT_BASE_URL;
     }
 
     /**
      * Read only getter method to get the LM Studio client instance
      */
     public get LMStudioClient(): LMStudioClient {
+        if (!this._client) {
+            this._client = new LMStudioClient({ baseUrl: this.resolveBaseUrl() });
+        }
         return this._client;
     }
 
@@ -82,9 +115,10 @@ export class LMStudioLLM extends BaseLLM {
         
         // Handle LM Studio-specific settings like base URL
         if (settings.baseUrl) {
-            // LM Studio client can be configured with custom base URL
+            // LM Studio client requires ws:// or wss:// with no trailing slash
+            this._baseUrl = this.normalizeBaseUrl(String(settings.baseUrl));
             this._client = new LMStudioClient({
-                baseUrl: settings.baseUrl
+                baseUrl: this._baseUrl
             });
         }
     }
@@ -265,6 +299,7 @@ export class LMStudioLLM extends BaseLLM {
 
             const endTime = new Date();
             const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
+            const errorInfo = ErrorAnalyzer.analyzeError(error, 'LMStudio');
 
             return {
                 success: false,
@@ -278,6 +313,7 @@ export class LMStudioLLM extends BaseLLM {
                 },
                 errorMessage: errorMessage,
                 exception: error,
+                errorInfo: errorInfo,
             } as ChatResult;
         }
     }

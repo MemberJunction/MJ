@@ -1635,7 +1635,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             this.ExecuteSQL<Record<string, unknown>>(
                                 probeSQL,
                                 undefined,
-                                { description: `RLS startup unstamped probe (${probeEntity.Name})`, ignoreLogging: true },
+                                MarkInternalRLSSessionStampSkip(
+                                    { description: `RLS startup unstamped probe (${probeEntity.Name})`, ignoreLogging: true },
+                                    'clear-only'
+                                ),
                                 undefined
                             )
                         );
