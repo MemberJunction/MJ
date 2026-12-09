@@ -1,5 +1,5 @@
 import { BaseEntity, EntitySaveOptions, EntityDeleteOptions, CompositeKey, ValidationResult, ValidationErrorInfo, ValidationErrorType, Metadata, ProviderType, DatabaseProviderBase, RunView } from "@memberjunction/core";
-import { RegisterClass, UUIDsEqual } from "@memberjunction/global";
+import { RegisterClass, UUIDsEqual, TryBase64ToBytes } from "@memberjunction/global";
 export * from '../schemas/__mj.js';
 import type {
   MJAIActionEntityType,
@@ -244,6 +244,7 @@ import type {
   MJEncryptionKeyEntityType,
   MJEntityEntityType,
   MJEntityAIActionEntityType,
+  MJEntityAccessPolicyEntityType,
   MJEntityActionFilterEntityType,
   MJEntityActionInvocationTypeEntityType,
   MJEntityActionInvocationEntityType,
@@ -297,6 +298,7 @@ import type {
   MJGraphAuthorityTierEntityType,
   MJGraphConceptTypeEntityType,
   MJGraphConceptEntityType,
+  MJGraphContradictionSweepVerdictEntityType,
   MJGraphDecisionClassEntityType,
   MJGraphEdgeProviderEntityType,
   MJGraphEdgeTypeEndpointEntityType,
@@ -369,6 +371,7 @@ import type {
   MJMeetingParticipantEntityType,
   MJMeetingProviderEntityType,
   MJMeetingEntityType,
+  MJMetadataOverrideEntityType,
   MJNotetakerNoteEntityType,
   MJNotetakerRecordingShardEntityType,
   MJNotetakerSessionParticipantEntityType,
@@ -387,6 +390,7 @@ import type {
   MJOutputFormatTypeEntityType,
   MJPermissionDomainEntityType,
   MJPhoneNumberEntityType,
+  MJPrincipalGroupMemberEntityType,
   MJProcessRunDetailEntityType,
   MJProcessRunEntityType,
   MJProjectEntityType,
@@ -407,12 +411,14 @@ import type {
   MJRecommendationProviderEntityType,
   MJRecommendationRunEntityType,
   MJRecommendationEntityType,
+  MJRecordAccessGrantEntityType,
   MJRecordArtifactEntityType,
   MJRecordChangeReplayRunEntityType,
   MJRecordChangeEntityType,
   MJRecordCloneLogItemEntityType,
   MJRecordCloneLogEntityType,
   MJRecordGeoCodeEntityType,
+  MJRecordHierarchyClosureEntityType,
   MJRecordLinkEntityType,
   MJRecordMergeDeletionLogEntityType,
   MJRecordMergeLogEntityType,
@@ -493,7 +499,9 @@ import type {
   MJTranscriptEntityType,
   MJUserApplicationEntityEntityType,
   MJUserApplicationEntityType,
+  MJUserConnectedAccountBindingEntityType,
   MJUserConnectedAccountTokenEntityType,
+  MJUserConnectedAccountTypeEntityType,
   MJUserConnectedAccountEntityType,
   MJUserFavoriteEntityType,
   MJUserNotificationPreferenceEntityType,
@@ -1824,6 +1832,124 @@ export interface MJAIAgentCategoryEntity_IAgentConfiguration {
      * Set to `null` to explicitly clear prompt defaults at this cascade tier.
      */
     promptDefaults?: { [key: string]: unknown } | null;
+
+    /**
+     * Base-agent-declared schema for agent-specific user policy settings stored in
+     * `MJ: AI Agent User Policies.Settings.UserPolicySettings`, along with optional
+     * per-base-agent defaults for standard policy fields and visibility hints for the
+     * Governance Policy UI.
+     *
+     * Inherited down the `BaseAgentID` prototype chain (and `ParentID` fallback when unset)
+     * so derived personal instances automatically inherit their base agent's settings schema.
+     * Set to `null` to explicitly clear an inherited schema at this tier.
+     */
+    UserPolicySettingsSchema?: {
+        /** Optional monotonically increasing schema version number for migrations/diagnostics. */
+        version?: number;
+
+        /** Ordered list of agent-specific user policy settings rendered in Governance UI and resolved at runtime. */
+        settings: Array<{
+            /** Safe unique identifier (`[a-zA-Z][a-zA-Z0-9_.-]*`, max 64 chars) used as key in `UserPolicySettings`. */
+            key: string;
+
+            /** Human-readable display label shown in the Governance Policy UI. */
+            label: string;
+
+            /** Optional concise helper description explaining the setting's effect. */
+            description?: string;
+
+            /** Value type controlling validation and Governance UI control rendering. */
+            type: 'boolean' | 'enum' | 'number' | 'string';
+
+            /** Default value applied when the user has not customized this setting. */
+            defaultValue?: boolean | number | string | null;
+
+            /** Allowed choices (required and non-empty when `type === 'enum'`). */
+            options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
+                value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
+                label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
+                description?: string;
+            }>;
+
+            /** Visual section group in Governance UI (for example `'Briefings & Communication'`, `'Guardrails'`, `'General'`). */
+            group?: string;
+
+            /** Optional numeric sort order within the setting's group (ascending). */
+            order?: number;
+
+            /** Optional inclusive lower bound when `type === 'number'`. */
+            min?: number;
+
+            /** Optional inclusive upper bound when `type === 'number'`. */
+            max?: number;
+
+            /** Optional numeric increment step hint for UI inputs when `type === 'number'`. */
+            step?: number;
+
+            /** Optional placeholder hint for text inputs when `type === 'string'`. */
+            placeholder?: string;
+
+            /** Optional maximum character length when `type === 'string'`. */
+            maxLength?: number;
+
+            /** When `true`, rejects `null`, `undefined`, or empty string values on update. */
+            required?: boolean;
+        }>;
+
+        /**
+         * Optional per-base-agent default overrides applied to standard `MJ: AI Agent User Policies`
+         * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
+         */
+        standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
+            Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
+            OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
+            CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
+            DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
+            EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
+            CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
+            PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
+            MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
+            AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
+            RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
+            RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
+            RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
+            AutoApproveAmountThreshold?: number | null;
+        };
+
+        /**
+         * Optional list of standard Governance Policy fields to hide in the Governance UI when
+         * irrelevant to this base agent. Hidden fields retain fail-safe database defaults at runtime.
+         */
+        hiddenStandardFields?: Array<
+            | 'DefaultDataAccessMode'
+            | 'EmailChannelMode'
+            | 'CalendarChannelMode'
+            | 'PhoneChannelMode'
+            | 'MessagingChannelMode'
+            | 'AllowInterAgentCoordination'
+            | 'RequireApprovalForExternalComms'
+            | 'RequireApprovalForFinancials'
+            | 'RequireApprovalForDestructiveActions'
+            | 'AutoApproveAmountThreshold'
+            | 'InstructionsOverride'
+        >;
+    } | null;
 }
 
 /**
@@ -8186,6 +8312,20 @@ export class MJAIAgentPermissionEntity extends BaseEntity<MJAIAgentPermissionEnt
     }
 
     /**
+    * * Field Name: CanInstantiate
+    * * Display Name: Can Instantiate
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain.
+    */
+    get CanInstantiate(): boolean {
+        return this.Get('CanInstantiate');
+    }
+    set CanInstantiate(value: boolean) {
+        this.Set('CanInstantiate', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent
     * * SQL Data Type: nvarchar(255)
@@ -9024,7 +9164,7 @@ export class MJAIAgentRelationshipEntity extends BaseEntity<MJAIAgentRelationshi
     * * Field Name: SubAgentOutputMapping
     * * Display Name: Sub Agent Output Mapping
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: JSON configuration mapping sub-agent result payload paths to parent agent payload paths. Enables controlled merging of sub-agent results. Format: {"subAgentPath": "parentPath", "*": "captureAllPath"}. If null, sub-agent results are not automatically merged into parent payload.
+    * * Description: JSON object mapping the related sub-agent's result paths to parent payload paths, applied when the sub-agent succeeds. Each value is a parent path string, or {"to": "parentPath", "merge": "update" | "replace"}. A string or "update" merges into what the parent holds: objects key by key and arrays position by position, so nothing is removed. "replace" overwrites the value at that path, so items and keys the sub-agent dropped are removed. "*" as the result path means the whole result; "*" as the target applies an object result at the root of the parent payload (with "replace", the parent payload becomes the result). "x[]" appends to the list x and cannot be combined with "replace". If null, the result is not merged into the parent payload.
     */
     get SubAgentOutputMapping(): string | null {
         return this.Get('SubAgentOutputMapping');
@@ -9037,7 +9177,7 @@ export class MJAIAgentRelationshipEntity extends BaseEntity<MJAIAgentRelationshi
     * * Field Name: SubAgentInputMapping
     * * Display Name: Sub Agent Input Mapping
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: JSON mapping of parent payload paths to sub-agent initial payload paths. Enables structural data transfer from parent to related sub-agent. Format: {"parentPath": "subAgentPath", "parent.nested": "subAgent.field"}. Example: {"searchQuery": "query", "maxResults": "limit"}. If null, sub-agent starts with empty payload (default behavior).
+    * * Description: JSON object mapping parent payload paths to the related sub-agent's starting payload paths: {"parentPath": "subAgentPath", "parent.nested": "subAgent.field"}. "*" as the parent path means the whole parent payload: {"*": "*"} starts the sub-agent with every top-level key of the parent payload, and {"*": "someKey"} puts the whole parent payload under someKey. If null, the sub-agent is started without a payload, and its StartingPayloadValidation is not run.
     */
     get SubAgentInputMapping(): string | null {
         return this.Get('SubAgentInputMapping');
@@ -9070,7 +9210,7 @@ export class MJAIAgentRelationshipEntity extends BaseEntity<MJAIAgentRelationshi
     *   * Bookend
     *   * Latest
     *   * None
-    * * Description: Specifies how conversation messages are passed from parent agent to related sub-agent. Valid values: 'None' (fresh start - only context and task message, default), 'All' (all parent conversation history), 'Latest' (most recent MaxMessages messages), 'Bookend' (first 2 messages + most recent MaxMessages-2 messages with indicator between). Stored on relationship because related sub-agents can have multiple parents with different message passing needs.
+    * * Description: How much of the parent's conversation the sub-agent receives: 'None' (only context and the task message, the default), 'All' (all of it), 'Latest' (the most recent MaxMessages messages), 'Bookend' (the first 2 messages, an omission marker, then the most recent MaxMessages-2). While the row is Active, its value applies to every dispatch of this parent and sub-agent pair, including one that runs the sub-agent child-style; it overrides the sub-agent's own MessageMode. A row that is not Active is ignored.
     */
     get MessageMode(): 'All' | 'Bookend' | 'Latest' | 'None' {
         return this.Get('MessageMode');
@@ -9083,7 +9223,7 @@ export class MJAIAgentRelationshipEntity extends BaseEntity<MJAIAgentRelationshi
     * * Field Name: MaxMessages
     * * Display Name: Max Messages
     * * SQL Data Type: int
-    * * Description: Maximum number of conversation messages to include when MessageMode is 'Latest' or 'Bookend'. NULL means no limit (ignored for 'None' and 'All' modes). Must be greater than 0 if specified. For 'Latest': keeps most recent N messages. For 'Bookend': keeps first 2 + most recent (N-2) messages.
+    * * Description: Maximum number of conversation messages passed when MessageMode is 'Latest' or 'Bookend'. NULL means no limit; ignored for 'None' and 'All'. Must be greater than 0 when set. Like MessageMode, it applies to every dispatch of this parent and sub-agent pair while the row is Active.
     */
     get MaxMessages(): number | null {
         return this.Get('MaxMessages');
@@ -16093,6 +16233,124 @@ export interface MJAIAgentTypeEntity_IAgentConfiguration {
      * Set to `null` to explicitly clear prompt defaults at this cascade tier.
      */
     promptDefaults?: { [key: string]: unknown } | null;
+
+    /**
+     * Base-agent-declared schema for agent-specific user policy settings stored in
+     * `MJ: AI Agent User Policies.Settings.UserPolicySettings`, along with optional
+     * per-base-agent defaults for standard policy fields and visibility hints for the
+     * Governance Policy UI.
+     *
+     * Inherited down the `BaseAgentID` prototype chain (and `ParentID` fallback when unset)
+     * so derived personal instances automatically inherit their base agent's settings schema.
+     * Set to `null` to explicitly clear an inherited schema at this tier.
+     */
+    UserPolicySettingsSchema?: {
+        /** Optional monotonically increasing schema version number for migrations/diagnostics. */
+        version?: number;
+
+        /** Ordered list of agent-specific user policy settings rendered in Governance UI and resolved at runtime. */
+        settings: Array<{
+            /** Safe unique identifier (`[a-zA-Z][a-zA-Z0-9_.-]*`, max 64 chars) used as key in `UserPolicySettings`. */
+            key: string;
+
+            /** Human-readable display label shown in the Governance Policy UI. */
+            label: string;
+
+            /** Optional concise helper description explaining the setting's effect. */
+            description?: string;
+
+            /** Value type controlling validation and Governance UI control rendering. */
+            type: 'boolean' | 'enum' | 'number' | 'string';
+
+            /** Default value applied when the user has not customized this setting. */
+            defaultValue?: boolean | number | string | null;
+
+            /** Allowed choices (required and non-empty when `type === 'enum'`). */
+            options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
+                value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
+                label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
+                description?: string;
+            }>;
+
+            /** Visual section group in Governance UI (for example `'Briefings & Communication'`, `'Guardrails'`, `'General'`). */
+            group?: string;
+
+            /** Optional numeric sort order within the setting's group (ascending). */
+            order?: number;
+
+            /** Optional inclusive lower bound when `type === 'number'`. */
+            min?: number;
+
+            /** Optional inclusive upper bound when `type === 'number'`. */
+            max?: number;
+
+            /** Optional numeric increment step hint for UI inputs when `type === 'number'`. */
+            step?: number;
+
+            /** Optional placeholder hint for text inputs when `type === 'string'`. */
+            placeholder?: string;
+
+            /** Optional maximum character length when `type === 'string'`. */
+            maxLength?: number;
+
+            /** When `true`, rejects `null`, `undefined`, or empty string values on update. */
+            required?: boolean;
+        }>;
+
+        /**
+         * Optional per-base-agent default overrides applied to standard `MJ: AI Agent User Policies`
+         * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
+         */
+        standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
+            Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
+            OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
+            CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
+            DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
+            EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
+            CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
+            PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
+            MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
+            AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
+            RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
+            RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
+            RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
+            AutoApproveAmountThreshold?: number | null;
+        };
+
+        /**
+         * Optional list of standard Governance Policy fields to hide in the Governance UI when
+         * irrelevant to this base agent. Hidden fields retain fail-safe database defaults at runtime.
+         */
+        hiddenStandardFields?: Array<
+            | 'DefaultDataAccessMode'
+            | 'EmailChannelMode'
+            | 'CalendarChannelMode'
+            | 'PhoneChannelMode'
+            | 'MessagingChannelMode'
+            | 'AllowInterAgentCoordination'
+            | 'RequireApprovalForExternalComms'
+            | 'RequireApprovalForFinancials'
+            | 'RequireApprovalForDestructiveActions'
+            | 'AutoApproveAmountThreshold'
+            | 'InstructionsOverride'
+        >;
+    } | null;
 }
 
 /**
@@ -16771,6 +17029,22 @@ export interface MJAIAgentUserPolicyEntity_IAgentUserAutoApplyChangeType {
 }
 
 /**
+ * Structured settings bag stored in `MJ: AI Agent User Policies.Settings`.
+ *
+ * **Single source of truth**: this file is canonical for both CodeGen (`MJCoreEntities`) and
+ * `@memberjunction/ai-core-plus`, which auto-copies it into
+ * `packages/AI/CorePlus/src/JSONType-interfaces/` during `prebuild`
+ * (`npm run sync:json-types`). Do not maintain separate physical copies.
+ */
+export interface MJAIAgentUserPolicyEntity_IAgentUserPolicySettings {
+    /**
+     * Agent-specific user policy values shaped by the base agent's
+     * `AIAgent.Configuration.UserPolicySettingsSchema`.
+     */
+    UserPolicySettings?: Record<string, boolean | number | string | null>;
+}
+
+/**
  * MJ: AI Agent User Policies - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: AIAgentUserPolicy
@@ -17299,6 +17573,35 @@ export class MJAIAgentUserPolicyEntity extends BaseEntity<MJAIAgentUserPolicyEnt
     }
 
     /**
+    * * Field Name: Settings
+    * * Display Name: Settings
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJAIAgentUserPolicyEntity_IAgentUserPolicySettings
+    * * Description: Structured JSON settings bag (IAgentUserPolicySettings) holding agent-specific user policy values shaped by the base agent's AIAgent.Configuration.UserPolicySettingsSchema.
+    */
+    get Settings(): string | null {
+        return this.Get('Settings');
+    }
+    set Settings(value: string | null) {
+        this.Set('Settings', value);
+    }
+
+    /**
+    * Typed accessor for Settings — a live view of the parsed JSON as MJAIAgentUserPolicyEntity_IAgentUserPolicySettings.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Settings field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get SettingsObject(): MJAIAgentUserPolicyEntity_IAgentUserPolicySettings | null {
+        return this.GetJSONFieldObject<MJAIAgentUserPolicyEntity_IAgentUserPolicySettings>('Settings');
+    }
+    set SettingsObject(value: MJAIAgentUserPolicyEntity_IAgentUserPolicySettings | null) {
+        this.SetJSONFieldObject<MJAIAgentUserPolicyEntity_IAgentUserPolicySettings>('Settings', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
@@ -17359,6 +17662,21 @@ export interface MJAIAgentUserPolicyCommunicationChannelEntity_IAgentUserPolicyC
      * versus sending as the owning user (e.g. legacy EmailChannelMode SendAsAgent vs SendAsUser).
      */
     replyIdentity?: 'Agent' | 'User';
+
+    /**
+     * Enables non-destructive inbox organization on the Email channel (create folders/labels,
+     * move/file messages, archive, mark read/unread). Orthogonal to outbound `EmailChannelMode`
+     * so an agent can organize an inbox even while outbound email remains `DraftOnly` or `ReadOnly`.
+     * Fails closed to `false` when unset.
+     */
+    allowInboxOrganization?: boolean;
+
+    /**
+     * Enables moving messages to Trash (`DeleteMessage`, soft-delete only; never permanent delete)
+     * on the Email channel. Subject to `RequireApprovalForDestructiveActions` unless explicitly
+     * disabled on the user's policy. Fails closed to `false` when unset.
+     */
+    allowInboxDelete?: boolean;
 
     /** Optional provider-specific non-secret channel toggles. */
     channelOptions?: Record<string, string | number | boolean | null>;
@@ -18168,6 +18486,124 @@ export interface MJAIAgentEntity_IAgentConfiguration {
      * Set to `null` to explicitly clear prompt defaults at this cascade tier.
      */
     promptDefaults?: { [key: string]: unknown } | null;
+
+    /**
+     * Base-agent-declared schema for agent-specific user policy settings stored in
+     * `MJ: AI Agent User Policies.Settings.UserPolicySettings`, along with optional
+     * per-base-agent defaults for standard policy fields and visibility hints for the
+     * Governance Policy UI.
+     *
+     * Inherited down the `BaseAgentID` prototype chain (and `ParentID` fallback when unset)
+     * so derived personal instances automatically inherit their base agent's settings schema.
+     * Set to `null` to explicitly clear an inherited schema at this tier.
+     */
+    UserPolicySettingsSchema?: {
+        /** Optional monotonically increasing schema version number for migrations/diagnostics. */
+        version?: number;
+
+        /** Ordered list of agent-specific user policy settings rendered in Governance UI and resolved at runtime. */
+        settings: Array<{
+            /** Safe unique identifier (`[a-zA-Z][a-zA-Z0-9_.-]*`, max 64 chars) used as key in `UserPolicySettings`. */
+            key: string;
+
+            /** Human-readable display label shown in the Governance Policy UI. */
+            label: string;
+
+            /** Optional concise helper description explaining the setting's effect. */
+            description?: string;
+
+            /** Value type controlling validation and Governance UI control rendering. */
+            type: 'boolean' | 'enum' | 'number' | 'string';
+
+            /** Default value applied when the user has not customized this setting. */
+            defaultValue?: boolean | number | string | null;
+
+            /** Allowed choices (required and non-empty when `type === 'enum'`). */
+            options?: Array<{
+                /** Persisted string value stored in `UserPolicySettings` when this choice is selected. */
+                value: string;
+                /** Human-readable display label shown for this choice in the Governance Policy UI. */
+                label: string;
+                /** Optional short helper description clarifying what selecting this option does. */
+                description?: string;
+            }>;
+
+            /** Visual section group in Governance UI (for example `'Briefings & Communication'`, `'Guardrails'`, `'General'`). */
+            group?: string;
+
+            /** Optional numeric sort order within the setting's group (ascending). */
+            order?: number;
+
+            /** Optional inclusive lower bound when `type === 'number'`. */
+            min?: number;
+
+            /** Optional inclusive upper bound when `type === 'number'`. */
+            max?: number;
+
+            /** Optional numeric increment step hint for UI inputs when `type === 'number'`. */
+            step?: number;
+
+            /** Optional placeholder hint for text inputs when `type === 'string'`. */
+            placeholder?: string;
+
+            /** Optional maximum character length when `type === 'string'`. */
+            maxLength?: number;
+
+            /** When `true`, rejects `null`, `undefined`, or empty string values on update. */
+            required?: boolean;
+        }>;
+
+        /**
+         * Optional per-base-agent default overrides applied to standard `MJ: AI Agent User Policies`
+         * fields when `ApplyDefaultAgentUserPolicyValues` initializes a new user policy for this agent.
+         */
+        standardDefaults?: {
+            /** Default policy lifecycle status applied to newly created user policies for this agent. */
+            Status?: 'Active' | 'Disabled' | 'Paused';
+            /** Default onboarding workflow status applied to newly created user policies for this agent. */
+            OnboardingStatus?: 'Completed' | 'InProgress' | 'NotStarted';
+            /** Default coordination autonomy tier applied to newly created user policies for this agent. */
+            CoordinationMode?: 'Autonomous' | 'Coordinator' | 'Observer';
+            /** Default entity/data access boundary applied to newly created user policies for this agent. */
+            DefaultDataAccessMode?: 'AllowListOnly' | 'ReadOnly' | 'UserCeiling';
+            /** Default email channel mode applied to newly created user policies for this agent. */
+            EmailChannelMode?: 'Disabled' | 'DraftOnly' | 'ReadOnly' | 'SendAsAgent' | 'SendAsUser';
+            /** Default calendar channel mode applied to newly created user policies for this agent. */
+            CalendarChannelMode?: 'Disabled' | 'ReadOnly' | 'ProposeWithApproval' | 'Autonomous';
+            /** Default phone channel mode applied to newly created user policies for this agent. */
+            PhoneChannelMode?: 'Disabled' | 'InboundOnly' | 'OutboundWithApproval' | 'OutboundAutonomous';
+            /** Default internal messaging channel mode applied to newly created user policies for this agent. */
+            MessagingChannelMode?: 'Disabled' | 'Enabled';
+            /** Default setting for whether the agent may coordinate with other agents on the user's behalf. */
+            AllowInterAgentCoordination?: boolean;
+            /** Default guardrail requiring explicit user approval before sending external communications. */
+            RequireApprovalForExternalComms?: boolean;
+            /** Default guardrail requiring explicit user approval before executing financial actions. */
+            RequireApprovalForFinancials?: boolean;
+            /** Default guardrail requiring explicit user approval before executing destructive actions. */
+            RequireApprovalForDestructiveActions?: boolean;
+            /** Default monetary threshold below which eligible financial actions may auto-approve (`null` disables auto-approval). */
+            AutoApproveAmountThreshold?: number | null;
+        };
+
+        /**
+         * Optional list of standard Governance Policy fields to hide in the Governance UI when
+         * irrelevant to this base agent. Hidden fields retain fail-safe database defaults at runtime.
+         */
+        hiddenStandardFields?: Array<
+            | 'DefaultDataAccessMode'
+            | 'EmailChannelMode'
+            | 'CalendarChannelMode'
+            | 'PhoneChannelMode'
+            | 'MessagingChannelMode'
+            | 'AllowInterAgentCoordination'
+            | 'RequireApprovalForExternalComms'
+            | 'RequireApprovalForFinancials'
+            | 'RequireApprovalForDestructiveActions'
+            | 'AutoApproveAmountThreshold'
+            | 'InstructionsOverride'
+        >;
+    } | null;
 }
 
 /**
@@ -38893,6 +39329,15 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     set ParentID(value: string | null) {
         this.Set('ParentID', value);
     }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
+    }
 }
 
 
@@ -42899,6 +43344,16 @@ export class MJArtifactEntity extends BaseEntity<MJArtifactEntityType> {
     }
 
     /**
+    * * Field Name: DelegateRecordUUID
+    * * Display Name: Delegate Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from DelegateRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant and containment closure joins.
+    */
+    get DelegateRecordUUID(): string | null {
+        return this.Get('DelegateRecordUUID');
+    }
+
+    /**
     * * Field Name: Environment
     * * Display Name: Environment
     * * SQL Data Type: nvarchar(255)
@@ -45403,6 +45858,19 @@ export class MJCollectionArtifactEntity extends BaseEntity<MJCollectionArtifactE
     }
 
     /**
+    * * Field Name: ArtifactID
+    * * Display Name: Artifact ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Denormalized parent Artifact.ID synchronized from ArtifactVersion.ArtifactID by database triggers to eliminate two-hop joins in Native RLS predicates on Artifact.
+    */
+    get ArtifactID(): string | null {
+        return this.Get('ArtifactID');
+    }
+    set ArtifactID(value: string | null) {
+        this.Set('ArtifactID', value);
+    }
+
+    /**
     * * Field Name: Collection
     * * Display Name: Collection Name
     * * SQL Data Type: nvarchar(255)
@@ -46498,6 +46966,15 @@ export class MJCommentEntity extends BaseEntity<MJCommentEntityType> {
     }
     set ParentID(value: string | null) {
         this.Set('ParentID', value);
+    }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
     }
 
     /**
@@ -64570,41 +65047,6 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     }
 
     /**
-    * MJ: Conversations - Delete method override to wrap in transaction since CascadeDeletes is true.
-    * Wrapping in a transaction ensures that all cascade delete operations are handled atomically.
-    * @public
-    * @method
-    * @override
-    * @memberof MJConversationEntity
-    * @returns {Promise<boolean>} - true if successful, false otherwise
-    */
-    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        if (Metadata.Provider.ProviderType === ProviderType.Database) { // global-provider-ok: codegen runs offline against a single provider
-            // For database providers, use the transaction methods directly
-            const provider = Metadata.Provider as DatabaseProviderBase; // global-provider-ok: codegen runs offline against a single provider
-            
-            try {
-                await provider.BeginTransaction();
-                const result = await super.Delete(options);
-                
-                if (result) {
-                    await provider.CommitTransaction();
-                    return true;
-                } else {
-                    await provider.RollbackTransaction();
-                    return false;
-                }
-            } catch (error) {
-                await provider.RollbackTransaction();
-                throw error;
-            }
-        } else {
-            // For network providers, cascading deletes are handled server-side
-            return super.Delete(options);
-        }
-    }
-
-    /**
     * Validate() method override for MJ: Conversations entity. This is an auto-generated method that invokes the generated validators for this entity for the following fields:
     * * Table-Level: Ensures that records scoped as 'Global' do not have an associated Application ID, while records scoped to 'Application' or 'Both' must have a valid Application ID assigned.
     * * Table-Level: Both the linked entity and the linked record must be provided together, or both must be left empty, to ensure that a reference to an external record is complete.
@@ -65124,6 +65566,26 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     }
     set ParentID(value: string | null) {
         this.Set('ParentID', value);
+    }
+
+    /**
+    * * Field Name: __mj_DeletedAt
+    * * Display Name: Deleted At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.
+    */
+    get __mj_DeletedAt(): Date | null {
+        return this.Get('__mj_DeletedAt');
+    }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from LinkedRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
     }
 
     /**
@@ -71880,6 +72342,47 @@ export interface MJEntityEntity_IEntityConfiguration {
      * Optional declarative cross-entity parent-state lock policies evaluated with transaction/batch memoization.
      */
     CrossEntityPolicies?: MJEntityEntity_IDeclarativeParentStateLockConfiguration[];
+
+    /**
+     * Optional per-entity override controlling CodeGen-managed system user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true`: opts this entity IN even when global `trackUserAuditColumns` is `false`.
+     * - `false`: opts this entity OUT even when global `trackUserAuditColumns` is `true`.
+     * - omitted / `null`: inherits global `trackUserAuditColumns` (`false` by default).
+     *
+     * **Opt-out behavior (`true` -> `false`):** CodeGen stops generating SP/trigger session-user
+     * assignments, drops the session-user `DEFAULT` constraint, relaxes `NOT NULL` columns back
+     * to `NULL`, and disables runtime session stamping for this entity (`HasUserAuditFields`
+     * returns `false`), while preserving the existing columns and historical values intact.
+     * Note: turning off only the global `trackUserAuditColumns` flag (leaving per-entity
+     * `TrackUserAuditColumns` unset) drops the `DEFAULT` and relaxes `NOT NULL` at CodeGen time,
+     * while runtime `HasUserAuditFields` remains `true` for remaining physical columns unless
+     * `Entity.Configuration.TrackUserAuditColumns: false` is set explicitly.
+     *
+     * **Schema/runtime notes:** Opting in adds two `LEFT JOIN`s to `User` in the base view
+     * (`__mj_CreatedByUser` / `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` foreign keys
+     * (deleting a `User` referenced by audited rows is blocked by the DB and never cascades).
+     * Automatic FK indexes and reverse `MJ: Users` `EntityRelationship` rows are skipped for
+     * user-audit columns to avoid per-update index overhead and User form/resolver bloat.
+     * Both ID and joined name columns remain restrictable via field-level security.
+     */
+    TrackUserAuditColumns?: boolean;
+
+    /**
+     * Optional per-entity nullability override for CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true` (default): columns are nullable (`NULL`); writes without a stamped `mj.user_id`
+     *   session context safely record `NULL`.
+     * - `false`: columns are `NOT NULL`; writes without a stamped `mj.user_id` session context
+     *   are hard-rejected by the database `NOT NULL` constraint. On tables that already contain
+     *   rows, adopt `NOT NULL` in two steps: (1) enable tracking with `UserAuditColumnsNullable: true`
+     *   and run CodeGen, (2) backfill all `NULL` rows with a valid `User.ID`, then (3) set
+     *   `UserAuditColumnsNullable: false` and re-run CodeGen.
+     * - omitted / `null`: inherits global `userAuditColumnsNullable` (`true` by default; note
+     *   that global `userAuditColumnsNullable: false` is ignored for the core `__mj` schema —
+     *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
+     */
+    UserAuditColumnsNullable?: boolean;
 }
 
 /**
@@ -73662,6 +74165,53 @@ export class MJEntityEntity extends BaseEntity<MJEntityEntityType> {
     }
 
     /**
+    * * Field Name: AllowMetadataOverrides
+    * * Display Name: Allow Metadata Overrides
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Default-OFF opt-in flag indicating whether fields of this entity may be targeted by records in MJ: Metadata Overrides. Even when enabled (1), the server-side hardcoded security backstop denylist always takes precedence.
+    */
+    get AllowMetadataOverrides(): boolean {
+        return this.Get('AllowMetadataOverrides');
+    }
+    set AllowMetadataOverrides(value: boolean) {
+        this.Set('AllowMetadataOverrides', value);
+    }
+
+    /**
+    * * Field Name: RecordAccessModel
+    * * Display Name: Record Access Model
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Catalog
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Catalog
+    *   * LegacyRowFilter
+    *   * RecordGrant
+    * * Description: Three-state record access governance classification (Catalog=entity-level permissions only; LegacyRowFilter=uses ReadRLSFilterID without RecordAccessGrant; RecordGrant=governed via __mj.RecordAccessGrant).
+    */
+    get RecordAccessModel(): 'Catalog' | 'LegacyRowFilter' | 'RecordGrant' {
+        return this.Get('RecordAccessModel');
+    }
+    set RecordAccessModel(value: 'Catalog' | 'LegacyRowFilter' | 'RecordGrant') {
+        this.Set('RecordAccessModel', value);
+    }
+
+    /**
+    * * Field Name: HasContainmentClosure
+    * * Display Name: Has Containment Closure
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When 1, this entity maintains InheritanceScope=Containment edges in __mj.RecordHierarchyClosure for query-time ancestor inheritance.
+    */
+    get HasContainmentClosure(): boolean {
+        return this.Get('HasContainmentClosure');
+    }
+    set HasContainmentClosure(value: boolean) {
+        this.Set('HasContainmentClosure', value);
+    }
+
+    /**
     * * Field Name: ParentEntity
     * * Display Name: Parent Entity
     * * SQL Data Type: nvarchar(255)
@@ -73962,6 +74512,432 @@ export class MJEntityAIActionEntity extends BaseEntity<MJEntityAIActionEntityTyp
     */
     get OutputEntity(): string | null {
         return this.Get('OutputEntity');
+    }
+}
+
+
+/**
+ * Structured field-predicate rule evaluated safely without arbitrary SQL expressions
+ * inside Tier-1 access projection triggers and hierarchy closure conditions.
+ *
+ * This file is the JSONType source. `EntityField.JSONTypeDefinition` stores it verbatim
+ * and CodeGen emits it inline, so it cannot import another file.
+ */
+export interface MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule {
+    /** Physical non-virtual column on `SourceEntityID`. */
+    Field: string;
+    /** Comparison operator compiled deterministically into SQL. */
+    Op: '=' | '<>' | 'IN' | 'NOT IN' | 'IS NULL' | 'IS NOT NULL';
+    /** Typed scalar literals only (never expressions, identifiers, or subqueries). */
+    Values?: Array<string | number | boolean>;
+}
+
+/**
+ * MJ: Entity Access Policies - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: EntityAccessPolicy
+ * * Base View: vwEntityAccessPolicies
+ * * @description Declarative metadata policies defining how each entity materializes grants into __mj.RecordAccessGrant via CodeGen-compiled dual-DB triggers or Tier-2 projectors without free-form SQL expressions.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Entity Access Policies')
+export class MJEntityAccessPolicyEntity extends BaseEntity<MJEntityAccessPolicyEntityType> {
+    /**
+    * Loads the MJ: Entity Access Policies record from the database
+    * @param ID: string - primary key value to load the MJ: Entity Access Policies record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJEntityAccessPolicyEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Unique human-readable policy name within the target entity.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional documentation describing the record-access policy semantics.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: PolicyKind
+    * * Display Name: Policy Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Company
+    *   * CustomProjector
+    *   * Organization
+    *   * Owner
+    *   * ParentInherit
+    *   * TeamJoin
+    * * Description: Policy evaluation mechanism (Owner, Company, Organization, TeamJoin, ParentInherit, or CustomProjector).
+    */
+    get PolicyKind(): 'Company' | 'CustomProjector' | 'Organization' | 'Owner' | 'ParentInherit' | 'TeamJoin' {
+        return this.Get('PolicyKind');
+    }
+    set PolicyKind(value: 'Company' | 'CustomProjector' | 'Organization' | 'Owner' | 'ParentInherit' | 'TeamJoin') {
+        this.Set('PolicyKind', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: TargetRecordField
+    * * Display Name: Target Record Field
+    * * SQL Data Type: nvarchar(128)
+    * * Default Value: ID
+    * * Description: Physical non-virtual column on SourceEntityID holding the target Entity record key.
+    */
+    get TargetRecordField(): string {
+        return this.Get('TargetRecordField');
+    }
+    set TargetRecordField(value: string) {
+        this.Set('TargetRecordField', value);
+    }
+
+    /**
+    * * Field Name: PrincipalSourceType
+    * * Display Name: Principal Source Type
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Committee
+    *   * Company
+    *   * Employee
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Public
+    *   * Queue
+    *   * Role
+    *   * Space
+    *   * User
+    * * Description: Principal category emitted into RecordAccessGrant.PrincipalType by this policy.
+    */
+    get PrincipalSourceType(): 'Committee' | 'Company' | 'Employee' | 'Forum' | 'OrgSeat' | 'Organization' | 'Person' | 'Public' | 'Queue' | 'Role' | 'Space' | 'User' | null {
+        return this.Get('PrincipalSourceType');
+    }
+    set PrincipalSourceType(value: 'Committee' | 'Company' | 'Employee' | 'Forum' | 'OrgSeat' | 'Organization' | 'Person' | 'Public' | 'Queue' | 'Role' | 'Space' | 'User' | null) {
+        this.Set('PrincipalSourceType', value);
+    }
+
+    /**
+    * * Field Name: PrincipalIDField
+    * * Display Name: Principal ID Field
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Physical non-virtual column on SourceEntityID supplying the granted PrincipalID.
+    */
+    get PrincipalIDField(): string | null {
+        return this.Get('PrincipalIDField');
+    }
+    set PrincipalIDField(value: string | null) {
+        this.Set('PrincipalIDField', value);
+    }
+
+    /**
+    * * Field Name: VisibilityField
+    * * Display Name: Visibility Field
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Optional physical non-virtual visibility column on SourceEntityID mapped through VisibilityTierMapJSON.
+    */
+    get VisibilityField(): string | null {
+        return this.Get('VisibilityField');
+    }
+    set VisibilityField(value: string | null) {
+        this.Set('VisibilityField', value);
+    }
+
+    /**
+    * * Field Name: VisibilityTierMapJSON
+    * * Display Name: Visibility Tier Map JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Flat JSON dictionary mapping scalar VisibilityField string values to numeric tiers 0..3.
+    */
+    get VisibilityTierMapJSON(): string | null {
+        return this.Get('VisibilityTierMapJSON');
+    }
+    set VisibilityTierMapJSON(value: string | null) {
+        this.Set('VisibilityTierMapJSON', value);
+    }
+
+    /**
+    * * Field Name: DefaultMaxVisibilityTier
+    * * Display Name: Default Max Visibility Tier
+    * * SQL Data Type: tinyint
+    * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+    * * Description: Fallback numeric visibility tier (0..3) emitted when VisibilityField is absent or unmapped.
+    */
+    get DefaultMaxVisibilityTier(): 0 | 1 | 2 | 3 {
+        return this.Get('DefaultMaxVisibilityTier');
+    }
+    set DefaultMaxVisibilityTier(value: 0 | 1 | 2 | 3) {
+        this.Set('DefaultMaxVisibilityTier', value);
+    }
+
+    /**
+    * * Field Name: InheritUpHierarchy
+    * * Display Name: Inherit Up Hierarchy
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether grants emitted by this policy propagate upward along reporting hierarchies.
+    */
+    get InheritUpHierarchy(): boolean {
+        return this.Get('InheritUpHierarchy');
+    }
+    set InheritUpHierarchy(value: boolean) {
+        this.Set('InheritUpHierarchy', value);
+    }
+
+    /**
+    * * Field Name: PropagatesToLinked
+    * * Display Name: Propagates To Linked
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether grants emitted by this policy propagate to attached polymorphic Core/Common records.
+    */
+    get PropagatesToLinked(): boolean {
+        return this.Get('PropagatesToLinked');
+    }
+    set PropagatesToLinked(value: boolean) {
+        this.Set('PropagatesToLinked', value);
+    }
+
+    /**
+    * * Field Name: CanRead
+    * * Display Name: Can Read
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Read flag emitted on materialized RecordAccessGrant rows.
+    */
+    get CanRead(): boolean {
+        return this.Get('CanRead');
+    }
+    set CanRead(value: boolean) {
+        this.Set('CanRead', value);
+    }
+
+    /**
+    * * Field Name: CanUpdate
+    * * Display Name: Can Update
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Update flag emitted on materialized RecordAccessGrant rows.
+    */
+    get CanUpdate(): boolean {
+        return this.Get('CanUpdate');
+    }
+    set CanUpdate(value: boolean) {
+        this.Set('CanUpdate', value);
+    }
+
+    /**
+    * * Field Name: CanDelete
+    * * Display Name: Can Delete
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Delete flag emitted on materialized RecordAccessGrant rows.
+    */
+    get CanDelete(): boolean {
+        return this.Get('CanDelete');
+    }
+    set CanDelete(value: boolean) {
+        this.Set('CanDelete', value);
+    }
+
+    /**
+    * * Field Name: CanShare
+    * * Display Name: Can Share
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Share flag emitted on materialized RecordAccessGrant rows.
+    */
+    get CanShare(): boolean {
+        return this.Get('CanShare');
+    }
+    set CanShare(value: boolean) {
+        this.Set('CanShare', value);
+    }
+
+    /**
+    * * Field Name: ParentEntityField
+    * * Display Name: Parent Entity Field
+    * * SQL Data Type: nvarchar(128)
+    * * Description: Optional parent FK column on EntityID for cross-entity or containment ParentInherit policies.
+    */
+    get ParentEntityField(): string | null {
+        return this.Get('ParentEntityField');
+    }
+    set ParentEntityField(value: string | null) {
+        this.Set('ParentEntityField', value);
+    }
+
+    /**
+    * * Field Name: ConditionRulesJSON
+    * * Display Name: Condition Rules JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: Array<MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule>
+    * * Description: Structured JSON array of IEntityAccessPolicyConditionRule predicates (Field, Op, Values) compiled into SQL triggers without arbitrary SQL strings.
+    */
+    get ConditionRulesJSON(): string | null {
+        return this.Get('ConditionRulesJSON');
+    }
+    set ConditionRulesJSON(value: string | null) {
+        this.Set('ConditionRulesJSON', value);
+    }
+
+    /**
+    * Typed accessor for ConditionRulesJSON — a live view of the parsed JSON as Array<MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule>.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying ConditionRulesJSON field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConditionRulesJSONObject(): Array<MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule> | null {
+        return this.GetJSONFieldObject<Array<MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule>>('ConditionRulesJSON');
+    }
+    set ConditionRulesJSONObject(value: Array<MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule> | null) {
+        this.SetJSONFieldObject<Array<MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule>>('ConditionRulesJSON', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this declarative access policy is active for trigger compilation and grant reconciliation.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: Sequence
+    * * Display Name: Sequence
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Deterministic ordering sequence for compiling multiple policies on the same entity.
+    */
+    get Sequence(): number {
+        return this.Get('Sequence');
+    }
+    set Sequence(value: number) {
+        this.Set('Sequence', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
     }
 }
 
@@ -76434,6 +77410,19 @@ export interface MJEntityFieldEntity_IEntityFieldConfiguration {
 }
 
 /**
+ * Structured field-predicate rule evaluated safely without arbitrary SQL expressions
+ * inside Tier-1 access projection triggers and hierarchy closure conditions.
+ */
+export interface MJEntityFieldEntity_EntityAccessPolicyConditionRule {
+    /** Physical non-virtual column on the target or source entity. */
+    Field: string;
+    /** Comparison operator compiled deterministically into SQL. */
+    Op: '=' | '<>' | 'IN' | 'NOT IN' | 'IS NULL' | 'IS NOT NULL';
+    /** Typed scalar literals only (never expressions, identifiers, or subqueries). */
+    Values?: Array<string | number | boolean>;
+}
+
+/**
  * Hierarchy options to explicitly declare recursive tree hierarchies.
  */
 export interface MJEntityFieldEntity_IEntityFieldHierarchyConfig {
@@ -76446,6 +77435,33 @@ export interface MJEntityFieldEntity_IEntityFieldHierarchyConfig {
      * Optional custom maximum recursion depth guard (defaults to 100).
      */
     MaxDepth?: number;
+
+    /**
+     * When true, CodeGen / `mj rls reconcile` generates dual-DB cycle-safe triggers
+     * maintaining `__mj.RecordHierarchyClosure`.
+     */
+    MaintainClosure?: boolean;
+
+    /**
+     * Optional BIT column on the entity (e.g., `'InheritsMembership'`) gating ancestor edge propagation.
+     */
+    ClosureInheritanceColumn?: string;
+
+    /**
+     * Optional structured predicate (`Field` op literal, e.g., `{ Field: 'Visibility', Op: '<>', Values: ['Private'] }`)
+     * suppressing `Depth > 0` ancestor edges for private children while preserving their `Depth = 0` self-row.
+     */
+    ClosureInheritanceCondition?: MJEntityFieldEntity_EntityAccessPolicyConditionRule;
+
+    /**
+     * Closure `InheritanceScope` emitted into `RecordHierarchyClosure` (defaults to `'Default'`).
+     */
+    ClosureInheritanceScope?: 'Default' | 'Membership' | 'Reporting' | 'Containment';
+
+    /**
+     * Hard closure recursion bound enforced by triggers (`1..32`, defaults to `32`).
+     */
+    MaxClosureDepth?: number;
 }
 
 /**
@@ -85109,6 +86125,15 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     }
 
     /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
+    }
+
+    /**
     * * Field Name: AIPromptRun
     * * Display Name: AI Prompt Run Details
     * * SQL Data Type: nvarchar(255)
@@ -85402,6 +86427,16 @@ export class MJFileEntityRecordLinkEntity extends BaseEntity<MJFileEntityRecordL
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordUUID
+    * * Display Name: Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get RecordUUID(): string | null {
+        return this.Get('RecordUUID');
     }
 
     /**
@@ -87487,6 +88522,258 @@ export class MJGraphConceptEntity extends BaseEntity<MJGraphConceptEntityType> {
 
 
 /**
+ * MJ: Graph Contradiction Sweep Verdicts - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: GraphContradictionSweepVerdict
+ * * Base View: vwGraphContradictionSweepVerdicts
+ * * @description Latest contradiction-sweep judge verdict per canonical concept pair within a graph (Q5 / Finding 1215): keyed by (GraphID, ConceptAID, ConceptBID) together with SHA-256 fingerprints of both concepts' judge-visible fields so unchanged pairs are skipped with zero model calls on subsequent sweeps once covered.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Graph Contradiction Sweep Verdicts')
+export class MJGraphContradictionSweepVerdictEntity extends BaseEntity<MJGraphContradictionSweepVerdictEntityType> {
+    /**
+    * Loads the MJ: Graph Contradiction Sweep Verdicts record from the database
+    * @param ID: string - primary key value to load the MJ: Graph Contradiction Sweep Verdicts record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJGraphContradictionSweepVerdictEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Primary key UUID of the contradiction sweep pair verdict record.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: GraphID
+    * * Display Name: Graph ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+    * * Description: Semantic graph owning both evaluated concepts; cascades on graph deletion.
+    */
+    get GraphID(): string {
+        return this.Get('GraphID');
+    }
+    set GraphID(value: string) {
+        this.Set('GraphID', value);
+    }
+
+    /**
+    * * Field Name: ConceptAID
+    * * Display Name: Concept AID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+    * * Description: Canonical first concept UUID of the ordered pair (lexicographically smaller normalized UUID than ConceptBID).
+    */
+    get ConceptAID(): string {
+        return this.Get('ConceptAID');
+    }
+    set ConceptAID(value: string) {
+        this.Set('ConceptAID', value);
+    }
+
+    /**
+    * * Field Name: ConceptBID
+    * * Display Name: Concept BID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+    * * Description: Canonical second concept UUID of the ordered pair (lexicographically larger normalized UUID than ConceptAID).
+    */
+    get ConceptBID(): string {
+        return this.Get('ConceptBID');
+    }
+    set ConceptBID(value: string) {
+        this.Set('ConceptBID', value);
+    }
+
+    /**
+    * * Field Name: ConceptAFingerprint
+    * * Display Name: Concept A Fingerprint
+    * * SQL Data Type: varchar(64)
+    * * Description: SHA-256 hex digest of ConceptAID's judge-visible fields when this verdict was evaluated.
+    */
+    get ConceptAFingerprint(): string {
+        return this.Get('ConceptAFingerprint');
+    }
+    set ConceptAFingerprint(value: string) {
+        this.Set('ConceptAFingerprint', value);
+    }
+
+    /**
+    * * Field Name: ConceptBFingerprint
+    * * Display Name: Concept B Fingerprint
+    * * SQL Data Type: varchar(64)
+    * * Description: SHA-256 hex digest of ConceptBID's judge-visible fields when this verdict was evaluated.
+    */
+    get ConceptBFingerprint(): string {
+        return this.Get('ConceptBFingerprint');
+    }
+    set ConceptBFingerprint(value: string) {
+        this.Set('ConceptBFingerprint', value);
+    }
+
+    /**
+    * * Field Name: Verdict
+    * * Display Name: Verdict
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Consistent
+    *   * Contradicts
+    *   * Unrelated
+    * * Description: Judge classification for this pair: Contradicts, Consistent, or Unrelated.
+    */
+    get Verdict(): 'Consistent' | 'Contradicts' | 'Unrelated' {
+        return this.Get('Verdict');
+    }
+    set Verdict(value: 'Consistent' | 'Contradicts' | 'Unrelated') {
+        this.Set('Verdict', value);
+    }
+
+    /**
+    * * Field Name: Confidence
+    * * Display Name: Confidence
+    * * SQL Data Type: decimal(5, 4)
+    * * Description: Judge confidence score in [0, 1] recorded with the verdict.
+    */
+    get Confidence(): number {
+        return this.Get('Confidence');
+    }
+    set Confidence(value: number) {
+        this.Set('Confidence', value);
+    }
+
+    /**
+    * * Field Name: AIConfigurationID
+    * * Display Name: AI Configuration ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+    * * Description: Optional link to the MJ: AI Configurations record active when this verdict was judged (ON DELETE SET NULL), so a stronger-tier sweep re-evaluates pairs previously judged under a cheaper configuration.
+    */
+    get AIConfigurationID(): string | null {
+        return this.Get('AIConfigurationID');
+    }
+    set AIConfigurationID(value: string | null) {
+        this.Set('AIConfigurationID', value);
+    }
+
+    /**
+    * * Field Name: PromptRunID
+    * * Display Name: Prompt Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+    * * Description: Optional link to the MJ: AI Prompt Runs record for the judge call that produced this verdict (ON DELETE SET NULL).
+    */
+    get PromptRunID(): string | null {
+        return this.Get('PromptRunID');
+    }
+    set PromptRunID(value: string | null) {
+        this.Set('PromptRunID', value);
+    }
+
+    /**
+    * * Field Name: LastEvaluatedAt
+    * * Display Name: Last Evaluated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when this pair verdict was last evaluated by the contradiction sweep judge.
+    */
+    get LastEvaluatedAt(): Date {
+        return this.Get('LastEvaluatedAt');
+    }
+    set LastEvaluatedAt(value: Date) {
+        this.Set('LastEvaluatedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Graph
+    * * Display Name: Graph
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Graph(): string | null {
+        return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: ConceptA
+    * * Display Name: Concept A
+    * * SQL Data Type: nvarchar(255)
+    */
+    get ConceptA(): string | null {
+        return this.Get('ConceptA');
+    }
+
+    /**
+    * * Field Name: ConceptB
+    * * Display Name: Concept B
+    * * SQL Data Type: nvarchar(255)
+    */
+    get ConceptB(): string | null {
+        return this.Get('ConceptB');
+    }
+
+    /**
+    * * Field Name: AIConfiguration
+    * * Display Name: AI Configuration
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AIConfiguration(): string | null {
+        return this.Get('AIConfiguration');
+    }
+
+    /**
+    * * Field Name: PromptRun
+    * * Display Name: Prompt Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PromptRun(): string | null {
+        return this.Get('PromptRun');
+    }
+}
+
+
+/**
  * MJ: Graph Decision Classes - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: GraphDecisionClass
@@ -88525,7 +89812,7 @@ export class MJGraphEdgeEntity extends BaseEntity<MJGraphEdgeEntityType> {
  * * Schema: __mj
  * * Base Table: GraphExtractionEvaluationItem
  * * Base View: vwGraphExtractionEvaluationItems
- * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data.
+ * * @description Per-item outcome rows for a GraphExtractionEvaluationRun (Slice 7.1 / D49 / D69 / A68): records both gold-set recall items (Found, Missed, Name Matched Type Differs) and D49 predicted judged-sample items (Judged Supported, Judged Unsupported) with optional D69 human reviewer verdicts. Links to MJ: AI Prompt Runs solely via PromptRunID without duplicating model, vendor, token, cost, or timing data. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -88813,7 +90100,7 @@ export class MJGraphExtractionEvaluationItemEntity extends BaseEntity<MJGraphExt
  * * Schema: __mj
  * * Base Table: GraphExtractionEvaluationRun
  * * Base View: vwGraphExtractionEvaluationRuns
- * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs.
+ * * @description Persisted Canon graph extraction evaluation runs (Slice 7.1 / D49 / D59 / D69 / D73 / A68): records the runner-populated requested prompt/configuration/effort/hash, runner-computed totals aggregated from MJ: AI Prompt Runs (ModelCallCount, TotalCostUSD, CostUnknown), D59 CountsTowardQuality flag, strict concept/edge recall and precision, D73 name-matched-type-differs count, and D49/D69 judged precision plus human audit metrics. Per-call executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -90602,7 +91889,7 @@ export class MJGraphPermissionEntity extends BaseEntity<MJGraphPermissionEntityT
  * * Schema: __mj
  * * Base Table: GraphScorecardMeasure
  * * Base View: vwGraphScorecardMeasures
- * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag.
+ * * @description Typed per-measure rows for a GraphScorecardRun (Decision A57 / D47 / D50 / D51): stores every system-computed scorecard measure (extraction recall, judged precision, per-group D51 answer accuracy, D47 synonym comparisons, citation share, reviewer minutes by impact, AI-person agreement, visibility leaks, latency) with its target, met status, and merge-hold flag. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -90845,7 +92132,7 @@ export class MJGraphScorecardMeasureEntity extends BaseEntity<MJGraphScorecardMe
  * * Schema: __mj
  * * Base Table: GraphScorecardRun
  * * Base View: vwGraphScorecardRuns
- * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time.
+ * * @description Persisted per-graph Canon Health Scorecard runs (Slice 7.1 / U6 / A56 / A57): captures system-computed operational governance counts, triage health, and narrative summaries for a single graph; typed D50/D51/D47 measures live in child GraphScorecardMeasure rows and fleet views aggregate readable graphs at read time. Not change-tracked in Record Changes (TrackRecordChanges = false): rows are append-only system evidence written directly inside server-only scopes under Decision A55.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -106492,6 +107779,320 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
 
 
 /**
+ * MJ: Metadata Overrides - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MetadataOverride
+ * * Base View: vwMetadataOverrides
+ * * @description Stores upgrade-safe, column-granular install-wide and layered Open App metadata overrides for allowlisted entities, tracking upstream baseline values (StoredCoreValue), layer inheritance (ParentID, ApplicationID), validation diagnostics, and drift/conflict state.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Metadata Overrides')
+export class MJMetadataOverrideEntity extends BaseEntity<MJMetadataOverrideEntityType> {
+    /**
+    * Loads the MJ: Metadata Overrides record from the database
+    * @param ID: string - primary key value to load the MJ: Metadata Overrides record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMetadataOverrideEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ParentID
+    * * Display Name: Parent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Metadata Overrides (vwMetadataOverrides.ID)
+    */
+    get ParentID(): string | null {
+        return this.Get('ParentID');
+    }
+    set ParentID(value: string | null) {
+        this.Set('ParentID', value);
+    }
+
+    /**
+    * * Field Name: ApplicationID
+    * * Display Name: Application ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)
+    */
+    get ApplicationID(): string | null {
+        return this.Get('ApplicationID');
+    }
+    set ApplicationID(value: string | null) {
+        this.Set('ApplicationID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string | null {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string | null) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: EntityName
+    * * Display Name: Entity Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Human-readable name of the targeted entity, kept in sync by MJMetadataOverrideEntityServer so triage context survives if the entity is retired and EntityID becomes NULL.
+    */
+    get EntityName(): string {
+        return this.Get('EntityName');
+    }
+    set EntityName(value: string) {
+        this.Set('EntityName', value);
+    }
+
+    /**
+    * * Field Name: RecordID
+    * * Display Name: Record ID
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Canonical primary key of the targeted record encoded with CompositeKey.ToRecordID() (e.g., ID|<uuid> or Field1|Val1||Field2|Val2).
+    */
+    get RecordID(): string {
+        return this.Get('RecordID');
+    }
+    set RecordID(value: string) {
+        this.Set('RecordID', value);
+    }
+
+    /**
+    * * Field Name: FieldName
+    * * Display Name: Field Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Canonical EntityField.Name of the column being overridden on the target record.
+    */
+    get FieldName(): string {
+        return this.Get('FieldName');
+    }
+    set FieldName(value: string) {
+        this.Set('FieldName', value);
+    }
+
+    /**
+    * * Field Name: OverrideValue
+    * * Display Name: Override Value
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Serialized effective override value to apply to the target column (NULL represents SQL NULL).
+    */
+    get OverrideValue(): string | null {
+        return this.Get('OverrideValue');
+    }
+    set OverrideValue(value: string | null) {
+        this.Set('OverrideValue', value);
+    }
+
+    /**
+    * * Field Name: StoredCoreValue
+    * * Display Name: Stored Core Value
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Last known upstream baseline value captured at creation or baseline acceptance (Core DB value for root overrides; parent OverrideValue for child overrides; NULL represents SQL NULL).
+    */
+    get StoredCoreValue(): string | null {
+        return this.Get('StoredCoreValue');
+    }
+    set StoredCoreValue(value: string | null) {
+        this.Set('StoredCoreValue', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Conflict
+    *   * CoreChanged
+    *   * Disabled
+    *   * Invalid
+    *   * Orphaned
+    * * Description: Lifecycle status of the override: Active, CoreChanged (upstream value drifted), Orphaned (target entity/record retired or disallowed), Disabled, Invalid (failed target validation), or Conflict (unchained competing sibling overrides).
+    */
+    get Status(): 'Active' | 'Conflict' | 'CoreChanged' | 'Disabled' | 'Invalid' | 'Orphaned' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Conflict' | 'CoreChanged' | 'Disabled' | 'Invalid' | 'Orphaned') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: ValidationErrorMessage
+    * * Display Name: Validation Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Structured diagnostic details populated when Status is Invalid, Orphaned, or Conflict (including competing sibling IDs and precedence winner); cleared when resolved back to Active.
+    */
+    get ValidationErrorMessage(): string | null {
+        return this.Get('ValidationErrorMessage');
+    }
+    set ValidationErrorMessage(value: string | null) {
+        this.Set('ValidationErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: Reason
+    * * Display Name: Reason
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Administrator or Open App author justification for this override, surfaced in inline form badges, admin dashboard, and drift/conflict alerts.
+    */
+    get Reason(): string | null {
+        return this.Get('Reason');
+    }
+    set Reason(value: string | null) {
+        this.Set('Reason', value);
+    }
+
+    /**
+    * * Field Name: LastAppliedAt
+    * * Display Name: Last Applied At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when OverrideValue was last verified or applied onto the target record.
+    */
+    get LastAppliedAt(): Date | null {
+        return this.Get('LastAppliedAt');
+    }
+    set LastAppliedAt(value: Date | null) {
+        this.Set('LastAppliedAt', value);
+    }
+
+    /**
+    * * Field Name: LastCoreChangeDetectedAt
+    * * Display Name: Last Core Change Detected At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when upstream drift (CoreChanged), sibling conflict (Conflict), validation failure (Invalid), or target retirement (Orphaned) was detected.
+    */
+    get LastCoreChangeDetectedAt(): Date | null {
+        return this.Get('LastCoreChangeDetectedAt');
+    }
+    set LastCoreChangeDetectedAt(value: Date | null) {
+        this.Set('LastCoreChangeDetectedAt', value);
+    }
+
+    /**
+    * * Field Name: LastCoreChangeNotifiedAt
+    * * Display Name: Last Core Change Notified At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC deduplication timestamp recording when administrators were last notified about the current drift, conflict, or error state.
+    */
+    get LastCoreChangeNotifiedAt(): Date | null {
+        return this.Get('LastCoreChangeNotifiedAt');
+    }
+    set LastCoreChangeNotifiedAt(value: Date | null) {
+        this.Set('LastCoreChangeNotifiedAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_CreatedByUserID
+    * * Display Name: Created By User
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Default Value: TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier])
+    */
+    get __mj_CreatedByUserID(): string | null {
+        return this.Get('__mj_CreatedByUserID');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedByUserID
+    * * Display Name: Updated By User
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Default Value: TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier])
+    */
+    get __mj_UpdatedByUserID(): string | null {
+        return this.Get('__mj_UpdatedByUserID');
+    }
+
+    /**
+    * * Field Name: Application
+    * * Display Name: Application
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Application(): string | null {
+        return this.Get('Application');
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+
+    /**
+    * * Field Name: __mj_CreatedByUser
+    * * Display Name: Mj Created By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get __mj_CreatedByUser(): string | null {
+        return this.Get('__mj_CreatedByUser');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedByUser
+    * * Display Name: Mj Updated By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get __mj_UpdatedByUser(): string | null {
+        return this.Get('__mj_UpdatedByUser');
+    }
+}
+
+
+/**
  * Positional citation linking a claim or section in `MJ: Notetaker Notes.MarkdownBody`
  * to one or more `MJ: Transcript Segments` rows (stored in `CitationsJSON` as a JSON array).
  * Stores positional IDs/offsets only — never duplicates transcript text.
@@ -106915,7 +108516,7 @@ export class MJNotetakerRecordingShardEntity extends BaseEntity<MJNotetakerRecor
     * @method
     */
     public ValidateDataLengthMatchesBytes(result: ValidationResult) {
-    	if (this.Data != null && this.Bytes != null && this.Data.length !== this.Bytes) {
+    	if (this.Data != null && this.Bytes != null && (TryBase64ToBytes(this.Data)?.byteLength ?? -1) !== this.Bytes) {
     		result.Errors.push(new ValidationErrorInfo(
     			"Bytes",
     			"The byte count must match the actual length of the audio data.",
@@ -111172,6 +112773,266 @@ export class MJPhoneNumberEntity extends BaseEntity<MJPhoneNumberEntityType> {
     */
     get NumberPool(): string | null {
         return this.Get('NumberPool');
+    }
+}
+
+
+/**
+ * MJ: Principal Group Members - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: PrincipalGroupMember
+ * * Base View: vwPrincipalGroupMembers
+ * * @description Server-internal bridge mapping runtime identity holders (User or Role) to organizational/group principal entities (Company, Organization, Person, Space, Committee, OrgSeat, Queue, Forum, Collection) with optional hierarchy scope expansion and expiration.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Principal Group Members')
+export class MJPrincipalGroupMemberEntity extends BaseEntity<MJPrincipalGroupMemberEntityType> {
+    /**
+    * Loads the MJ: Principal Group Members record from the database
+    * @param ID: string - primary key value to load the MJ: Principal Group Members record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJPrincipalGroupMemberEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Principal Group Members - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJPrincipalGroupMemberEntity
+    * @throws {Error} - Save is not allowed for MJ: Principal Group Members, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: Principal Group Members, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: Principal Group Members - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJPrincipalGroupMemberEntity
+    * @throws {Error} - Delete is not allowed for MJ: Principal Group Members, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Principal Group Members, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: PrincipalType
+    * * Display Name: Principal Type
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Collection
+    *   * Committee
+    *   * Company
+    *   * Custom
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Queue
+    *   * Space
+    * * Description: Category of target principal represented by PrincipalID (Company, Organization, Person, Space, Committee, OrgSeat, Queue, Forum, Collection, or Custom).
+    */
+    get PrincipalType(): 'Collection' | 'Committee' | 'Company' | 'Custom' | 'Forum' | 'OrgSeat' | 'Organization' | 'Person' | 'Queue' | 'Space' {
+        return this.Get('PrincipalType');
+    }
+    set PrincipalType(value: 'Collection' | 'Committee' | 'Company' | 'Custom' | 'Forum' | 'OrgSeat' | 'Organization' | 'Person' | 'Queue' | 'Space') {
+        this.Set('PrincipalType', value);
+    }
+
+    /**
+    * * Field Name: PrincipalID
+    * * Display Name: Principal ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: UUID identifier of the granted principal container or person record.
+    */
+    get PrincipalID(): string {
+        return this.Get('PrincipalID');
+    }
+    set PrincipalID(value: string) {
+        this.Set('PrincipalID', value);
+    }
+
+    /**
+    * * Field Name: PrincipalHierarchyEntityID
+    * * Display Name: Principal Hierarchy Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get PrincipalHierarchyEntityID(): string | null {
+        return this.Get('PrincipalHierarchyEntityID');
+    }
+    set PrincipalHierarchyEntityID(value: string | null) {
+        this.Set('PrincipalHierarchyEntityID', value);
+    }
+
+    /**
+    * * Field Name: PrincipalHierarchyScope
+    * * Display Name: Principal Hierarchy Scope
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Containment
+    *   * Default
+    *   * Membership
+    *   * Reporting
+    * * Description: InheritanceScope in RecordHierarchyClosure used when expanding PrincipalHierarchyEntityID (Default, Membership, Reporting, or Containment).
+    */
+    get PrincipalHierarchyScope(): 'Containment' | 'Default' | 'Membership' | 'Reporting' | null {
+        return this.Get('PrincipalHierarchyScope');
+    }
+    set PrincipalHierarchyScope(value: 'Containment' | 'Default' | 'Membership' | 'Reporting' | null) {
+        this.Set('PrincipalHierarchyScope', value);
+    }
+
+    /**
+    * * Field Name: MemberType
+    * * Display Name: Member Type
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Role
+    *   * User
+    * * Description: Type of direct runtime identity holder referenced by MemberID (User or Role).
+    */
+    get MemberType(): 'Role' | 'User' {
+        return this.Get('MemberType');
+    }
+    set MemberType(value: 'Role' | 'User') {
+        this.Set('MemberType', value);
+    }
+
+    /**
+    * * Field Name: MemberID
+    * * Display Name: Member ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: UUID of the MemberJunction User or Role holding this membership.
+    */
+    get MemberID(): string {
+        return this.Get('MemberID');
+    }
+    set MemberID(value: string) {
+        this.Set('MemberID', value);
+    }
+
+    /**
+    * * Field Name: TierLevel
+    * * Display Name: Tier Level
+    * * SQL Data Type: tinyint
+    * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+    * * Description: Least-privileged visibility tier reached through this membership (0=Private/Owner, 1=Internal/Team, 2=External/Shared, 3=Public).
+    */
+    get TierLevel(): 0 | 1 | 2 | 3 {
+        return this.Get('TierLevel');
+    }
+    set TierLevel(value: 0 | 1 | 2 | 3) {
+        this.Set('TierLevel', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: SourceRecordKey
+    * * Display Name: Source Record Key
+    * * SQL Data Type: nvarchar(250)
+    * * Description: Deterministic string key of the originating source record that projected this membership row.
+    */
+    get SourceRecordKey(): string | null {
+        return this.Get('SourceRecordKey');
+    }
+    set SourceRecordKey(value: string | null) {
+        this.Set('SourceRecordKey', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this principal membership is currently active and eligible for effective principal expansion.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: ExpiresAt
+    * * Display Name: Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Optional UTC timestamp after which this principal membership automatically stops granting access.
+    */
+    get ExpiresAt(): Date | null {
+        return this.Get('ExpiresAt');
+    }
+    set ExpiresAt(value: Date | null) {
+        this.Set('ExpiresAt', value);
+    }
+
+    /**
+    * * Field Name: PrincipalHierarchyEntity
+    * * Display Name: Principal Hierarchy Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PrincipalHierarchyEntity(): string | null {
+        return this.Get('PrincipalHierarchyEntity');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
     }
 }
 
@@ -115690,6 +117551,344 @@ export class MJRecommendationEntity extends BaseEntity<MJRecommendationEntityTyp
 
 
 /**
+ * MJ: Record Access Grants - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordAccessGrant
+ * * Base View: vwRecordAccessGrants
+ * * @description Server-internal inverted cross-entity record access control list maintained by Core triggers, declarative EntityAccessPolicy triggers, and Tier-2 IRecordAccessProjector handlers for native database RLS seeks.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Access Grants')
+export class MJRecordAccessGrantEntity extends BaseEntity<MJRecordAccessGrantEntityType> {
+    /**
+    * Loads the MJ: Record Access Grants record from the database
+    * @param ID: string - primary key value to load the MJ: Record Access Grants record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordAccessGrantEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Record Access Grants - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJRecordAccessGrantEntity
+    * @throws {Error} - Save is not allowed for MJ: Record Access Grants, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: Record Access Grants, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: Record Access Grants - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJRecordAccessGrantEntity
+    * @throws {Error} - Delete is not allowed for MJ: Record Access Grants, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Record Access Grants, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: RecordUUID
+    * * Display Name: Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: UUID primary key of the protected target record when single-column UUID; NULL for non-UUID or composite keys.
+    */
+    get RecordUUID(): string | null {
+        return this.Get('RecordUUID');
+    }
+    set RecordUUID(value: string | null) {
+        this.Set('RecordUUID', value);
+    }
+
+    /**
+    * * Field Name: RecordKey
+    * * Display Name: Record Key
+    * * SQL Data Type: nvarchar(350)
+    * * Description: Canonical normalized target record identifier string (lowercase UUID or deterministic sha256 surrogate for keys over 350 chars).
+    */
+    get RecordKey(): string {
+        return this.Get('RecordKey');
+    }
+    set RecordKey(value: string) {
+        this.Set('RecordKey', value);
+    }
+
+    /**
+    * * Field Name: PrincipalType
+    * * Display Name: Principal Type
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Committee
+    *   * Company
+    *   * Employee
+    *   * Everyone
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Public
+    *   * Queue
+    *   * Role
+    *   * Space
+    *   * User
+    * * Description: Principal category receiving the grant (named User/Role/Employee/Company/Space/etc., Everyone broadcast, or Public broadcast).
+    */
+    get PrincipalType(): 'Committee' | 'Company' | 'Employee' | 'Everyone' | 'Forum' | 'OrgSeat' | 'Organization' | 'Person' | 'Public' | 'Queue' | 'Role' | 'Space' | 'User' {
+        return this.Get('PrincipalType');
+    }
+    set PrincipalType(value: 'Committee' | 'Company' | 'Employee' | 'Everyone' | 'Forum' | 'OrgSeat' | 'Organization' | 'Person' | 'Public' | 'Queue' | 'Role' | 'Space' | 'User') {
+        this.Set('PrincipalType', value);
+    }
+
+    /**
+    * * Field Name: PrincipalID
+    * * Display Name: Principal ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: UUID identifier of the granted principal; NULL strictly for Everyone and Public broadcast grants.
+    */
+    get PrincipalID(): string | null {
+        return this.Get('PrincipalID');
+    }
+    set PrincipalID(value: string | null) {
+        this.Set('PrincipalID', value);
+    }
+
+    /**
+    * * Field Name: CanRead
+    * * Display Name: Can Read
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this grant permits reading the target record (and participating in linked attachment inheritance when PropagatesToLinked=1).
+    */
+    get CanRead(): boolean {
+        return this.Get('CanRead');
+    }
+    set CanRead(value: boolean) {
+        this.Set('CanRead', value);
+    }
+
+    /**
+    * * Field Name: CanUpdate
+    * * Display Name: Can Update
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this grant permits updating the target record.
+    */
+    get CanUpdate(): boolean {
+        return this.Get('CanUpdate');
+    }
+    set CanUpdate(value: boolean) {
+        this.Set('CanUpdate', value);
+    }
+
+    /**
+    * * Field Name: CanDelete
+    * * Display Name: Can Delete
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this grant permits deleting the target record.
+    */
+    get CanDelete(): boolean {
+        return this.Get('CanDelete');
+    }
+    set CanDelete(value: boolean) {
+        this.Set('CanDelete', value);
+    }
+
+    /**
+    * * Field Name: CanShare
+    * * Display Name: Can Share
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether this grant permits sharing or delegating access on the target record.
+    */
+    get CanShare(): boolean {
+        return this.Get('CanShare');
+    }
+    set CanShare(value: boolean) {
+        this.Set('CanShare', value);
+    }
+
+    /**
+    * * Field Name: MaxVisibilityTier
+    * * Display Name: Max Visibility Tier
+    * * SQL Data Type: tinyint
+    * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+    * * Description: Least-privileged visibility band admitted by this grant (0=Private, 1=Internal/Team, 2=External/Shared, 3=Public).
+    */
+    get MaxVisibilityTier(): 0 | 1 | 2 | 3 {
+        return this.Get('MaxVisibilityTier');
+    }
+    set MaxVisibilityTier(value: 0 | 1 | 2 | 3) {
+        this.Set('MaxVisibilityTier', value);
+    }
+
+    /**
+    * * Field Name: InheritUpHierarchy
+    * * Display Name: Inherit Up Hierarchy
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When 1, reporting-chain managers above a matching Employee/Person/User principal (ViaHierarchy=1) inherit this grant.
+    */
+    get InheritUpHierarchy(): boolean {
+        return this.Get('InheritUpHierarchy');
+    }
+    set InheritUpHierarchy(value: boolean) {
+        this.Set('InheritUpHierarchy', value);
+    }
+
+    /**
+    * * Field Name: PropagatesToLinked
+    * * Display Name: Propagates To Linked
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: When 1, polymorphic attached entities (Activities, Conversations, Comments, Files, Artifacts, Transcripts) inherit access from this grant.
+    */
+    get PropagatesToLinked(): boolean {
+        return this.Get('PropagatesToLinked');
+    }
+    set PropagatesToLinked(value: boolean) {
+        this.Set('PropagatesToLinked', value);
+    }
+
+    /**
+    * * Field Name: SourceKind
+    * * Display Name: Source Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AccessControlRule
+    *   * ArtifactPermission
+    *   * CollectionPermission
+    *   * Company
+    *   * Delegate
+    *   * Organization
+    *   * Owner
+    *   * ParentInherit
+    *   * Projector
+    *   * ResourcePermission
+    *   * SpaceItem
+    *   * Team
+    *   * Visibility
+    * * Description: Provenance category identifying which rule, join, or Core ACL table materialized this grant row.
+    */
+    get SourceKind(): 'AccessControlRule' | 'ArtifactPermission' | 'CollectionPermission' | 'Company' | 'Delegate' | 'Organization' | 'Owner' | 'ParentInherit' | 'Projector' | 'ResourcePermission' | 'SpaceItem' | 'Team' | 'Visibility' {
+        return this.Get('SourceKind');
+    }
+    set SourceKind(value: 'AccessControlRule' | 'ArtifactPermission' | 'CollectionPermission' | 'Company' | 'Delegate' | 'Organization' | 'Owner' | 'ParentInherit' | 'Projector' | 'ResourcePermission' | 'SpaceItem' | 'Team' | 'Visibility') {
+        this.Set('SourceKind', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: SourceRecordKey
+    * * Display Name: Source Record Key
+    * * SQL Data Type: nvarchar(250)
+    * * Description: Deterministic string key of the source row that materialized this grant for incremental updates and cleanup.
+    */
+    get SourceRecordKey(): string | null {
+        return this.Get('SourceRecordKey');
+    }
+    set SourceRecordKey(value: string | null) {
+        this.Set('SourceRecordKey', value);
+    }
+
+    /**
+    * * Field Name: ExpiresAt
+    * * Display Name: Expires At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Optional UTC timestamp after which this grant expires automatically in SQL RLS predicates.
+    */
+    get ExpiresAt(): Date | null {
+        return this.Get('ExpiresAt');
+    }
+    set ExpiresAt(value: Date | null) {
+        this.Set('ExpiresAt', value);
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
+    }
+}
+
+
+/**
  * MJ: Record Artifacts - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: RecordArtifact
@@ -115860,6 +118059,16 @@ export class MJRecordArtifactEntity extends BaseEntity<MJRecordArtifactEntityTyp
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordUUID
+    * * Display Name: Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get RecordUUID(): string | null {
+        return this.Get('RecordUUID');
     }
 
     /**
@@ -117426,6 +119635,182 @@ export class MJRecordGeoCodeEntity extends BaseEntity<MJRecordGeoCodeEntityType>
     */
     get StateProvince(): string | null {
         return this.Get('StateProvince');
+    }
+}
+
+
+/**
+ * MJ: Record Hierarchy Closures - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RecordHierarchyClosure
+ * * Base View: vwRecordHierarchyClosures
+ * * @description Server-internal precomputed transitive closure edges (up to depth 32) for reporting chains, organizational containment, and membership hierarchies, eliminating recursive CTEs in RLS policies.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Record Hierarchy Closures')
+export class MJRecordHierarchyClosureEntity extends BaseEntity<MJRecordHierarchyClosureEntityType> {
+    /**
+    * Loads the MJ: Record Hierarchy Closures record from the database
+    * @param ID: string - primary key value to load the MJ: Record Hierarchy Closures record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRecordHierarchyClosureEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Record Hierarchy Closures - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJRecordHierarchyClosureEntity
+    * @throws {Error} - Save is not allowed for MJ: Record Hierarchy Closures, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
+    */
+    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
+        throw new Error('Save is not allowed for MJ: Record Hierarchy Closures, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
+    }
+
+    /**
+    * MJ: Record Hierarchy Closures - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJRecordHierarchyClosureEntity
+    * @throws {Error} - Delete is not allowed for MJ: Record Hierarchy Closures, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Record Hierarchy Closures, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: EntityID
+    * * Display Name: Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    */
+    get EntityID(): string {
+        return this.Get('EntityID');
+    }
+    set EntityID(value: string) {
+        this.Set('EntityID', value);
+    }
+
+    /**
+    * * Field Name: AncestorUUID
+    * * Display Name: Ancestor UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: UUID primary key of the ancestor record when the entity uses a single-column UUID key; NULL for non-UUID keys.
+    */
+    get AncestorUUID(): string | null {
+        return this.Get('AncestorUUID');
+    }
+    set AncestorUUID(value: string | null) {
+        this.Set('AncestorUUID', value);
+    }
+
+    /**
+    * * Field Name: DescendantUUID
+    * * Display Name: Descendant UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: UUID primary key of the descendant record when the entity uses a single-column UUID key; NULL for non-UUID keys.
+    */
+    get DescendantUUID(): string | null {
+        return this.Get('DescendantUUID');
+    }
+    set DescendantUUID(value: string | null) {
+        this.Set('DescendantUUID', value);
+    }
+
+    /**
+    * * Field Name: AncestorKey
+    * * Display Name: Ancestor Key
+    * * SQL Data Type: nvarchar(350)
+    * * Description: Canonical normalized key string (lowercase UUID or deterministic sha256 composite surrogate) identifying the ancestor node.
+    */
+    get AncestorKey(): string {
+        return this.Get('AncestorKey');
+    }
+    set AncestorKey(value: string) {
+        this.Set('AncestorKey', value);
+    }
+
+    /**
+    * * Field Name: DescendantKey
+    * * Display Name: Descendant Key
+    * * SQL Data Type: nvarchar(350)
+    * * Description: Canonical normalized key string (lowercase UUID or deterministic sha256 composite surrogate) identifying the descendant node.
+    */
+    get DescendantKey(): string {
+        return this.Get('DescendantKey');
+    }
+    set DescendantKey(value: string) {
+        this.Set('DescendantKey', value);
+    }
+
+    /**
+    * * Field Name: Depth
+    * * Display Name: Depth
+    * * SQL Data Type: int
+    * * Description: Edge distance between Ancestor and Descendant (0 for self-rows, 1..32 for strict ancestor edges).
+    */
+    get Depth(): number {
+        return this.Get('Depth');
+    }
+    set Depth(value: number) {
+        this.Set('Depth', value);
+    }
+
+    /**
+    * * Field Name: InheritanceScope
+    * * Display Name: Inheritance Scope
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Default
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Containment
+    *   * Default
+    *   * Membership
+    *   * Reporting
+    * * Description: Semantic closure partition isolating Reporting, Membership, Containment, and Default trees on the same entity.
+    */
+    get InheritanceScope(): 'Containment' | 'Default' | 'Membership' | 'Reporting' {
+        return this.Get('InheritanceScope');
+    }
+    set InheritanceScope(value: 'Containment' | 'Default' | 'Membership' | 'Reporting') {
+        this.Set('InheritanceScope', value);
+    }
+
+    /**
+    * * Field Name: Entity
+    * * Display Name: Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Entity(): string | null {
+        return this.Get('Entity');
     }
 }
 
@@ -138297,6 +140682,171 @@ export class MJUserApplicationEntity extends BaseEntity<MJUserApplicationEntityT
 
 
 /**
+ * MJ: User Connected Account Bindings - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserConnectedAccountBinding
+ * * Base View: vwUserConnectedAccountBindings
+ * * @description Polymorphic per-user bindings granting specific AI Agents, Applications, or other MJ records scoped access to a user's connected account. Protected by owner-only Native DB RLS.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Connected Account Bindings')
+export class MJUserConnectedAccountBindingEntity extends BaseEntity<MJUserConnectedAccountBindingEntityType> {
+    /**
+    * Loads the MJ: User Connected Account Bindings record from the database
+    * @param ID: string - primary key value to load the MJ: User Connected Account Bindings record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserConnectedAccountBindingEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: UserConnectedAccountID
+    * * Display Name: User Connected Account ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+    * * Description: Connected account being bound (ON DELETE CASCADE when the connected account is deleted).
+    */
+    get UserConnectedAccountID(): string {
+        return this.Get('UserConnectedAccountID');
+    }
+    set UserConnectedAccountID(value: string) {
+        this.Set('UserConnectedAccountID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Denormalized owner UserID matching the parent UserConnectedAccount for owner-only Native DB RLS.
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: TargetEntityID
+    * * Display Name: Target Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Polymorphic target entity ID (for example MJ: AI Agents or MJ: Applications) that this binding applies to.
+    */
+    get TargetEntityID(): string {
+        return this.Get('TargetEntityID');
+    }
+    set TargetEntityID(value: string) {
+        this.Set('TargetEntityID', value);
+    }
+
+    /**
+    * * Field Name: TargetRecordID
+    * * Display Name: Target Record ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Primary key of the target record in TargetEntityID granted access to the connected account.
+    */
+    get TargetRecordID(): string {
+        return this.Get('TargetRecordID');
+    }
+    set TargetRecordID(value: string) {
+        this.Set('TargetRecordID', value);
+    }
+
+    /**
+    * * Field Name: IsEnabled
+    * * Display Name: Is Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this binding is currently active and permits the target record to use the connected account.
+    */
+    get IsEnabled(): boolean {
+        return this.Get('IsEnabled');
+    }
+    set IsEnabled(value: boolean) {
+        this.Set('IsEnabled', value);
+    }
+
+    /**
+    * * Field Name: AllowedScopesJSON
+    * * Display Name: Allowed Scopes JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON array of scope strings narrowing the granted scopes that the target record may exercise on this connected account.
+    */
+    get AllowedScopesJSON(): string | null {
+        return this.Get('AllowedScopesJSON');
+    }
+    set AllowedScopesJSON(value: string | null) {
+        this.Set('AllowedScopesJSON', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+
+    /**
+    * * Field Name: TargetEntity
+    * * Display Name: Target Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get TargetEntity(): string | null {
+        return this.Get('TargetEntity');
+    }
+}
+
+
+/**
  * MJ: User Connected Account Tokens - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: UserConnectedAccountToken
@@ -138324,30 +140874,6 @@ export class MJUserConnectedAccountTokenEntity extends BaseEntity<MJUserConnecte
         const compositeKey: CompositeKey = new CompositeKey();
         compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
         return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
-    }
-
-    /**
-    * MJ: User Connected Account Tokens - AllowCreateAPI and AllowUpdateAPI are both set to 0 in the database.  Save is not allowed, so this method is generated to override the base class method and throw an error. To enable save for this entity, set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
-    * @public
-    * @method
-    * @override
-    * @memberof MJUserConnectedAccountTokenEntity
-    * @throws {Error} - Save is not allowed for MJ: User Connected Account Tokens, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.
-    */
-    public override async Save(options?: EntitySaveOptions) : Promise<boolean> {
-        throw new Error('Save is not allowed for MJ: User Connected Account Tokens, to enable it set AllowCreateAPI and/or AllowUpdateAPI to 1 in the database.');
-    }
-
-    /**
-    * MJ: User Connected Account Tokens - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
-    * @public
-    * @method
-    * @override
-    * @memberof MJUserConnectedAccountTokenEntity
-    * @throws {Error} - Delete is not allowed for MJ: User Connected Account Tokens, to enable it set AllowDeleteAPI to 1 in the database.
-    */
-    public override async Delete(): Promise<boolean> {
-        throw new Error('Delete is not allowed for MJ: User Connected Account Tokens, to enable it set AllowDeleteAPI to 1 in the database.');
     }
 
     /**
@@ -138454,11 +140980,292 @@ export class MJUserConnectedAccountTokenEntity extends BaseEntity<MJUserConnecte
 
 
 /**
+ * MJ: User Connected Account Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserConnectedAccountType
+ * * Base View: vwUserConnectedAccountTypes
+ * * @description Metadata-driven registry of supported external connected account types (OAuth2 PKCE, OAuth2, API Key, Personal Access Token) governing org enablement, auth flow configuration, and multi-account support.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Connected Account Types')
+export class MJUserConnectedAccountTypeEntity extends BaseEntity<MJUserConnectedAccountTypeEntityType> {
+    /**
+    * Loads the MJ: User Connected Account Types record from the database
+    * @param ID: string - primary key value to load the MJ: User Connected Account Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserConnectedAccountTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Human-readable display name of the connected account type (for example Microsoft 365, Google, Slack, Zoom).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Code
+    * * Display Name: Code
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Unique URL-safe code used in OAuth routes and lookups (for example microsoft365, google, slack, zoom).
+    */
+    get Code(): string {
+        return this.Get('Code');
+    }
+    set Code(value: string) {
+        this.Set('Code', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CRM
+    *   * Communication
+    *   * Developer Tools
+    *   * Meetings
+    *   * Other
+    *   * Productivity
+    *   * Project Management
+    * * Description: Logical grouping category shown in the Connected Accounts UI (Productivity, Communication, Meetings, CRM, Developer Tools, Project Management, or Other).
+    */
+    get Category(): 'CRM' | 'Communication' | 'Developer Tools' | 'Meetings' | 'Other' | 'Productivity' | 'Project Management' {
+        return this.Get('Category');
+    }
+    set Category(value: 'CRM' | 'Communication' | 'Developer Tools' | 'Meetings' | 'Other' | 'Productivity' | 'Project Management') {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Plain-English description of what connecting this account type enables for the user.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: IconClass
+    * * Display Name: Icon Class
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Font Awesome icon class displayed on connected account cards.
+    */
+    get IconClass(): string | null {
+        return this.Get('IconClass');
+    }
+    set IconClass(value: string | null) {
+        this.Set('IconClass', value);
+    }
+
+    /**
+    * * Field Name: LogoURL
+    * * Display Name: Logo URL
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional brand logo image URL for this connected account type.
+    */
+    get LogoURL(): string | null {
+        return this.Get('LogoURL');
+    }
+    set LogoURL(value: string | null) {
+        this.Set('LogoURL', value);
+    }
+
+    /**
+    * * Field Name: AuthFlow
+    * * Display Name: Auth Flow
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: OAuth2 PKCE
+    * * Value List Type: List
+    * * Possible Values 
+    *   * API Key
+    *   * OAuth2
+    *   * OAuth2 PKCE
+    *   * Personal Access Token
+    * * Description: Authentication mechanism used when a user connects an account of this type (OAuth2 PKCE, OAuth2, API Key, or Personal Access Token).
+    */
+    get AuthFlow(): 'API Key' | 'OAuth2' | 'OAuth2 PKCE' | 'Personal Access Token' {
+        return this.Get('AuthFlow');
+    }
+    set AuthFlow(value: 'API Key' | 'OAuth2' | 'OAuth2 PKCE' | 'Personal Access Token') {
+        this.Set('AuthFlow', value);
+    }
+
+    /**
+    * * Field Name: OAuthConfigJSON
+    * * Display Name: O Auth Config JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON configuration defining OAuth endpoints, default scopes, extra authorize parameters, token auth method, and profile field mappings.
+    */
+    get OAuthConfigJSON(): string | null {
+        return this.Get('OAuthConfigJSON');
+    }
+    set OAuthConfigJSON(value: string | null) {
+        this.Set('OAuthConfigJSON', value);
+    }
+
+    /**
+    * * Field Name: FieldSchemaJSON
+    * * Display Name: Field Schema JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON field schema describing user-supplied secret/identity form inputs for API Key and Personal Access Token account types.
+    */
+    get FieldSchemaJSON(): string | null {
+        return this.Get('FieldSchemaJSON');
+    }
+    set FieldSchemaJSON(value: string | null) {
+        this.Set('FieldSchemaJSON', value);
+    }
+
+    /**
+    * * Field Name: OrgAppCredentialID
+    * * Display Name: Org App Credential ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Optional MJ: Credentials record supplying the organization-level OAuth client ID, client secret, and tenant ID for this account type.
+    */
+    get OrgAppCredentialID(): string | null {
+        return this.Get('OrgAppCredentialID');
+    }
+    set OrgAppCredentialID(value: string | null) {
+        this.Set('OrgAppCredentialID', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional ClassFactory driver key for custom connection verification or token refresh logic.
+    */
+    get DriverClass(): string | null {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string | null) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: IsEnabledForOrg
+    * * Display Name: Is Enabled For Org
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Administrator toggle controlling whether users in this organization may connect accounts of this type (defaults to 0 / disabled).
+    */
+    get IsEnabledForOrg(): boolean {
+        return this.Get('IsEnabledForOrg');
+    }
+    set IsEnabledForOrg(value: boolean) {
+        this.Set('IsEnabledForOrg', value);
+    }
+
+    /**
+    * * Field Name: AllowMultiplePerUser
+    * * Display Name: Allow Multiple Per User
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether a single user may connect multiple distinct external accounts of this type simultaneously.
+    */
+    get AllowMultiplePerUser(): boolean {
+        return this.Get('AllowMultiplePerUser');
+    }
+    set AllowMultiplePerUser(value: boolean) {
+        this.Set('AllowMultiplePerUser', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+    *   * Disabled
+    * * Description: Lifecycle status of this connected account type (Active, Deprecated, or Disabled).
+    */
+    get Status(): 'Active' | 'Deprecated' | 'Disabled' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Deprecated' | 'Disabled') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: OrgAppCredential
+    * * Display Name: Org App Credential
+    * * SQL Data Type: nvarchar(200)
+    */
+    get OrgAppCredential(): string | null {
+        return this.Get('OrgAppCredential');
+    }
+}
+
+
+/**
  * MJ: User Connected Accounts - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: UserConnectedAccount
  * * Base View: vwUserConnectedAccounts
- * * @description Per-user connected external account metadata (one connection per user and provider: Microsoft 365, Google, Slack, Zoom). Protected by owner-only Native DB RLS; secret OAuth tokens live strictly in UserConnectedAccountToken with zero API read grants.
+ * * @description Per-user connected external account metadata typed via UserConnectedAccountType. Protected by owner-only Native DB RLS; secret OAuth tokens and API keys live strictly in UserConnectedAccountToken with zero API read grants.
  * * Primary Key: ID
  * @extends {BaseEntity}
  * @class
@@ -138508,25 +141315,6 @@ export class MJUserConnectedAccountEntity extends BaseEntity<MJUserConnectedAcco
     }
     set UserID(value: string) {
         this.Set('UserID', value);
-    }
-
-    /**
-    * * Field Name: Provider
-    * * Display Name: Provider
-    * * SQL Data Type: nvarchar(50)
-    * * Value List Type: List
-    * * Possible Values 
-    *   * Google
-    *   * Microsoft 365
-    *   * Slack
-    *   * Zoom
-    * * Description: External identity and collaboration provider (Microsoft 365, Google, Slack, or Zoom).
-    */
-    get Provider(): 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom' {
-        return this.Get('Provider');
-    }
-    set Provider(value: 'Google' | 'Microsoft 365' | 'Slack' | 'Zoom') {
-        this.Set('Provider', value);
     }
 
     /**
@@ -138702,12 +141490,48 @@ export class MJUserConnectedAccountEntity extends BaseEntity<MJUserConnectedAcco
     }
 
     /**
+    * * Field Name: TypeID
+    * * Display Name: Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Connected Account Types (vwUserConnectedAccountTypes.ID)
+    * * Description: Connected account type defining the external service and authentication flow for this connection.
+    */
+    get TypeID(): string {
+        return this.Get('TypeID');
+    }
+    set TypeID(value: string) {
+        this.Set('TypeID', value);
+    }
+
+    /**
+    * * Field Name: Label
+    * * Display Name: Label
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional user-friendly label distinguishing multiple connected accounts of the same type (for example Work Gmail vs Personal Gmail).
+    */
+    get Label(): string | null {
+        return this.Get('Label');
+    }
+    set Label(value: string | null) {
+        this.Set('Label', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
     */
     get User(): string | null {
         return this.Get('User');
+    }
+
+    /**
+    * * Field Name: Type
+    * * Display Name: Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Type(): string | null {
+        return this.Get('Type');
     }
 }
 
@@ -142708,6 +145532,46 @@ export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurf
     }
 
     /**
+    * * Field Name: AdminOptedInByUserID
+    * * Display Name: Admin Opted In By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: Server-managed FK to the organization administrator (User.Type = Owner) who enabled this work surface for the user during an enterprise rollout (R1); NULL when self-enabled or disabled.
+    */
+    get AdminOptedInByUserID(): string | null {
+        return this.Get('AdminOptedInByUserID');
+    }
+    set AdminOptedInByUserID(value: string | null) {
+        this.Set('AdminOptedInByUserID', value);
+    }
+
+    /**
+    * * Field Name: AdminOptedInAt
+    * * Display Name: Admin Opted In At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Server-managed UTC timestamp when an organization administrator enabled this work surface for the user (R1); displayed in the user-facing notice.
+    */
+    get AdminOptedInAt(): Date | null {
+        return this.Get('AdminOptedInAt');
+    }
+    set AdminOptedInAt(value: Date | null) {
+        this.Set('AdminOptedInAt', value);
+    }
+
+    /**
+    * * Field Name: UserOptedOutAt
+    * * Display Name: User Opted Out At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Server-managed UTC timestamp stamped when the owning user explicitly switches this work surface off (R1 sticky opt-out). While non-NULL, administrators cannot re-enable this surface; cleared only when the user re-enables it themselves.
+    */
+    get UserOptedOutAt(): Date | null {
+        return this.Get('UserOptedOutAt');
+    }
+    set UserOptedOutAt(value: Date | null) {
+        this.Set('UserOptedOutAt', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User
     * * SQL Data Type: nvarchar(100)
@@ -142723,6 +145587,15 @@ export class MJUserWorkSurfacePreferenceEntity extends BaseEntity<MJUserWorkSurf
     */
     get WorkSurfaceType(): string | null {
         return this.Get('WorkSurfaceType');
+    }
+
+    /**
+    * * Field Name: AdminOptedInByUser
+    * * Display Name: Admin Opted In By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get AdminOptedInByUser(): string | null {
+        return this.Get('AdminOptedInByUser');
     }
 }
 

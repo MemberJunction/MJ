@@ -1,6 +1,8 @@
 import { EntityInfo, type DatabasePlatform } from '@memberjunction/core';
 import {
     BuildRLSAllowedExpression,
+    BuildRLSFilteredRoleBranches,
+    BuildRLSViewWrapperOuterColumnMap,
     ComputeRLSEntityRuleHash,
     DEFAULT_RLS_BYPASS_ROLE,
     FormatRLSOperationRoleSummary,
@@ -14,8 +16,122 @@ import {
     type RLSEnforcementDDLOptions,
     type RLSEnforcementDriverCapabilities,
     type RLSEntityEnforcementRules,
+    type RLSOperationEnforcementRule,
     type RLSOperationType,
 } from '@memberjunction/generic-database-provider';
+
+/**
+ * ACL substrate tables and security_invoker views revoked from PUBLIC / cdp_* roles so
+ * direct DB connections cannot enumerate grants or closures. Any PostgreSQL RLS policy
+ * referencing them MUST evaluate through a SECURITY DEFINER helper owned by `bypassRole`.
+ */
+const PROTECTED_ACL_SUBSTRATE_OBJECTS = new Set<string>([
+    'recordaccessgrant',
+    'recordhierarchyclosure',
+    'principalgroupmember',
+    'usereffectiveprincipal',
+    'vwusereffectiveprincipals',
+    'vwuserheldauthorizations',
+]);
+
+const PROTECTED_ACL_SUBSTRATE_CANONICAL_NAMES: Readonly<Record<string, string>> = Object.freeze({
+    recordaccessgrant: 'RecordAccessGrant',
+    recordhierarchyclosure: 'RecordHierarchyClosure',
+    principalgroupmember: 'PrincipalGroupMember',
+    usereffectiveprincipal: 'UserEffectivePrincipal',
+    vwusereffectiveprincipals: 'vwUserEffectivePrincipals',
+    vwuserheldauthorizations: 'vwUserHeldAuthorizations',
+});
+
+const PROTECTED_ACL_SUBSTRATE_REGEX =
+    /\b(RecordAccessGrant|RecordHierarchyClosure|PrincipalGroupMember|UserEffectivePrincipal|vwUserEffectivePrincipals|vwUserHeldAuthorizations)\b/gi;
+
+function opRuleRequiresSecurityDefinerHelper(opRule: RLSOperationEnforcementRule): boolean {
+    if (opRule.RequiresSelfReferenceHelper) {
+        return true;
+    }
+    for (const clause of opRule.FilteredRoles) {
+        if (
+            clause.Classification.ReferencedObjects.some((obj) =>
+                PROTECTED_ACL_SUBSTRATE_OBJECTS.has(obj.Name.trim().toLowerCase())
+            )
+        ) {
+            return true;
+        }
+        PROTECTED_ACL_SUBSTRATE_REGEX.lastIndex = 0;
+        if (
+            PROTECTED_ACL_SUBSTRATE_REGEX.test(clause.RewrittenFilterSQL) ||
+            PROTECTED_ACL_SUBSTRATE_REGEX.test(clause.RawFilterText)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function collectHelperBypassGrantObjects(
+    rules: RLSEntityEnforcementRules,
+    opRule: RLSOperationEnforcementRule
+): { schemas: string[]; objects: Array<{ Schema: string; Name: string }> } {
+    const schemas = new Set<string>([rules.SchemaName]);
+    const objects = new Map<string, { Schema: string; Name: string }>();
+    const addObj = (schemaName: string, objName: string): void => {
+        const sch = schemaName.trim() || rules.SchemaName;
+        const name = objName.trim();
+        if (!name) {
+            return;
+        }
+        schemas.add(sch);
+        objects.set(`${sch.toLowerCase()}.${name.toLowerCase()}`, { Schema: sch, Name: name });
+    };
+
+    if (opRule.RequiresSelfReferenceHelper) {
+        addObj(rules.SchemaName, rules.BaseTable);
+    }
+    for (const parentKey of rules.RequiredParentJoins) {
+        const dotIdx = parentKey.indexOf('.');
+        if (dotIdx > 0) {
+            addObj(parentKey.slice(0, dotIdx), parentKey.slice(dotIdx + 1));
+        } else {
+            addObj(rules.SchemaName, parentKey);
+        }
+    }
+    for (const clause of opRule.FilteredRoles) {
+        for (const obj of clause.Classification.ReferencedObjects) {
+            addObj(obj.Schema?.trim() || rules.SchemaName, obj.Name);
+        }
+        for (const sourceSql of [clause.RewrittenFilterSQL, clause.RawFilterText]) {
+            PROTECTED_ACL_SUBSTRATE_REGEX.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = PROTECTED_ACL_SUBSTRATE_REGEX.exec(sourceSql)) !== null) {
+                const canonical = PROTECTED_ACL_SUBSTRATE_CANONICAL_NAMES[match[1].toLowerCase()] ?? match[1];
+                addObj(rules.SchemaName, canonical);
+            }
+        }
+    }
+
+    // security_invoker = true views read their underlying tables under current_user (`bypassRole`):
+    if (
+        objects.has(`${rules.SchemaName.toLowerCase()}.vwusereffectiveprincipals`) ||
+        Array.from(objects.values()).some((o) => o.Name.toLowerCase() === 'vwusereffectiveprincipals')
+    ) {
+        for (const underlying of ['User', 'UserRole', 'Employee', 'RecordHierarchyClosure', 'PrincipalGroupMember']) {
+            addObj(rules.SchemaName, underlying);
+        }
+    }
+    if (Array.from(objects.values()).some((o) => o.Name.toLowerCase() === 'vwuserheldauthorizations')) {
+        for (const underlying of ['Authorization', 'AuthorizationRole', 'UserRole', 'User']) {
+            addObj(rules.SchemaName, underlying);
+        }
+    }
+
+    return {
+        schemas: [...schemas].sort((a, b) => a.localeCompare(b)),
+        objects: [...objects.values()].sort((a, b) =>
+            `${a.Schema}.${a.Name}`.localeCompare(`${b.Schema}.${b.Name}`)
+        ),
+    };
+}
 
 const POSTGRESQL_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.freeze({
     SupportsNativeBaseTableRLS: true,
@@ -24,6 +140,18 @@ const POSTGRESQL_RLS_CAPABILITIES: RLSEnforcementDriverCapabilities = Object.fre
     SupportsBypassRole: true,
     SupportsSecurityInvokerViews: true,
 });
+
+/** Conversation-linked child tables whose SECURITY INVOKER ownership triggers invoke fn_mj_rls_is_conversation_soft_deleted. */
+const CONVERSATION_CHILD_TRIGGER_TABLES = new Set<string>([
+    'ConversationDetail',
+    'ConversationBranch',
+    'ConversationArtifact',
+    'ConversationDetailAttachment',
+    'ConversationDetailArtifact',
+    'ConversationDetailRating',
+    'AIAgentRun',
+    'AgentChannelParticipant',
+]);
 
 const POSTGRESQL_RLS_PRIMITIVES: RLSDialectPrimitives = Object.freeze<RLSDialectPrimitives>({
     Platform: 'postgresql',
@@ -135,7 +263,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
             const roleSummary = FormatRLSOperationRoleSummary(opRule);
             let policyExpr: string;
 
-            if (opRule.RequiresSelfReferenceHelper) {
+            if (opRuleRequiresSecurityDefinerHelper(opRule)) {
                 const helperCols = resolveHelperColumns(entity, rules);
                 const fnName = `fn_rls_${sanitizePGIdent(rules.BaseTable)}_${spec.PolicySuffix}_check`;
                 const fnQ = `${schemaQ}.${quotePGIdent(fnName)}`;
@@ -146,56 +274,51 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 for (const col of helperCols) {
                     outerColMap[col.toLowerCase()] = `p_${sanitizePGIdent(col)}`;
                 }
-                // S1: The helper runs SECURITY DEFINER and is transferred to `bypassRole` (e.g.
-                // `mj_rls_bypass`, which does NOT require superuser or BYPASSRLS). Inside the
-                // helper, `current_user` becomes `bypassRole`, so any inner read against the
-                // Emit a single LANGUAGE sql STABLE SECURITY DEFINER function rather than PL/pgSQL:
-                // PostgreSQL caches the SQL function's plan once per statement without PL/pgSQL SPI
-                // re-planning overhead (W4 benchmark: 12ms vs 685ms on owner pagination, 6.6ms vs 198ms
-                // on openConversation).
-                const helperAllowed = BuildRLSAllowedExpression(POSTGRESQL_RLS_PRIMITIVES, {
-                    Entity: entity,
-                    Rules: rules,
-                    OperationRule: opRule,
-                    BypassRoleName: null,
-                    OuterColumnMap: outerColMap,
-                    PreserveViews: false,
-                    InlineParentJoins: true,
-                });
+                // S1 + Slice 4: The helper runs SECURITY DEFINER and is transferred to `bypassRole`
+                // (`mj_rls_bypass`, non-superuser). Inside the helper, `current_user` becomes `bypassRole`,
+                // so BOTH self-referencing RLS subqueries (preventing infinite recursion under FORCE RLS) AND
+                // lookups against locked-down ACL substrate objects (`RecordAccessGrant`, `RecordHierarchyClosure`,
+                // `PrincipalGroupMember`, `UserEffectivePrincipal`, `vwUserEffectivePrincipals`,
+                // `vwUserHeldAuthorizations` — all revoked from `cdp_*` / `PUBLIC`) evaluate safely for `cdp_UI` callers!
+                // Emit a LANGUAGE plpgsql STABLE SECURITY DEFINER function with an explicit IF-ladder so:
+                // 1. PostgreSQL's SPI plan cache retains compiled plans across statements for the session
+                //    (eliminating 7-13 ms / thousands-of-catalog-buffer per-statement re-planning on
+                //    polymorphic RecordGrant predicates).
+                // 2. Role branches, cheap scalar owner checks, and nullable column guards short-circuit
+                //    imperatively BEFORE PostgreSQL ever evaluates downstream subquery InitPlans.
+                const plpgsqlBody = buildPGPlpgsqlHelperBody(entity, rules, opRule, outerColMap);
                 const paramTypes = helperCols.map(col => resolvePGColumnType(entity, col, options)).join(', ');
                 statements.push(
                     [
                         `CREATE OR REPLACE FUNCTION ${fnQ}(${paramDecls.join(', ')})`,
                         `RETURNS boolean`,
-                        `LANGUAGE sql`,
+                        `LANGUAGE plpgsql`,
                         `STABLE`,
                         `SECURITY DEFINER`,
                         `SET search_path = pg_catalog, ${schemaQ}, pg_temp`,
                         `AS $mj_rls_fn$`,
                         `    -- ${RLS_RULE_HASH_MARKER_PREFIX} ${ruleHash}`,
                         `    -- Entity: ${safeEntityName} | Operation: ${spec.Op} | ${roleSummary}`,
-                        `    SELECT`,
-                        IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(helperAllowed), 4) + `;`,
+                        plpgsqlBody,
                         `$mj_rls_fn$;`,
                     ].join('\n')
                 );
-                const referencedSchemas = new Set<string>([rules.SchemaName]);
-                for (const clause of opRule.FilteredRoles) {
-                    for (const obj of clause.Classification.ReferencedObjects) {
-                        if (obj.Schema && obj.Schema.trim().length > 0) {
-                            referencedSchemas.add(obj.Schema.trim());
-                        }
-                    }
-                }
-                const grantLines = [...referencedSchemas]
-                    .sort((a, b) => a.localeCompare(b))
-                    .flatMap(sch => {
+                const bypassRoleQ = quotePGIdent(bypassRoleRaw);
+                const { schemas: grantSchemas, objects: grantObjects } = collectHelperBypassGrantObjects(rules, opRule);
+                const grantLines = [
+                    ...grantSchemas.map((sch) => {
                         const schQ = quotePGIdent(sch);
+                        return `        EXECUTE 'GRANT USAGE ON SCHEMA ${escapePGString(schQ)} TO ${escapePGString(bypassRoleQ)}';`;
+                    }),
+                    ...grantObjects.flatMap((obj) => {
+                        const objQ = `${quotePGIdent(obj.Schema)}.${quotePGIdent(obj.Name)}`;
                         return [
-                            `        EXECUTE 'GRANT USAGE ON SCHEMA ${escapePGString(schQ)} TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
-                            `        EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA ${escapePGString(schQ)} TO ${escapePGString(quotePGIdent(bypassRoleRaw))}';`,
+                            `        IF to_regclass('${escapePGString(objQ)}') IS NOT NULL THEN`,
+                            `            EXECUTE 'GRANT SELECT ON ${escapePGString(objQ)} TO ${escapePGString(bypassRoleQ)}';`,
+                            `        END IF;`,
                         ];
-                    });
+                    }),
+                ];
                 statements.push(
                     `REVOKE ALL ON FUNCTION ${fnQ}(${paramTypes}) FROM PUBLIC;`
                 );
@@ -215,7 +338,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         `    FOR v_grantee IN`,
                         `        SELECT r.rolname`,
                         `        FROM pg_catalog.pg_roles r`,
-                        `        WHERE r.rolname NOT LIKE 'pg_%'`,
+                        `        WHERE r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'`,
                         `          AND (`,
                         `              has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'SELECT')`,
                         `              OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'INSERT')`,
@@ -289,6 +412,35 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
             statements.push(buildPGDependentViewSecurityInvokerBlock(rules.SchemaName, rules.BaseTable));
         }
 
+        // Ensure distinct native-RLS service logins and cdp_* roles writing Conversation child tables
+        // hold EXECUTE on fn_mj_rls_is_conversation_soft_deleted (PUBLIC is revoked, triggers are SECURITY INVOKER).
+        if (CONVERSATION_CHILD_TRIGGER_TABLES.has(rules.BaseTable) && (targetOps.has('Create') || targetOps.has('Update'))) {
+            const softDelFnQ = `${schemaQ}."fn_mj_rls_is_conversation_soft_deleted"`;
+            statements.push(
+                [
+                    `DO $mj_rls_softdel_acl$`,
+                    `DECLARE`,
+                    `    v_grantee RECORD;`,
+                    `BEGIN`,
+                    `    IF to_regprocedure('${escapePGString(softDelFnQ)}(uuid)') IS NOT NULL THEN`,
+                    `        FOR v_grantee IN`,
+                    `            SELECT r.rolname`,
+                    `            FROM pg_catalog.pg_roles r`,
+                    `            WHERE r.rolname NOT LIKE 'pg\\_%' ESCAPE '\\'`,
+                    `              AND (`,
+                    `                  r.rolname IN ('cdp_UI', 'cdp_Developer', 'cdp_Integration')`,
+                    `                  OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'INSERT')`,
+                    `                  OR has_table_privilege(r.oid, '${escapePGString(qualifiedTable)}', 'UPDATE')`,
+                    `              )`,
+                    `        LOOP`,
+                    `            EXECUTE format('GRANT EXECUTE ON FUNCTION ${escapePGString(softDelFnQ)}(uuid) TO %I', v_grantee.rolname);`,
+                    `        END LOOP;`,
+                    `    END IF;`,
+                    `END $mj_rls_softdel_acl$;`,
+                ].join('\n')
+            );
+        }
+
         return statements.join('\n\n');
     }
 
@@ -307,11 +459,14 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
             ? options.BaseViewSelectSQL.trim()
             : `SELECT * FROM ${qualifiedTable}`;
 
+        const outerAlias = '__mj_rls_outer__';
+        const outerColMap = BuildRLSViewWrapperOuterColumnMap(rules.EntitySchema, outerAlias, quotePGIdent);
         const readAllowed = BuildRLSAllowedExpression(POSTGRESQL_RLS_PRIMITIVES, {
             Entity: entity,
             Rules: rules,
             OperationRule: rules.Operations.Read,
             BypassRoleName: bypassRole,
+            OuterColumnMap: outerColMap,
             PreserveViews: true,
         });
         const roleSummary = FormatRLSOperationRoleSummary(rules.Operations.Read);
@@ -334,7 +489,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 `-- Entity: ${safeEntityName} | Operation: Read (View Wrapper) | ${roleSummary}`,
                 `CREATE OR REPLACE VIEW ${publicViewQ} WITH (security_barrier = true) AS`,
                 `SELECT *`,
-                `FROM ${unfilteredViewQ}`,
+                `FROM ${unfilteredViewQ} AS ${quotePGIdent(outerAlias)}`,
                 `WHERE`,
                 IndentSQLBlock(POSTGRESQL_RLS_PRIMITIVES.RenderNullSafeAllow(readAllowed), 4) + `;`,
             ].join('\n'),
@@ -665,4 +820,336 @@ function buildPGIndexName(tableName: string, columns: readonly string[]): string
     // PostgreSQL NAMEDATALEN limit is 63 bytes: append an 8-char hash suffix when truncating
     // so two distinct long composite column lists never collide on the same 63-byte prefix.
     return raw.length <= 63 ? raw : `${raw.slice(0, 54)}_${fnv1aHex8(raw)}`;
+}
+
+function isSQLIdentChar(ch: string | undefined): boolean {
+    return ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
+}
+
+/**
+ * Advances past a SQL string literal, quoted identifier, dollar-quoted string, or comment
+ * starting at `sql[i]`. Returns the new index after the skipped token, or `-1` if `sql[i]`
+ * does not begin a quoted/comment token.
+ */
+function skipPGSQLNonCodeToken(sql: string, i: number): number {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === '-' && next === '-') {
+        const nl = sql.indexOf('\n', i + 2);
+        return nl === -1 ? sql.length : nl + 1;
+    }
+    if (ch === '/' && next === '*') {
+        const end = sql.indexOf('*/', i + 2);
+        return end === -1 ? sql.length : end + 2;
+    }
+    if (ch === "'") {
+        let j = i + 1;
+        while (j < sql.length) {
+            if (sql[j] === "'") {
+                if (sql[j + 1] === "'") {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j++;
+        }
+        return sql.length;
+    }
+    if (ch === '"') {
+        let j = i + 1;
+        while (j < sql.length) {
+            if (sql[j] === '"') {
+                if (sql[j + 1] === '"') {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j++;
+        }
+        return sql.length;
+    }
+    if (ch === '$') {
+        const match = /^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/.exec(sql.slice(i));
+        if (match) {
+            const tag = match[0];
+            const closeIdx = sql.indexOf(tag, i + tag.length);
+            return closeIdx === -1 ? sql.length : closeIdx + tag.length;
+        }
+    }
+    return -1;
+}
+
+/**
+ * Strips redundant outer balanced parentheses wrapping an entire SQL expression.
+ */
+function stripOuterBalancedParens(sql: string): string {
+    let current = sql.trim();
+    while (current.startsWith('(') && current.endsWith(')')) {
+        let depth = 0;
+        let wrapsEntire = true;
+        for (let i = 0; i < current.length; i++) {
+            const skipped = skipPGSQLNonCodeToken(current, i);
+            if (skipped !== -1) {
+                i = skipped - 1;
+                continue;
+            }
+            const ch = current[i];
+            if (ch === '(') {
+                depth++;
+            } else if (ch === ')') {
+                depth--;
+                if (depth === 0 && i < current.length - 1) {
+                    wrapsEntire = false;
+                    break;
+                }
+            }
+        }
+        if (!wrapsEntire || depth !== 0) {
+            break;
+        }
+        current = current.slice(1, -1).trim();
+    }
+    return current;
+}
+
+const SQL_BETWEEN_KEYWORD = 'BETWEEN';
+const SQL_SELECT_KEYWORD = 'SELECT';
+const PLPGSQL_INDENT_STEP = 4;
+
+/**
+ * Splits a SQL boolean expression on top-level (`depth === 0`) `OR` or `AND` keywords outside
+ * string literals, quoted identifiers, and comments. Respects `BETWEEN ... AND ...` when
+ * splitting on `AND`.
+ */
+function splitTopLevelPGSQLByKeyword(sql: string, keyword: 'OR' | 'AND'): string[] {
+    const trimmed = stripOuterBalancedParens(sql);
+    if (trimmed.length === 0) {
+        return [];
+    }
+    const kwLen = keyword.length;
+    const betweenLen = SQL_BETWEEN_KEYWORD.length;
+    const parts: string[] = [];
+    let depth = 0;
+    let pendingBetweenAnd = 0;
+    let partStart = 0;
+
+    for (let i = 0; i < trimmed.length; i++) {
+        const skipped = skipPGSQLNonCodeToken(trimmed, i);
+        if (skipped !== -1) {
+            i = skipped - 1;
+            continue;
+        }
+        const ch = trimmed[i];
+        if (ch === '(') {
+            depth++;
+            continue;
+        }
+        if (ch === ')') {
+            depth = Math.max(0, depth - 1);
+            continue;
+        }
+        if (depth !== 0) {
+            continue;
+        }
+        if (
+            keyword === 'AND' &&
+            !isSQLIdentChar(trimmed[i - 1]) &&
+            trimmed.slice(i, i + betweenLen).toUpperCase() === SQL_BETWEEN_KEYWORD &&
+            !isSQLIdentChar(trimmed[i + betweenLen])
+        ) {
+            pendingBetweenAnd++;
+            i += betweenLen - 1;
+            continue;
+        }
+        if (
+            !isSQLIdentChar(trimmed[i - 1]) &&
+            trimmed.slice(i, i + kwLen).toUpperCase() === keyword &&
+            !isSQLIdentChar(trimmed[i + kwLen])
+        ) {
+            if (keyword === 'AND' && pendingBetweenAnd > 0) {
+                pendingBetweenAnd--;
+                i += kwLen - 1;
+                continue;
+            }
+            const chunk = trimmed.slice(partStart, i).trim();
+            if (chunk.length > 0) {
+                parts.push(chunk);
+            }
+            partStart = i + kwLen;
+            i += kwLen - 1;
+        }
+    }
+
+    const tail = trimmed.slice(partStart).trim();
+    if (tail.length > 0) {
+        parts.push(tail);
+    }
+    return parts.length > 0 ? parts : [trimmed];
+}
+
+/**
+ * Returns true if `sql` contains a `SELECT` keyword outside string literals, identifiers, and comments.
+ */
+function containsPGSelectKeyword(sql: string): boolean {
+    const selectLen = SQL_SELECT_KEYWORD.length;
+    for (let i = 0; i < sql.length; i++) {
+        const skipped = skipPGSQLNonCodeToken(sql, i);
+        if (skipped !== -1) {
+            i = skipped - 1;
+            continue;
+        }
+        if (
+            !isSQLIdentChar(sql[i - 1]) &&
+            sql.slice(i, i + selectLen).toUpperCase() === SQL_SELECT_KEYWORD &&
+            !isSQLIdentChar(sql[i + selectLen])
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Renders one subquery-bearing disjunct inside a PL/pgSQL role block. If the disjunct is a
+ * top-level `AND` conjunction containing cheap scalar guard(s) (e.g. `p_anchortype IS NOT NULL`)
+ * ahead of subquery conjunct(s), emits nested `IF` statements so PostgreSQL never evaluates the
+ * subquery SPI plan when the scalar guard is false or NULL.
+ */
+function renderPGSubqueryDisjunctCheck(disjunctSql: string, indentSpaces: number): string {
+    const pad = ' '.repeat(indentSpaces);
+    const andParts = splitTopLevelPGSQLByKeyword(disjunctSql, 'AND');
+    if (andParts.length > 1) {
+        const scalarGuards = andParts.filter(p => !containsPGSelectKeyword(p));
+        const subqueryParts = andParts.filter(p => containsPGSelectKeyword(p));
+        if (scalarGuards.length > 0 && subqueryParts.length > 0) {
+            const guardExpr = scalarGuards.map(g => `(${g})`).join(' AND ');
+            const innerExpr = subqueryParts.map(s => `(${s})`).join('\nAND ');
+            return [
+                `${pad}IF COALESCE((${guardExpr}), FALSE) THEN`,
+                `${pad}    IF COALESCE((`,
+                IndentSQLBlock(innerExpr, indentSpaces + PLPGSQL_INDENT_STEP * 2),
+                `${pad}    ), FALSE) THEN`,
+                `${pad}        RETURN TRUE;`,
+                `${pad}    END IF;`,
+                `${pad}END IF;`,
+            ].join('\n');
+        }
+    }
+    return [
+        `${pad}IF COALESCE((`,
+        IndentSQLBlock(disjunctSql, indentSpaces + PLPGSQL_INDENT_STEP),
+        `${pad}), FALSE) THEN`,
+        `${pad}    RETURN TRUE;`,
+        `${pad}END IF;`,
+    ].join('\n');
+}
+
+/**
+ * Builds an imperative PL/pgSQL `DECLARE ... BEGIN ... END;` body for a PostgreSQL
+ * `SECURITY DEFINER` RLS helper function. Evaluates user presence, deny roles, exempt roles,
+ * each filtered role branch, cheap scalar disjuncts, and subquery disjuncts in an explicit
+ * short-circuit `IF`-ladder so PostgreSQL skips unheld role branches and subquery InitPlans
+ * on fast-path hits (exempt users, owners, unanchored rows).
+ */
+function buildPGPlpgsqlHelperBody(
+    entity: EntityInfo,
+    rules: RLSEntityEnforcementRules,
+    opRule: RLSOperationEnforcementRule,
+    outerColMap: Readonly<Record<string, string>>
+): string {
+    if (!opRule.HasAnyGrant) {
+        return ['BEGIN', '    RETURN FALSE;', 'END;'].join('\n');
+    }
+
+    const bodyLines: string[] = [
+        `DECLARE`,
+        `    v_role_ids text[];`,
+        `BEGIN`,
+        `    IF NULLIF(current_setting('mj.user_id', true), '') IS NULL THEN`,
+        `        RETURN FALSE;`,
+        `    END IF;`,
+        `    v_role_ids := string_to_array(LOWER(COALESCE(current_setting('mj.role_ids', true), '')), ',');`,
+    ];
+
+    if (opRule.DeniedRoleIDs.length > 0) {
+        const deniedNames = (
+            opRule.DeniedRoles && opRule.DeniedRoles.length > 0
+                ? opRule.DeniedRoles
+                : opRule.DeniedRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        const deniedArr = opRule.DeniedRoleIDs.map(id => `'${escapePGString(id.toLowerCase())}'`).join(', ');
+        bodyLines.push(
+            `    /* Denied Role(s): ${deniedNames.join(', ')} */`,
+            `    IF v_role_ids && ARRAY[${deniedArr}]::text[] THEN`,
+            `        RETURN FALSE;`,
+            `    END IF;`
+        );
+    }
+
+    if (opRule.ExemptRoleIDs.length > 0) {
+        const exemptNames = (
+            opRule.ExemptRoles && opRule.ExemptRoles.length > 0
+                ? opRule.ExemptRoles
+                : opRule.ExemptRoleIDs.map(id => ({ RoleID: id, RoleName: id }))
+        ).map(r => SanitizeSQLBlockComment(r.RoleName));
+        const exemptArr = opRule.ExemptRoleIDs.map(id => `'${escapePGString(id.toLowerCase())}'`).join(', ');
+        const exemptComment = exemptNames.length === 1
+            ? `/* Role: ${exemptNames[0]} (exempt — no filter) */`
+            : `/* Roles: ${exemptNames.join(', ')} (exempt — no filter) */`;
+        bodyLines.push(
+            `    ${exemptComment}`,
+            `    IF v_role_ids && ARRAY[${exemptArr}]::text[] THEN`,
+            `        RETURN TRUE;`,
+            `    END IF;`
+        );
+    }
+
+    const groupedBranches = BuildRLSFilteredRoleBranches(POSTGRESQL_RLS_PRIMITIVES, {
+        Entity: entity,
+        Rules: rules,
+        OperationRule: opRule,
+        BypassRoleName: null,
+        OuterColumnMap: outerColMap,
+        PreserveViews: false,
+        InlineParentJoins: true,
+    });
+
+    for (const group of groupedBranches) {
+        const commentLine =
+            group.RoleLabels.length === 1
+                ? `    /* Role: ${group.RoleLabels[0]} | Filter: ${group.FilterName} */`
+                : `    /* Roles: ${group.RoleLabels.join(', ')} | Filter: ${group.FilterName} */`;
+        const roleCondition =
+            group.RoleIDs.length === 1
+                ? `'${escapePGString(group.RoleIDs[0].toLowerCase())}' = ANY(v_role_ids)`
+                : `v_role_ids && ARRAY[${group.RoleIDs.map(id => `'${escapePGString(id.toLowerCase())}'`).join(', ')}]::text[]`;
+
+        bodyLines.push(commentLine, `    IF ${roleCondition} THEN`);
+
+        const disjuncts = splitTopLevelPGSQLByKeyword(group.FilterSQL, 'OR');
+        const scalarDisjuncts = disjuncts.filter(d => !containsPGSelectKeyword(d));
+        const subqueryDisjuncts = disjuncts.filter(d => containsPGSelectKeyword(d));
+
+        if (scalarDisjuncts.length > 0) {
+            const scalarExpr = scalarDisjuncts.map(d => `(${d})`).join('\nOR ');
+            bodyLines.push(
+                `        IF COALESCE((`,
+                IndentSQLBlock(scalarExpr, PLPGSQL_INDENT_STEP * 3),
+                `        ), FALSE) THEN`,
+                `            RETURN TRUE;`,
+                `        END IF;`
+            );
+        }
+
+        for (const sq of subqueryDisjuncts) {
+            bodyLines.push(renderPGSubqueryDisjunctCheck(sq, PLPGSQL_INDENT_STEP * 2));
+        }
+
+        bodyLines.push(`    END IF;`);
+    }
+
+    bodyLines.push(`    RETURN FALSE;`, `END;`);
+    return bodyLines.join('\n');
 }

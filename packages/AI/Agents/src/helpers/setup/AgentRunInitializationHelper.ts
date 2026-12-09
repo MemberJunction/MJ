@@ -35,11 +35,52 @@ import { AgentRunWatchdog } from '../../agent-run-watchdog';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
+import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 
 /**
  * Collaborator handling data preloading, run creation, checkpoint resume, config load & validation.
  */
 export class AgentRunInitializationHelper {
+    public InitializeArtifactToolWorkspace(ctx: AgentRunContext, params: ExecuteAgentParams): void {
+        const inputArtifacts = params.inputArtifacts;
+        const workspaceEnabled = !IsUntrustedExternalSenderRun(params);
+        ctx.ArtifactToolManager.Initialize(workspaceEnabled ? (inputArtifacts ?? []) : [], {
+            contextUser: params.contextUser,
+            provider: ctx.ProviderToUse,
+            getAgentRun: () => ctx.AgentRun,
+            agentName: params.agent?.Name ?? undefined,
+            workspaceEnabled,
+        });
+        if (!workspaceEnabled) {
+            ctx.Hooks.LogStatus(`[ArtifactTools] Workspace disabled for unverified external sender turn`, true, params);
+        } else if (inputArtifacts?.length) {
+            ctx.Hooks.LogStatus(
+                `[ArtifactTools] Initialized with ${inputArtifacts.length} artifact(s): ${inputArtifacts.map((a) => `${a.typeName}:"${a.name}"`).join(', ')}`,
+                true,
+                params
+            );
+        } else {
+            ctx.Hooks.LogStatus(`[ArtifactTools] Workspace enabled with 0 initial input artifacts`, true, params);
+        }
+    }
+
+    public SyncTaintAndArtifactTrustState(ctx: AgentRunContext, params: ExecuteAgentParams): void {
+        ctx.TaintedSources =
+            params.resumeCheckpointRunId && ctx.TaintedSources.length > 0 ? [...ctx.TaintedSources] : [];
+        ctx.ActionSpilloverManager.Clear();
+        ctx.Hooks.SeedTaintFromSecurityEnvelope(params);
+        ctx.Hooks.SeedTaintFromParentRun(params);
+        if (IsUntrustedExternalSenderRun(params) && ctx.ArtifactToolManager.IsWorkspaceEnabled()) {
+            ctx.ArtifactToolManager.Initialize([], {
+                contextUser: params.contextUser,
+                provider: ctx.ProviderToUse,
+                getAgentRun: () => ctx.AgentRun,
+                agentName: params.agent?.Name ?? undefined,
+                workspaceEnabled: false,
+            });
+        }
+    }
+
     public async PreloadAgentData(ctx: AgentRunContext, params: ExecuteAgentParams): Promise<void> {
         if (params.disableDataPreloading === true) {
             ctx.Hooks.LogStatus(`⏭️  Data preloading disabled for agent '${params.agent.Name}'`, true, params);
@@ -607,6 +648,9 @@ export class AgentRunInitializationHelper {
         ctx.ScratchpadManager.Clear();
         ctx.ScratchpadManager.SetNotes(restored.RestoredScratchpad.notes);
         ctx.ScratchpadManager.UpsertTasks(restored.RestoredScratchpad.tasks);
+        if (restored.RestoredScratchpad.data) {
+            ctx.ScratchpadManager.ReplaceData(restored.RestoredScratchpad.data);
+        }
 
         if (restored.ResetProgressDetectorWindow) {
             ctx.ProgressDetector.Reset();
@@ -615,6 +659,18 @@ export class AgentRunInitializationHelper {
 
         if (restored.RestoredPayload !== undefined) {
             params.payload = restored.RestoredPayload;
+        }
+        if (restored.Checkpoint.UntrustedExternalSender === true) {
+            params.UntrustedExternalSender = true;
+        }
+        if (restored.Checkpoint.ParentRunTainted === true) {
+            params.ParentRunTainted = true;
+        }
+        if (restored.Checkpoint.SecurityEnvelope && !params.SecurityEnvelope) {
+            params.SecurityEnvelope = restored.Checkpoint.SecurityEnvelope;
+        }
+        if (Array.isArray(restored.Checkpoint.TaintedSources) && restored.Checkpoint.TaintedSources.length > 0) {
+            ctx.TaintedSources = restored.Checkpoint.TaintedSources.map((s) => ({ ...s }));
         }
         if (restored.RestoredMessages.length > 0) {
             const newMessages = [...params.conversationMessages];

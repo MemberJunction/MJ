@@ -42,6 +42,8 @@ import {
     type ActionResultSummary,
     type ExecuteSingleActionOptions,
 } from '../base-agent-types';
+import { ApplyResolvedEndPayload } from '../messaging/StepPayloadDedupHelper';
+import { AnswerNativeStepToolCall, AnswerOrPushClientToolError } from './NativeStepToolAnswer';
 import type { BaseAgentActionsHelper } from './BaseAgentActionsHelper';
 
 /**
@@ -86,6 +88,20 @@ export class AgentActionExecutionHelper {
         );
         if (policyBlocked) {
             return policyBlocked;
+        }
+
+        const untrustedSenderBlocked = policy.CheckUntrustedSenderActionGate(
+            ctx,
+            params,
+            action,
+            actionEntity,
+            contextUser ?? params.contextUser
+        );
+        if (untrustedSenderBlocked) {
+            if (!skipBreaker) {
+                actionsHelper.LockOutAction(ctx, action, actionEntity, 'tainted');
+            }
+            return untrustedSenderBlocked;
         }
 
         const taintBlocked = policy.CheckTaintedEgress(
@@ -541,15 +557,13 @@ export class AgentActionExecutionHelper {
                     finalPayload = changeResult.result;
                     if (lastStep) {
                         const serializedEnd = ctx.Hooks.SerializePayloadAtEnd(finalPayload);
-                        const endSource = ctx.Hooks.FindPayloadAtEndSource(serializedEnd, lastStep);
-                        const payloadAtEnd = endSource ? null : serializedEnd;
-                        const payloadAtEndSourceStepId = endSource ? endSource.ID : null;
-                        lastStep.PayloadAtEnd = payloadAtEnd;
-                        lastStep.PayloadAtEndSourceStepID = payloadAtEndSourceStepId;
-                        ctx.Hooks.QueueStepSave(lastStep, (s) => {
-                            s.PayloadAtEnd = payloadAtEnd;
-                            s.PayloadAtEndSourceStepID = payloadAtEndSourceStepId;
-                        });
+                        const endSource = ctx.Hooks.FindPayloadAtEndSource(serializedEnd, lastStep) ?? undefined;
+                        ApplyResolvedEndPayload(lastStep, serializedEnd, endSource, false);
+                        ctx.Hooks.QueueStepSave(
+                            lastStep,
+                            (s) => ApplyResolvedEndPayload(s, serializedEnd, endSource, true),
+                            endSource
+                        );
                     }
 
                     if (changeResult.warnings.length > 0 && (params.verbose === true || IsVerboseLoggingEnabled())) {
@@ -620,30 +634,27 @@ export class AgentActionExecutionHelper {
     ): Promise<BaseAgentNextStep> {
         const refused = ctx.ActionPolicyHelper.ClientToolsRefusal(ctx, params, previousDecision);
         if (refused) {
+            AnswerOrPushClientToolError(ctx, params, previousDecision, refused.errorMessage ?? 'Client tools are not available on this run.');
             return refused;
         }
         const clientTools: AgentClientToolInvocation[] = previousDecision.clientTools ?? [];
         if (clientTools.length === 0) {
+            AnswerOrPushClientToolError(ctx, params, previousDecision, 'No client tools specified.');
             return await ctx.Hooks.ExecutePromptStep(params, config, previousDecision, stepCount);
         }
 
         if (!params.sessionID) {
             const errorMsg = 'Cannot execute client tools: no sessionID provided in ExecuteAgentParams';
             LogError(errorMsg);
-            params.conversationMessages.push({
-                role: 'user',
-                content: `Client tool execution skipped: ${errorMsg}`,
-            });
+            AnswerOrPushClientToolError(ctx, params, previousDecision, `Client tool execution skipped: ${errorMsg}`, true);
             return await ctx.Hooks.ExecutePromptStep(params, config, previousDecision, stepCount);
         }
 
         const currentPayload = previousDecision?.newPayload || previousDecision?.previousPayload || params.payload;
         const toolMessage = this.DescribeClientToolInvocations(clientTools);
-
-        params.conversationMessages.push({
-            role: 'assistant',
-            content: toolMessage,
-        });
+        if (!(previousDecision.nativeTurn?.sendResultsNatively && previousDecision.stepToolCall)) {
+            params.conversationMessages.push({ role: 'assistant', content: toolMessage });
+        }
 
         ctx.Hooks.SafeOnProgress(params, {
             step: 'action_execution',
@@ -726,6 +737,14 @@ export class AgentActionExecutionHelper {
                 TrustLevel: clientToolTrustLevel,
             });
         }
+
+        const summaryText = results.map((r) => `${r.ToolName}: ${r.Success ? 'succeeded' : `failed (${r.ErrorMessage ?? 'error'})`}`).join('; ');
+        AnswerNativeStepToolCall(
+            ctx, params, previousDecision,
+            `Executed ${results.length} client tool(s): ${summaryText}. Detailed results follow.`,
+            results.length > 0 && results.every((r) => !r.Success),
+            { turnAdded: ctx.PromptTurnCount, messageType: 'client-tool-result' }
+        );
 
         params.conversationMessages.push(
             BuildClientToolResultMessage(results, ctx.PromptTurnCount, ResolveClientToolResultMaxChars(ctx.AgentTypePromptParams))

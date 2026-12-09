@@ -79,6 +79,10 @@ export default class TestSuite extends Command {
       description: 'Run only this suite test, by exact name. Repeat the flag to run more than one.',
       multiple: true,
     }),
+    'exclude-test': Flags.string({
+      description: 'Exclude this suite test from execution, by exact name. Repeat the flag to exclude more than one.',
+      multiple: true,
+    }),
     var: Flags.string({
       description: 'Variable override in name=value format for all tests in the suite (repeatable, e.g. --var baseUrl=http://localhost:4201)',
       multiple: true,
@@ -114,6 +118,7 @@ export default class TestSuite extends Command {
         shard: flags.shard,
         transport: flags.transport as 'server' | 'client' | 'all' | undefined,
         test: flags.test,
+        excludeTest: flags['exclude-test'],
         var: flags.var,
       });
 

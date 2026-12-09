@@ -60,6 +60,23 @@ export interface PrecomputedEntityPhasedSQL {
     ViewPermSQL: string;
 }
 
+/** Parsed index name and ordered key columns extracted from generated `CREATE INDEX` DDL. */
+export interface GeneratedIndexSpec {
+    Name: string;
+    KeyColumns: string[];
+}
+
+interface ExistingIndexCatalogRow {
+    schema_name?: string | null;
+    table_name?: string | null;
+    index_name?: string | null;
+    has_filter?: boolean | number | string | null;
+    is_disabled?: boolean | number | string | null;
+    is_hypothetical?: boolean | number | string | null;
+    key_ordinal?: number | string | null;
+    column_name?: string | null;
+}
+
 /**
  * Maximum concurrent entities processed per wave during phased PostgreSQL code generation.
  * Capped at 6 to bound concurrent pooled `pg.PoolClient` checkouts per wave well below
@@ -623,6 +640,23 @@ export class SQLCodeGenBase {
      */
     protected existingBaseViewColumnsPG: Map<string, Set<string>> | null = null;
 
+    /**
+     * `schema.table.index` keys (lowercased) present in the database at the start of this
+     * SQL-generation pass. Used by {@link hasMissingGeneratedIndexes} to force-log auto-generated
+     * FK / soft-PK index DDL when metadata sync adds a new generated index on an otherwise
+     * unmodified table whose `IDX_AUTO_MJ_*` index does not yet exist in the database.
+     */
+    protected existingIndexes: Set<string> | null = null;
+
+    /**
+     * `schema.table` (lowercased) mapped to the ordered key-column lists (lowercased, `null` for
+     * expression key slots) of every unfiltered, enabled, non-hypothetical index present on that
+     * table at the start of this SQL-generation pass. Mirrors the leading-column `IF NOT EXISTS`
+     * guard emitted by SQL Server and PostgreSQL index DDL so indexes intentionally skipped by
+     * prefix coverage are not falsely treated as missing on subsequent CodeGen runs.
+     */
+    protected existingIndexKeyColumns: Map<string, Array<Array<string | null>>> | null = null;
+
     private _bufferedWaveLogEntries: Map<string, Array<{ Sql: string; Description: string; SchemaName: string }>> | null = null;
 
     /**
@@ -716,6 +750,8 @@ export class SQLCodeGenBase {
         try {
             this.existingRoutines = null;
             this.existingRoutineDefinitions = null;
+            this.existingIndexes = null;
+            this.existingIndexKeyColumns = null;
             this.driftedRoutines = new Set();
             this.layeredEntitiesWithLoggedInnerView = new Set();
             this.sqlPassFailures = [];
@@ -771,6 +807,7 @@ export class SQLCodeGenBase {
 
             await this.loadExistingRoutines(pool, entities);
             await this.loadExistingBaseViews(pool, includedEntities);
+            await this.loadExistingIndexes(pool, includedEntities);
 
             // Initialize temp batch files for each schema
             // These will be populated as SQL is generated and will be used for actual execution
@@ -1924,6 +1961,27 @@ export class SQLCodeGenBase {
                 return true;
             }
 
+            // When the live base view is a View-layer RLS wrapper (emitted by ReconcileRLSEnforcement),
+            // compare the generated base view against `${viewName}_Unfiltered` (the preserved unfiltered
+            // base view) instead of the wrapper. Otherwise every warm CodeGen run sees the wrapper's
+            // SELECT body as "changed", writes redundant CREATE VIEW SQL to CodeGen_Run_*.sql, and
+            // briefly overwrites the RLS wrapper before ReconcileRLSEnforcement re-wraps it.
+            if (dbDefinition.includes('@mj-rls-rule-hash:')) {
+                const unfilteredViewName = `${viewName}_Unfiltered`;
+                let unfilteredDefinition: string | undefined;
+                if (this.existingBaseViewDefinitions != null) {
+                    const unfilteredKey = `${entity.SchemaName.toLowerCase()}.${unfilteredViewName.toLowerCase()}`;
+                    unfilteredDefinition = this.existingBaseViewDefinitions.get(unfilteredKey);
+                } else {
+                    const unfilteredDefSQL = this._dbProvider.getViewDefinitionSQL(entity.SchemaName, unfilteredViewName);
+                    const unfilteredResult = await pool.query(unfilteredDefSQL);
+                    unfilteredDefinition = (unfilteredResult.recordset?.[0] as { ViewDefinition?: string } | undefined)?.ViewDefinition;
+                }
+                if (unfilteredDefinition) {
+                    dbDefinition = unfilteredDefinition;
+                }
+            }
+
             // Extract the SELECT body from both: everything after "AS\n" up to the trailing GO/permissions
             const generatedBody = this.extractViewSelectBody(generatedViewSQL);
             const dbBody = this.extractViewSelectBody(dbDefinition);
@@ -2011,7 +2069,8 @@ export class SQLCodeGenBase {
         }
 
         // Normalize whitespace for fair comparison: collapse runs of whitespace to single space
-        return body.replace(/\s+/g, ' ').trim();
+        // and strip any trailing semicolon (e.g., `_Unfiltered` RLS views terminate with `;`).
+        return body.replace(/\s+/g, ' ').replace(/;\s*$/, '').trim();
     }
 
     /**
@@ -2336,13 +2395,21 @@ export class SQLCodeGenBase {
                 const softPKSQL = (AutoIndexSoftPrimaryKeys() || forceIndexes)
                     ? this.GenerateIndexForSoftPrimaryKey(options.entity)
                     : '';
+                const combinedIndexSQL = [indexSQL, softPKSQL].filter(Boolean).join('\n\n');
+                const indexForceLog = this.hasMissingGeneratedIndexes(options.entity, combinedIndexSQL);
                 const s = this.GenerateSingleEntitySQLFileHeader(options.entity, 'Index for Foreign Keys')
                     + indexSQL
                     + (softPKSQL ? (indexSQL ? '\n\n' : '') + softPKSQL : '');
                 if (options.writeFiles) {
                     const filePath = path.join(options.directory, this.SQLUtilityObject.getDBObjectFileName('index', options.entity.SchemaName, options.entity.BaseTable, false, true));
                     this.writeFileIfChanged(filePath, s);
-                    this.logSQLForNewOrModifiedEntity(options.entity, s, 'Index for Foreign Keys for ' + options.entity.BaseTable, options.enableSQLLoggingForNewOrModifiedEntities);
+                    this.logSQLForNewOrModifiedEntity(
+                        options.entity,
+                        s,
+                        'Index for Foreign Keys for ' + options.entity.BaseTable,
+                        options.enableSQLLoggingForNewOrModifiedEntities,
+                        indexForceLog
+                    );
                     files.push(filePath);
                 }
                 sRet += s + '\n' + this._dbProvider.BatchSeparator + '\n';
@@ -2427,9 +2494,10 @@ export class SQLCodeGenBase {
             // migration, so leaving it unguarded would fail on other environments even though the
             // executed copy (generateCustomBaseViewRefreshAndPermissions, below) is guarded.
             const altPermBody = this.generateAlternateBaseViewsPermissionsSQL(options.entity);
+            const disabledCrudBody = this.generateDisabledCRUDPermissions(options.entity);
             const permBody = (options.entity.HasLayeredBaseView && rawPermBody.trim().length > 0
                 ? '\n' + this.guardOnApplicationOwnedView(options.entity, rawPermBody.trim())
-                : rawPermBody) + altPermBody;
+                : rawPermBody) + altPermBody + (disabledCrudBody.length > 0 ? '\n' + disabledCrudBody : '');
             const s = permHeader + permBody;
             if (s.length > 0)
                 permissionsSQL += s + '\n' + this._dbProvider.BatchSeparator + '\n';
@@ -2744,6 +2812,209 @@ export class SQLCodeGenBase {
         }
     }
 
+    /**
+     * Snapshot existing indexes and their ordered key columns for all schemas in scope in one bulk
+     * query so {@link hasMissingGeneratedIndexes} can detect auto-generated FK / soft-PK indexes
+     * that do not yet exist in the database (for example, after `mj sync push` sets
+     * `EntityIDFieldName` on an existing table) without falsely flagging indexes already covered
+     * by an unfiltered, enabled, non-hypothetical index leading with the same key columns.
+     */
+    protected async loadExistingIndexes(pool: CodeGenConnection, entities: EntityInfo[]): Promise<void> {
+        this.existingIndexes = null;
+        this.existingIndexKeyColumns = null;
+        const schemas = [...new Set(entities.map((e) => e.SchemaName).filter((s) => !!s))];
+        const sql = this._dbProvider.GetIndexNamesBySchemaSQL(schemas);
+        if (!sql || !sql.trim()) {
+            return;
+        }
+        try {
+            const result = await pool.query(sql);
+            const rows = (result.recordset ?? []) as ExistingIndexCatalogRow[];
+            const { indexNames, keyColumnsByTable } = this.parseExistingIndexCatalogRows(rows);
+            this.existingIndexes = indexNames;
+            this.existingIndexKeyColumns = keyColumnsByTable;
+        } catch (e) {
+            LogWarning(`Could not load existing index names (missing-index self-heal disabled this run): ${e instanceof Error ? e.message : String(e)}`);
+            this.existingIndexes = null;
+            this.existingIndexKeyColumns = null;
+        }
+    }
+
+    /**
+     * Groups catalog index rows into exact-name keys (`schema.table.index`) and per-table ordered
+     * key-column lists for unfiltered, enabled, non-hypothetical indexes.
+     */
+    private parseExistingIndexCatalogRows(rows: ExistingIndexCatalogRow[]): {
+        indexNames: Set<string>;
+        keyColumnsByTable: Map<string, Array<Array<string | null>>>;
+    } {
+        const indexNames = new Set<string>();
+        const perIndex = new Map<string, { tableKey: string; columnsByOrdinal: Map<number, string | null> }>();
+
+        for (const row of rows) {
+            const schemaName = String(row.schema_name ?? '').trim().toLowerCase();
+            const tableName = String(row.table_name ?? '').trim().toLowerCase();
+            const indexName = String(row.index_name ?? '').trim().toLowerCase();
+            if (!schemaName || !tableName || !indexName) {
+                continue;
+            }
+            const isHypothetical = this.toCatalogBoolean(row.is_hypothetical);
+            const tableKey = `${schemaName}.${tableName}`;
+            const indexKey = `${tableKey}.${indexName}`;
+            if (!isHypothetical) {
+                indexNames.add(indexKey);
+            }
+            const isCoveringCandidate = !isHypothetical
+                && !this.toCatalogBoolean(row.has_filter)
+                && !this.toCatalogBoolean(row.is_disabled);
+            if (!isCoveringCandidate || row.key_ordinal == null) {
+                continue;
+            }
+            const ordinal = Number(row.key_ordinal);
+            if (!Number.isInteger(ordinal) || ordinal < 1) {
+                continue;
+            }
+            let entry = perIndex.get(indexKey);
+            if (!entry) {
+                entry = { tableKey, columnsByOrdinal: new Map<number, string | null>() };
+                perIndex.set(indexKey, entry);
+            }
+            const colName = row.column_name == null ? null : (String(row.column_name).trim().toLowerCase() || null);
+            entry.columnsByOrdinal.set(ordinal, colName);
+        }
+
+        return { indexNames, keyColumnsByTable: this.buildKeyColumnsByTable(perIndex) };
+    }
+
+    /** Converts per-index ordinal maps into dense 0-based arrays grouped by `schema.table`. */
+    private buildKeyColumnsByTable(
+        perIndex: Map<string, { tableKey: string; columnsByOrdinal: Map<number, string | null> }>
+    ): Map<string, Array<Array<string | null>>> {
+        const keyColumnsByTable = new Map<string, Array<Array<string | null>>>();
+        for (const { tableKey, columnsByOrdinal } of perIndex.values()) {
+            if (columnsByOrdinal.size === 0) {
+                continue;
+            }
+            let maxOrdinal = 0;
+            for (const ord of columnsByOrdinal.keys()) {
+                if (ord > maxOrdinal) {
+                    maxOrdinal = ord;
+                }
+            }
+            const ordered: Array<string | null> = [];
+            for (let pos = 1; pos <= maxOrdinal; pos++) {
+                ordered.push(columnsByOrdinal.get(pos) ?? null);
+            }
+            let tableList = keyColumnsByTable.get(tableKey);
+            if (!tableList) {
+                tableList = [];
+                keyColumnsByTable.set(tableKey, tableList);
+            }
+            tableList.push(ordered);
+        }
+        return keyColumnsByTable;
+    }
+
+    private toCatalogBoolean(value: boolean | number | string | null | undefined): boolean {
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'number') return value !== 0;
+        if (typeof value === 'string') return value === '1' || value.trim().toLowerCase() === 'true';
+        return false;
+    }
+
+    /**
+     * Returns true when `generatedIndexSQL` declares at least one `CREATE ... INDEX` that is
+     * neither present by exact name in {@link existingIndexes} nor covered by an existing
+     * unfiltered, enabled, non-hypothetical index on `entity`'s table whose leading key columns
+     * match the generated index's key columns in exact ordinal order.
+     */
+    protected hasMissingGeneratedIndexes(entity: EntityInfo, generatedIndexSQL: string): boolean {
+        if (!this.existingIndexes || !generatedIndexSQL || !generatedIndexSQL.trim()) {
+            return false;
+        }
+        const indexSpecs = this.extractGeneratedIndexSpecs(generatedIndexSQL);
+        if (indexSpecs.length === 0) {
+            return false;
+        }
+        const tableKey = `${entity.SchemaName}.${entity.BaseTable}`.toLowerCase();
+        return indexSpecs.some((spec) => !this.isGeneratedIndexSatisfied(tableKey, spec));
+    }
+
+    private isGeneratedIndexSatisfied(tableKey: string, spec: GeneratedIndexSpec): boolean {
+        if (this.existingIndexes?.has(`${tableKey}.${spec.Name.toLowerCase()}`)) {
+            return true;
+        }
+        if (spec.KeyColumns.length === 0) {
+            return false;
+        }
+        const tableIndexes = this.existingIndexKeyColumns?.get(tableKey);
+        if (!tableIndexes || tableIndexes.length === 0) {
+            return false;
+        }
+        const required = spec.KeyColumns.map((col) => col.toLowerCase());
+        return tableIndexes.some((existingCols) => this.indexCoversLeadingColumns(existingCols, required));
+    }
+
+    private indexCoversLeadingColumns(existingCols: ReadonlyArray<string | null>, requiredCols: ReadonlyArray<string>): boolean {
+        if (existingCols.length < requiredCols.length) {
+            return false;
+        }
+        for (let i = 0; i < requiredCols.length; i++) {
+            if (existingCols[i] !== requiredCols[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Extracts index names and ordered key columns from generated
+     * `CREATE [UNIQUE] [CLUSTERED|NONCLUSTERED] INDEX [IF NOT EXISTS] <name> ON <table> (<cols>)`
+     * statements.
+     */
+    protected extractGeneratedIndexSpecs(generatedIndexSQL: string): GeneratedIndexSpec[] {
+        const specs: GeneratedIndexSpec[] = [];
+        const stripped = generatedIndexSQL.replace(/^\s*--.*$/gm, '');
+        const pattern = /\bCREATE\s+(?:UNIQUE\s+)?(?:(?:CLUSTERED|NONCLUSTERED)\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\[((?:[^\]]|\]\])+)\]|"((?:[^"]|"")+)"|([A-Za-z0-9_$#]+))(?:\s+ON\s+[^(;]+?\(([^)]*)\))?/gi;
+        let match: RegExpExecArray | null;
+        while ((match = pattern.exec(stripped)) !== null) {
+            const rawName = match[1]?.replace(/\]\]/g, ']') ?? match[2]?.replace(/""/g, '"') ?? match[3];
+            if (rawName) {
+                const keyColumns = match[4] ? this.parseIndexKeyColumns(match[4]) : [];
+                specs.push({ Name: rawName, KeyColumns: keyColumns });
+            }
+        }
+        return specs;
+    }
+
+    /** Parses a comma-separated index key column list into unquoted column names in ordinal order. */
+    private parseIndexKeyColumns(columnListSQL: string): string[] {
+        const columns: string[] = [];
+        for (const rawPart of columnListSQL.split(',')) {
+            const part = rawPart.trim();
+            if (!part) {
+                return [];
+            }
+            const colMatch = /^(?:\[((?:[^\]]|\]\])+)\]|"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$#]*))(?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?$/i.exec(part);
+            if (!colMatch) {
+                return [];
+            }
+            const colName = colMatch[1]?.replace(/\]\]/g, ']') ?? colMatch[2]?.replace(/""/g, '"') ?? colMatch[3];
+            if (!colName) {
+                return [];
+            }
+            columns.push(colName);
+        }
+        return columns;
+    }
+
+    /**
+     * Extracts index names from generated `CREATE [UNIQUE] [CLUSTERED|NONCLUSTERED] INDEX [IF NOT EXISTS] <name>` statements.
+     */
+    protected extractGeneratedIndexNames(generatedIndexSQL: string): string[] {
+        return this.extractGeneratedIndexSpecs(generatedIndexSQL).map((spec) => spec.Name);
+    }
+
     protected isRoutineMissing(schema: string, routineName: string): boolean {
         if (!this.existingRoutines) {
             return false;
@@ -2875,11 +3146,13 @@ export class SQLCodeGenBase {
     public async generateEntitySQL(pool: CodeGenConnection, entity: EntityInfo): Promise<string> {
         let sOutput: string = ''
         if (entity.BaseViewGenerated && !entity.VirtualEntity)
-            // generated the base view (will include permissions)
+            // generated the base view (GenerateBaseViewPieces already appends view + disabled-CRUD permissions)
             sOutput += await this.GenerateBaseView(pool, entity) + '\n\n';
-        else
+        else {
             // still generate the permissions for the view even if a custom view
-            sOutput += this.generateViewPermissions(entity) + '\n\n';
+            const disabledCrud = this.generateDisabledCRUDPermissions(entity);
+            sOutput += this.generateViewPermissions(entity) + (disabledCrud.length > 0 ? '\n' + disabledCrud : '') + '\n\n';
+        }
 
         if (entity.AllowCreateAPI && !entity.VirtualEntity) {
             if (entity.spCreateGenerated)
@@ -3355,6 +3628,7 @@ export class SQLCodeGenBase {
         // executor consumes it separately — both need it.
         const rawPermissions: string = this.generateViewPermissions(entity);
         const altPermissions: string = this.generateAlternateBaseViewsPermissionsSQL(entity);
+        const disabledCrudPermissions: string = this.generateDisabledCRUDPermissions(entity);
         // The leading newline must stay OUTSIDE the guard. `generateViewPermissions` returns
         // "\nGRANT ..." and the view DDL it is concatenated onto ends in `GO`; wrapping the string
         // verbatim pulls that newline inside the sp_executesql literal and emits `GOIF OBJECT_ID`,
@@ -3362,7 +3636,7 @@ export class SQLCodeGenBase {
         // string byte-for-byte so this cannot churn every other entity's generated SQL.
         const permissions: string = (entity.HasLayeredBaseView && rawPermissions.trim().length > 0
             ? '\n' + this.guardOnApplicationOwnedView(entity, rawPermissions.trim())
-            : rawPermissions) + altPermissions;
+            : rawPermissions) + altPermissions + (disabledCrudPermissions.length > 0 ? '\n' + disabledCrudPermissions : '');
 
         // Detect recursive foreign keys and generate TVF joins and root field selects
         const recursiveFKs = this.detectRecursiveForeignKeys(entity);
@@ -3747,7 +4021,9 @@ export class SQLCodeGenBase {
         }
 
         const altPermSQL = this.generateAlternateBaseViewsPermissionsSQL(entity);
-        return sOutput + permissionsHeader + this.guardOnApplicationOwnedView(entity, permissionsBody) + altPermSQL + separator;
+        const disabledCrudSQL = this.generateDisabledCRUDPermissions(entity);
+        const disabledSuffix = disabledCrudSQL.length > 0 ? '\n' + disabledCrudSQL : '';
+        return sOutput + permissionsHeader + this.guardOnApplicationOwnedView(entity, permissionsBody) + altPermSQL + disabledSuffix + separator;
     }
 
     /**
@@ -4117,7 +4393,13 @@ export class SQLCodeGenBase {
         if (generatedAliases.some(a => a.toLowerCase() === alias.toLowerCase())) return true;
 
         // Check against system fields
-        const systemFields = ['__mj_CreatedAt', '__mj_UpdatedAt', EntityInfo.DeletedAtFieldName];
+        const systemFields = [
+            EntityInfo.CreatedAtFieldName,
+            EntityInfo.UpdatedAtFieldName,
+            EntityInfo.DeletedAtFieldName,
+            EntityInfo.CreatedByUserIDFieldName,
+            EntityInfo.UpdatedByUserIDFieldName,
+        ];
         if (systemFields.some(sf => sf?.toLowerCase() === alias.toLowerCase())) return true;
 
         return false;
@@ -4126,6 +4408,30 @@ export class SQLCodeGenBase {
 
     protected generateSPPermissions(entity: EntityInfo, spName: string, type: SPType): string {
         return this._dbProvider.generateCRUDPermissions(entity, spName, type as 'Create' | 'Update' | 'Delete');
+    }
+
+    /**
+     * Emits base-table DML `REVOKE` SQL for any CRUD operation (`Create`, `Update`, `Delete`)
+     * disabled via `AllowCreateAPI` / `AllowUpdateAPI` / `AllowDeleteAPI` on a non-virtual entity.
+     */
+    protected generateDisabledCRUDPermissions(entity: EntityInfo): string {
+        if (entity.VirtualEntity) {
+            return '';
+        }
+        const parts: string[] = [];
+        if (!entity.AllowCreateAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Create);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        if (!entity.AllowUpdateAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Update);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        if (!entity.AllowDeleteAPI) {
+            const sql = this._dbProvider.GenerateDisabledCRUDRevokePermissions(entity, CRUDType.Delete);
+            if (sql.trim().length > 0) parts.push(sql.trim());
+        }
+        return parts.join('\n');
     }
 
     protected generateFullTextSearchFunctionPermissions(entity: EntityInfo, functionName: string): string {
@@ -4165,8 +4471,8 @@ export class SQLCodeGenBase {
     }
 
 
-    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[]): string {
-        return this._dbProvider.generateUpdateFieldString(entityFields);
+    protected createEntityFieldsUpdateString(entityFields: EntityFieldInfo[], entity?: EntityInfo): string {
+        return this._dbProvider.generateUpdateFieldString(entityFields, entity);
     }
 
 

@@ -240,7 +240,7 @@ export class BaseAgentSubAgentHelper {
         throw new Error('BaseAgentSubAgentHelper.ExecuteTasksStep must be implemented by a registered subclass.');
     }
 
-    public SubAgentTaint(_ctx: AgentRunContext, _params: ExecuteAgentParams): Pick<ExecuteAgentParams, 'SecurityEnvelope' | 'ParentRunTainted'> {
+    public SubAgentTaint(_ctx: AgentRunContext, _params: ExecuteAgentParams): Pick<ExecuteAgentParams, 'SecurityEnvelope' | 'ParentRunTainted' | 'UntrustedExternalSender'> {
         throw new Error('BaseAgentSubAgentHelper.SubAgentTaint must be implemented by a registered subclass.');
     }
 

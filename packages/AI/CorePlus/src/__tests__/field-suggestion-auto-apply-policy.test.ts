@@ -4,6 +4,7 @@ import {
     AgentUserPolicyEngine,
     ApplyDefaultAgentUserPolicyValues,
     DEFAULT_AGENT_USER_POLICY_POSTURE,
+    DoesFieldNameMatchAutoApplyChangeType,
     EvaluateFieldSuggestionAutoApplyPolicy,
 } from '../index';
 
@@ -164,11 +165,12 @@ describe('FieldSuggestionAutoApplyPolicy & AgentUserPolicyEngine non-widening', 
                 }).allowed
             ).toBe(false);
 
-            // Matching entityName and confidence >= 0.85
+            // Matching entityName and confidence >= 0.85 with verified confidence
             const statusAllowed = engine.EvaluateFieldSuggestionAutoApplyPolicy({
                 policy,
                 isOwnTask: true,
                 confidence: 0.85,
+                confidenceVerified: true,
                 changeType: 'status',
                 entityName: 'MJ: Tasks',
             });
@@ -181,6 +183,7 @@ describe('FieldSuggestionAutoApplyPolicy & AgentUserPolicyEngine non-widening', 
                 policy,
                 isOwnTask: true,
                 confidence: 0.9,
+                confidenceVerified: true,
                 changeType: 'Complete',
             });
             expect(completeLow.allowed).toBe(false);
@@ -191,10 +194,89 @@ describe('FieldSuggestionAutoApplyPolicy & AgentUserPolicyEngine non-widening', 
                 policy,
                 isOwnTask: true,
                 confidence: 0.96,
+                confidenceVerified: true,
                 changeType: 'Complete',
             });
             expect(completeHigh.allowed).toBe(true);
             expect(completeHigh.effectiveThreshold).toBe(0.95);
+        });
+
+        it('refuses unverified caller confidence and enforces FieldName <-> ChangeType correspondence', () => {
+            const policy = makePolicy({
+                AutoApplyOwnTaskSuggestions: true,
+                AutoApplyConfidenceThreshold: 0.85,
+                AutoApplyAllowedChangeTypesObject: [
+                    { changeType: 'Status', entityNames: ['MJ: Tasks'] },
+                    { changeType: 'DueDate', entityNames: ['MJ: Tasks'] },
+                    { changeType: 'Complete', entityNames: ['MJ: Tasks'] },
+                ],
+            });
+
+            // 1. Unverified (false) OR omitted/undefined confidenceVerified fails closed even when >= threshold
+            const unverified = EvaluateFieldSuggestionAutoApplyPolicy({
+                policy,
+                isOwnTask: true,
+                confidence: 0.99,
+                confidenceVerified: false,
+                changeType: 'Status',
+                fieldName: 'Status',
+                entityName: 'MJ: Tasks',
+            });
+            expect(unverified.allowed).toBe(false);
+            expect(unverified.reason).toMatch(/server-verified confidence provenance/i);
+
+            const omittedVerified = EvaluateFieldSuggestionAutoApplyPolicy({
+                policy,
+                isOwnTask: true,
+                confidence: 0.99,
+                changeType: 'Status',
+                fieldName: 'Status',
+                entityName: 'MJ: Tasks',
+            });
+            expect(omittedVerified.allowed).toBe(false);
+            expect(omittedVerified.reason).toMatch(/server-verified confidence provenance/i);
+
+            const undefinedVerified = EvaluateFieldSuggestionAutoApplyPolicy({
+                policy,
+                isOwnTask: true,
+                confidence: 0.99,
+                confidenceVerified: undefined,
+                changeType: 'Status',
+                fieldName: 'Status',
+                entityName: 'MJ: Tasks',
+            });
+            expect(undefinedVerified.allowed).toBe(false);
+            expect(undefinedVerified.reason).toMatch(/server-verified confidence provenance/i);
+
+            // 2. Mismatched fieldName for allowlisted changeType fails closed
+            const mismatchedField = EvaluateFieldSuggestionAutoApplyPolicy({
+                policy,
+                isOwnTask: true,
+                confidence: 0.99,
+                confidenceVerified: true,
+                changeType: 'Status',
+                fieldName: 'AssignedToUserID',
+                entityName: 'MJ: Tasks',
+            });
+            expect(mismatchedField.allowed).toBe(false);
+            expect(mismatchedField.reason).toMatch(/does not correspond to allowed changeType/i);
+
+            // 3. Canonical field aliases match and allow with verified confidence
+            expect(DoesFieldNameMatchAutoApplyChangeType('DueAt', 'DueDate')).toBe(true);
+            expect(DoesFieldNameMatchAutoApplyChangeType('PercentComplete', 'Complete')).toBe(true);
+            expect(DoesFieldNameMatchAutoApplyChangeType('AssignedToUserID', 'Status')).toBe(false);
+            expect(DoesFieldNameMatchAutoApplyChangeType('BudgetAmount', 'DueDate')).toBe(false);
+
+            const verifiedDueAt = EvaluateFieldSuggestionAutoApplyPolicy({
+                policy,
+                isOwnTask: true,
+                confidence: 0.92,
+                confidenceVerified: true,
+                changeType: 'DueDate',
+                fieldName: 'DueAt',
+                entityName: 'MJ: Tasks',
+            });
+            expect(verifiedDueAt.allowed).toBe(true);
         });
     });
 

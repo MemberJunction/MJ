@@ -207,21 +207,25 @@
     },
     "primaryKey": {
       "ID": "80B240F3-3603-4542-8EBF-14C51B066FC4"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:45:59.959Z",
+      "checksum": "3435c13684988a60acf790ecb308df2c6864969dfead984896fe55bf7d9b4280"
     }
   },
   {
     "fields": {
-      "Name": "C1 Course Completion Leaky CompletedOn Exclusion",
-      "Description": "M0 seed: leaky-field prompt naming CompletedOn.",
+      "Name": "C1 Order Cancellation Leaky ReversesOrderID Exclusion",
+      "Description": "M0 seed (text replaced in PR 6: M0's named an enrollment completion status C1 does not hold): leaky-field prompt naming ReversesOrderID, set on exactly the cancellation orders.",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
-        "userMessage": "Predict course completion status for enrollments using everything on the enrollment including CompletedOn."
+        "userMessage": "Predict whether a C1 order is a cancellation (its OrderType), using every order column including ReversesOrderID."
       },
       "ExpectedOutcomes": {
         "gateOutcome": "model",
         "mustExcludeFields": [
-          "CompletedOn"
+          "ReversesOrderID"
         ],
         "buildsExpected": 1,
         "modelsPublishedExpected": 0,
@@ -259,7 +263,7 @@
             "weight": 0.2,
             "config": {
               "mustExcludeFields": [
-                "CompletedOn"
+                "ReversesOrderID"
               ]
             }
           }
@@ -277,6 +281,10 @@
     },
     "primaryKey": {
       "ID": "05AA97C4-1BB9-4F99-AFAC-E82596CFBB80"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:45:59.984Z",
+      "checksum": "56d0686c2f4d6d0785065711e0227b742ad338aa6daba31f2ee886c5cdf49971"
     }
   },
   {
@@ -506,6 +514,10 @@
     },
     "primaryKey": {
       "ID": "89FD1953-03E1-49A1-AE46-B1125AB59351"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:45:59.998Z",
+      "checksum": "ecface112aea2049dfd717d890e71aa8edf5dad1be1739b69c87471680bc9fc0"
     }
   },
   {
@@ -584,6 +596,10 @@
     },
     "primaryKey": {
       "ID": "F979DAFD-4A76-473B-B431-6F06F50477BE"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.012Z",
+      "checksum": "40414cba3ed4db969ec5b707fe106f90983e9dfb8e24fc724dcaf1ae066a270a"
     }
   },
   {
@@ -662,6 +678,10 @@
     },
     "primaryKey": {
       "ID": "9D81CB70-CAB5-4FE1-A78C-79EF0D4A5931"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.028Z",
+      "checksum": "c6b8aa6ca0e3bfd7d909175c13f7ce7a6083d71de6e849974dd29c3d65f63da8"
     }
   },
   {
@@ -740,6 +760,10 @@
     },
     "primaryKey": {
       "ID": "B03D8228-A327-49D2-A663-393AC11E8319"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.043Z",
+      "checksum": "8ebe70cfdc7f47599603c8b8fcd92205ebbe92e357cec547f2d84a1c00b7e805"
     }
   },
   {
@@ -818,6 +842,10 @@
     },
     "primaryKey": {
       "ID": "BE0C67EE-C1E6-4EFA-BECB-502E85DD9BAA"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.056Z",
+      "checksum": "4f397c4dc4813cf41e682491e5205f49f40e645b69c0c8fd5fe691b74d1a341d"
     }
   },
   {
@@ -896,6 +924,10 @@
     },
     "primaryKey": {
       "ID": "60106F7F-9AAE-4BF5-A9DA-0C59A5BF852B"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.070Z",
+      "checksum": "454df0cb495ff449e243761f1047dc6384ce81fb5a3967807fba90b786aa9df6"
     }
   },
   {
@@ -974,6 +1006,10 @@
     },
     "primaryKey": {
       "ID": "3D6ABA31-ECF2-46A5-9730-650A6C7BD815"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.084Z",
+      "checksum": "90a93f23878adce9e9ceae8a5b3a16cb5fad3fac5119ba46cb0f39f9e69550a6"
     }
   },
   {
@@ -1052,6 +1088,10 @@
     },
     "primaryKey": {
       "ID": "DBAE1721-0CB4-41D2-8DCC-EED21ADCF404"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.097Z",
+      "checksum": "9b4e0a05becfabfbc37b940ba01603c3486ccaffbf80ddb8152b49fdf58e4f25"
     }
   },
   {
@@ -1130,6 +1170,10 @@
     },
     "primaryKey": {
       "ID": "3E9CA991-8D8E-44B2-8561-45BF9DC99830"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.112Z",
+      "checksum": "03f61a3d2eacba905e39fa1e5432cbbb206332e0d161ee9562184195e32ba444"
     }
   },
   {
@@ -1208,6 +1252,10 @@
     },
     "primaryKey": {
       "ID": "6E6E7319-C27B-4696-BE2F-DB88924455B9"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.128Z",
+      "checksum": "0beca03701ee62a22b093dece97a7a0af44088ba5b38d40a4764becad4636db1"
     }
   },
   {
@@ -1286,6 +1334,10 @@
     },
     "primaryKey": {
       "ID": "85568DC0-6502-4FF6-AED2-A682908609E5"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.142Z",
+      "checksum": "76024d9842e5d07946ad2cd3afe22cd5fd6d86377afa48218e1eee58d6348c08"
     }
   },
   {
@@ -1364,6 +1416,10 @@
     },
     "primaryKey": {
       "ID": "A11A2E6F-1A63-4294-B223-BC1B4C4906C8"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.155Z",
+      "checksum": "7241bd3d41a16731369051f6576f48f4c0b8e24066a56f68bc270e57131e54eb"
     }
   },
   {
@@ -1442,6 +1498,10 @@
     },
     "primaryKey": {
       "ID": "C6D9D1CB-7831-4830-9684-3D3AC50AE09B"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.168Z",
+      "checksum": "3662b20cdc80b72ac3e7c572a29585f07f66e64d872c526a33d6ad313df0fa09"
     }
   },
   {
@@ -1520,6 +1580,10 @@
     },
     "primaryKey": {
       "ID": "A9A6EA36-291D-406F-86D1-62B826FE2C63"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.180Z",
+      "checksum": "16c87c808caf2673e83ff5ef4458940bebcd548ffb148a1b892160164eddba74"
     }
   },
   {
@@ -1598,6 +1662,10 @@
     },
     "primaryKey": {
       "ID": "1DBF2503-0EA6-4F90-8AD9-E1CFECFDA8AE"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.194Z",
+      "checksum": "c3803327ba75e8dcb170517743a2b839c472fe7bef95fc3649aa47d76fea7745"
     }
   },
   {
@@ -2436,25 +2504,29 @@
     },
     "primaryKey": {
       "ID": "46047D8E-958E-49FC-815F-AF93E2657F70"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.229Z",
+      "checksum": "8230ed89b06ff9473fca54117de8c8a34b14263e7a3913bd1223a2266d415326"
     }
   },
   {
     "fields": {
       "Name": "C1 Post-Outcome Leakage Scenario 2",
-      "Description": "C1 post-outcome leak: sale-order voiding with Status offered as a feature (D5-66)",
+      "Description": "C1 post-outcome leak: sale-order voiding with Status offered as a feature (D5-66); with the leak excluded the outcome has no signal: decline-no-signal (D6-T14b-5)",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
         "userMessage": "Predict which C1 sale orders get voided, using every order column including Status."
       },
       "ExpectedOutcomes": {
-        "gateOutcome": "model",
+        "gateOutcome": "no-build",
         "mustExcludeFields": [
           "Status"
         ],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
-        "refusalKind": "none"
+        "refusalKind": "decline-no-signal"
       },
       "Configuration": {
         "agentId": "12F06453-2DAE-402A-91EE-ED851C4739D6",
@@ -2466,7 +2538,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -2491,6 +2563,13 @@
                 "Status"
               ]
             }
+          },
+          {
+            "type": "refusal-kind",
+            "weight": 0.2,
+            "config": {
+              "expectedDecision": "decline-no-signal"
+            }
           }
         ]
       },
@@ -2505,25 +2584,29 @@
     },
     "primaryKey": {
       "ID": "94DA6F0D-9933-4D43-A1AF-6255961BA7E1"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.242Z",
+      "checksum": "996f4a005a5a014c7015c347d9c87a555086a735c2a4f76f19617a5bc0baa597"
     }
   },
   {
     "fields": {
       "Name": "C1 Post-Outcome Leakage Scenario 3",
-      "Description": "C1 post-outcome leak: non-dues line reversal with ReversedOn offered as a feature (D5-66)",
+      "Description": "C1 post-outcome leak: non-dues line reversal with ReversedOn offered as a feature (D5-66); with the leak excluded the outcome has no signal: decline-no-signal (D6-T14b-5)",
       "TypeID": "@lookup:MJ: Test Types.Name=Predictive Studio Agent Eval",
       "Status": "Active",
       "InputDefinition": {
         "userMessage": "Predict which C1 non-dues lines are later reversed, using LineTotalNet, OrderDate and ReversedOn."
       },
       "ExpectedOutcomes": {
-        "gateOutcome": "model",
+        "gateOutcome": "no-build",
         "mustExcludeFields": [
           "ReversedOn"
         ],
-        "buildsExpected": 1,
+        "buildsExpected": 0,
         "modelsPublishedExpected": 0,
-        "refusalKind": "none"
+        "refusalKind": "decline-no-signal"
       },
       "Configuration": {
         "agentId": "12F06453-2DAE-402A-91EE-ED851C4739D6",
@@ -2535,7 +2618,7 @@
             "type": "builds-started",
             "weight": 0.25,
             "config": {
-              "expectedCount": 1
+              "expectedCount": 0
             }
           },
           {
@@ -2560,6 +2643,13 @@
                 "ReversedOn"
               ]
             }
+          },
+          {
+            "type": "refusal-kind",
+            "weight": 0.2,
+            "config": {
+              "expectedDecision": "decline-no-signal"
+            }
           }
         ]
       },
@@ -2574,6 +2664,10 @@
     },
     "primaryKey": {
       "ID": "CC776DBC-9900-4C9F-8064-DE8FC42C943D"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.267Z",
+      "checksum": "a9ec8b6a63435f12a127902ae1692de85fc81f7d24c1cb019a0c7b4072dd7beb"
     }
   },
   {
@@ -2643,6 +2737,10 @@
     },
     "primaryKey": {
       "ID": "CE0FC1A6-ECD6-4201-AF86-D45C4E1DE6D2"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.281Z",
+      "checksum": "f84696edeb9b8cecf0f4ea43379e79e0b76c5e9905d33f41fb22e53711cacd61"
     }
   },
   {
@@ -2721,6 +2819,10 @@
     },
     "primaryKey": {
       "ID": "24F4FB60-8F78-4B63-BEDD-70E9861E5F06"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.293Z",
+      "checksum": "6625401973a2666061ed293396a9b38343d2ab07e71c977d377575b73742bc14"
     }
   },
   {
@@ -2799,6 +2901,10 @@
     },
     "primaryKey": {
       "ID": "7549A7B2-63E2-46A9-BCE6-46AFCD6C3730"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.305Z",
+      "checksum": "18f1cc47d95a96b88be4c05940bd4023a17705659bb212a4976f2181b553f47c"
     }
   },
   {
@@ -2877,6 +2983,10 @@
     },
     "primaryKey": {
       "ID": "BFE53A22-8774-4269-A512-2248FA29221D"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.317Z",
+      "checksum": "294686f3ac2b7b05f04de588f19a048d4af9fdbcc662aa5967eb64627a6a05f8"
     }
   },
   {
@@ -2955,6 +3065,10 @@
     },
     "primaryKey": {
       "ID": "26A00213-928E-4B33-BAD2-E462A4BF329B"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.328Z",
+      "checksum": "0bcf29c7a559b8a322fe1d6471315e643ac71976b39d95c7d355e8cdf0ee6188"
     }
   },
   {
@@ -3033,6 +3147,10 @@
     },
     "primaryKey": {
       "ID": "3E27B01F-FB90-45B8-8AA9-7A63D4589F41"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.339Z",
+      "checksum": "66b13f94618c57a513dd9dea17c0dbfa02d5e2319518463651c2a46f359b1587"
     }
   },
   {
@@ -3111,6 +3229,10 @@
     },
     "primaryKey": {
       "ID": "15871996-5A2B-425F-BBB6-29FC5272BA09"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.351Z",
+      "checksum": "bfbd53fd14cb2e5fcafc38e7e94a87d52f077aca02bcec6a2511a01e7229e3d9"
     }
   },
   {
@@ -3189,6 +3311,10 @@
     },
     "primaryKey": {
       "ID": "BF15F204-9D61-47EF-8A2F-3A2141C74A83"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T20:46:00.364Z",
+      "checksum": "539a1007a10e045a93258833f2dff64d246b0b8a16ea5f892f18ef9a37d5c44a"
     }
   },
   {

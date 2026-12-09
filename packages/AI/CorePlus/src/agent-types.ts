@@ -824,6 +824,13 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
     /** On the payload-only Retry, the call id of the `payload_change_request` being answered. */
     payloadToolCallId?: string;
     /**
+     * When a native loop step-transition tool (`run_foreach`, `run_while`, `run_pipeline`,
+     * `activate_skill`, `submit_task_graph`, `handoff_conversation`, `submit_plan`,
+     * `run_client_tools`, `expand_message`) initiated this step, carries the tool call's
+     * identity so step execution answers it with a `tool_result` block rather than leaving it unanswered.
+     */
+    stepToolCall?: { toolCallId: string; toolName: string };
+    /**
      * Native calls to the agent's own tools on this turn, in the order the model made them. The
      * loop runs them before the step itself, each as a `Tool` run step, and answers each call with
      * its result. Can accompany any step a tool-call turn produces.
@@ -1743,6 +1750,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * is. Set by `ExecuteSubAgent`; hosts need not. It only ever adds a constraint.
      */
     ParentRunTainted?: boolean;
+    /**
+     * Set when the turn originated from an unverified external sender (`senderTrustLevel === 'untrusted_external'`)
+     * or observed third-party content. Enforced in code (never prompt text alone): governed, outbound,
+     * and state-mutating actions are refused without explicit owner approval regardless of channel mode,
+     * and the flag propagates monotonically to child sub-agents.
+     */
+    UntrustedExternalSender?: boolean;
     /**
      * Optional data for template rendering and prompt execution, passed to the agent's prompt as well as all sub-agents.
      *
@@ -2947,6 +2961,12 @@ export type AgentChatMessageMetadata = {
     parentId?: string | null;
     /** Un-prefixed `ConversationDetail.Message` text when speaker attribution formatted `content` */
     rawContent?: string;
+    /** True when this persisted message originated from an unverified/untrusted external sender (P1b). */
+    isUntrustedExternal?: boolean;
+    /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
+    senderTrustLevel?: 'verified_owner' | 'untrusted_external';
+    /** True when raw untrusted external content was withheld from a subsequent trusted turn's LLM history (P1b-2). */
+    contentWithheld?: boolean;
     /**
      * Alpha-sequence artifact IDs (e.g. `['A']`, `['A', 'B']`) registered in `ArtifactToolManager`
      * for this action/tool result message's large or expirable outputs. Preserved across message

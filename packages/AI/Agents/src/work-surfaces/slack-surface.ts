@@ -1,8 +1,9 @@
 import { createHmac } from 'crypto';
 import { LogError, type UserInfo } from '@memberjunction/core';
-import type {
-    MJUserWorkSurfacePreferenceEntity,
-    WorkActivityParticipant,
+import {
+    IsDirectMessageChannelId,
+    type MJUserWorkSurfacePreferenceEntity,
+    type WorkActivityParticipant,
 } from '@memberjunction/core-entities';
 import { RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { BaseWorkSurfaceSource } from './base-work-surface-source';
@@ -10,6 +11,7 @@ import {
     BuildExcludedChannelSet,
     ChannelMembershipTruncatedError,
     type ChatChannelMemberIdentity,
+    ChatSurfaceHttpError,
     CompareTargetKeys,
     ConstantTimeEqual,
     FetchChatJson,
@@ -169,7 +171,8 @@ export class SlackSurface extends BaseWorkSurfaceSource {
         preference: MJUserWorkSurfacePreferenceEntity,
         cursor: string | null,
         maxItems: number,
-        _ownerUser: UserInfo
+        _ownerUser: UserInfo,
+        now?: Date
     ): Promise<WorkSurfaceChangeBatch> {
         const selectedChannels = ParseWorkSurfaceSelectedChannels(preference.SelectedChannelsJSON);
         const includeDMs = Boolean(preference.IncludeDirectMessages);
@@ -179,12 +182,13 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             return { Items: [], NextCursor: cursor };
         }
 
+        const effectiveNowMs = (now ?? new Date()).getTime();
         const excludedChannels = BuildExcludedChannelSet(preference);
         const cursorState = ParseCompactDrainCursor(cursor, SLACK_CURSOR_PREFIX);
-        const passEndSec = cursorState.Drain?.PassEnd ?? (Date.now() / 1000).toFixed(6);
+        const passEndSec = cursorState.Drain?.PassEnd ?? (effectiveNowMs / 1000).toFixed(6);
         const windowStartSec =
             cursorState.Watermark ??
-            String(Math.floor((Date.now() - INITIAL_CHAT_LOOKBACK_HOURS * 3600000) / 1000));
+            String(Math.floor((effectiveNowMs - INITIAL_CHAT_LOOKBACK_HOURS * 3600000) / 1000));
         const resumeKey = cursorState.Drain?.TargetKey ?? null;
 
         const items: ObservedWorkSurfaceItem[] = [];
@@ -197,8 +201,10 @@ export class SlackSurface extends BaseWorkSurfaceSource {
         const channelTargets: Array<{ key: string; id: string; name?: string; isDirectMessage: boolean }> = [];
         for (const ch of selectedChannels) {
             const channelId = ch.id.trim();
+            // F13: refuse direct-message IDs placed in SelectedChannelsJSON fail-closed
             if (
                 !channelId ||
+                IsDirectMessageChannelId(channelId) ||
                 excludedChannels.has(channelId.toLowerCase()) ||
                 (ch.name && excludedChannels.has(ch.name.trim().toLowerCase()))
             ) {
@@ -232,6 +238,19 @@ export class SlackSurface extends BaseWorkSurfaceSource {
 
             attemptedTargets++;
             try {
+                // I3 (F13): Slack group DMs (MPIMs) use `G...`/`C...` IDs indistinguishable from channels
+                // by prefix alone. Verify every SelectedChannelsJSON target via `conversations.info` and
+                // skip fail-closed if `is_im || is_mpim` or metadata is unavailable.
+                if (!target.isDirectMessage) {
+                    const isVerifiedNonDm = await this.verifySelectedChannelIsNotDm(
+                        oauth.AccessToken,
+                        target.id
+                    );
+                    if (!isVerifiedNonDm) {
+                        succeededTargets++;
+                        return true;
+                    }
+                }
                 const fetched = await this.fetchChannelHistory(
                     oauth.AccessToken,
                     target.id,
@@ -463,6 +482,32 @@ export class SlackSurface extends BaseWorkSurfaceSource {
             });
         }
         return identities;
+    }
+
+    /**
+     * Verifies via Slack `conversations.info` that a channel ID listed in `SelectedChannelsJSON`
+     * is neither a 1:1 DM (`is_im`) nor a multi-person group DM (`is_mpim`) (I3 / F13).
+     * Fails closed (returns `false`) when Slack reports `is_im`, `is_mpim`, or missing metadata.
+     * Transient HTTP / rate-limit errors propagate to the caller's drain-checkpoint retry handler.
+     */
+    private async verifySelectedChannelIsNotDm(
+        accessToken: string,
+        channelId: string
+    ): Promise<boolean> {
+        const params = new URLSearchParams({ channel: channelId });
+        const url = `${SLACK_API_BASE}/conversations.info?${params.toString()}`;
+        const data = await FetchChatJson<{
+            ok?: boolean;
+            error?: string;
+            channel?: { id?: string; is_im?: boolean; is_mpim?: boolean };
+        }>(url, accessToken, ['slack.com'], 'Slack conversations.info');
+        if (!data.ok || !data.channel) {
+            if (data.error === 'ratelimited') {
+                throw new ChatSurfaceHttpError('Slack conversations.info', 429, data.error);
+            }
+            return false;
+        }
+        return data.channel.is_im !== true && data.channel.is_mpim !== true;
     }
 
     private async fetchChannelHistory(

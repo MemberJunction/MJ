@@ -7,27 +7,48 @@ import {
     WellKnownUserSource,
 } from '@memberjunction/core';
 import {
-    MJConversationDetailEntity,
+    IsStoredWorkActivityAllowedByPreference,
+    type MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJUserWorkSurfacePreferenceEntity,
     MJWorkActivityEntity,
     MJWorkSurfaceTypeEntity,
     OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID,
+    ResolveRequiredScopesForWorkSurface,
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_ACTIVITY_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { WrapUntrustedExternalData } from '../client-tool-results';
 import { ResolveOrCreateHomeConversation } from '../HomeConversationService';
 import {
     ResolveWorkSurfaceDriver,
+    type WorkSurfacePreferenceLiveSnapshot,
     type WorkSurfaceSyncOptions,
 } from './base-work-surface-source';
-import { FormatUtcDateKey } from './work-surface-types';
+import {
+    RunCompoundSignalEscalationForUser,
+    type WorkActivityCompoundSignalEscalationOptions,
+} from './compound-signal-escalation';
+import {
+    RunProactiveDelegationForUser,
+    type WorkActivityProactiveDelegationOptions,
+} from './work-activity-proactive-runner';
+import {
+    FormatUtcDateKey,
+    SanitizeObservedTextForHomeThread,
+    SanitizeWorkSurfaceErrorMessage,
+} from './work-surface-types';
+
+export { SanitizeObservedTextForHomeThread } from './work-surface-types';
+export type { WorkActivityProactiveDelegationOptions } from './work-activity-proactive-runner';
 
 /** Default maximum distinct users processed in a single scheduled attention pass run. */
 export const DEFAULT_ATTENTION_PASS_MAX_USERS = 50;
+/** Default aggregate per-user daily USD spend ceiling across all followed work surfaces (F13). */
+export const DEFAULT_MAX_DAILY_COST_PER_USER_USD = 5.0;
 /** Default maximum pending activity rows evaluated per user in one attention pass. */
 const DEFAULT_MAX_PENDING_ACTIVITIES_PER_USER = 20;
 /** Default lookahead window (120 minutes) for upcoming meeting preparation briefs. */
@@ -80,15 +101,23 @@ export interface IWorkActivityHomeThreadPoster {
 
 /** Options controlling {@link RunWorkActivityAttentionPass}. */
 export interface WorkActivityAttentionPassOptions {
+    /** Optional list of user IDs to restrict this pass to; when omitted, all opted-in users are eligible. */
+    UserIDs?: readonly string[];
+    /** Optional list of `WorkSurfaceType.Code` values to restrict this pass to (case-insensitive). */
+    SurfaceCodes?: readonly string[];
     MaxUsersPerRun?: number;
     MaxItemsPerSurface?: number;
     MaxPendingActivitiesPerUser?: number;
+    /** Aggregate per-user daily USD spend ceiling across all followed work surfaces (F13). */
+    MaxDailyCostPerUserUSD?: number;
     Now?: Date;
     AgentID?: string | null;
     Provider?: IMetadataProvider;
     SyncOptions?: Omit<WorkSurfaceSyncOptions, 'MaxItems' | 'Now' | 'Provider'>;
     Evaluator?: IWorkActivityAttentionEvaluator;
     HomeThreadPoster?: IWorkActivityHomeThreadPoster;
+    ProactiveDelegation?: WorkActivityProactiveDelegationOptions;
+    CompoundSignalEscalation?: WorkActivityCompoundSignalEscalationOptions;
 }
 
 /** Summary returned by {@link RunWorkActivityAttentionPass}. */
@@ -98,53 +127,11 @@ export interface WorkActivityAttentionPassResult {
     ActivitiesEvaluated: number;
     ActivitiesSurfaced: number;
     ActivitiesSkippedCap: number;
+    ProactiveDelegationsDispatched: number;
+    ProactiveDelegationsProposed: number;
+    StrategicDivergenceAlertsPosted: number;
+    CompoundSmsAlertsSent: number;
     Failures: string[];
-}
-
-/**
- * Linear-time `O(n)` scanner stripping markdown `[label](url)` and `![alt](url)` constructs
- * down to their plain label text without any backtracking regular expressions.
- */
-function stripMarkdownLinksLinear(input: string): string {
-    let out = '';
-    let i = 0;
-    const len = input.length;
-    while (i < len) {
-        const isImage = input[i] === '!' && i + 1 < len && input[i + 1] === '[';
-        const openBracket = isImage ? i + 1 : input[i] === '[' ? i : -1;
-        if (openBracket !== -1) {
-            const closeBracket = input.indexOf(']', openBracket + 1);
-            if (closeBracket !== -1 && closeBracket + 1 < len && input[closeBracket + 1] === '(') {
-                const closeParen = input.indexOf(')', closeBracket + 2);
-                if (closeParen !== -1) {
-                    out += input.slice(openBracket + 1, closeBracket);
-                    i = closeParen + 1;
-                    continue;
-                }
-            }
-        }
-        out += input[i];
-        i++;
-    }
-    return out;
-}
-
-/**
- * Neutralizes markdown syntax, XML/HTML tags, and control characters in untrusted third-party
- * text before placing it inside a home-thread observed-activity envelope so external senders
- * cannot forge markdown links, images, headings, code fences, or assistant voice.
- */
-export function SanitizeObservedTextForHomeThread(raw: string | null | undefined): string {
-    if (!raw) {
-        return '';
-    }
-    const withoutLinks = stripMarkdownLinksLinear(raw);
-    return withoutLinks
-        .replace(/[\r\n\t]+/g, ' ')
-        .replace(/[<>]/g, '')
-        .replace(/[`*_~#[\]]/g, '')
-        .replace(/\s{2,}/g, ' ')
-        .trim();
 }
 
 /**
@@ -289,12 +276,19 @@ export class DefaultWorkActivityHomeThreadPoster implements IWorkActivityHomeThr
             this.provider ??
             (params.OwnerUser.OwningProvider as IMetadataProvider | undefined) ??
             Metadata.Provider; // global-provider-ok: fallback when caller does not supply an explicit provider
-        const detail = await md.GetEntityObject<MJConversationDetailEntity>(
+        const detail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
             'MJ: Conversation Details',
             params.OwnerUser
         );
+        if (typeof detail.MarkServerAuthoredReply === 'function') {
+            detail.MarkServerAuthoredReply();
+        }
+        if (typeof detail.MarkServerProvenance === 'function') {
+            detail.MarkServerProvenance();
+        }
         detail.ConversationID = home.conversationId;
         detail.UserID = params.OwnerUser.ID;
+        detail.AgentID = agentId;
         detail.Role = 'AI';
         detail.Message = ensureUntrustedObservedEnvelope(params.Message);
         detail.SourceTypeID = OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID;
@@ -304,7 +298,7 @@ export class DefaultWorkActivityHomeThreadPoster implements IWorkActivityHomeThr
         const saved = await detail.Save();
         if (!saved) {
             throw new Error(
-                `Failed to post observed work activity note to home thread: ${
+                `Failed to post observed work activity note to primary thread: ${
                     detail.LatestResult?.CompleteMessage ?? 'unknown error'
                 }`
             );
@@ -314,12 +308,17 @@ export class DefaultWorkActivityHomeThreadPoster implements IWorkActivityHomeThr
 }
 
 /**
- * Executes one bounded background Work Activity Attention Pass across opted-in users:
- * 1. Loads active, org-enabled `MJ: Work Surface Types` and enabled `MJ: User Work Surface Preferences`.
- * 2. Resolves each user's own `UserInfo` — EVERY surface sync, attention evaluation, and home-thread
- *    post executes strictly under that user's identity (never running agent/home-thread actions as System).
- * 3. Enforces per-user daily USD cost caps (`DailySpendUSD` / `DailySpendDate`).
- * 4. Marks surfaced items with `AttentionStatus = 'Surfaced'`, `SurfacedAt`, and `ConversationDetailID`.
+ * Executes one bounded background Work Activity Attention Pass across opted-in users (F9, F13):
+ * - Per-user reads (`MJ: User Work Surface Preferences`, `MJ: User Connected Accounts`,
+ *   `MJ: Work Activities` dedupe & pending queries) and Home Thread posts run strictly under
+ *   each user's own `ownerUser` identity.
+ * - Narrow documented `System`-only operations:
+ *   1. Cross-user candidate `UserID` discovery (`Fields: ['UserID']`) when `options.UserIDs` is omitted.
+ *   2. Token vault read (`MJ: User Connected Account Tokens`) after `ownerUser` account ownership check.
+ *   3. Server-managed field writes (`WorkActivity` creation/status updates and `UserWorkSurfacePreference`
+ *      spend/cursor bookkeeping) guarded fail-closed by `UUIDsEqual(rowOwnerId, ownerUser.ID)`.
+ * - Enforces both per-surface and aggregate per-person daily USD cost caps (F13).
+ * - Sanitizes and strips user IDs from `result.Failures` (F13).
  */
 export async function RunWorkActivityAttentionPass(
     schedulerContextUser: UserInfo,
@@ -327,11 +326,21 @@ export async function RunWorkActivityAttentionPass(
 ): Promise<WorkActivityAttentionPassResult> {
     const now = options?.Now ?? new Date();
     const todayKey = FormatUtcDateKey(now);
-    const maxUsers = Math.max(1, Math.floor(options?.MaxUsersPerRun ?? DEFAULT_ATTENTION_PASS_MAX_USERS));
-    const maxPending = Math.max(
-        1,
-        Math.floor(options?.MaxPendingActivitiesPerUser ?? DEFAULT_MAX_PENDING_ACTIVITIES_PER_USER)
-    );
+    const rawMaxUsers = Number(options?.MaxUsersPerRun);
+    const maxUsers = Number.isFinite(rawMaxUsers)
+        ? Math.max(1, Math.floor(rawMaxUsers))
+        : DEFAULT_ATTENTION_PASS_MAX_USERS;
+    const rawMaxPending = Number(options?.MaxPendingActivitiesPerUser);
+    const maxPending = Number.isFinite(rawMaxPending)
+        ? Math.max(1, Math.floor(rawMaxPending))
+        : DEFAULT_MAX_PENDING_ACTIVITIES_PER_USER;
+    // Fail closed to $0 if a caller passes a non-finite value (e.g. NaN) as MaxDailyCostPerUserUSD
+    const maxDailyCostPerUser =
+        options?.MaxDailyCostPerUserUSD === undefined || options?.MaxDailyCostPerUserUSD === null
+            ? DEFAULT_MAX_DAILY_COST_PER_USER_USD
+            : Number.isFinite(Number(options.MaxDailyCostPerUserUSD))
+              ? Math.max(0, Number(options.MaxDailyCostPerUserUSD))
+              : 0;
     const md =
         options?.Provider ??
         (schedulerContextUser?.OwningProvider as IMetadataProvider | undefined) ??
@@ -349,6 +358,10 @@ export async function RunWorkActivityAttentionPass(
         ActivitiesEvaluated: 0,
         ActivitiesSurfaced: 0,
         ActivitiesSkippedCap: 0,
+        ProactiveDelegationsDispatched: 0,
+        ProactiveDelegationsProposed: 0,
+        StrategicDivergenceAlertsPosted: 0,
+        CompoundSmsAlertsSent: 0,
         Failures: [],
     };
 
@@ -362,44 +375,73 @@ export async function RunWorkActivityAttentionPass(
         systemUser
     );
     if (!surfaceResult.Success) {
-        result.Failures.push(`Failed to load WorkSurfaceTypes: ${surfaceResult.ErrorMessage}`);
+        result.Failures.push(
+            SanitizeWorkSurfaceErrorMessage(`Failed to load WorkSurfaceTypes: ${surfaceResult.ErrorMessage}`)
+        );
         return result;
     }
     const surfaceById = new UUIDMap<MJWorkSurfaceTypeEntity>();
+    const allowedSurfaceCodes =
+        options?.SurfaceCodes && options.SurfaceCodes.length > 0
+            ? new Set(options.SurfaceCodes.map((c) => c.trim().toLowerCase()).filter(Boolean))
+            : null;
     for (const s of surfaceResult.Results) {
+        if (allowedSurfaceCodes && !allowedSurfaceCodes.has(s.Code.trim().toLowerCase())) {
+            continue;
+        }
         surfaceById.Set(s.ID, s);
     }
     if (surfaceById.Size === 0) {
         return result;
     }
 
-    // 2. Load enabled user preferences ordered oldest-synced first so users beyond MaxUsersPerRun rotate fairly
-    const prefResult = await rv.RunView<MJUserWorkSurfacePreferenceEntity>(
-        {
-            EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
-            ExtraFilter: 'IsEnabled = 1',
-            OrderBy: 'LastSyncedAt ASC',
-            ResultType: 'entity_object',
-        },
-        systemUser
-    );
-    if (!prefResult.Success) {
-        result.Failures.push(`Failed to load enabled UserWorkSurfacePreferences: ${prefResult.ErrorMessage}`);
-        return result;
-    }
-
-    const prefsByUser = new UUIDMap<MJUserWorkSurfacePreferenceEntity[]>();
-    for (const pref of prefResult.Results) {
-        if (!surfaceById.Has(pref.WorkSurfaceTypeID)) {
-            continue;
+    // 2. Determine candidate user IDs (narrow System-only UserID projection when UserIDs is omitted)
+    const candidateUserIds: string[] = [];
+    const seenCandidateIds = new UUIDSet();
+    if (options?.UserIDs !== undefined) {
+        for (const rawId of options.UserIDs) {
+            const clean = rawId.trim();
+            if (clean && !seenCandidateIds.Has(clean)) {
+                seenCandidateIds.Add(clean);
+                candidateUserIds.push(clean);
+            }
         }
-        const bucket = prefsByUser.Get(pref.UserID) ?? [];
-        bucket.push(pref);
-        prefsByUser.Set(pref.UserID, bucket);
+        // Fail closed: an explicit UserIDs filter that normalizes to empty must process zero users.
+        if (candidateUserIds.length === 0) {
+            return result;
+        }
+    } else {
+        const discoveryRes = await rv.RunView<{ UserID: string }>(
+            {
+                EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+                ExtraFilter: 'IsEnabled = 1',
+                Fields: ['UserID'],
+                OrderBy: 'LastSyncedAt ASC',
+                ResultType: 'simple',
+            },
+            systemUser
+        );
+        if (!discoveryRes.Success) {
+            result.Failures.push(
+                SanitizeWorkSurfaceErrorMessage(
+                    `Failed to discover opted-in users: ${discoveryRes.ErrorMessage}`
+                )
+            );
+            return result;
+        }
+        for (const row of discoveryRes.Results) {
+            const uid = row.UserID?.trim();
+            if (uid && !seenCandidateIds.Has(uid)) {
+                seenCandidateIds.Add(uid);
+                candidateUserIds.push(uid);
+            }
+        }
     }
 
     const workActivityEntityId =
-        md.Entities.find((e) => e.Name === WORK_ACTIVITY_ENTITY_NAME)?.ID ?? '';
+        (typeof md.EntityByName === 'function'
+            ? md.EntityByName(WORK_ACTIVITY_ENTITY_NAME)?.ID
+            : md.Entities?.find((e) => e.Name === WORK_ACTIVITY_ENTITY_NAME)?.ID) ?? '';
     const evaluator = options?.Evaluator ?? new DefaultWorkActivityAttentionEvaluator();
     const poster = options?.HomeThreadPoster ?? new DefaultWorkActivityHomeThreadPoster(options?.Provider);
 
@@ -422,7 +464,7 @@ export async function RunWorkActivityAttentionPass(
     const missingDefaultAgentId = !effectiveAgentId && !options?.HomeThreadPoster;
     if (missingDefaultAgentId) {
         result.Failures.push(
-            'WorkActivityAttentionPass: no AgentID configured and default Chief of Staff agent was not found; skipping home-thread posting (leaving pending activities untouched).'
+            'WorkActivityAttentionPass: no AgentID configured and default Chief of Staff agent was not found; skipping primary-thread posting (leaving pending activities untouched).'
         );
     }
 
@@ -431,8 +473,8 @@ export async function RunWorkActivityAttentionPass(
         usersById.Set(u.ID, u);
     }
 
-    // 3. Process each user strictly under their own identity
-    for (const [userId, userPrefs] of prefsByUser) {
+    // 3. Process each user strictly under their own identity (F9)
+    for (const userId of candidateUserIds) {
         if (result.UsersProcessed >= maxUsers) {
             break;
         }
@@ -440,7 +482,52 @@ export async function RunWorkActivityAttentionPass(
         if (!ownerUser || !ownerUser.IsActive) {
             continue;
         }
+
+        // Load this user's enabled preferences strictly under ownerUser (honoring owner-only RLS)
+        const ownerPrefsRes = await rv.RunView<MJUserWorkSurfacePreferenceEntity>(
+            {
+                EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+                ExtraFilter: `IsEnabled = 1 AND UserID='${EscapeSQLString(ownerUser.ID)}'`,
+                OrderBy: 'LastSyncedAt ASC',
+                ResultType: 'entity_object',
+            },
+            ownerUser
+        );
+        if (!ownerPrefsRes.Success) {
+            result.Failures.push(
+                SanitizeWorkSurfaceErrorMessage(
+                    `Failed to load enabled UserWorkSurfacePreferences: ${ownerPrefsRes.ErrorMessage}`
+                )
+            );
+            continue;
+        }
+        const ownerIdSet = new UUIDSet([ownerUser.ID]);
+        const userPrefs = ownerPrefsRes.Results.filter(
+            (pref) => ownerIdSet.Has(pref.UserID) && surfaceById.Has(pref.WorkSurfaceTypeID)
+        );
+        if (userPrefs.length === 0) {
+            continue;
+        }
         result.UsersProcessed++;
+
+        // Compute aggregate per-person daily spend & ceiling across all enabled surfaces (F13)
+        let userDailySpend = 0;
+        let sumSurfaceCaps = 0;
+        for (const pref of userPrefs) {
+            const st = surfaceById.Get(pref.WorkSurfaceTypeID);
+            const spendDate = pref.DailySpendDate
+                ? FormatUtcDateKey(
+                      pref.DailySpendDate instanceof Date
+                          ? pref.DailySpendDate
+                          : new Date(pref.DailySpendDate)
+                  )
+                : null;
+            if (spendDate === todayKey) {
+                userDailySpend += Math.max(0, Number(pref.DailySpendUSD ?? 0));
+            }
+            sumSurfaceCaps += Math.max(0, Number(pref.DailyCostCapUSD ?? st?.DefaultDailyCostCapUSD ?? 0));
+        }
+        const userDailyCap = Math.min(maxDailyCostPerUser, sumSurfaceCaps);
 
         // 3a. Sync each opted-in surface for this user
         const prefBySurfaceId = new UUIDMap<MJUserWorkSurfacePreferenceEntity>();
@@ -457,21 +544,27 @@ export async function RunWorkActivityAttentionPass(
             }
             const syncRes = await driver.SyncForUserPreference(surfaceType, pref, ownerUser, {
                 ...options?.SyncOptions,
+                AgentId: options?.SyncOptions?.AgentId ?? effectiveAgentId,
+                RequiredScopes:
+                    options?.SyncOptions?.RequiredScopes ?? ResolveRequiredScopesForWorkSurface(surfaceType.Code),
+                RequireExplicitBinding: options?.SyncOptions?.RequireExplicitBinding ?? true,
                 MaxItems: options?.MaxItemsPerSurface,
+                RemainingUserDailyBudgetUSD: Math.max(0, userDailyCap - userDailySpend),
                 Now: now,
                 Provider: options?.Provider,
             });
+            userDailySpend += Math.max(0, syncRes.SpendAddedUSD);
             if (syncRes.Status === 'Synced' || syncRes.Status === 'CostCapReached') {
                 result.SurfacesSynced++;
             } else if (syncRes.Status === 'Error' && syncRes.ErrorMessage) {
-                result.Failures.push(`${surfaceType.Code} (${ownerUser.ID}): ${syncRes.ErrorMessage}`);
+                // F13: omit user ID and sanitize upstream error text in job failure summary
+                result.Failures.push(
+                    SanitizeWorkSurfaceErrorMessage(`${surfaceType.Code}: ${syncRes.ErrorMessage}`)
+                );
             }
         }
 
         // 3b. Evaluate pending WorkActivity rows strictly under ownerUser's identity.
-        // Exclude future Calendar Event rows beyond the 2-hour prep window at query time so
-        // deferred upcoming meetings (synced up to 48h ahead) never occupy the top-N pending
-        // window or starve emails, mentions, approvals, and imminent meetings.
         if (missingDefaultAgentId) {
             continue;
         }
@@ -488,12 +581,23 @@ export async function RunWorkActivityAttentionPass(
         );
         if (!pendingRes.Success) {
             result.Failures.push(
-                `Failed to load pending WorkActivities for user ${ownerUser.ID}: ${pendingRes.ErrorMessage}`
+                SanitizeWorkSurfaceErrorMessage(
+                    `Failed to load pending WorkActivities: ${pendingRes.ErrorMessage}`
+                )
             );
             continue;
         }
 
+        const evaluatedForProactive: Array<{
+            activity: MJWorkActivityEntity;
+            surfaceType: MJWorkSurfaceTypeEntity;
+        }> = [];
+
         for (const activity of pendingRes.Results) {
+            // F9 fail-closed cross-user guard: never evaluate, surface, or update another user's row
+            if (!ownerIdSet.Has(activity.OwnerUserID)) {
+                continue;
+            }
             const pref = prefBySurfaceId.Get(activity.WorkSurfaceTypeID);
             const surfaceType = surfaceById.Get(activity.WorkSurfaceTypeID);
             if (!pref || !surfaceType || !pref.IsEnabled) {
@@ -510,35 +614,62 @@ export async function RunWorkActivityAttentionPass(
             let dailySpend = spendDateKey === todayKey ? Number(pref.DailySpendUSD ?? 0) : 0;
             const dailyCap = Number(pref.DailyCostCapUSD ?? surfaceType.DefaultDailyCostCapUSD ?? 0);
 
-            if (dailyCap <= 0 || dailySpend >= dailyCap) {
+            if (dailyCap <= 0 || dailySpend >= dailyCap || userDailyCap <= 0 || userDailySpend >= userDailyCap) {
                 activity.AttentionStatus = 'Skipped Cap';
-                await saveActivityUnderSystem(md, activity, systemUser);
+                await saveActivityStatusForOwner(md, activity, ownerUser, systemUser);
                 result.ActivitiesSkippedCap++;
                 continue;
             }
 
             try {
+                // Re-read live preference under ownerUser before evaluating so concurrent switch-off,
+                // DM toggle-off, channel deselection, or new exclusions immediately stop processing (F10).
+                const liveBeforeEval = await reloadLivePreferenceSnapshotForOwner(rv, pref.ID, ownerUser);
+                if (
+                    !liveBeforeEval ||
+                    !IsStoredWorkActivityAllowedByPreference(
+                        activity,
+                        Boolean(surfaceType.SupportsChannelSelection),
+                        liveBeforeEval
+                    )
+                ) {
+                    continue;
+                }
+
                 const decision = await evaluator.EvaluateActivity(activity, surfaceType, ownerUser, now);
                 result.ActivitiesEvaluated++;
+                evaluatedForProactive.push({ activity, surfaceType });
 
                 const cost = Math.max(0, Number(decision.CostUSD) || 0);
                 if (cost > 0) {
                     dailySpend += cost;
+                    userDailySpend += cost;
                     pref.DailySpendUSD = Number(dailySpend.toFixed(4));
                     pref.DailySpendDate = new Date(`${todayKey}T00:00:00.000Z`);
-                    if (typeof pref.Save === 'function') {
-                        const prefSaved = await pref.Save();
-                        if (!prefSaved) {
-                            const saveErr =
-                                pref.LatestResult?.CompleteMessage ??
-                                'Failed to persist DailySpendUSD on preference.';
-                            LogError(`Attention pass cost bookkeeping save failed for pref ${pref.ID}: ${saveErr}`);
-                            result.Failures.push(`Preference ${pref.ID}: ${saveErr}`);
-                        }
+                    const prefErr = await persistPreferenceSpendForOwner(md, pref, ownerUser, systemUser);
+                    if (prefErr) {
+                        const safeErr = SanitizeWorkSurfaceErrorMessage(prefErr);
+                        LogError(`Attention pass cost bookkeeping save failed for pref ${pref.ID}: ${safeErr}`);
+                        result.Failures.push(`Preference spend update failed: ${safeErr}`);
                     }
                 }
 
                 if (decision.ShouldSurface && decision.HomeThreadMessage) {
+                    // Re-check live preference AND confirm the WorkActivity row still exists right
+                    // before posting so a mid-evaluation disconnect/purge cannot leave an unlinked note.
+                    const liveBeforePost = await reloadLivePreferenceSnapshotForOwner(rv, pref.ID, ownerUser);
+                    if (
+                        !liveBeforePost ||
+                        !IsStoredWorkActivityAllowedByPreference(
+                            activity,
+                            Boolean(surfaceType.SupportsChannelSelection),
+                            liveBeforePost
+                        ) ||
+                        !(await confirmWorkActivityStillExistsForOwner(rv, activity.ID, ownerUser))
+                    ) {
+                        continue;
+                    }
+
                     const detailId = await poster.PostObservedAwarenessNote({
                         OwnerUser: ownerUser,
                         Activity: activity,
@@ -548,53 +679,245 @@ export async function RunWorkActivityAttentionPass(
                     });
                     if (!detailId) {
                         result.Failures.push(
-                            `WorkActivity ${activity.ID}: failed to post observed awareness note to home thread (missing AgentID or poster returned null); leaving Pending.`
+                            'WorkActivity posting skipped: missing AgentID or poster returned null; leaving Pending.'
                         );
                         continue;
                     }
                     activity.AttentionStatus = 'Surfaced';
                     activity.SurfacedAt = now;
                     activity.ConversationDetailID = detailId;
-                    await saveActivityUnderSystem(md, activity, systemUser);
+                    let linked = false;
+                    try {
+                        linked = await saveActivityStatusForOwner(md, activity, ownerUser, systemUser);
+                    } catch (linkError) {
+                        if (!(await confirmWorkActivityStillExistsForOwner(rv, activity.ID, ownerUser))) {
+                            await deleteOrphanObservedHomeThreadNote(md, detailId, ownerUser);
+                            continue;
+                        }
+                        throw linkError;
+                    }
+                    if (!linked) {
+                        // WorkActivity row was concurrently purged while posting — delete the orphan
+                        // Home Thread note immediately so DeleteHomeThreadNotes can never miss it.
+                        await deleteOrphanObservedHomeThreadNote(md, detailId, ownerUser);
+                        continue;
+                    }
                     result.ActivitiesSurfaced++;
                 } else if (decision.Defer) {
                     // Future item (e.g. calendar event outside the prep window) stays Pending until it approaches
                     continue;
                 } else {
                     activity.AttentionStatus = 'Reviewed';
-                    await saveActivityUnderSystem(md, activity, systemUser);
+                    await saveActivityStatusForOwner(md, activity, ownerUser, systemUser);
                 }
             } catch (error) {
-                const msg = error instanceof Error ? error.message : String(error);
-                LogError(`Attention pass failed for WorkActivity ${activity.ID}: ${msg}`);
-                result.Failures.push(`WorkActivity ${activity.ID}: ${msg}`);
+                const safeMsg = SanitizeWorkSurfaceErrorMessage(
+                    error instanceof Error ? error.message : String(error)
+                );
+                LogError(`Attention pass failed for WorkActivity ${activity.ID}: ${safeMsg}`);
+                result.Failures.push(`WorkActivity evaluation failed: ${safeMsg}`);
             }
+        }
+
+        // 3c. Optional proactive research opportunity delegation & strategic divergence alerts
+        if (options?.ProactiveDelegation && effectiveAgentId) {
+            await RunProactiveDelegationForUser({
+                ownerUser,
+                effectiveAgentId,
+                workActivityEntityId,
+                defaultWorkSurfaceTypeId: userPrefs[0]?.WorkSurfaceTypeID ?? null,
+                evaluatedActivities: evaluatedForProactive,
+                proactiveOptions: options.ProactiveDelegation,
+                provider: options.Provider,
+                now,
+                result,
+            });
+        }
+
+        // 3d. Optional rolling-window compound unread-signal synthesis & proactive owner SMS escalation
+        if (options?.CompoundSignalEscalation && effectiveAgentId) {
+            await RunCompoundSignalEscalationForUser({
+                ownerUser,
+                effectiveAgentId,
+                evaluatedActivities: evaluatedForProactive,
+                compoundOptions: options.CompoundSignalEscalation,
+                provider: options.Provider,
+                now,
+                counters: result,
+            });
         }
     }
 
     return result;
 }
 
-async function saveActivityUnderSystem(
+/**
+ * Re-reads the live `UserWorkSurfacePreference` snapshot under `ownerUser` so concurrent
+ * switch-off, DM toggle-off, channel deselection, or exclusion edits immediately take effect.
+ */
+async function reloadLivePreferenceSnapshotForOwner(
+    rv: RunView,
+    preferenceId: string,
+    ownerUser: UserInfo
+): Promise<WorkSurfacePreferenceLiveSnapshot | null> {
+    const res = await rv.RunView<WorkSurfacePreferenceLiveSnapshot>(
+        {
+            EntityName: USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+            ExtraFilter: `ID='${EscapeSQLString(preferenceId)}' AND UserID='${EscapeSQLString(ownerUser.ID)}'`,
+            Fields: ['IsEnabled', 'IncludeDirectMessages', 'SelectedChannelsJSON', 'ExclusionsJSON'],
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        ownerUser
+    );
+    if (!res.Success || res.Results.length === 0) {
+        return null;
+    }
+    const row = res.Results[0];
+    return {
+        IsEnabled: Boolean(row.IsEnabled),
+        IncludeDirectMessages: Boolean(row.IncludeDirectMessages),
+        SelectedChannelsJSON: row.SelectedChannelsJSON ?? null,
+        ExclusionsJSON: row.ExclusionsJSON ?? null,
+    };
+}
+
+/** Confirms a `MJ: Work Activities` row still exists for `ownerUser` right before posting a Home Thread note. */
+async function confirmWorkActivityStillExistsForOwner(
+    rv: RunView,
+    activityId: string,
+    ownerUser: UserInfo
+): Promise<boolean> {
+    const res = await rv.RunView(
+        {
+            EntityName: WORK_ACTIVITY_ENTITY_NAME,
+            ExtraFilter: `ID='${EscapeSQLString(activityId)}' AND OwnerUserID='${EscapeSQLString(ownerUser.ID)}'`,
+            ResultType: 'count_only',
+        },
+        ownerUser
+    );
+    if (!res.Success) {
+        return false;
+    }
+    if (typeof res.TotalRowCount === 'number') {
+        return res.TotalRowCount > 0;
+    }
+    return Array.isArray(res.Results) && res.Results.length > 0;
+}
+
+/**
+ * Deletes an observed Home Thread note whose backing `WorkActivity` row disappeared concurrently
+ * between posting and linking `ConversationDetailID`, verifying ownership and source type first.
+ */
+async function deleteOrphanObservedHomeThreadNote(
+    md: IMetadataProvider,
+    detailId: string,
+    ownerUser: UserInfo
+): Promise<void> {
+    if (typeof md.GetEntityObject !== 'function') {
+        return;
+    }
+    try {
+        const detail = await md.GetEntityObject<MJConversationDetailEntity>(
+            'MJ: Conversation Details',
+            ownerUser
+        );
+        if (!(await detail.Load(detailId))) {
+            return;
+        }
+        if (
+            !detail.UserID ||
+            !UUIDsEqual(detail.UserID, ownerUser.ID) ||
+            !detail.SourceTypeID ||
+            !UUIDsEqual(detail.SourceTypeID, OBSERVED_WORK_ACTIVITY_SOURCE_TYPE_ID)
+        ) {
+            return;
+        }
+        const deleted = await detail.Delete();
+        if (!deleted) {
+            LogError(
+                `Failed to delete orphan observed Primary Thread note ${detailId}: ${
+                    detail.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`
+            );
+        }
+    } catch (error) {
+        const safeMsg = SanitizeWorkSurfaceErrorMessage(
+            error instanceof Error ? error.message : String(error)
+        );
+        LogError(`Failed to clean up orphan observed Primary Thread note ${detailId}: ${safeMsg}`);
+    }
+}
+
+/**
+ * Narrow System-only write updating server-managed attention status fields on `MJ: Work Activities`
+ * (`MJWorkActivityEntityServer` restricts client updates to `'Dismissed'` only). Enforces
+ * `UUIDsEqual(owner, ownerUser.ID)` both before and after reload so one user's pass can never
+ * modify another user's row (F9). Returns `false` if the row was concurrently deleted/purged.
+ */
+async function saveActivityStatusForOwner(
     md: IMetadataProvider,
     activity: MJWorkActivityEntity,
+    ownerUser: UserInfo,
     systemUser: UserInfo
-): Promise<void> {
+): Promise<boolean> {
+    if (!UUIDsEqual(activity.OwnerUserID, ownerUser.ID)) {
+        throw new Error('Refusing cross-user WorkActivity status update.');
+    }
     const sysRow = await md.GetEntityObject<MJWorkActivityEntity>(
         WORK_ACTIVITY_ENTITY_NAME,
         systemUser
     );
-    if (await sysRow.Load(activity.ID)) {
-        sysRow.AttentionStatus = activity.AttentionStatus;
-        sysRow.SurfacedAt = activity.SurfacedAt;
-        sysRow.ConversationDetailID = activity.ConversationDetailID;
-        const saved = await sysRow.Save();
-        if (!saved) {
-            throw new Error(
-                `Failed to save WorkActivity ${activity.ID} status '${activity.AttentionStatus}': ${
-                    sysRow.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`
-            );
-        }
+    if (!(await sysRow.Load(activity.ID))) {
+        return false;
     }
+    if (!UUIDsEqual(sysRow.OwnerUserID, ownerUser.ID)) {
+        throw new Error('Refusing cross-user WorkActivity status save.');
+    }
+    sysRow.AttentionStatus = activity.AttentionStatus;
+    sysRow.SurfacedAt = activity.SurfacedAt;
+    sysRow.ConversationDetailID = activity.ConversationDetailID;
+    const saved = await sysRow.Save();
+    if (!saved) {
+        throw new Error(
+            `Failed to save WorkActivity status '${activity.AttentionStatus}': ${
+                sysRow.LatestResult?.CompleteMessage ?? 'unknown error'
+            }`
+        );
+    }
+    return true;
+}
+
+async function persistPreferenceSpendForOwner(
+    md: IMetadataProvider,
+    pref: MJUserWorkSurfacePreferenceEntity,
+    ownerUser: UserInfo,
+    systemUser: UserInfo
+): Promise<string | null> {
+    if (!UUIDsEqual(pref.UserID, ownerUser.ID)) {
+        return 'Refusing cross-user preference spend update.';
+    }
+    const loadedAsNonSystem =
+        Boolean(pref.ContextCurrentUser) && !UUIDsEqual(pref.ContextCurrentUser?.ID, systemUser.ID);
+    if (md.ProviderType === 'Database' && loadedAsNonSystem && typeof md.GetEntityObject === 'function') {
+        const sysPref = await md.GetEntityObject<MJUserWorkSurfacePreferenceEntity>(
+            USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
+            systemUser
+        );
+        if (!(await sysPref.Load(pref.ID))) {
+            return 'Preference row no longer exists.';
+        }
+        if (!UUIDsEqual(sysPref.UserID, ownerUser.ID)) {
+            return 'Refusing cross-user preference spend save.';
+        }
+        sysPref.DailySpendUSD = pref.DailySpendUSD;
+        sysPref.DailySpendDate = pref.DailySpendDate;
+        const saved = await sysPref.Save();
+        return saved ? null : (sysPref.LatestResult?.CompleteMessage ?? 'Failed to persist DailySpendUSD.');
+    }
+    if (typeof pref.Save === 'function') {
+        const saved = await pref.Save();
+        return saved ? null : (pref.LatestResult?.CompleteMessage ?? 'Failed to persist DailySpendUSD.');
+    }
+    return null;
 }

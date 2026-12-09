@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (602 classes)
+// @memberjunction/core-entities (610 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -329,6 +329,7 @@ import {
     MJEncryptionKeyEntity,
     MJEncryptionKeySourceEntity,
     MJEntityAIActionEntity,
+    MJEntityAccessPolicyEntity,
     MJEntityActionEntity,
     MJEntityActionFilterEntity,
     MJEntityActionInvocationEntity,
@@ -386,6 +387,7 @@ import {
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -459,6 +461,7 @@ import {
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -477,6 +480,7 @@ import {
     MJOutputFormatTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
+    MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
     MJProjectEntity,
@@ -499,12 +503,14 @@ import {
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordAccessGrantEntity,
     MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
     MJRecordGeoCodeEntity,
+    MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
     MJRecordMergeDeletionLogEntity,
     MJRecordMergeLogEntity,
@@ -588,8 +594,10 @@ import {
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -771,11 +779,12 @@ import {
     WebURLPartComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 
-// @memberjunction/ng-explorer-core (15 classes)
+// @memberjunction/ng-explorer-core (16 classes)
 import {
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ConnectedAccountOAuthConsentCommandHandler,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
@@ -1205,6 +1214,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEncryptionKeyEntity,
     MJEncryptionKeySourceEntity,
     MJEntityAIActionEntity,
+    MJEntityAccessPolicyEntity,
     MJEntityActionEntity,
     MJEntityActionFilterEntity,
     MJEntityActionInvocationEntity,
@@ -1262,6 +1272,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJGraphAuthorityTierEntity,
     MJGraphConceptEntity,
     MJGraphConceptTypeEntity,
+    MJGraphContradictionSweepVerdictEntity,
     MJGraphDecisionClassEntity,
     MJGraphEdgeEntity,
     MJGraphEdgeProviderEntity,
@@ -1299,12 +1310,12 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJListDetailEntityExtended,
     MJListEntity,
     MJListEntityExtended,
-    MJListInvitationEntity,
-    MJListShareEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJListInvitationEntity,
+    MJListShareEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -1339,6 +1350,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
@@ -1357,6 +1369,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJOutputFormatTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
+    MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
     MJProjectEntity,
@@ -1379,12 +1392,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecommendationItemEntity,
     MJRecommendationProviderEntity,
     MJRecommendationRunEntity,
+    MJRecordAccessGrantEntity,
     MJRecordArtifactEntity,
     MJRecordChangeEntity,
     MJRecordChangeReplayRunEntity,
     MJRecordCloneLogEntity,
     MJRecordCloneLogItemEntity,
     MJRecordGeoCodeEntity,
+    MJRecordHierarchyClosureEntity,
     MJRecordLinkEntity,
     MJRecordMergeDeletionLogEntity,
     MJRecordMergeLogEntity,
@@ -1468,8 +1483,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+    MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
@@ -1497,6 +1514,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJViewTypeEntity,
     MJWebSearchProviderEntity,
     MJWorkActivityEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
@@ -1505,10 +1526,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJWorkQueueTransportEntity,
     MJWorkSurfaceTypeEntity,
     MJWorkspaceEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
     NoteLineageEdgeProvider,
@@ -1600,6 +1617,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ArtifactResource,
     ChatCollectionsResource,
     ChatConversationsResource,
+    ConnectedAccountOAuthConsentCommandHandler,
     ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
@@ -1700,6 +1718,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     TemplateCategoryHierarchyPanel,
     TestSuiteHierarchyPanel,
     UserHeaderPanel,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     UserOverviewPanel,
     UserViewCategoryHierarchyPanel,
 ];
@@ -1710,13 +1732,14 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_1,
     ...CLASS_REGISTRATIONS_2,
     ...CLASS_REGISTRATIONS_3,
+    ...CLASS_REGISTRATIONS_4,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 793;
+export const CLASS_REGISTRATIONS_COUNT = 802;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

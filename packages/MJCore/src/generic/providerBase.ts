@@ -15,6 +15,7 @@ import { MJGlobal, MJEvent, MJEventType, NormalizeUUID, SafeJSONParse, UUIDsEqua
 import { FieldSecuritySQLContext, FieldSecuritySQLGate, FieldSecurityViolation } from "./fieldSecuritySQLGate";
 import { TelemetryManager } from "./telemetryManager";
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from "./logging";
+import { CoalescedCaller, SettleCoalescedBatch } from "./coalescedBatch";
 import { QueryCategoryInfo, QueryFieldInfo, QueryInfo, QueryPermissionInfo, QueryEntityInfo, QueryParameterInfo, QueryDependencyInfo, SQLDialectInfo, QuerySQLInfo } from "./queryInfo";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { LibraryInfo } from "./libraryInfo";
@@ -195,7 +196,6 @@ export type EntityMetadataRow = BaseMetadataRow & {
     EntityOrganicKeys?: unknown[];
     EntityAlternateBaseViews?: unknown[];
     EntityUniqueKeys?: unknown[];
-    EntityIndexes?: unknown[];
 };
 export type EntityFieldMetadataRow = BaseMetadataRow & {
     ID: string;
@@ -215,12 +215,6 @@ export type OrganicKeyMetadataRow = BaseMetadataRow & {
     EntityOrganicKeyRelatedEntities?: unknown[];
 };
 export type OrganicKeyRelatedEntityMetadataRow = BaseMetadataRow & { EntityOrganicKeyID: string };
-export type EntityIndexMetadataRow = BaseMetadataRow & {
-    ID: string;
-    EntityID: string;
-    EntityIndexFields?: unknown[];
-};
-export type EntityIndexFieldMetadataRow = BaseMetadataRow & { EntityIndexID: string };
 
 /**
  * Options controlling mutability vs. frozen-reference preservation in {@link ProjectRowsToFields}.
@@ -438,6 +432,12 @@ export type MetadataRefreshScopeResult =
     | { Kind: 'scoped'; Codes: ReadonlyArray<string> }
     | { Kind: 'full'; Reason: string };
 
+/** One caller's RunViews waiting in the coalesce window, settled with only its own slice of results. */
+type CoalesceQueueEntry = CoalescedCaller<RunViewResult[]> & {
+    params: RunViewParams[];
+    contextUser?: UserInfo;
+};
+
 /**
  * Base class for all metadata providers in MemberJunction.
  * Implements common functionality for metadata caching, refresh, and dataset management.
@@ -578,12 +578,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * Each entry tracks the original params, contextUser, and a resolver
      * so the caller's promise resolves with only their slice of results.
      */
-    private _coalesceQueue: Array<{
-        params: RunViewParams[];
-        contextUser?: UserInfo;
-        resolve: (results: RunViewResult[]) => void;
-        reject: (err: unknown) => void;
-    }> = [];
+    private _coalesceQueue: CoalesceQueueEntry[] = [];
 
     /** Timer handle for the coalesce flush (when `CoalesceUseMicrotask === false`) */
     private _coalesceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1083,7 +1078,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
     private _entityIndexesMetadataGeneration = 0;
     private _entityIndexesLoadedGeneration = -1;
-    private _entityIndexesLoadPromise: Promise<void> | null = null;
+    private _entityIndexesLoadPromise: Promise<boolean> | null = null;
     private _entityIndexesLastFailedAt = 0;
     private _entityIndexesLastFailedGeneration = -1;
     private _entityIndexesSystemUserFallbackWarned = false;
@@ -1136,9 +1131,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * index rows (~8–10% overhead). Failed attempts back off for {@link EntityIndexesFailureCooldownMs}
      * within the current metadata generation so callers do not retry-storm on every request.
      */
-    public async EnsureEntityIndexesLoaded(contextUser?: UserInfo): Promise<void> {
+    public async EnsureEntityIndexesLoaded(contextUser?: UserInfo): Promise<boolean> {
         if (this.EntityIndexesLoaded) {
-            return;
+            return true;
         }
         if (this._entityIndexesLoadPromise) {
             return this._entityIndexesLoadPromise;
@@ -1149,9 +1144,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             ProviderBase.EntityIndexesFailureCooldownMs > 0 &&
             (Date.now() - this._entityIndexesLastFailedAt) < ProviderBase.EntityIndexesFailureCooldownMs
         ) {
-            return;
+            return false;
         }
-        const loadPromise = (async (): Promise<void> => {
+        const loadPromise = (async (): Promise<boolean> => {
             try {
                 if (!this.EntityByName('MJ: Entity Indices') || !this.EntityByName('MJ: Entity Index Fields')) {
                     if (this._entityIndexesMetadataGeneration === gen) {
@@ -1159,13 +1154,31 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         this._entityIndexesLastFailedAt = 0;
                         this._entityIndexesLastFailedGeneration = -1;
                     }
-                    return;
+                    return true;
                 }
                 const loadUser = await this.resolveEntityIndexLoadUser(contextUser);
                 const results = await this.RunViews<Record<string, unknown>>(
                     [
-                        { EntityName: 'MJ: Entity Indices', ResultType: 'simple', IgnoreMaxRows: true },
-                        { EntityName: 'MJ: Entity Index Fields', ResultType: 'simple', IgnoreMaxRows: true },
+                        {
+                            EntityName: 'MJ: Entity Indices',
+                            Fields: [
+                                'ID', 'EntityID', 'Entity', 'Name', 'IndexType', 'NativeType',
+                                'IsUnique', 'IsPrimaryKey', 'IsClustered',
+                                'FilterDefinition', 'HasExpressions', 'Source', 'Status', 'Description',
+                            ],
+                            ExtraFilter: "Status <> 'Rejected'",
+                            ResultType: 'simple',
+                            IgnoreMaxRows: true,
+                        },
+                        {
+                            EntityName: 'MJ: Entity Index Fields',
+                            Fields: [
+                                'ID', 'EntityIndexID', 'EntityFieldID', 'EntityField', 'Expression',
+                                'Sequence', 'Role', 'SortDirection',
+                            ],
+                            ResultType: 'simple',
+                            IgnoreMaxRows: true,
+                        },
                     ],
                     loadUser,
                 );
@@ -1179,10 +1192,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                         `indices=${results?.[0]?.ErrorMessage ?? 'no result'}, ` +
                         `fields=${results?.[1]?.ErrorMessage ?? 'no result'}`,
                     );
-                    return;
+                    return false;
                 }
                 if (this._entityIndexesMetadataGeneration !== gen) {
-                    return;
+                    return false;
                 }
                 const fieldsByIndexId = new Map<string, Record<string, unknown>[]>();
                 for (const row of results[1].Results ?? []) {
@@ -1221,12 +1234,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 this._entityIndexesLastFailedAt = 0;
                 this._entityIndexesLastFailedGeneration = -1;
                 this._entityIndexesLoadedGeneration = gen;
+                return true;
             } catch (e) {
                 if (this._entityIndexesMetadataGeneration === gen) {
                     this._entityIndexesLastFailedGeneration = gen;
                     this._entityIndexesLastFailedAt = Date.now();
                 }
                 LogError(`EnsureEntityIndexesLoaded threw: ${e instanceof Error ? e.message : String(e)}`);
+                return false;
             } finally {
                 if (this._entityIndexesLoadPromise === loadPromise) {
                     this._entityIndexesLoadPromise = null;
@@ -2457,6 +2472,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     /**
      * Flushes the coalesce queue: merges all pending RunViews params into one
      * mega-batch, executes it, then splits results back to each original caller.
+     * The callers do not know about each other, so a merged batch that fails is
+     * re-run per caller and one caller's bad view never fails another (#6278).
      */
     private async flushCoalesceQueue(): Promise<void> {
         this._coalesceTimer = null;
@@ -2464,20 +2481,19 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
         // Grab and clear the queue atomically
         const queue = this._coalesceQueue.splice(0);
-        if (queue.length === 0) return;
+        await SettleCoalescedBatch(
+            queue,
+            entries => this.runMergedCoalesceBatch(entries),
+            entry => this.runViewsUncoalesced(entry.params, entry.contextUser),
+            'ProviderBase.flushCoalesceQueue'
+        );
+    }
 
-        // If only one caller, no merging needed
-        if (queue.length === 1) {
-            const entry = queue[0];
-            try {
-                const results = await this.runViewsUncoalesced(entry.params, entry.contextUser);
-                entry.resolve(results);
-            } catch (err) {
-                entry.reject(err);
-            }
-            return;
-        }
-
+    /**
+     * Runs every queued caller's params as one deduplicated batch and returns each
+     * caller's results, in queue order. Throws when the batch fails as a whole.
+     */
+    private async runMergedCoalesceBatch(queue: readonly CoalesceQueueEntry[]): Promise<RunViewResult[][]> {
         // Build a deduplicated unique-param list and per-caller index maps so a query
         // the same 5 engines ask for is executed once, not 5 times. Each caller's
         // params array maps to indices into the unique list, preserving order for
@@ -2488,20 +2504,23 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const uniqueKeys = new Map<string, number>();
         const callerIndexMaps: number[][] = [];
 
+        // The pipeline edits params in place (platform SQL, PreRunView hooks, binary fields,
+        // widened Fields). The merged batch gets copies, so when it fails each caller's own
+        // re-run starts from the params that caller sent, not from a failed run's edits.
         for (const entry of queue) {
             const entryIndices: number[] = [];
             for (const param of entry.params) {
                 const key = this.generateDedupKey([param], contextUser);
                 if (key === null) {
                     entryIndices.push(uniqueParams.length);
-                    uniqueParams.push(param);
+                    uniqueParams.push({ ...param });
                     continue;
                 }
                 let idx = uniqueKeys.get(key);
                 if (idx === undefined) {
                     idx = uniqueParams.length;
                     uniqueKeys.set(key, idx);
-                    uniqueParams.push(param);
+                    uniqueParams.push({ ...param });
                 }
                 entryIndices.push(idx);
             }
@@ -2509,9 +2528,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         const entityNames = uniqueParams.map(p => p.EntityName || p.ViewName || '?');
-        // Boundaries point into the deduplicated unique-param list; each caller's
-        // `count` is the number of their original requests (not the dedup'd count)
-        // so telemetry still reflects what each caller asked for.
+        // Boundaries are offsets in the callers' original (pre-dedup) request order;
+        // each caller's `count` is the number of their original requests (not the
+        // dedup'd count) so telemetry still reflects what each caller asked for.
         const boundaries: Array<{ start: number; count: number }> = [];
         let cursor = 0;
         for (const entry of queue) {
@@ -2532,23 +2551,27 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         try {
             // Execute the deduplicated mega-batch as a single pipeline call
             const uniqueResults = await this.runViewsUncoalesced(uniqueParams, contextUser);
+            if (!uniqueResults || uniqueResults.length !== uniqueParams.length) {
+                throw new Error(`merged RunViews returned ${uniqueResults?.length ?? 'no'} results for ${uniqueParams.length} views`);
+            }
+            // A batch that fails as a whole does not always throw: MJServer's RunViews resolver and
+            // the cache-check transport answer it with every view failed. When every distinct view
+            // failed we cannot tell whose view caused it, so treat it as a whole-batch failure and
+            // let each caller re-run alone. A batch where only some views failed is per-view truth.
+            if (uniqueResults.length > 1 && uniqueResults.every(r => !r.Success)) {
+                throw new Error(`every view in the merged batch failed (${uniqueResults[0].ErrorMessage || 'no error message'})`);
+            }
 
             // Route deduped results back to each original caller, preserving order.
             // ShallowCopyResult gives each caller an independent Results array (rows
             // are still shared refs; callers should not mutate rows in place).
-            for (let i = 0; i < queue.length; i++) {
-                const callerResults = callerIndexMaps[i].map(idx => this.shallowCopyResult(uniqueResults[idx]));
-                queue[i].resolve(callerResults);
-            }
-
+            // Routing comes before EndEvent, so a batch that cannot be routed ends as a failure.
+            const callerResults = callerIndexMaps.map(indices => indices.map(idx => this.shallowCopyResult(uniqueResults[idx])));
             TelemetryManager.Instance.EndEvent(eventId);
+            return callerResults;
         } catch (err) {
             TelemetryManager.Instance.EndEvent(eventId, { success: false, error: String(err) });
-
-            // If the mega-batch fails, reject all callers
-            for (const entry of queue) {
-                entry.reject(err);
-            }
+            throw err;
         }
     }
 
@@ -7589,8 +7612,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     simpleMetadata.EntityFieldPermissions,
                     simpleMetadata.EntityAlternateBaseViews,
                     simpleMetadata.EntityUniqueKeys,
-                    simpleMetadata.EntityIndexes,
-                    simpleMetadata.EntityIndexFields,
                 );
 
                 // Post Process the Applications, because we want to handle the sub-objects properly.
@@ -7737,8 +7758,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         fieldPermissions?: EntityFieldPermissionMetadataRow[],
         alternateBaseViews?: EntityChildMetadataRow[],
         uniqueKeys?: EntityChildMetadataRow[],
-        entityIndexes?: EntityIndexMetadataRow[],
-        entityIndexFields?: EntityIndexFieldMetadataRow[],
     ): EntityInfo[] {
         const result: EntityInfo[] = [];
 
@@ -7775,14 +7794,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
         }
 
-        // Link index field rows to their parent indexes (skipped when absent to keep payloads compact)
-        if (entityIndexes && entityIndexes.length > 0 && entityIndexFields && entityIndexFields.length > 0) {
-            const fieldsByIndexId = this.groupByNormalizedUUID(entityIndexFields, f => f.EntityIndexID);
-            for (const idx of entityIndexes) {
-                idx.EntityIndexFields = fieldsByIndexId.get(NormalizeUUID(idx.ID)) || [];
-            }
-        }
-
         const fieldsByEntityId = this.groupByNormalizedUUID(fields, f => f.EntityID);
         const permissionsByEntityId = this.groupByNormalizedUUID(permissions, p => p.EntityID);
         const relationshipsByEntityId = this.groupByNormalizedUUID(relationships, r => r.EntityID);
@@ -7796,9 +7807,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const uniqueKeysByEntityId = uniqueKeys && uniqueKeys.length > 0
             ? this.groupByNormalizedUUID(uniqueKeys, uk => uk.EntityID)
             : new Map<string, EntityChildMetadataRow[]>();
-        const indexesByEntityId = entityIndexes && entityIndexes.length > 0
-            ? this.groupByNormalizedUUID(entityIndexes, idx => idx.EntityID)
-            : new Map<string, EntityIndexMetadataRow[]>();
 
         for (const e of sortedEntities) {
             const entityIdKey = NormalizeUUID(e.ID);
@@ -7818,9 +7826,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
             if (uniqueKeys) {
                 e.EntityUniqueKeys = uniqueKeysByEntityId.get(entityIdKey) || [];
-            }
-            if (entityIndexes) {
-                e.EntityIndexes = indexesByEntityId.get(entityIdKey) || [];
             }
             result.push(new EntityInfo(e, this));
         }
@@ -9027,9 +9032,6 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         this._entityIndexesLoadPromise = null;
         this._entityIndexesLastFailedAt = 0;
         this._entityIndexesLastFailedGeneration = -1;
-        if (res?.AllEntities?.some(e => (e?.Indexes?.length ?? 0) > 0) ?? false) {
-            this._entityIndexesLoadedGeneration = this._entityIndexesMetadataGeneration;
-        }
         this.RebuildEntityMaps();
     }
 

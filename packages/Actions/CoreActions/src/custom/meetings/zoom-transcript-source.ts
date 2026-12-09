@@ -15,10 +15,20 @@ import { ParseWebVttTranscript } from './transcript-parsing';
 
 const ZOOM_API_BASE = 'https://api.zoom.us/v2';
 const ZOOM_OAUTH_TOKEN_URL = 'https://zoom.us/oauth/token';
+/** Per-request HTTP timeout (15s) for Zoom transcript API calls. */
 const ZOOM_REQUEST_TIMEOUT_MS = 15000;
+/** Safety buffer (60s) subtracted from Zoom S2S OAuth token TTL before cache expiry. */
 const ZOOM_TOKEN_SAFETY_MARGIN_MS = 60000;
-const ZOOM_ERROR_DETAIL_MAX_CHARS = 500;
+/** Upper bound on Zoom past-meeting participant pagination pages (10 * 300 = 3,000 participants). */
 const ZOOM_MAX_PARTICIPANT_PAGES = 10;
+/** Zoom Personal Meeting ID meeting type constant (4 = PMI; excluded from scheduled invitee lookups). */
+const ZOOM_PMI_MEETING_TYPE = 4;
+/** Zoom recurring meeting with no fixed time (3); excluded from master-level invitee fallback. */
+const ZOOM_RECURRING_NO_FIXED_TIME_TYPE = 3;
+/** Zoom recurring meeting with fixed time (8); excluded from master-level invitee fallback. */
+const ZOOM_RECURRING_FIXED_TIME_TYPE = 8;
+/** Zoom manual registration approval type (1); auto-approval (0) is excluded because anyone with the link can self-register (F22). */
+const ZOOM_MANUAL_APPROVAL_TYPE = 1;
 
 interface ZoomTokenResponse {
     access_token?: string;
@@ -76,6 +86,28 @@ interface ZoomPastMeetingDetailsResponse {
     host_id?: string;
     user_email?: string;
     host_email?: string;
+}
+
+interface ZoomScheduledMeetingDetailsResponse {
+    id?: number | string;
+    type?: number;
+    host_email?: string;
+    settings?: {
+        use_pmi?: boolean;
+        approval_type?: number;
+        alternative_hosts?: string;
+        meeting_invitees?: Array<{ email?: string }>;
+    };
+}
+
+interface ZoomRegistrantsResponse {
+    next_page_token?: string;
+    registrants?: Array<{
+        id?: string;
+        email?: string;
+        first_name?: string;
+        last_name?: string;
+    }>;
 }
 
 interface ZoomCachedRecordingInstance {
@@ -206,9 +238,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             if (response.status === 400 && detail.includes('3301')) {
                 return null;
             }
-            throw new Error(
-                `Zoom recordings lookup failed (${response.status}): ${detail.slice(0, ZOOM_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('recordings lookup', response.status, detail);
         }
 
         const data = (await response.json()) as ZoomRecordingsResponse;
@@ -266,22 +296,10 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
         const encodedUuid = EncodeZoomMeetingUuid(instanceUuid);
         const accessToken = await this.getAccessToken(credential);
         const participants: MeetingParticipantInfo[] = [];
-        const seenEmails = new Set<string>();
-
-        const addParticipant = (info: MeetingParticipantInfo): void => {
-            const emailLower = info.Email?.trim().toLowerCase() ?? '';
-            if (emailLower && seenEmails.has(emailLower)) {
-                return;
-            }
-            if (emailLower) {
-                seenEmails.add(emailLower);
-            }
-            participants.push(info);
-        };
 
         const cachedRecording = this.pinnedRecordingsByUuid.get(instanceUuid);
         if (cachedRecording?.hostEmail) {
-            addParticipant({
+            participants.push({
                 Email: cachedRecording.hostEmail,
                 Role: 'Host',
             });
@@ -297,6 +315,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
         });
 
+        let resolvedPastHostEmail: string | null = null;
         if (pastMeetingResp.ok) {
             const pastData = (await pastMeetingResp.json()) as ZoomPastMeetingDetailsResponse;
             let hostEmail = pastData.user_email?.trim() || pastData.host_email?.trim() || null;
@@ -318,7 +337,8 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
                 }
             }
             if (hostEmail) {
-                addParticipant({
+                resolvedPastHostEmail = hostEmail;
+                participants.push({
                     Email: hostEmail,
                     ExternalUserID: pastData.host_id ?? null,
                     Role: 'Host',
@@ -326,7 +346,17 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             }
         }
 
-        // 2. Paginate past_meetings/{encodedUuid}/participants strictly for THAT exact occurrence UUID
+        // 2. Include scheduled meeting invitees & approved registrants (F22: invited attendees who did not join)
+        if (cachedRecording?.meetingId) {
+            const invited = await this.fetchScheduledInvitees(
+                cachedRecording.meetingId,
+                resolvedPastHostEmail ?? cachedRecording.hostEmail,
+                accessToken
+            );
+            participants.push(...invited);
+        }
+
+        // 3. Paginate past_meetings/{encodedUuid}/participants strictly for THAT exact occurrence UUID
         let nextPageToken: string | undefined;
         for (let page = 0; page < ZOOM_MAX_PARTICIPANT_PAGES; page++) {
             const query = new URLSearchParams({ page_size: '300' });
@@ -353,7 +383,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             for (const p of data.participants ?? []) {
                 const email = p.user_email?.trim() || null;
                 if (email) {
-                    addParticipant({
+                    participants.push({
                         Email: email,
                         DisplayName: p.name?.trim() || null,
                         ExternalUserID: p.id ?? p.user_id ?? null,
@@ -368,7 +398,111 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             nextPageToken = data.next_page_token;
         }
 
-        return participants;
+        return this.DeduplicateParticipants(participants);
+    }
+
+    /**
+     * F22: Queries Zoom scheduled meeting invitees, alternative hosts, and approved registrants
+     * for non-PMI meetings so invited attendees who did not join still pass authorization.
+     */
+    private async fetchScheduledInvitees(
+        meetingId: string,
+        expectedHostEmail: string | null,
+        accessToken: string
+    ): Promise<MeetingParticipantInfo[]> {
+        if (!/^\d{9,12}$/.test(meetingId)) {
+            return [];
+        }
+        const meetingResp = await fetch(`${ZOOM_API_BASE}/meetings/${encodeURIComponent(meetingId)}`, {
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+        });
+        if (!meetingResp.ok) {
+            return [];
+        }
+        const details = (await meetingResp.json()) as ZoomScheduledMeetingDetailsResponse;
+        // F22: Refuse PMI rooms (type 4 or settings.use_pmi) and unpinned recurring series
+        // (type 3 no-fixed-time / type 8 fixed-time recurring) whose master invitees/registrants
+        // span multiple unrelated occurrences.
+        if (
+            details.type === ZOOM_PMI_MEETING_TYPE ||
+            details.settings?.use_pmi === true ||
+            details.type === ZOOM_RECURRING_NO_FIXED_TIME_TYPE ||
+            details.type === ZOOM_RECURRING_FIXED_TIME_TYPE
+        ) {
+            return [];
+        }
+        // Fail closed unless BOTH scheduled and observed occurrence host emails are present and match.
+        const scheduledHost = details.host_email?.trim().toLowerCase() || null;
+        const expectedHost = expectedHostEmail?.trim().toLowerCase() || null;
+        if (!scheduledHost || !expectedHost || scheduledHost !== expectedHost) {
+            return [];
+        }
+
+        const invited: MeetingParticipantInfo[] = [];
+        for (const inv of details.settings?.meeting_invitees ?? []) {
+            const email = inv.email?.trim() || null;
+            if (email) {
+                invited.push({ Email: email, Role: 'Attendee' });
+            }
+        }
+        if (details.settings?.alternative_hosts) {
+            for (const rawHost of details.settings.alternative_hosts.split(/[,;]/)) {
+                const email = rawHost.trim();
+                if (email && email.includes('@')) {
+                    invited.push({ Email: email, Role: 'CoHost' });
+                }
+            }
+        }
+        // F22: Only include host-approved registrants when manual approval (approval_type === 1)
+        // is enabled. Auto-approval (approval_type === 0) allows uninvited self-registration via
+        // link and MUST NOT be treated as an invitation. Paginates up to ZOOM_MAX_PARTICIPANT_PAGES
+        // (10 * 300 = 3,000 registrants) to bound API fan-out.
+        if (details.settings?.approval_type === ZOOM_MANUAL_APPROVAL_TYPE) {
+            let nextRegToken: string | undefined;
+            for (let page = 0; page < ZOOM_MAX_PARTICIPANT_PAGES; page++) {
+                const regQuery = new URLSearchParams({ status: 'approved', page_size: '300' });
+                if (nextRegToken) {
+                    regQuery.set('next_page_token', nextRegToken);
+                }
+                const regResp = await fetch(
+                    `${ZOOM_API_BASE}/meetings/${encodeURIComponent(meetingId)}/registrants?${regQuery.toString()}`,
+                    {
+                        method: 'GET',
+                        headers: {
+                            Authorization: `Bearer ${accessToken}`,
+                            Accept: 'application/json',
+                        },
+                        signal: AbortSignal.timeout(ZOOM_REQUEST_TIMEOUT_MS),
+                    }
+                );
+                if (!regResp.ok) {
+                    break;
+                }
+                const regData = (await regResp.json()) as ZoomRegistrantsResponse;
+                for (const reg of regData.registrants ?? []) {
+                    const email = reg.email?.trim() || null;
+                    if (email) {
+                        const displayName = [reg.first_name?.trim(), reg.last_name?.trim()].filter(Boolean).join(' ') || null;
+                        invited.push({
+                            Email: email,
+                            DisplayName: displayName,
+                            ExternalUserID: reg.id ?? null,
+                            Role: 'Attendee',
+                        });
+                    }
+                }
+                if (!regData.next_page_token) {
+                    break;
+                }
+                nextRegToken = regData.next_page_token;
+            }
+        }
+        return invited;
     }
 
     protected override async FindTranscript(
@@ -457,9 +591,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
 
         if (!finalResponse.ok) {
             const detail = await finalResponse.text();
-            throw new Error(
-                `Zoom transcript download failed (${finalResponse.status}): ${detail.slice(0, ZOOM_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('transcript download', finalResponse.status, detail);
         }
 
         const rawVtt = await finalResponse.text();
@@ -491,10 +623,10 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             return token;
         }
 
-        const values = credential.OrgCredentialValues ?? {};
-        const clientId = (values.client_id ?? values.clientId ?? '').trim();
-        const clientSecret = (values.client_secret ?? values.clientSecret ?? '').trim();
-        const accountId = (values.account_id ?? values.accountId ?? '').trim();
+        const values = credential.OrgCredentialValues;
+        const clientId = this.ReadOrgCredentialValue(values, 'client_id', 'clientId');
+        const clientSecret = this.ReadOrgCredentialValue(values, 'client_secret', 'clientSecret');
+        const accountId = this.ReadOrgCredentialValue(values, 'account_id', 'accountId');
 
         if (!clientId || !clientSecret || !accountId) {
             throw new Error(
@@ -521,9 +653,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
 
         if (!response.ok) {
             const detail = await response.text();
-            throw new Error(
-                `Zoom Server-to-Server OAuth token request failed (${response.status}): ${detail.slice(0, ZOOM_ERROR_DETAIL_MAX_CHARS)}`
-            );
+            throw this.BuildSanitizedProviderError('Server-to-Server OAuth token request', response.status, detail);
         }
 
         const data = (await response.json()) as ZoomTokenResponse;

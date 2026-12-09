@@ -32,17 +32,15 @@ import {
     type NotetakerLoadedType,
     type PublishNotetakerNoteResult,
 } from './notetaker-types';
+import { VerifyNotetakerCallerCanReadHostRecord } from './notetaker-validation';
+import { DEFAULT_STT_WINDOW_MAX_BYTES, SplitPcm16WavIntoWindows } from './notetaker-audio';
 
 /** Preferred Artifact Type names when publishing a NotetakerNote as an MJ Doc (`ADV-2`). */
 const PREFERRED_NOTE_ARTIFACT_TYPE_NAMES: readonly string[] = ['Markdown', 'Document', 'Text'];
 
 const EMAIL_REGEX = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-/** Standard 44-byte canonical PCM16 WAV header size. */
-const WAV_HEADER_BYTES = 44;
-/** Target STT upload sample rate (16 kHz mono PCM16 cuts size 3x from 48 kHz while preserving speech fidelity). */
-export const STT_TARGET_SAMPLE_RATE = 16_000;
-/** Maximum bytes per STT upload window (20 MiB — leaves safe multipart headroom under OpenAI's 25 MiB hard ceiling). */
-export const DEFAULT_STT_WINDOW_MAX_BYTES = 20 * 1024 * 1024;
+/** Default built-in AI Prompt name used by `CreateDefaultNotetakerEnhancementAdapter` when a `NotetakerType` omits `EnhancementPromptID`. */
+export const DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME = 'Notetaker: Enhance Meeting Notes';
 
 /**
  * Redacts all email addresses consistently in a single pass, returning a map for output restoration.
@@ -85,116 +83,6 @@ export function RestoreNotetakerEmails(text: string, tokenToEmail: ReadonlyMap<s
     return out;
 }
 
-/** One WAV window ready for upload to a provider capped at `maxWindowBytes`, with its exact start offset in ms. */
-export interface SplitWavWindow {
-    WavBytes: Buffer;
-    StartOffsetMs: number;
-    DurationMs: number;
-}
-
-/**
- * Downsamples a canonical mono PCM16 WAV (e.g. 48 kHz -> 16 kHz when integer divisible) and splits
- * it into consecutive PCM16 WAV windows each strictly `<= maxWindowBytes` (default 20 MiB) so
- * multi-hour meetings never fail OpenAI's 25 MiB upload ceiling.
- */
-export function SplitPcm16WavIntoWindows(
-    wav: Buffer,
-    maxWindowBytes: number = DEFAULT_STT_WINDOW_MAX_BYTES,
-    targetSampleRate: number = STT_TARGET_SAMPLE_RATE
-): SplitWavWindow[] {
-    if (wav.byteLength <= WAV_HEADER_BYTES || wav.toString('ascii', 0, 4) !== 'RIFF') {
-        return [{ WavBytes: wav, StartOffsetMs: 0, DurationMs: 0 }];
-    }
-
-    const sourceSampleRate = wav.readUInt32LE(24) || 48_000;
-    const pcmByteLen = Math.max(0, wav.byteLength - WAV_HEADER_BYTES);
-    const totalSourceSamples = Math.floor(pcmByteLen / 2);
-
-    // Integer decimation (e.g. 48000 -> 16000 is factor 3) keeps timing sample-exact
-    const decimation =
-        targetSampleRate > 0 && sourceSampleRate > targetSampleRate && sourceSampleRate % targetSampleRate === 0
-            ? sourceSampleRate / targetSampleRate
-            : 1;
-    const outRate = Math.floor(sourceSampleRate / decimation);
-    const totalOutSamples = Math.floor(totalSourceSamples / decimation);
-    if (totalOutSamples === 0) {
-        return [{ WavBytes: wav, StartOffsetMs: 0, DurationMs: 0 }];
-    }
-
-    const maxDataBytesPerWindow = Math.max(2, maxWindowBytes - WAV_HEADER_BYTES);
-    const maxSamplesPerWindow = Math.max(1, Math.floor(maxDataBytesPerWindow / 2));
-
-    const windows: SplitWavWindow[] = [];
-    for (let startOut = 0; startOut < totalOutSamples; startOut += maxSamplesPerWindow) {
-        const count = Math.min(maxSamplesPerWindow, totalOutSamples - startOut);
-        const dataBytes = count * 2;
-        const outBuf = Buffer.alloc(WAV_HEADER_BYTES + dataBytes);
-        writeMonoPcm16Header(outBuf, outRate, dataBytes);
-        for (let i = 0; i < count; i++) {
-            const srcIdx = (startOut + i) * decimation;
-            let sampleSum = 0;
-            for (let k = 0; k < decimation; k++) {
-                sampleSum += wav.readInt16LE(WAV_HEADER_BYTES + (srcIdx + k) * 2);
-            }
-            const avg = Math.max(-32768, Math.min(32767, Math.round(sampleSum / decimation)));
-            outBuf.writeInt16LE(avg, WAV_HEADER_BYTES + i * 2);
-        }
-        windows.push({
-            WavBytes: outBuf,
-            StartOffsetMs: Math.round((startOut / outRate) * 1000),
-            DurationMs: Math.round((count / outRate) * 1000),
-        });
-    }
-    return windows;
-}
-
-/**
- * Mixes two or more canonical mono PCM16 WAV tracks (e.g. `Mic` + `System`) into a single mono
- * PCM16 WAV (clamped sum) so retained audio preserves BOTH the local owner and remote participants.
- */
-export function MixPcm16Wavs(wavs: ReadonlyArray<Buffer>): Buffer {
-    const valid = wavs.filter((w) => w.byteLength > WAV_HEADER_BYTES && w.toString('ascii', 0, 4) === 'RIFF');
-    if (valid.length === 0) {
-        return wavs[0] ?? Buffer.alloc(0);
-    }
-    if (valid.length === 1) {
-        return valid[0];
-    }
-    const sampleRate = valid[0].readUInt32LE(24) || 48_000;
-    const maxSamples = Math.max(...valid.map((w) => Math.floor((w.byteLength - WAV_HEADER_BYTES) / 2)));
-    const dataBytes = maxSamples * 2;
-    const out = Buffer.alloc(WAV_HEADER_BYTES + dataBytes);
-    writeMonoPcm16Header(out, sampleRate, dataBytes);
-    for (let i = 0; i < maxSamples; i++) {
-        let sum = 0;
-        for (const w of valid) {
-            const offset = WAV_HEADER_BYTES + i * 2;
-            if (offset + 2 <= w.byteLength) {
-                sum += w.readInt16LE(offset);
-            }
-        }
-        const clamped = Math.max(-32768, Math.min(32767, sum));
-        out.writeInt16LE(clamped, WAV_HEADER_BYTES + i * 2);
-    }
-    return out;
-}
-
-function writeMonoPcm16Header(buf: Buffer, sampleRate: number, dataBytes: number): void {
-    buf.write('RIFF', 0, 'ascii');
-    buf.writeUInt32LE(36 + dataBytes, 4);
-    buf.write('WAVE', 8, 'ascii');
-    buf.write('fmt ', 12, 'ascii');
-    buf.writeUInt32LE(16, 16);
-    buf.writeUInt16LE(1, 20);
-    buf.writeUInt16LE(1, 22);
-    buf.writeUInt32LE(sampleRate, 24);
-    buf.writeUInt32LE(sampleRate * 2, 28);
-    buf.writeUInt16LE(2, 32);
-    buf.writeUInt16LE(16, 34);
-    buf.write('data', 36, 'ascii');
-    buf.writeUInt32LE(dataBytes, 40);
-}
-
 /**
  * Default STT adapter backed by {@link AISpeechToTextRunner}.
  * Automatically downsamples and splits meeting-length WAV buffers into `<= 20 MiB` windows,
@@ -213,6 +101,9 @@ export function CreateDefaultNotetakerSttAdapter(
             let totalDurationSeconds = 0;
             let anyDuration = false;
             let lastPromptRunId: string | null = null;
+            let lastDriverClass: string | null = null;
+            let lastModelId: string | null = null;
+            let usedLocalInference = false;
             let diarizationMethod: 'CloudDiarization' | 'LocalDiarization' | 'None' = 'None';
 
             for (let i = 0; i < windows.length; i++) {
@@ -241,6 +132,19 @@ export function CreateDefaultNotetakerSttAdapter(
                 }
                 if (res.PromptRunID) {
                     lastPromptRunId = res.PromptRunID;
+                }
+                if (res.DriverClass) {
+                    lastDriverClass = res.DriverClass;
+                }
+                if (res.ModelID) {
+                    lastModelId = res.ModelID;
+                }
+                if (
+                    res.ExecutionLocation === 'Local' ||
+                    res.SpeechResult?.ExecutionLocation === 'Local' ||
+                    res.DriverClass === 'LocalWhisperSpeechToText'
+                ) {
+                    usedLocalInference = true;
                 }
                 if (res.DiarizationMethod && res.DiarizationMethod !== 'None') {
                     diarizationMethod = res.DiarizationMethod;
@@ -274,14 +178,16 @@ export function CreateDefaultNotetakerSttAdapter(
                 }
             }
 
+            const isLocal = usedLocalInference || diarizationMethod === 'LocalDiarization';
             return {
                 Success: true,
                 Transcript: texts.join(' '),
                 DurationSeconds: anyDuration ? totalDurationSeconds : undefined,
                 Segments: mergedSegments.length > 0 ? mergedSegments : undefined,
                 DiarizationMethod: diarizationMethod,
-                ExecutionLocation: diarizationMethod === 'LocalDiarization' ? 'LocalServer' : 'Cloud',
-                ProviderName: 'AISpeechToTextRunner',
+                ExecutionLocation: isLocal ? 'LocalServer' : 'Cloud',
+                ProviderName: lastDriverClass || 'AISpeechToTextRunner',
+                AIModelID: lastModelId,
                 AIPromptRunID: lastPromptRunId,
             };
         },
@@ -299,7 +205,37 @@ export function CreateDefaultNotetakerEnhancementAdapter(
 ): INotetakerEnhancementAdapter {
     return {
         EnhanceNotes: async (params) => {
-            if (!params.EnhancementPromptID) {
+            const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? params.ContextUser;
+            let promptEntity: MJAIPromptEntityExtended | null = null;
+
+            if (params.EnhancementPromptID) {
+                const candidate = await provider.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', systemUser);
+                if (!(await candidate.Load(params.EnhancementPromptID))) {
+                    return {
+                        Success: false,
+                        MarkdownBody: '',
+                        ErrorMessage: `Configured EnhancementPromptID '${params.EnhancementPromptID}' could not be loaded.`,
+                    };
+                }
+                promptEntity = candidate;
+            } else if (typeof (provider as { RunView?: unknown }).RunView === 'function') {
+                // Graceful fallback for databases where Standard Notetaker predates EnhancementPromptID wiring
+                const rv = RunView.FromMetadataProvider(provider);
+                const fallbackRes = await rv.RunView<MJAIPromptEntityExtended>(
+                    {
+                        EntityName: 'MJ: AI Prompts',
+                        ExtraFilter: `Name = '${EscapeSQLString(DEFAULT_NOTETAKER_ENHANCEMENT_PROMPT_NAME)}' AND Status = 'Active'`,
+                        MaxRows: 1,
+                        ResultType: 'entity_object',
+                    },
+                    systemUser
+                );
+                if (fallbackRes.Success && fallbackRes.Results.length > 0) {
+                    promptEntity = fallbackRes.Results[0];
+                }
+            }
+
+            if (!promptEntity) {
                 return {
                     Success: false,
                     MarkdownBody: '',
@@ -307,19 +243,11 @@ export function CreateDefaultNotetakerEnhancementAdapter(
                         'No EnhancementPromptID is configured on the NotetakerType; configure an AI Prompt or supply a custom INotetakerEnhancementAdapter.',
                 };
             }
-            const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? params.ContextUser;
-            const promptEntity = await provider.GetEntityObject<MJAIPromptEntityExtended>('MJ: AI Prompts', systemUser);
-            if (!(await promptEntity.Load(params.EnhancementPromptID))) {
-                return {
-                    Success: false,
-                    MarkdownBody: '',
-                    ErrorMessage: `Configured EnhancementPromptID '${params.EnhancementPromptID}' could not be loaded.`,
-                };
-            }
 
             const promptParams = new AIPromptParams();
             promptParams.prompt = promptEntity;
             promptParams.contextUser = params.ContextUser;
+            promptParams.templateAutoescape = false;
             promptParams.data = {
                 SessionTitle: params.SessionTitle,
                 TemplateName: params.TemplateName,
@@ -386,7 +314,7 @@ export function CreateDefaultNotetakerAudioStorageAdapter(provider: IMetadataPro
             file.Status = 'Uploaded';
             if (!(await file.Save())) {
                 await storageProvider.DeleteObject(objectKey).catch(() => false);
-                throw new Error(`Failed to create MJ: Files record: ${file.LatestResult?.Message ?? 'Save failed'}`);
+                throw new Error(`Failed to create MJ: Files record: ${file.LatestResult?.CompleteMessage || file.LatestResult?.Message || 'Save failed'}`);
             }
             return { FileID: file.ID };
         },
@@ -521,6 +449,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
     Provider: IMetadataProvider;
     Session: MJNotetakerSessionEntity;
     SystemUser: UserInfo;
+    ContextUser?: UserInfo;
     Segments: ReadonlyArray<AssembledNotetakerSegment>;
     DurationMs: number;
     ExecutionLocation: MJTranscriptionRunEntity['ExecutionLocation'];
@@ -543,6 +472,18 @@ export async function PersistAssembledNotetakerTranscript(params: {
     if (isExistingTranscript) {
         transcript.Status = 'Processing';
     } else {
+        if (Session.HostEntityID || Session.HostRecordID) {
+            if (!params.ContextUser) {
+                throw new Error('ContextUser is required to verify host record read authorization before persisting a linked transcript.');
+            }
+            // F25 defense-in-depth: verify caller Read access before copying host links onto MJ: Transcripts.
+            await VerifyNotetakerCallerCanReadHostRecord(
+                Provider,
+                Session.HostEntityID ?? null,
+                Session.HostRecordID ?? null,
+                params.ContextUser
+            );
+        }
         transcript.Title = Session.Title ?? 'Meeting Transcript';
         transcript.SourceKind = 'Notetaker';
         transcript.OwnerUserID = Session.OwnerUserID;
@@ -552,7 +493,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
         transcript.Status = 'Processing';
     }
     if (!(await transcript.Save())) {
-        throw new Error(`Failed to save Transcript: ${transcript.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save Transcript: ${transcript.LatestResult?.CompleteMessage || transcript.LatestResult?.Message || 'Save returned false'}`);
     }
 
     // Allocate monotonic RunNumber = MAX(RunNumber) + 1 so retries never collide on UQ_TranscriptionRun_Transcript_RunNumber
@@ -590,7 +531,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
     run.Status = 'Running';
     run.StartedAt = params.StartedAt;
     if (!(await run.Save())) {
-        throw new Error(`Failed to save TranscriptionRun: ${run.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save TranscriptionRun: ${run.LatestResult?.CompleteMessage || run.LatestResult?.Message || 'Save returned false'}`);
     }
 
     let wordCount = 0;
@@ -619,7 +560,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
             segEntity.WordsJSON = item.WordsJSON;
             segEntity.IsFinal = true;
             if (!(await segEntity.Save())) {
-                throw new Error(`Failed to save TranscriptSegment #${i}: ${segEntity.LatestResult?.Message ?? 'Save failed'}`);
+                throw new Error(`Failed to save TranscriptSegment #${i}: ${segEntity.LatestResult?.CompleteMessage || segEntity.LatestResult?.Message || 'Save failed'}`);
             }
             savedSegments.push({ ID: segEntity.ID, StartMs: item.StartMs, EndMs: item.EndMs });
         }
@@ -628,7 +569,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
         run.SegmentCount = Segments.length;
         run.CompletedAt = params.CompletedAt;
         if (!(await run.Save())) {
-            throw new Error(`Failed to finalize TranscriptionRun: ${run.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to finalize TranscriptionRun: ${run.LatestResult?.CompleteMessage || run.LatestResult?.Message || 'Save returned false'}`);
         }
 
         transcript.ActiveTranscriptionRunID = run.ID;
@@ -637,7 +578,7 @@ export async function PersistAssembledNotetakerTranscript(params: {
         transcript.DurationMs = params.DurationMs;
         transcript.Status = 'Ready';
         if (!(await transcript.Save())) {
-            throw new Error(`Failed to finalize Transcript: ${transcript.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to finalize Transcript: ${transcript.LatestResult?.CompleteMessage || transcript.LatestResult?.Message || 'Save returned false'}`);
         }
     } catch (err) {
         run.Status = 'Failed';
@@ -685,7 +626,7 @@ export async function PublishNotetakerNoteToArtifactRecord(params: {
         artifact.DelegateRecordID = Session.ID;
     }
     if (!(await artifact.Save())) {
-        throw new Error(`Failed to save Artifact: ${artifact.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save Artifact: ${artifact.LatestResult?.CompleteMessage || artifact.LatestResult?.Message || 'Save returned false'}`);
     }
 
     let nextArtifactVersion = 1;
@@ -718,13 +659,13 @@ export async function PublishNotetakerNoteToArtifactRecord(params: {
     version.ContentMode = 'Text';
     version.UserID = Session.OwnerUserID;
     if (!(await version.Save())) {
-        throw new Error(`Failed to save Artifact Version: ${version.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save Artifact Version: ${version.LatestResult?.CompleteMessage || version.LatestResult?.Message || 'Save returned false'}`);
     }
 
     if (!Note.ArtifactID || !UUIDsEqual(Note.ArtifactID, artifact.ID)) {
         Note.ArtifactID = artifact.ID;
         if (!(await Note.Save())) {
-            throw new Error(`Failed to link ArtifactID on NotetakerNote: ${Note.LatestResult?.Message ?? 'Save returned false'}`);
+            throw new Error(`Failed to link ArtifactID on NotetakerNote: ${Note.LatestResult?.CompleteMessage || Note.LatestResult?.Message || 'Save returned false'}`);
         }
     }
 
@@ -826,7 +767,7 @@ export async function PersistVersionedNotetakerNote(params: {
             if (!(await prior.Save())) {
                 throw new Error(
                     `Failed to clear IsCurrent on prior NotetakerNote '${prior.ID}': ${
-                        prior.LatestResult?.Message ?? 'Save returned false'
+                        prior.LatestResult?.CompleteMessage || prior.LatestResult?.Message || 'Save returned false'
                     }`
                 );
             }
@@ -844,7 +785,7 @@ export async function PersistVersionedNotetakerNote(params: {
     note.VersionNumber = nextVersion;
     note.IsCurrent = true;
     if (!(await note.Save())) {
-        throw new Error(`Failed to save NotetakerNote: ${note.LatestResult?.Message ?? 'Save returned false'}`);
+        throw new Error(`Failed to save NotetakerNote: ${note.LatestResult?.CompleteMessage || note.LatestResult?.Message || 'Save returned false'}`);
     }
     return { Note: note, VersionNumber: nextVersion };
 }

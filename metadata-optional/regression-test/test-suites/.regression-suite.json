@@ -2343,16 +2343,12 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T156 - My Agents Chief of Staff Overview",
+          "TestID": "@lookup:MJ: Tests.Name=T156 - Admin ERD Full Height and Collapsible Resizable Left Rail",
           "Sequence": 156,
           "Status": "Active"
         },
         "primaryKey": {
-          "ID": "F156A001-7230-4C05-9A01-000000000156"
-        },
-        "sync": {
-          "lastModified": "2026-12-05T14:49:05.193Z",
-          "checksum": "6c820ddeb5d3c509be7f2c9992a01a54e4934870a10d37b9bfc09977266061d4"
+          "ID": "1A83E183-5784-43F3-B6F6-5F6752087D26"
         }
       },
       {
@@ -2413,6 +2409,17 @@
         "sync": {
           "lastModified": "2026-12-05T14:49:05.261Z",
           "checksum": "ba8a53ccc7fd9dd02b66a8e3008b4690f88148175fbe76dfa63e4d9fa4946a58"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T161 - My Agents Chief of Staff Overview",
+          "Sequence": 161,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "F156A001-7230-4C05-9A01-000000000156"
         }
       }
     ]

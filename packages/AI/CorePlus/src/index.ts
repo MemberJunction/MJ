@@ -58,6 +58,7 @@ export * from './task-graph/task-security-envelope';
 export * from './task-graph/task-graph-submitter';
 export * from './task-graph/graph-traversal-engine';
 export * from './task-graph/payload-mapping';
+export * from './sub-agent-output-mapping';
 export * from './agent-run-tree';
 export * from './safe-persist';
 export * from './agent-run-tree-loader';
@@ -77,6 +78,7 @@ export * from './attachment-blob-store';
 // MJOPUS1 realtime-recording shard wire format, shared by the browser recorder and MJAPI.
 export * from './realtime-recording-shard-format';
 export * from './AgentUserPolicyEngine';
+export * from './AgentUserPolicySettingsSchema';
 export * from './FieldSuggestionAutoApplyPolicy';
 export * from './AgentUserPolicyChannelResolver';
 export * from './TypedActionPolicyGuard';
@@ -84,5 +86,6 @@ export * from './limits-diagnostics';
 export * from './runaway-governance';
 export * from './limits-operations';
 export * from './workflow-budget';
+export * from './bound-approval-operations';
 
 

@@ -4,7 +4,7 @@
  * @module @memberjunction/core-actions
  */
 
-import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     GraphEngine,
     GraphPermissionProvider,
@@ -70,6 +70,20 @@ function formatCutoffIso(windowDays: number): string {
  * Computes a read-time fleet scorecard summary across every graph the caller has `Read`
  * permission on (Decision A56: fleet totals are never persisted; computed on demand).
  */
+/**
+ * A health check whose underlying read failed. A failed read is reported as a warning with the
+ * reason, never as a passing check with a count of zero.
+ */
+function unreadableCheck(checkName: string, errorMessage: string | null | undefined): CanonWorkflowHealthCheckItem {
+    const reason = errorMessage && errorMessage.trim().length > 0 ? errorMessage : 'unknown error';
+    LogError(`Canon workflow health: '${checkName}' could not be read: ${reason}`);
+    return {
+        CheckName: checkName,
+        Status: 'Warn',
+        Message: `Could not be checked: ${reason}`,
+    };
+}
+
 export async function ComputeCanonFleetScorecardSummary(
     contextUser: UserInfo,
     provider: IMetadataProvider,
@@ -231,16 +245,20 @@ export async function RunCanonWorkflowHealthCheck(
                 },
                 contextUser,
             );
-            const failedRuns = runsRes.Success ? (runsRes.TotalRowCount ?? 0) : 0;
-            checks.push({
-                CheckName: 'Recent Scheduled Job Failures',
-                Status: failedRuns > 0 ? 'Fail' : 'Pass',
-                Count: failedRuns,
-                Message:
-                    failedRuns > 0
-                        ? `${failedRuns} Canon scheduled job run(s) failed or timed out in the last ${windowDays} days.`
-                        : `0 failed Canon scheduled job runs in the last ${windowDays} days.`,
-            });
+            if (!runsRes.Success) {
+                checks.push(unreadableCheck('Recent Scheduled Job Failures', runsRes.ErrorMessage));
+            } else {
+                const failedRuns = runsRes.TotalRowCount ?? 0;
+                checks.push({
+                    CheckName: 'Recent Scheduled Job Failures',
+                    Status: failedRuns > 0 ? 'Fail' : 'Pass',
+                    Count: failedRuns,
+                    Message:
+                        failedRuns > 0
+                            ? `${failedRuns} Canon scheduled job run(s) failed or timed out in the last ${windowDays} days.`
+                            : `0 failed Canon scheduled job runs in the last ${windowDays} days.`,
+                });
+            }
         }
     }
 
@@ -259,16 +277,20 @@ export async function RunCanonWorkflowHealthCheck(
             },
             contextUser,
         );
-        const failedReviews = failedReviewsRes.Success ? (failedReviewsRes.TotalRowCount ?? 0) : 0;
-        checks.push({
-            CheckName: 'Proposal AI Review Queue',
-            Status: failedReviews > 0 ? 'Warn' : 'Pass',
-            Count: failedReviews,
-            Message:
-                failedReviews > 0
-                    ? `${failedReviews} open proposal(s) are stuck in AIReviewState='Failed'.`
-                    : 'No open proposals stuck in AIReviewState=Failed.',
-        });
+        if (!failedReviewsRes.Success) {
+            checks.push(unreadableCheck('Proposal AI Review Queue', failedReviewsRes.ErrorMessage));
+        } else {
+            const failedReviews = failedReviewsRes.TotalRowCount ?? 0;
+            checks.push({
+                CheckName: 'Proposal AI Review Queue',
+                Status: failedReviews > 0 ? 'Warn' : 'Pass',
+                Count: failedReviews,
+                Message:
+                    failedReviews > 0
+                        ? `${failedReviews} open proposal(s) are stuck in AIReviewState='Failed'.`
+                        : 'No open proposals stuck in AIReviewState=Failed.',
+            });
+        }
 
         const nowIso = new Date().toISOString();
         const expiredProvRes = await rv.RunView<{ ID: string }>(
@@ -279,32 +301,38 @@ export async function RunCanonWorkflowHealthCheck(
             },
             contextUser,
         );
-        const expiredProv = expiredProvRes.Success ? (expiredProvRes.TotalRowCount ?? 0) : 0;
-        checks.push({
-            CheckName: 'Overdue Provisional Items',
-            Status: expiredProv > 0 ? 'Warn' : 'Pass',
-            Count: expiredProv,
-            Message:
-                expiredProv > 0
-                    ? `${expiredProv} Provisional item(s) are past their ReviewByDate.`
-                    : 'No overdue Provisional items detected.',
-        });
+        if (!expiredProvRes.Success) {
+            checks.push(unreadableCheck('Overdue Provisional Items', expiredProvRes.ErrorMessage));
+        } else {
+            const expiredProv = expiredProvRes.TotalRowCount ?? 0;
+            checks.push({
+                CheckName: 'Overdue Provisional Items',
+                Status: expiredProv > 0 ? 'Warn' : 'Pass',
+                Count: expiredProv,
+                Message:
+                    expiredProv > 0
+                        ? `${expiredProv} Provisional item(s) are past their ReviewByDate.`
+                        : 'No overdue Provisional items detected.',
+            });
+        }
     }
 
-    let readableGraphCount = 0;
     try {
         const permProvider = new GraphPermissionProvider();
         const resources = await permProvider.GetUserResources(contextUser, 'Graphs', provider);
-        readableGraphCount = resources.filter((r) => r.Actions.includes('Read')).length;
-    } catch {
-        readableGraphCount = GraphEngine.Instance.Graphs.length;
+        const readableGraphCount = resources.filter((r) => r.Actions.includes('Read')).length;
+        checks.push({
+            CheckName: 'Readable Graphs',
+            Status: 'Pass',
+            Count: readableGraphCount,
+            Message: `Caller has Read access to ${readableGraphCount} graph(s).`,
+        });
+    } catch (permErr: unknown) {
+        // Do not fall back to the count of every graph: that would tell this caller how many graphs
+        // exist, including ones they cannot read.
+        const msg = permErr instanceof Error ? permErr.message : String(permErr);
+        checks.push(unreadableCheck('Readable Graphs', msg));
     }
-    checks.push({
-        CheckName: 'Readable Graphs',
-        Status: 'Pass',
-        Count: readableGraphCount,
-        Message: `Caller has Read access to ${readableGraphCount} graph(s).`,
-    });
 
     const overallHealth: 'Green' | 'Yellow' | 'Red' = checks.some((c) => c.Status === 'Fail')
         ? 'Red'

@@ -1,5 +1,136 @@
 # Canon & Semantic Graphs Guide
 
+> **Turn scattered policies, KPI definitions, and institutional know-how into one governed source of truth that both people and AI agents can trust.**
+>
+> *New to Canon and Semantic Graphs? Start with the plain-English overview below. Building, integrating, or administering MemberJunction? Jump straight to [Start Here — Navigate This Guide by Role](#start-here--navigate-this-guide-by-role) or the [Technical Reference](#technical-reference-packages--companion-guides).*
+
+---
+
+## Executive & Business Analyst Overview
+
+### Why This Exists: The Organizational Knowledge Problem
+
+Every growing organization runs on shared agreements:
+
+- *What exactly qualifies someone as an "Active Member"?*
+- *Which formula do we report for "Net Retention" at the board meeting?*
+- *What approval threshold applies to vendor contracts over \$50,000?*
+- *Which operational procedure governs a refund exception — and which committee owns updates to it?*
+
+In most companies, the answers live everywhere and nowhere at once: buried across wikis, slide decks, spreadsheets, PDF handbooks, email threads, long-tenured employees' heads, and one-off AI prompts. When someone asks a question — or asks an AI assistant to draft a report or take action — traditional keyword search and standard AI document retrieval can only find *similar-sounding paragraphs*.
+
+Finding similar text is not the same as knowing organizational truth. Standard document search cannot reliably tell:
+
+- **What is official** versus a brainstorming memo, rough draft, or local team workaround.
+- **What is current** versus a policy that was quietly replaced six months ago.
+- **What takes precedence** when an informal department manual conflicts with board-approved bylaws.
+- **Who approved it** and which real-world data, query, or source document backs it up.
+- **Who is allowed to see it** when sensitive HR, legal, financial, or board materials sit alongside everyday reference guides.
+
+When that context is missing, teams report conflicting KPIs in the same meeting, new hires follow outdated procedures, and AI assistants sound polished while citing superseded rules or guessing at business definitions.
+
+---
+
+### Semantic Graphs in Plain English
+
+A **Semantic Graph** is a living map of how your business actually works — not just a folder of files, and not just rows in a database.
+
+On this map, the landmarks are the core concepts your teams talk about every day:
+
+- **Policies** — governing rules, bylaws, compliance mandates, approval thresholds, and eligibility criteria.
+- **Metrics** — official KPIs, financial calculations, retention formulas, and operational benchmarks.
+- **Processes** — repeatable operating procedures and multi-step business workflows.
+- **Roles** — committees, stewards, owners, and decision-making authorities.
+- **Domains** — functional umbrellas (such as Finance, Membership, or Operations) that organize related concepts.
+- **Terms** — shared vocabulary and canonical customer, member, or account definitions.
+
+The paths connecting those landmarks are **meaningful relationships** that explain how your business fits together: a policy *governs* an action, an approved query *measures* a metric, a cohort view *defines* a term, a newer rule *supersedes* an older one, one process *depends on* another, a concept is *sourced from* an official manual, or two statements are flagged because one *contradicts* the other.
+
+What makes a MemberJunction Semantic Graph especially practical is that it is **anchored directly to your live system** — your real entities, governed views, approved queries, automated actions, AI skills, and workflows — and supports **effective dates** (*effective from* and *effective to*), so everyone knows what applied last quarter versus what governs today.
+
+---
+
+### Canon in Plain English: Your Governed Source of Truth
+
+While a Semantic Graph gives you a connected map of concepts (useful on its own for organizing documents, team notes, or entity networks), **Canon** adds the discipline required for institutional trust: **governance, authority, and accountability**.
+
+Canon separates durable, organization-wide truth from everyday tactical notes and unverified AI guesses. Every piece of canonical knowledge moves through a clear, auditable lifecycle:
+
+1. **Capture & Propose (Draft / Proposed):** Candidate knowledge enters Canon from policy manuals and SOPs ingested through the Content Pipeline (MemberJunction's document ingestion engine), imported industry taxonomies, or patterns surfaced by AI agents. (By contrast, team documents in MJ Docs — MemberJunction's built-in markdown documents — feed a separate non-Canon knowledge graph by default and only enter Canon when a source is explicitly configured to propose into a Canon graph.) Inside Canon, nothing silently overwrites official truth; new discoveries arrive as **Draft** or **Proposed** candidates linked directly to their source documents.
+2. **Gather Real Evidence:** Candidates accumulate verifiable backing before anyone ratifies them: clickable citations to source excerpts, explicit **authority tiers** (so *Bylaws* and *Board Policy* outrank *Executive SOP*, *Department Practice*, *Reference*, and *Inferred* notes), real-world usage signals, and optional before-and-after answer tests that check whether a proposed definition measurably improves answers.
+3. **Independent Review & Human Stewardship:**
+   - **Safe-by-default guardrails:** Every autonomous or background Canon capability — as well as automatic AI context injection — ships turned off until an administrator intentionally enables it. High-stakes changes — **Policies**, **Processes**, anything that **contradicts or supersedes** approved knowledge, and anything derived from **untrusted external sources** — always require human approval.
+   - **Independent AI triage with blind-sample auditing:** When enabled, an independent AI reviewer (designed to use a different model from the one that proposed the change whenever both models are recorded) helps triage routine items. To measure how closely AI and human judgment align without anchoring reviewers, a blind sample of proposals (10% by default) keeps the AI's recommendation hidden until the human steward makes a decision.
+   - **Time-boxed Provisional adoption:** When an organization needs to use an emerging definition right away, stewards can mark it **Provisional** (explicitly labeled as unratified) with a review deadline; once the scheduled expiry check is enabled, overdue items return to the review queue to approve, extend, or retire.
+4. **Graduate to Official Canon (Approved):** Once ratified, a concept becomes **Approved Canon** — trusted, citable, ranked by authority, and ready for employees and AI alike. Unanswered or ambiguous questions immediately log gap alerts for stewards, and once scheduled governance checks are enabled, Canon regularly checks for contradictions, staleness, and metric threshold breaches. When rules evolve later, older definitions are cleanly **Deprecated** rather than deleted, preserving institutional memory.
+
+---
+
+### How It Works Together in MemberJunction
+
+```mermaid
+flowchart LR
+    subgraph S1["Step 1: Knowledge & Signals"]
+        direction TB
+        K1["Policies, Bylaws & SOPs"]
+        K2["Imported Taxonomies & Manuals"]
+        K3["AI Observations & Usage"]
+    end
+
+    subgraph S2["Step 2: Evidence & Stewardship"]
+        direction TB
+        E1["Draft & Proposed Queue"]
+        E2["Source Citations & Answer Tests"]
+        E3["Independent AI Triage + Human Approval"]
+        E1 --> E2 --> E3
+    end
+
+    subgraph S3["Step 3: Governed Canon & Graphs"]
+        direction TB
+        C1["Approved Concepts & Relationships"]
+        C2["Authority Tiers & Effective Dates"]
+        C3["Live Links to Data, Queries & Workflows"]
+    end
+
+    subgraph S4["Step 4: Trusted Outcomes"]
+        direction TB
+        O1["Grounded AI Agents & Skip Analytics"]
+        O2["Consistent KPIs & Analytics"]
+        O3["Proactive Alerts for Stewards"]
+    end
+
+    S1 --> S2 --> S3 --> S4
+
+    GUARD["Protected End-to-End: Role-Based Graph Access, Source-Based Access Control & Safe-by-Default Guardrails"]
+    S2 -.-> GUARD
+    S3 -.-> GUARD
+    S4 -.-> GUARD
+```
+
+#### Real-World Business Scenarios
+
+- **Consistent KPIs Across Teams and AI:** Finance, Marketing, and Operations no longer debate what counts as an "Active Member" or "Net Retention." The canonical concept is defined once and linked directly to the governed cohort view and approved query that compute it. Analysts running governed reports, Skip (MemberJunction's AI analytics assistant), and AI agents (once Canon context routing is enabled) all draw from the same definition — and when a question matches two similarly named concepts, Canon asks for clarification instead of guessing.
+- **Catching Policy Contradictions Before They Spread:** When leadership updates a refund policy in a new executive manual while an older handbook still quotes the previous refund window, Canon's authority tiers establish clear precedence. Once the scheduled contradiction sweep is enabled (or run on demand), Canon scans related approved concepts and flags conflicting statements for a human steward to resolve before employees or agents act on stale guidance.
+- **Time-Traveling Policy Answers with Effective Dates:** An auditor asking *"Which contract approval threshold applied on November 15 of last year?"* and a manager asking *"What threshold applies today?"* both get accurate, defensible answers — because concepts carry effective-date windows evaluated against the requested date.
+- **Keeping Sensitive Board, HR, and Financial Knowledge Scoped:** Executive committees, Legal, and HR teams place confidential policies in their own restricted Canon graph — every new graph is locked down by default until access is explicitly granted. When a human steward approves a policy in that restricted graph, it becomes visible only to authorized readers of that graph. For unapproved drafts or automated discoveries, Canon also checks who can read the underlying source documents across both the person asking and every participant in a shared conversation, automatically hiding or redacting details whenever anyone in the room lacks access.
+
+---
+
+## Start Here — Navigate This Guide by Role
+
+Use this map to jump directly to the technical sections most relevant to your role:
+
+| Your Role | Recommended Sections |
+|---|---|
+| **Business Analysts & Knowledge Stewards** | [Core Canon Substrate & Agent Notes Comparison](#1-overview-canon--the-semantic-graph-substrate) · [Concept & Edge Approval Gates](#4-concept--edge-approval-gate) · [Proposal Governance & Promotion Pipeline](#7-proposal-governance--promotion-pipeline) · [Provisional Status & Expiry Ratification](#provisional-status--expiry-ratification) · [Concept Profiles & Usage Retrospectives](#8-concept-profiles-learning-cycles-policy-hooks--usage-grounding) · [Health Scorecards & Workflow Health](#per-graph-health-scorecards--workflow-health) · [Taxonomy Import & Bundle Export](#taxonomy--semantic-model-importers) · [Optional Demonstration Dataset](#optional-demonstration-dataset) |
+| **AI & Agent Builders** | [Content Ingestion & MJ Docs Indexing](#5-content-ingestion-graphstage--mj-docs-indexing) · [Context Resolution, Ambiguity & Markdown Rendering](#6-graph-resolution-path-finding-search--markdown-rendering) · [Independent AI Reviewer & Blind Holdout](#independent-ai-reviewer--server-only-blind-holdout-store) · [Counterfactual Replay Verification](#counterfactual-replay-verification) · [Post-Approval Contradiction Sweep](#post-approval-contradiction-sweep) · [Offline Learning Cycles & Governing Policy Hooks](#8-concept-profiles-learning-cycles-policy-hooks--usage-grounding) · [Executable Canon: Workflow Promotion & Drift](#9-evaluation-health-scorecards--executable-canon-telemetry) · [Skip Context Bridge](#skip-client--skip-brain-context-bridge) |
+| **Application Developers & Architects** | [Packages & Companion Guides](#technical-reference-packages--companion-guides) · [Schema, Entities, Edge Contracts & Graph Links](#2-schema-entities--edge-contracts) · [Content Pipeline & MJ Docs Indexing](#5-content-ingestion-graphstage--mj-docs-indexing) · [Path Finding & Search Scope Lanes](#6-graph-resolution-path-finding-search--markdown-rendering) · [Lazy Per-Graph Loading & Scale](#lazy-per-graph-loading--scale-architecture) · [Metric Threshold Triggers & Importers](#10-taxonomy-importers-metric-threshold-triggers--skip-context-bridge) · [Automated Test Coverage](#12-automated-test-coverage) |
+| **Security & Database Administrators** | [Access Control, Visibility & Provenance Redaction](#3-access-control-visibility--redaction) · [Concept & Edge Approval Gates](#4-concept--edge-approval-gate) · [Proposal Ledger & Server-Only Field Guards](#proposal-ledger--server-only-field-guards) · [Dual-Database Parity (SQL Server & PostgreSQL 16+)](#dual-database-parity-sql-server--postgresql-16) · [Safe-by-Default Configuration Reference](#safe-by-default-configuration-reference) · [Recommended Host Rollout Sequence](#recommended-host-rollout-sequence) |
+
+---
+
+## Technical Reference: Packages & Companion Guides
+
 **Read this before modeling Semantic Graphs (`MJ: Graphs`, `MJ: Graph Concepts`, `MJ: Graph Edges`), configuring Content Pipeline Graph Overlays (`GraphStage`), operating Canon promotion and governance workflows, or working with Executable Canon workflow intelligence.**
 
 - **Packages**:
@@ -216,7 +347,7 @@ Per-graph access is governed through the unified `PermissionEngine` under the **
 
 - **`ResolveVisibility`** in `@memberjunction/core` evaluates base entity Read + RLS, Field-Level Security, per-record permission rules (`ArtifactVisibilityRule`, `GraphConceptVisibilityRule`, `AIAgentVisibilityRule`, `AISkillVisibilityRule`, `QueryVisibilityRule`), derived-content provenance chains, and shared-room audience intersection across `SearchEngine`, `GraphEngine`, and `GraphConceptPostRunViewHook`.
 - **Approval Publication Semantics**: An `Approved` concept in an active Canon graph whose `ApprovalMode` is `'Person'` or `NULL` is published to any principal with `Read` on the graph. Concepts approved automatically (`ApprovalMode = 'Policy'` or `'AI Reviewer'`) remain bound to their `SourcedFrom` documents' permissions unless the graph's `PublishNonHumanApprovals` flag is explicitly enabled.
-- **Plain Reads & Record Changes**: Plain `RunView` and direct `Load` reads on `MJ: Graph Concepts` (`GraphConceptPostRunViewHook`) enforce `ResolveVisibility`, allow-list redaction, default-refuse probe filtering, and parent-column scrubbing (`Parent` blanked for Redacted parents; both `Parent` and `ParentID` blanked for Hidden parents). `MJ: Record Changes` (`GraphRecordChangesPostRunViewHook`) enforces per-graph `Read`, concept provenance visibility, parent-name payload scrubbing, and concept-endpoint visibility on `MJ: Graph Edges` change rows.
+- **Plain Reads & Record Changes**: Plain `RunView` and direct `Load` reads on `MJ: Graph Concepts` (`GraphConceptPostRunViewHook`) enforce `ResolveVisibility`, allow-list redaction, default-refuse probe filtering, and parent-column scrubbing (`Parent` blanked for Redacted parents; both `Parent` and `ParentID` blanked for Hidden parents). `MJ: Record Changes` (`GraphRecordChangesPostRunViewHook` and `GRAPH_SCOPED_RECORD_CHANGE_ENTITIES`) enforces per-graph `Read`, concept provenance visibility, parent-name payload scrubbing, concept-endpoint visibility on `MJ: Graph Edges` change rows, and both live-state and historical-snapshot visibility/A69 allow-list redaction across `MJ: AI Agent Learning Cycle Proposals` and `MJ: AI Agent Learning Cycle Proposal Sources` (`MJ: Graph Contradiction Sweep Verdicts` sets `TrackRecordChanges = false` and enforces read security directly via `ContradictionSweepVerdictPostRunViewHook`).
 - **Saved Queries over PostRunView-Protected Entities**: `GenericDatabaseProvider` refuses `RunQuery` execution (with a neutral unavailable-query message) for any non-Owner, non-system caller whenever a saved query's declared entities or rendered SQL reference an entity registered via `RegisterPostRunViewProtectedEntity` (including `MJ: Graph Concepts`, `MJ: Record Changes`, and `MJ: Search Scope Graphs`). Draft queries are additionally screened by `ClientClauseScreen.AssertStatementReadsUnscopedEntityViews`. Callers should read these entities through `RunView` or `CanonGraphEngine` so provenance visibility and redaction apply.
 
 ### Redaction & Provenance Access Policies
@@ -253,7 +384,7 @@ Implemented in [`MJGraphConceptEntityServer.server.ts`](../packages/MJCoreEntiti
   - Creating a concept with `Status` other than `'Draft'` or `'Proposed'` (i.e., `'Approved'`, `'Deprecated'`, or `'Provisional'`).
   - Transitioning `Status` into or out of `'Approved'`, `'Deprecated'`, or `'Provisional'` (only `'Draft' <-> 'Proposed'` stays ungated).
   - Modifying any governed field on an existing `'Approved'`, `'Deprecated'`, or `'Provisional'` concept.
-  - Binding `'Status'` or `'ID'` via a `'Use'` transaction variable.
+  - **Transaction Variables (`IsSetByTransactionVariable`, `EnforceSyncValidateOnTransactionVariable`, `GetNonSystemUseTransactionVariables`)**: Unconditionally refuses `'Use'` transaction variables on `'GraphID'`, `'Status'`, `'ID'`, and server approval stamps (`ApprovalMode`, `ApprovedByUserID`, `ApprovedAt`), and refuses every non-`__mj*` `'Use'` variable on any saved (`IsSaved`) or non-unapproved (`Status` other than `'Draft'` or `'Proposed'`) concept; brand-new `'Draft'` or `'Proposed'` concepts may still bind payload/link fields outside that banned set (such as `ParentID`).
   - Deleting a governed concept (`GraphConceptDeleteRefusal` / `CheckDeleteRefusal`).
 - **Server-Owned Approval Stamps**: `MJGraphConceptEntityServer` stamps `ApprovalMode`, `ApprovedByUserID`, and `ApprovedAt` strictly on the server (`'Person'` + caller user ID + timestamp on human approval/provisional save; `'Policy'` + `null` + timestamp on pipeline policy create; cleared to `null` when leaving `'Approved'`/`'Provisional'`) and rejects client-supplied or transaction-bound mutations to those columns.
 
@@ -263,6 +394,7 @@ Implemented in [`MJGraphEdgeEntityServer.server.ts`](../packages/MJCoreEntitiesS
 
 - **Write-Time Invariants (`ValidateGraphEdgeInvariants`)**: Rejects self-loops, record IDs exceeding `MAX_GRAPH_EDGE_RECORD_ID_LENGTH` (`400`), provider-only edge types (`AllowStored = false`), cross-graph edge type mismatches, and disallowed endpoints (`GraphEngine.ValidateEdgeEndpoint`). Undirected edges are normalized via `CanonicalizeUndirectedEdgeEndpoints`, and endpoint existence is verified as the caller via `CheckGraphEdgeEndpointsExist`.
 - **Approval Gate (`GraphEdgeSaveNeedsApproval` / `EvaluateGraphEdgeApproval`)**: Requires `Graph: Approve Edges` when creating an edge that is not `'Proposed'` or `'Rejected'`, transitioning to/from `'Approved'` or `'Rejected'`, editing identity or content columns on an `'Approved'` edge, or deleting an `'Approved'` edge (`GraphEdgeDeleteRefusal`). Stamps `GRAPH_EDGE_REVIEW_ATTRIBUTE_KEYS` (`['ReviewedByUserID', 'ReviewedAt']`) alongside the server-owned `ApprovalMode`, `ApprovedByUserID`, and `ApprovedAt` columns on approval (clearing all three to `null` when leaving `'Approved'`/`'Provisional'`), and rejects forged stamp edits via `FindReviewStampChange`.
+- **`TransactionGroup` / `TransactionVariable` Contract (`IsSetByTransactionVariable`, `EnforceSyncValidateOnTransactionVariable`, `GetNonSystemUseTransactionVariables`)**: Shares the saved-row and always-banned rules with concepts (`'Status'`, `'ID'`, `'GraphID'`, and server approval stamps `ApprovalMode`, `ApprovedByUserID`, `ApprovedAt` may never be bound, and saved (`IsSaved`) or non-unapproved edges refuse every non-`__mj*` `'Use'` variable), while enforcing stricter create-time constraints because edges have no `'Draft'` status and carry polymorphic entity/record endpoints: creates allow `'Use'` variables **only** when `Status === 'Proposed'`, additionally forbid `'EdgeTypeID'`, `'SourceEntityID'`, `'TargetEntityID'`, and `'Attributes'`, restrict bindings to the explicit payload/endpoint allowlist (`SourceRecordID`, `TargetRecordID`, `Weight`, `Confidence`, `Description`, `Origin`, `AuthorityTierID`), require a matching single-column primary-key `'Define'` variable matching the edge's endpoint entity for `SourceRecordID`/`TargetRecordID` (`FindDefineTransactionVariable`), continue running `CheckGraphEdgeEndpointsExist` on any literal sibling endpoint while skipping existence checks on unresolved variable-bound endpoints, and enforce full `ValidateGraphEdgeInvariants` and `CanonicalizeUndirectedEdgeEndpoints` synchronously after variable substitution (`HasResolvedUseTransactionVariable`).
 
 ### Content Pipeline Server Operation Scopes
 
@@ -284,6 +416,7 @@ Because `GraphStage` and `GraphEvidenceRetractor` execute under the pipeline cal
    - Concept and edge extraction is strictly model-backed; document tags never populate any concept's `Synonyms`.
    - Each document section (`MJ: Content Item Chunks`) is wrapped in untrusted-content delimiters (`<<<BEGIN_UNTRUSTED_DOCUMENT_SECTION>>> ... <<<END_UNTRUSTED_DOCUMENT_SECTION>>>`) with weak metadata hints (`Title`, `HeadingPath`, `Tags`, `URL`, `FileType`, `AuthorityTier`), then extracted via the managed `Graph Concept Extraction` prompt (`AIPromptRunner` + `AIConfigurationID`). When no AI configuration or model resolves, `GraphStage` returns `StageOutcome` `Status = 'Skipped'` with zero writes.
    - SHA-256 content hashes stored per `(ContentItemID, GraphID)` in `MJ: Content Item Attributes` skip redundant model calls on unchanged sections, while `MaxCostPerRunUSD` (default `$5.00` via `DEFAULT_GRAPH_OVERLAY_MAX_COST_USD`) stops further model calls at the per-source spend ceiling.
+   - Optional per-item bounded section concurrency (`GraphMaxSectionConcurrency` in stage configuration, default `1`, max `MAX_GRAPH_SECTION_CONCURRENCY = 16`) validates supplied values strictly as integers in `[1, 16]` and **throws an explicit error** on invalid, non-finite, or out-of-range values rather than silently falling back to `1`.
 3. **Strict Validation & Proposed Governance (`ValidateModelExtractionOutput`)**:
    - Strips any prompt-injected status or approval overrides and enforces `Status = 'Proposed'` on every newly extracted concept and edge pending steward review (leaving existing `Approved`/`Deprecated` concepts untouched).
    - Rejects malformed JSON entries, self-loops, unknown edge types, and edges violating `MJ: Graph Edge Type Endpoints` rules before writing.
@@ -441,7 +574,7 @@ const markdown = await CanonGraphEngine.Instance.RenderCanonDocument(contextUser
 ### Provisional Status & Expiry Ratification
 
 - `Provisional` concepts and edges are usable below `Approved`, explicitly labeled as unratified, and carry a `ReviewByDate` window governed by Knowledge Hub settings `canon.provisional.reviewWindowDays` (default `30`) up to `canon.provisional.maxReviewWindowDays` (default `365`).
-- `ProcessExpiredProvisionalProposals` ([`CanonProvisionalExpiry.ts`](../packages/MJCoreEntities/src/graph/CanonProvisionalExpiry.ts)) scans expired `Provisional` targets in starvation-proof pages (`canon.provisional.maxExpiredScanRows = 100`, `canon.provisional.maxExpiryPagesPerGraph = 100`) and raises proposals with `ProposalType = 'Ratify Provisional Item'` and `SamplerStrategy = 'Provisional Expiry'`:
+- `ProcessExpiredProvisionalProposals` ([`CanonProvisionalExpiry.ts`](../packages/MJCoreEntities/src/graph/CanonProvisionalExpiry.ts)) scans expired `Provisional` targets in starvation-proof pages (`canon.provisional.maxExpiredScanRows = 100`, `canon.provisional.maxExpiryPagesPerGraph = 100`) and raises proposals with `ProposalType = 'Ratify Provisional Item'` and `SamplerStrategy = 'Provisional Expiry'` (note: when an **unbacked** `Taxonomy Import` `Provisional` item expires with 0 copied sources, `SamplerStrategy = 'Provisional Expiry'` causes `RecordCanonProposal` to place the expiry proposal in `'Draft'` rather than offering a steward review request — known D28 follow-up gap):
   - **Approve** → ratifies the concept or edge to `'Approved'`.
   - **Extend Provisional** → sets a new future `ReviewByDate`, capped per item by `canon.provisional.maxExtensions` (default `2`, [`CanonProvisionalExtensions.ts`](../packages/MJCoreEntities/src/graph/CanonProvisionalExtensions.ts)).
   - **Reject** → retires the expired item (`'Deprecated'` for concepts, `'Rejected'` for edges).
@@ -455,8 +588,10 @@ const markdown = await CanonGraphEngine.Instance.RenderCanonDocument(contextUser
 ### Post-Approval Contradiction Sweep
 
 - Implemented in [`CanonContradictionSweep.ts`](../packages/ContentPipeline/engine/src/graph/CanonContradictionSweep.ts) and exposed via the `Sweep Canon Contradictions` action ([contradiction sweep action](../packages/Actions/ContentAutotag/src/generic/sweep-canon-contradictions.action.ts)) using managed prompt `'Graph Contradiction Detection'` (default AI configuration `'Canon Extraction Strong'`).
-- Queries top-K vector neighbors per `Approved` concept in Canon's embedding space (avoiding O(N²) all-pairs; settings `canon.contradictionSweep.topK = 8`, `minSimilarity = 0.40`, `overfetchFactor = 2`), skips non-overlapping `EffectiveFrom`/`EffectiveTo` windows, and enforces hard USD spend ceilings (`canon.contradictionSweep.maxCostUSD = 2.00` per graph, `canon.contradictionSweep.maxTotalCostUSD = 10.00` per run, failing closed on unknown model cost).
-- Confirmed contradictions create a `Proposed` `Contradicts` edge, a human-reviewed `'Resolve Graph Contradiction'` ledger proposal, and a `'Graph Contradiction Sweep'` `MJ: Audit Logs` summary. `Rejected` `Contradicts` edges remain as tombstones and re-open to `Proposed` in place only when judge-visible fields of either concept change; contradiction text is redacted for callers who cannot read both endpoints.
+- Queries top-K vector neighbors per `Approved` concept in Canon's embedding space (avoiding O(N²) all-pairs; settings `canon.contradictionSweep.topK = 8`, `minSimilarity = 0.40`, `overfetchFactor = 2`), skips non-overlapping `EffectiveFrom`/`EffectiveTo` windows, and checks hard USD spend ceilings before dispatching each judge call (`canon.contradictionSweep.maxCostUSD = 2.00` per graph, `canon.contradictionSweep.maxTotalCostUSD = 10.00` per run), reporting coverage metrics (`CoveredNeighborPairsCount`, `TotalOverlappingNeighborPairs`, `NeighborPairCoverageRatio`).
+- Persists pair verdicts in `MJ: Graph Contradiction Sweep Verdicts` (`MJGraphContradictionSweepVerdictEntityServer`, system-written under `GRAPH_CONTRADICTION_SWEEP_VERDICT_WRITE_OPERATION`) keyed by graph, canonical concept pair (`ConceptAID < ConceptBID`), judge-visible SHA-256 fingerprints (`ComputeContradictionConceptFingerprint`), and `AIConfigurationID`. Subsequent sweeps skip unchanged non-contradiction pairs (`SkippedUnchangedVerdictPairs`) evaluated under the same `AIConfigurationID`, making zero judge calls on an unchanged repeat sweep once the graph is fully covered while re-evaluating pairs whose concept fingerprints or AI configuration changed.
+- Confirmed contradictions create a `Proposed` `Contradicts` edge, a human-reviewed `'Resolve Graph Contradiction'` ledger proposal, and a `'Graph Contradiction Sweep'` `MJ: Audit Logs` summary. `Rejected` `Contradicts` edges remain as tombstones and re-open to `Proposed` in place only when judge-visible fields of either concept change; contradiction text (`HumanOverruleReason`, `AIReviewerRationale`, `ReviewBrief`, `Title`, `Claim`, `Rationale`) is redacted for callers who cannot read both endpoints, including across settlement and `MJ: Record Changes`.
+- Captures pair-level `CanonContradictionStoppingDiagnostic` (`StoppingDiagnostic` with `ConceptAID`, `ConceptBID`, stage, `PromptRunID`, and `Error`) on every non-`'Completed'` exit and enforces `FAILOVER_UNKEYED_VENDOR_COST_POLICY` via `ResolveJudgeRunCostUSD`: only pure pre-call missing-credential skips with zero tokens count as `$0`, whereas any failover after a remote candidate executes returns unknown cost (`null`) and fails closed.
 
 ---
 
@@ -464,15 +599,14 @@ const markdown = await CanonGraphEngine.Instance.RenderCanonDocument(contextUser
 
 ### Evidence-Backed Concept Profiles (`CanonConceptProfileBuilder`)
 
-- Implemented in [`CanonConceptProfileBuilder.ts`](../packages/ContentPipeline/engine/src/graph/CanonConceptProfileBuilder.ts) (`@memberjunction/content-pipeline`).
-- Selects the most-connected `Approved` concepts in a Canon graph (`MaxConcepts` default `10`, `MaxFactsPerConcept` default `12`), gathers their visible `SourcedFrom` `MJ: Content Item Chunks` under per-graph `Read` + `ResolveVisibility` (including optional `AudienceReaders`), and validates every synthesized fact fail-closed via `ValidateGroundedProfileFacts` so any ungrounded or hidden-chunk fact is dropped.
-- Every surviving fact carries a clickable deep-link citation token formatted by `FormatChunkCitationToken`: `[[MJ: Content Item Chunks|<ID>|<Name> #<Sequence>]]`.
-- Writes deduplicated `'Update Concept Profile'` proposals through `RecordCanonProposal` and never mutates `MJ: Graph Concepts` `Specification` directly.
+- Implemented in [`CanonConceptProfileBuilder.ts`](../packages/ContentPipeline/engine/src/graph/CanonConceptProfileBuilder.ts) (`@memberjunction/content-pipeline`) and exposed via **`Build Canon Concept Profiles`** (`BuildCanonConceptProfilesAction`) plus the disabled **`Canon Concept Profile Builder`** scheduled job.
+- Selects the most-connected `Approved` concepts in a Canon graph using keyset-paged reads (`MaxConcepts` default `10`, `MaxFactsPerConcept` default `12`), gathers their visible `SourcedFrom` `MJ: Content Item Chunks` under per-graph `Use` (on writes; `Read` on `DryRun`) + `ResolveVisibility` (including optional `AudienceReaders`), synthesizes candidate facts through the managed `'Canon Concept Profile Synthesis'` prompt (`AIPromptRunner`), and validates every fact fail-closed via `ValidateGroundedProfileFacts` so any ungrounded or hidden-chunk fact is dropped.
+- Computes spend and model attribution from the executed `MJ: AI Prompt Runs` in `ComputeConceptProfilePromptRunSummary`, formats clickable chunk citations via `FormatChunkCitationToken` (`[[MJ: Content Item Chunks|<ID>|<Name> #<Sequence>]]`), and writes deduplicated `'Update Concept Profile'` proposals through `RecordCanonProposal` with their `PromptRunIDs` and `ProposingModelID` (never mutating `MJ: Graph Concepts` `Specification` directly).
 
 ### Offline Learning Cycles, Harness Refiner & Verification Router
 
-- **Offline Dreaming Cycles ([dreaming cycle service](../packages/AI/Agents/src/learning/CanonDreamingCycleService.ts))**: Recombines `'Distant Note Pair'`, `'Graph Bridge Walk'`, and `'Failed Run Cluster'` samples through a synthesizer and cold falsifier (`MinGateProbability = 0.6`), enforcing `canon.learning.maxDreamCycleCostUSD` (default `$1.00`) with fail-closed termination on unknown model cost. Ships switched **OFF** (`canon.learning.dreamingEnabled = false`).
-- **Harness Refiner ([harness refiner service](../packages/AI/Agents/src/learning/CanonHarnessRefinerService.ts))**: Executes the 4-stage `Propose → Probe → Compose → Reflect` loop using `(TargetAgentID, ProblemKey)` self-improvement memory, position-debiased blind A/B + B/A probes (`MinObservedEffect = 0.1`), model-fingerprint re-verification (`SupersedesProposalID`), and ledger write-back (`ObservedEffect`, `EffectMetric`, `EvaluationContext`; `'Awaiting Approval'`, or `'Draft'` when required source backing is missing — never auto-applied). Ships switched **OFF** (`canon.learning.harnessRefinerEnabled = false`).
+- **Offline Dreaming Cycles ([dreaming cycle service](../packages/AI/Agents/src/learning/CanonDreamingCycleService.ts))**: Exposed via **`Run Canon Dreaming Cycle`** (`RunCanonDreamingCycleAction`) and the disabled **`Canon Dreaming Cycle`** scheduled job. Recombines `'Distant Note Pair'`, `'Graph Bridge Walk'`, and `'Failed Run Cluster'` samples through managed prompts (`'Canon Dreaming Synthesizer'` and independent D33 `'Canon Dreaming Cold Falsifier'` via `AIPromptRunner`, `MinGateProbability = 0.6`), computing cost and model attribution in `ComputeDreamingPromptRunMetrics`, enforcing D33 model separation (`AssertDistinctLearningJudgeModel`) and `canon.learning.maxDreamCycleCostUSD` (default `$1.00`, checked before each call so an already-started call may overshoot by one call) with fail-closed termination on unknown model cost. Ships switched **OFF** (`canon.learning.dreamingEnabled = false`).
+- **Harness Refiner ([harness refiner service](../packages/AI/Agents/src/learning/CanonHarnessRefinerService.ts))**: Exposed via **`Run Canon Harness Refiner`** (`RunCanonHarnessRefinerAction`) and the disabled **`Canon Harness Refiner`** scheduled job. Executes the 4-stage `Propose → Probe → Compose → Reflect` loop via managed prompts (`'Canon Harness Refiner Proposer'` and independent D33 `'Canon Harness Refiner Blind Judge'` via `AIPromptRunner`), computing cost and model attribution in `ComputeHarnessRefinerPromptRunMetrics`, enforcing D33 model separation (`AssertDistinctLearningJudgeModel`) and `canon.learning.maxHarnessRefinerCostUSD` (default `$1.00`, checked before each call) with fail-closed termination on unknown cost, using `(TargetAgentID, ProblemKey)` self-improvement memory, position-debiased blind A/B + B/A probes (`MinObservedEffect = 0.1`), model-fingerprint re-verification (`SupersedesProposalID`), and ledger write-back (`ObservedEffect`, `EffectMetric`, `EvaluationContext`, `GeneratorMetadata` with `PromptRunIDs`; `'Awaiting Approval'`, or `'Draft'` when required source backing is missing — never auto-applied). Ships switched **OFF** (`canon.learning.harnessRefinerEnabled = false`).
 - **Verification Router & Monotonic Trust Ceiling ([verification router](../packages/AI/Agents/src/learning/CanonVerificationRouter.ts))**:
   - Computes the monotonic minimum `SourceTrustCeiling` across all backing sources (`'Untrusted External'` < `'Provisional User'` < `'Verified Active'` < `'Approved Canon'`). Anything whose effective ceiling is `'Untrusted External'` is capped strictly at `'Provisional'` and cannot rise to `'Approved'`.
   - Routes proposals to `'Counterfactual Replay'`, read-only `'Query Check'`, `'Hybrid'`, or `'Manual Only'`, and drafts `Pending` (`IsCanonical = false`) `MJ: AI Skills` records via `'Draft Skill'` ledger proposals without auto-activating them.
@@ -487,8 +621,9 @@ const markdown = await CanonGraphEngine.Instance.RenderCanonDocument(contextUser
 
 ### Usage-Driven `Measures` Edge Proposals (`CanonUsageMeasuresProposer`)
 
-- Implemented in [`CanonUsageMeasuresProposer.ts`](../packages/ContentPipeline/engine/src/graph/CanonUsageMeasuresProposer.ts) (`@memberjunction/content-pipeline`).
-- Combines query execution telemetry (`MJ: Audit Logs` and caller observations; `MinRunCount` default `3`, `LookbackDays` default `30`) with `Approved` `MJ: Queries` linked to entities via `MJ: Query Entities`, matches those entities to visible `Approved` concepts in the target Canon graph, and proposes `Measures` edges in canonical **`MJ: Queries` → `MJ: Graph Concepts`** direction through `RecordCanonProposal`.
+- Implemented in [`CanonUsageMeasuresProposer.ts`](../packages/ContentPipeline/engine/src/graph/CanonUsageMeasuresProposer.ts) (`@memberjunction/content-pipeline`) and exposed via **`Propose Canon Usage Measures`** (`ProposeCanonUsageMeasuresAction`) plus the disabled **`Canon Usage Measures Proposer`** scheduled job.
+- Enforces per-graph **`Use`** permission on writes (matching `MJGraphEdgeEntityServer` and `RecordCanonProposal`; `Read` suffices on `DryRun`).
+- Reads audited query executions from `MJ: Audit Logs` (`AuditLogType = 'Run Query'`, `Status = 'Success'`) using keyset-paged reads alongside `Approved` `MJ: Queries` linked to entities via `MJ: Query Entities` (`MinRunCount` default `3`, `LookbackDays` default `30`), matches those entities to visible `Approved` concepts in the target Canon graph, and proposes `Measures` edges in canonical **`MJ: Queries` → `MJ: Graph Concepts`** direction through `RecordCanonProposal`. `MJ: Query Execution Logs` does not exist in MJ's schema, so operators enable `AuditQueryRuns = true` on queries they want tracked for `Measures` proposals.
 - Deduplicates by run-count-independent `(GraphID, QueryID, ConceptID, 'Measures')` identity via `BuildUsageMeasuresProblemKey` and `ComputeCanonProposalClaimHash` (checking existing `Measures` edges, open ledger proposals, and rejected claim hashes) so running a query repeatedly produces at most one proposal.
 
 ### Usage-Driven Retrospectives (`ProposeCanonRetrospectivesAction`)
@@ -585,7 +720,8 @@ for (const report of healthReports) {
 
 - **Shared Contract & Ledger Runner ([`CanonTaxonomyImporter.ts`](../packages/MJCoreEntities/src/graph/importers/CanonTaxonomyImporter.ts))**:
   - Every importer implements `ICanonTaxonomyImporter` (`ParseAndValidate`) and runs through `RunCanonTaxonomyImport`.
-  - Enforces `MAX_CANON_IMPORT_PAYLOAD_BYTES` (5 MiB), **dry run by default** (`DryRun = true`), caller `Use` permission on the target graph, `MJ: Graph Edge Type Endpoints` validation, format- and batch-independent `ClaimHash` rejection suppression, and server-scoped `'Awaiting Approval'` ledger entries proposing `Proposed` concepts and edges (`GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION`, `SamplerStrategy = 'Taxonomy Import'`). No importer ever writes an `Approved` concept or edge directly, and provider-only `AllowStored = false` edge types are skipped.
+  - Enforces `MAX_CANON_IMPORT_PAYLOAD_BYTES` (5 MiB), **dry run by default** (`DryRun = true`, requiring graph `Read`, whereas writing proposals with `DryRun = false` requires graph `Use`), `MJ: Graph Edge Type Endpoints` validation, format- and batch-independent `ClaimHash` duplicate-open (`HasOpenProposalWithClaimHash`, `LookupLedgerClaimHashStates`) and D68 rejection (`HasRejectedProposalWithClaimHash`) suppression, system-user existence checks (`ResolveSystemReadUserOrThrow`) reporting `"exists, not visible to you"` without leaking hidden/redacted concept names, and server-scoped `'Awaiting Approval'` ledger entries proposing `Proposed` concepts and edges (`GRAPH_PROPOSAL_TAXONOMY_IMPORT_OPERATION`, `SamplerStrategy = 'Taxonomy Import'`). *Known gap*: `persistProposalAndSourcesInTx` re-checks `HasOpenProposalWithClaimHash` under `READ COMMITTED` without row locks or a filtered unique index, so two simultaneous concurrent first-time imports of an identical file can still race and both insert.
+  - **D61 Authority Tier, Backing & Ratification Exception**: Import files cannot set concept authority tiers (`AuthorityTierName` in a bundle is ignored with a warning; tiers come only from verified Content Sources with an enabled `GraphOverlay` targeting that graph or the human approver via `ProposalSettlementResponseData`). Under the recorded D61 exception (`IsUnbackedTaxonomyImport` in `EvaluateD61ProposalPolicy`), unbacked taxonomy imports remain eligible for human offering rather than stalling in `Draft`, require a person to approve (`EvaluatePromotionRoute` refuses automatic promotion), and settle capped at `'Provisional'`. Lifting an unbacked `'Provisional'` taxonomy import concept or edge to `'Approved'` (across direct saves or follow-up proposals regardless of `SamplerStrategy`, and across intermediate status changes such as `Provisional -> Proposed -> Approved` tracked via an uncapped oldest-first index-friendly `MJ: Record Changes` keyset scan) without strict D61 taxonomy backing (an enabled graph-matching Content Source document readable by the ratifier on verified proposal sources, a non-human pipeline/AI-reviewer `Inferred` `SourcedFrom` edge on the same graph with `ApprovedByUserID` null and verified `MJ: Record Changes` and ledger provenance, or a pre-import independent `Person` `SourcedFrom` edge on the same graph whose creation, edits, and `ApprovedAt` all precede the import — never `Proposed`/`Draft` edges, cross-graph edges, disabled/cross-graph Content Sources, human `SourcedFrom` edges created, edited, or approved after import or by a prior/acting approver, or any `SourcedFrom` edge whose linked ledger proposal was authored by a prior/acting approver or ratifier) requires a **second independent person** distinct from the initial `'Provisional'` approver (`EvaluateUnbackedTaxonomyImportRatificationRefusal` in [`CanonTaxonomyRatificationGuard.ts`](../packages/MJCoreEntities/src/graph/CanonTaxonomyRatificationGuard.ts) and the concept/edge entity servers, failing closed if proposal ledger metadata is missing and batching edge provenance checks via `FindAppliedTaxonomyImportProposalEdgeIDs`); self-ratification by the same person is refused. In [`CoreVisibilityRules.ts`](../packages/MJCoreEntities/src/graph/policies/CoreVisibilityRules.ts), zero-source `Person`-approved `Inferred` `'Provisional'` concepts are visible (`'Allowed'`) only when their `'Applied'` ledger row is an unbacked `'Taxonomy Import'` (`0` extra queries on normal `Approved`/`Declared`/backed concepts; `+2` batched system-user ledger/source queries per 500 matching candidate concepts, plus the graph Canon-flag read when not already needed by `Approved` concepts). No importer ever writes an `Approved` concept or edge directly, and provider-only `AllowStored = false` edge types are skipped.
 - **Built-In Importers**:
   1. **W3C SKOS (`SkosCanonImporter`, [`SkosCanonImporter.ts`](../packages/MJCoreEntities/src/graph/importers/SkosCanonImporter.ts))**: Format `'SKOS'`, spec `'W3C-SKOS-2009'`. Parses SKOS JSON-LD and RDF/XML; maps `skos:broader` / `skos:narrower` to stored `BroaderThan` and `skos:related` to `RelatedTo`.
   2. **Portable Canon Bundles (`ExportCanonGraphBundle` & `CanonBundleImporter`, [`CanonPortableBundle.ts`](../packages/MJCoreEntities/src/graph/importers/CanonPortableBundle.ts))**: Format `'MJ-Canon-Bundle'`, schema `'1.0.0'`. Export enforces graph `Read` and caller visibility (`GraphEngine.FilterNodesForUser`), omitting hidden concepts/edges and exporting provenance pointers only (never raw source document text). Import writes `'Awaiting Approval'` ledger proposals only.
@@ -626,24 +762,36 @@ An opt-in demonstration dataset lives outside core `metadata/` under [`metadata-
 
 ### Safe-by-Default Configuration Reference
 
-Every autonomous, background, or prompt-modifying Canon capability ships **switched OFF** so administrators enable each feature intentionally:
+Every autonomous, background, or prompt-modifying Canon capability ships **switched OFF** so administrators enable each feature intentionally. Knowledge Hub `MJ: Application Settings` rows apply host-wide (no per-user override exists); create, update, and delete on `canon.*` rows are restricted to Administrators at the application layer (`User.Type = 'Owner'` or an Administrator/`System` role) via MJ Row-Level Security (`databaseProviderBase.ts`) on the `Developer` and `Integration` entity permissions (including any Integration API key), while `Developer`, `Integration`, and `UI` roles retain read access (`Developer` may still create and update non-Canon settings with baseline `CanDelete = false` preserved; `Integration` may still create, update, and delete non-Canon settings). Two boundaries sit outside this application-layer RLS slice: (1) preventing `Developer`/`Integration` from altering `MJ: Row Level Security Filters` or `MJ: Entity Permissions` rows themselves depends on Owner-only write gating of permission-defining metadata (tracked separately in `#7331`), and (2) `MJ: Application Settings` is not yet in `SENSITIVE_RLS_ENTITY_NAMES`, so direct `cdp_Developer`/`cdp_Integration` database calls to `spCreateApplicationSetting`/`spUpdateApplicationSetting`/`spDeleteApplicationSetting` bypass application-layer RLS:
 
 | Capability | Setting / Column / Job | Shipped Default | How to Enable Safely |
 |---|---|---|---|
 | **Per-Graph Decision Class Autonomy** | `MJ: Graph Decision Classes` (`Mode`) | Absent → `'Review'` (human required) | After reviewing blind-sample human-AI agreement (`> 95%` over `>= 50` decisions), a person with graph `Approve` (or Owner) updates a non-hard-floored class to `'Auto With Audit'` or `'Auto'`. |
 | **Publish Non-Human Approvals** | `MJ: Graphs` (`PublishNonHumanApprovals`) | `false` | Direct human CRUD only (`Approve` or Owner) on graphs where policy/AI approvals should publish beyond source-document ACLs. |
 | **Stale Approved Members** | `MJ: Graphs` (`StaleMemberPolicy`) | `'Hide'` | Optionally set `'Show With Warning'` per graph as a ceiling (callers may only be stricter). |
-| **Unified Context Resolver Routing** | Knowledge Hub `canon.contextResolver.enabled` (env `process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED`) | `false` | Set `true` after configuring Canon embeddings and comparing prompt budgets (`MaxTotalItems = 25`, `MaxTotalChars = 24000`, `canon.contextResolver.includeSynonymsInPrompt = true`). |
+| **Unified Context Resolver Routing** | Knowledge Hub `canon.contextResolver.enabled` (env `process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED`) | `false` | Set `true` after configuring Canon embeddings and tuning prompt budgets (`canon.contextResolver.maxDepth`, `canon.contextResolver.maxNodes`, `canon.contextResolver.maxNotes`, `canon.contextResolver.maxExamples`, `canon.contextResolver.maxConversationMessages`, `canon.contextResolver.maxTerms`, `canon.contextResolver.pipelineDefaultMaxNodes`, `canon.contextResolver.maxTotalItems`, `canon.contextResolver.maxTotalChars`, `canon.contextResolver.maxEntityMatchQuestionLength`, `canon.contextResolver.includeSynonymsInPrompt`). |
 | **Random Context Holdout** | Knowledge Hub `canon.randomHoldout.enabled` / `canon.randomHoldout.rate` | `false` / `0.0` | Set `enabled = true` and a fractional rate in `(0, 1)` to measure class-level lift (human-approved `Policy` concepts are never withheld). |
 | **Pre-Action Governing Policies** | Knowledge Hub `canon.action.governingPoliciesEnabled` | `false` | Set `true` to inject visible approved `Policy` concepts linked by approved `Governs` edges before action execution (advisory only, never blocks). |
-| **Offline Dreaming Cycles** | Knowledge Hub `canon.learning.dreamingEnabled` / `canon.learning.maxDreamCycleCostUSD` | `false` / `1.0` | Set `enabled = true` with an explicit USD ceiling (`maxDreamCycleCostUSD`). |
-| **Harness Refiner Loop** | Knowledge Hub `canon.learning.harnessRefinerEnabled` | `false` | Set `true` to enable offline `Propose → Probe → Compose → Reflect` proposals (`'Awaiting Approval'`, or `'Draft'` when backing sources are missing — never auto-applied). |
-| **In-Flight Agent Memory Search** | `MJ: AI Agents` (`AllowInFlightMemorySearch`) | `false` | Enable selectively per agent record. |
+| **Offline Dreaming Cycles** | Knowledge Hub `canon.learning.dreamingEnabled` / `canon.learning.maxDreamCycleCostUSD` / `canon.learning.maxDreamSampleScanRows` | `false` / `1.0` / `40` | Set `canon.learning.dreamingEnabled = true` with an explicit USD ceiling (`canon.learning.maxDreamCycleCostUSD`) and per-entity scan row limit (`canon.learning.maxDreamSampleScanRows`). |
+| **Harness Refiner Loop** | Knowledge Hub `canon.learning.harnessRefinerEnabled` / `canon.learning.maxHarnessRefinerCostUSD` | `false` / `1.0` | Set `canon.learning.harnessRefinerEnabled = true` with an explicit USD ceiling (`canon.learning.maxHarnessRefinerCostUSD`, checked before each call) to enable offline `Propose → Probe → Compose → Reflect` proposals (`'Awaiting Approval'`, or `'Draft'` when backing sources are missing — never auto-applied). |
+| **In-Flight Agent Memory Search** | `MJ: AI Agents` (`AllowInFlightMemorySearch`) / Knowledge Hub `canon.memoryTools.maxCallsPerTurn` | `false` / `4` | Enable selectively per agent record; `canon.memoryTools.maxCallsPerTurn` caps tool calls executed per turn (code overrides may tighten but never raise it) and reports when stopped at the limit. |
 | **Usage Retrospective Proposals** | Knowledge Hub `canon.retrospective.enabled` | `false` | Set `true` before running `Propose Canon Retrospectives`. |
-| **Baseline Autonomy Off-Switch Catalog** | [`metadata/application-settings/.canon-autonomy-settings.json`](../metadata/application-settings/.canon-autonomy-settings.json) (`canon.autonomy.*`) | All 7 `'false'` | Seeded application-level autonomy off-switches paired with the runtime keys above. |
-| **Scheduled Background Jobs (6 jobs)** | `Canon Proposal AI Review`, `Canon Provisional Expiry Ratification`, `Canon Contradiction Sweep`, `Canon Scorecard`, `Canon Workflow Health`, `Canon Metric Triggers` | All `Status = 'Disabled'` | Verify cost caps (`canon.contradictionSweep.maxCostUSD`, `maxTotalCostUSD`), embedding config, and `RunAsUserID` triggers, then set `Status = 'Active'` per job. |
+| **Steward Review Queue & Near-Duplicate Clustering** | Knowledge Hub `canon.reviewQueue.clusterEpsilon` / `canon.reviewQueue.clusterMinPoints` / `canon.reviewQueue.maxBatchSettleSize` / `canon.nearDuplicate.maxDirectDbscanConcepts` / `canon.nearDuplicate.maxSharedTokenFrequencyRatio` | `0.16` / `2` / `50` / `1000` / `0.05` | Controls review-queue batching and scorecard near-duplicate pre-blocking ([`CanonNearDuplicateConceptFinder.ts`](../packages/AI/Clustering/src/canon/CanonNearDuplicateConceptFinder.ts) keeps a fixed `50`-concept minimum bucket floor `max(minPoints, 50, floor(concepts * ratio))`, clamps code overrides downward only, and reports cap hits when pre-blocking or ubiquitous-token skipping fires). |
+| **Scheduled Background Jobs (10 jobs)** | `Canon Proposal AI Review`, `Canon Provisional Expiry Ratification`, `Canon Contradiction Sweep`, `Canon Scorecard`, `Canon Workflow Health`, `Canon Metric Triggers`, `Canon Concept Profile Builder`, `Canon Usage Measures Proposer`, `Canon Dreaming Cycle`, `Canon Harness Refiner` | All `Status = 'Disabled'` | Verify cost caps (`canon.contradictionSweep.maxCostUSD`, `canon.contradictionSweep.maxTotalCostUSD`, `canon.learning.maxDreamCycleCostUSD`, `canon.learning.maxHarnessRefinerCostUSD`), embedding config, and `RunAsUserID` triggers, then set `Status = 'Active'` per job. |
 | **Taxonomy Importers & Domain Proposer** | `Import Canon Taxonomy` (`DryRun`), `Propose Canon Domains` (`DryRun`) | `DryRun = true` | Inspect dry-run report first, then run with `DryRun = false` to write `'Awaiting Approval'` ledger entries proposing `Proposed` concepts/edges. |
 | **Content Pipeline Graph Overlay** | `MJ: Content Sources` (`Configuration.GraphOverlay.Enabled`) | `false` (off) | Configure `canon.embedding.vectorIndexId` and an extraction `AIConfigurationID`, then enable per source (`"Enabled": true`) with `ConceptTaxonomyMode = 'propose-only'` and a `MaxCostPerRunUSD` ceiling. |
+
+### Retired `canon.autonomy.*` Key Migration
+
+The seven unused `canon.autonomy.*` keys in [`metadata/application-settings/.canon-autonomy-settings.json`](../metadata/application-settings/.canon-autonomy-settings.json) are marked with `deleteRecord` tombstones. Any administrator migrating overrides from those keys should move them to the live runtime successor below:
+
+- `canon.autonomy.policyApprovalEnabled` → configure per-graph `MJ: Graph Decision Classes` (`Mode`, subject to D32 hard floors; there is no host-wide auto-approval setting).
+- `canon.autonomy.aiReviewerApprovalEnabled` → configure per-graph `MJ: Graph Decision Classes` (`Mode`) with AI reviewer calibration (`canon.autonomySuggestion.minDecisionCount`, `canon.autonomySuggestion.minAgreementRate`).
+- `canon.autonomy.randomHoldoutEnabled` → `canon.randomHoldout.enabled` (with `canon.randomHoldout.rate`).
+- `canon.autonomy.dreamingEnabled` → `canon.learning.dreamingEnabled` (with `canon.learning.maxDreamCycleCostUSD`, `canon.learning.maxDreamSampleScanRows`).
+- `canon.autonomy.harnessRefinerEnabled` → `canon.learning.harnessRefinerEnabled`.
+- `canon.autonomy.contextResolverEnabled` → `canon.contextResolver.enabled` (overridden only by `process.env.MJ_CANON_CONTEXT_RESOLVER_ENABLED`).
+- `canon.autonomy.retrospectiveProposalsEnabled` → `canon.retrospective.enabled`.
 
 ### Recommended Host Rollout Sequence
 
@@ -651,6 +799,19 @@ Every autonomous, background, or prompt-modifying Canon capability ships **switc
 2. **Start with one source in `propose-only` mode**: Enable `GraphOverlay` on one `MJ: Content Sources` row targeting a Canon graph with a conservative `MaxCostPerRunUSD`, and settle resulting proposals in the Steward Review Queue.
 3. **Run manual verification before scheduling**: Execute `Run Canon Scorecard`, `Run Canon Workflow Health`, `Review Canon Proposals`, and `Evaluate Canon Metric Triggers` on demand to confirm permissions, cost telemetry, and visibility boundaries.
 4. **Enable scheduled jobs and autonomy incrementally**: Activate the 6 Canon scheduled jobs one by one; only graduate low-impact, non-hard-floored decision classes from `'Review'` to `'Auto With Audit'` after reviewing blind-sample agreement metrics.
+
+### Known Limits As Shipped
+
+Read these before turning anything on. Each is recorded as an open item in the Canon punch list.
+
+- **Contradiction sweep.** `MJ: Graph Contradiction Sweep Verdicts` now stores pair verdicts keyed by graph, pair, both concepts' judge-visible fingerprints, and `AIConfigurationID` so a repeat sweep over an unchanged graph makes zero judge calls once the graph is fully covered. The default strong-tier spend ceiling remains `$2.00` (`canon.contradictionSweep.maxCostUSD`, checked before each judge call), so large graphs advance monotonically in partial-coverage passes until an operator chooses to raise the ceiling and activates the `Canon Contradiction Sweep` job (still shipped `Status = 'Disabled'`).
+- **Usage-driven `Measures` proposals** count a query run only when that run was audited in `MJ: Audit Logs` (`AuditLogType = 'Run Query'`), which happens only for queries with `AuditQueryRuns` set (or run with `ForceAuditLog = true`); `MJ: Query Execution Logs` does not exist in MJ's schema.
+- **Scorecards.** Answer accuracy, win and loss rate, visibility leaks and the load-time measures are filled only from measurements passed in by the caller. A scheduled or on-demand run supplies none, reports those measures as not measured, and is never Green while a merge-holding measure is unmeasured.
+- **Extraction evaluation runs** are saved only by the integration suite today. No production path writes one.
+- **Metric triggers.** A breach writes an event row and nothing else. `NotifyUserID`, `NotifyRoleID` and `ActionID` on a trigger are stored and not yet acted on. A trigger is not yet required to sit on a `Metric` concept.
+- **Skip.** The core side of the Skip context bridge is in place. Nothing calls it until the Skip client and Skip-Brain changes merge.
+- **Scale.** Measured against live databases at 250,000 concepts and 2,000,000 edges (Slice 7, `canon-punch-list.md` B11; reproducible benchmark in `plans/complete/canon/benchmarks/d38-real-db-scale-benchmark.mjs` & `d38-real-db-scale-results.json`, re-measured at `a3c5d511bf`) using `AfterKey` keyset paging, joinless preload edge reads, ranked hop-visibility batching, and live per-provider human-approved Canon visibility resolution: PostgreSQL 16 first load `18.98 s` (`102.65 ms` 2-hop expand p95, `52.33 ms` path p95); SQL Server 2022 first load `16.09 s` (`118.74 ms` 2-hop expand p95, `123.86 ms` path p95), with unrequested graphs remaining unloaded (`false`). Hosts preloading a 2M-edge graph should budget ~2–5 GB of Node.js heap for the process holding that graph. Note that `FindPath` adaptive hop-visibility batching stops resolving trailing candidate batches once `StopAtKey` is admitted, emitting fewer visibility-audit decisions than resolving every unreachable candidate in that hop.
+- **`canon.*` Application Settings write boundary.** Slice 10 enforces `canon.*` write restrictions at the application layer (`databaseProviderBase.ts` RLS) on `MJ: Application Settings` and strips wire `ReplayOnly` in `DeleteOptionsInput.SanitizeFromWire`; closing `Developer`/`Integration` writes to `MJ: Row Level Security Filters` and `MJ: Entity Permissions` depends on `#7331`, and direct database calls to `spCreate/spUpdate/spDeleteApplicationSetting` remain outside application-layer RLS until `MJ: Application Settings` joins `SENSITIVE_RLS_ENTITY_NAMES`.
 
 ---
 

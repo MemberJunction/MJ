@@ -5,6 +5,8 @@ export * from './custom/communication/send-single-message.action';
 export * from './custom/communication/send-to-audience.action';
 export * from './custom/communication/slack-webhook.action';
 export * from './custom/communication/teams-webhook.action';
+export * from './custom/communication/connected-chat.service';
+export * from './custom/communication/connected-chat-read.action';
 
 // CRUD Actions
 export * from './custom/crud/create-record.action';
@@ -79,6 +81,8 @@ export * from './custom/data/canon-workflow-health.service';
 export * from './custom/data/run-canon-scorecard.action';
 export * from './custom/data/run-canon-workflow-health.action';
 export * from './custom/data/propose-canon-retrospectives.action';
+export * from './custom/data/run-canon-dreaming-cycle.action';
+export * from './custom/data/run-canon-harness-refiner.action';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';
@@ -124,6 +128,7 @@ export * from './custom/workflow/delay.action';
 export * from './custom/workflow/workflow-run-scope';
 
 // AI Actions
+export * from './custom/ai/betty.action';
 export * from './custom/ai/execute-ai-prompt.action';
 export * from './custom/ai/run-decision.action';
 export * from './custom/ai/execute-agent.action';
@@ -153,6 +158,7 @@ export * from './custom/ai/send-inter-agent-request.action';
 export * from './custom/ai/trigger-agent-wake.action';
 export * from './custom/ai/prepare-outbound-call-brief.action';
 export * from './custom/ai/user-scoped-communication.action';
+export * from './custom/ai/user-delegated-oauth-resolver';
 export * from './custom/ai/communication-oauth-service';
 export * from './custom/ai/chief-of-staff-core-reads.action';
 export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';

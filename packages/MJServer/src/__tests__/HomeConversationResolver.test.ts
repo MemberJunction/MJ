@@ -100,8 +100,11 @@ describe('HomeConversationResolver', () => {
         const s = await resolver.SetHomeConversation(AGENT_ID, CONV_ID, ctx);
 
         expect(g.Success).toBe(false);
+        expect(g.Message).toContain('primary conversation');
         expect(r.Success).toBe(false);
+        expect(r.Message).toContain('primary conversation');
         expect(s.Success).toBe(false);
+        expect(s.Message).toContain('primary conversation');
         expect(mockGetHomeConversation).not.toHaveBeenCalled();
         expect(mockResolveOrCreateHomeConversation).not.toHaveBeenCalled();
         expect(mockSetHomeConversation).not.toHaveBeenCalled();
@@ -146,9 +149,9 @@ describe('HomeConversationResolver', () => {
         const r = await resolver.ResolveOrCreateHomeConversation(AGENT_ID, 'env-1', 'Pepper', ctx);
         const s = await resolver.SetHomeConversation(AGENT_ID, CONV_ID, ctx);
 
-        expect(g).toMatchObject({ Success: true, ConversationID: CONV_ID, AgentID: AGENT_ID });
-        expect(r).toMatchObject({ Success: true, ConversationID: CONV_ID, AgentID: AGENT_ID, Created: true });
-        expect(s).toMatchObject({ Success: true, ConversationID: CONV_ID, AgentID: AGENT_ID });
+        expect(g).toMatchObject({ Success: true, ConversationID: CONV_ID, AgentID: AGENT_ID, Message: 'Primary conversation resolved.' });
+        expect(r).toMatchObject({ Success: true, ConversationID: CONV_ID, AgentID: AGENT_ID, Created: true, Message: 'Created primary conversation.' });
+        expect(s).toMatchObject({ Success: true, ConversationID: CONV_ID, AgentID: AGENT_ID, Message: 'Updated primary conversation pointer.' });
 
         expect(mockGetHomeConversation).toHaveBeenCalledWith(expect.objectContaining({ userId: ALICE_ID, agentId: AGENT_ID }));
         expect(mockResolveOrCreateHomeConversation).toHaveBeenCalledWith(

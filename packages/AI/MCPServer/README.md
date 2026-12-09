@@ -194,6 +194,31 @@ When configured, the server acts as both an OAuth resource server and an OAuth p
 
 The OAuth proxy handles the authorization flow for MCP clients that don't natively support OAuth, proxying between the client and your identity provider.
 
+#### Client registrations
+
+An MCP client such as Claude registers itself once (RFC 7591) and keeps the client ID it is given. If the server later does not recognize that ID, the client's next token refresh is refused and its user has to connect again.
+
+With `auth.proxy.jwtSigningSecret` set (or `MCP_JWT_SECRET`), the server stores no registrations. The client ID itself carries the registration, signed with a key derived from that secret, so:
+
+- A registration survives restarts and redeploys, and every server instance that shares the secret accepts it.
+- A registration does not expire. Set `auth.proxy.clientTtlMs` (milliseconds) to give registrations a lifetime; `0` also means never.
+- One registration cannot be revoked. It grants nothing by itself (signing in and PKCE are still required), so cut off access per user. Changing the secret invalidates every registration and every access token at once, and all users connect again.
+
+Without a signing secret, registrations are held in memory: they last 24 hours unless `clientTtlMs` says otherwise, and a restart forgets them all.
+
+```javascript
+mcpServerSettings: {
+  auth: {
+    mode: 'oauth',
+    proxy: {
+      enabled: true,
+      jwtSigningSecret: process.env.MCP_JWT_SECRET,   // keep it the same across restarts and instances
+      // clientTtlMs: 90 * 24 * 60 * 60 * 1000,       // optional: expire registrations after 90 days
+    },
+  },
+},
+```
+
 #### Rate limit and reverse proxies
 
 The OAuth proxy router limits requests per client IP: 60 per minute by default. It is mounted at the app root, so `/mcp` traffic counts against the limit too, not only the `/oauth/*` routes. Size the limit with `auth.proxy.rateLimit`.
@@ -243,7 +268,21 @@ Each Streamable HTTP session owns its own `McpServer`, and a session normally en
 - A session that has not been used for `mcpServerSettings.sessionIdleTtlMs` (default **24 hours**) is closed and dropped (`mcpServerSettings.sessionSweepIntervalMs` controls background sweep cadence, default **5 minutes**). Every request on a session restarts its idle clock.
 - Sessions closed explicitly by the client leave immediately via `transport.onclose`.
 
-A client whose idle session expired sees the same thing it sees after a server restart: its `Mcp-Session-Id` is unknown, so it sends a new `initialize` request.
+A client whose idle session expired sees the same thing it sees after a server restart or redeploy: the server answers a request for an `Mcp-Session-Id` it does not have with HTTP **404**. The Streamable HTTP transport defines 404 as the signal to start a new session, so the client sends a new `initialize` request with the credentials it already holds. Nobody has to sign in again.
+
+## Access on an Open Session
+
+A session ID routes a request to its session. It is not a credential. Every request is authenticated, including each one on a session that is already open, on both `/mcp` and the legacy `/mcp/messages`:
+
+- **Credentials on every request.** A request without valid credentials gets the same `401` or `403` it would get when opening a session. A client whose access token expired refreshes it and carries on with the same session.
+- **One user per session.** A request authenticated as a different user is told the session does not exist (`404`).
+- **The user's current record.** After a request is admitted, the session's tools run as that user's current `UserInfo` (its current roles) and within the scopes of the credential on that request.
+
+Users are deactivated and roles reassigned in MJAPI, which is a separate process, so the MCP server compares its cached users and roles with the database before authenticating whenever that cache is older than `mcpServerSettings.userCacheMaxAgeSeconds` (default **60**). The comparison is one small query, and the cache is reloaded only when something changed. It runs on demand and not on a timer, so an idle server sends no queries. Set `0` to turn it off.
+
+So a user deactivated or removed from a role is cut off within about a minute by default. API key sessions also pass through the API Key Engine's own validation cache (`scopeCacheTTLMs`, 60 seconds by default).
+
+This covers the user's active flag and role membership. A change to what a role itself may do (entity permissions) is metadata, which this server loads at startup, so it applies after the next restart.
 
 ## CLI Options
 
