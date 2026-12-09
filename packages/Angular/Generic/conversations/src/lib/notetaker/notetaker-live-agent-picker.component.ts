@@ -1,33 +1,46 @@
-import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
+import {
+    ChangeDetectionStrategy,
+    ChangeDetectorRef,
+    Component,
+    ElementRef,
+    EventEmitter,
+    HostListener,
+    Input,
+    Optional,
+    Output,
+    ViewChild,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+
+/** Font Awesome 6 Free Solid fallback rendered when an agent has neither `LogoURL` nor a Font Awesome `IconClass`. */
+const FALLBACK_AGENT_ICON_CLASS = 'fa-solid fa-robot';
 
 /**
- * Compact multi-agent selector for Notetaker Studio's Live Call Agent.
+ * Compact chip-first multi-agent selector for Notetaker Studio's Live Call Agent.
  *
- * Allows selecting 1 lead agent or multiple agents (1 lead + specialist colleagues) from
- * the user's active runnable agents, promoting any selected agent to Lead, and toggling
- * whether Live Call Agent auto-joins when recording starts.
+ * Default collapsed view displays a single-row header (`Live Call Agent (Silent Cards)` +
+ * inline `Auto-join on record` toggle) and selected agent pill chips alongside a compact
+ * `+ Add agent` button. Clicking `+ Add agent` expands an on-demand searchable list of
+ * active runnable agents that closes cleanly on `Done` or `Escape`.
  *
  * Pure L1/L2 presentational widget: zero Router/Explorer dependencies, 100% `--mj-*` tokens.
  */
 @Component({
     standalone: true,
     selector: 'mj-notetaker-live-agent-picker',
-    imports: [FormsModule],
+    imports: [FormsModule, MJButtonDirective],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
         <div class="live-agent-picker">
             <div class="live-agent-picker__header">
-                <div class="live-agent-picker__title-row">
-                    <i class="fa-solid fa-sparkles live-agent-picker__icon" aria-hidden="true"></i>
-                    <div>
-                        <div class="live-agent-picker__title">Live Call Agent (Silent Cards)</div>
-                        <div class="live-agent-picker__subtitle">
-                            Listens silently in read-only mode and surfaces real-time cards alongside your scratchpad.
-                        </div>
-                    </div>
+                <div
+                    class="live-agent-picker__title-row"
+                    title="Listens silently in read-only mode and surfaces real-time cards alongside your scratchpad.">
+                    <i class="fa-solid fa-wand-magic-sparkles live-agent-picker__icon" aria-hidden="true"></i>
+                    <span class="live-agent-picker__title">Live Call Agent (Silent Cards)</span>
                 </div>
                 <label class="live-agent-picker__toggle">
                     <input
@@ -39,128 +52,186 @@ import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
                 </label>
             </div>
 
-            @if (SelectedAgents.length > 0) {
-                <div class="live-agent-picker__selected-row" aria-label="Selected call agents">
-                    @for (agent of SelectedAgents; track agent.ID; let idx = $index) {
-                        <span
-                            class="live-agent-picker__chip"
-                            [class.live-agent-picker__chip--lead]="idx === 0">
-                            <i [class]="IconClassFor(agent)" aria-hidden="true"></i>
-                            <span class="live-agent-picker__chip-name">{{ agent.Name }}</span>
-                            @if (idx === 0) {
-                                <span class="live-agent-picker__role-badge">Lead</span>
-                            } @else {
-                                <button
-                                    type="button"
-                                    class="live-agent-picker__chip-action"
-                                    title="Make lead agent"
-                                    [disabled]="Disabled"
-                                    (click)="PromoteToLead(agent.ID)">
-                                    Set Lead
-                                </button>
-                            }
-                            @if (SelectedAgents.length > 1) {
-                                <button
-                                    type="button"
-                                    class="live-agent-picker__chip-remove"
-                                    [attr.aria-label]="'Remove ' + agent.Name"
-                                    [disabled]="Disabled"
-                                    (click)="ToggleAgent(agent.ID)">
-                                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                                </button>
-                            }
-                        </span>
-                    }
-                </div>
-            }
-
-            <div class="live-agent-picker__search">
-                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-                <input
-                    type="text"
-                    class="live-agent-picker__search-input"
-                    placeholder="Filter agents to join this call…"
-                    [disabled]="Disabled"
-                    [(ngModel)]="SearchText" />
-            </div>
-
-            <div class="live-agent-picker__list" role="listbox" aria-multiselectable="true">
-                @if (FilteredAgents.length === 0) {
-                    <div class="live-agent-picker__empty">No matching runnable agents available.</div>
-                } @else {
-                    @for (agent of FilteredAgents; track agent.ID) {
-                        <button
-                            type="button"
-                            role="option"
-                            class="live-agent-picker__option"
-                            [class.live-agent-picker__option--selected]="IsSelected(agent.ID)"
-                            [attr.aria-selected]="IsSelected(agent.ID)"
-                            [disabled]="Disabled"
-                            [title]="agent.Description || agent.Name"
-                            (click)="ToggleAgent(agent.ID)">
-                            <span class="live-agent-picker__check" aria-hidden="true">
-                                @if (IsSelected(agent.ID)) {
-                                    <i class="fa-solid fa-square-check"></i>
+            <div class="live-agent-picker__selected-row" aria-label="Selected call agents">
+                @for (agent of SelectedAgents; track agent.ID; let idx = $index) {
+                    <span
+                        class="live-agent-picker__chip"
+                        [class.live-agent-picker__chip--lead]="idx === 0">
+                        @if (idx === 0) {
+                            <span class="live-agent-picker__icon-slot" aria-hidden="true">
+                                @if (LogoUrlFor(agent); as logoUrl) {
+                                    <img
+                                        class="live-agent-picker__logo"
+                                        [src]="logoUrl"
+                                        alt=""
+                                        (error)="OnLogoError(logoUrl)" />
                                 } @else {
-                                    <i class="fa-regular fa-square"></i>
+                                    <i [class]="IconClassFor(agent)" aria-hidden="true"></i>
                                 }
                             </span>
-                            <i [class]="IconClassFor(agent)" aria-hidden="true"></i>
-                            <span class="live-agent-picker__option-copy">
-                                <span class="live-agent-picker__option-name">{{ agent.Name }}</span>
-                                @if (agent.Description) {
-                                    <span class="live-agent-picker__option-desc">{{ agent.Description }}</span>
-                                }
-                            </span>
-                            @if (IsLead(agent.ID)) {
-                                <span class="live-agent-picker__badge live-agent-picker__badge--lead">Lead</span>
-                            } @else if (IsSelected(agent.ID)) {
-                                <span class="live-agent-picker__badge">Colleague</span>
-                            } @else if (IsDefault(agent.ID)) {
-                                <span class="live-agent-picker__badge">Default</span>
-                            }
-                        </button>
-                    }
+                            <span class="live-agent-picker__chip-name">{{ agent.Name }}</span>
+                            <span class="live-agent-picker__role-badge">Lead</span>
+                        } @else {
+                            <button
+                                type="button"
+                                class="live-agent-picker__chip-promote"
+                                [title]="'Click to make ' + agent.Name + ' lead agent'"
+                                [disabled]="Disabled"
+                                (click)="PromoteToLead(agent.ID)">
+                                <span class="live-agent-picker__icon-slot" aria-hidden="true">
+                                    @if (LogoUrlFor(agent); as logoUrl) {
+                                        <img
+                                            class="live-agent-picker__logo"
+                                            [src]="logoUrl"
+                                            alt=""
+                                            (error)="OnLogoError(logoUrl)" />
+                                    } @else {
+                                        <i [class]="IconClassFor(agent)" aria-hidden="true"></i>
+                                    }
+                                </span>
+                                <span class="live-agent-picker__chip-name">{{ agent.Name }}</span>
+                            </button>
+                        }
+                        @if (SelectedAgents.length > 1) {
+                            <button
+                                type="button"
+                                class="live-agent-picker__chip-remove"
+                                [attr.aria-label]="'Remove ' + agent.Name"
+                                title="Remove agent"
+                                [disabled]="Disabled"
+                                (click)="ToggleAgent(agent.ID)">
+                                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                            </button>
+                        }
+                    </span>
+                }
+
+                @if (!IsExpanded) {
+                    <button
+                        mjButton
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        class="live-agent-picker__add-btn"
+                        [disabled]="Disabled"
+                        [attr.aria-expanded]="IsExpanded"
+                        (click)="OpenPicker()">
+                        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                        Add agent
+                    </button>
                 }
             </div>
+
+            @if (IsExpanded) {
+                <div class="live-agent-picker__drawer">
+                    <div class="live-agent-picker__search-row">
+                        <div class="live-agent-picker__search">
+                            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                            <input
+                                #searchInput
+                                type="text"
+                                class="live-agent-picker__search-input"
+                                placeholder="Filter agents to join this call..."
+                                [disabled]="Disabled"
+                                [(ngModel)]="SearchText"
+                                (keydown.escape)="ClosePicker(); $event.stopPropagation()" />
+                        </div>
+                        <button
+                            mjButton
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            class="live-agent-picker__done-btn"
+                            (click)="ClosePicker()">
+                            Done
+                        </button>
+                    </div>
+
+                    <div class="live-agent-picker__list" role="listbox" aria-multiselectable="true">
+                        @if (FilteredAgents.length === 0) {
+                            <div class="live-agent-picker__empty">No matching runnable agents available.</div>
+                        } @else {
+                            @for (agent of FilteredAgents; track agent.ID) {
+                                <button
+                                    type="button"
+                                    role="option"
+                                    class="live-agent-picker__option"
+                                    [class.live-agent-picker__option--selected]="IsSelected(agent.ID)"
+                                    [attr.aria-selected]="IsSelected(agent.ID)"
+                                    [disabled]="Disabled"
+                                    [title]="agent.Description || agent.Name"
+                                    (click)="ToggleAgent(agent.ID)">
+                                    <span class="live-agent-picker__check" aria-hidden="true">
+                                        @if (IsSelected(agent.ID)) {
+                                            <i class="fa-solid fa-square-check"></i>
+                                        } @else {
+                                            <i class="fa-regular fa-square"></i>
+                                        }
+                                    </span>
+                                    <span class="live-agent-picker__icon-slot" aria-hidden="true">
+                                        @if (LogoUrlFor(agent); as logoUrl) {
+                                            <img
+                                                class="live-agent-picker__logo"
+                                                [src]="logoUrl"
+                                                alt=""
+                                                (error)="OnLogoError(logoUrl)" />
+                                        } @else {
+                                            <i [class]="IconClassFor(agent)" aria-hidden="true"></i>
+                                        }
+                                    </span>
+                                    <span class="live-agent-picker__option-copy">
+                                        <span class="live-agent-picker__option-name">{{ agent.Name }}</span>
+                                        @if (agent.Description) {
+                                            <span class="live-agent-picker__option-desc">{{ agent.Description }}</span>
+                                        }
+                                    </span>
+                                    @if (IsLead(agent.ID)) {
+                                        <span class="live-agent-picker__badge live-agent-picker__badge--lead">Lead</span>
+                                    } @else if (IsSelected(agent.ID)) {
+                                        <span class="live-agent-picker__badge">Colleague</span>
+                                    } @else if (IsDefault(agent.ID)) {
+                                        <span class="live-agent-picker__badge">Default</span>
+                                    }
+                                </button>
+                            }
+                        }
+                    </div>
+                </div>
+            }
         </div>
     `,
     styles: [`
         .live-agent-picker {
-            padding: 14px 16px;
+            padding: 10px 14px;
             border-radius: 10px;
             border: 1px solid var(--mj-border-default);
             background: var(--mj-bg-surface-card);
             display: flex;
             flex-direction: column;
-            gap: 10px;
+            gap: 8px;
         }
         .live-agent-picker__header {
             display: flex;
-            align-items: flex-start;
+            align-items: center;
             justify-content: space-between;
             flex-wrap: wrap;
-            gap: 10px;
+            gap: 8px;
         }
         .live-agent-picker__title-row {
-            display: flex;
-            align-items: flex-start;
-            gap: 10px;
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            min-width: 0;
         }
         .live-agent-picker__icon {
-            margin-top: 2px;
             color: var(--mj-brand-primary);
-            font-size: 15px;
+            font-size: 13px;
+            flex-shrink: 0;
         }
         .live-agent-picker__title {
             font-size: 13px;
             font-weight: 600;
             color: var(--mj-text-primary);
-        }
-        .live-agent-picker__subtitle {
-            margin-top: 2px;
-            font-size: 12px;
-            color: var(--mj-text-secondary);
         }
         .live-agent-picker__toggle {
             display: inline-flex;
@@ -168,7 +239,7 @@ import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
             gap: 6px;
             font-size: 12px;
             font-weight: 500;
-            color: var(--mj-text-primary);
+            color: var(--mj-text-secondary);
             cursor: pointer;
             white-space: nowrap;
         }
@@ -178,20 +249,63 @@ import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
             flex-wrap: wrap;
             gap: 6px;
         }
+        .live-agent-picker__icon-slot {
+            width: 24px;
+            height: 24px;
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 6px;
+            background: var(--mj-bg-surface-sunken);
+            color: var(--mj-text-secondary);
+            font-size: 12px;
+            overflow: hidden;
+        }
+        .live-agent-picker__logo {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+        }
         .live-agent-picker__chip {
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            padding: 4px 8px;
+            padding: 3px 8px 3px 4px;
             border-radius: 999px;
             font-size: 12px;
             background: var(--mj-bg-surface);
             border: 1px solid var(--mj-border-default);
             color: var(--mj-text-primary);
         }
+        .live-agent-picker__chip .live-agent-picker__icon-slot {
+            border-radius: 50%;
+        }
         .live-agent-picker__chip--lead {
             border-color: var(--mj-brand-primary);
             background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+        }
+        .live-agent-picker__chip--lead .live-agent-picker__icon-slot {
+            background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+            color: var(--mj-brand-primary);
+        }
+        .live-agent-picker__chip-promote {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            border: none;
+            padding: 0;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            cursor: pointer;
+        }
+        .live-agent-picker__chip-promote:hover:not(:disabled) .live-agent-picker__chip-name {
+            color: var(--mj-brand-primary);
+        }
+        .live-agent-picker__chip-promote:disabled {
+            cursor: default;
         }
         .live-agent-picker__chip-name {
             font-weight: 500;
@@ -205,20 +319,39 @@ import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
             background: var(--mj-brand-primary);
             color: var(--mj-brand-on-primary);
         }
-        .live-agent-picker__chip-action,
         .live-agent-picker__chip-remove {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 18px;
+            height: 18px;
             border: none;
+            border-radius: 50%;
             background: transparent;
             color: var(--mj-text-muted);
             cursor: pointer;
-            padding: 0 2px;
+            padding: 0;
             font-size: 11px;
         }
-        .live-agent-picker__chip-action:hover,
-        .live-agent-picker__chip-remove:hover {
+        .live-agent-picker__chip-remove:hover:not(:disabled) {
+            background: var(--mj-bg-surface-hover);
             color: var(--mj-text-primary);
         }
+        .live-agent-picker__drawer {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding-top: 6px;
+            border-top: 1px solid var(--mj-border-subtle);
+        }
+        .live-agent-picker__search-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
         .live-agent-picker__search {
+            flex: 1;
+            min-width: 0;
             display: flex;
             align-items: center;
             gap: 8px;
@@ -227,9 +360,13 @@ import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
             border: 1px solid var(--mj-border-default);
             background: var(--mj-bg-surface);
         }
+        .live-agent-picker__search:focus-within {
+            border-color: var(--mj-border-focus);
+        }
         .live-agent-picker__search i {
             font-size: 12px;
             color: var(--mj-text-muted);
+            flex-shrink: 0;
         }
         .live-agent-picker__search-input {
             flex: 1;
@@ -242,11 +379,11 @@ import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
             font-size: 12px;
         }
         .live-agent-picker__list {
-            max-height: 168px;
+            max-height: 180px;
             overflow-y: auto;
             display: flex;
             flex-direction: column;
-            gap: 4px;
+            gap: 2px;
             padding: 4px;
             border-radius: 8px;
             border: 1px solid var(--mj-border-subtle);
@@ -278,7 +415,15 @@ import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
         .live-agent-picker__option--selected {
             background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
         }
+        .live-agent-picker__option--selected .live-agent-picker__icon-slot {
+            background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+            color: var(--mj-brand-primary);
+        }
         .live-agent-picker__check {
+            width: 16px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
             color: var(--mj-brand-primary);
             font-size: 13px;
             flex-shrink: 0;
@@ -319,6 +464,12 @@ import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
     `],
 })
 export class NotetakerLiveAgentPickerComponent {
+    private readonly failedLogoUrls = new Set<string>();
+
+    @ViewChild('searchInput') private searchInput?: ElementRef<HTMLInputElement>;
+
+    constructor(@Optional() private readonly cdr?: ChangeDetectorRef) {}
+
     @Input() public Agents: ReadonlyArray<MJAIAgentEntityExtended> = [];
     @Input() public SelectedAgentIds: ReadonlyArray<string> = [];
     @Input() public DefaultAgentId: string | null = null;
@@ -328,7 +479,17 @@ export class NotetakerLiveAgentPickerComponent {
     @Output() public SelectedAgentIdsChange = new EventEmitter<string[]>();
     @Output() public AutoJoinChange = new EventEmitter<boolean>();
 
+    /** Whether the on-demand searchable agent list drawer is expanded (collapsed by default). */
+    public IsExpanded = false;
     public SearchText = '';
+
+    @HostListener('keydown.escape', ['$event'])
+    public OnEscapeKeydown(event: Event): void {
+        if (this.IsExpanded) {
+            event.stopPropagation();
+            this.ClosePicker();
+        }
+    }
 
     public get SelectedAgents(): MJAIAgentEntityExtended[] {
         const byId = IndexByUUID(this.Agents);
@@ -362,6 +523,24 @@ export class NotetakerLiveAgentPickerComponent {
         });
     }
 
+    public OpenPicker(): void {
+        if (this.Disabled || this.IsExpanded) {
+            return;
+        }
+        this.IsExpanded = true;
+        this.cdr?.markForCheck();
+        Promise.resolve().then(() => this.searchInput?.nativeElement?.focus());
+    }
+
+    public ClosePicker(): void {
+        if (!this.IsExpanded) {
+            return;
+        }
+        this.IsExpanded = false;
+        this.SearchText = '';
+        this.cdr?.markForCheck();
+    }
+
     public IsSelected(agentId: string): boolean {
         return this.SelectedAgentIds.some((id) => UUIDsEqual(id, agentId));
     }
@@ -374,8 +553,31 @@ export class NotetakerLiveAgentPickerComponent {
         return Boolean(this.DefaultAgentId && UUIDsEqual(this.DefaultAgentId, agentId));
     }
 
+    public LogoUrlFor(agent: MJAIAgentEntityExtended): string | null {
+        const url = agent.LogoURL?.trim() ?? '';
+        if (!url || this.failedLogoUrls.has(url)) {
+            return null;
+        }
+        return url;
+    }
+
+    public OnLogoError(url: string): void {
+        this.failedLogoUrls.add(url);
+        this.cdr?.markForCheck();
+    }
+
     public IconClassFor(agent: MJAIAgentEntityExtended): string {
-        return agent.IconClass?.trim() || 'fa-solid fa-robot';
+        const raw = agent.IconClass?.trim();
+        if (!raw) {
+            return FALLBACK_AGENT_ICON_CLASS;
+        }
+        if (/\bfa-(solid|regular|brands|light|thin|duotone)\b|\bfa[srbltd]\b/.test(raw)) {
+            return raw;
+        }
+        if (/\bfa-[a-z0-9-]+\b/.test(raw)) {
+            return `fa-solid ${raw}`;
+        }
+        return FALLBACK_AGENT_ICON_CLASS;
     }
 
     public ToggleAgent(agentId: string): void {

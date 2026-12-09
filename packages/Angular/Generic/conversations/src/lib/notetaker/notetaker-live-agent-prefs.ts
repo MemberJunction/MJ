@@ -25,9 +25,12 @@ export const NOTETAKER_LIVE_AGENT_AUTO_JOIN_PREF_KEY = 'mj.notetaker.liveCallAge
 /** Stable `MJ: Applications.ID` of the Notetaker Explorer application. */
 export const NOTETAKER_APPLICATION_ID = '45869FB3-9BB8-475A-803B-E9F4510CF150';
 
-/** Channels permitted in Notetaker Studio's silent Live Call Agent surface. */
+/** Channels permitted in Notetaker Studio's silent Live Call Agent surface (Cards open-on-start; Whiteboard/ArtifactWorkspace/InteractiveComponent on-demand). */
 export const NOTETAKER_LIVE_CALL_ALLOWED_CHANNELS: readonly string[] = Object.freeze([
     CARDS_CHANNEL_KEY,
+    'Whiteboard',
+    'ArtifactWorkspace',
+    'InteractiveComponent',
     'ClientContextChannel',
 ]);
 

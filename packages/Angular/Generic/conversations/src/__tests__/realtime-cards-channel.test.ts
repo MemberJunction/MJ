@@ -73,7 +73,7 @@ describe('RealtimeCardsChannel (Descriptor v2, verbs, verification & events)', (
         expect(descriptor.Version).toBe(REALTIME_CHANNEL_CONTRACT_VERSION);
         expect(descriptor.Key).toBe(CARDS_CHANNEL_KEY);
         expect(descriptor.DisplayPolicy).toBe('on-demand');
-        expect(descriptor.DefaultAvailability).toBe('opt-in');
+        expect(descriptor.DefaultAvailability).toBe('all-sessions');
         expect(descriptor.MaxExposure).toBe('state');
         expect(descriptor.MultiInstance).toBe(false);
         expect(descriptor.Verbs.filter((v) => v.InvokableBy === 'user').map((v) => v.Name)).toEqual([

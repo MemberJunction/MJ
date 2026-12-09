@@ -371,6 +371,7 @@ export abstract class BaseRealtimeClient {
     private transcriptHandler?: (transcript: RealtimeClientTranscript) => void;
     private toolCallHandler?: (call: RealtimeClientToolCall) => void;
     private stateChangeHandler?: (state: RealtimeClientState) => void;
+    private responseActivityHandler?: (active: boolean) => void;
     private errorHandler?: (error: RealtimeClientError) => void;
     private interruptionHandler?: () => void;
     private userSpeechStartHandler?: (itemId?: string) => void;
@@ -916,6 +917,16 @@ export abstract class BaseRealtimeClient {
      */
     public OnStateChange(handler: (state: RealtimeClientState) => void): void {
         this.stateChangeHandler = handler;
+    }
+
+    /**
+     * Registers the (single) response-activity handler invoked when the model begins (`true`, e.g.
+     * `response.created`) or finishes (`false`, e.g. `response.done` / cancel / disconnect) an
+     * internal response turn. Lets hosts show a live "thinking" indicator even in silent /
+     * listen-only sessions where no audio output ever transitions wire state to `'speaking'`.
+     */
+    public OnResponseActivity(handler: (active: boolean) => void): void {
+        this.responseActivityHandler = handler;
     }
 
     /**
@@ -1771,6 +1782,11 @@ export abstract class BaseRealtimeClient {
             ArgumentsJson: call.ArgumentsJson,
         });
         this.toolCallHandler?.(call);
+    }
+
+    /** Emits model response-turn activity (`true` on response start, `false` on done/cancel/close). */
+    protected emitResponseActivity(active: boolean): void {
+        this.responseActivityHandler?.(active);
     }
 
     /** Emits a state change to the registered handler (if any) and flushes any deferred turn-boundary reconnect. */

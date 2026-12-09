@@ -8,7 +8,7 @@
       "Status": "Active",
       "ExecutionOrder": 0,
       "ExposeAsAction": true,
-      "IconClass": "mj-icon-betty",
+      "IconClass": "fa-solid fa-book-open",
       "ArtifactCreationMode": "System Only",
       "PayloadDownstreamPaths": "*",
       "PayloadUpstreamPaths": "*",

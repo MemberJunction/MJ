@@ -67,7 +67,20 @@ export const NOTETAKER_NOTE_KINDS: readonly MJNotetakerNoteEntity['Kind'][] = Ob
 export type NotetakerAudioSourceMode = 'mic-only' | 'mic-and-tab';
 
 /** Active detail view tab inside the post-session Notetaker Studio viewer. */
-export type NotetakerStudioDetailTab = 'notes' | 'transcript' | 'scratchpad';
+export type NotetakerStudioDetailTab = 'notes' | 'transcript' | 'scratchpad' | 'call-agent';
+
+/** Active left-pane tab inside the live Notetaker Studio recording workspace. */
+export type NotetakerRecordingLeftTab = 'scratchpad' | 'transcript';
+
+/** Display model for one streaming real-time transcript turn shown during live recording. */
+export interface NotetakerLiveTranscriptTurn {
+    ID: string;
+    Role: 'User' | 'Assistant';
+    SpeakerLabel: string;
+    Text: string;
+    TimestampLabel: string;
+    IsFinal: boolean;
+}
 
 /** Top-level mode of the Notetaker Studio main workspace pane. */
 export type NotetakerStudioMode = 'setup' | 'recording' | 'detail';
@@ -224,6 +237,17 @@ export class NotetakerArtifactOpenRequestedEventArgs {
         public readonly ArtifactID: string,
         public readonly NoteID: string,
         public readonly Title: string | null = null,
+    ) {}
+}
+
+/** Emitted by `<mj-notetaker-studio>` whenever active browser recording starts, stops, or updates identity. */
+export class NotetakerRecordingStateChangedEventArgs {
+    constructor(
+        public readonly IsRecording: boolean,
+        public readonly SessionID: string | null,
+        public readonly Title: string | null,
+        public readonly StartedAtMs: number | null,
+        public readonly ElapsedMs: number = 0,
     ) {}
 }
 
