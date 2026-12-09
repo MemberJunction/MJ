@@ -25,6 +25,11 @@ export interface AdminRailPreferences {
 export interface AdminSection {
     /** Stable identifier — used in the URL `?section=` deep-link. */
     id: string;
+    /**
+     * Former ids that still resolve to this section, so links, pins and restored tabs saved before
+     * a section was renamed keep opening it.
+     */
+    aliases?: string[];
     label: string;
     icon: string;
     description: string;
@@ -139,6 +144,10 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             const target = this.findSection(initial);
             if (target) {
                 await this.selectSection(target, /*syncUrl*/ false);
+                // A link that used a former id (an alias) is rewritten to the section's current id.
+                if (requested && requested !== target.id && this.findSection(requested) === target) {
+                    this.UpdateQueryParams({ section: target.id });
+                }
             }
         }
 
@@ -401,9 +410,10 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         return ref;
     }
 
+    /** The section with this id, or the one that lists it among its former ids. */
     private findSection(id: string | undefined | null): AdminSection | undefined {
         if (!id) return undefined;
-        return this.Sections.find(s => s.id === id);
+        return this.Sections.find(s => s.id === id) ?? this.Sections.find(s => s.aliases?.includes(id));
     }
 
     private clampRailWidth(width: number): number {

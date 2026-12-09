@@ -69,6 +69,7 @@ vi.mock('@memberjunction/core-entities', () => ({
             Dashboards: [
                 { Name: 'Slow Section', Type: 'Code', DriverClass: 'SlowSection' },
                 { Name: 'Fast Section', Type: 'Code', DriverClass: 'FastSection' },
+                { Name: 'Security Center', Type: 'Code', DriverClass: 'SecurityCenter' },
             ],
         },
     },
@@ -182,5 +183,38 @@ describe('BaseAdminContainerComponent overlapping section selection', () => {
 
         expect(container.ActiveSection).toBe('fast');
         expect(host.Views.map(v => v.name)).toEqual(['FastSection']);
+    });
+
+    it('opens a renamed section from a link that still uses its former id, and rewrites the URL', async () => {
+        const { BaseAdminContainerComponent } = await import('../Admin/base-admin-container.component');
+
+        class TestContainer extends BaseAdminContainerComponent {
+            readonly ContainerTitle = 'Test';
+            readonly ContainerIcon = 'fa-solid fa-flask';
+            readonly ContainerSubtitle = 'Test container';
+            readonly Sections = [
+                { id: 'fast', label: 'Fast', icon: '', description: '', source: { kind: 'dashboard' as const, dashboardName: 'Fast Section' } },
+                { id: 'security', aliases: ['permissions'], label: 'Security Center', icon: '', description: '', source: { kind: 'dashboard' as const, dashboardName: 'Security Center' } },
+            ];
+        }
+
+        const host = new FakeViewContainer();
+        const container = new TestContainer() as unknown as {
+            ActiveSection: string;
+            contentHost: FakeViewContainer;
+            TabConfigParams: Record<string, string>;
+            UpdateQueryParams: ReturnType<typeof vi.fn>;
+            ngOnInit(): Promise<void>;
+        };
+        container.contentHost = host;
+        // A bookmark, Home pin or restored tab saved before the section was renamed.
+        container.TabConfigParams = { section: 'permissions' };
+
+        await container.ngOnInit();
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        expect(container.ActiveSection).toBe('security');
+        expect(host.Views.map(v => v.name)).toEqual(['SecurityCenter']);
+        expect(container.UpdateQueryParams).toHaveBeenCalledWith({ section: 'security' });
     });
 });
