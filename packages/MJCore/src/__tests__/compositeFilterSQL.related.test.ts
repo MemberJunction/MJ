@@ -552,7 +552,7 @@ describe('CompositeFilterSQLCompiler — ListFilterDescriptor & RelativeDateValu
         ).toThrow(/literal SQL/i);
     });
 
-    it('rejects top-level unknown nodes fail-closed while preserving legacy empty FilterState shapes (F1)', () => {
+    it('rejects top-level unknown nodes and malformed non-composite objects fail-closed in SQL compiler (F1)', () => {
         const fx = buildCoreFixture();
         const unknownTop = { unknownKind: 'v99', x: 1 } as unknown as FilterNode;
 
@@ -561,19 +561,26 @@ describe('CompositeFilterSQLCompiler — ListFilterDescriptor & RelativeDateValu
         expect(() =>
             CompositeFilterSQLCompiler.Compile([{ field: 'Name', operator: 'eq', value: 'A' }] as unknown as FilterNode, fx.users),
         ).toThrow(/Invalid filter descriptor/i);
-
-        // Legacy empty shapes compile cleanly to empty WHERE clause
-        expect(CompositeFilterSQLCompiler.Compile({} as unknown as FilterNode, fx.users).whereClause).toBe('');
-        expect(CompositeFilterSQLCompiler.Compile([] as unknown as FilterNode, fx.users).whereClause).toBe('');
-        expect(CompositeFilterSQLCompiler.Compile({ logic: 'and' } as unknown as FilterNode, fx.users).whereClause).toBe('');
-        expect(CompositeFilterSQLCompiler.Compile({ filters: [] } as unknown as FilterNode, fx.users).whereClause).toBe('');
-        // Partial `{ filters: [rule] }` without logic defaults to AND instead of silently dropping rules
+        expect(() => CompositeFilterSQLCompiler.Compile({} as unknown as FilterNode, fx.users)).toThrow(/Invalid filter descriptor/i);
+        expect(() => CompositeFilterSQLCompiler.Compile([] as unknown as FilterNode, fx.users)).toThrow(/Invalid filter descriptor/i);
+        expect(() => CompositeFilterSQLCompiler.Compile({ logic: 'and' } as unknown as FilterNode, fx.users)).toThrow(/Invalid filter descriptor/i);
+        expect(() => CompositeFilterSQLCompiler.Compile({ filters: [] } as unknown as FilterNode, fx.users)).toThrow(/Invalid filter descriptor/i);
+        // Wrapped via CompositeFilter, normalized legacy empty shapes compile cleanly to empty WHERE clause,
+        // and `{ filters: [rule] }` compiles as AND instead of silently dropping rules.
+        expect(CompositeFilterSQLCompiler.Compile(CompositeFilter.FromJSON('{}'), fx.users).whereClause).toBe('');
+        expect(CompositeFilterSQLCompiler.Compile(CompositeFilter.FromJSON('[]'), fx.users).whereClause).toBe('');
+        expect(CompositeFilterSQLCompiler.Compile(CompositeFilter.FromJSON('{"logic":"and"}'), fx.users).whereClause).toBe('');
+        expect(CompositeFilterSQLCompiler.Compile(CompositeFilter.FromJSON('{"filters":[]}'), fx.users).whereClause).toBe('');
         expect(
             CompositeFilterSQLCompiler.Compile(
-                { filters: [{ field: 'Name', operator: 'eq', value: 'Alice' }] } as unknown as FilterNode,
+                CompositeFilter.FromJSON(JSON.stringify({ filters: [{ field: 'Name', operator: 'eq', value: 'Alice' }] })),
                 fx.users,
             ).whereClause,
         ).toBe('([Name] = @f0)');
+        // Wrapped top-level unknown node via CompositeFilter also throws in SQL compiler (closes fail-open)
+        expect(() => CompositeFilterSQLCompiler.Compile(CompositeFilter.FromDescriptor(unknownTop), fx.users)).toThrow(
+            /Invalid filter (descriptor|entry)|Unsupported filter node/i,
+        );
     });
 
     it('builds typed related, list, and rolling-date filters via FilterOf<T>() and computes stable canonical keys', () => {

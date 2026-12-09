@@ -332,36 +332,13 @@ export class CompositeFilterSQLCompiler {
         if (filter instanceof CompositeFilter) {
             return filter.ToDescriptor();
         }
-        if (Array.isArray(filter)) {
-            if (filter.length === 0) return { logic: 'and', filters: [] };
-            throw new Error('Invalid filter descriptor: expected a CompositeFilterDescriptor or FilterNode.');
-        }
         if (IsCompositeFilter(filter)) {
             return filter;
         }
         if (IsSimpleFilter(filter) || IsRelatedFilter(filter) || IsListFilter(filter)) {
             return { logic: 'and', filters: [filter] };
         }
-        if (typeof filter === 'object') {
-            const record = filter as Record<string, unknown>;
-            const keys = Object.keys(record);
-            if (keys.length === 0) {
-                return { logic: 'and', filters: [] };
-            }
-            if (keys.every(k => k === 'logic' || k === 'filters')) {
-                const rawLogic = record['logic'];
-                const rawFilters = record['filters'];
-                const validOrMissingLogic = rawLogic == null || rawLogic === 'and' || rawLogic === 'or';
-                const validOrMissingFilters = rawFilters == null || Array.isArray(rawFilters);
-                if (validOrMissingLogic && validOrMissingFilters) {
-                    return {
-                        logic: rawLogic === 'or' ? 'or' : 'and',
-                        filters: Array.isArray(rawFilters) ? [...(rawFilters as FilterNode[])] : [],
-                    };
-                }
-            }
-        }
-        throw new Error('Invalid filter descriptor: expected a CompositeFilterDescriptor or FilterNode.');
+        throw new Error('Invalid filter descriptor: expected a CompositeFilterDescriptor or FilterDescriptor.');
     }
 
     private static validateNodeFields(
