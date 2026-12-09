@@ -6,17 +6,30 @@
   </mj-page-header>
   <mj-page-body [Padding]="false" [Flex]="true">
     <div class="notetaker-resource-host">
-      <mj-notetaker-studio
-        [Provider]="ProviderToUse"
-        [SelectedSessionID]="SelectedSessionID"
-        (SessionSelected)="OnSessionSelected($event)"
-        (ArtifactOpenRequested)="OnArtifactOpenRequested($event)"
-        (StudioStateChanged)="OnStudioStateChanged($event)"
-        (OpenEntityRecord)="OnOpenEntityRecord($event)"
-        (OpenApp)="OnOpenApp($event)"
-        (OpenUrl)="OnOpenUrl($event)"
-        (RunProposedAction)="OnRunProposedAction($event)">
-      </mj-notetaker-studio>
+      @if (IsNotetakerEnabledByOrg) {
+        <mj-notetaker-studio
+          [Provider]="ProviderToUse"
+          [SelectedSessionID]="SelectedSessionID"
+          (SessionSelected)="OnSessionSelected($event)"
+          (ArtifactOpenRequested)="OnArtifactOpenRequested($event)"
+          (StudioStateChanged)="OnStudioStateChanged($event)"
+          (OpenEntityRecord)="OnOpenEntityRecord($event)"
+          (OpenApp)="OnOpenApp($event)"
+          (OpenUrl)="OnOpenUrl($event)"
+          (RunProposedAction)="OnRunProposedAction($event)">
+        </mj-notetaker-studio>
+      } @else {
+        <div class="notetaker-org-disabled-banner" role="status" aria-live="polite">
+          <div class="notetaker-org-disabled-card">
+            <i class="fa-solid fa-ban notetaker-org-disabled-icon" aria-hidden="true"></i>
+            <h2 class="notetaker-org-disabled-title">Notetaker Is Disabled</h2>
+            <p class="notetaker-org-disabled-copy">
+              Your organization administrator has disabled the Notetaker application
+              (<code>Notetaker.Enabled = false</code>). Contact your administrator to request access.
+            </p>
+          </div>
+        </div>
+      }
     </div>
   </mj-page-body>
 </mj-page-layout>

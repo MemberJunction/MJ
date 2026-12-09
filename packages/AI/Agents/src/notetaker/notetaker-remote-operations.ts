@@ -17,6 +17,7 @@ import type {
 import { Base64ToBytes, IsValidUUID, RegisterClass } from '@memberjunction/global';
 import { BaseNotetaker } from './BaseNotetaker';
 import { LoadNotetakerTypeRecord } from './notetaker-helpers';
+import { AssertNotetakerEnabledByOrg, AssertNotetakerLiveCallAgentEnabledByOrg } from './notetaker-org-governance';
 import type {
     AttachNotetakerLiveAgentSessionInput,
     AttachNotetakerLiveAgentSessionResult,
@@ -360,6 +361,7 @@ export class NotetakerStartSessionOperation extends BaseRemotableOperation<
         _context: RemoteOpServerContext
     ): Promise<NotetakerStartSessionOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'StartSession input object is required.');
             }
@@ -467,6 +469,7 @@ export class NotetakerIngestShardOperation extends BaseRemotableOperation<
         _context: RemoteOpServerContext
     ): Promise<NotetakerIngestShardOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'IngestShard input object is required.');
             }
@@ -519,6 +522,7 @@ export class NotetakerAppendScratchpadAnchorOperation extends BaseRemotableOpera
         user: UserInfo
     ): Promise<NotetakerAppendScratchpadAnchorOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'AppendScratchpadAnchor input object is required.');
             }
@@ -577,6 +581,7 @@ export class NotetakerFinalizeAndTranscribeOperation extends BaseRemotableOperat
         user: UserInfo
     ): Promise<NotetakerFinalizeAndTranscribeOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             const sessionId = assertRequiredUuid(input?.SessionID, 'SessionID');
             const driver = await resolveNotetakerDriver(provider, user, { SessionID: sessionId });
             return await driver.FinalizeAndTranscribe(sessionId, user);
@@ -618,6 +623,7 @@ export class NotetakerGenerateEnhancedNotesOperation extends BaseRemotableOperat
         user: UserInfo
     ): Promise<NotetakerGenerateEnhancedNotesOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'GenerateEnhancedNotes input object is required.');
             }
@@ -676,6 +682,7 @@ export class NotetakerPublishNoteToArtifactOperation extends BaseRemotableOperat
         user: UserInfo
     ): Promise<NotetakerPublishNoteToArtifactOpOutput> {
         try {
+            await AssertNotetakerEnabledByOrg(provider, user);
             const noteId = assertRequiredUuid(input?.NoteID, 'NoteID');
             const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? user;
             const note = await provider.GetEntityObject<MJNotetakerNoteEntity>(NOTETAKER_NOTE_ENTITY, systemUser);
@@ -718,6 +725,7 @@ export class NotetakerAttachLiveAgentSessionOperation extends BaseRemotableOpera
         user: UserInfo,
     ): Promise<NotetakerAttachLiveAgentSessionOpOutput> {
         try {
+            await AssertNotetakerLiveCallAgentEnabledByOrg(provider, user);
             if (!input || typeof input !== 'object') {
                 throw new RemoteOperationError('INVALID_INPUT', 'AttachLiveAgentSession input object is required.');
             }

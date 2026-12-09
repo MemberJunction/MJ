@@ -184,6 +184,11 @@ import {
 import { RealtimePlatformCredentials, ResolveRealtimePlatformCredentials } from './realtime-platform-credentials';
 import { AIEngineBase, MergeRealtimeUsageRecord, type RealtimeUsageMergeResult, type RealtimeUsageRecord } from '@memberjunction/ai-engine-base';
 import { BuildSessionChannelPolicy, type RealtimeChannelRegistryRow } from './realtime-channel-policy';
+import {
+    IsNotetakerEnabledByOrg,
+    IsNotetakerLiveCallAgentEnabledByOrg,
+    IsNotetakerLiveCallAgentMintTarget,
+} from '../notetaker/notetaker-org-governance';
 
 /**
  * How many seconds of avatar video a run may store beyond its elapsed time: usage is client-reported, so the stored
@@ -1171,6 +1176,14 @@ export class RealtimeClientSessionService {
         contextUser: UserInfo,
         provider: IMetadataProvider
     ): Promise<RealtimeClientSessionPrepResult> {
+        if (IsNotetakerLiveCallAgentMintTarget(input.ApplicationID)) {
+            if (!(await IsNotetakerEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Notetaker is disabled for this organization.' };
+            }
+            if (!(await IsNotetakerLiveCallAgentEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Live Call Agent is disabled for this organization.' };
+            }
+        }
         // Build the canonical session params via the ONE shared producer (identity + cascade + tools +
         // voice + memory) — then do the client-direct-specific bits: SupportsClientDirect gate, mint, obs.
         const prep = await this.PrepareRealtimeSessionParams(input, contextUser, provider);

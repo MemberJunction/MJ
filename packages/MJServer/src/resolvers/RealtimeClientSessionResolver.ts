@@ -59,6 +59,9 @@ import {
     DelegatedRunArtifact,
     RealtimeChannelServerHost,
     ValidateRealtimeCardEntityLinks,
+    IsNotetakerEnabledByOrg,
+    IsNotetakerLiveCallAgentEnabledByOrg,
+    IsNotetakerLiveCallAgentMintTarget,
     RealtimeCoAgentConfig,
     EvaluateRuntimeOverrideAuthorization,
     FindIgnoredRealtimeConfigKeys,
@@ -772,6 +775,14 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         @Arg('hostNarrowingJson', () => String, { nullable: true }) hostNarrowingJson?: string,
     ): Promise<StartRealtimeClientSessionResult> {
         const { contextUser, provider } = this.requireUserAndProvider(userPayload, providers);
+        if (IsNotetakerLiveCallAgentMintTarget(applicationId)) {
+            if (!(await IsNotetakerEnabledByOrg(provider, contextUser))) {
+                throw new Error('Notetaker is disabled for this organization.');
+            }
+            if (!(await IsNotetakerLiveCallAgentEnabledByOrg(provider, contextUser))) {
+                throw new Error('Live Call Agent is disabled for this organization.');
+            }
+        }
 
         const coAgentID = await ResolveRealtimeCoAgentID(targetAgentId, coAgentId, contextUser, provider);
         // PAIRING CONSTRAINTS: a co-agent with pairing rows is restricted to that target list
@@ -886,6 +897,14 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         }
 
         const config = this.readSessionConfig(session);
+        if (IsNotetakerLiveCallAgentMintTarget(config.applicationID)) {
+            if (!(await IsNotetakerEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Notetaker is disabled for this organization.' };
+            }
+            if (!(await IsNotetakerLiveCallAgentEnabledByOrg(provider, contextUser))) {
+                return { Success: false, ErrorMessage: 'Live Call Agent is disabled for this organization.' };
+            }
+        }
         await this.CheckAPIKeyScopeAuthorization('agent:execute', this.mintedTargetAgentID(session.ID, config), userPayload);
         const maxMints = this.resolveRefreshRateLimit(session.ID, config);
         const reservedAtMs = this.reserveRefreshUnderRateLimit(session.ID, maxMints);

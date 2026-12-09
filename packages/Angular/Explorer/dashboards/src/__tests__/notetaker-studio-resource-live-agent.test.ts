@@ -1,6 +1,7 @@
 import '@angular/compiler';
 import { describe, expect, it, vi } from 'vitest';
 import { CompositeKey, type EntityInfo } from '@memberjunction/core';
+import { InstanceConfigEngine } from '@memberjunction/core-entities';
 import {
     IsSafeHttpsExternalUrl,
     NotetakerStudioResourceComponent,
@@ -182,5 +183,34 @@ describe('NotetakerStudioResourceComponent L3 Live Call Agent navigation & confi
         await resource.ConfirmPendingProposedAction();
         expect(resource.PendingProposedAction).toBeNull();
         expect(onConfirmed).toHaveBeenCalledWith(execAction);
+    });
+
+    it('Phase 4: evaluates Notetaker.Enabled org switch via InstanceConfigEngine so org-disabled banner renders when false', () => {
+        const { resource } = buildResource();
+        const getBoolSpy = vi
+            .spyOn(InstanceConfigEngine, 'GetProviderInstance')
+            .mockReturnValue({
+                GetBoolean: vi.fn((key: string, def = true) => (key === 'Notetaker.Enabled' ? false : def)),
+            } as unknown as InstanceConfigEngine);
+
+        try {
+            expect(resource.RefreshOrgEnabledState()).toBe(false);
+            expect(resource.IsNotetakerEnabledByOrg).toBe(false);
+        } finally {
+            getBoolSpy.mockRestore();
+        }
+
+        const enabledSpy = vi
+            .spyOn(InstanceConfigEngine, 'GetProviderInstance')
+            .mockReturnValue({
+                GetBoolean: vi.fn((key: string, def = true) => (key === 'Notetaker.Enabled' ? true : def)),
+            } as unknown as InstanceConfigEngine);
+
+        try {
+            expect(resource.RefreshOrgEnabledState()).toBe(true);
+            expect(resource.IsNotetakerEnabledByOrg).toBe(true);
+        } finally {
+            enabledSpy.mockRestore();
+        }
     });
 });

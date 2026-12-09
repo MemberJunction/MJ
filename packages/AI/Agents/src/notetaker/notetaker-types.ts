@@ -31,6 +31,7 @@ export class NotetakerPolicyError extends Error {
         | 'DISCLOSURE_REQUIRED'
         | 'DISCLOSURE_METHOD_DISALLOWED'
         | 'BOT_JOIN_FORBIDDEN'
+        | 'DISABLED_BY_ORG'
         | 'UNAUTHORIZED'
         | 'SHARD_CONFLICT'
         | 'INVALID_STATE';

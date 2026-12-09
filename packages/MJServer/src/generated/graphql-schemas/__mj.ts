@@ -92528,6 +92528,10 @@ export class MJNotetakerSession_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Optional reference to the silent read-only Live Call Agent session (AIAgentSession) attached to this Notetaker capture session for live cards and post-call note citations."}) 
+    @MaxLength(36)
+    LiveAgentSessionID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     OwnerUser?: string;
@@ -92643,6 +92647,9 @@ export class CreateMJNotetakerSessionInput {
     @Field({ nullable: true })
     ErrorMessage: string | null;
 
+    @Field({ nullable: true })
+    LiveAgentSessionID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -92733,6 +92740,9 @@ export class UpdateMJNotetakerSessionInput {
 
     @Field({ nullable: true })
     ErrorMessage?: string | null;
+
+    @Field({ nullable: true })
+    LiveAgentSessionID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
