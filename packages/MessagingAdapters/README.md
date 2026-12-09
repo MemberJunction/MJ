@@ -9,7 +9,9 @@ This package provides ready-to-use server extensions that connect messaging plat
 - **Slack** — Webhook + Socket Mode integration with Block Kit rich formatting, interactive modals, slash commands, and HMAC-SHA256 signature verification
 - **Microsoft Teams** — Bot Framework integration with Adaptive Card formatting, form handling, and JWT validation
 
-Built on the [`@memberjunction/server-extensions-core`](../ServerExtensionsCore/) framework, these adapters are auto-discovered by MJServer via `@RegisterClass` and configured in `mj.config.cjs` — no MJServer source code changes needed.
+Built on the [`@memberjunction/server-extensions-core`](../ServerExtensionsCore/) framework, these adapters are auto-discovered by MJServer via `@RegisterClass` and turned on in `mj.config.cjs` — no MJServer source code changes needed.
+
+The Teams apps and Slack apps are records in `MJ: Messaging Bots`, one for each agent on each platform, plus one All agents app for each platform. An admin sets them up in the **Agent Relay** app in MJ Explorer, on its **Microsoft Teams** and **Slack** pages. `mj.config.cjs` holds no app IDs and no secrets.
 
 ## Features
 
@@ -22,6 +24,7 @@ Built on the [`@memberjunction/server-extensions-core`](../ServerExtensionsCore/
 - **Interactive forms** — Response forms render as Slack modals or Teams Adaptive Card forms, with round-trip back to the agent.
 - **Slash commands** — Slack slash commands auto-generated from agent names, with config overrides.
 - **Deep links** — "View in MJ Explorer" buttons link to artifacts and conversations.
+- **Reports** — A report (an artifact that MJ Explorer runs as a live component, such as a Skip report) is shown as its title and description with an "Open report" button. With `ReportPreviewImages`, a picture of the report made on the server follows the reply. Before the report has code (Skip writes requirements first), the picture shows the HTML mockup from the requirements, marked "(mockup)". A report saved in a component registry, such as a finished Skip report, is fetched from that registry first. See the [setup guide](SETUP_GUIDE.md#reports).
 - **Platform-specific auth** — Slack uses HMAC-SHA256 signature verification with replay protection; Teams uses Bot Framework JWT validation.
 - **Dual Slack connection modes** — HTTP webhooks (production) or Socket Mode (local dev, no public URL needed).
 
@@ -41,12 +44,28 @@ module.exports = {
     Settings: {
       DefaultAgentName: 'Sage',
       ContextUserEmail: 'bot@company.com',
-      BotToken: process.env.SLACK_BOT_TOKEN,
-      SigningSecret: process.env.SLACK_SIGNING_SECRET,
     }
   }]
 };
 ```
+
+#### Slack apps
+
+Each Slack app record has a `Slack App` credential (`botToken`, `signingSecret`, and `appToken` for Socket Mode), named `Slack app: <app name>`.
+
+| Route | App |
+|---|---|
+| `POST {RootPath}`, `POST {RootPath}/interact`, `POST {RootPath}/slash` | The All agents app |
+| `POST {RootPath}/apps/:path`, `POST {RootPath}/apps/:path/interact` | The agent app with this path |
+| `GET {RootPath}/agent-icons/<agent id>.png?v=<key>` | Agent icons (no login, rate limited, active agents only) |
+
+- Each request must pass the Slack signature check with the signing secret of its app. Else the route returns 401, and the app's state is Failed.
+- A `url_verification` request for a path with no running app gets its challenge back, so Slack can check the request URL before the app is saved in MJ. Other requests to such a path get 404.
+- An app with Socket Mode connects with its app-level token and uses no route.
+- An agent app answers only for its agent. Slash commands go to the All agents app only.
+- MJAPI rebuilds an app when its record or credential changes. No restart is needed.
+- On the first start, when no Slack All agents app exists, MJAPI saves one named MJ from `BotToken` and `SigningSecret` (or `SLACK_BOT_TOKEN` and `SLACK_SIGNING_SECRET`). With `ConnectionMode: 'socket'`, it also saves `AppToken` (or `SLACK_APP_TOKEN`) and turns on Socket Mode. It gets the App ID from Slack with `auth.test` and `bots.info`. After that, MJAPI reads only the records, and you can remove these settings. MJAPI never runs an app from these settings directly.
+- Slack gets the agent icons only when the server `publicUrl` uses `https://`. See [SETUP_GUIDE.md](SETUP_GUIDE.md#agent-icons).
 
 ### Teams (minimal config)
 
@@ -60,12 +79,28 @@ module.exports = {
     Settings: {
       DefaultAgentName: 'Sage',
       ContextUserEmail: 'bot@company.com',
-      MicrosoftAppId: process.env.MICROSOFT_APP_ID,
-      MicrosoftAppPassword: process.env.MICROSOFT_APP_PASSWORD,
     }
   }]
 };
 ```
+
+#### Teams apps
+
+Each Teams app record has a `Teams App` credential (`tenantId`, `clientId`, `clientSecret`), named `Teams app: <app name>`.
+
+- The All agents app (no agent) answers at `RootPath` (`/webhook/teams`). It sends the DM notifications and the job alerts.
+- An agent app answers at `RootPath/<path>` (for example `/webhook/teams/sage`) and always runs its own agent.
+- On the first start, when no Teams All agents app exists, MJAPI saves one named MJ from `MicrosoftAppId`, `MicrosoftAppPassword` and `MicrosoftAppTenantId` (or `MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD` and `MICROSOFT_APP_TENANT_ID`). After that, MJAPI reads only the records, and you can remove these settings. MJAPI never runs an app from these settings directly.
+- MJAPI rebuilds an app when its record or credential changes. No restart is needed.
+- Add and edit apps in Explorer > Agent Relay > Microsoft Teams, or with the **Add to Teams** button on an AI Agent form.
+- A Teams app record holds only a client-secret login (single-tenant or multi-tenant). `UserAssignedMsi` is not supported.
+- A multi-tenant app (tenant `botframework.com`) accepts Teams messages only from the tenants in `AllowedTenantIDs`. Set that list for a multi-tenant app.
+
+#### Credentials
+
+- MJ reads and writes the app logins only through `CredentialEngine`, with the subsystem `Agent Relay`. MJ field-level encryption encrypts them.
+- Two apps of a platform cannot have the same name, because each credential name holds the app name.
+- When you delete an AI agent, MJ deletes the agent's app records but keeps each app's credential record. MJAPI stops the app at its next refresh or at the next restart. Delete the credential in Credentials.
 
 ### Tree-Shaking Prevention
 
@@ -102,6 +137,7 @@ LoadMessagingAdapters();
     │ POST /webhook/slack │ │ POST /webhook/   │ │                 │
     │ POST .../interact   │ │      teams       │ │                 │
     │ POST .../slash      │ │                  │ │                 │
+    │ GET .../agent-icons │ │                  │ │                 │
     └─────────┬──────────┘ └──────┬──────────┘ └─────────────────┘
               │                    │
     ┌─────────▼──────────┐ ┌──────▼──────────┐
@@ -134,20 +170,21 @@ LoadMessagingAdapters();
 |---------|------|---------|-------------|
 | `DefaultAgentName` | `string` | (required) | Default MJ AI Agent name |
 | `ContextUserEmail` | `string` | (required) | Fallback service account email |
-| `BotToken` | `string` | (required for Slack) | Slack Bot OAuth Token (`xoxb-...`) |
-| `SigningSecret` | `string` | — | Slack signing secret for webhook verification |
-| `AppToken` | `string` | — | Slack App-Level Token for Socket Mode (`xapp-...`) |
-| `ConnectionMode` | `'http' \| 'socket'` | `'http'` | Slack connection mode |
+| `BotToken` | `string` | — | Slack Bot User OAuth Token (`xoxb-...`). Read once, to save the Slack All agents app on the first start (Slack only) |
+| `SigningSecret` | `string` | — | Slack signing secret. Read once, with `BotToken` (Slack only) |
+| `AppToken` | `string` | — | Slack app-level token for Socket Mode (`xapp-...`). Read once, with `BotToken`, when `ConnectionMode` is `'socket'` (Slack only) |
+| `ConnectionMode` | `'http' \| 'socket'` | `'http'` | The connection mode of the imported Slack All agents app (Slack only) |
 | `MaxThreadMessages` | `number` | `50` | Max thread messages for conversation context |
 | `ShowTypingIndicator` | `boolean` | `true` | Show typing indicator while processing |
 | `DisableDelegation` | `boolean` | `false` | Turn off delegation detection; set it on a bot pinned to one agent |
 | `StreamingUpdateIntervalMs` | `number` | `1000` | Min interval between streaming updates (ms) |
 | `ExplorerBaseURL` | `string` | — | MJ Explorer URL for "View in Explorer" buttons |
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
-| `MicrosoftAppId` | `string` | — | Azure Bot Service App ID (Teams only) |
-| `MicrosoftAppPassword` | `string` | — | Azure Bot Service App Password (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Azure AD Tenant ID for Single Tenant (Teams only) |
-| `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
+| `MicrosoftAppId` | `string` | — | Azure Bot App ID. Read once, to save the Teams All agents app on the first start (Teams only) |
+| `MicrosoftAppPassword` | `string` | — | Azure Bot client secret. Read once, to save the Teams All agents app on the first start (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Azure tenant ID of a single-tenant All agents app. Read once, with the two settings above (Teams only) |
+| `MicrosoftAppType` | `string` | auto | `'SingleTenant'` or `'MultiTenant'` of the All agents app. Read once, with the settings above (Teams only) |
+| `ReportPreviewImages` | `'Off' \| 'DirectMessages' \| 'AllChats'` | `'Off'` | Post a picture of a report after the reply. The picture is made on the server in a headless Chromium browser with the sender's data permissions. Everyone in the chat can see it, and the platform keeps it with the message. Needs a Playwright Chromium on the server (`npx playwright install chromium`) |
 
 ## Exported Utilities
 
@@ -223,8 +260,9 @@ Test suites cover every module:
 
 - **Teams thread history**: Requires Microsoft Graph API with `ChannelMessage.Read.All` permission, not yet implemented. Teams conversations are currently single-turn.
 - **Full response store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
-- **Conversation references**: Teams conversation references for proactive messaging are stored in memory (lost on restart).
+- **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: User Settings` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
 - **Max delegation hops**: Agent delegation chains limited to 3 hops.
+- **Report pictures**: A picture shows the first screen only, at the time it was made. Reports that need a click or a filter before they show data give a picture of the start screen. The server must have a Playwright Chromium.
 
 ## Related Packages
 

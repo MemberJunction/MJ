@@ -20,6 +20,10 @@
     "vitest": "^3.1.1"
   },
   "dependencies": {
+    "@memberjunction/ai-core-plus": "6.3.0-edge.3",
+    "@memberjunction/core-entities": "6.3.0-edge.3",
+    "@memberjunction/global": "6.3.0-edge.3",
+    "docx": "^9.5.1",
     "exceljs": "^4.4.0"
   },
   "repository": {

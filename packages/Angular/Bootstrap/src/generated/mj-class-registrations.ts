@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (610 classes)
+// @memberjunction/core-entities (612 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -461,6 +461,8 @@ import {
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMessagingBotEntity,
+    MJMessagingBotEntityExtended,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -897,7 +899,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (139 classes)
+// @memberjunction/ng-dashboards (141 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -915,6 +917,8 @@ import {
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -1513,6 +1517,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMessagingBotEntity,
+    MJMessagingBotEntityExtended,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1675,12 +1681,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionLabelRestoreEntity,
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
-    MJWebSearchProviderEntity,
-    MJWorkActivityEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJWebSearchProviderEntity,
+    MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
     MJWorkQueueMessageEntity,
@@ -1879,12 +1885,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AIAnalyticsResourceComponent,
     AIOverviewHubComponent,
     APIKeysResourceComponent,
-    ActionExecutionMonitoringComponent,
-    ActionExplorerComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ActionExecutionMonitoringComponent,
+    ActionExplorerComponent,
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
@@ -1895,6 +1901,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -2049,7 +2057,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 949;
+export const CLASS_REGISTRATIONS_COUNT = 953;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

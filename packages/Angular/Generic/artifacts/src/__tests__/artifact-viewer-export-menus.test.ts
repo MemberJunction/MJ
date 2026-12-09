@@ -18,7 +18,7 @@ import { SvgArtifactViewerComponent } from '../lib/components/plugins/svg-artifa
 import { HtmlArtifactViewerComponent } from '../lib/components/plugins/html-artifact-viewer.component';
 import { JsonArtifactViewerComponent } from '../lib/components/plugins/json-artifact-viewer.component';
 import { CodeArtifactViewerComponent } from '../lib/components/plugins/code-artifact-viewer.component';
-import type { PptxExportPackage } from '../lib/services/slide-deck-export.service';
+import type { SlideDeckPptxPackage } from '@memberjunction/export-engine';
 
 interface ExportMenu {
     GetExportOptions(): ArtifactExportOption[];
@@ -114,7 +114,7 @@ describe('Sheets export menu', () => {
 describe('Slides export menu', () => {
     it('offers PowerPoint and a printable PDF, through the existing exports', async () => {
         const viewer = bareViewer(SlideDeckArtifactViewerComponent);
-        const pptx = vi.spyOn(viewer, 'OnExportPptx').mockReturnValue(Object.create(null) as PptxExportPackage);
+        const pptx = vi.spyOn(viewer, 'OnExportPptx').mockReturnValue(Object.create(null) as SlideDeckPptxPackage);
         const pdf = vi.spyOn(viewer, 'OnExportPdf').mockReturnValue('');
 
         expect(keysOf(viewer)).toEqual(['pptx', 'pdf-print']);

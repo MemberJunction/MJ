@@ -72,7 +72,8 @@ export class MJAIAgentFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAIAgentUserPolicies', sectionName: 'AI Agent User Policies', isExpanded: false },
             { sectionKey: 'mJAIAgentSuggestions', sectionName: 'AI Agent Suggestions', isExpanded: false },
             { sectionKey: 'mJAIAgentsBaseAgentID', sectionName: 'AI Agents (Base Agent ID)', isExpanded: false },
-            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false }
+            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false },
+            { sectionKey: 'mJMessagingBots', sectionName: 'Messaging Bots', isExpanded: false }
         ]);
     }
 }

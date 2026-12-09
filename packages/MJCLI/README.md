@@ -1281,6 +1281,44 @@ mj sync file-reset --dir="ai-prompts" --sections="dependencies,references" --dry
 
 ---
 
+### mj teams
+
+Microsoft Teams bot utilities.
+
+#### mj teams manifest
+
+Make the Teams app package (`manifest.json`, the two icons, and the zip to upload in Teams) of a Teams bot record in `MJ: Messaging Bots`: the main bot, or with `--agent` the bot of one agent. The publisher details and app texts come from the records (Explorer > Agent Relay > Microsoft Teams). The app version is the bot's `AppVersion` plus one patch number, and the command saves it on the bot. Other flags override the record values for this run only.
+
+The main bot gets one command per agent it can run (active, directly discoverable, and in `AllowedAgentIDs` of the `TeamsMessagingExtension` settings when set), after the `agents` and `new` commands. Teams allows at most 34 agent commands; the command fails when there are more, so leave agents out with `--exclude-agent`.
+
+With `--bot-id`, the command builds the main bot app from the flags only and does not read or change bot records. This mode needs `--app-version` and the four publisher flags.
+
+```bash
+mj teams manifest
+mj teams manifest --agent "Sage"
+mj teams manifest --bot-id 11111111-2222-3333-4444-555555555555 --app-version 1.0.0 --developer-name "Example Org" \
+  --website-url https://example.org --privacy-url https://example.org/privacy --terms-url https://example.org/terms
+```
+
+| Flag | Description |
+|------|-------------|
+| `--agent <name>` | Build the app of this agent's Teams bot (default: the main bot) |
+| `--app-version <x.y.z>` | App version (default: the bot's `AppVersion` plus one patch number; required with `--bot-id`) |
+| `-o, --output <dir>` | Output folder (default `./teams-app`) |
+| `--bot-id <guid>` | Azure Bot app ID. Builds the main bot app from the flags only |
+| `--app-id <guid>` | Teams app ID (default: the bot ID) |
+| `--short-name`, `--full-name`, `--short-description`, `--full-description` | App name and description (override the record values) |
+| `--developer-name`, `--website-url`, `--privacy-url`, `--terms-url` | Publisher details (override the record values; required with `--bot-id`) |
+| `--accent-color <#RRGGBB>` | Icon background color (default: the publisher details, else `#264FAF`) |
+| `--valid-domain <domain>` | Domain the app may open (repeatable) |
+| `--scope <personal\|team\|groupChat>` | Bot scopes (repeatable; default: the bot's AppSettings scopes, else `personal`, `team`) |
+| `--exclude-agent <name>` | Agent to leave out (repeatable) |
+| `--file-upload-permission` | Ask for `File.ReadWriteSelected.User` (default: the bot record setting; Teams refuses it before 15 January 2027) |
+| `--color-icon <png>` | 192x192 color icon (default: made from the agent's logo or Font Awesome icon, else the MemberJunction icon) |
+| `--outline-icon <png>` | 32x32 outline icon (default: made from the agent's logo or Font Awesome icon, else the MemberJunction icon) |
+
+---
+
 ### mj test
 
 Execute, compare, validate, and manage MemberJunction tests, suites, replay scripts, rubric criteria, and Docker-based Explorer regression runs (`mj test` prints domain help; delegates to `@memberjunction/testing-cli`).

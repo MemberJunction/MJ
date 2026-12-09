@@ -14267,13 +14267,17 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
      * Exports a worksheet of `workbook` to RFC 4180 CSV format (using computed values).
      * By default, strips viewer-scoped live table/spill/`=MJ.*` values (`IncludeViewerScopedValues: false`)
      * and neutralizes formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) on string cells (`NeutralizeFormulas: true`).
+     * `SkipEvaluate: true` uses the computed values already on the cells, for a workbook evaluated by
+     * {@link EvaluateWorkbookIsolated} or {@link ParseWorkbookIsolated}.
      */
     public ExportToCsv(
         workbook: WorkbookSpec,
         sheetIdOrName?: string,
-        options?: { IncludeViewerScopedValues?: boolean; NeutralizeFormulas?: boolean }
+        options?: { IncludeViewerScopedValues?: boolean; NeutralizeFormulas?: boolean; SkipEvaluate?: boolean }
     ): string {
-        this.EvaluateWorkbook(workbook);
+        if (!options?.SkipEvaluate) {
+            this.EvaluateWorkbook(workbook);
+        }
         const effectiveWorkbook =
             options?.IncludeViewerScopedValues === true
                 ? workbook

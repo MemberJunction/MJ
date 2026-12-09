@@ -2350,6 +2350,17 @@
         "primaryKey": {
           "ID": "1A83E183-5784-43F3-B6F6-5F6752087D26"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T157 - Agent Relay Teams Page",
+          "Sequence": 157,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "EC67DAF2-CF99-437A-97C1-83EC6C2B42F5"
+        }
       }
     ]
   },

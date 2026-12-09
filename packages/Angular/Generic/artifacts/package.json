@@ -42,6 +42,7 @@
     "@memberjunction/core": "6.3.0-edge.3",
     "@memberjunction/core-entities": "6.3.0-edge.3",
     "@memberjunction/excel-addin": "6.3.0-edge.3",
+    "@memberjunction/export-engine": "6.3.0-edge.3",
     "@memberjunction/global": "6.3.0-edge.3",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.3",
     "@memberjunction/interactive-component-types": "6.3.0-edge.3",

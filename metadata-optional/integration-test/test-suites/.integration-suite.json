@@ -3044,6 +3044,28 @@
             "lastModified": "2026-12-03T23:24:35.879Z",
             "checksum": "3323bb6aa909b8b3aaa8866a0c56af1d8193f92e43716d8fa2d40e6450474e48"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT194 - Messaging Adapters Security and Routing",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9EEB89B9-60A5-44CE-9CED-BE4011AE7A0A"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT195 - Messaging Bots Save, Package and Delete",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "62B70CB9-D615-425E-B197-84DEF4F2EE3E"
+          }
         }
       ]
     },

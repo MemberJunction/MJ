@@ -34,7 +34,19 @@
     "botbuilder": "^4.23.1",
     "botframework-connector": "^4.23.1",
     "express": "^5.2.1",
-    "express-rate-limit": "^8.2.1"
+    "express-rate-limit": "^8.2.1",
+    "@memberjunction/actions": "6.3.0-edge.3",
+    "@memberjunction/ai-engine-base": "6.3.0-edge.3",
+    "@memberjunction/aiengine": "6.3.0-edge.3",
+    "@memberjunction/component-registry-client-sdk": "6.3.0-edge.3",
+    "@memberjunction/credentials": "6.3.0-edge.3",
+    "@memberjunction/document-parsing": "6.3.0-edge.3",
+    "@memberjunction/export-engine": "6.3.0-edge.3",
+    "@memberjunction/interactive-component-types": "6.3.0-edge.3",
+    "@memberjunction/notifications": "6.3.0-edge.3",
+    "@memberjunction/react-test-harness": "6.3.0-edge.3",
+    "@memberjunction/teams-app-manifest": "6.3.0-edge.3",
+    "rxjs": "^7.8.2"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

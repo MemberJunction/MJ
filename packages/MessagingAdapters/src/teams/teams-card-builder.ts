@@ -14,8 +14,12 @@
  */
 
 import { ExecuteAgentResult, MJAIAgentEntityExtended, ActionableCommand, OpenResourceCommand, ComposeEmailCommand, AutomaticCommand, MediaOutput, AgentResponseForm, FormQuestion } from '@memberjunction/ai-core-plus';
-import { BuildExplorerDeepLink, IsOpenableURI, SplitMarkdownIntoSections } from '../base/message-formatter.js';
+import { BuildExplorerDeepLink, IsOpenableURI, RemoveLinkedArtifactCommands, SplitMarkdownIntoSections } from '../base/message-formatter.js';
 import { TrimTrailingSlashes } from '@memberjunction/global';
+import { ArtifactPreview, DataPreview, PicturePreview, ReportSummary, SummaryPreview, TextPreview } from '../base/types.js';
+import { DescribeRowCount } from '../base/artifact-preview.js';
+import type { ArtifactFileType } from '../base/artifact-file-exporter.js';
+import { BuildFileButtons } from './teams-file-consent.js';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
@@ -32,6 +36,24 @@ const ADAPTIVE_CARD_SCHEMA = 'http://adaptivecards.io/schemas/adaptive-card.json
 /** Adaptive Card version used throughout. */
 const ADAPTIVE_CARD_VERSION = '1.4';
 
+/** Characters of SQL a data preview shows, so the SQL cannot fill the card size limit. */
+const DATA_PREVIEW_MAX_SQL_CHARS = 4_000;
+
+/** ID of the hidden container that holds a data preview's SQL. */
+const DATA_PREVIEW_SQL_ID = 'mj-data-preview-sql';
+
+/** Characters of text a text preview shows, so the text cannot fill the card size limit. */
+const TEXT_PREVIEW_MAX_CHARS = 4_000;
+
+/** The `language` values the Teams CodeBlock element supports. */
+const CODE_BLOCK_LANGUAGES = [
+    'Bash', 'C', 'C++', 'C#', 'CSS', 'DOS', 'Go', 'GraphQL', 'HTML', 'Java', 'JavaScript', 'JSON', 'Objective-C',
+    'Perl', 'PHP', 'PlainText', 'PowerShell', 'Python', 'SQL', 'TypeScript', 'Visual Basic', 'Verilog', 'VHDL', 'XML',
+];
+
+/** The CodeBlock languages, by lower-case name. */
+const CODE_BLOCK_LANGUAGE_BY_NAME = new Map(CODE_BLOCK_LANGUAGES.map((language) => [language.toLowerCase(), language]));
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 /**
@@ -44,7 +66,19 @@ export interface BuildRichCardOptions {
     artifactId?: string;
     /** MJ Conversation ID — links to the conversation in MJ Explorer. */
     conversationId?: string;
+    /** Set when the artifact is a report: the card names it and the button opens it. */
+    report?: ReportSummary;
+    /**
+     * Set when the artifact has a preview. For data, the card names it and shows its SQL, and the rows
+     * go in a separate message. For a picture, the card names it, and the picture goes in a separate message.
+     */
+    preview?: ArtifactPreview;
+    /** The file types of the artifact: the card has a button for each, after "View in MJ Explorer". */
+    fileTypes?: ArtifactFileType[];
 }
+
+/** Button title for an artifact that is a report. */
+const OPEN_REPORT_TITLE = 'Open report';
 
 // ─── Main Composer ───────────────────────────────────────────────────────────
 
@@ -88,6 +122,14 @@ export function BuildRichAdaptiveCard(
     }
     body.push(...textElements);
 
+    if (options?.report) {
+        body.push(BuildReportSummary(options.report));
+    }
+
+    if (options?.preview) {
+        body.push(BuildArtifactPreview(options.preview));
+    }
+
     // Media images
     if (result?.mediaOutputs && result.mediaOutputs.length > 0) {
         body.push(...buildMediaElements(result.mediaOutputs));
@@ -115,8 +157,9 @@ export function BuildRichAdaptiveCard(
     }
 
     // Action buttons (go in the card's top-level actions array)
-    const commands = result?.actionableCommands;
-    if (commands && commands.length > 0) {
+    const linkedArtifactId = options?.explorerBaseURL ? options.artifactId : undefined;
+    const commands = RemoveLinkedArtifactCommands(result?.actionableCommands ?? [], linkedArtifactId);
+    if (commands.length > 0) {
         actions.push(...BuildActionButtons(commands, options?.explorerBaseURL));
     }
 
@@ -124,10 +167,14 @@ export function BuildRichAdaptiveCard(
     const explorerAction = BuildExplorerLink(
         options?.explorerBaseURL,
         options?.artifactId,
-        options?.conversationId
+        options?.conversationId,
+        options?.report ? OPEN_REPORT_TITLE : undefined
     );
     if (explorerAction) {
         actions.push(explorerAction);
+    }
+    if (options?.artifactId && options.fileTypes) {
+        actions.push(...BuildFileButtons(options.artifactId, options.fileTypes));
     }
 
     // Enforce payload size limit
@@ -396,14 +443,157 @@ export function buildActionButtons(
 }
 
 /**
+ * Build a block that names a report and gives its description. The report itself runs only in
+ * MJ Explorer, so the card shows this summary instead.
+ */
+export function BuildReportSummary(report: ReportSummary): Record<string, unknown> {
+    const items: Record<string, unknown>[] = [
+        { type: 'TextBlock', text: `📊 ${escapeCardMarkdown(report.Title)}`, weight: 'Bolder', wrap: true },
+    ];
+    if (report.Description) {
+        items.push({ type: 'TextBlock', text: escapeCardMarkdown(report.Description), wrap: true, isSubtle: true, spacing: 'Small' });
+    }
+    return { type: 'Container', style: 'emphasis', spacing: 'Medium', items };
+}
+
+/**
+ * Build a data preview: the title, the row count, and the SQL behind a "Show SQL" button. Teams
+ * shows the rows in a separate message, where the reader can scroll the table sideways.
+ */
+export function BuildDataPreview(preview: DataPreview): Record<string, unknown> {
+    const items: Record<string, unknown>[] = [{
+        type: 'TextBlock',
+        text: `📋 ${escapeCardMarkdown(preview.Title)} · ${DescribeRowCount(preview.TotalRowCount)}`,
+        weight: 'Bolder',
+        wrap: true,
+    }];
+    if (preview.SQL) {
+        items.push(...buildSqlToggle(preview.SQL));
+    }
+    return { type: 'Container', spacing: 'Medium', items };
+}
+
+/** Build the card section for an artifact preview of any kind. */
+export function BuildArtifactPreview(preview: ArtifactPreview): Record<string, unknown> {
+    switch (preview.Kind) {
+        case 'data':
+            return BuildDataPreview(preview);
+        case 'text':
+            return BuildTextPreview(preview);
+        case 'summary':
+            return BuildSummaryPreview(preview);
+        case 'picture':
+            return BuildPicturePreview(preview);
+    }
+}
+
+/**
+ * Build a text preview: the title, then the text as formatted Markdown, as code in a Teams
+ * CodeBlock, or as plain text, then the note on what the preview leaves out.
+ */
+export function BuildTextPreview(preview: TextPreview): Record<string, unknown> {
+    const icon = preview.Format === 'code' ? '💻' : '📄';
+    const text = preview.Text.length > TEXT_PREVIEW_MAX_CHARS ? `${preview.Text.slice(0, TEXT_PREVIEW_MAX_CHARS)}\n…` : preview.Text;
+    return {
+        type: 'Container',
+        spacing: 'Medium',
+        items: [previewTitle(icon, preview.Title), ...textPreviewBody(preview, text), ...previewNote(preview.Note)],
+    };
+}
+
+/** Build a summary preview: the title, the facts on one line, the items as a list, then the note. */
+export function BuildSummaryPreview(preview: SummaryPreview): Record<string, unknown> {
+    const items = [previewTitle('📎', preview.Title), ...previewFacts(preview.Facts)];
+    if (preview.Items.length > 0) {
+        items.push({ type: 'TextBlock', text: preview.Items.map((item) => `- ${escapeCardMarkdown(item)}`).join('\n'), wrap: true, spacing: 'Small' });
+    }
+    items.push(...previewNote(preview.Note));
+    return { type: 'Container', spacing: 'Medium', items };
+}
+
+/** Build a picture preview: the title and the facts. The picture itself goes in a separate message. */
+export function BuildPicturePreview(preview: PicturePreview): Record<string, unknown> {
+    return { type: 'Container', spacing: 'Medium', items: [previewTitle('🖼️', preview.Title), ...previewFacts(preview.Facts)] };
+}
+
+/** The bold title line of a preview. */
+function previewTitle(icon: string, title: string): Record<string, unknown> {
+    return { type: 'TextBlock', text: `${icon} ${escapeCardMarkdown(title)}`, weight: 'Bolder', wrap: true };
+}
+
+/** The facts of a preview on one subtle line, or nothing when there are no facts. */
+function previewFacts(facts: string[]): Record<string, unknown>[] {
+    return facts.length > 0
+        ? [{ type: 'TextBlock', text: facts.map(escapeCardMarkdown).join(' · '), wrap: true, isSubtle: true, spacing: 'Small' }]
+        : [];
+}
+
+/** The note on what a preview leaves out, as a small subtle line, or nothing. */
+function previewNote(note: string | null): Record<string, unknown>[] {
+    return note ? [{ type: 'TextBlock', text: escapeCardMarkdown(note), wrap: true, isSubtle: true, size: 'Small', spacing: 'Small' }] : [];
+}
+
+/** The elements that show the text of a text preview in its format. */
+function textPreviewBody(preview: TextPreview, text: string): Record<string, unknown>[] {
+    switch (preview.Format) {
+        case 'markdown':
+            return BuildTextBody(text);
+        case 'code':
+            return [buildCodeBlock(text, preview.Language)];
+        case 'plain':
+            return [{ type: 'TextBlock', text: escapeCardMarkdown(text), wrap: true }];
+    }
+}
+
+/**
+ * A Teams CodeBlock. Teams shows it only in the desktop and web clients; other clients show the
+ * fallback, the code in a monospace text block.
+ */
+function buildCodeBlock(code: string, language: string | null): Record<string, unknown> {
+    return {
+        type: 'CodeBlock',
+        codeSnippet: code,
+        language: codeBlockLanguage(language),
+        startLineNumber: 1,
+        fallback: { type: 'TextBlock', text: '```\n' + code + '\n```', fontType: 'Monospace', wrap: true },
+    };
+}
+
+/** The CodeBlock language with the same name, in any case, or `PlainText`. */
+function codeBlockLanguage(language: string | null): string {
+    return (language && CODE_BLOCK_LANGUAGE_BY_NAME.get(language.trim().toLowerCase())) || 'PlainText';
+}
+
+/** A "Show SQL" button and the hidden container it shows. */
+function buildSqlToggle(sql: string): Record<string, unknown>[] {
+    const shownSql = sql.length > DATA_PREVIEW_MAX_SQL_CHARS ? `${sql.slice(0, DATA_PREVIEW_MAX_SQL_CHARS)}\n…` : sql;
+    return [
+        {
+            type: 'ActionSet',
+            spacing: 'Small',
+            actions: [{ type: 'Action.ToggleVisibility', title: 'Show SQL', targetElements: [DATA_PREVIEW_SQL_ID] }],
+        },
+        {
+            type: 'Container',
+            id: DATA_PREVIEW_SQL_ID,
+            isVisible: false,
+            items: [{ type: 'TextBlock', text: '```\n' + shownSql + '\n```', fontType: 'Monospace', wrap: true }],
+        },
+    ];
+}
+
+/**
  * Build an "Open in MJ Explorer" Action.OpenUrl.
  * Prefers artifact link; falls back to conversation link.
  * Returns null if neither ID is available or no explorer URL.
+ *
+ * @param artifactTitle - Button title for the artifact link.
  */
 export function BuildExplorerLink(
     explorerBaseURL?: string,
     artifactId?: string,
-    conversationId?: string
+    conversationId?: string,
+    artifactTitle: string = 'View in MJ Explorer'
 ): Record<string, unknown> | null {
     if (!explorerBaseURL) return null;
     if (!conversationId && !artifactId) return null;
@@ -413,7 +603,7 @@ export function BuildExplorerLink(
     if (artifactId) {
         return {
             type: 'Action.OpenUrl',
-            title: 'View in MJ Explorer',
+            title: artifactTitle,
             url: `${base}/resource/artifact/${encodeURIComponent(artifactId)}`,
         };
     }
@@ -775,6 +965,11 @@ function buildMediaElements(mediaOutputs: MediaOutput[]): Record<string, unknown
 /**
  * Assemble the final Adaptive Card JSON structure.
  */
+/** An Adaptive Card with the version and schema every MJ card uses. */
+export function BuildAdaptiveCard(body: Record<string, unknown>[], actions: Record<string, unknown>[]): Record<string, unknown> {
+    return assembleCard(body, actions);
+}
+
 function assembleCard(
     body: Record<string, unknown>[],
     actions: Record<string, unknown>[]
@@ -845,11 +1040,12 @@ function enforcePayloadSize(
     const explorerLink = BuildExplorerLink(
         options?.explorerBaseURL,
         options?.artifactId,
-        options?.conversationId
+        options?.conversationId,
+        options?.report ? OPEN_REPORT_TITLE : undefined
     );
     const actions = (card.actions as Record<string, unknown>[] | undefined) ?? [];
     const finalActions = explorerLink
-        ? [...actions.filter(a => (a as Record<string, unknown>).title !== 'View in MJ Explorer' && (a as Record<string, unknown>).title !== 'Open in MJ Explorer'), explorerLink]
+        ? [...actions.filter(a => a.title !== explorerLink.title && a.title !== 'Open in MJ Explorer'), explorerLink]
         : actions;
 
     return {

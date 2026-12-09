@@ -9,6 +9,7 @@ import { TestingDashboardsModule } from './testing-dashboards.module';
 import { SchedulingDashboardsModule } from './scheduling-dashboards.module';
 import { RubricsDashboardsModule } from './rubrics-dashboards.module';
 import { CommunicationDashboardsModule } from './communication-dashboards.module';
+import { AgentRelayDashboardsModule } from './agent-relay-dashboards.module';
 import { CredentialsDashboardsModule } from './credentials-dashboards.module';
 import { DataExplorerDashboardsModule } from './data-explorer-dashboards.module';
 import { PredictiveStudioDashboardsModule } from './predictive-studio-dashboards.module';
@@ -52,6 +53,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     SchedulingDashboardsModule,
     RubricsDashboardsModule,
     CommunicationDashboardsModule,
+    AgentRelayDashboardsModule,
     CredentialsDashboardsModule,
     DataExplorerDashboardsModule,
     PredictiveStudioDashboardsModule,
@@ -85,6 +87,7 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     SchedulingDashboardsModule,
     RubricsDashboardsModule,
     CommunicationDashboardsModule,
+    AgentRelayDashboardsModule,
     CredentialsDashboardsModule,
     DataExplorerDashboardsModule,
     PredictiveStudioDashboardsModule,

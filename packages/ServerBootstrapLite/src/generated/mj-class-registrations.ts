@@ -227,7 +227,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (610 classes)
+// @memberjunction/core-entities (612 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -651,6 +651,8 @@ import {
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMessagingBotEntity,
+    MJMessagingBotEntityExtended,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2369,6 +2371,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMessagingBotEntity,
+    MJMessagingBotEntityExtended,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2477,12 +2481,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTagSynonymEntity,
     MJTaggedItemEntity,
     MJTaskDependencyEntity,
-    MJTaskEntity,
-    MJTaskTypeEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTaskEntity,
+    MJTaskTypeEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -2681,12 +2685,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HootSuiteGetSocialProfilesAction,
     HootSuiteSearchPostsAction,
     HootSuiteUpdateScheduledPostAction,
-    InstagramCreatePostAction,
-    InstagramCreateStoryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    InstagramCreatePostAction,
+    InstagramCreateStoryAction,
     InstagramGetAccountInsightsAction,
     InstagramGetBusinessPostsAction,
     InstagramGetCommentsAction,
@@ -2885,12 +2889,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ClaudeCodeCloudAdapter,
     CodexAdapter,
     CodexCloudAdapter,
-    GeminiCliAdapter,
-    HarnessAgentBase,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GeminiCliAdapter,
+    HarnessAgentBase,
     HarnessAgentType,
     OpenCodeAdapter,
     PiAdapter,
@@ -3089,12 +3093,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MetadataOverridePostMigrationTask,
     NotetakerArtifactPermissionDelegate,
     QueryRefreshExtractionServerOperation,
-    WorkSurfaceAdminSetOptInServerOperation,
-    WorkSurfaceDisconnectConnectedAccountServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    WorkSurfaceAdminSetOptInServerOperation,
+    WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -3293,12 +3297,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
     ScopedSearchAction,
-    SearchAction,
-    SearchEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    SearchAction,
+    SearchEntityAction,
     SearchQueryCatalogAction,
     SearchStorageFilesAction,
     SendDocumentForSignatureAction,
@@ -3424,7 +3428,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1507;
+export const CLASS_REGISTRATIONS_COUNT = 1509;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

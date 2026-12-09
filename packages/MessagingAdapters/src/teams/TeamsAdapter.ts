@@ -9,13 +9,97 @@
  * - Stripping bot `<at>` mentions from message text
  */
 
-import { TurnContext, ActivityTypes, Activity, ConversationReference } from 'botbuilder';
+import { TurnContext, ActivityTypes, Activity, ChannelAccount, ConversationParameters, ConversationReference, FileConsentCardResponse, TeamsChannelData, TeamsInfo } from 'botbuilder';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { LogError, LogStatus } from '@memberjunction/core';
-import { BaseMessagingAdapter } from '../base/BaseMessagingAdapter.js';
-import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
+import { ChatMessage } from '@memberjunction/ai';
+import { LogError, LogStatus, LogStatusEx, RunView, UserInfo } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { EscapeSQLString, SanitizeForLog, UUIDSet } from '@memberjunction/global';
+import { BaseMessagingAdapter, UploadableFile } from '../base/BaseMessagingAdapter.js';
+import { ArtifactFile, ArtifactFileType } from '../base/artifact-file-exporter.js';
+import { BuildArtifactFile, ListArtifactFileTypes } from '../base/artifact-files.js';
+import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata, DataPreview } from '../base/types.js';
 import { MarkdownToAdaptiveCard } from './teams-formatter.js';
 import { BuildRichAdaptiveCard } from './teams-card-builder.js';
+import { BuildDataTableMarkdown } from './teams-data-table.js';
+import {
+    BuildFileConsentCard, BuildFileInfoCard, FileOfferClick, PendingTeamsClicks, ReadFileConsentClick, ReadFileOfferClick,
+    TeamsUploadInfo, UploadFileToTeams,
+} from './teams-file-consent.js';
+import { LocalDate, TeamsFileNames } from './teams-file-names.js';
+
+/**
+ * Time a finished file waits for the user to click Allow. The file is made after the user clicked a
+ * file button, so the click comes soon. Short, so files nobody uploads do not stay in server memory.
+ */
+const PENDING_FILE_TTL_MS = 15 * 60 * 1000;
+
+/**
+ * Time the stored file can seem to be created before the upload card was sent, because the clocks of
+ * this server and OneDrive can differ a little. A file created earlier was in OneDrive already.
+ */
+const CLOCK_DIFFERENCE_TOLERANCE_MS = 2 * 60 * 1000;
+
+/** A click on a file button, with what the new turn needs after the click's turn has ended. */
+interface FileRequest {
+    Click: FileOfferClick;
+    /** The user who clicked. The file is made with this user's permissions. */
+    ContextUser: UserInfo;
+    /** The Teams ID of the user who clicked. Only this user can allow the upload. */
+    SenderID: string;
+    /** The user's date at the click, as YYYY-MM-DD. */
+    LocalDate: string;
+}
+
+/** A finished file, waiting for the user to click Allow or Decline on its upload card. */
+interface PendingUpload {
+    File: ArtifactFile;
+    /** The ID of the upload card message, known after the card is sent. */
+    UploadCardID: string | null;
+    /** The time the upload card was sent, in milliseconds since 1970. */
+    CardSentAt: number;
+}
+import { TeamsConversationReferenceStore, UserSettingsConversationReferenceStore } from './TeamsConversationReferenceStore.js';
+
+/** The Bot Framework `CloudAdapter` methods used to send messages the bot starts (proactive messages). */
+export interface TeamsBotAdapter {
+    continueConversationAsync(
+        botAppId: string,
+        reference: Partial<ConversationReference>,
+        logic: (context: TurnContext) => Promise<void>
+    ): Promise<void>;
+    /** An `undefined` audience uses the cloud the bot authenticates with. */
+    createConversationAsync(
+        botAppId: string,
+        channelId: string,
+        serviceUrl: string,
+        audience: string | undefined,
+        conversationParameters: ConversationParameters,
+        logic: (context: TurnContext) => Promise<void>
+    ): Promise<void>;
+}
+
+/** A channel thread the bot started. */
+export interface TeamsChannelThread {
+    /** Conversation ID of the thread. Replies in the thread carry it as `activity.conversation.id`. */
+    ThreadID: string;
+    /** ID of the bot's first message in the thread. */
+    MessageID: string;
+}
+
+/** Fields of the REST error Bot Framework throws when Teams refuses a send. */
+interface TeamsRestErrorFields {
+    statusCode?: number;
+    response?: { bodyAsText?: string | null };
+}
+
+/** Optional dependencies of {@link TeamsAdapter}. */
+export interface TeamsAdapterOptions {
+    /** Bot Framework adapter used to send messages the bot starts (proactive messages). */
+    BotAdapter?: TeamsBotAdapter;
+    /** Where DM conversation references are kept. Defaults to `MJ: User Settings`. */
+    ReferenceStore?: TeamsConversationReferenceStore;
+}
 
 /**
  * Microsoft Teams-specific adapter that implements all platform operations
@@ -40,6 +124,24 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     /** The bot's Microsoft App ID (also used as the bot's user ID). */
     private botID: string = '';
 
+    /** Microsoft Entra tenant of the bot. Empty for a multi-tenant bot. */
+    private tenantID: string = '';
+
+    /** Tenants whose Teams activities the bot accepts: `MicrosoftAppTenantId` and `AllowedTenantIDs`. */
+    private allowedTenantIDs = new UUIDSet();
+
+    /** Teams service URL for channel threads the bot starts. */
+    private channelServiceUrl: string = TeamsAdapter.PUBLIC_CLOUD_SERVICE_URL;
+
+    /** Microsoft's global service URL for proactive messages in the public cloud. */
+    private static readonly PUBLIC_CLOUD_SERVICE_URL = 'https://smba.trafficmanager.net/teams/';
+
+    /** Separates the channel ID from the first message ID in a Teams channel thread ID. */
+    private static readonly THREAD_MESSAGE_ID_MARKER = ';messageid=';
+
+    /** Teams error subcode for a DM to a user who blocked or removed the app. */
+    private static readonly MESSAGE_WRITES_BLOCKED = 'MessageWritesBlocked';
+
     /**
      * Teams delivers a channel message to a bot only when that bot is @mentioned, so replies
      * never fan out across installed apps the way they do on Slack. The multi-bot thread gate is
@@ -48,6 +150,79 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      */
     protected override respondsToUnaddressedThreadReplies(): boolean {
         return true;
+    }
+
+    /**
+     * Load multi-turn Teams history from MJ's own `MJ: Conversation Details` instead of
+     * calling Microsoft Graph `ChannelMessage.Read.All`.
+     */
+    protected override UsesMJConversationHistory(): boolean {
+        return true;
+    }
+
+    /**
+     * Teams DMs (`personal`), group chats (`groupChat`), and meeting chats share one
+     * `activity.conversation.id` indefinitely, so they roll over on idle (`ConversationIdleTimeoutMs`,
+     * default 2 hours). Channel threads (`channel`) carry a per-thread conversation ID and keep the
+     * 24-hour thread TTL.
+     */
+    protected override IsRollingConversation(message: IncomingMessage): boolean {
+        return this.conversationTypeOf(message) !== 'channel';
+    }
+
+    /**
+     * Ignores a private (targeted) message. Teams sends one only when the app manifest sets
+     * `supportsTargetedMessages`, and it refuses every reply to one. The bot answers in public only.
+     */
+    protected override shouldRespond(message: IncomingMessage): boolean {
+        if (this.isPrivateMessage(message)) {
+            LogError('Teams: ignored a private message. The bot answers only in public: remove supportsTargetedMessages from the Teams app manifest.');
+            return false;
+        }
+        return super.shouldRespond(message);
+    }
+
+    /**
+     * In a channel thread the bot started, returns the bot's first message, so the agent knows what
+     * the thread is about. The thread is an `MJ: Conversations` record owned by the service account
+     * (`ContextUserEmail`), with `ExternalID` set to the Teams thread ID and the first message in
+     * `Description`. `TeamsJobAlerts` saves these records.
+     */
+    protected override async LoadThreadContext(message: IncomingMessage): Promise<ChatMessage[]> {
+        const serviceAccount = UserCache.Instance.UserByEmail(this.settings.ContextUserEmail);
+        if (!message.ThreadID || this.conversationTypeOf(message) !== 'channel' || !serviceAccount) {
+            return [];
+        }
+        try {
+            const result = await new RunView().RunView<{ ID: string; Description: string | null }>({
+                EntityName: 'MJ: Conversations',
+                ExtraFilter: `UserID='${EscapeSQLString(serviceAccount.ID)}' AND ExternalID='${EscapeSQLString(message.ThreadID)}'`,
+                Fields: ['ID', 'Description'],
+                ResultType: 'simple',
+                MaxRows: 1,
+            }, serviceAccount);
+            const opening = result.Success ? result.Results[0]?.Description?.trim() : undefined;
+            return opening ? [{ role: 'assistant', content: opening }] : [];
+        } catch (error) {
+            LogError(`Teams: could not load the first message of thread ${SanitizeForLog(message.ThreadID)}`, undefined, error);
+            return [];
+        }
+    }
+
+    /** Teams conversation type of the message: `personal`, `groupChat` or `channel`. */
+    private conversationTypeOf(message: IncomingMessage): string | undefined {
+        return this.activityOf(message)?.conversation?.conversationType;
+    }
+
+    /** True for a private (targeted) message: Teams marks the bot as its only recipient. */
+    private isPrivateMessage(message: IncomingMessage): boolean {
+        const recipient = this.activityOf(message)?.recipient as (ChannelAccount & { isTargeted?: boolean }) | undefined;
+        return recipient?.isTargeted === true;
+    }
+
+    /** The Teams activity the message came from. */
+    private activityOf(message: IncomingMessage): Partial<Activity> | undefined {
+        return (message.RawEvent as Record<string, unknown> | undefined)?.['activity'] as Partial<Activity> | undefined;
     }
 
     /**
@@ -61,8 +236,16 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     protected get PlatformName(): string { return 'Teams'; }
 
-    constructor(settings: MessagingAdapterSettings) {
+    /** Sends proactive messages. Without it, {@link SendDirectMessage} returns `false`. */
+    private readonly botAdapter: TeamsAdapterOptions['BotAdapter'] | null;
+
+    /** Durable DM conversation references, set in `onInitialize` when not given in the options. */
+    private referenceStore: TeamsConversationReferenceStore | null;
+
+    constructor(settings: MessagingAdapterSettings, options?: TeamsAdapterOptions) {
         super(settings);
+        this.botAdapter = options?.BotAdapter ?? null;
+        this.referenceStore = options?.ReferenceStore ?? null;
     }
 
     /**
@@ -80,15 +263,12 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         const conversationRef = TurnContext.getConversationReference(activity);
         this.storeConversationRef(activity.conversation?.id ?? '', conversationRef);
 
-        // Extract sender email from activity (available in Teams)
-        const senderEmail = (activity.from as unknown as Record<string, unknown>)?.['email'] as string | undefined;
-
         return {
             MessageID: activity.id ?? '',
             Text: activity.text ?? '',
             SenderID: activity.from?.id ?? '',
             SenderName: activity.from?.name ?? '',
-            SenderEmail: senderEmail,
+            SenderEmail: this.senderEmailOf(activity),
             ChannelID: activity.channelId ?? '',
             ThreadID: activity.conversation?.id ?? null,
             IsDirectMessage: activity.conversation?.conversationType === 'personal',
@@ -113,6 +293,217 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     protected async onInitialize(): Promise<void> {
         const settings = this.settings;
         this.botID = settings.MicrosoftAppId ?? process.env.MICROSOFT_APP_ID ?? '';
+        this.tenantID = settings.MicrosoftAppTenantId ?? process.env.MICROSOFT_APP_TENANT_ID ?? '';
+        this.allowedTenantIDs = new UUIDSet([this.tenantID, ...(settings.AllowedTenantIDs ?? [])].filter((id) => id.trim()));
+        if (this.allowedTenantIDs.Size === 0) {
+            LogError('Teams: no MicrosoftAppTenantId or AllowedTenantIDs is set, so the bot refuses all Teams messages');
+        }
+        this.channelServiceUrl = settings.TeamsServiceUrl ?? TeamsAdapter.PUBLIC_CLOUD_SERVICE_URL;
+        this.referenceStore ??= new UserSettingsConversationReferenceStore(this.botID);
+    }
+
+    /**
+     * True for a Teams activity whose tenant is not allowed, or that has no tenant. Allowed tenants
+     * are `MicrosoftAppTenantId` and `AllowedTenantIDs`. False for other channels, such as Web Chat.
+     */
+    public IsFromRefusedTenant(activity: Partial<Activity>): boolean {
+        return activity.channelId === 'msteams' && !this.hasAllowedTenant(activity);
+    }
+
+    /** True when the sender's identity can be used: a Teams activity from an allowed tenant. */
+    private isTrustedSender(activity: Partial<Activity>): boolean {
+        return activity.channelId === 'msteams' && this.hasAllowedTenant(activity);
+    }
+
+    /** True when the activity names a tenant and every tenant it names is allowed. */
+    private hasAllowedTenant(activity: Partial<Activity>): boolean {
+        const channelData = activity.channelData as TeamsChannelData | undefined;
+        const tenants = [channelData?.tenant?.id, activity.conversation?.tenantId].filter((id): id is string => !!id);
+        return tenants.length > 0 && tenants.every((id) => this.allowedTenantIDs.Has(id));
+    }
+
+    /** The sender email carried in the activity, only when the sender can be trusted. */
+    private senderEmailOf(activity: Partial<Activity>): string | undefined {
+        const email = (activity.from as unknown as Record<string, unknown> | undefined)?.['email'];
+        return typeof email === 'string' && this.isTrustedSender(activity) ? email : undefined;
+    }
+
+    /**
+     * Saves the reference to a Teams DM so the bot can message that user later.
+     *
+     * Saves only for a sender whose Teams email matches an active MJ user. The service-account
+     * fallback is never used here, so a DM is never filed under the wrong user. Channel and group
+     * chats are ignored. Errors are logged and never thrown.
+     *
+     * @param turnContext - Turn for a DM message or a personal-scope app install.
+     */
+    public async RememberConversation(turnContext: TurnContext): Promise<void> {
+        const activity = turnContext.activity;
+        if (activity.conversation?.conversationType !== 'personal' || !this.referenceStore) {
+            return;
+        }
+        try {
+            const user = await this.findMappedUser(turnContext);
+            if (user) {
+                await this.referenceStore.Save(user, this.directMessageReference(turnContext));
+            }
+        } catch (error) {
+            LogError('Teams: could not save the DM conversation reference', undefined, error);
+        }
+    }
+
+    /**
+     * Deletes the saved DM reference of the user who removed the app in a `remove`
+     * `installationUpdate`. Channel and group chats are ignored. Errors are logged and never thrown.
+     *
+     * @param turnContext - Turn for a personal-scope app removal.
+     */
+    public async ForgetConversation(turnContext: TurnContext): Promise<void> {
+        if (turnContext.activity.conversation?.conversationType !== 'personal' || !this.referenceStore) {
+            return;
+        }
+        try {
+            const user = await this.findMappedUser(turnContext);
+            if (user) {
+                await this.referenceStore.Delete(user);
+            }
+        } catch (error) {
+            LogError('Teams: could not delete the DM conversation reference', undefined, error);
+        }
+    }
+
+    /**
+     * Sends a message to the user's Teams DM, without an incoming message to reply to.
+     *
+     * The user must have sent the bot a DM or installed the app at least once, so a reference
+     * was saved by {@link RememberConversation}.
+     *
+     * @param user - MJ user to message.
+     * @param markdown - Message body in Markdown, sent as an Adaptive Card.
+     * @returns `true` when Teams accepted the message; `false` when there is no saved
+     * conversation, no bot adapter, or the send failed. When Teams answers that the user blocked
+     * or removed the app, the saved conversation is deleted.
+     */
+    public async SendDirectMessage(user: UserInfo, markdown: string): Promise<boolean> {
+        const reference = this.referenceStore ? await this.referenceStore.Load(user) : null;
+        if (!reference || !this.botAdapter) {
+            LogStatusEx({
+                message: `Teams: cannot send a DM to user ${user.ID}: ${reference ? 'no bot adapter' : 'no saved DM conversation'}`,
+                verboseOnly: true,
+            });
+            return false;
+        }
+        try {
+            await this.botAdapter.continueConversationAsync(this.botID, reference, async (context: TurnContext) => {
+                await context.sendActivity({
+                    type: ActivityTypes.Message,
+                    attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: MarkdownToAdaptiveCard(markdown) }],
+                } as Partial<Activity>);
+            });
+            return true;
+        } catch (error) {
+            if (this.isBlockedDirectMessage(error)) {
+                LogStatus(`Teams: user ${user.ID} blocked or removed the app; deleting the saved DM conversation`);
+                await this.referenceStore?.Delete(user);
+                return false;
+            }
+            LogError(`Teams: DM to user ${user.ID} failed`, undefined, error);
+            return false;
+        }
+    }
+
+    /** True when Teams refused a DM with 403 `MessageWritesBlocked`: the user blocked or removed the app. */
+    private isBlockedDirectMessage(error: unknown): boolean {
+        if (!(error instanceof Error)) {
+            return false;
+        }
+        const restError: Error & TeamsRestErrorFields = error;
+        const body = restError.response?.bodyAsText ?? '';
+        return restError.statusCode === 403
+            && `${restError.message} ${body}`.includes(TeamsAdapter.MESSAGE_WRITES_BLOCKED);
+    }
+
+    /**
+     * Posts a message as a new thread in a Teams channel, without an incoming message to reply to.
+     *
+     * The app must be installed in the channel's team.
+     *
+     * @param channelId - Teams channel ID (`19:...@thread.tacv2`). The team ID is the ID of its General channel.
+     * @param markdown - Message body in Markdown, sent as an Adaptive Card.
+     * @returns The new thread, or `null` when there is no bot adapter or Teams refused the post.
+     */
+    public async StartChannelThread(channelId: string, markdown: string): Promise<TeamsChannelThread | null> {
+        if (!this.botAdapter) {
+            LogStatus(`Teams: cannot post to channel ${channelId}: no bot adapter`);
+            return null;
+        }
+        try {
+            let threadId = '';
+            await this.botAdapter.createConversationAsync(
+                this.botID,
+                'msteams',
+                this.channelServiceUrl,
+                undefined,
+                this.channelThreadParameters(channelId, markdown),
+                async (context: TurnContext) => {
+                    threadId = context.activity.conversation?.id ?? '';
+                }
+            );
+            return this.toChannelThread(threadId);
+        } catch (error) {
+            LogError(`Teams: post to channel ${channelId} failed`, undefined, error);
+            return null;
+        }
+    }
+
+    /**
+     * Bot Framework parameters that create a channel thread whose first message is the card.
+     * `bot` is left out, as in `TeamsInfo.sendMessageToTeamsChannel`: Teams takes the bot from the token.
+     */
+    private channelThreadParameters(channelId: string, markdown: string): ConversationParameters {
+        const parameters: Omit<ConversationParameters, 'bot'> = {
+            isGroup: true,
+            channelData: { channel: { id: channelId } },
+            activity: {
+                type: ActivityTypes.Message,
+                attachments: [{ contentType: 'application/vnd.microsoft.card.adaptive', content: MarkdownToAdaptiveCard(markdown) }],
+            } as Activity,
+        };
+        if (this.tenantID) {
+            parameters.tenantId = this.tenantID;
+            parameters.channelData.tenant = { id: this.tenantID };
+        }
+        return parameters as ConversationParameters;
+    }
+
+    /** Splits a Teams thread ID (`<channel>;messageid=<id>`) into the thread and its first message. */
+    private toChannelThread(threadId: string): TeamsChannelThread | null {
+        const marker = threadId.indexOf(TeamsAdapter.THREAD_MESSAGE_ID_MARKER);
+        if (marker < 0) {
+            LogError(`Teams: the new channel thread ID has no message ID: ${SanitizeForLog(threadId)}`);
+            return null;
+        }
+        return { ThreadID: threadId, MessageID: threadId.slice(marker + TeamsAdapter.THREAD_MESSAGE_ID_MARKER.length) };
+    }
+
+    /** Returns the active MJ user whose email matches the Teams sender, or `null`. */
+    private async findMappedUser(turnContext: TurnContext): Promise<UserInfo | null> {
+        const email = this.senderEmailOf(turnContext.activity)
+            ?? await this.lookupTeamsEmail(turnContext.activity.from?.id ?? '', turnContext);
+        const user = email ? UserCache.Instance.UserByEmail(email) : undefined;
+        return user && user.IsActive !== false ? user : null;
+    }
+
+    /** The parts of the turn's conversation reference needed to message the user later. */
+    private directMessageReference(turnContext: TurnContext): Partial<ConversationReference> {
+        const full = TurnContext.getConversationReference(turnContext.activity);
+        return {
+            channelId: full.channelId,
+            serviceUrl: full.serviceUrl,
+            conversation: full.conversation,
+            bot: full.bot,
+            user: full.user,
+        };
     }
 
     protected getBotUserId(): string {
@@ -133,20 +524,14 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     /**
      * Fetch thread history from Teams.
      *
-     * NOTE: Not yet implemented. Requires Microsoft Graph API access with
-     * `ChannelMessage.Read.All` permission. Currently returns empty array,
-     * meaning conversations are single-turn.
-     *
-     * Future implementation would use:
-     * `GET /teams/{id}/channels/{id}/messages/{id}/replies`
+     * Returns `[]` — Teams multi-turn history is loaded from MJ's own
+     * `MJ: Conversation Details` via `UsesMJConversationHistory()`, avoiding the
+     * Microsoft Graph `ChannelMessage.Read.All` permission requirement.
      */
     protected async fetchThreadHistory(
         _channelId: string,
         _threadId: string
     ): Promise<IncomingMessage[]> {
-        // TODO: Implement via Microsoft Graph API
-        // GET /teams/{team-id}/channels/{channel-id}/messages/{message-id}/replies
-        // Requires Graph API client and ChannelMessage.Read.All permission
         return [];
     }
 
@@ -212,6 +597,240 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     }
 
     /**
+     * Post a report or artifact picture as an inline image. Teams shows inline images in every chat
+     * type, with no Graph permission and no file upload. The caption is plain text, because the
+     * title comes from the agent.
+     */
+    protected override async SendReportImage(originalMessage: IncomingMessage, image: UploadableFile): Promise<void> {
+        const turnContext = (originalMessage.RawEvent as Record<string, unknown>)['turnContext'] as TurnContext | undefined;
+        if (!turnContext || !image.data) {
+            return;
+        }
+        const mimeType = image.mimeType ?? 'image/png';
+        await turnContext.sendActivity({
+            type: ActivityTypes.Message,
+            text: image.label,
+            textFormat: 'plain',
+            attachments: [{
+                contentType: mimeType,
+                contentUrl: `data:${mimeType};base64,${image.data}`,
+                name: image.fileName,
+            }],
+        } as Partial<Activity>);
+    }
+
+    /**
+     * Sends the data preview's rows as a Markdown table. Teams lets the reader scroll a message
+     * table sideways, which a card table cannot do, so the table holds every column.
+     */
+    protected override async SendDataTable(originalMessage: IncomingMessage, preview: DataPreview): Promise<void> {
+        const turnContext = (originalMessage.RawEvent as Record<string, unknown>)['turnContext'] as TurnContext | undefined;
+        if (!turnContext) {
+            return;
+        }
+        await turnContext.sendActivity({
+            type: ActivityTypes.Message,
+            textFormat: 'extendedmarkdown',
+            text: BuildDataTableMarkdown(preview),
+        } as Partial<Activity>);
+    }
+
+    /** Finished files, waiting for the user to click Allow or Decline on the upload card. */
+    private readonly pendingFiles = new PendingTeamsClicks<PendingUpload>(PENDING_FILE_TTL_MS);
+
+    /** Gives each uploaded file a name that the user's OneDrive does not have yet. */
+    private readonly fileNames = new TeamsFileNames();
+
+    /**
+     * The file types of the artifact, when `SendArtifactFiles` is set. The reply card
+     * has a button for each. {@link HandleFileOfferClick} handles a click.
+     */
+    protected override async LoadArtifactFileTypes(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        if (!this.settings.SendArtifactFiles) {
+            return [];
+        }
+        return this.ListArtifactFileTypes(artifactId, contextUser);
+    }
+
+    /** The file types of the artifact, read with the user's permissions. */
+    protected async ListArtifactFileTypes(artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        return ListArtifactFileTypes(artifactId, contextUser);
+    }
+
+    /**
+     * Handles a click on a file button of a reply card. The file is made as the user who clicked, in
+     * a new turn so the webhook can answer Teams at once, and Teams's card that asks to upload it goes
+     * to the user's 1:1 chat with this bot: the same chat for a click in a 1:1 chat, else the saved
+     * 1:1 chat of the user. {@link HandleFileConsent} handles the click on that card. Errors are
+     * logged and never thrown.
+     */
+    public async HandleFileOfferClick(turnContext: TurnContext): Promise<void> {
+        try {
+            const click = ReadFileOfferClick(turnContext.activity.value);
+            // Read now: Bot Framework revokes this turn's context before the new turn runs.
+            const message = this.MapTeamsActivity(turnContext);
+            if (!click || !this.settings.SendArtifactFiles) {
+                return;
+            }
+            if (message.IsDirectMessage) {
+                await this.offerFileInThisChat(turnContext, click, message);
+            } else {
+                await this.offerFileInDirectMessage(turnContext, click, message);
+            }
+        } catch (error) {
+            LogError('Teams: could not handle the click on a file button', undefined, error);
+        }
+    }
+
+    /** For a click in a 1:1 chat: shows the typing indicator, then makes the file in a new turn of the same chat. */
+    private async offerFileInThisChat(turnContext: TurnContext, click: FileOfferClick, message: IncomingMessage): Promise<void> {
+        const contextUser = await this.resolveContextUser(message);
+        if (!contextUser) {
+            return;
+        }
+        const request = this.fileRequest(turnContext, click, contextUser, message.SenderID);
+        await turnContext.sendActivity({ type: ActivityTypes.Typing });
+        await this.runInNewTurn(turnContext, (context) => this.offerFileUpload(context, request), 'making a file');
+    }
+
+    /**
+     * For a click in a channel or group chat: makes the file in a new turn of the user's saved 1:1
+     * chat with this bot. The user must match an MJ user by email; the service account is never used.
+     * Replies in the thread when the user is not an MJ user, or when the bot has no 1:1 chat with them.
+     */
+    private async offerFileInDirectMessage(turnContext: TurnContext, click: FileOfferClick, message: IncomingMessage): Promise<void> {
+        const botAdapter = this.botAdapter;
+        if (!botAdapter) {
+            return;
+        }
+        const name = turnContext.activity.from?.name?.trim() || 'Hi';
+        const user = await this.findMappedUser(turnContext);
+        if (!user) {
+            await turnContext.sendActivity(`${name}, your Teams account does not match an active MemberJunction user, so I cannot make files for you.`);
+            return;
+        }
+        const reference = await this.referenceStore?.Load(user) ?? null;
+        if (!reference) {
+            const botName = turnContext.activity.recipient?.name?.trim() || 'this bot';
+            await turnContext.sendActivity(`${name}, to get files, open a 1:1 chat with ${botName} in Teams, then select the button again.`);
+            return;
+        }
+        const request = this.fileRequest(turnContext, click, user, message.SenderID);
+        botAdapter.continueConversationAsync(this.botID, reference, async (context: TurnContext) => {
+            await context.sendActivity({ type: ActivityTypes.Typing });
+            await this.offerFileUpload(context, request);
+        }).catch((error: unknown) => {
+            LogError(`Teams: could not make a file in the 1:1 chat of user ${user.ID}`, undefined, error);
+        });
+    }
+
+    /** The file request of a click, with the user's date at the click. */
+    private fileRequest(turnContext: TurnContext, click: FileOfferClick, contextUser: UserInfo, senderID: string): FileRequest {
+        return { Click: click, ContextUser: contextUser, SenderID: senderID, LocalDate: LocalDate(turnContext.activity.localTimezone, new Date()) };
+    }
+
+    /**
+     * Makes the file, gives it a name with the user's date, and sends Teams's card that asks the user
+     * to allow the upload.
+     */
+    private async offerFileUpload(turnContext: TurnContext, request: FileRequest): Promise<void> {
+        const file = await this.BuildArtifactFile(request.Click.ArtifactID, request.Click.FileTypeKey, request.ContextUser);
+        if (!file) {
+            await turnContext.sendActivity('Could not make the file.');
+            return;
+        }
+        const named: ArtifactFile = { ...file, FileName: this.fileNames.Next(file.FileName, request.SenderID, request.LocalDate) };
+        const upload: PendingUpload = { File: named, UploadCardID: null, CardSentAt: Date.now() };
+        const fileId = this.pendingFiles.Add(upload, request.SenderID);
+        const sent = await turnContext.sendActivity({ type: ActivityTypes.Message, attachments: [BuildFileConsentCard(named, fileId)] } as Partial<Activity>);
+        upload.UploadCardID = sent?.id ?? null;
+    }
+
+    /** Makes the artifact's file of the given type, with the user's permissions. */
+    protected async BuildArtifactFile(artifactId: string, fileTypeKey: string, contextUser: UserInfo): Promise<ArtifactFile | null> {
+        return BuildArtifactFile(artifactId, fileTypeKey, contextUser);
+    }
+
+    /**
+     * Handles a click on Allow or Decline on Teams's upload card (a `fileConsent/invoke` activity). On
+     * Allow, uploads the file to the user's OneDrive and changes the upload card into the file card.
+     * The upload runs in a new turn, so the webhook can answer Teams at once. On Decline, deletes the
+     * upload card. Errors are logged and never thrown.
+     */
+    public async HandleFileConsent(turnContext: TurnContext): Promise<void> {
+        try {
+            const click = ReadFileConsentClick(turnContext.activity.value as FileConsentCardResponse | undefined);
+            if (!click) {
+                return;
+            }
+            const upload = this.pendingFiles.Take(click.FileID, turnContext.activity.from?.id ?? '');
+            const cardId = upload?.UploadCardID ?? turnContext.activity.replyToId ?? null;
+            const uploadInfo = click.UploadInfo;
+            if (!click.Accepted) {
+                if (upload && cardId) {
+                    await this.deleteUploadCard(turnContext, cardId);
+                }
+            } else if (!upload || !uploadInfo) {
+                await turnContext.sendActivity('This file is no longer available. Ask again to get a new file.');
+            } else {
+                await this.runInNewTurn(turnContext, (context) => this.uploadFile(context, uploadInfo, upload, cardId), 'the upload of a file');
+            }
+        } catch (error) {
+            LogError('Teams: could not handle the click on a file upload card', undefined, error);
+        }
+    }
+
+    /**
+     * Uploads the file, then changes the upload card into the card that opens it. Sends a message
+     * instead when the upload fails, or when OneDrive kept an older file that has the same name.
+     */
+    private async uploadFile(turnContext: TurnContext, uploadInfo: TeamsUploadInfo, upload: PendingUpload, cardId: string | null): Promise<void> {
+        let createdAt: Date | null;
+        try {
+            createdAt = await UploadFileToTeams(uploadInfo, upload.File.Data);
+        } catch (error) {
+            LogError('Teams: could not upload the file', undefined, error);
+            await turnContext.sendActivity('Could not save the file to your OneDrive. Ask again to get a new file.');
+            return;
+        }
+        if (createdAt && createdAt.getTime() < upload.CardSentAt - CLOCK_DIFFERENCE_TOLERANCE_MS) {
+            const text = `Your OneDrive already has a file named ${uploadInfo.name}, so the bot could not save the new file. `
+                + 'Click the file button again to get the file with a new name.';
+            await this.replaceUploadCard(turnContext, cardId, { type: ActivityTypes.Message, text });
+            return;
+        }
+        await this.replaceUploadCard(turnContext, cardId, { type: ActivityTypes.Message, attachments: [BuildFileInfoCard(uploadInfo)] });
+    }
+
+    /**
+     * Changes the upload card into the given message. When Teams does not accept the change, posts the
+     * message and deletes the upload card.
+     */
+    private async replaceUploadCard(turnContext: TurnContext, cardId: string | null, message: Partial<Activity>): Promise<void> {
+        if (cardId) {
+            try {
+                await turnContext.updateActivity({ ...message, id: cardId });
+                return;
+            } catch (error) {
+                LogStatus(`Teams: could not change the upload card, so the bot posts a new message: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        await turnContext.sendActivity(message);
+        if (cardId) {
+            await this.deleteUploadCard(turnContext, cardId);
+        }
+    }
+
+    /** Deletes the upload card. A failure is logged, because the card does no harm. */
+    private async deleteUploadCard(turnContext: TurnContext, cardId: string): Promise<void> {
+        try {
+            await turnContext.deleteActivity(cardId);
+        } catch (error) {
+            LogError('Teams: could not delete the upload card', undefined, error);
+        }
+    }
+
+    /**
      * Update the streaming progress message with the final Adaptive Card.
      * Falls back to sending a new message if the channel doesn't support updates.
      */
@@ -261,6 +880,9 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 explorerBaseURL: this.settings.ExplorerBaseURL,
                 artifactId: metadata?.ArtifactId,
                 conversationId: metadata?.ConversationId,
+                report: metadata?.Report,
+                preview: metadata?.Preview,
+                fileTypes: metadata?.FileTypes,
             })
             : MarkdownToAdaptiveCard(responseText);
 
@@ -279,17 +901,83 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     }
 
     /**
-     * Look up the email for a Teams user.
-     * In Teams, the email is often available directly on the activity's `from` property.
+     * Short-lived cache of Teams user ID → email resolved via `TeamsInfo.getMember`.
+     * Avoids a Bot Framework roster round-trip on every message while letting new MJ
+     * accounts take effect immediately (UserCache is still queried fresh per message).
+     */
+    private userEmailCache = new Map<string, { email: string; timestamp: number }>();
+    /** 5-minute TTL: avoids Bot Framework roster throttling on active chats while picking up UPN/email changes promptly. */
+    private static readonly USER_EMAIL_CACHE_TTL_MS = 5 * 60 * 1000;
+    /** Memory-safety ceiling for the in-process roster cache (matches CONV_REF_MAX_SIZE); oldest entry is evicted FIFO when exceeded. */
+    private static readonly USER_EMAIL_CACHE_MAX_SIZE = 10_000;
+
+    /**
+     * Look up the email for a Teams user via `TeamsInfo.getMember`.
      *
-     * @param platformUserId - Teams user ID.
+     * Teams activities often omit `activity.from.email` and carry only `{ id, name, aadObjectId }`.
+     * Calling `TeamsInfo.getMember(turnContext, userId)` resolves `email` / `userPrincipalName`
+     * using the bot's existing Bot Framework token (no Microsoft Graph API permission required).
+     * Returns `null` for other channels (Web Chat, Emulator) and for Teams activities from a tenant
+     * that is not allowed (see {@link IsFromRefusedTenant}).
+     *
+     * @param platformUserId - Teams user ID (`activity.from.id`).
+     * @param message - Incoming message whose `RawEvent.turnContext` provides the active turn.
      * @returns Email address, or `null` if not available.
      */
-    protected async lookupUserEmail(platformUserId: string): Promise<string | null> {
-        // Teams provides email in the activity `from` field for most message types
-        // The caller already extracted SenderEmail from the activity
-        // For additional lookups, Graph API would be needed
-        return null;
+    protected async lookupUserEmail(platformUserId: string, message?: IncomingMessage): Promise<string | null> {
+        const turnContext = (message?.RawEvent as Record<string, unknown> | undefined)?.['turnContext'] as TurnContext | undefined;
+        return this.lookupTeamsEmail(platformUserId, turnContext);
+    }
+
+    /** Resolves a Teams user's email or UPN through `TeamsInfo.getMember`, with a short cache. */
+    private async lookupTeamsEmail(platformUserId: string, turnContext: TurnContext | undefined): Promise<string | null> {
+        if (!platformUserId || !turnContext?.activity || !this.isTrustedSender(turnContext.activity)) {
+            return null;
+        }
+
+        const cached = this.getCachedUserEmail(platformUserId);
+        if (cached) {
+            return cached;
+        }
+
+        try {
+            const member = await TeamsInfo.getMember(turnContext, platformUserId);
+            const email = member?.email?.trim() || member?.userPrincipalName?.trim() || null;
+            if (email) {
+                this.storeCachedUserEmail(platformUserId, email);
+            }
+            return email;
+        } catch (error) {
+            LogStatus(`Teams user email lookup via TeamsInfo.getMember failed for '${SanitizeForLog(platformUserId)}'`);
+            LogError('TeamsInfo.getMember failed:', undefined, error);
+            return null;
+        }
+    }
+
+    private getCachedUserEmail(userId: string): string | null {
+        const entry = this.userEmailCache.get(userId);
+        if (!entry) return null;
+        if (Date.now() - entry.timestamp > TeamsAdapter.USER_EMAIL_CACHE_TTL_MS) {
+            this.userEmailCache.delete(userId);
+            return null;
+        }
+        return entry.email;
+    }
+
+    private storeCachedUserEmail(userId: string, email: string): void {
+        const now = Date.now();
+        this.userEmailCache.set(userId, { email, timestamp: now });
+        for (const [key, entry] of this.userEmailCache) {
+            if (now - entry.timestamp > TeamsAdapter.USER_EMAIL_CACHE_TTL_MS) {
+                this.userEmailCache.delete(key);
+            }
+        }
+        if (this.userEmailCache.size > TeamsAdapter.USER_EMAIL_CACHE_MAX_SIZE) {
+            const oldest = [...this.userEmailCache.entries()].sort((a, b) => a[1].timestamp - b[1].timestamp);
+            for (const [key] of oldest.slice(0, oldest.length - TeamsAdapter.USER_EMAIL_CACHE_MAX_SIZE)) {
+                this.userEmailCache.delete(key);
+            }
+        }
     }
 
     /**
@@ -323,6 +1011,10 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      * Does NOT send a bot acknowledgement message — the agent's own response
      * serves as the acknowledgement, and a bot-authored echo of the form values
      * would pollute the conversation history the agent sees.
+     *
+     * Returns when the answer is accepted. Teams waits only a few seconds for a card button, so
+     * the agent runs after that in a new turn on the same conversation. The sender email is found
+     * first, in this turn, where the Teams activity can still be checked.
      */
     public async HandleFormSubmit(turnContext: TurnContext): Promise<void> {
         try {
@@ -360,8 +1052,9 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             });
             const messageText = `@${formResponse}`;
 
-            // Build a synthetic IncomingMessage and route through the adapter
-            const senderEmail = (activity.from as unknown as Record<string, unknown>)?.['email'] as string | undefined;
+            const senderEmail = this.senderEmailOf(activity)
+                ?? await this.lookupTeamsEmail(activity.from?.id ?? '', turnContext)
+                ?? undefined;
 
             // Store conversation reference for proactive messaging
             const conversationRef = TurnContext.getConversationReference(activity);
@@ -382,7 +1075,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 ? claimedAgent
                 : null;
 
-            const incomingMessage: IncomingMessage = {
+            const incomingMessage: Omit<IncomingMessage, 'RawEvent'> = {
                 MessageID: activityId,
                 Text: messageText,
                 SenderID: activity.from?.id ?? '',
@@ -394,13 +1087,31 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 IsBotMention: true,
                 MentionedAgentNames: formAgentName ? [formAgentName] : undefined,
                 Timestamp: activity.timestamp ? new Date(activity.timestamp) : new Date(),
-                RawEvent: { activity, turnContext } as unknown as Record<string, unknown>,
             };
 
-            await this.HandleMessage(incomingMessage);
+            await this.runInNewTurn(turnContext, (replyContext) => this.HandleMessage({
+                ...incomingMessage,
+                RawEvent: { activity, turnContext: replyContext } as unknown as Record<string, unknown>,
+            }), 'the agent run for a form answer');
         } catch (error) {
             LogError('Failed to handle Teams form submission:', undefined, error);
         }
+    }
+
+    /**
+     * Starts `work` in a new turn on the conversation of `turnContext` and does not wait for it,
+     * so the webhook can answer Teams at once. Without a bot adapter, `work` runs in this turn.
+     * `workName` names the work in the log when it fails.
+     */
+    private async runInNewTurn(turnContext: TurnContext, work: (context: TurnContext) => Promise<void>, workName: string): Promise<void> {
+        if (!this.botAdapter) {
+            await work(turnContext);
+            return;
+        }
+        const reference = TurnContext.getConversationReference(turnContext.activity);
+        this.botAdapter.continueConversationAsync(this.botID, reference, work).catch((error: unknown) => {
+            LogError(`Teams: ${workName} failed`, undefined, error);
+        });
     }
 
     /**

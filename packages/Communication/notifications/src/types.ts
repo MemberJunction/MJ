@@ -1,3 +1,4 @@
+import type { UserInfo } from '@memberjunction/core';
 import type { NotificationScope } from './scoped-notification-config-resolver';
 
 /**
@@ -19,6 +20,39 @@ export interface DeliveryChannels {
    * Whether SMS notifications are enabled
    */
   sms: boolean;
+
+  /**
+   * Whether a direct message from each registered chat app (such as Microsoft Teams) is enabled.
+   * Omitted means off.
+   */
+  messaging?: boolean;
+}
+
+/** A notification as a chat app sends it in a direct message. */
+export interface MessagingNotification {
+  /** Short notification title. */
+  Title: string;
+  /** Full notification message. */
+  Message: string;
+  /** Name of the notification type, for example 'Agent Completion'. */
+  TypeName: string;
+}
+
+/**
+ * A chat app that sends notifications on the Messaging channel, as a direct message from its bot.
+ * Register one with `NotificationEngine.Instance.RegisterMessagingSender`.
+ */
+export interface NotificationMessagingSender {
+  /** Name of the chat app, for example 'Teams'. The engine keeps one sender for each name. */
+  readonly PlatformName: string;
+
+  /**
+   * Sends the notification to the user as a direct message.
+   *
+   * @returns `true` when the chat app accepted the message; `false` when it could not send it,
+   * for example because the user never started a chat with the bot.
+   */
+  SendNotification(user: UserInfo, notification: MessagingNotification): Promise<boolean>;
 }
 
 /**
@@ -120,6 +154,11 @@ export interface NotificationResult {
    * Whether SMS was sent successfully
    */
   smsSent?: boolean;
+
+  /**
+   * Whether the notification was given to at least one registered chat app to send as a direct message
+   */
+  messagingSent?: boolean;
 
   /**
    * Actual delivery channels used (after resolving preferences)

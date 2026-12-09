@@ -155,6 +155,7 @@ import { MJRubricScaleFormComponentExtended, RubricScaleLevelsPanel } from "./Ru
 import { MJAIAgentRubricFormComponentExtended, MJRubricBandFormComponentExtended, MJRubricCategoryFormComponentExtended, MJRubricCriterionFormComponentExtended, MJRubricEvaluationScoreFormComponentExtended, MJRubricScaleLevelFormComponentExtended, MJRubricVersionFormComponentExtended, RubricVersionSummaryPanel } from "./Rubrics/record-forms.component";
 import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
 import { BrandKitsModule } from "@memberjunction/ng-brand-kits";
+import { PublishToTeamsButtonComponent } from "@memberjunction/ng-messaging-bots";
 import { BrandKitAssetsPanelComponent } from "../panels/brand-kits/brand-kit-assets.panel";
 import { BrandKitGenerationPolicyPanelComponent } from "../panels/brand-kits/brand-kit-generation-policy.panel";
 
@@ -262,6 +263,7 @@ LoadGraphOverlayConfigurationPanel();
     ArtifactsModule,
         BrandKitsModule,
         CommonModule,
+        PublishToTeamsButtonComponent,
         RubricsModule,
         RubricAuthorPanel,
         RubricDiffPanel,

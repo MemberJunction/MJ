@@ -1,0 +1,163 @@
+[
+  {
+    "fields": {
+      "Name": "Get Messaging Bot Setup Info",
+      "OperationKey": "MessagingBots.GetSetupInfo",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Returns, for Teams and for Slack, whether this server runs the extension, the public URL of the All agents app endpoint and the live state of each app, and the App listing. Needs read permission on MJ: Messaging Bots. Implemented by MessagingBotsGetSetupInfoServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsGetSetupInfoInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsGetSetupInfoOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F3201A1D-69CD-49D8-9D25-0E5C9251A070"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Check Messaging Bot Login",
+      "OperationKey": "MessagingBots.CheckLogin",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Checks an app login. Teams: asks Microsoft for a Bot Framework token with the App ID, tenant and client secret. Slack: reads the App ID of the bot token with auth.test and bots.info. With a bot ID, empty values use the app's stored values. Never returns a secret or a token. Needs create or update permission on MJ: Messaging Bots. Implemented by MessagingBotsCheckLoginServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsCheckLoginInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsCheckLoginOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "E81B4779-B177-4C37-AED8-95D4CCC9479B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Save Messaging Bot",
+      "OperationKey": "MessagingBots.Save",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Checks the values of a Teams or Slack app, sets the path of a new agent app, and saves the app and its credential in one transaction, as the caller. Returns a message for each field that fails a check. Implemented by MessagingBotsSaveServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsSaveInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsSaveOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "DFEC7FBA-92EB-4433-9A1C-9143F0AD6860"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Slack App Manifest",
+      "OperationKey": "MessagingBots.GetSlackManifest",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Builds the Slack app manifest of an app and the Slack link that makes a new app from it. A new agent app gets a free path. Needs create permission for a new app, else update permission, on MJ: Messaging Bots. Implemented by MessagingBotsGetSlackManifestServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsGetSlackManifestInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsGetSlackManifestOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "E253BCB2-2539-4C2E-BBD0-26DE33EB3BD1"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Build Messaging Bot App Package",
+      "OperationKey": "MessagingBots.BuildAppPackage",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Builds the Teams app package zip of a Teams app, raises its app version and saves it. Refuses a Slack app. Needs update permission on MJ: Messaging Bots. Implemented by MessagingBotsBuildAppPackageServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsBuildAppPackageInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsBuildAppPackageOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "72AE2F6C-B8A0-4C71-95D9-A42907E5B499"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Delete Messaging Bot",
+      "OperationKey": "MessagingBots.Delete",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Deletes an app and its credential in one transaction, as the caller. Needs delete permission on MJ: Messaging Bots. Implemented by MessagingBotsDeleteServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsDeleteInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsDeleteOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "680ECBE3-6F62-4EFC-86CA-BF19272E6A65"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Messaging Bot Icon",
+      "OperationKey": "MessagingBots.GetIcon",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Returns the color icon that Teams (192x192) or Slack (512x512) gets for an agent, and its source (Logo, FontAwesome or MJ). An empty AgentID gives the MJ icon. Needs read permission on MJ: Messaging Bots. Implemented by MessagingBotsGetIconServerOperation in @memberjunction/server.",
+      "InputTypeName": "MessagingBotsGetIconInput",
+      "InputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "MessagingBotsGetIconOutput",
+      "OutputTypeDefinition": "@file:types/messaging-bots.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "C62278B7-4465-4E52-A067-0E2E417A8651"
+    }
+  }
+]

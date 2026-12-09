@@ -172,6 +172,8 @@ import { NativeRLSProofSliceChecks } from '../checks/native-rls-proof-slice.chec
 import { Phase1bSensitiveRLSChecks } from '../checks/phase1b-sensitive-rls.checks';
 import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
 import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
+import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
+import { MessagingBotsChecks } from '../checks/messaging-bots.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -409,6 +411,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave6-training-learning', CanonWave6TrainingLearningChecks, 3], // W6_1-W6_3 Wave 6 Slices 6.2-6.4: D23 concept profiles, MJ 6213 & D46 learning/hooks, usage Measures proposer
         ['canon-wave7-health-and-scale', CanonWave7HealthAndScaleChecks, 3], // W7_1-W7_3 Wave 7 Slices 7.1-7.4: U6 scorecard, A55/A62/A68/D67, D36/D47, D38 lazy load, D75 demo metadata
         ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
+        ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT194)
+        ['messaging-bots', MessagingBotsChecks, 6], // MB1-MB5 MessagingBots Save field checks, Save → BuildAppPackage → Delete with the credential, UI-role refusal, one bot per agent, Integration-role round trip; MB-Slack Save → Delete for a Slack app (IT195)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -594,6 +598,8 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'livekit-room': 1,
         'materialized-entity-read': 2,
         'materialized-read': 3,
+        'messaging-adapters': 6,
+        'messaging-bots': 6,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
@@ -823,7 +829,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(344);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(346);
     });
 });
 
@@ -1090,6 +1096,14 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'jsontype-live-sync.JL8',
         'jsontype-live-sync.JL9',
         'livekit-room.LKR1',
+        'messaging-adapters.MA5',
+        'messaging-adapters.MA6',
+        'messaging-bots.MB-Slack',
+        'messaging-bots.MB1',
+        'messaging-bots.MB2',
+        'messaging-bots.MB3',
+        'messaging-bots.MB4',
+        'messaging-bots.MB5',
         'metadata-sync-push.MSP1',
         'metadata-sync-push.MSP10',
         'metadata-sync-push.MSP11',

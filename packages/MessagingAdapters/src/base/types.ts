@@ -4,6 +4,7 @@
  */
 
 import { Request } from 'express';
+import type { ArtifactFileType } from './artifact-file-exporter.js';
 
 /**
  * Express Request extended with a `rawBody` property.
@@ -53,10 +54,38 @@ export interface MessagingAdapterSettings {
     DefaultAgentName: string;
 
     /**
-     * Fallback MJ User email for agent execution when the platform user
-     * cannot be mapped to an MJ user. Acts as a service account.
+     * MJ User email for the adapter's service account, used during initialization
+     * (loading metadata and agent definitions).
+     *
+     * By default (`AllowFallbackUser` omitted or `false`), incoming messages whose
+     * sender email cannot be mapped to an active MJ user are refused rather than
+     * executed under this service account.
      */
     ContextUserEmail: string;
+
+    /**
+     * Allow unmapped platform senders (users whose email cannot be resolved or does
+     * not match an active MJ user) to execute agents under `ContextUserEmail`.
+     *
+     * Defaults to `false` (fail closed) so external guests or unlinked accounts
+     * cannot inherit the service account's permissions. Set `true` only for
+     * intentionally open dev/demo or public bots.
+     *
+     * @default false
+     */
+    AllowFallbackUser?: boolean;
+
+    /**
+     * Optional allow-list of MJ Agent IDs this adapter instance may route to
+     * (via `@mention`, thread affinity, slash commands, form submissions, and
+     * delegation/handoffs).
+     *
+     * When omitted, any active, directly-discoverable agent the calling user has
+     * view and run permission for may be invoked. When specified (including `[]`),
+     * only agents whose ID is in this list are reachable; `DefaultAgentName` must
+     * also belong to this list when set.
+     */
+    AllowedAgentIDs?: string[];
 
     /** Platform-specific bot token for API access. */
     BotToken: string;
@@ -79,6 +108,18 @@ export interface MessagingAdapterSettings {
      * @default 50
      */
     MaxThreadMessages?: number;
+
+    /**
+     * Idle timeout in milliseconds before a rolling conversation (DM, Teams group chat,
+     * or Teams meeting) automatically starts a fresh MJ Conversation.
+     *
+     * Measured from the most recent message activity (sliding window), so an active
+     * conversation never rolls over mid-session.
+     *
+     * Defaults to `7200000` (2 hours) for rolling conversations; explicit channel threads
+     * keep the 24-hour TTL unless this setting is configured to a shorter duration.
+     */
+    ConversationIdleTimeoutMs?: number;
 
     /**
      * Per-IP rate limit on the HTTP webhook routes (Slack events, interactivity and slash
@@ -124,6 +165,15 @@ export interface MessagingAdapterSettings {
     DisableDelegation?: boolean;
 
     /**
+     * Pins the adapter to {@link DefaultAgentName}. A message with no thread agent goes to the default
+     * agent, and agent names in the message or the thread never select an agent. When the platform gives
+     * no thread history (Teams), a follow-up goes to the agent that last answered in the conversation,
+     * so after a handoff the agent that took over continues. Agent bots, which serve one agent, set it
+     * to true.
+     */
+    LockToDefaultAgent?: boolean;
+
+    /**
      * Slash command to agent name mapping for Slack.
      * Keys are command names (e.g., `/research`), values are MJ Agent names.
      *
@@ -162,6 +212,60 @@ export interface MessagingAdapterSettings {
      * Auto-detected from MicrosoftAppTenantId if not set (tenant ID present = SingleTenant).
      */
     MicrosoftAppType?: string;
+
+    /**
+     * More Microsoft Entra tenant IDs the Teams bot accepts messages from, as well as
+     * `MicrosoftAppTenantId`. The bot refuses Teams activities from every other tenant, and when no
+     * tenant is configured it refuses all of them. Only needed for a multi-tenant Teams bot.
+     */
+    AllowedTenantIDs?: string[];
+
+    /**
+     * Teams service URL for messages the bot starts in a channel. Only needed for Teams adapters.
+     * Defaults to Microsoft's public-cloud global URL `https://smba.trafficmanager.net/teams/`.
+     * Set it for a government cloud (for example GCC: `https://smba.infra.gcc.teams.microsoft.com/teams`).
+     */
+    TeamsServiceUrl?: string;
+
+    /**
+     * Default Teams channel ID (`19:...@thread.tacv2`) where failed scheduled job runs are posted, one
+     * thread per run. A job that sets `AlertChannel` to `teams:<channel id>` posts to that channel instead.
+     * The team ID is the ID of its General channel. When omitted, only jobs that name a channel are posted.
+     * Only runs that fail in the same server process are seen. Only needed for Teams adapters.
+     */
+    JobAlertChannelID?: string;
+
+    /**
+     * Where the bot posts a picture of a report (a Component or Report artifact) or of an HTML, SVG
+     * or image artifact after its reply. A report picture is made on the server in a headless
+     * Chromium browser, with the sender's data permissions. HTML and SVG artifacts, and images too
+     * large for a chat, are drawn in the same browser on a page with no scripts and no network
+     * access. Everyone in the chat can see the picture, and the platform keeps it with the message.
+     * - `'Off'`: no picture.
+     * - `'DirectMessages'`: only in direct messages with the bot.
+     * - `'AllChats'`: also in group chats and channels.
+     *
+     * The server must have a Playwright Chromium (`npx playwright install chromium`).
+     *
+     * @default 'Off'
+     */
+    ReportPreviewImages?: 'Off' | 'DirectMessages' | 'AllChats';
+
+    /**
+     * The reply to a result with an artifact has a button for each file type of MJ Explorer's Export
+     * menu: for example Excel, CSV or JSON for data, Word or Markdown for a document, and the
+     * original file for a Word file or PDF. On a click, the file is made as the user who clicks. For
+     * data, the query runs again with the checks of an ad hoc query in MJ Explorer, for up to 100,000
+     * rows. Then Teams asks the user, in their 1:1 chat with the bot, to allow the upload and saves
+     * the file to the user's OneDrive. A click in a channel or group chat sends that request to the
+     * user's 1:1 chat. The Teams app manifest must set `supportsFiles: true` on the bot.
+     *
+     * Teams only. The Teams runtime sets it from the bot record (`AppSettings.SendArtifactFiles`,
+     * set in MJ Explorer) and ignores a value in the extension settings.
+     *
+     * @default false
+     */
+    SendArtifactFiles?: boolean;
 }
 
 /**
@@ -267,7 +371,92 @@ export interface AgentResponseMetadata {
     ArtifactId?: string;
     /** MJ Conversation ID for this interaction. */
     ConversationId?: string;
+    /** Set when the artifact is a report, which Explorer runs as a live component. */
+    Report?: ReportSummary;
+    /** Set when the artifact has a preview that the reply shows. */
+    Preview?: ArtifactPreview;
+    /** The file types the user can get for the artifact. Empty or unset when the platform offers no files. */
+    FileTypes?: ArtifactFileType[];
 }
+
+/** The name and description of a report, shown in the reply. */
+export interface ReportSummary {
+    /** Report title. */
+    Title: string;
+    /** Short report description, or `null` when the report has none. */
+    Description: string | null;
+}
+
+/**
+ * A preview of a table: query results, a CSV file or a spreadsheet. It holds the first table's column
+ * names and first rows, as one-line display text.
+ */
+export interface DataPreview {
+    Kind: 'data';
+    /** Artifact title. */
+    Title: string;
+    /** Number of rows in the full result. */
+    TotalRowCount: number;
+    /** The query that made the rows, or `null` when the data did not come from SQL. */
+    SQL: string | null;
+    /** Column names, in display order. */
+    Columns: string[];
+    /** The first rows. Each row has one display value for each column. */
+    Rows: string[][];
+    /** Number of tables in the artifact after the first. The preview shows only the first table. */
+    MoreTableCount: number;
+    /** What a table is called in notes, for example "2 more sheets not shown". Unset means "table". */
+    TableNoun?: 'table' | 'sheet';
+}
+
+/** A preview of a text artifact: the start of a document, of code, or of plain text. */
+export interface TextPreview {
+    Kind: 'text';
+    /** Artifact title. */
+    Title: string;
+    /** How the text shows: as formatted Markdown, as code in a code block, or as plain text. */
+    Format: 'markdown' | 'code' | 'plain';
+    /** The language of code with the name MJ gives its artifact type, for example "SQL". `null` for other formats. */
+    Language: string | null;
+    /** The start of the content. */
+    Text: string;
+    /** What the preview leaves out, for example "First 20 of 140 lines.", or `null` when it shows all of it. */
+    Note: string | null;
+}
+
+/** A preview that describes an artifact in a few facts and a short list, for example a presentation's slide titles. */
+export interface SummaryPreview {
+    Kind: 'summary';
+    /** Artifact title. */
+    Title: string;
+    /** Short facts, for example "12 slides" or "8 pages". */
+    Facts: string[];
+    /** Short list items, for example slide titles. Can be empty. */
+    Items: string[];
+    /** What the list leaves out, for example "4 more slides.", or `null` when the list is complete. */
+    Note: string | null;
+}
+
+/** What a picture preview draws: an HTML page, or an image file as base64. */
+export type PreviewPicture =
+    | { Format: 'html'; Html: string }
+    | { Format: 'image'; MimeType: string; Data: string };
+
+/**
+ * A preview that shows the artifact as a picture. The reply names the artifact and gives its facts;
+ * the picture follows in its own message when the chat allows pictures.
+ */
+export interface PicturePreview {
+    Kind: 'picture';
+    /** Artifact title. */
+    Title: string;
+    /** Short facts, for example "PNG image" and "240 KB". */
+    Facts: string[];
+    Picture: PreviewPicture;
+}
+
+/** A short preview of an artifact for a chat reply. The full artifact opens in MJ Explorer. */
+export type ArtifactPreview = DataPreview | TextPreview | SummaryPreview | PicturePreview;
 
 /**
  * Section parsed from Markdown content for platform-specific formatting.

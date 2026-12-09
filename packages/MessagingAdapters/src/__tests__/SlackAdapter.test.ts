@@ -5,8 +5,9 @@
  * typing indicator, streaming message reuse, and bot mention stripping.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import { SlackAdapter } from '../slack/SlackAdapter.js';
-import { MessagingAdapterSettings } from '../base/types.js';
+import { MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
 
 // ─── Mock Slack Web API ──────────────────────────────────────────────────────
 
@@ -41,7 +42,10 @@ vi.mock('@memberjunction/generic-database-provider', () => {
     // Models the real UserCache: BaseSingleton's constructor returns the shared instance, and
     // `Instance` is the only supported accessor (see BaseMessagingAdapter.test.ts for the full
     // note — `new UserCache()` wipes the shared cache and is why this mock must expose Instance).
-    const users = [{ ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' }];
+    const users = [
+        { ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' },
+        { ID: 'u-test', Email: 'test@example.com', Name: 'Test User' },
+    ];
     const store: { instance?: MockUserCache } = {};
     class MockUserCache {
         _users = users;
@@ -52,6 +56,63 @@ vi.mock('@memberjunction/generic-database-provider', () => {
         }
     }
     return { UserCache: MockUserCache };
+});
+
+vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-engine-base')>();
+    const agents = [
+        { ID: 'sage-id', Name: 'Sage', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'research-id', Name: 'Research Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'research-bot-id', Name: 'ResearchBot', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'skip-id', Name: 'Skip', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'codesmith-id', Name: 'Codesmith Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'agent-guid-123', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+    ];
+    const mockInstance = {
+        Config: vi.fn().mockResolvedValue(undefined),
+        Agents: agents,
+        AgentPermissions: [],
+    };
+    return {
+        ...orig,
+        AIAgentPermissionHelper: {
+            IsDirectlyDiscoverable: orig.AIAgentPermissionHelper.IsDirectlyDiscoverable.bind(orig.AIAgentPermissionHelper),
+            ComputeEffectivePermissionsSync: orig.AIAgentPermissionHelper.ComputeEffectivePermissionsSync.bind(orig.AIAgentPermissionHelper),
+            GetEffectivePermissions: vi.fn(async (agentId: string, user: unknown) => {
+                const agent = agents.find(a => a.ID.toLowerCase() === agentId.toLowerCase());
+                if (!agent) {
+                    return { canView: false, canRun: false, canEdit: false, canDelete: false, isOwner: false };
+                }
+                return orig.AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+                    agent as never,
+                    agents as never,
+                    [] as never,
+                    user as never
+                );
+            }),
+        },
+        AIEngineBase: {
+            get Instance() { return mockInstance; },
+        },
+    };
+});
+
+const botEngineMocks = vi.hoisted(() => ({
+    Config: vi.fn(),
+    publisherDetails: { value: null as { AccentColor?: string | null } | null },
+}));
+
+vi.mock('@memberjunction/core-entities', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/core-entities')>();
+    return {
+        ...orig,
+        MessagingBotEngine: {
+            Instance: {
+                Config: botEngineMocks.Config,
+                get TeamsPublisherDetails() { return botEngineMocks.publisherDetails.value; },
+            },
+        },
+    };
 });
 
 vi.mock('@memberjunction/ai-agents', () => ({
@@ -108,6 +169,12 @@ describe('SlackAdapter', () => {
         mocks.chatUpdate.mockReset().mockResolvedValue({ ok: true });
         mocks.conversationsReplies.mockReset().mockResolvedValue({ messages: [] });
         mocks.usersInfo.mockReset().mockResolvedValue({ user: { profile: { email: 'test@example.com' } } });
+        // No agent user policy applies; MessagingChannelPolicy.test.ts covers the policy check.
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValue({ status: 'none' });
+    });
+
+    afterEach(() => {
+        vi.mocked(AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser).mockRestore();
     });
 
     describe('MapSlackEvent', () => {
@@ -386,6 +453,120 @@ describe('SlackAdapter', () => {
             expect(self(adapter, 'UHUMAN001')).toBe(false);
             expect(self(adapter, '')).toBe(false);
             expect(self(adapter, undefined)).toBe(false);
+        });
+    });
+
+    describe('agent icons', () => {
+        const SAGE_ID = 'AAAAAAAA-0000-0000-0000-000000000001';
+
+        async function sentIdentity(adapter: SlackAdapter, logoURL: string | null): Promise<Record<string, unknown>> {
+            const agent = { ID: SAGE_ID, Name: 'Sage', LogoURL: logoURL, IconClass: 'fa-solid fa-brain' };
+            const show = (adapter as unknown as {
+                showTypingIndicator(message: unknown, agent: unknown): Promise<void>
+            }).showTypingIndicator.bind(adapter);
+            await show({ ChannelID: 'C1', MessageID: 'm1', ThreadID: null }, agent);
+            return mocks.postMessage.mock.calls[mocks.postMessage.mock.calls.length - 1][0] as Record<string, unknown>;
+        }
+
+        beforeEach(() => {
+            botEngineMocks.Config.mockReset().mockResolvedValue(undefined);
+            botEngineMocks.publisherDetails.value = null;
+        });
+
+        it('sends the icon route URL when the route is in use', async () => {
+            const adapter = await createInitializedAdapter();
+            await adapter.UseAgentIconRoute('https://mj.example.org/webhook/slack/agent-icons');
+
+            const params = await sentIdentity(adapter, null);
+
+            expect(params.username).toBe('Sage');
+            expect(params.icon_url).toMatch(new RegExp(`^https://mj\\.example\\.org/webhook/slack/agent-icons/${SAGE_ID}\\.png\\?v=[0-9a-f]{16}$`));
+        });
+
+        it('sends the https logo when the route is not in use', async () => {
+            const adapter = await createInitializedAdapter();
+            await adapter.UseAgentIconRoute(null);
+
+            const params = await sentIdentity(adapter, 'https://cdn.example.org/sage.png');
+
+            expect(params.icon_url).toBe('https://cdn.example.org/sage.png');
+        });
+
+        it('sends no icon for an http logo when the route is not in use', async () => {
+            const adapter = await createInitializedAdapter();
+            await adapter.UseAgentIconRoute(null);
+
+            const params = await sentIdentity(adapter, 'http://cdn.example.org/sage.png');
+
+            expect(params.username).toBe('Sage');
+            expect(params).not.toHaveProperty('icon_url');
+        });
+    });
+
+    describe('report artifacts', () => {
+        it('names the report in the reply and links to it with "Open report in MJ Explorer"', async () => {
+            const adapter = Object.create(SlackAdapter.prototype) as SlackAdapter;
+            (adapter as unknown as { settings: Partial<MessagingAdapterSettings> }).settings = { ExplorerBaseURL: 'https://explorer.example.com' };
+            const format = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await format(
+                { success: true },
+                { Name: 'Sage', LogoURL: null },
+                'Here is your report.',
+                { ArtifactId: 'art-1', Report: { Title: 'Sales by Region', Description: null } }
+            );
+
+            const blocks = JSON.stringify(response.RichPayload.blocks);
+            expect(blocks).toContain('Sales by Region');
+            expect(blocks).toContain('Open report in MJ Explorer');
+        });
+    });
+
+    describe('data previews', () => {
+        it('shows a data preview as a table block in the reply', async () => {
+            const adapter = Object.create(SlackAdapter.prototype) as SlackAdapter;
+            (adapter as unknown as { settings: Partial<MessagingAdapterSettings> }).settings = { ExplorerBaseURL: 'https://explorer.example.com' };
+            const format = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await format(
+                { success: true },
+                { Name: 'Query Builder', LogoURL: null },
+                'Identified 361 actions.',
+                {
+                    ArtifactId: 'art-1',
+                    Preview: {
+                        Kind: 'data', Title: 'Actions', TotalRowCount: 361, SQL: null,
+                        Columns: ['Action'], Rows: [['Action 1']], MoreTableCount: 0,
+                    },
+                }
+            );
+
+            const blocks = JSON.stringify(response.RichPayload.blocks);
+            expect(blocks).toContain('"type":"table"');
+            expect(blocks).toContain('Action 1');
+        });
+
+        it('shows a summary preview with its items', async () => {
+            const adapter = Object.create(SlackAdapter.prototype) as SlackAdapter;
+            (adapter as unknown as { settings: Partial<MessagingAdapterSettings> }).settings = { ExplorerBaseURL: 'https://explorer.example.com' };
+            const format = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await format(
+                { success: true },
+                { Name: 'Deck Builder', LogoURL: null },
+                'Here is the deck.',
+                { ArtifactId: 'art-1', Preview: { Kind: 'summary', Title: 'Board deck', Facts: ['12 slides'], Items: ['Welcome'], Note: null } }
+            );
+
+            const blocks = JSON.stringify(response.RichPayload.blocks);
+            expect(blocks).toContain(':paperclip: *Board deck*');
+            expect(blocks).toContain('• Welcome');
         });
     });
 

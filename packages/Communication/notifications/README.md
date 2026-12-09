@@ -1,6 +1,6 @@
 # @memberjunction/notifications
 
-Unified notification engine for MemberJunction that handles in-app, email, and SMS delivery based on notification types and user preferences. This server-side package coordinates between the MJ entity system, template engine, and communication engine to deliver notifications through the appropriate channels.
+Unified notification engine for MemberJunction that handles in-app, email, SMS and chat app direct message delivery based on notification types and user preferences. This server-side package coordinates between the MJ entity system, template engine, and communication engine to deliver notifications through the appropriate channels.
 
 ## Architecture
 
@@ -29,6 +29,7 @@ graph TD
         INAPP["In-App\n(Database Record)"]
         EMAIL["Email\n(via SendGrid)"]
         SMS["SMS\n(via Twilio)"]
+        CHAT["Messaging\n(registered chat apps,\nsuch as Teams)"]
     end
 
     NE -->|reads types| UNT
@@ -39,6 +40,7 @@ graph TD
     UNN --> INAPP
     CE --> EMAIL
     CE --> SMS
+    NE -->|direct message via| CHAT
 
     style notif fill:#7c5295,stroke:#563a6b,color:#fff
     style entities fill:#2d6a9f,stroke:#1a4971,color:#fff
@@ -129,8 +131,8 @@ The engine resolves delivery channels with this priority:
 
 1. **Force override**: If `forceDeliveryChannels` is set, use it directly
 2. **User opt-out**: If user preference exists but `Enabled` is false, all channels are disabled
-3. **User preference**: If the notification type allows user preferences, use per-channel settings (`InAppEnabled`, `EmailEnabled`, `SMSEnabled`)
-4. **Type defaults**: Fall back to `DefaultInApp`, `DefaultEmail`, `DefaultSMS` from the notification type
+3. **User preference**: If the notification type allows user preferences, use per-channel settings (`InAppEnabled`, `EmailEnabled`, `SMSEnabled`, `MessagingEnabled`)
+4. **Type defaults**: Fall back to `DefaultInApp`, `DefaultEmail`, `DefaultSMS`, `DefaultMessaging` from the notification type
 
 ## Delivery Channels
 
@@ -139,6 +141,29 @@ The engine resolves delivery channels with this priority:
 | **In-App** | Creates a `UserNotification` entity record in the database. Synchronous, instant. |
 | **Email** | Renders the notification type's `EmailTemplateID` via `TemplateEngineServer`, then sends through `CommunicationEngine` using the configured email provider (SendGrid by default). Fire-and-forget (async). |
 | **SMS** | Renders the notification type's `SMSTemplateID` via `TemplateEngineServer`, then sends through `CommunicationEngine` using the configured SMS provider (Twilio by default). Fire-and-forget (async). |
+| **Messaging** | Gives the title, message and type name to each registered chat app, which sends a direct message from its bot. Fire-and-forget (async). With no chat app registered, nothing is sent and `messagingSent` is `false`. |
+
+### Chat apps for the Messaging channel
+
+A chat app implements `NotificationMessagingSender` and registers itself when its server extension starts. The engine keeps one sender for each `PlatformName`; a second registration with the same name replaces the first. A sender that fails is logged and does not stop the others.
+
+```typescript
+import { NotificationEngine, NotificationMessagingSender, MessagingNotification } from '@memberjunction/notifications';
+
+class MyChatAppSender implements NotificationMessagingSender {
+    public readonly PlatformName = 'MyChatApp';
+    public async SendNotification(user: UserInfo, notification: MessagingNotification): Promise<boolean> {
+        // Send notification.Title and notification.Message to the user as a direct message.
+        return true;
+    }
+}
+
+NotificationEngine.Instance.RegisterMessagingSender(new MyChatAppSender());
+// On shutdown:
+NotificationEngine.Instance.UnregisterMessagingSender('MyChatApp');
+```
+
+`@memberjunction/messaging-adapters` registers Teams this way (`TeamsNotificationSender`). The Messaging channel is off by default for every notification type (`DefaultMessaging` is `false`).
 
 ### Choosing the email and SMS provider
 
@@ -182,6 +207,7 @@ A name that is not a configured Communication Provider fails the send with a mes
 | `inAppNotificationId` | `string` | ID of created in-app notification |
 | `emailSent` | `boolean` | Whether email delivery was initiated |
 | `smsSent` | `boolean` | Whether SMS delivery was initiated |
+| `messagingSent` | `boolean` | Whether the notification was given to at least one registered chat app |
 | `deliveryChannels` | `DeliveryChannels` | Resolved channels used |
 | `errors` | `string[]` | Error messages if any |
 
@@ -192,6 +218,7 @@ interface DeliveryChannels {
     inApp: boolean;
     email: boolean;
     sms: boolean;
+    messaging?: boolean; // chat app direct messages; omitted means off
 }
 ```
 

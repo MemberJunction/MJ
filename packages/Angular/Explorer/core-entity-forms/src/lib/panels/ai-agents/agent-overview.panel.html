@@ -114,6 +114,8 @@
                                     <i class="fa-solid" [class.fa-lock-open]="IsOpenToEveryone" [class.fa-lock]="!IsOpenToEveryone" aria-hidden="true"></i>
                                     {{ IsOpenToEveryone ? 'Open to everyone' : 'Restricted access' }}
                                 </button>
+                                <mj-publish-to-teams-button Platform="Teams" [AgentID]="Record.ID" [Provider]="FormComponent.ProviderToUse"></mj-publish-to-teams-button>
+                                <mj-publish-to-teams-button Platform="Slack" [AgentID]="Record.ID" [Provider]="FormComponent.ProviderToUse"></mj-publish-to-teams-button>
                             }
                         </div>
                     </div>

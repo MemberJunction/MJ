@@ -18,6 +18,7 @@ import {
     BuildNotificationBlocks,
     GetFullResponseText,
 } from '../slack/slack-block-builder.js';
+import type { ArtifactPreview, DataPreview } from '../base/types.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -1000,5 +1001,181 @@ describe('BuildActionButtons — compose:email', () => {
         expect(text.endsWith('_')).toBe(true);
         // exactly the opening and closing pair, no nested ones
         expect((text.match(/_/g) ?? []).length).toBe(2);
+    });
+});
+
+describe('artifact links', () => {
+    it('has no button that opens the artifact when the reply already links to it', () => {
+        const blocks = BuildRichResponse(
+            createMockResult({ actionableCommands: [{ type: 'open:resource' as const, label: 'Open Markdown Document', resourceType: 'Record' as const, entityName: 'MJ: Artifacts', resourceId: '6A6C3995-8B3A-47E8-9C69-6AE98733E544' }] }) as never,
+            createMockAgent() as never,
+            'Created the Markdown document.',
+            { explorerBaseURL: 'https://explorer.example.com', artifactId: '6a6c3995-8b3a-47e8-9c69-6ae98733e544' }
+        );
+
+        const text = JSON.stringify(blocks);
+        expect(text).not.toContain('Open Markdown Document');
+        expect(text).toContain('<https://explorer.example.com/resource/artifact/6a6c3995-8b3a-47e8-9c69-6ae98733e544|View full artifact in MJ Explorer>');
+    });
+});
+
+describe('report summary', () => {
+    // A report runs as a live component in Explorer, so the reply names it and links to it there.
+    it('shows the report title and description and an "Open report" link', () => {
+        const blocks = BuildRichResponse(
+            createMockResult() as never,
+            createMockAgent() as never,
+            'Here is your report.',
+            {
+                explorerBaseURL: 'https://explorer.example.com',
+                artifactId: 'art-1',
+                report: { Title: 'Sales <by> Region', Description: 'Revenue per region this quarter.' },
+            }
+        );
+
+        const text = JSON.stringify(blocks);
+        expect(text).toContain('Sales &lt;by&gt; Region');
+        expect(text).toContain('Revenue per region this quarter.');
+        expect(text).toContain('<https://explorer.example.com/resource/artifact/art-1|Open report in MJ Explorer>');
+    });
+});
+
+describe('data preview', () => {
+    type Block = Record<string, unknown>;
+    type Cell = { type: string; text: string };
+
+    function dataPreview(overrides: Partial<DataPreview> = {}): DataPreview {
+        return {
+            Kind: 'data',
+            Title: 'Actions with more than 7 parameters',
+            TotalRowCount: 361,
+            SQL: 'SELECT Name FROM __mj.vwActions',
+            Columns: ['Action', 'Parameters'],
+            Rows: Array.from({ length: 25 }, (_, i) => [`Action ${i + 1}`, String(40 - i)]),
+            MoreTableCount: 0,
+            ...overrides,
+        };
+    }
+
+    function buildBlocks(preview: ArtifactPreview): Block[] {
+        return BuildRichResponse(
+            createMockResult() as never,
+            createMockAgent() as never,
+            'Identified 361 actions that have more than 7 parameters.',
+            { explorerBaseURL: 'https://explorer.example.com', artifactId: 'art-1', preview }
+        );
+    }
+
+    it('shows the title, the row count, the first 25 rows in a table block and the SQL in a code block', () => {
+        const blocks = buildBlocks(dataPreview());
+
+        const table = blocks.find((b) => b.type === 'table');
+        const rows = table?.rows as Cell[][];
+        expect(rows).toHaveLength(26);
+        expect(rows[0]).toEqual([{ type: 'raw_text', text: 'Action' }, { type: 'raw_text', text: 'Parameters' }]);
+        expect(rows[1]).toEqual([{ type: 'raw_text', text: 'Action 1' }, { type: 'raw_text', text: '40' }]);
+        const text = JSON.stringify(blocks);
+        expect(text).toContain('Actions with more than 7 parameters');
+        expect(text).toContain('First 25 of 361 rows');
+        expect(text).toContain('```\\nSELECT Name FROM __mj.vwActions\\n```');
+        expect(text).toContain('https://explorer.example.com/resource/artifact/art-1');
+    });
+
+    it('keeps the table within the 10,000 characters Slack allows in one message', () => {
+        const wideValue = 'v'.repeat(100);
+        const blocks = buildBlocks(dataPreview({
+            Columns: Array.from({ length: 8 }, (_, i) => `Column ${i + 1}`),
+            Rows: Array.from({ length: 25 }, () => Array.from({ length: 8 }, () => wideValue)),
+        }));
+
+        const rows = blocks.find((b) => b.type === 'table')?.rows as Cell[][];
+        const characters = rows.flat().reduce((sum, cell) => sum + cell.text.length, 0);
+        expect(characters).toBeLessThanOrEqual(10_000);
+        const shown = rows.length - 1;
+        expect(shown).toBeGreaterThan(0);
+        expect(shown).toBeLessThan(25);
+        expect(JSON.stringify(blocks)).toContain(`First ${shown} of 361 rows`);
+    });
+
+    it('names the tables of a spreadsheet "sheets" in the note', () => {
+        const sheets = JSON.stringify(buildBlocks(dataPreview({ MoreTableCount: 2, TableNoun: 'sheet' })));
+        const tables = JSON.stringify(buildBlocks(dataPreview({ MoreTableCount: 1 })));
+
+        expect(sheets).toContain('2 more sheets not shown.');
+        expect(tables).toContain('1 more table not shown.');
+    });
+
+    /** The text of every section and context element, in order. */
+    function texts(blocks: Block[]): string[] {
+        return blocks.flatMap((block) => {
+            if (block.type === 'section') return [(block.text as { text: string }).text];
+            if (block.type === 'context') return (block.elements as Array<{ text: string }>).map((element) => element.text);
+            return [];
+        });
+    }
+
+    describe('text previews', () => {
+        it('shows code in a code block with Slack control characters escaped, and the note', () => {
+            const blocks = buildBlocks({
+                Kind: 'text', Title: 'Active users query', Format: 'code', Language: 'SQL',
+                Text: 'SELECT Name FROM Users WHERE Age > 30', Note: 'First 20 of 140 lines.',
+            });
+
+            expect(texts(blocks)).toEqual(expect.arrayContaining([
+                ':computer: *Active users query*',
+                '```\nSELECT Name FROM Users WHERE Age &gt; 30\n```',
+                'First 20 of 140 lines.',
+            ]));
+        });
+
+        it('keeps long code within the 3,000 characters of a section', () => {
+            const blocks = buildBlocks({ Kind: 'text', Title: 'Big file', Format: 'code', Language: null, Text: 'x'.repeat(5_000), Note: null });
+
+            const code = texts(blocks).find((text) => text.startsWith('```'));
+            expect(code?.length).toBeLessThanOrEqual(3_000);
+        });
+
+        it('shows a Markdown document as formatted blocks, at most 10 of them', () => {
+            const markdown = Array.from({ length: 30 }, (_, i) => `## Part ${i + 1}\n\nText **${i + 1}**`).join('\n\n');
+            const blocks = buildBlocks({ Kind: 'text', Title: 'Handbook', Format: 'markdown', Language: null, Text: markdown, Note: null });
+
+            const all = JSON.stringify(blocks);
+            expect(all).toContain(':page_facing_up: *Handbook*');
+            expect(all).toContain('Part 1');
+            expect(all).toContain('Text *1*');
+            expect(all).not.toContain('Part 30');
+        });
+
+        it('shows plain text as plain_text, so Slack does not format it', () => {
+            const blocks = buildBlocks({ Kind: 'text', Title: 'Notes', Format: 'plain', Language: null, Text: 'Use *stars* & <tags>', Note: null });
+
+            const plain = blocks.find((block) => block.type === 'section' && (block.text as { type: string }).type === 'plain_text');
+            expect(plain?.text).toEqual({ type: 'plain_text', text: 'Use *stars* & <tags>', emoji: false });
+        });
+    });
+
+    describe('summary and picture previews', () => {
+        it('shows the title and facts, the items as a list, and the note', () => {
+            const blocks = buildBlocks({
+                Kind: 'summary', Title: 'Board deck', Facts: ['12 slides', '2 MB'],
+                Items: ['Welcome', 'Q3 <results>'], Note: '10 more slides.',
+            });
+
+            expect(texts(blocks)).toEqual(expect.arrayContaining([
+                ':paperclip: *Board deck*\n12 slides · 2 MB',
+                '• Welcome\n• Q3 &lt;results&gt;',
+                '10 more slides.',
+            ]));
+        });
+
+        it('shows a picture preview as its title and facts, without the picture data', () => {
+            const blocks = buildBlocks({
+                Kind: 'picture', Title: 'Logo', Facts: ['PNG image', '240 KB'],
+                Picture: { Format: 'image', MimeType: 'image/png', Data: 'iVBORw0KGgo=' },
+            });
+
+            expect(texts(blocks)).toContain(':frame_with_picture: *Logo*\nPNG image · 240 KB');
+            expect(JSON.stringify(blocks)).not.toContain('iVBORw0KGgo=');
+        });
     });
 });

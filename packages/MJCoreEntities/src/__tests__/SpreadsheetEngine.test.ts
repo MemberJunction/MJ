@@ -4889,3 +4889,22 @@ describe('SpreadsheetEngine (Wave 3 — MJ Sheets § 6 & § 7.2)', () => {
         expect(engine.FormatCellValue(lineRes)).toBe('Sparkline (4 pts)');
     });
 });
+
+describe('SpreadsheetEngine.ExportToCsv on a server that requires worker isolation', () => {
+    const engine = SpreadsheetEngine.Instance;
+
+    it('exports the computed values without evaluating on the main thread when SkipEvaluate is set', () => {
+        const wb = engine.CreateEmptyWorkbook('Totals', ['Sheet1'], 3, 3);
+        const sheetId = wb.Worksheets[0].SheetID;
+        engine.SetCell(wb, sheetId, 'A1', { Value: 4 }, false);
+        engine.SetCell(wb, sheetId, 'A2', { Formula: '=A1*2' }, false);
+        engine.EvaluateWorkbook(wb);
+        SetSpreadsheetWorkerIsolationRequired(true);
+        try {
+            const csv = engine.ExportToCsv(wb, undefined, { SkipEvaluate: true });
+            expect(csv.split(/\r?\n/).filter((line) => line !== '')).toEqual(['4', '8']);
+        } finally {
+            SetSpreadsheetWorkerIsolationRequired(false);
+        }
+    });
+});

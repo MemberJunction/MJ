@@ -5,7 +5,7 @@ import { TemplateEngineServer } from '@memberjunction/templates';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { SendNotificationParams, NotificationResult, DeliveryChannels } from './types';
+import { SendNotificationParams, NotificationResult, DeliveryChannels, MessagingNotification, NotificationMessagingSender } from './types';
 import {
   CreateScopedNotificationConfigResolver,
   ResolveChannel,
@@ -14,7 +14,7 @@ import {
 } from './scoped-notification-config-resolver';
 
 /*
- * Unified notification engine that handles in-app, email, and SMS delivery
+ * Unified notification engine that handles in-app, email, SMS and chat app direct message delivery
  * based on notification types, scoped configs and user preferences.
  *
  * This engine relies on UserInfoEngine for notification types and preferences, and loads
@@ -85,6 +85,27 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
   private _scopedConfigs: ScopedNotificationConfigRow[] = [];
 
+  /** The chat apps that send the Messaging channel, keyed by lowercase platform name. */
+  private readonly messagingSenders = new Map<string, NotificationMessagingSender>();
+
+  /**
+   * Adds a chat app that sends notifications on the Messaging channel as direct messages. A chat app
+   * registered again with the same platform name replaces the earlier sender.
+   */
+  public RegisterMessagingSender(sender: NotificationMessagingSender): void {
+    this.messagingSenders.set(sender.PlatformName.toLowerCase(), sender);
+  }
+
+  /** Removes the chat app with this platform name. Nothing happens when it is not registered. */
+  public UnregisterMessagingSender(platformName: string): void {
+    this.messagingSenders.delete(platformName.toLowerCase());
+  }
+
+  /** The registered chat apps of the Messaging channel. */
+  public get MessagingSenders(): NotificationMessagingSender[] {
+    return [...this.messagingSenders.values()];
+  }
+
   /** Every `MJ: Scoped Notification Configs` row, any status; the resolver filters. */
   public get ScopedNotificationConfigs(): ScopedNotificationConfigRow[] {
     return this._scopedConfigs ?? [];
@@ -146,7 +167,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     return this.ScopedNotificationConfigs
       .filter((c) => UUIDsEqual(c.NotificationTypeID, typeId) && c.IsLocked && !!c.PrimaryScopeRecordID)
       .filter((c) => !!c.PrimaryScopeEntityID && UUIDsEqual(c.PrimaryScopeEntityID, rolesEntityId))
-      .filter((c) => c.InApp === 'Deny' || c.Email === 'Deny' || c.SMS === 'Deny')
+      .filter((c) => c.InApp === 'Deny' || c.Email === 'Deny' || c.SMS === 'Deny' || c.Messaging === 'Deny')
       .map((c) => c.PrimaryScopeRecordID as string);
   }
 
@@ -187,7 +208,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     const result: NotificationResult = {
       success: true,
-      deliveryChannels: { inApp: false, email: false, sms: false },
+      deliveryChannels: { inApp: false, email: false, sms: false, messaging: false },
       errors: [],
     };
 
@@ -215,7 +236,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       result.deliveryChannels = channels;
 
       // Early return if user has opted out (all channels disabled)
-      if (!channels.inApp && !channels.email && !channels.sms) {
+      if (!channels.inApp && !channels.email && !channels.sms && !channels.messaging) {
         LogStatus(`User has opted out or all channels disabled for notification type: ${type.Name}`);
         return result;
       }
@@ -243,6 +264,11 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
         });
       }
 
+      // 8. Send a direct message from each registered chat app - fire and forget (don't block)
+      if (channels.messaging) {
+        result.messagingSent = this.startMessaging(params, type);
+      }
+
       return result;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -267,20 +293,19 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /**
-   * Apply a caller-supplied ceiling to already-resolved channels.
+   * Apply a caller-supplied ceiling to already-resolved channels. The result always names every
+   * channel; an omitted `messaging` is off.
    *
    * Subtractive only: an explicit `false` turns a channel off, anything else leaves it alone. That
    * asymmetry is the point — a caller composing its own channel toggles with the recipient's
    * preferences must not be able to turn a channel back ON that the recipient declined.
    */
   private applyChannelCeiling(channels: DeliveryChannels, ceiling?: Partial<DeliveryChannels>): DeliveryChannels {
-    if (!ceiling) {
-      return channels;
-    }
     return {
-      inApp: channels.inApp && ceiling.inApp !== false,
-      email: channels.email && ceiling.email !== false,
-      sms: channels.sms && ceiling.sms !== false,
+      inApp: channels.inApp && ceiling?.inApp !== false,
+      email: channels.email && ceiling?.email !== false,
+      sms: channels.sms && ceiling?.sms !== false,
+      messaging: channels.messaging === true && ceiling?.messaging !== false,
     };
   }
 
@@ -298,7 +323,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     // Check if user has opted out entirely (master switch)
     if (prefs && !prefs.Enabled) {
-      return { inApp: false, email: false, sms: false };
+      return { inApp: false, email: false, sms: false, messaging: false };
     }
     // Each channel, most specific wins: the recipient's preference (if the type allows one and it is set), then the
     // scoped configs (global, application, role, recipient; Deny beats Allow at equal specificity), then the type's
@@ -310,10 +335,11 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     const inApp = ResolveChannel({ typeDefault: type.DefaultInApp ?? false, scoped: scoped.inApp, userPreference: pref(prefs?.InAppEnabled) });
     const email = ResolveChannel({ typeDefault: type.DefaultEmail ?? false, scoped: scoped.email, userPreference: pref(prefs?.EmailEnabled) });
     const sms = ResolveChannel({ typeDefault: type.DefaultSMS ?? false, scoped: scoped.sms, userPreference: pref(prefs?.SMSEnabled) });
+    const messaging = ResolveChannel({ typeDefault: type.DefaultMessaging ?? false, scoped: scoped.messaging, userPreference: pref(prefs?.MessagingEnabled) });
     if (scoped.rows.length > 0) {
-      LogStatus(`Notification '${type.Name}' resolved through ${scoped.rows.length} scoped config(s): inApp=${inApp} email=${email} sms=${sms}`);
+      LogStatus(`Notification '${type.Name}' resolved through ${scoped.rows.length} scoped config(s): inApp=${inApp} email=${email} sms=${sms} messaging=${messaging}`);
     }
-    return { inApp, email, sms };
+    return { inApp, email, sms, messaging };
   }
 
   /**
@@ -549,6 +575,46 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
 
     return success;
+  }
+
+  /**
+   * Starts the direct messages of the registered chat apps without waiting for them.
+   *
+   * @returns `true` when at least one chat app is registered to send the notification.
+   */
+  private startMessaging(params: SendNotificationParams, type: MJUserNotificationTypeEntity): boolean {
+    if (this.messagingSenders.size === 0) {
+      LogStatus(`[NotificationEngine] No chat app is registered to send notification type '${type.Name}' as a direct message`);
+      return false;
+    }
+    this.sendMessaging(params, type).catch((error) => {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`Chat app delivery failed for notification type ${type.Name}: ${errorMessage}`);
+    });
+    return true;
+  }
+
+  /** Gives the notification to every registered chat app. A chat app that fails does not stop the others. */
+  private async sendMessaging(params: SendNotificationParams, type: MJUserNotificationTypeEntity): Promise<void> {
+    const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId));
+    if (!user) {
+      throw new Error('User not found for chat app delivery');
+    }
+    const notification: MessagingNotification = { Title: params.title, Message: params.message, TypeName: type.Name };
+    await Promise.all(this.MessagingSenders.map((sender) => this.sendWithChatApp(sender, user, notification)));
+  }
+
+  /** Sends one chat app's direct message and logs the outcome. Never throws. */
+  private async sendWithChatApp(sender: NotificationMessagingSender, user: UserInfo, notification: MessagingNotification): Promise<void> {
+    try {
+      const sent = await sender.SendNotification(user, notification);
+      if (!sent) {
+        LogStatus(`[NotificationEngine] ${sender.PlatformName} did not send notification type '${notification.TypeName}' to user ${user.ID}`);
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`[NotificationEngine] ${sender.PlatformName} direct message failed for notification type '${notification.TypeName}': ${errorMessage}`);
+    }
   }
 
   /**

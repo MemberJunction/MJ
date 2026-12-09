@@ -1,0 +1,25 @@
+[
+  {
+    "fields": {
+      "Name": "List Notification Chat Apps",
+      "OperationKey": "Notifications.ListChatApps",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Returns the names of the chat apps, such as Teams, that send notifications on the Messaging channel in this server. The notification settings page shows the Chat Apps option only when the list is not empty. Implemented by NotificationsListChatAppsServerOperation in @memberjunction/server.",
+      "InputTypeName": "NotificationsListChatAppsInput",
+      "InputTypeDefinition": "@file:types/notifications-list-chat-apps.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "NotificationsListChatAppsOutput",
+      "OutputTypeDefinition": "@file:types/notifications-list-chat-apps.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": null,
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "5816A66C-3FAA-4623-8562-F3A62B76D6CB"
+    }
+  }
+]

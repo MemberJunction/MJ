@@ -61,6 +61,18 @@
                                             <i class="fa-solid fa-mobile" aria-hidden="true"></i>
                                             <span>SMS</span>
                                         </label>
+
+                                        @if (ShowChatApps) {
+                                            <label class="channel-checkbox" [attr.title]="'A direct message from ' + ChatAppNames.join(', ')">
+                                                <input type="checkbox"
+                                                       [(ngModel)]="vm.messagingEnabled"
+                                                       (change)="onChannelChange(vm)"
+                                                       [disabled]="!getAllowUserPreference(vm.type)"
+                                                       [attr.aria-label]="'Enable chat app direct messages for ' + vm.type.Name">
+                                                <i class="fa-solid fa-comments" aria-hidden="true"></i>
+                                                <span>Chat Apps</span>
+                                            </label>
+                                        }
                                     </div>
 
                                     @if (!getAllowUserPreference(vm.type)) {

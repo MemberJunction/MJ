@@ -250,7 +250,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (610 classes)
+// @memberjunction/core-entities (612 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -674,6 +674,8 @@ import {
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMessagingBotEntity,
+    MJMessagingBotEntityExtended,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1643,8 +1645,9 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/messaging-adapters (3 classes)
+// @memberjunction/messaging-adapters (4 classes)
 import {
+    DataArtifactPreviewer,
     EmailUtilityMailboxExtension,
     SlackMessagingExtension,
     TeamsMessagingExtension,
@@ -2197,7 +2200,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (24 classes)
+// @memberjunction/server (32 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2218,6 +2221,14 @@ import {
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
+    MessagingBotsBuildAppPackageServerOperation,
+    MessagingBotsCheckLoginServerOperation,
+    MessagingBotsDeleteServerOperation,
+    MessagingBotsGetIconServerOperation,
+    MessagingBotsGetSetupInfoServerOperation,
+    MessagingBotsGetSlackManifestServerOperation,
+    MessagingBotsSaveServerOperation,
+    NotificationsListChatAppsServerOperation,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
@@ -2771,6 +2782,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderEntity,
+    MJMessagingBotEntity,
+    MJMessagingBotEntityExtended,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2868,12 +2881,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSignatureRequestDocumentEntity,
     MJSignatureRequestEntity,
     MJSignatureRequestLogEntity,
-    MJSignatureRequestRecipientEntity,
-    MJSkillEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJSignatureRequestRecipientEntity,
+    MJSkillEntity,
     MJStateProvinceEntity,
     MJTagAuditLogEntity,
     MJTagCoOccurrenceEntity,
@@ -3072,12 +3085,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     FacebookBoostPostAction,
     FacebookCreateAlbumAction,
     FacebookCreatePostAction,
-    FacebookGetPageInsightsAction,
-    FacebookGetPagePostsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    FacebookGetPageInsightsAction,
+    FacebookGetPagePostsAction,
     FacebookGetPostInsightsAction,
     FacebookRespondToCommentsAction,
     FacebookSchedulePostAction,
@@ -3276,12 +3289,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetRubricSubjectAction,
     HumanRubricEvaluator,
     LLMRubricEvaluator,
-    SubmitHumanRubricAction,
-    AzureAISearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    SubmitHumanRubricAction,
+    AzureAISearchProvider,
     BGEReRanker,
     CohereReRanker,
     DecisionReRanker,
@@ -3450,6 +3463,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
+    DataArtifactPreviewer,
     EmailUtilityMailboxExtension,
     SlackMessagingExtension,
     TeamsMessagingExtension,
@@ -3479,13 +3493,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
-    MJAIAgentLearningCycleProposalEntityServer,
-    MJAIAgentLearningCycleProposalSourceEntityServer,
-    MJAIAgentModalityEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentLearningCycleProposalEntityServer,
+    MJAIAgentLearningCycleProposalSourceEntityServer,
+    MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
@@ -3683,13 +3697,13 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ProduceVideoAction,
     RemoteRenderDriver,
     VideoStudioAgent,
-    VideoStudioArtDirectorAgent,
-    VideoStudioCriticAgent,
-    VideoStudioMotionEngineerAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    VideoStudioArtDirectorAgent,
+    VideoStudioCriticAgent,
+    VideoStudioMotionEngineerAgent,
     VideoStudioPreProductionAgent,
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
@@ -3887,13 +3901,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RunAdhocQueryAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
-    RunCanonScorecardAction,
-    RunCanonWorkflowHealthAction,
-    RunClusterAnalysisAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RunCanonScorecardAction,
+    RunCanonWorkflowHealthAction,
+    RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
     RunStoredQueryAction,
@@ -3975,6 +3989,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
+    MessagingBotsBuildAppPackageServerOperation,
+    MessagingBotsCheckLoginServerOperation,
+    MessagingBotsDeleteServerOperation,
+    MessagingBotsGetIconServerOperation,
+    MessagingBotsGetSetupInfoServerOperation,
+    MessagingBotsGetSlackManifestServerOperation,
+    MessagingBotsSaveServerOperation,
+    NotificationsListChatAppsServerOperation,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
     RevokeGuestShareLinkServerOperation,
@@ -4015,7 +4037,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1702;
+export const CLASS_REGISTRATIONS_COUNT = 1713;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

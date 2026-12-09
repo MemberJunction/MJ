@@ -89,6 +89,8 @@ export class ScheduledJobEditorComponent extends BaseAngularComponent implements
     public Configuration = '';
     public NotifyOnSuccess = false;
     public NotifyOnFailure = true;
+    /** Chat channel for failed and timed-out runs, for example `teams:19:abc@thread.tacv2`. Empty means the default alert channel. */
+    public AlertChannel = '';
     /** When true AND the job has never run, the scheduler queues it for immediate
      *  execution on the next poll instead of waiting for the next cron tick.
      *  Useful for newly-seeded jobs that should not wait up to a full cron interval. */
@@ -227,6 +229,7 @@ export class ScheduledJobEditorComponent extends BaseAngularComponent implements
         this.Configuration = this.DefaultConfiguration ?? '';
         this.NotifyOnSuccess = false;
         this.NotifyOnFailure = true;
+        this.AlertChannel = '';
         this.RunImmediatelyIfNeverRun = false;
         this.TotalRuns = 0;
         this.SuccessRuns = 0;
@@ -245,6 +248,7 @@ export class ScheduledJobEditorComponent extends BaseAngularComponent implements
         this.Configuration = job.Configuration ?? '';
         this.NotifyOnSuccess = job.Get('NotifyOnSuccess') as boolean ?? false;
         this.NotifyOnFailure = job.Get('NotifyOnFailure') as boolean ?? true;
+        this.AlertChannel = job.AlertChannel ?? '';
         this.RunImmediatelyIfNeverRun = job.RunImmediatelyIfNeverRun ?? false;
     }
 
@@ -259,6 +263,7 @@ export class ScheduledJobEditorComponent extends BaseAngularComponent implements
         job.Configuration = this.Configuration;
         job.NotifyOnSuccess = this.NotifyOnSuccess;
         job.NotifyOnFailure = this.NotifyOnFailure;
+        job.AlertChannel = this.AlertChannel.trim() || null;
         job.RunImmediatelyIfNeverRun = this.RunImmediatelyIfNeverRun;
     }
 

@@ -22,6 +22,7 @@ import {
     CredentialResolutionOptions,
     ResolvedCredential,
     StoreCredentialOptions,
+    UpdateCredentialOptions,
     CredentialValidationResult,
     CredentialAccessDetails,
     UserDelegatedOAuthCredentialValues,
@@ -531,7 +532,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         this.validateValues(valuesWithDefaults, credType.FieldSchema, credType.ID);
 
         // Create credential entity via metadata
-        const md = this.ProviderToUse;
+        const md = options.provider ?? this.ProviderToUse;
         const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
         credEntity.NewRecord();
         credEntity.CredentialTypeID = credType.ID;
@@ -556,11 +557,14 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             {
                 operation: 'Create',
                 success: true
-            }
+            },
+            md
         );
 
-        // Refresh cache
-        await this.RefreshItem('_credentials');
+        // With a caller's provider the entity-event subscription updates the cache.
+        if (!options.provider) {
+            await this.RefreshItem('_credentials');
+        }
 
         return credEntity;
     }
@@ -582,11 +586,13 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
      * @param credentialId - ID of the credential to update
      * @param values - New credential values
      * @param contextUser - Required user context
+     * @param options - Optional provider and new name
      */
     public async UpdateCredential(
         credentialId: string,
         values: Record<string, string>,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        options?: UpdateCredentialOptions
     ): Promise<void> {
         this.TryThrowIfNotLoaded();
 
@@ -595,7 +601,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
         // this row before we commit would otherwise rewrite Values from its stale
         // snapshot and silently revert this update.
         await this.enqueueCredentialWrite(credentialId, async () => {
-            const md = this.ProviderToUse;
+            const md = options?.provider ?? this.ProviderToUse;
             const credEntity = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
             const loaded = await credEntity.Load(credentialId);
             if (!loaded) {
@@ -617,6 +623,9 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 // No credential type found, just use provided values
                 credEntity.Values = JSON.stringify(values);
             }
+            if (options?.name) {
+                credEntity.Name = options.name;
+            }
 
             const saved = await credEntity.Save();
             if (!saved) {
@@ -627,10 +636,12 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
             await this.logAccess(credEntity, contextUser, {
                 operation: 'Update',
                 success: true
-            });
+            }, md);
 
-            // Refresh cache
-            await this.RefreshItem('_credentials');
+            // With a caller's provider the entity-event subscription updates the cache.
+            if (!options?.provider) {
+                await this.RefreshItem('_credentials');
+            }
         });
     }
 
@@ -1292,7 +1303,8 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
     private async logAccess(
         credential: MJCredentialEntity | null,
         contextUser: UserInfo | undefined,
-        details: CredentialAccessDetails
+        details: CredentialAccessDetails,
+        provider?: IMetadataProvider
     ): Promise<void> {
         try {
             // Skip logging if no context user (can't create audit log without user)
@@ -1300,7 +1312,7 @@ export class CredentialEngine extends BaseEngine<CredentialEngine> {
                 return;
             }
 
-            const md = this.ProviderToUse;
+            const md = provider ?? this.ProviderToUse;
             const auditLog = await md.GetEntityObject<MJAuditLogEntity>('MJ: Audit Logs', contextUser);
             auditLog.NewRecord();
 

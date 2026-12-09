@@ -155,6 +155,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Summary: 'List, adopt, and check the repo’s adopted MJ standards.',
     Runtime: { class: 'moderate', typicalSeconds: 20, note: 'a check scans changed files; --all scans the repo' },
   },
+  teams: {
+    Summary: 'Make the Microsoft Teams app package for the MJ Teams bot.',
+    Runtime: { class: 'moderate', typicalSeconds: 15, note: 'dominated by MJ bootstrap; one agent query' },
+  },
   test: {
     Summary: 'Run, list, compare, and validate MJ test suites.',
     Runtime: { class: 'variable', note: 'a single test is seconds; a full suite can run for many minutes' },

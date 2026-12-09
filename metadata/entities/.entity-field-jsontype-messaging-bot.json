@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: Messaging Bots"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "IMessagingBotAppSettings",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMessagingBotAppSettings.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Messaging Bots&Name=AppSettings"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Messaging Bots"
+    }
+  }
+]

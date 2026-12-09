@@ -17,8 +17,8 @@ import {
 } from '@memberjunction/core-entities';
 import { ConvertDocxToHtml, type MammothModuleShim } from '../components/previews/office-preview.logic';
 import type { DocumentAnchoredThread, DocumentSuggestionItem } from './document-collaboration.service';
-import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from '../utils/diagram-png-encoder';
-import { StripDocRecordLinksToPlainText } from '../utils/doc-record-link.util';
+import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from '@memberjunction/export-engine';
+import { StripDocRecordLinksToPlainText } from '@memberjunction/ai-core-plus';
 import {
   InspectDocxArchive,
   MJ_DOCX_BLOCK_MARKER_PREFIX,

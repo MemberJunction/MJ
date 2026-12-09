@@ -22,7 +22,9 @@
   "dependencies": {
     "@memberjunction/global": "6.3.0-edge.3",
     "@memberjunction/core": "6.3.0-edge.3",
-    "@memberjunction/interactive-component-types": "6.3.0-edge.3"
+    "@memberjunction/interactive-component-types": "6.3.0-edge.3",
+    "@memberjunction/core-entities": "6.3.0-edge.3",
+    "@memberjunction/credentials": "6.3.0-edge.3"
   },
   "repository": {
     "type": "git",

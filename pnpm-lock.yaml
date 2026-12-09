@@ -5006,6 +5006,9 @@ importers:
       '@memberjunction/ng-markdown':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/markdown
+      '@memberjunction/ng-messaging-bots':
+        specifier: 6.3.0-edge.3
+        version: link:../../Generic/messaging-bots
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/notifications
@@ -5292,6 +5295,9 @@ importers:
       '@memberjunction/ng-media-player':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/media-player
+      '@memberjunction/ng-messaging-bots':
+        specifier: 6.3.0-edge.3
+        version: link:../../Generic/messaging-bots
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/notifications
@@ -6790,6 +6796,9 @@ importers:
       '@memberjunction/excel-addin':
         specifier: 6.3.0-edge.3
         version: link:../../../OfficeAddins/Excel
+      '@memberjunction/export-engine':
+        specifier: 6.3.0-edge.3
+        version: link:../../../MJExportEngine
       '@memberjunction/global':
         specifier: 6.3.0-edge.3
         version: link:../../../MJGlobal
@@ -9193,6 +9202,58 @@ importers:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
+  packages/Angular/Generic/messaging-bots:
+    dependencies:
+      '@angular/common':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@angular/forms':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.3
+        version: link:../../../AI/BaseAIEngine
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.3
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.3
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.3
+        version: link:../../../MJGlobal
+      '@memberjunction/ng-base-types':
+        specifier: 6.3.0-edge.3
+        version: link:../base-types
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.3
+        version: link:../shared
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.3
+        version: link:../ui-components
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+    devDependencies:
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.3
+        version: link:../test-utils
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
   packages/Angular/Generic/mj-livekit-room:
     dependencies:
       '@angular/common':
@@ -11546,6 +11607,12 @@ importers:
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.3
+        version: link:../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.3
+        version: link:../Credentials/Engine
       '@memberjunction/global':
         specifier: 6.3.0-edge.3
         version: link:../MJGlobal
@@ -13216,6 +13283,9 @@ importers:
       '@memberjunction/ai-cli':
         specifier: 6.3.0-edge.3
         version: link:../AI/AICLI
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/BaseAIEngine
       '@memberjunction/aiengine':
         specifier: 6.3.0-edge.3
         version: link:../AI/Engine
@@ -13297,6 +13367,9 @@ importers:
       '@memberjunction/standards':
         specifier: 6.3.0-edge.3
         version: link:../Standards
+      '@memberjunction/teams-app-manifest':
+        specifier: 6.3.0-edge.3
+        version: link:../TeamsAppManifest
       '@memberjunction/testing-cli':
         specifier: 6.3.0-edge.3
         version: link:../TestingFramework/CLI
@@ -14107,6 +14180,18 @@ importers:
 
   packages/MJExportEngine:
     dependencies:
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/CorePlus
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.3
+        version: link:../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.3
+        version: link:../MJGlobal
+      docx:
+        specifier: ^9.5.1
+        version: 9.6.1
       exceljs:
         specifier: ^4.4.0
         version: 4.4.0
@@ -14507,6 +14592,9 @@ importers:
       '@memberjunction/task-graph':
         specifier: 6.3.0-edge.3
         version: link:../TaskGraph
+      '@memberjunction/teams-app-manifest':
+        specifier: 6.3.0-edge.3
+        version: link:../TeamsAppManifest
       '@memberjunction/templates':
         specifier: 6.3.0-edge.3
         version: link:../Templates/engine
@@ -14805,6 +14893,9 @@ importers:
 
   packages/MessagingAdapters:
     dependencies:
+      '@memberjunction/actions':
+        specifier: 6.3.0-edge.3
+        version: link:../Actions/Engine
       '@memberjunction/ai':
         specifier: 6.3.0-edge.3
         version: link:../AI/Core
@@ -14814,24 +14905,51 @@ importers:
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.3
         version: link:../AI/CorePlus
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/BaseAIEngine
+      '@memberjunction/aiengine':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/Engine
       '@memberjunction/communication-engine':
         specifier: 6.3.0-edge.3
         version: link:../Communication/engine
       '@memberjunction/communication-types':
         specifier: 6.3.0-edge.3
         version: link:../Communication/base-types
+      '@memberjunction/component-registry-client-sdk':
+        specifier: 6.3.0-edge.3
+        version: link:../ComponentRegistryClientSDK
       '@memberjunction/core':
         specifier: 6.3.0-edge.3
         version: link:../MJCore
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.3
         version: link:../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.3
+        version: link:../Credentials/Engine
+      '@memberjunction/document-parsing':
+        specifier: 6.3.0-edge.3
+        version: link:../DocumentParsing
+      '@memberjunction/export-engine':
+        specifier: 6.3.0-edge.3
+        version: link:../MJExportEngine
       '@memberjunction/generic-database-provider':
         specifier: 6.3.0-edge.3
         version: link:../GenericDatabaseProvider
       '@memberjunction/global':
         specifier: 6.3.0-edge.3
         version: link:../MJGlobal
+      '@memberjunction/interactive-component-types':
+        specifier: 6.3.0-edge.3
+        version: link:../InteractiveComponents
+      '@memberjunction/notifications':
+        specifier: 6.3.0-edge.3
+        version: link:../Communication/notifications
+      '@memberjunction/react-test-harness':
+        specifier: 6.3.0-edge.3
+        version: link:../React/test-harness
       '@memberjunction/server-extensions-core':
         specifier: 6.3.0-edge.3
         version: link:../ServerExtensionsCore
@@ -14841,6 +14959,9 @@ importers:
       '@memberjunction/task-graph':
         specifier: 6.3.0-edge.3
         version: link:../TaskGraph
+      '@memberjunction/teams-app-manifest':
+        specifier: 6.3.0-edge.3
+        version: link:../TeamsAppManifest
       '@slack/socket-mode':
         specifier: ^2.0.3
         version: 2.0.6
@@ -14859,6 +14980,9 @@ importers:
       express-rate-limit:
         specifier: ^8.2.1
         version: 8.2.1(express@5.2.1)
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
     devDependencies:
       '@types/express':
         specifier: ^5.0.6
@@ -17134,6 +17258,37 @@ importers:
         specifier: ^3.2.4
         version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
+  packages/TeamsAppManifest:
+    dependencies:
+      '@fortawesome/fontawesome-free':
+        specifier: 6.7.2
+        version: 6.7.2
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/BaseAIEngine
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.3
+        version: link:../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.3
+        version: link:../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.3
+        version: link:../MJGlobal
+      '@resvg/resvg-js':
+        specifier: ^2.6.2
+        version: 2.6.2
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.1
+        version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
   packages/TelephonyAdapters:
     dependencies:
       '@memberjunction/ai':
@@ -17629,6 +17784,9 @@ importers:
       '@memberjunction/livekit-room-server':
         specifier: 6.3.0-edge.3
         version: link:../../LiveKitRoomServer
+      '@memberjunction/messaging-adapters':
+        specifier: 6.3.0-edge.3
+        version: link:../../MessagingAdapters
       '@memberjunction/metadata-sync':
         specifier: 6.3.0-edge.3
         version: link:../../MetadataSync
@@ -24015,6 +24173,86 @@ packages:
     resolution: {integrity: sha512-VNlZuifu4tHdxWPfHvoMfKsHA9kVTCGkduv5vKVTdinm8wHFJNhyVB5RzIMiRFj0q3RKoCbP68u2zaoBSiFueg==}
     peerDependencies:
       react: 19.1.0
+
+  '@resvg/resvg-js-android-arm-eabi@2.6.2':
+    resolution: {integrity: sha512-FrJibrAk6v29eabIPgcTUMPXiEz8ssrAk7TXxsiZzww9UTQ1Z5KAbFJs+Z0Ez+VZTYgnE5IQJqBcoSiMebtPHA==}
+    engines: {node: '>= 10'}
+    cpu: [arm]
+    os: [android]
+
+  '@resvg/resvg-js-android-arm64@2.6.2':
+    resolution: {integrity: sha512-VcOKezEhm2VqzXpcIJoITuvUS/fcjIw5NA/w3tjzWyzmvoCdd+QXIqy3FBGulWdClvp4g+IfUemigrkLThSjAQ==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [android]
+
+  '@resvg/resvg-js-darwin-arm64@2.6.2':
+    resolution: {integrity: sha512-nmok2LnAd6nLUKI16aEB9ydMC6Lidiiq2m1nEBDR1LaaP7FGs4AJ90qDraxX+CWlVuRlvNjyYJTNv8qFjtL9+A==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@resvg/resvg-js-darwin-x64@2.6.2':
+    resolution: {integrity: sha512-GInyZLjgWDfsVT6+SHxQVRwNzV0AuA1uqGsOAW+0th56J7Nh6bHHKXHBWzUrihxMetcFDmQMAX1tZ1fZDYSRsw==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@resvg/resvg-js-linux-arm-gnueabihf@2.6.2':
+    resolution: {integrity: sha512-YIV3u/R9zJbpqTTNwTZM5/ocWetDKGsro0SWp70eGEM9eV2MerWyBRZnQIgzU3YBnSBQ1RcxRZvY/UxwESfZIw==}
+    engines: {node: '>= 10'}
+    cpu: [arm]
+    os: [linux]
+
+  '@resvg/resvg-js-linux-arm64-gnu@2.6.2':
+    resolution: {integrity: sha512-zc2BlJSim7YR4FZDQ8OUoJg5holYzdiYMeobb9pJuGDidGL9KZUv7SbiD4E8oZogtYY42UZEap7dqkkYuA91pg==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@resvg/resvg-js-linux-arm64-musl@2.6.2':
+    resolution: {integrity: sha512-3h3dLPWNgSsD4lQBJPb4f+kvdOSJHa5PjTYVsWHxLUzH4IFTJUAnmuWpw4KqyQ3NA5QCyhw4TWgxk3jRkQxEKg==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@resvg/resvg-js-linux-x64-gnu@2.6.2':
+    resolution: {integrity: sha512-IVUe+ckIerA7xMZ50duAZzwf1U7khQe2E0QpUxu5MBJNao5RqC0zwV/Zm965vw6D3gGFUl7j4m+oJjubBVoftw==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@resvg/resvg-js-linux-x64-musl@2.6.2':
+    resolution: {integrity: sha512-UOf83vqTzoYQO9SZ0fPl2ZIFtNIz/Rr/y+7X8XRX1ZnBYsQ/tTb+cj9TE+KHOdmlTFBxhYzVkP2lRByCzqi4jQ==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@resvg/resvg-js-win32-arm64-msvc@2.6.2':
+    resolution: {integrity: sha512-7C/RSgCa+7vqZ7qAbItfiaAWhyRSoD4l4BQAbVDqRRsRgY+S+hgS3in0Rxr7IorKUpGE69X48q6/nOAuTJQxeQ==}
+    engines: {node: '>= 10'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@resvg/resvg-js-win32-ia32-msvc@2.6.2':
+    resolution: {integrity: sha512-har4aPAlvjnLcil40AC77YDIk6loMawuJwFINEM7n0pZviwMkMvjb2W5ZirsNOZY4aDbo5tLx0wNMREp5Brk+w==}
+    engines: {node: '>= 10'}
+    cpu: [ia32]
+    os: [win32]
+
+  '@resvg/resvg-js-win32-x64-msvc@2.6.2':
+    resolution: {integrity: sha512-ZXtYhtUr5SSaBrUDq7DiyjOFJqBVL/dOBN7N/qmi/pO0IgiWW/f/ue3nbvu9joWE5aAKDoIzy/CxsY0suwGosQ==}
+    engines: {node: '>= 10'}
+    cpu: [x64]
+    os: [win32]
+
+  '@resvg/resvg-js@2.6.2':
+    resolution: {integrity: sha512-xBaJish5OeGmniDj9cW5PRa/PtmuVU3ziqrbr5xJj901ZDN4TosrVaNZpEiLZAxdfnhAe7uQ7QFWfjPe9d9K2Q==}
+    engines: {node: '>= 10'}
 
   '@ringcentral/sdk@5.0.11':
     resolution: {integrity: sha512-Hq6ZUL06CxHGH7jr6D6+eOOdSUFwO5VWPpAbwgyYFGoGyV71nIyZ/qvvnceJbB7E8GOfO/GmYBdAthidNYOCQQ==}
@@ -42116,6 +42354,57 @@ snapshots:
   '@react-types/shared@3.37.0(react@19.1.0)':
     dependencies:
       react: 19.1.0
+
+  '@resvg/resvg-js-android-arm-eabi@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-android-arm64@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-darwin-arm64@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-darwin-x64@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-linux-arm-gnueabihf@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-linux-arm64-gnu@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-linux-arm64-musl@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-linux-x64-gnu@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-linux-x64-musl@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-win32-arm64-msvc@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-win32-ia32-msvc@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js-win32-x64-msvc@2.6.2':
+    optional: true
+
+  '@resvg/resvg-js@2.6.2':
+    optionalDependencies:
+      '@resvg/resvg-js-android-arm-eabi': 2.6.2
+      '@resvg/resvg-js-android-arm64': 2.6.2
+      '@resvg/resvg-js-darwin-arm64': 2.6.2
+      '@resvg/resvg-js-darwin-x64': 2.6.2
+      '@resvg/resvg-js-linux-arm-gnueabihf': 2.6.2
+      '@resvg/resvg-js-linux-arm64-gnu': 2.6.2
+      '@resvg/resvg-js-linux-arm64-musl': 2.6.2
+      '@resvg/resvg-js-linux-x64-gnu': 2.6.2
+      '@resvg/resvg-js-linux-x64-musl': 2.6.2
+      '@resvg/resvg-js-win32-arm64-msvc': 2.6.2
+      '@resvg/resvg-js-win32-ia32-msvc': 2.6.2
+      '@resvg/resvg-js-win32-x64-msvc': 2.6.2
 
   '@ringcentral/sdk@5.0.11(encoding@0.1.13)':
     dependencies:

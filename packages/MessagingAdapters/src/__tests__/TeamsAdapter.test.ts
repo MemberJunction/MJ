@@ -5,23 +5,70 @@
  * mention stripping, typing indicator, streaming messages, final messages,
  * and Adaptive Card formatting.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { TeamsAdapter } from '../teams/TeamsAdapter.js';
-import { MessagingAdapterSettings, IncomingMessage } from '../base/types.js';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { ConversationParameters, ConversationReference, TurnContext } from 'botbuilder';
+import type { UserInfo } from '@memberjunction/core';
+import { TeamsAdapter, TeamsAdapterOptions } from '../teams/TeamsAdapter.js';
+import { TeamsConversationReferenceStore } from '../teams/TeamsConversationReferenceStore.js';
+import { MessagingAdapterSettings, IncomingMessage, AgentResponseMetadata, DataPreview } from '../base/types.js';
+import type { ArtifactFile, ArtifactFileType } from '../base/artifact-file-exporter.js';
 
 // ─── Mock botbuilder ─────────────────────────────────────────────────────────
 
 const mocks = vi.hoisted(() => {
     const sendActivity = vi.fn().mockResolvedValue({ id: 'activity-id-1' });
     const updateActivity = vi.fn().mockResolvedValue({});
+    const deleteActivity = vi.fn().mockResolvedValue(undefined);
     const getConversationReference = vi.fn().mockReturnValue({ conversation: { id: 'conv-1' } });
-    return { sendActivity, updateActivity, getConversationReference };
+    const getMember = vi.fn().mockResolvedValue({ email: 'bot@company.com', userPrincipalName: 'bot@company.com' });
+    return { sendActivity, updateActivity, deleteActivity, getConversationReference, getMember };
+});
+
+const aiEngineState = vi.hoisted(() => ({
+    agents: [{ ID: 'agent-guid-123', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null }] as Array<Record<string, unknown>>,
+    permissions: [] as Array<Record<string, unknown>>,
+}));
+
+vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-engine-base')>();
+    const mockInstance = {
+        Config: vi.fn().mockResolvedValue(undefined),
+        get Agents() { return aiEngineState.agents; },
+        get AgentPermissions() { return aiEngineState.permissions; },
+    };
+    return {
+        ...orig,
+        AIAgentPermissionHelper: {
+            IsDirectlyDiscoverable: orig.AIAgentPermissionHelper.IsDirectlyDiscoverable.bind(orig.AIAgentPermissionHelper),
+            ComputeEffectivePermissionsSync: orig.AIAgentPermissionHelper.ComputeEffectivePermissionsSync.bind(orig.AIAgentPermissionHelper),
+            GetEffectivePermissions: vi.fn(async (agentId: string, user: unknown) => {
+                const agent = aiEngineState.agents.find(
+                    a => String(a['ID'] ?? '').toLowerCase() === agentId.toLowerCase()
+                );
+                if (!agent) {
+                    return { canView: false, canRun: false, canEdit: false, canDelete: false, isOwner: false };
+                }
+                return orig.AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+                    agent as never,
+                    aiEngineState.agents as never,
+                    aiEngineState.permissions as never,
+                    user as never
+                );
+            }),
+        },
+        AIEngineBase: {
+            get Instance() { return mockInstance; },
+        },
+    };
 });
 
 vi.mock('botbuilder', () => {
     return {
         TurnContext: {
             getConversationReference: mocks.getConversationReference
+        },
+        TeamsInfo: {
+            getMember: mocks.getMember
         },
         ActivityTypes: {
             Typing: 'typing',
@@ -42,11 +89,18 @@ vi.mock('@memberjunction/generic-database-provider', () => {
     // Models the real UserCache: BaseSingleton's constructor returns the shared instance, and
     // `Instance` is the only supported accessor (see BaseMessagingAdapter.test.ts for the full
     // note — `new UserCache()` wipes the shared cache and is why this mock must expose Instance).
-    const users = [{ ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' }];
+    const users = [
+        { ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' },
+        { ID: 'user-alice', Email: 'alice@example.com', Name: 'Alice', IsActive: true },
+    ];
     const store: { instance?: MockUserCache } = {};
     class MockUserCache {
         _users = users;
         get Users() { return this._users; }
+        UserByEmail(email: string) {
+            const normalized = email.trim().toLowerCase();
+            return this._users.find((u) => u.Email.toLowerCase() === normalized);
+        }
         static get Instance(): MockUserCache {
             if (!store.instance) store.instance = new MockUserCache();
             return store.instance;
@@ -69,6 +123,7 @@ const defaultSettings: MessagingAdapterSettings = {
     BotToken: '',
     MicrosoftAppId: 'ms-app-id-123',
     MicrosoftAppPassword: 'ms-app-password',
+    MicrosoftAppTenantId: 'tenant-1',
     MaxThreadMessages: 50,
     ShowTypingIndicator: true,
     StreamingUpdateIntervalMs: 1000,
@@ -81,20 +136,25 @@ function createMockTurnContext(overrides: Record<string, unknown> = {}): Record<
             text: 'Hello Teams bot',
             from: { id: 'user-teams-1', name: 'Test User' },
             channelId: 'msteams',
-            conversation: { id: 'conv-1', conversationType: 'personal' },
+            channelData: { tenant: { id: 'tenant-1' } },
+            conversation: { id: 'conv-1', conversationType: 'personal', tenantId: 'tenant-1' },
             timestamp: new Date().toISOString(),
             entities: [],
             ...overrides,
         },
         sendActivity: mocks.sendActivity,
         updateActivity: mocks.updateActivity,
+        deleteActivity: mocks.deleteActivity,
     };
 }
 
 async function createInitializedAdapter(
     settings?: Partial<MessagingAdapterSettings>,
-    agents: Array<{ ID: string; Name: string }> = [{ ID: 'agent-guid-123', Name: 'Default Agent' }]
+    agents: Array<{ ID: string; Name: string }> = [{ ID: 'agent-guid-123', Name: 'Default Agent' }],
+    options?: TeamsAdapterOptions
 ): Promise<TeamsAdapter> {
+    aiEngineState.agents = agents.map(a => ({ ...a, Status: 'Active', InvocationMode: 'Top-Level', ParentID: null }));
+    aiEngineState.permissions = [];
     const { RunView } = await import('@memberjunction/core');
     vi.mocked(RunView).mockImplementation(() => ({
         RunView: vi.fn().mockResolvedValue({
@@ -103,9 +163,48 @@ async function createInitializedAdapter(
         })
     }) as ReturnType<typeof vi.fn>);
 
-    const adapter = new TeamsAdapter({ ...defaultSettings, ...settings });
+    const adapter = new TeamsAdapter({ ...defaultSettings, ...settings }, options);
     await adapter.Initialize();
     return adapter;
+}
+
+/** Keeps references in memory, so two adapter instances can share them like a database. */
+class InMemoryReferenceStore implements TeamsConversationReferenceStore {
+    private readonly saved: Array<{ UserID: string; Reference: Partial<ConversationReference> }> = [];
+
+    public async Load(user: UserInfo): Promise<Partial<ConversationReference> | null> {
+        return this.saved.find((s) => s.UserID === user.ID)?.Reference ?? null;
+    }
+
+    public async Save(user: UserInfo, reference: Partial<ConversationReference>): Promise<boolean> {
+        this.saved.push({ UserID: user.ID, Reference: reference });
+        return true;
+    }
+
+    public async Delete(user: UserInfo): Promise<boolean> {
+        this.saved.splice(0, this.saved.length, ...this.saved.filter((s) => s.UserID !== user.ID));
+        return true;
+    }
+}
+
+const aliceUser = { ID: 'user-alice', Email: 'alice@example.com', Name: 'Alice', IsActive: true } as UserInfo;
+
+/** The reference Bot Framework builds for an incoming DM from Alice. */
+const aliceIncomingReference: Partial<ConversationReference> = {
+    activityId: 'activity-1',
+    channelId: 'msteams',
+    serviceUrl: 'https://smba.example.net/amer/',
+    conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1', isGroup: false, name: '' },
+    bot: { id: '28:ms-app-id-123', name: 'MJ' },
+    user: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
+    locale: 'en-US',
+};
+
+function aliceDirectMessageTurn(): TurnContext {
+    return createMockTurnContext({
+        from: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
+        conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1' },
+    }) as unknown as TurnContext;
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -114,7 +213,9 @@ describe('TeamsAdapter', () => {
     beforeEach(() => {
         mocks.sendActivity.mockReset().mockResolvedValue({ id: 'activity-id-1' });
         mocks.updateActivity.mockReset().mockResolvedValue({});
+        mocks.deleteActivity.mockReset().mockResolvedValue(undefined);
         mocks.getConversationReference.mockReset().mockReturnValue({ conversation: { id: 'conv-1' } });
+        mocks.getMember.mockReset().mockResolvedValue({ email: 'bot@company.com', userPrincipalName: 'bot@company.com' });
     });
 
     describe('MapTeamsActivity', () => {
@@ -548,8 +649,481 @@ describe('TeamsAdapter', () => {
         });
     });
 
+    describe('report artifacts', () => {
+        function directMessage(): IncomingMessage {
+            return {
+                MessageID: 'act-1',
+                Text: 'show me sales by region',
+                SenderID: 'user-1',
+                SenderName: 'User',
+                ChannelID: 'msteams',
+                ThreadID: null,
+                IsDirectMessage: true,
+                IsBotMention: false,
+                Timestamp: new Date(),
+                RawEvent: { turnContext: createMockTurnContext() },
+            };
+        }
+
+        it('names the report in the card and opens it with "Open report"', async () => {
+            const adapter = await createInitializedAdapter({ ExplorerBaseURL: 'https://explorer.example.com' });
+            const formatResp = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await formatResp(
+                { success: true },
+                { Name: 'Sage', LogoURL: null },
+                'Here is your report.',
+                { ArtifactId: 'art-1', Report: { Title: 'Sales by Region', Description: null } }
+            );
+
+            expect(JSON.stringify(response.RichPayload.body)).toContain('Sales by Region');
+            expect(response.RichPayload.actions).toContainEqual(expect.objectContaining({ title: 'Open report' }));
+        });
+
+        it('sends the report picture as an inline image', async () => {
+            const adapter = await createInitializedAdapter();
+            const sendImage = (adapter as unknown as {
+                SendReportImage(message: IncomingMessage, image: Record<string, string>): Promise<void>
+            }).SendReportImage.bind(adapter);
+
+            await sendImage(directMessage(), {
+                modality: 'image',
+                mimeType: 'image/png',
+                data: 'cG5n',
+                fileName: 'Sales by Region.png',
+                label: 'Sales by Region',
+            });
+
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'message',
+                attachments: [{ contentType: 'image/png', contentUrl: 'data:image/png;base64,cG5n', name: 'Sales by Region.png' }],
+            }));
+        });
+
+        it('sends the picture title as plain text, so an agent-written title cannot add a link', async () => {
+            const adapter = await createInitializedAdapter();
+            const sendImage = (adapter as unknown as {
+                SendReportImage(message: IncomingMessage, image: Record<string, string>): Promise<void>
+            }).SendReportImage.bind(adapter);
+
+            await sendImage(directMessage(), { mimeType: 'image/png', data: 'cG5n', label: 'Sales [click](https://evil.example)' });
+
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({ textFormat: 'plain' }));
+        });
+    });
+
+    describe('data previews', () => {
+        const preview: DataPreview = {
+            Kind: 'data', Title: 'Actions', TotalRowCount: 361, SQL: null,
+            Columns: ['Action'], Rows: [['Action 1']], MoreTableCount: 0,
+        };
+
+        it('names the data in the card and leaves the rows to a separate message', async () => {
+            const adapter = await createInitializedAdapter({ ExplorerBaseURL: 'https://explorer.example.com' });
+            const formatResp = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await formatResp(
+                { success: true },
+                { Name: 'Query Builder', LogoURL: null },
+                'Identified 361 actions.',
+                { ArtifactId: 'art-1', Preview: preview }
+            );
+
+            const body = JSON.stringify(response.RichPayload.body);
+            expect(body).toContain('Actions · 361 rows');
+            expect(body).not.toContain('"type":"Table"');
+        });
+
+        it('shows a code preview in a Teams CodeBlock', async () => {
+            const adapter = await createInitializedAdapter({ ExplorerBaseURL: 'https://explorer.example.com' });
+            const formatResp = (adapter as unknown as {
+                formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>
+            }).formatResponse.bind(adapter);
+
+            const response = await formatResp(
+                { success: true },
+                { Name: 'Query Builder', LogoURL: null },
+                'Here is the query.',
+                { ArtifactId: 'art-1', Preview: { Kind: 'text', Title: 'Active users', Format: 'code', Language: 'SQL', Text: 'SELECT 1', Note: null } }
+            );
+
+            expect(JSON.stringify(response.RichPayload.body)).toContain('"type":"CodeBlock","codeSnippet":"SELECT 1","language":"SQL"');
+        });
+
+        it('sends the rows as a Markdown table, which Teams lets the reader scroll sideways', async () => {
+            const adapter = await createInitializedAdapter();
+            const sendTable = (adapter as unknown as {
+                SendDataTable(message: IncomingMessage, preview: DataPreview): Promise<void>
+            }).SendDataTable.bind(adapter);
+
+            await sendTable({
+                MessageID: 'act-1',
+                Text: 'query-builder actions with more than 7 parameters',
+                SenderID: 'user-1',
+                SenderName: 'User',
+                ChannelID: 'msteams',
+                ThreadID: null,
+                IsDirectMessage: true,
+                IsBotMention: false,
+                Timestamp: new Date(),
+                RawEvent: { turnContext: createMockTurnContext() },
+            }, preview);
+
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({
+                type: 'message',
+                textFormat: 'extendedmarkdown',
+                text: expect.stringContaining('| Action 1 |'),
+            }));
+        });
+    });
+
+    describe('artifact files', () => {
+        const file: ArtifactFile = {
+            FileName: 'Actions.csv',
+            Data: new TextEncoder().encode('Action,Parameters\r\nA,1\r\nB,2\r\nC,3'),
+            Description: '3 rows in CSV format.',
+        };
+        const dataFileTypes: ArtifactFileType[] = [{ Key: 'excel', Name: 'Excel' }, { Key: 'csv', Name: 'CSV' }, { Key: 'json', Name: 'JSON' }];
+        const sender = { ID: 'user-alice', Email: 'alice@example.com' } as UserInfo;
+
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(new Date('2026-12-02T05:24:44Z'));
+        });
+
+        afterEach(() => {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        });
+
+        /** The parts of the adapter these tests call. */
+        type FileAdapter = {
+            LoadArtifactFileTypes(message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]>;
+            ListArtifactFileTypes(artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]>;
+            BuildArtifactFile(artifactId: string, fileTypeKey: string, contextUser: UserInfo): Promise<ArtifactFile | null>;
+            resolveContextUser(message: IncomingMessage): Promise<UserInfo | null>;
+            formatResponse(result: unknown, agent: unknown, text: string, metadata: AgentResponseMetadata): Promise<{ RichPayload: Record<string, unknown> }>;
+        };
+
+        async function fileAdapter(
+            options?: TeamsAdapterOptions,
+            clicker: UserInfo | null = sender,
+        ): Promise<{ adapter: TeamsAdapter; files: FileAdapter; build: ReturnType<typeof vi.fn> }> {
+            const adapter = await createInitializedAdapter({ SendArtifactFiles: true }, undefined, options);
+            const files = adapter as unknown as FileAdapter;
+            files.ListArtifactFileTypes = vi.fn(async () => dataFileTypes);
+            files.resolveContextUser = vi.fn(async () => clicker);
+            const build = vi.fn(async () => file);
+            files.BuildArtifactFile = build;
+            mocks.sendActivity.mockImplementation(async (activity: { attachments?: Array<{ contentType: string }> }) =>
+                ({ id: activity.attachments?.[0]?.contentType === 'application/vnd.microsoft.teams.card.file.consent' ? 'upload-card-1' : 'activity-id-1' }));
+            return { adapter, files, build };
+        }
+
+        function chatMessage(isDirectMessage: boolean): IncomingMessage {
+            return {
+                MessageID: 'act-1',
+                Text: 'query-builder actions with more than 7 parameters',
+                SenderID: 'user-teams-1',
+                SenderName: 'Test User',
+                ChannelID: 'msteams',
+                ThreadID: null,
+                IsDirectMessage: isDirectMessage,
+                IsBotMention: !isDirectMessage,
+                Timestamp: new Date(),
+                RawEvent: { turnContext: createMockTurnContext() },
+            };
+        }
+
+        /** The attachments of every message the adapter sent, in order. */
+        function sentAttachments(): Array<Record<string, unknown>> {
+            return mocks.sendActivity.mock.calls.flatMap(([activity]) =>
+                ((activity as { attachments?: Array<Record<string, unknown>> }).attachments ?? []));
+        }
+
+        /** The message Teams sends when the user clicks a file button on the reply card. */
+        function fileButtonClick(fileTypeKey: string, conversationType = 'personal'): TurnContext {
+            return createMockTurnContext({
+                type: 'message',
+                text: undefined,
+                value: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: fileTypeKey },
+                localTimezone: 'America/Chicago',
+                replyToId: 'reply-card-1',
+                conversation: { id: 'conv-1', conversationType, tenantId: 'tenant-1' },
+            }) as unknown as TurnContext;
+        }
+
+        /** The ID of the pending file that the upload card carries. */
+        function uploadCardFileId(): string {
+            const card = sentAttachments().find((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent');
+            return (card!.content as { acceptContext: { mjFileId: string } }).acceptContext.mjFileId;
+        }
+
+        /** The invoke Teams sends when a user clicks Allow or Decline on the upload card. */
+        function uploadClick(action: 'accept' | 'decline', fileId: string, fromId = 'user-teams-1'): TurnContext {
+            return createMockTurnContext({
+                type: 'invoke',
+                name: 'fileConsent/invoke',
+                from: { id: fromId, name: 'Test User' },
+                replyToId: 'upload-card-1',
+                value: {
+                    type: 'fileUpload',
+                    action,
+                    context: { mjFileId: fileId },
+                    uploadInfo: {
+                        name: 'Actions.csv',
+                        uploadUrl: 'https://upload.example/session',
+                        contentUrl: 'https://contoso-my.sharepoint.com/Actions.csv',
+                        uniqueId: 'unique-1',
+                        fileType: 'csv',
+                    },
+                },
+            }) as unknown as TurnContext;
+        }
+
+        /** The card that shows the uploaded file in the chat. */
+        const fileInfoCard = {
+            contentType: 'application/vnd.microsoft.teams.card.file.info',
+            contentUrl: 'https://contoso-my.sharepoint.com/Actions.csv',
+            name: 'Actions.csv',
+            content: { uniqueId: 'unique-1', fileType: 'csv' },
+        };
+
+        /** Clicks the CSV button and returns the ID of the file on the upload card. */
+        async function clickCsv(adapter: TeamsAdapter): Promise<string> {
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+            return uploadCardFileId();
+        }
+
+        it('in a 1:1 chat, puts a button for each file type of the artifact on the reply card', async () => {
+            const { files } = await fileAdapter();
+
+            const fileTypes = await files.LoadArtifactFileTypes(chatMessage(true), 'art-1', sender);
+            const reply = await files.formatResponse({ success: true }, { Name: 'Sage', LogoURL: null }, 'Here is the data.', { ArtifactId: 'art-1', FileTypes: fileTypes });
+
+            const buttons = (reply.RichPayload.actions as Array<{ type: string; title: string; data?: Record<string, string> }>)
+                .filter((action) => action.type === 'Action.Submit');
+            expect(buttons).toEqual([
+                { type: 'Action.Submit', title: 'Excel file', data: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'excel' } },
+                { type: 'Action.Submit', title: 'CSV file', data: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'csv' } },
+                { type: 'Action.Submit', title: 'JSON file', data: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'json' } },
+            ]);
+            expect(mocks.sendActivity).not.toHaveBeenCalled();
+        });
+
+        it('in a channel, also puts a button for each file type on the reply card', async () => {
+            const { files } = await fileAdapter();
+
+            expect(await files.LoadArtifactFileTypes(chatMessage(false), 'art-1', sender)).toEqual(dataFileTypes);
+        });
+
+        it('on a file button, makes the file as the user who clicks and asks to upload it, with no other message', async () => {
+            const { adapter, build } = await fileAdapter();
+
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+
+            expect(build).toHaveBeenCalledWith('art-1', 'csv', sender);
+            expect(mocks.updateActivity).not.toHaveBeenCalled();
+            expect(mocks.sendActivity.mock.calls.map(([activity]) => (activity as { type: string }).type)).toEqual(['typing', 'message']);
+            expect(sentAttachments()).toEqual([expect.objectContaining({
+                contentType: 'application/vnd.microsoft.teams.card.file.consent',
+                name: 'Actions 2026-12-01.csv',
+                content: expect.objectContaining({ sizeInBytes: file.Data.length, description: '3 rows in CSV format.' }),
+            })]);
+        });
+
+        it('adds a counter to the name of a second file with the same name on the same day', async () => {
+            const { adapter } = await fileAdapter();
+
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+
+            const names = sentAttachments()
+                .filter((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent')
+                .map((a) => a.name);
+            expect(names).toEqual(['Actions 2026-12-01.csv', 'Actions 2026-12-01 (2).csv']);
+        });
+
+        it('makes the file after the turn of the click has ended', async () => {
+            // Bot Framework revokes a turn's context when the turn ends, before the new turn runs.
+            let newTurn: Promise<void> = Promise.resolve();
+            const botAdapter = {
+                continueConversationAsync: vi.fn((_botId: string, _reference: unknown, logic: (context: TurnContext) => Promise<void>) => {
+                    newTurn = Promise.resolve().then(() => {
+                        revoke();
+                        return logic(createMockTurnContext() as unknown as TurnContext);
+                    });
+                    return newTurn;
+                }),
+                createConversationAsync: vi.fn(),
+            };
+            const { adapter, build } = await fileAdapter({ BotAdapter: botAdapter });
+            const { proxy: clickContext, revoke } = Proxy.revocable(fileButtonClick('csv') as object, {});
+
+            await adapter.HandleFileOfferClick(clickContext as TurnContext);
+            await newTurn.catch(() => undefined);
+
+            expect(build).toHaveBeenCalledWith('art-1', 'csv', sender);
+            expect(sentAttachments().some((a) => a.contentType === 'application/vnd.microsoft.teams.card.file.consent')).toBe(true);
+        });
+
+        describe('a click in a channel', () => {
+            /** Alice's click on a file button of a reply in a channel thread. */
+            function aliceChannelClick(): TurnContext {
+                return createMockTurnContext({
+                    type: 'message',
+                    text: undefined,
+                    value: { action: 'mj:file_offer', mj_artifact: 'art-1', mj_file: 'csv' },
+                    localTimezone: 'America/Chicago',
+                    replyToId: 'reply-card-1',
+                    from: { id: '29:alice', name: 'Alice', email: 'alice@example.com' },
+                    recipient: { id: '28:ms-app-id-123', name: 'Query Builder' },
+                    conversation: { id: '19:general@thread.tacv2;messageid=root-1', conversationType: 'channel', tenantId: 'tenant-1' },
+                }) as unknown as TurnContext;
+            }
+
+            /** A bot adapter whose new turns run on a 1:1 chat context with its own send. */
+            function directMessageBotAdapter() {
+                const dmSend = vi.fn(async (activity: { attachments?: Array<{ contentType: string }> }) =>
+                    ({ id: activity.attachments?.length ? 'upload-card-1' : 'typing-1' }));
+                let newTurn: Promise<void> = Promise.resolve();
+                const continueConversationAsync = vi.fn((_botId: string, _reference: unknown, logic: (context: TurnContext) => Promise<void>) => {
+                    newTurn = logic({ ...createMockTurnContext(), sendActivity: dmSend } as unknown as TurnContext);
+                    return newTurn;
+                });
+                const botAdapter = { continueConversationAsync, createConversationAsync: vi.fn() } as unknown as TeamsAdapterOptions['BotAdapter'];
+                return { botAdapter, continueConversationAsync, dmSend, settled: () => newTurn };
+            }
+
+            it('makes the file as the user who clicks and sends the upload card to their 1:1 chat with the bot', async () => {
+                const store = new InMemoryReferenceStore();
+                await store.Save(aliceUser, aliceIncomingReference);
+                const dm = directMessageBotAdapter();
+                const { adapter, build } = await fileAdapter({ ReferenceStore: store, BotAdapter: dm.botAdapter }, null);
+
+                await adapter.HandleFileOfferClick(aliceChannelClick());
+                await dm.settled();
+
+                expect(dm.continueConversationAsync).toHaveBeenCalledWith('ms-app-id-123', aliceIncomingReference, expect.any(Function));
+                expect(build).toHaveBeenCalledWith('art-1', 'csv', expect.objectContaining({ ID: 'user-alice' }));
+                const dmAttachments = dm.dmSend.mock.calls.flatMap(([activity]) => activity.attachments ?? []);
+                expect(dmAttachments).toEqual([expect.objectContaining({ contentType: 'application/vnd.microsoft.teams.card.file.consent' })]);
+                expect(mocks.sendActivity).not.toHaveBeenCalled();
+            });
+
+            it('tells the user in the thread to open a 1:1 chat with the bot when it has no 1:1 chat with them', async () => {
+                const dm = directMessageBotAdapter();
+                const { adapter, build } = await fileAdapter({ ReferenceStore: new InMemoryReferenceStore(), BotAdapter: dm.botAdapter }, null);
+
+                await adapter.HandleFileOfferClick(aliceChannelClick());
+
+                expect(build).not.toHaveBeenCalled();
+                expect(dm.continueConversationAsync).not.toHaveBeenCalled();
+                expect(mocks.sendActivity).toHaveBeenCalledTimes(1);
+                const reply = String(mocks.sendActivity.mock.calls[0][0]);
+                expect(reply).toContain('Alice');
+                expect(reply).toContain('1:1 chat with Query Builder');
+            });
+
+            it('tells the user in the thread when their Teams account is not an MJ user', async () => {
+                const dm = directMessageBotAdapter();
+                const { adapter, build } = await fileAdapter({ ReferenceStore: new InMemoryReferenceStore(), BotAdapter: dm.botAdapter }, null);
+                const click = aliceChannelClick();
+                click.activity.from = { id: '29:mallory', name: 'Mallory', email: 'mallory@example.com' } as TurnContext['activity']['from'];
+
+                await adapter.HandleFileOfferClick(click);
+
+                expect(build).not.toHaveBeenCalled();
+                expect(String(mocks.sendActivity.mock.calls[0][0])).toContain('Mallory');
+                expect(String(mocks.sendActivity.mock.calls[0][0])).toContain('MemberJunction user');
+            });
+        });
+
+        it('makes no file when the user who clicks is not an MJ user', async () => {
+            const { adapter, build } = await fileAdapter(undefined, null);
+
+            await adapter.HandleFileOfferClick(fileButtonClick('csv'));
+
+            expect(build).not.toHaveBeenCalled();
+        });
+
+        it('on Allow, uploads the file and changes the upload card into the file card', async () => {
+            const upload = vi.fn(async () => new Response(null, { status: 201 }));
+            vi.stubGlobal('fetch', upload);
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
+
+            await adapter.HandleFileConsent(uploadClick('accept', fileId));
+
+            expect(upload).toHaveBeenCalledWith('https://upload.example/session', expect.objectContaining({
+                method: 'PUT',
+                headers: expect.objectContaining({ 'Content-Range': `bytes 0-${file.Data.length - 1}/${file.Data.length}` }),
+                body: file.Data,
+            }));
+            expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({ id: 'upload-card-1', attachments: [fileInfoCard] }));
+            expect(sentAttachments().some((a) => a.contentType === fileInfoCard.contentType)).toBe(false);
+        });
+
+        it('posts the file card and deletes the upload card when Teams does not change the upload card', async () => {
+            vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 201 })));
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
+            mocks.updateActivity.mockRejectedValueOnce(new Error('Bad request'));
+
+            await adapter.HandleFileConsent(uploadClick('accept', fileId));
+
+            expect(mocks.sendActivity).toHaveBeenCalledWith(expect.objectContaining({ attachments: [fileInfoCard] }));
+            expect(mocks.deleteActivity).toHaveBeenCalledWith('upload-card-1');
+        });
+
+        it('does not show an older file with the same name that OneDrive kept instead of the new file', async () => {
+            // OneDrive keeps the file it already has with the name, and answers with that file.
+            vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ createdDateTime: '2026-12-02T04:09:14Z' }), { status: 200 })));
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
+
+            await adapter.HandleFileConsent(uploadClick('accept', fileId));
+
+            expect(mocks.updateActivity).toHaveBeenCalledWith(expect.objectContaining({
+                id: 'upload-card-1',
+                text: expect.stringContaining('Your OneDrive already has a file named Actions.csv'),
+            }));
+            const shown = [...mocks.updateActivity.mock.calls, ...mocks.sendActivity.mock.calls].flatMap(([activity]) =>
+                ((activity as { attachments?: Array<{ contentType: string }> }).attachments ?? []));
+            expect(shown.some((a) => a.contentType === fileInfoCard.contentType)).toBe(false);
+        });
+
+        it('uploads nothing when someone other than the user who asked clicks Allow', async () => {
+            const upload = vi.fn(async () => new Response(null, { status: 201 }));
+            vi.stubGlobal('fetch', upload);
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
+
+            await adapter.HandleFileConsent(uploadClick('accept', fileId, 'user-teams-other'));
+
+            expect(upload).not.toHaveBeenCalled();
+        });
+
+        it('on Decline, deletes the upload card and forgets the file', async () => {
+            const upload = vi.fn(async () => new Response(null, { status: 201 }));
+            vi.stubGlobal('fetch', upload);
+            const { adapter } = await fileAdapter();
+            const fileId = await clickCsv(adapter);
+
+            await adapter.HandleFileConsent(uploadClick('decline', fileId));
+            await adapter.HandleFileConsent(uploadClick('accept', fileId));
+
+            expect(mocks.deleteActivity).toHaveBeenCalledWith('upload-card-1');
+            expect(upload).not.toHaveBeenCalled();
+        });
+    });
+
     describe('fetchThreadHistory', () => {
-        it('should return empty array (not yet implemented)', async () => {
+        it('should return empty array (history is loaded from MJ: Conversation Details)', async () => {
             const adapter = await createInitializedAdapter();
             const fetchHistory = (adapter as unknown as {
                 fetchThreadHistory(channelId: string, threadId: string): Promise<IncomingMessage[]>
@@ -558,17 +1132,154 @@ describe('TeamsAdapter', () => {
             const result = await fetchHistory('channel-1', 'thread-1');
             expect(result).toEqual([]);
         });
+
+        it('should opt into MJ: Conversation Details history and classify personal/groupChat as rolling conversations', async () => {
+            const adapter = await createInitializedAdapter();
+            const hooks = adapter as unknown as {
+                UsesMJConversationHistory(): boolean;
+                IsRollingConversation(msg: IncomingMessage): boolean;
+            };
+
+            expect(hooks.UsesMJConversationHistory()).toBe(true);
+            expect(hooks.IsRollingConversation(adapter.MapTeamsActivity(createMockTurnContext({
+                conversation: { id: 'dm-1', conversationType: 'personal' },
+            }) as never))).toBe(true);
+            expect(hooks.IsRollingConversation(adapter.MapTeamsActivity(createMockTurnContext({
+                conversation: { id: 'grp-1', conversationType: 'groupChat' },
+            }) as never))).toBe(true);
+            expect(hooks.IsRollingConversation(adapter.MapTeamsActivity(createMockTurnContext({
+                conversation: { id: 'ch-1;messageid=123', conversationType: 'channel' },
+            }) as never))).toBe(false);
+        });
     });
 
     describe('lookupUserEmail', () => {
-        it('should return null (Graph API not yet implemented)', async () => {
+        it('should resolve email via TeamsInfo.getMember on msteams channel and cache it', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'alice@example.com', userPrincipalName: 'alice@corp.onmicrosoft.com' });
             const adapter = await createInitializedAdapter();
+            const turnContext = createMockTurnContext({ channelId: 'msteams' });
+            const msg = adapter.MapTeamsActivity(turnContext as never);
             const lookup = (adapter as unknown as {
-                lookupUserEmail(userId: string): Promise<string | null>
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
             }).lookupUserEmail.bind(adapter);
 
-            const result = await lookup('user-teams-1');
+            const first = await lookup('user-teams-1', msg);
+            const second = await lookup('user-teams-1', msg);
+
+            expect(first).toBe('alice@example.com');
+            expect(second).toBe('alice@example.com');
+            expect(mocks.getMember).toHaveBeenCalledTimes(1);
+            expect(mocks.getMember).toHaveBeenCalledWith(turnContext, 'user-teams-1');
+        });
+
+        it('should fall back to userPrincipalName when member.email is absent', async () => {
+            mocks.getMember.mockResolvedValueOnce({ userPrincipalName: 'upn@example.com' });
+            const adapter = await createInitializedAdapter();
+            const turnContext = createMockTurnContext({ channelId: 'msteams' });
+            const msg = adapter.MapTeamsActivity(turnContext as never);
+            const lookup = (adapter as unknown as {
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+            }).lookupUserEmail.bind(adapter);
+
+            const result = await lookup('user-upn-1', msg);
+            expect(result).toBe('upn@example.com');
+        });
+
+        it('should return null without calling TeamsInfo.getMember on non-Teams channels or without turnContext', async () => {
+            const adapter = await createInitializedAdapter();
+            const lookup = (adapter as unknown as {
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+            }).lookupUserEmail.bind(adapter);
+
+            expect(await lookup('user-teams-1')).toBeNull();
+
+            const webchatCtx = createMockTurnContext({ channelId: 'webchat' });
+            const webchatMsg = adapter.MapTeamsActivity(webchatCtx as never);
+            expect(await lookup('user-teams-2', webchatMsg)).toBeNull();
+            expect(mocks.getMember).not.toHaveBeenCalled();
+        });
+
+        it('should return null when TeamsInfo.getMember throws', async () => {
+            mocks.getMember.mockRejectedValueOnce(new Error('Bot Framework roster error'));
+            const adapter = await createInitializedAdapter();
+            const turnContext = createMockTurnContext({ channelId: 'msteams' });
+            const msg = adapter.MapTeamsActivity(turnContext as never);
+            const lookup = (adapter as unknown as {
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+            }).lookupUserEmail.bind(adapter);
+
+            const result = await lookup('user-err-1', msg);
             expect(result).toBeNull();
+        });
+    });
+
+    describe('tenant check', () => {
+        /** A Teams DM from Mallory, whose tenant is not the bot's. Her activity claims Alice's email. */
+        function otherTenantTurn(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+            return createMockTurnContext({
+                from: { id: '29:mallory', name: 'Mallory', email: 'alice@example.com' },
+                channelData: { tenant: { id: 'tenant-other' } },
+                conversation: { id: 'a:dm-mallory', conversationType: 'personal', tenantId: 'tenant-other' },
+                ...overrides,
+            });
+        }
+
+        it('does not take the sender email from a Teams activity in another tenant', async () => {
+            const adapter = await createInitializedAdapter();
+
+            const msg = adapter.MapTeamsActivity(otherTenantTurn() as never);
+
+            expect(msg.SenderEmail).toBeUndefined();
+        });
+
+        it('does not take the sender email from a channel other than Teams', async () => {
+            const adapter = await createInitializedAdapter();
+
+            const msg = adapter.MapTeamsActivity(createMockTurnContext({
+                channelId: 'directline',
+                from: { id: 'dl-user', name: 'Mallory', email: 'alice@example.com' },
+            }) as never);
+
+            expect(msg.SenderEmail).toBeUndefined();
+        });
+
+        it('does not look up the email of a sender in another tenant', async () => {
+            const adapter = await createInitializedAdapter();
+            const msg = adapter.MapTeamsActivity(otherTenantTurn({ from: { id: '29:mallory', name: 'Mallory' } }) as never);
+            const lookup = (adapter as unknown as {
+                lookupUserEmail(userId: string, message?: IncomingMessage): Promise<string | null>
+            }).lookupUserEmail.bind(adapter);
+
+            const email = await lookup('29:mallory', msg);
+
+            expect(email).toBeNull();
+            expect(mocks.getMember).not.toHaveBeenCalled();
+        });
+
+        it('does not save the DM conversation of a sender in another tenant', async () => {
+            const store = new InMemoryReferenceStore();
+            const adapter = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+
+            await adapter.RememberConversation(otherTenantTurn() as unknown as TurnContext);
+
+            expect(await store.Load(aliceUser)).toBeNull();
+        });
+    });
+
+    describe('private messages', () => {
+        // Teams sends a private (targeted) message only when the app manifest sets
+        // `supportsTargetedMessages`, and it refuses every reply to one.
+        it('ignores a private message and sends nothing', async () => {
+            const adapter = await createInitializedAdapter();
+            const msg = adapter.MapTeamsActivity(createMockTurnContext({
+                text: '<at>/MJ Bot</at> query-builder list the actions',
+                recipient: { id: '28:ms-app-id-123', name: 'MJ Bot', isTargeted: true },
+                conversation: { id: '19:channel@thread.tacv2;messageid=1796062830041', conversationType: 'channel', tenantId: 'tenant-1' },
+            }) as never);
+
+            await adapter.HandleMessage(msg);
+
+            expect(mocks.sendActivity).not.toHaveBeenCalled();
         });
     });
 
@@ -593,6 +1304,267 @@ describe('TeamsAdapter', () => {
 
             expect(getBotId()).toBe('env-app-id');
             process.env.MICROSOFT_APP_ID = origEnv;
+        });
+    });
+
+    describe('direct messages', () => {
+        it('saves the DM reference for the MJ user whose Teams email matches the sender', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'Alice@Example.com', userPrincipalName: 'alice@example.com' });
+            mocks.getConversationReference.mockReturnValueOnce(aliceIncomingReference);
+            const store = new InMemoryReferenceStore();
+            const adapter = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+
+            await adapter.RememberConversation(aliceDirectMessageTurn());
+
+            expect(await store.Load(aliceUser)).toEqual({
+                channelId: 'msteams',
+                serviceUrl: 'https://smba.example.net/amer/',
+                conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1', isGroup: false, name: '' },
+                bot: { id: '28:ms-app-id-123', name: 'MJ' },
+                user: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
+            });
+        });
+
+        it('sends from a new adapter instance to the conversation an earlier instance saved', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'alice@example.com' });
+            mocks.getConversationReference.mockReturnValueOnce(aliceIncomingReference);
+            const store = new InMemoryReferenceStore();
+            const before = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+            await before.RememberConversation(aliceDirectMessageTurn());
+
+            const continueConversationAsync = vi.fn(
+                async (_appId: string, _ref: Partial<ConversationReference>, logic: (context: TurnContext) => Promise<void>) => {
+                    await logic({ sendActivity: mocks.sendActivity } as unknown as TurnContext);
+                }
+            );
+            const after = await createInitializedAdapter({}, undefined, {
+                ReferenceStore: store,
+                BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'],
+            });
+
+            const sent = await after.SendDirectMessage(aliceUser, '**Job failed:** Nightly sync');
+
+            expect(sent).toBe(true);
+            expect(continueConversationAsync).toHaveBeenCalledWith('ms-app-id-123', await store.Load(aliceUser), expect.any(Function));
+            const activity = mocks.sendActivity.mock.calls[0][0] as { attachments: Array<{ contentType: string; content: unknown }> };
+            expect(activity.attachments[0].contentType).toBe('application/vnd.microsoft.card.adaptive');
+            expect(JSON.stringify(activity.attachments[0].content)).toContain('Nightly sync');
+        });
+
+        it('removes the saved DM only when Teams says the user blocked or removed the app', async () => {
+            const store = new InMemoryReferenceStore();
+            await store.Save(aliceUser, aliceIncomingReference);
+            const unavailable = Object.assign(new Error('Service Unavailable'), { statusCode: 503 });
+            const blocked = Object.assign(new Error('Forbidden'), {
+                statusCode: 403,
+                response: { bodyAsText: '{"errorCode":209,"message":"{\\n  \\"subCode\\": \\"MessageWritesBlocked\\"\\n}"}' },
+            });
+            const continueConversationAsync = vi.fn().mockRejectedValueOnce(unavailable).mockRejectedValueOnce(blocked);
+            const adapter = await createInitializedAdapter({}, undefined, {
+                ReferenceStore: store,
+                BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'],
+            });
+
+            expect(await adapter.SendDirectMessage(aliceUser, 'Job failed')).toBe(false);
+            expect(await store.Load(aliceUser)).not.toBeNull();
+            expect(await adapter.SendDirectMessage(aliceUser, 'Job failed')).toBe(false);
+            expect(await store.Load(aliceUser)).toBeNull();
+        });
+
+        it('removes the saved DM when the user removes the app', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'alice@example.com' });
+            const store = new InMemoryReferenceStore();
+            await store.Save(aliceUser, aliceIncomingReference);
+            const adapter = await createInitializedAdapter({}, undefined, { ReferenceStore: store });
+            const removeTurn = aliceDirectMessageTurn();
+            Object.assign(removeTurn.activity, { type: 'installationUpdate', action: 'remove' });
+
+            await adapter.ForgetConversation(removeTurn);
+
+            expect(await store.Load(aliceUser)).toBeNull();
+        });
+
+        it('returns false and sends nothing when the user has no saved conversation', async () => {
+            const continueConversationAsync = vi.fn();
+            const adapter = await createInitializedAdapter({}, undefined, {
+                ReferenceStore: new InMemoryReferenceStore(),
+                BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'],
+            });
+
+            const sent = await adapter.SendDirectMessage(aliceUser, 'Job failed');
+
+            expect(sent).toBe(false);
+            expect(continueConversationAsync).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('channel threads', () => {
+        const alertChannelId = '19:alerts@thread.tacv2';
+        const newThreadId = `${alertChannelId};messageid=1700000000001`;
+
+        /** Stands in for CloudAdapter: Teams creates the thread and returns its conversation ID. */
+        function fakeBotAdapter(createResult?: Error) {
+            const createConversationAsync = vi.fn(
+                async (
+                    _appId: string,
+                    _channelId: string,
+                    _serviceUrl: string,
+                    _audience: string,
+                    _params: ConversationParameters,
+                    logic: (context: TurnContext) => Promise<void>
+                ) => {
+                    if (createResult) {
+                        throw createResult;
+                    }
+                    await logic({ activity: { conversation: { id: newThreadId } } } as unknown as TurnContext);
+                }
+            );
+            return { createConversationAsync, BotAdapter: { createConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'] };
+        }
+
+        /** The adapter's protected thread-context hook. */
+        function threadContextOf(adapter: TeamsAdapter) {
+            return (adapter as unknown as {
+                LoadThreadContext(message: IncomingMessage): Promise<Array<{ role: string; content: string }>>;
+            }).LoadThreadContext.bind(adapter);
+        }
+
+        it('starts a new thread in the channel and returns the IDs that replies in the thread carry', async () => {
+            const { createConversationAsync, BotAdapter } = fakeBotAdapter();
+            const adapter = await createInitializedAdapter({ MicrosoftAppTenantId: 'tenant-1' }, undefined, { BotAdapter });
+
+            const post = await adapter.StartChannelThread(alertChannelId, '**Job failed:** Nightly sync');
+
+            expect(post).toEqual({ ThreadID: newThreadId, MessageID: '1700000000001' });
+            const [appId, platform, serviceUrl, , params] = createConversationAsync.mock.calls[0];
+            expect(appId).toBe('ms-app-id-123');
+            expect(platform).toBe('msteams');
+            expect(serviceUrl).toBe('https://smba.trafficmanager.net/teams/');
+            expect(params).toMatchObject({
+                isGroup: true,
+                tenantId: 'tenant-1',
+                channelData: { channel: { id: alertChannelId }, tenant: { id: 'tenant-1' } },
+            });
+            const card = params.activity?.attachments?.[0];
+            expect(card?.contentType).toBe('application/vnd.microsoft.card.adaptive');
+            expect(JSON.stringify(card?.content)).toContain('Nightly sync');
+        });
+
+        it('uses the configured Teams service URL', async () => {
+            const { createConversationAsync, BotAdapter } = fakeBotAdapter();
+            const adapter = await createInitializedAdapter(
+                { MicrosoftAppTenantId: 'tenant-1', TeamsServiceUrl: 'https://smba.infra.gcc.teams.microsoft.com/teams' },
+                undefined,
+                { BotAdapter }
+            );
+
+            await adapter.StartChannelThread(alertChannelId, 'Job failed');
+
+            expect(createConversationAsync.mock.calls[0][2]).toBe('https://smba.infra.gcc.teams.microsoft.com/teams');
+        });
+
+        it('gives the agent the message that started a thread the bot posted', async () => {
+            const adapter = await createInitializedAdapter();
+            const conversationLookup = vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [{ ID: 'alert-convo-1', Description: '**Job failed:** Nightly sync' }],
+            });
+            const { RunView } = await import('@memberjunction/core');
+            vi.mocked(RunView).mockImplementation(() => ({ RunView: conversationLookup }) as ReturnType<typeof vi.fn>);
+            const reply = adapter.MapTeamsActivity(createMockTurnContext({
+                conversation: { id: newThreadId, conversationType: 'channel' },
+            }) as unknown as TurnContext);
+
+            const context = await threadContextOf(adapter)(reply);
+
+            expect(context).toEqual([{ role: 'assistant', content: '**Job failed:** Nightly sync' }]);
+            const [params, user] = conversationLookup.mock.calls[0] as [{ EntityName: string; ExtraFilter: string }, UserInfo];
+            expect(params.EntityName).toBe('MJ: Conversations');
+            expect(params.ExtraFilter).toContain(`ExternalID='${newThreadId}'`);
+            expect(params.ExtraFilter).toContain("UserID='fallback'");
+            expect(user.Email).toBe('bot@company.com');
+        });
+
+        it('gives no thread context in a DM', async () => {
+            const adapter = await createInitializedAdapter();
+            const conversationLookup = vi.fn();
+            const { RunView } = await import('@memberjunction/core');
+            vi.mocked(RunView).mockImplementation(() => ({ RunView: conversationLookup }) as ReturnType<typeof vi.fn>);
+
+            const context = await threadContextOf(adapter)(adapter.MapTeamsActivity(aliceDirectMessageTurn()));
+
+            expect(context).toEqual([]);
+            expect(conversationLookup).not.toHaveBeenCalled();
+        });
+
+        it('returns null when Teams refuses the post', async () => {
+            const { BotAdapter } = fakeBotAdapter(new Error('Forbidden: the bot is not installed in this team'));
+            const adapter = await createInitializedAdapter({ MicrosoftAppTenantId: 'tenant-1' }, undefined, { BotAdapter });
+
+            const post = await adapter.StartChannelThread(alertChannelId, 'Job failed');
+
+            expect(post).toBeNull();
+        });
+    });
+
+    describe('form submits', () => {
+        // Teams waits only a few seconds for the bot to answer a card button. The agent run that a
+        // form answer starts can take minutes, so it must not hold the webhook request.
+
+        /** A form answer from a channel thread. Teams puts no email in `from` there. */
+        function formSubmitTurn(): TurnContext {
+            return createMockTurnContext({
+                id: 'submit-1',
+                text: undefined,
+                value: { action: 'mj:form_submit', mj_agent: 'Default Agent', mj_form_decision: 'proceed' },
+                from: { id: '29:alice', name: 'Alice' },
+                conversation: { id: '19:channel@thread.tacv2;messageid=1', conversationType: 'channel', tenantId: 'tenant-1' },
+            }) as unknown as TurnContext;
+        }
+
+        /** A bot adapter that keeps each new turn, so the test decides when it runs. */
+        function botAdapterThatHoldsTurns() {
+            const turns: Array<(context: TurnContext) => Promise<void>> = [];
+            const continueConversationAsync = vi.fn(
+                async (_appId: string, _reference: Partial<ConversationReference>, logic: (context: TurnContext) => Promise<void>) => {
+                    turns.push(logic);
+                }
+            );
+            return { turns, continueConversationAsync, BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'] };
+        }
+
+        const replyTurn = { activity: { type: 'event', name: 'ContinueConversation' } } as unknown as TurnContext;
+
+        it('answers the submit before the agent runs, then runs the agent in a new turn on the same conversation', async () => {
+            const { turns, continueConversationAsync, BotAdapter } = botAdapterThatHoldsTurns();
+            const adapter = await createInitializedAdapter(undefined, undefined, { BotAdapter });
+            const handle = vi.spyOn(adapter, 'HandleMessage').mockResolvedValue(undefined);
+
+            await adapter.HandleFormSubmit(formSubmitTurn());
+
+            expect(handle).not.toHaveBeenCalled();
+            expect(continueConversationAsync).toHaveBeenCalledWith('ms-app-id-123', { conversation: { id: 'conv-1' } }, expect.any(Function));
+
+            await turns[0](replyTurn);
+
+            expect(handle).toHaveBeenCalledTimes(1);
+            const message = handle.mock.calls[0][0];
+            expect((message.RawEvent as Record<string, unknown>)['turnContext']).toBe(replyTurn);
+            expect(message.MentionedAgentNames).toEqual(['Default Agent']);
+        });
+
+        it('finds the sender email in the original turn, while the Teams activity can still be checked', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'alice@example.com' });
+            const { turns, BotAdapter } = botAdapterThatHoldsTurns();
+            const adapter = await createInitializedAdapter(undefined, undefined, { BotAdapter });
+            const handle = vi.spyOn(adapter, 'HandleMessage').mockResolvedValue(undefined);
+
+            await adapter.HandleFormSubmit(formSubmitTurn());
+            for (const turn of turns) {
+                await turn(replyTurn);
+            }
+
+            expect(handle.mock.calls[0][0].SenderEmail).toBe('alice@example.com');
         });
     });
 });

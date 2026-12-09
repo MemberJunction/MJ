@@ -55,6 +55,10 @@
     "./delete-options-input": {
       "types": "./dist/generic/DeleteOptionsInput.d.ts",
       "default": "./dist/generic/DeleteOptionsInput.js"
+    },
+    "./messaging-bot-operations": {
+      "types": "./dist/operations/MessagingBotOperations.d.ts",
+      "default": "./dist/operations/MessagingBotOperations.js"
     }
   },
   "scripts": {
@@ -208,7 +212,8 @@
     "y-protocols": "^1.0.6",
     "yjs": "^13.6.24",
     "zod": "^3.25.0",
-    "@memberjunction/theme-engine": "6.3.0-edge.3"
+    "@memberjunction/theme-engine": "6.3.0-edge.3",
+    "@memberjunction/teams-app-manifest": "6.3.0-edge.3"
   },
   "devDependencies": {
     "@memberjunction/conversations-runtime": "6.3.0-edge.3",

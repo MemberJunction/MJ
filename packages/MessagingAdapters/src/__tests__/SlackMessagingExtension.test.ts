@@ -1,11 +1,13 @@
 /**
  * Unit tests for SlackMessagingExtension.
  *
- * Tests extension initialization (HTTP mode and Socket Mode),
- * webhook handling, event processing, shutdown, and health checks.
+ * Tests extension start, the import of the All agents app, routes, Socket Mode apps,
+ * slash commands, event processing, shutdown, and health checks.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Application, Request, Response } from 'express';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import express, { Application } from 'express';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
 
 // ─── Mock Slack SDKs ─────────────────────────────────────────────────────────
 
@@ -51,12 +53,28 @@ vi.mock('@memberjunction/generic-database-provider', () => {
     class MockUserCache {
         _users = users;
         get Users() { return this._users; }
+        GetSystemUser() { return this._users[0]; }
         static get Instance(): MockUserCache {
             if (!store.instance) store.instance = new MockUserCache();
             return store.instance;
         }
     }
     return { UserCache: MockUserCache };
+});
+
+vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-engine-base')>();
+    const mockInstance = {
+        Config: vi.fn().mockResolvedValue(undefined),
+        Agents: [{ ID: 'agent-guid-123', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null }],
+        AgentPermissions: [],
+    };
+    return {
+        ...orig,
+        AIEngineBase: {
+            get Instance() { return mockInstance; },
+        },
+    };
 });
 
 vi.mock('@memberjunction/ai-agents', () => ({
@@ -68,6 +86,7 @@ vi.mock('@memberjunction/ai-agents', () => ({
 // Mock signature verification
 vi.mock('../slack/slack-routes.js', () => ({
     VerifySlackSignature: vi.fn().mockReturnValue(true),
+    IsWellFormedSlackRequest: vi.fn().mockReturnValue(false),
     get verifySlackSignature() { return this.VerifySlackSignature; }
 }));
 
@@ -81,20 +100,35 @@ vi.mock('../slack/slack-interactivity.js', () => ({
 // ─── Import after mocks ─────────────────────────────────────────────────────
 
 import { SlackMessagingExtension } from '../slack/SlackMessagingExtension.js';
-import { VerifySlackSignature } from '../slack/slack-routes.js';
-import { ServerExtensionConfig } from '@memberjunction/server-extensions-core';
+import { ProcessSlackEvent, type SlackAppEntry, type SlackAppHost, type SlackAppSources, type SlackSlashReply } from '../slack/SlackAppHost.js';
+import { ServerExtensionConfig, ServerExtensionInitContext } from '@memberjunction/server-extensions-core';
+import type { FetchFunction } from '@memberjunction/core-entities';
+import type { UserInfo } from '@memberjunction/core';
+import { SlackAdapter } from '../slack/SlackAdapter.js';
+import { FakeSlackAppSources, SLACK_SAGE_ID, SlackSageRecord } from './fakes/slack-app-fakes.js';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
 
-function createMockApp(): Application & { _useHandlers: { path: string; handler: Function }[] } {
-    const useHandlers: { path: string; handler: Function }[] = [];
-    return {
-        post: vi.fn(),
-        use: vi.fn((path: string, handler: Function) => {
-            useHandlers.push({ path, handler });
-        }),
-        _useHandlers: useHandlers,
-    } as unknown as Application & { _useHandlers: { path: string; handler: Function }[] };
+/** The extension with in-memory app records and a fake Slack Web API. */
+class TestSlackExtension extends SlackMessagingExtension {
+    constructor(private readonly sources: FakeSlackAppSources, fetchFn?: FetchFunction) {
+        super();
+        if (fetchFn) {
+            this.SlackFetch = fetchFn;
+        }
+    }
+
+    protected override async CreateSlackAppSources(_contextUser: UserInfo): Promise<SlackAppSources> {
+        return this.sources;
+    }
+
+    public get Host(): SlackAppHost {
+        return (this as unknown as { host: SlackAppHost }).host;
+    }
+}
+
+function createMockApp(): Application {
+    return { post: vi.fn(), use: vi.fn() } as unknown as Application;
 }
 
 function createConfig(overrides: Record<string, unknown> = {}): ServerExtensionConfig {
@@ -105,326 +139,242 @@ function createConfig(overrides: Record<string, unknown> = {}): ServerExtensionC
         Settings: {
             DefaultAgentName: 'Sage',
             ContextUserEmail: 'bot@company.com',
-            BotToken: 'xoxb-test-token',
-            SigningSecret: 'test-signing-secret',
-            ConnectionMode: 'http',
             ...overrides,
         }
     } as ServerExtensionConfig;
 }
 
+/** The context MJServer passes to `OnAllExtensionsMounted`. */
+function createMountedContext(app: Application, config: ServerExtensionConfig, publicUrl: string): ServerExtensionInitContext {
+    return { app, config, publicUrl, apiRootPath: '', services: {} as ServerExtensionInitContext['services'], phase: 'post-auth' };
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 describe('SlackMessagingExtension', () => {
-    let extension: SlackMessagingExtension;
+    let server: Server | null = null;
 
     beforeEach(async () => {
         socketMocks.start.mockReset().mockResolvedValue(undefined);
         socketMocks.disconnect.mockReset().mockResolvedValue(undefined);
         socketMocks.on.mockReset();
-        vi.mocked(VerifySlackSignature).mockReset().mockReturnValue(true);
         const { HandleSlackInteraction } = await import('../slack/slack-interactivity.js');
         vi.mocked(HandleSlackInteraction).mockReset().mockResolvedValue(undefined);
 
         const { RunView } = await import('@memberjunction/core');
-        vi.mocked(RunView).mockImplementation(() => {
-            const callCount = { n: 0 };
-            return {
-                RunView: vi.fn().mockImplementation(() => {
-                    callCount.n++;
-                    if (callCount.n === 1) {
-                        return { Success: true, Results: [{ ID: 'agent-guid-123', Name: 'Default Agent' }] };
-                    }
-                    return { Success: true, Results: [{ ID: 'agent-guid-123', Name: 'Default Agent' }] };
-                })
-            } as ReturnType<typeof vi.fn>;
-        });
-
-        extension = new SlackMessagingExtension();
+        vi.mocked(RunView).mockImplementation(() => ({
+            RunView: vi.fn().mockResolvedValue({ Success: true, Results: [{ ID: 'agent-guid-123', Name: 'Default Agent' }] })
+        }) as ReturnType<typeof vi.fn>);
     });
 
-    describe('Initialize — HTTP mode', () => {
-        it('should initialize successfully in HTTP mode', async () => {
-            const app = createMockApp();
-            const config = createConfig();
+    afterEach(async () => {
+        vi.unstubAllEnvs();
+        await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
+        server = null;
+    });
 
-            const result = await extension.Initialize(app, config);
+    /** Starts the extension on a real Express app and returns its base URL. */
+    async function listen(extension: SlackMessagingExtension, config = createConfig()): Promise<string> {
+        const app = express();
+        await extension.Initialize(app, config);
+        server = await new Promise<Server>((resolve) => {
+            const listening = app.listen(0, () => resolve(listening));
+        });
+        return `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhook/slack`;
+    }
+
+    describe('Initialize', () => {
+        it('registers the All agents routes, the agent app routes and the icon route', async () => {
+            const app = createMockApp();
+            const result = await new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage()).Initialize(app, createConfig());
 
             expect(result.Success).toBe(true);
-            expect(result.Message).toContain('Slack extension loaded (HTTP mode)');
-            expect(result.RegisteredRoutes).toEqual(['POST /webhook/slack', 'POST /webhook/slack/interact', 'POST /webhook/slack/slash']);
-        });
-
-        it('should mount router on the configured root path', async () => {
-            const app = createMockApp();
-            const config = createConfig();
-
-            await extension.Initialize(app, config);
-
+            expect(result.RegisteredRoutes).toEqual([
+                'POST /webhook/slack',
+                'POST /webhook/slack/interact',
+                'POST /webhook/slack/slash',
+                'POST /webhook/slack/apps/:path',
+                'POST /webhook/slack/apps/:path/interact',
+                'GET /webhook/slack/agent-icons/:agentID.png',
+            ]);
             expect(app.use).toHaveBeenCalledWith('/webhook/slack', expect.anything());
+            expect(app.use).toHaveBeenCalledWith('/webhook/slack/agent-icons', expect.anything());
         });
 
-        it('should default to HTTP mode when ConnectionMode not set', async () => {
-            const app = createMockApp();
-            const config = createConfig({ ConnectionMode: undefined });
+        it('starts when there are no Slack apps, and both routes return 404', async () => {
+            vi.stubEnv('SLACK_BOT_TOKEN', '');
+            vi.stubEnv('SLACK_SIGNING_SECRET', '');
+            const extension = new TestSlackExtension(new FakeSlackAppSources());
+            const url = await listen(extension);
 
-            const result = await extension.Initialize(app, config);
+            const main = await fetch(url, { method: 'POST', body: '{"type":"event_callback"}', headers: { 'content-type': 'application/json' } });
+            const agent = await fetch(`${url}/apps/sage`, { method: 'POST', body: '{"type":"event_callback"}', headers: { 'content-type': 'application/json' } });
+
+            expect(main.status).toBe(404);
+            expect(agent.status).toBe(404);
+            expect((await extension.HealthCheck()).Healthy).toBe(true);
+        });
+
+        it('the mounted routes answer 404 after Shutdown', async () => {
+            const { VerifySlackSignature } = await import('../slack/slack-routes.js');
+            vi.mocked(VerifySlackSignature).mockReturnValue(true);
+            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            const url = await listen(extension);
+            const send = (path: string) => fetch(url + path, { method: 'POST', body: '{"type":"event_callback"}', headers: { 'content-type': 'application/json' } });
+            expect((await send('')).status).toBe(200);
+
+            await extension.Shutdown();
+
+            expect((await send('')).status).toBe(404);
+            expect((await send('/apps/sage')).status).toBe(404);
+        });
+
+        it('does not skip when BotToken and SigningSecret are missing', async () => {
+            vi.stubEnv('SLACK_BOT_TOKEN', '');
+            vi.stubEnv('SLACK_SIGNING_SECRET', '');
+            const result = await new TestSlackExtension(new FakeSlackAppSources()).Initialize(createMockApp(), createConfig());
 
             expect(result.Success).toBe(true);
-            expect(result.Message).toContain('HTTP mode');
+            expect(result.Skipped).toBeUndefined();
         });
 
-        it('should return failure when adapter initialization fails', async () => {
-            const { RunView } = await import('@memberjunction/core');
-            vi.mocked(RunView).mockImplementation(() => ({
-                RunView: vi.fn().mockResolvedValue({ Success: false, Results: [] })
-            }) as ReturnType<typeof vi.fn>);
-
-            const app = createMockApp();
-            const config = createConfig();
-
-            const result = await extension.Initialize(app, config);
-
-            expect(result.Success).toBe(false);
-            expect(result.Message).toContain('Failed to initialize Slack extension');
-        });
-    });
-
-    describe('Initialize — Socket Mode', () => {
-        it('should initialize successfully in Socket Mode', async () => {
-            const app = createMockApp();
-            const config = createConfig({ ConnectionMode: 'socket', AppToken: 'xapp-test-token' });
-
-            const result = await extension.Initialize(app, config);
-
-            expect(result.Success).toBe(true);
-            expect(result.Message).toContain('Socket Mode');
-            expect(result.RegisteredRoutes).toEqual(['WebSocket (Socket Mode)']);
-        });
-
-        it('should register message and app_mention event listeners', async () => {
-            const app = createMockApp();
-            const config = createConfig({ ConnectionMode: 'socket', AppToken: 'xapp-test-token' });
-
-            await extension.Initialize(app, config);
-
-            const eventNames = socketMocks.on.mock.calls.map((call: string[]) => call[0]);
-            expect(eventNames).toContain('message');
-            expect(eventNames).toContain('app_mention');
-        });
-
-        it('registers interactivity listeners so buttons and modals work in Socket Mode', async () => {
-            // Without these, every interactive element the block builder renders was inert: the
-            // click produced an event nothing listened for, so a human-in-the-loop agent asking a
-            // question via a form could not be answered at all.
-            const app = createMockApp();
-            const config = createConfig({ ConnectionMode: 'socket', AppToken: 'xapp-test-token' });
-
-            await extension.Initialize(app, config);
-
-            const eventNames = socketMocks.on.mock.calls.map((call: string[]) => call[0]);
-            expect(eventNames).toContain('interactive');
-            // Only that one. For an events_api envelope the SDK emits the INNER event type; for
-            // every other envelope it emits the envelope type, and Slack labels all block actions
-            // and view submissions 'interactive'. Subscribing to those names never fired, and a
-            // view submission that DID double-fire would run the agent twice.
-            expect(eventNames).not.toContain('block_actions');
-            expect(eventNames).not.toContain('view_submission');
-        });
-
-        it('routes a Socket Mode interaction payload to the interaction handler', async () => {
-            const { HandleSlackInteraction } = await import('../slack/slack-interactivity.js');
-            const app = createMockApp();
-            const config = createConfig({ ConnectionMode: 'socket', AppToken: 'xapp-test-token' });
-            await extension.Initialize(app, config);
-
-            const call = socketMocks.on.mock.calls.find((c: unknown[]) => c[0] === 'interactive');
-            expect(call).toBeDefined();
-            const handler = call![1] as (arg: { body: unknown; ack: () => Promise<void> }) => Promise<void>;
-
-            const ack = vi.fn().mockResolvedValue(undefined);
-            // Socket Mode delivers the payload as an OBJECT; the handler's contract is a string.
-            const payload = { type: 'block_actions', actions: [{ action_id: 'mj:form_modal:open' }] };
-            await handler({ body: { payload }, ack });
-
-            expect(ack).toHaveBeenCalled();
-            expect(vi.mocked(HandleSlackInteraction)).toHaveBeenCalled();
-            const raw = vi.mocked(HandleSlackInteraction).mock.calls[0][0];
-            expect(typeof raw).toBe('string');
-            expect(JSON.parse(raw as string).actions[0].action_id).toBe('mj:form_modal:open');
-        });
-
-        it('should call start on SocketModeClient', async () => {
-            const app = createMockApp();
-            const config = createConfig({ ConnectionMode: 'socket', AppToken: 'xapp-test-token' });
-
-            await extension.Initialize(app, config);
-
-            expect(socketMocks.start).toHaveBeenCalled();
-        });
-
-        it('should fail when AppToken is missing for Socket Mode', async () => {
-            const app = createMockApp();
-            const config = createConfig({ ConnectionMode: 'socket', AppToken: undefined });
-
-            const result = await extension.Initialize(app, config);
-
-            expect(result.Success).toBe(false);
-            expect(result.Message).toContain('AppToken');
-        });
-    });
-
-    describe('Initialize — silent skip when not configured', () => {
-        it('should skip (not fail) when ContextUserEmail is the placeholder default', async () => {
-            const app = createMockApp();
-            const config = createConfig({ ContextUserEmail: 'your-service-account@company.com' });
-
-            const result = await extension.Initialize(app, config);
+        it('skips (not fails) when ContextUserEmail is the placeholder default', async () => {
+            const result = await new TestSlackExtension(new FakeSlackAppSources()).Initialize(createMockApp(), createConfig({ ContextUserEmail: 'your-service-account@company.com' }));
 
             expect(result.Success).toBe(false);
             expect(result.Skipped).toBe(true);
             expect(result.Message).toContain('ContextUserEmail');
         });
 
-        it('should skip when BotToken is missing in HTTP mode', async () => {
-            const app = createMockApp();
-            const config = createConfig({ BotToken: undefined });
+        it('imports the All agents app from the settings once and runs it', async () => {
+            const sources = new FakeSlackAppSources();
+            sources.SaveImportedMainApp.mockImplementationOnce(async (imported) => {
+                sources.WithMainAndSage();
+                sources.Records = [sources.Records[0]];
+                expect(imported).toEqual({ AppID: 'A0IMPORT', BotToken: 'xoxb-env', SigningSecret: 'env-signing', AppToken: null, SocketMode: false });
+            });
+            const fetchFn: FetchFunction = vi.fn(async (url: string) => ({
+                json: async () => (url.includes('auth.test') ? { ok: true, bot_id: 'B1', team: 'T' } : { ok: true, bot: { app_id: 'A0IMPORT' } }),
+            }));
+            const extension = new TestSlackExtension(sources, fetchFn);
 
-            const result = await extension.Initialize(app, config);
+            await extension.Initialize(createMockApp(), createConfig({ BotToken: 'xoxb-env', SigningSecret: 'env-signing' }));
 
-            expect(result.Skipped).toBe(true);
-            expect(result.Message).toContain('BotToken');
-        });
-
-        it('should skip when SigningSecret is missing in HTTP mode', async () => {
-            const app = createMockApp();
-            const config = createConfig({ SigningSecret: undefined });
-
-            const result = await extension.Initialize(app, config);
-
-            expect(result.Skipped).toBe(true);
-            expect(result.Message).toContain('SigningSecret');
-        });
-
-        it('should skip Socket Mode when AppToken is missing', async () => {
-            const app = createMockApp();
-            const config = createConfig({ ConnectionMode: 'socket', AppToken: undefined });
-
-            const result = await extension.Initialize(app, config);
-
-            expect(result.Skipped).toBe(true);
+            expect(sources.SaveImportedMainApp).toHaveBeenCalledTimes(1);
+            expect(extension.Host.MainApp).not.toBeNull();
         });
     });
 
-    describe('handleWebhook', () => {
-        async function getWebhookHandler(ext: SlackMessagingExtension): (req: Request, res: Response) => Promise<void> {
+    describe('agent icons', () => {
+        it('uses the icon route when the public URL is https', async () => {
+            const useRoute = vi.spyOn(SlackAdapter.prototype, 'UseAgentIconRoute').mockResolvedValue(undefined);
             const app = createMockApp();
-            await ext.Initialize(app, createConfig());
+            const config = createConfig();
+            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            await extension.Initialize(app, config);
 
-            // The router is passed to app.use — we need to extract the POST handler
-            // The extension uses Router().post('/', handler), then app.use(rootPath, router)
-            // We access the internal handleWebhook method via the extension
-            return (ext as unknown as { handleWebhook: (req: Request, res: Response) => Promise<void> }).handleWebhook.bind(ext);
+            await extension.OnAllExtensionsMounted(createMountedContext(app, config, 'https://mj.example.org'));
+
+            expect(useRoute).toHaveBeenCalledTimes(1);
+            expect(useRoute).toHaveBeenCalledWith('https://mj.example.org/webhook/slack/agent-icons');
+            expect(useRoute.mock.contexts[0]).toBe(extension.Host.MainApp?.Adapter);
+            useRoute.mockRestore();
+        });
+
+        it('sends no route URL when the public URL is not https', async () => {
+            const useRoute = vi.spyOn(SlackAdapter.prototype, 'UseAgentIconRoute').mockResolvedValue(undefined);
+            const app = createMockApp();
+            const config = createConfig();
+            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            await extension.Initialize(app, config);
+
+            await extension.OnAllExtensionsMounted(createMountedContext(app, config, 'http://localhost:4001'));
+
+            expect(useRoute).toHaveBeenCalledWith(null);
+            useRoute.mockRestore();
+        });
+    });
+
+    describe('Socket Mode apps', () => {
+        function socketSources(): FakeSlackAppSources {
+            const sources = new FakeSlackAppSources().WithMainAndSage();
+            sources.Records[1] = SlackSageRecord({ AppSettingsObject: { SocketMode: true } });
+            sources.Logins.Set(SLACK_SAGE_ID, { BotToken: 'xoxb-sage', SigningSecret: 'sage-secret', AppToken: 'xapp-sage' });
+            return sources;
         }
 
-        it('should respond to url_verification challenge', async () => {
-            const handler = await getWebhookHandler(extension);
+        it('registers the message, app_mention and interactive listeners only', async () => {
+            await new TestSlackExtension(socketSources()).Initialize(createMockApp(), createConfig());
 
-            const req = {
-                body: { type: 'url_verification', challenge: 'test-challenge-token' },
-                headers: {},
-            } as unknown as Request;
-            const res = {
-                json: vi.fn(),
-                status: vi.fn().mockReturnThis(),
-                send: vi.fn(),
-            } as unknown as Response;
-
-            await handler(req, res);
-
-            expect(res.json).toHaveBeenCalledWith({ challenge: 'test-challenge-token' });
+            const eventNames = socketMocks.on.mock.calls.map((call: string[]) => call[0]);
+            expect(eventNames.sort()).toEqual(['app_mention', 'interactive', 'message']);
+            expect(socketMocks.start).toHaveBeenCalledTimes(1);
         });
 
-        it('should return 401 when signature verification fails', async () => {
-            vi.mocked(VerifySlackSignature).mockReturnValueOnce(false);
-            const handler = await getWebhookHandler(extension);
+        it('routes a Socket Mode interaction payload to the interaction handler', async () => {
+            const { HandleSlackInteraction } = await import('../slack/slack-interactivity.js');
+            await new TestSlackExtension(socketSources()).Initialize(createMockApp(), createConfig());
 
-            const req = {
-                body: { type: 'event_callback' },
-                headers: {},
-            } as unknown as Request;
-            const res = {
-                status: vi.fn().mockReturnThis(),
-                send: vi.fn(),
-                json: vi.fn(),
-            } as unknown as Response;
+            const call = socketMocks.on.mock.calls.find((c: unknown[]) => c[0] === 'interactive');
+            const handler = call![1] as (arg: { body: unknown; ack: () => Promise<void> }) => Promise<void>;
+            const ack = vi.fn().mockResolvedValue(undefined);
+            // Socket Mode delivers the payload as an OBJECT; the handler's contract is a string.
+            const payload = { type: 'block_actions', actions: [{ action_id: 'mj:form_modal:open' }] };
+            await handler({ body: { payload }, ack });
 
-            await handler(req, res);
-
-            expect(res.status).toHaveBeenCalledWith(401);
-            expect(res.send).toHaveBeenCalledWith('Invalid signature');
+            expect(ack).toHaveBeenCalled();
+            const raw = vi.mocked(HandleSlackInteraction).mock.calls[0][0];
+            expect(JSON.parse(raw as string).actions[0].action_id).toBe('mj:form_modal:open');
         });
 
-        it('should acknowledge with 200 for valid event payloads', async () => {
-            const handler = await getWebhookHandler(extension);
+        it('disconnects the Socket Mode clients at shutdown', async () => {
+            const extension = new TestSlackExtension(socketSources());
+            await extension.Initialize(createMockApp(), createConfig());
 
-            const req = {
-                body: {
-                    type: 'event_callback',
-                    event: { type: 'message', text: 'hello', user: 'U1', channel: 'D1', channel_type: 'im', ts: '123.456' }
-                },
-                headers: {},
-            } as unknown as Request;
-            const res = {
-                status: vi.fn().mockReturnThis(),
-                send: vi.fn(),
-                json: vi.fn(),
-            } as unknown as Response;
+            await extension.Shutdown();
 
-            await handler(req, res);
-
-            expect(res.status).toHaveBeenCalledWith(200);
-            expect(res.send).toHaveBeenCalled();
-        });
-
-        it('should skip signature verification when signing secret is empty', async () => {
-            const ext = new SlackMessagingExtension();
-            const app = createMockApp();
-            await ext.Initialize(app, createConfig({ SigningSecret: '' }));
-
-            const handler = (ext as unknown as { handleWebhook: (req: Request, res: Response) => Promise<void> }).handleWebhook.bind(ext);
-
-            const req = {
-                body: { type: 'url_verification', challenge: 'test' },
-                headers: {},
-            } as unknown as Request;
-            const res = {
-                json: vi.fn(),
-                status: vi.fn().mockReturnThis(),
-                send: vi.fn(),
-            } as unknown as Response;
-
-            await handler(req, res);
-
-            expect(VerifySlackSignature).not.toHaveBeenCalled();
-            expect(res.json).toHaveBeenCalledWith({ challenge: 'test' });
+            expect(socketMocks.disconnect).toHaveBeenCalled();
+            expect((await extension.HealthCheck()).Healthy).toBe(false);
         });
     });
 
-    describe('request values in log lines', () => {
+    describe('slash command replies', () => {
+        async function mainApp(settings: Record<string, unknown> = {}): Promise<{ extension: TestSlackExtension; entry: SlackAppEntry }> {
+            const extension = new TestSlackExtension(new FakeSlackAppSources().WithMainAndSage());
+            await extension.Initialize(createMockApp(), createConfig(settings));
+            return { extension, entry: extension.Host.MainApp! };
+        }
+
+        type SlashHandler = (entry: SlackAppEntry, fields: Record<string, string>, reply: (message: SlackSlashReply) => Promise<void>) => Promise<void>;
+
+        function slashHandler(extension: SlackMessagingExtension): SlashHandler {
+            return (extension as unknown as { handleSlashCommand: SlashHandler }).handleSlashCommand.bind(extension);
+        }
+
+        it('never names an agent before the sender is checked', async () => {
+            const { extension, entry } = await mainApp({ SlashCommands: { '/audit': 'Secret Audit' } });
+            const handleMessage = vi.spyOn(entry.Adapter, 'HandleMessage').mockResolvedValue(undefined);
+            const postMessage = entry.InteractClient.chat.postMessage as unknown as ReturnType<typeof vi.fn>;
+            const replies: string[] = [];
+            const reply = vi.fn(async (message: SlackSlashReply) => { replies.push(message.text); });
+
+            for (const command of ['/audit', '/nope']) {
+                await slashHandler(extension)(entry, { command, text: 'hi', user_id: 'U1', user_name: 'bob', channel_id: 'C1' }, reply);
+            }
+            await vi.waitFor(() => expect(handleMessage).toHaveBeenCalled());
+
+            expect(replies).toHaveLength(2);
+            expect(replies.join('\n')).not.toMatch(/secret|audit/i);
+            expect(JSON.stringify(postMessage.mock.calls)).not.toMatch(/secret/i);
+        });
+
         it('logs a slash command whose text holds CR/LF as one line', async () => {
             const { LogStatus } = await import('@memberjunction/core');
+            const { extension, entry } = await mainApp();
             vi.mocked(LogStatus).mockClear();
-            const app = createMockApp();
-            await extension.Initialize(app, createConfig());
-            const handler = (extension as unknown as { handleSlashCommand: (req: Request, res: Response) => Promise<void> })
-                .handleSlashCommand.bind(extension);
-            const req = {
-                body: { command: '/unknown', text: 'hi\r\n[ERROR] forged', user_id: 'U1', user_name: 'bob', channel_id: 'C1' },
-            } as unknown as Request;
-            const res = { json: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn() } as unknown as Response;
+            const fields = { command: '/unknown', text: 'hi\r\n[ERROR] forged', user_id: 'U1', user_name: 'bob', channel_id: 'C1' };
 
-            await handler(req, res);
+            await slashHandler(extension)(entry, fields, vi.fn(async () => undefined));
 
             const lines = vi.mocked(LogStatus).mock.calls.map((c) => String(c[0]));
             expect(lines.some((l) => l.startsWith('Slack slash command:'))).toBe(true);
@@ -432,188 +382,79 @@ describe('SlackMessagingExtension', () => {
         });
     });
 
-    describe('processSlackEvent', () => {
-        async function getProcessEvent(ext: SlackMessagingExtension): (event: Record<string, unknown> | undefined) => Promise<void> {
-            const app = createMockApp();
-            await ext.Initialize(app, createConfig());
-            return (ext as unknown as { processSlackEvent: (event: Record<string, unknown> | undefined) => Promise<void> }).processSlackEvent.bind(ext);
+    describe('ProcessSlackEvent', () => {
+        function adapter(): SlackAdapter {
+            const value = new SlackAdapter({ DefaultAgentName: 'Sage', ContextUserEmail: 'bot@company.com', BotToken: 'xoxb' });
+            vi.spyOn(value, 'HandleMessage').mockResolvedValue(undefined);
+            return value;
         }
 
-        it('should process message events', async () => {
-            const processEvent = await getProcessEvent(extension);
-
-            // Should not throw for a valid message event
-            await expect(processEvent({
-                type: 'message',
-                text: 'hello',
-                user: 'U_SENDER',
-                channel: 'D_DM',
-                channel_type: 'im',
-                ts: '1234567890.123456'
-            })).resolves.not.toThrow();
+        it('sends message and app_mention events to the adapter', async () => {
+            const target = adapter();
+            await ProcessSlackEvent(target, { type: 'message', text: 'hello', user: 'U1', channel: 'D1', channel_type: 'im', ts: '1.1' });
+            await ProcessSlackEvent(target, { type: 'app_mention', text: '<@UBOTID> hello', user: 'U1', channel: 'C1', ts: '1.2' });
+            expect(target.HandleMessage).toHaveBeenCalledTimes(2);
         });
 
-        it('should process app_mention events', async () => {
-            const processEvent = await getProcessEvent(extension);
-
-            await expect(processEvent({
-                type: 'app_mention',
-                text: '<@UBOTID> hello',
-                user: 'U_SENDER',
-                channel: 'C_CHANNEL',
-                ts: '1234567890.123456'
-            })).resolves.not.toThrow();
-        });
-
-        it('should ignore non-message/non-mention event types', async () => {
+        it('ignores other event types, bot messages and edits', async () => {
             const { LogStatus } = await import('@memberjunction/core');
-            const processEvent = await getProcessEvent(extension);
+            const target = adapter();
+            await ProcessSlackEvent(target, { type: 'reaction_added', user: 'U1', channel: 'C1' });
+            await ProcessSlackEvent(target, { type: 'message', text: 'bot', bot_id: 'B123', channel: 'C1', ts: '1.3' });
+            await ProcessSlackEvent(target, { type: 'message', subtype: 'message_changed', user: 'U1', channel: 'C1', ts: '1.4' });
+            await ProcessSlackEvent(target, undefined);
 
-            await processEvent({ type: 'reaction_added', user: 'U1', channel: 'C1' });
-
-            expect(vi.mocked(LogStatus)).toHaveBeenCalledWith(
-                expect.stringContaining("ignoring event type 'reaction_added'")
-            );
-        });
-
-        it('should skip events with bot_id', async () => {
-            const { LogStatus } = await import('@memberjunction/core');
-            const processEvent = await getProcessEvent(extension);
-
-            await processEvent({
-                type: 'message',
-                text: 'bot message',
-                bot_id: 'B123',
-                channel: 'C1',
-                ts: '123.456'
-            });
-
-            expect(vi.mocked(LogStatus)).toHaveBeenCalledWith(
-                expect.stringContaining('skipping bot/subtype message')
-            );
-        });
-
-        it('should skip events with subtype', async () => {
-            const { LogStatus } = await import('@memberjunction/core');
-            const processEvent = await getProcessEvent(extension);
-
-            await processEvent({
-                type: 'message',
-                subtype: 'message_changed',
-                text: 'edited',
-                user: 'U1',
-                channel: 'C1',
-                ts: '123.456'
-            });
-
-            expect(vi.mocked(LogStatus)).toHaveBeenCalledWith(
-                expect.stringContaining('skipping bot/subtype message')
-            );
-        });
-
-        it('should handle undefined event gracefully', async () => {
-            const { LogStatus } = await import('@memberjunction/core');
-            const processEvent = await getProcessEvent(extension);
-
-            await processEvent(undefined);
-
-            expect(vi.mocked(LogStatus)).toHaveBeenCalledWith(
-                expect.stringContaining('no event in payload')
-            );
-        });
-
-        it('should log error when adapter throws', async () => {
-            const { LogError } = await import('@memberjunction/core');
-            const processEvent = await getProcessEvent(extension);
-
-            // Send an event that will cause adapter.MapSlackEvent to process,
-            // and the agent runner will handle it. Since our mock is set up,
-            // this should succeed without error. We test error handling by
-            // checking that errors in event processing are caught.
-            await processEvent({
-                type: 'message',
-                text: 'hello',
-                user: 'U1',
-                channel: 'C1',
-                channel_type: 'im',
-                ts: '123.456'
-            });
-
-            // The call should complete without throwing
-        });
-    });
-
-    describe('Shutdown', () => {
-        it('should clean up adapter reference', async () => {
-            const app = createMockApp();
-            await extension.Initialize(app, createConfig());
-
-            await extension.Shutdown();
-
-            const health = await extension.HealthCheck();
-            expect(health.Healthy).toBe(false);
-        });
-
-        it('should disconnect Socket Mode client when active', async () => {
-            const app = createMockApp();
-            await extension.Initialize(app, createConfig({
-                ConnectionMode: 'socket',
-                AppToken: 'xapp-test-token'
-            }));
-
-            await extension.Shutdown();
-
-            expect(socketMocks.disconnect).toHaveBeenCalled();
-        });
-
-        it('should not throw when no Socket Mode client exists', async () => {
-            const app = createMockApp();
-            await extension.Initialize(app, createConfig());
-
-            await expect(extension.Shutdown()).resolves.not.toThrow();
+            expect(target.HandleMessage).not.toHaveBeenCalled();
+            const lines = vi.mocked(LogStatus).mock.calls.map((c) => String(c[0]));
+            expect(lines).toContainEqual(expect.stringContaining("ignoring event type 'reaction_added'"));
+            expect(lines).toContainEqual(expect.stringContaining('skipping bot/subtype message'));
+            expect(lines).toContainEqual(expect.stringContaining('no event in payload'));
         });
     });
 
     describe('HealthCheck', () => {
-        it('should report healthy after HTTP initialization', async () => {
-            const app = createMockApp();
-            await extension.Initialize(app, createConfig());
+        it('reports states and the slash command map in the health details', async () => {
+            const sources = new FakeSlackAppSources().WithMainAndSage();
+            sources.Records.push(SlackSageRecord({ ID: 'B1000000-0000-0000-0000-000000000003', Name: 'Off', Path: 'off', Status: 'Disabled' }));
+            const extension = new TestSlackExtension(sources);
+            await extension.Initialize(createMockApp(), createConfig({ SlashCommands: { '/audit': 'Audit Agent' } }));
 
             const health = await extension.HealthCheck();
 
             expect(health.Healthy).toBe(true);
             expect(health.Name).toBe('SlackMessagingExtension');
-            expect(health.Details!.adapterInitialized).toBe(true);
-            expect(health.Details!.connectionMode).toBe('http');
-            expect(health.Details!.signatureVerificationEnabled).toBe(true);
+            expect(health.Details).toEqual({
+                bots: [
+                    { BotID: sources.Records[0].ID, Name: 'MJ', Path: null, State: 'Running' },
+                    { BotID: SLACK_SAGE_ID, Name: 'Sage', Path: 'sage', State: 'Running' },
+                    { BotID: 'B1000000-0000-0000-0000-000000000003', Name: 'Off', Path: 'off', State: 'Disabled' },
+                ],
+                SlashCommands: [
+                    { Command: '/default', AgentName: 'Default Agent' },
+                    { Command: '/audit', AgentName: 'Audit Agent' },
+                ],
+            });
         });
 
-        it('should report socket mode details when using Socket Mode', async () => {
-            const app = createMockApp();
-            await extension.Initialize(app, createConfig({
-                ConnectionMode: 'socket',
-                AppToken: 'xapp-test-token'
-            }));
-
-            const health = await extension.HealthCheck();
-
-            expect(health.Details!.connectionMode).toBe('socket');
-            expect(health.Details!.socketModeConnected).toBe(true);
-        });
-
-        it('should report unhealthy before initialization', async () => {
-            const health = await extension.HealthCheck();
+        it('reports unhealthy before initialization', async () => {
+            const health = await new SlackMessagingExtension().HealthCheck();
 
             expect(health.Healthy).toBe(false);
-            expect(health.Details!.adapterInitialized).toBe(false);
+            expect(health.Details).toEqual({ bots: [], SlashCommands: [] });
         });
+    });
 
-        it('should report signature verification disabled when no secret', async () => {
-            const app = createMockApp();
-            await extension.Initialize(app, createConfig({ SigningSecret: '' }));
+    describe('RefreshApps', () => {
+        it('builds an app added after start', async () => {
+            const sources = new FakeSlackAppSources().WithMainAndSage();
+            sources.Records = [sources.Records[0]];
+            const extension = new TestSlackExtension(sources);
+            await extension.Initialize(createMockApp(), createConfig());
 
-            const health = await extension.HealthCheck();
-            expect(health.Details!.signatureVerificationEnabled).toBe(false);
+            sources.Records.push(SlackSageRecord());
+            await extension.RefreshApps();
+
+            expect(extension.Host.Find('sage')).toBeDefined();
         });
     });
 });
