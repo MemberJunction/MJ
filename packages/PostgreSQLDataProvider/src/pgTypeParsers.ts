@@ -73,12 +73,14 @@ export function parseNumeric(value: string): number {
  * session zone and write the 19th on a server west of Greenwich.
  *
  * HOST CODE THAT RUNS ITS OWN pg QUERIES: when you write one of these values back,
- * pass `value.toISOString()` (or its first 10 characters), not the Date itself.
- * node-postgres serializes a Date parameter in the server's local time, so a
- * UTC-midnight Date sent as-is from a server west of Greenwich goes out as the
- * evening before (2026-11-19T19:00:00.000-05:00 in New York) and is stored as the
- * 19th. Read the day back with the UTC getters (`getUTCDate()`, not `getDate()`)
- * for the same reason. The provider's own writes already send the ISO string.
+ * pass `value.toISOString()`, not the Date itself. node-postgres serializes a Date
+ * parameter in the server's local time (unless `pg.defaults.parseInputDatesAsUTC` is
+ * set), so a UTC-midnight Date sent as-is from a server west of Greenwich goes out as
+ * the evening before (2026-11-19T19:00:00.000-05:00 in New York) and is stored as the
+ * 19th. Read the day with the UTC getters (`getUTCDate()`, not `getDate()`): the local
+ * getters shift it the same way. The provider's entity saves, `ExecuteSQL` and
+ * transaction groups already send the ISO string; `RunColocatedSQL` passes its
+ * parameters to pg unchanged.
  */
 export function ParseDateOnly(value: string): Date | number | null {
     const parts = value.split('-');
