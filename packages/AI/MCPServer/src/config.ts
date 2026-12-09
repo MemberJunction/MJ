@@ -157,8 +157,13 @@ const oauthProxySettingsSchema = z.object({
    * If not specified, the first available provider is used.
    */
   upstreamProvider: z.string().optional(),
-  /** TTL for registered clients in milliseconds (default: 24 hours) */
-  clientTtlMs: z.number().default(24 * 60 * 60 * 1000),
+  /**
+   * Lifetime of a client registration in milliseconds; `0` means it never expires.
+   * When unset: with `jwtSigningSecret` configured, registrations are signed into the client ID,
+   * survive restarts and never expire; without it they are held in memory for 24 hours and lost
+   * on restart.
+   */
+  clientTtlMs: z.number().nonnegative().optional(),
   /** TTL for authorization state in milliseconds (default: 10 minutes) */
   stateTtlMs: z.number().default(10 * 60 * 1000),
   /**
