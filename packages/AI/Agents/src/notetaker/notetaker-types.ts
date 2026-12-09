@@ -116,6 +116,28 @@ export interface AppendScratchpadAnchorInput {
     AnchoredAt?: Date;
 }
 
+/** One pre-captured user live transcript segment supplied when using the live-transcript finalize fast-path. */
+export interface NotetakerPreSuppliedTranscriptSegment {
+    /** Segment start offset in milliseconds from recording start. */
+    StartMs: number;
+    /** Segment end offset in milliseconds from recording start. */
+    EndMs: number;
+    /** Spoken transcript text captured during the live call. */
+    Text: string;
+    /** Optional speaker display label (defaults to session owner name). */
+    SpeakerLabel?: string | null;
+}
+
+/** Optional controls for {@link BaseNotetaker.FinalizeAndTranscribe}. */
+export interface FinalizeNotetakerSessionOptions {
+    /**
+     * Optional pre-captured user transcript segments from a Live Call Agent session.
+     * Applied ONLY for mic-only recordings (no `System`/`Mixed` shards); dual-track
+     * recordings always run full batch STT and diarization.
+     */
+    PreSuppliedSegments?: ReadonlyArray<NotetakerPreSuppliedTranscriptSegment>;
+}
+
 /** Result of {@link BaseNotetaker.FinalizeAndTranscribe}. */
 export interface FinalizeNotetakerSessionResult {
     SessionID: string;

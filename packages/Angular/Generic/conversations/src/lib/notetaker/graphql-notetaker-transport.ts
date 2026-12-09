@@ -18,6 +18,7 @@ import {
     type NotetakerGenerateEnhancedNotesResponse,
     type NotetakerIngestShardRequest,
     type NotetakerIngestShardResponse,
+    type NotetakerPreSuppliedTranscriptSegment,
     type NotetakerPublishNoteToArtifactRequest,
     type NotetakerPublishNoteToArtifactResponse,
     type NotetakerStartSessionRequest,
@@ -189,11 +190,20 @@ export class GraphQLNotetakerTransport implements IBrowserNotetakerTransport {
         );
     }
 
-    /** Calls `Notetaker.FinalizeAndTranscribe` to assemble shards and run speech-to-text. */
-    public async FinalizeAndTranscribe(sessionId: string): Promise<NotetakerFinalizeAndTranscribeResponse> {
+    /** Calls `Notetaker.FinalizeAndTranscribe` to assemble shards and run speech-to-text (or persist pre-supplied live segments on mic-only fast-path). */
+    public async FinalizeAndTranscribe(
+        sessionId: string,
+        options?: { PreSuppliedSegments?: ReadonlyArray<NotetakerPreSuppliedTranscriptSegment> },
+    ): Promise<NotetakerFinalizeAndTranscribeResponse> {
+        const request: NotetakerFinalizeAndTranscribeRequest = {
+            SessionID: sessionId,
+            ...(options?.PreSuppliedSegments && options.PreSuppliedSegments.length > 0
+                ? { PreSuppliedSegments: options.PreSuppliedSegments }
+                : {}),
+        };
         return this.invokeRemoteOp<NotetakerFinalizeAndTranscribeRequest, NotetakerFinalizeAndTranscribeResponse>(
             NOTETAKER_REMOTE_OP_KEYS.FINALIZE_AND_TRANSCRIBE,
-            { SessionID: sessionId },
+            request,
         );
     }
 

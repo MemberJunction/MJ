@@ -75,6 +75,7 @@ import {
     NOTETAKER_LEFT_RAIL_MAX_WIDTH_PX,
     NOTETAKER_LEFT_RAIL_MIN_WIDTH_PX,
     NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY,
+    NOTETAKER_PREFER_LIVE_TRANSCRIPT_PREF_KEY,
     NOTETAKER_SCRATCHPAD_DEFAULT_WIDTH_PCT,
     NOTETAKER_SCRATCHPAD_KEYBOARD_STEP_PCT,
     NOTETAKER_SCRATCHPAD_MAX_WIDTH_PCT,
@@ -84,6 +85,7 @@ import {
     ParseNotetakerDisclosureNoticeText,
     ParseNotetakerLayoutPrefs,
     ParseNotetakerNoteTemplateId,
+    ParseNotetakerPreferLiveTranscript,
     SerializeNotetakerLayoutPrefs,
 } from './notetaker-layout-prefs';
 import {
@@ -103,6 +105,7 @@ import {
     type NotetakerAudioSourceMode,
     type NotetakerDisclosureMethod,
     type NotetakerLiveTranscriptTurn,
+    type NotetakerPreSuppliedTranscriptSegment,
     type NotetakerRecordingLeftTab,
     type NotetakerScratchpadAnchorDisplay,
     type NotetakerStatusBadgeVariant,
@@ -118,6 +121,10 @@ const RECENT_SESSIONS_QUERY_LIMIT = 100;
 const TRANSCRIPT_SEGMENTS_QUERY_LIMIT = 5000;
 /** Maximum visible session titles surfaced in the emitted studio state snapshot. */
 const STATE_SNAPSHOT_TITLE_CAP = 25;
+/** Distance (px) from the bottom of the live transcript container considered near-bottom for auto-scroll. */
+const LIVE_TRANSCRIPT_AUTO_SCROLL_THRESHOLD_PX = 48;
+/** Duration (ms) a newly added or updated live transcript turn remains highlighted before returning to rest. */
+const LIVE_TRANSCRIPT_FRESH_HIGHLIGHT_MS = 2500;
 
 /**
  * Reusable L2 Notetaker Studio composite component (`<mj-notetaker-studio>`).
@@ -242,6 +249,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     @ViewChild('ScratchpadDetailContainer')
     public ScratchpadDetailContainer?: ElementRef<HTMLElement>;
 
+    @ViewChild('LiveTranscriptScroller')
+    public LiveTranscriptScroller?: ElementRef<HTMLElement>;
+
     // ── Left rail / catalog state ──────────────────────────────────────────────
     public Sessions: MJNotetakerSessionEntity[] = [];
     public Templates: MJNotetakerTemplateEntity[] = [];
@@ -273,6 +283,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     private disclosureMethodUserModified = false;
     public DraftDisclosureNoticeText: string =
         DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD[DEFAULT_NOTETAKER_DISCLOSURE_METHOD];
+    public DraftPreferLiveTranscript = false;
+    private preferLiveTranscriptUserModified = false;
     public DisclosureConfirmed = false;
     private disclosureTextCustomized = false;
     private disclosureNoticeUserModified = false;
@@ -297,7 +309,15 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     public AnchorsStripExpanded = false;
     public ActiveRecordingLeftTab: NotetakerRecordingLeftTab = 'scratchpad';
     public LiveTranscriptTurns: NotetakerLiveTranscriptTurn[] = [];
+    public ShowAgentLiveTranscriptTurns = false;
+    public LivePreviewTranscriptTurns: NotetakerLiveTranscriptTurn[] = [];
+    public IsRefiningLiveTranscript = false;
+    public IsLiveTranscriptAutoScrollActive = true;
     private liveCaptionsSub: Subscription | null = null;
+    private freshTranscriptTurnIds = new Set<string>();
+    private freshTranscriptTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    private liveTranscriptTextById = new Map<string, string>();
+    private liveTranscriptScrollFrameId: number | null = null;
 
     // ── Live Call Agent state (gated by Notetaker.LiveCallAgent.Enabled) ──────
     public RunnableLiveAgents: MJAIAgentEntityExtended[] = [];
@@ -318,6 +338,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     public IsStartingDebrief = false;
     public DebriefAgentName = 'Assistant';
     public DebriefError: string | null = null;
+    public DebriefChainRefreshNonce = 0;
+    public PreferredReviewAgentSessionID: string | null = null;
+    private activeDebriefAgentSessionId: string | null = null;
 
     // ── Post-session enhancement & publish state ───────────────────────────────
     public EnhanceTemplateID: string | null = null;
@@ -362,6 +385,43 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         return this.TranscriptSegments.filter((seg) => {
             const speaker = (seg.SpeakerLabel || seg.SpeakerKey || seg.AudioChannel || '').toLowerCase();
             const text = (seg.Text || '').toLowerCase();
+            return speaker.includes(query) || text.includes(query);
+        });
+    }
+
+    /** Live transcript turns filtered by the "Show agent turns" toggle (user/meeting turns only by default). */
+    public get VisibleLiveTranscriptTurns(): NotetakerLiveTranscriptTurn[] {
+        const turns = this.LiveTranscriptTurns ?? [];
+        if (this.ShowAgentLiveTranscriptTurns) {
+            return turns;
+        }
+        return turns.filter((turn) => turn.Role === 'User');
+    }
+
+    /** Count of silent agent side-channel turns currently hidden or included in Live Transcript. */
+    public get AgentLiveTranscriptTurnCount(): number {
+        return (this.LiveTranscriptTurns ?? []).filter((turn) => turn.Role === 'Assistant').length;
+    }
+
+    /** True when the detail Transcript view should show captured live turns while batch transcription runs. */
+    public get ShowLivePreviewTranscript(): boolean {
+        return (
+            (this.TranscriptSegments?.length ?? 0) === 0 &&
+            (this.LivePreviewTranscriptTurns?.length ?? 0) > 0 &&
+            (this.IsTranscribing || this.IsRefiningLiveTranscript)
+        );
+    }
+
+    /** Search-filtered live preview turns shown immediately after stopping while batch STT refines them. */
+    public get FilteredLivePreviewTurns(): NotetakerLiveTranscriptTurn[] {
+        const turns = this.LivePreviewTranscriptTurns ?? [];
+        const query = this.TranscriptSearchQuery.trim().toLowerCase();
+        if (!query) {
+            return turns;
+        }
+        return turns.filter((turn) => {
+            const speaker = (turn.SpeakerLabel || '').toLowerCase();
+            const text = (turn.Text || '').toLowerCase();
             return speaker.includes(query) || text.includes(query);
         });
     }
@@ -466,6 +526,11 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         return this.resolveLinkedLiveAgentSessionId(session.ID);
     }
 
+    /** True when the user has scrolled away from the latest live transcript entry and turns exist. */
+    public get ShowJumpToLatestTranscript(): boolean {
+        return !this.IsLiveTranscriptAutoScrollActive && this.VisibleLiveTranscriptTurns.length > 0;
+    }
+
     /** Display name of the selected lead Live Call Agent (or `'Assistant'` fallback). */
     public get LeadLiveAgentName(): string {
         const ids = this.SelectedLiveAgentIds ?? [];
@@ -491,6 +556,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.stopElapsedTimer();
         this.stopActiveResize();
         this.unsubscribeLiveTranscript();
+        this.clearFreshTranscriptHighlights();
+        this.cancelPendingLiveTranscriptScroll();
         if (wasRecording) {
             this.emitRecordingStateChanged();
         }
@@ -625,11 +692,11 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
 
     /**
      * Launches an interactive (non-listen-only, `'audio-and-text'`) realtime session resumed from
-     * the completed call's linked `LiveAgentSessionID` so the user can debrief by voice or text
-     * with the exact agent and hydrated call context / Cards state.
+     * the latest session in the call's debrief chain (`resumeFromSessionId`, falling back to
+     * `SelectedLiveAgentSessionID`) so context accumulates across follow-ups.
      */
-    public async StartPostCallDebrief(): Promise<void> {
-        const liveSessionId = this.SelectedLiveAgentSessionID;
+    public async StartPostCallDebrief(resumeFromSessionId?: string | null): Promise<void> {
+        const liveSessionId = resumeFromSessionId?.trim() || this.SelectedLiveAgentSessionID;
         if (!liveSessionId || this.IsRecording || this.IsDebriefActive || this.IsStartingDebrief) {
             return;
         }
@@ -669,9 +736,11 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
                 await this.teardownPostCallDebrief();
                 return;
             }
+            this.activeDebriefAgentSessionId = this.realtimeSession.CurrentAgentSessionId ?? null;
             this.DebriefAgentName = target.AgentName;
             this.IsDebriefActive = true;
         } catch (error) {
+            this.activeDebriefAgentSessionId = null;
             this.IsDebriefActive = false;
             this.DebriefError = this.formatErrorMessage(error, 'Failed to start post-call debrief.');
         } finally {
@@ -680,15 +749,21 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         }
     }
 
-    /** Ends the active post-call interactive debrief session and closes the debrief panel. */
+    /** Ends the active post-call interactive debrief session, refreshes the chain, and selects the completed debrief. */
     public async ClosePostCallDebrief(): Promise<void> {
+        const completedId = this.realtimeSession?.CurrentAgentSessionId ?? this.activeDebriefAgentSessionId ?? null;
+        this.activeDebriefAgentSessionId = null;
         await this.teardownPostCallDebrief();
+        this.notifyDebriefChainUpdated(completedId);
         this.markForCheck();
     }
 
-    /** Handles natural end of the embedded post-call debrief overlay. */
+    /** Handles natural end of the embedded post-call debrief overlay and refreshes the debrief chain. */
     public OnDebriefEnded(): void {
+        const completedId = this.realtimeSession?.CurrentAgentSessionId ?? this.activeDebriefAgentSessionId ?? null;
+        this.activeDebriefAgentSessionId = null;
         this.IsDebriefActive = false;
+        this.notifyDebriefChainUpdated(completedId);
         this.markForCheck();
     }
 
@@ -842,6 +917,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.PublishedArtifactBanner = null;
         this.SelectedSession = null;
         this._selectedSessionID = null;
+        this.PreferredReviewAgentSessionID = null;
+        this.activeDebriefAgentSessionId = null;
+        this.LivePreviewTranscriptTurns = [];
+        this.IsRefiningLiveTranscript = false;
         this.Mode = 'setup';
         this.DisclosureConfirmed = false;
         this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
@@ -883,6 +962,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         this.IsEditingScratchpad = false;
         this.SelectedSession = session;
         this._selectedSessionID = session.ID;
+        this.PreferredReviewAgentSessionID = null;
+        this.activeDebriefAgentSessionId = null;
+        this.LivePreviewTranscriptTurns = [];
+        this.IsRefiningLiveTranscript = false;
         this.EnhanceTemplateID = session.TemplateID ?? this.DraftTemplateID;
         this.Mode = 'detail';
         if (this.ActiveDetailTab === 'call-agent' && !this.SelectedLiveAgentSessionID) {
@@ -908,6 +991,52 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             return;
         }
         this.ActiveRecordingLeftTab = tab;
+        if (tab === 'transcript' && this.IsLiveTranscriptAutoScrollActive) {
+            this.scheduleLiveTranscriptScroll('auto');
+        }
+        this.markForCheck();
+    }
+
+    /** Updates auto-scroll engagement based on whether the user is near the bottom of the live transcript pane. */
+    public OnLiveTranscriptScroll(): void {
+        const scroller = this.LiveTranscriptScroller?.nativeElement;
+        if (!scroller) {
+            return;
+        }
+        const distanceFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+        const nearBottom = distanceFromBottom <= LIVE_TRANSCRIPT_AUTO_SCROLL_THRESHOLD_PX;
+        if (nearBottom !== this.IsLiveTranscriptAutoScrollActive) {
+            this.IsLiveTranscriptAutoScrollActive = nearBottom;
+            this.markForCheck();
+        }
+    }
+
+    /** Smoothly scrolls the live transcript pane to the latest entry and re-engages auto-scroll. */
+    public JumpToLatestTranscript(): void {
+        this.IsLiveTranscriptAutoScrollActive = true;
+        this.scrollLiveTranscriptToBottom('smooth');
+        this.markForCheck();
+    }
+
+    /** Returns true while a newly added or updated live transcript turn is in its temporary highlight window. */
+    public IsLiveTranscriptTurnFresh(turnId: string): boolean {
+        return Boolean(this.freshTranscriptTurnIds?.has(turnId));
+    }
+
+    /** Toggles whether silent Live Call Agent assistant turns are displayed inside Live Transcript. */
+    public ToggleShowAgentLiveTranscriptTurns(show: boolean): void {
+        this.ShowAgentLiveTranscriptTurns = Boolean(show);
+        if (this.ActiveRecordingLeftTab === 'transcript' && this.IsLiveTranscriptAutoScrollActive) {
+            this.scheduleLiveTranscriptScroll('smooth');
+        }
+        this.markForCheck();
+    }
+
+    /** Updates and persists the optional mic-only live transcript fast-path preference via `UserInfoEngine`. */
+    public OnPreferLiveTranscriptChange(prefer: boolean): void {
+        this.DraftPreferLiveTranscript = Boolean(prefer);
+        this.preferLiveTranscriptUserModified = true;
+        this.persistPreferLiveTranscriptPref(this.DraftPreferLiveTranscript);
         this.markForCheck();
     }
 
@@ -1012,6 +1141,11 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.AnchorsStripExpanded = false;
             this.ActiveRecordingLeftTab = 'scratchpad';
             this.LiveTranscriptTurns = [];
+            this.LivePreviewTranscriptTurns = [];
+            this.IsRefiningLiveTranscript = false;
+            this.IsLiveTranscriptAutoScrollActive = true;
+            this.clearFreshTranscriptHighlights();
+            this.liveTranscriptTextById?.clear();
             this.QuickAnchorText = '';
             this.LiveScratchpadMarkdown = this.resolveTemplateScratchpadStarter(this.DraftTemplateID);
             this.IsRecording = true;
@@ -1086,6 +1220,17 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         }
         const sessionId = this.ActiveRecordingSessionID;
         const transport = this.activeTransport ?? this.createTransport();
+        const capturedUserTurns = (this.LiveTranscriptTurns ?? []).filter(
+            (turn) => turn.Role === 'User' && turn.Text.trim().length > 0,
+        );
+        const recordedElapsedMs = Math.max(0, this.ElapsedMs ?? 0);
+        const wasMicOnlyRecording = this.ActiveAudioModeLabel === 'Microphone Only';
+        const useLiveTranscriptFastPath = Boolean(
+            this.DraftPreferLiveTranscript &&
+                this.IsLiveCallAgentEnabled &&
+                wasMicOnlyRecording &&
+                capturedUserTurns.length > 0,
+        );
 
         this.IsStoppingRecording = true;
         this.ErrorMessage = null;
@@ -1105,14 +1250,38 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.resetCaptureRuntime();
 
             this.IsTranscribing = true;
-            this.StatusBannerMessage = 'Transcribing recorded audio…';
+            this.StatusBannerMessage = useLiveTranscriptFastPath
+                ? 'Finalizing session with live transcript…'
+                : 'Transcribing recorded audio…';
+
+            // Instant live preview: show captured user turns immediately in the session's Transcript view
+            // while batch transcription refines them in the background.
+            if (capturedUserTurns.length > 0 && !useLiveTranscriptFastPath) {
+                this.LivePreviewTranscriptTurns = capturedUserTurns;
+                this.IsRefiningLiveTranscript = true;
+                const previewSession = await this.loadSingleSession(sessionId);
+                if (previewSession) {
+                    this.SelectedSession = previewSession;
+                    this.EnhanceTemplateID = previewSession.TemplateID ?? this.DraftTemplateID;
+                    this.TranscriptSegments = [];
+                    this.Mode = 'detail';
+                    this.ActiveDetailTab = 'transcript';
+                }
+            }
             this.markForCheck();
 
-            const transcribeRes = await transport.FinalizeAndTranscribe(sessionId);
-            this.StatusBannerMessage = `Transcribed ${transcribeRes.SegmentCount} segments (${transcribeRes.WordCount} words).`;
+            const finalizeOptions = useLiveTranscriptFastPath
+                ? { PreSuppliedSegments: this.buildPreSuppliedSegmentsFromTurns(capturedUserTurns, recordedElapsedMs) }
+                : undefined;
+            const transcribeRes = await transport.FinalizeAndTranscribe(sessionId, finalizeOptions);
+            this.StatusBannerMessage = useLiveTranscriptFastPath
+                ? `Finalized ${transcribeRes.SegmentCount} live transcript segments (${transcribeRes.WordCount} words).`
+                : `Transcribed ${transcribeRes.SegmentCount} segments (${transcribeRes.WordCount} words).`;
 
             await this.RefreshSessions();
             const refreshed = await this.loadSingleSession(sessionId);
+            this.LivePreviewTranscriptTurns = [];
+            this.IsRefiningLiveTranscript = false;
             if (refreshed) {
                 this.SelectedSession = refreshed;
                 this.EnhanceTemplateID = refreshed.TemplateID ?? this.DraftTemplateID;
@@ -1136,6 +1305,8 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             // "Finalizing…" or "Flushing final audio shards…" even if post-failure refresh fails.
             this.IsStoppingRecording = false;
             this.IsTranscribing = false;
+            this.LivePreviewTranscriptTurns = [];
+            this.IsRefiningLiveTranscript = false;
             this.StatusBannerMessage = null;
             this.ErrorMessage = stopErrorMessage;
             this.markForCheck();
@@ -1144,6 +1315,7 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         } finally {
             this.IsStoppingRecording = false;
             this.IsTranscribing = false;
+            this.IsRefiningLiveTranscript = false;
             this.emitStateChanged();
             this.markForCheck();
         }
@@ -1478,6 +1650,10 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     private resetToSetupWithError(message: string): void {
         this.SelectedSession = null;
         this._selectedSessionID = null;
+        this.PreferredReviewAgentSessionID = null;
+        this.activeDebriefAgentSessionId = null;
+        this.LivePreviewTranscriptTurns = [];
+        this.IsRefiningLiveTranscript = false;
         this.Mode = 'setup';
         this.ErrorMessage = message;
         this.SessionSelected.emit(new NotetakerSessionSelectedEventArgs(null, null));
@@ -1662,30 +1838,167 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             return;
         }
         const timestampByIndex = new Map<number, string>();
+        const startMsByIndex = new Map<number, number>();
         this.liveCaptionsSub = captions$.subscribe((captions: RealtimeCaption[]) => {
-            const startedAt = this.recordingStartedAtMs;
-            this.LiveTranscriptTurns = captions
-                .filter((c) => Boolean(c.Text?.trim()))
-                .map((c, idx) => {
-                    let timestampLabel = timestampByIndex.get(idx);
-                    if (timestampLabel === undefined) {
-                        timestampLabel =
-                            startedAt != null
-                                ? FormatNotetakerTimestampMs(Math.max(0, Date.now() - startedAt))
-                                : FormatNotetakerTimestampMs(this.ElapsedMs);
-                        timestampByIndex.set(idx, timestampLabel);
-                    }
-                    return {
-                        ID: `${c.Role}-${idx}`,
-                        Role: c.Role,
-                        SpeakerLabel: c.Role === 'User' ? 'Conversation' : this.LeadLiveAgentName,
-                        Text: c.Text.trim(),
-                        TimestampLabel: timestampLabel,
-                        IsFinal: true,
-                    };
-                });
-            this.markForCheck();
+            this.applyLiveTranscriptCaptions(captions, timestampByIndex, startMsByIndex);
         });
+    }
+
+    private applyLiveTranscriptCaptions(
+        captions: RealtimeCaption[],
+        timestampByIndex: Map<number, string>,
+        startMsByIndex: Map<number, number>,
+    ): void {
+        const startedAt = this.recordingStartedAtMs;
+        const nextTurns: NotetakerLiveTranscriptTurn[] = captions
+            .filter((c) => Boolean(c.Text?.trim()))
+            .map((c, idx) => {
+                let startMs = startMsByIndex.get(idx);
+                if (startMs === undefined) {
+                    startMs = startedAt != null ? Math.max(0, Date.now() - startedAt) : Math.max(0, this.ElapsedMs ?? 0);
+                    startMsByIndex.set(idx, startMs);
+                }
+                let timestampLabel = timestampByIndex.get(idx);
+                if (timestampLabel === undefined) {
+                    timestampLabel = FormatNotetakerTimestampMs(startMs);
+                    timestampByIndex.set(idx, timestampLabel);
+                }
+                return {
+                    ID: `${c.Role}-${idx}`,
+                    Role: c.Role,
+                    SpeakerLabel: c.Role === 'User' ? 'Conversation' : this.LeadLiveAgentName,
+                    Text: c.Text.trim(),
+                    TimestampLabel: timestampLabel,
+                    StartMs: startMs,
+                    IsFinal: true,
+                };
+            });
+
+        const hasVisibleChanges = this.trackFreshTranscriptChanges(nextTurns);
+        this.LiveTranscriptTurns = nextTurns;
+        this.markForCheck();
+
+        if (hasVisibleChanges && this.ActiveRecordingLeftTab === 'transcript' && this.IsLiveTranscriptAutoScrollActive) {
+            this.scheduleLiveTranscriptScroll('smooth');
+        }
+    }
+
+    private trackFreshTranscriptChanges(nextTurns: ReadonlyArray<NotetakerLiveTranscriptTurn>): boolean {
+        this.ensureLiveTranscriptTrackingState();
+        const nextIds = new Set<string>();
+        let hasVisibleChanges = false;
+        for (const turn of nextTurns) {
+            nextIds.add(turn.ID);
+            const prevText = this.liveTranscriptTextById.get(turn.ID);
+            if (prevText !== turn.Text) {
+                this.liveTranscriptTextById.set(turn.ID, turn.Text);
+                this.markLiveTranscriptTurnFresh(turn.ID);
+                if (this.ShowAgentLiveTranscriptTurns || turn.Role === 'User') {
+                    hasVisibleChanges = true;
+                }
+            }
+        }
+        for (const existingId of this.liveTranscriptTextById.keys()) {
+            if (!nextIds.has(existingId)) {
+                this.liveTranscriptTextById.delete(existingId);
+            }
+        }
+        return hasVisibleChanges;
+    }
+
+    private buildPreSuppliedSegmentsFromTurns(
+        turns: ReadonlyArray<NotetakerLiveTranscriptTurn>,
+        totalDurationMs: number,
+    ): NotetakerPreSuppliedTranscriptSegment[] {
+        return turns.map((turn, idx) => {
+            const startMs = Math.max(0, Math.floor(turn.StartMs ?? 0));
+            const nextStart = turns[idx + 1]?.StartMs;
+            const endMs =
+                nextStart !== undefined && nextStart >= startMs
+                    ? Math.floor(nextStart)
+                    : Math.max(startMs, Math.floor(totalDurationMs));
+            return {
+                StartMs: startMs,
+                EndMs: endMs,
+                Text: turn.Text.trim(),
+                SpeakerLabel: turn.SpeakerLabel,
+            };
+        });
+    }
+
+    private notifyDebriefChainUpdated(completedSessionId: string | null): void {
+        this.PreferredReviewAgentSessionID = completedSessionId?.trim() || null;
+        this.DebriefChainRefreshNonce = (this.DebriefChainRefreshNonce ?? 0) + 1;
+    }
+
+    private markLiveTranscriptTurnFresh(turnId: string): void {
+        this.ensureLiveTranscriptTrackingState();
+        this.freshTranscriptTurnIds.add(turnId);
+        const existingTimer = this.freshTranscriptTimers.get(turnId);
+        if (existingTimer !== undefined) {
+            clearTimeout(existingTimer);
+        }
+        const timer = setTimeout(() => {
+            this.freshTranscriptTimers.delete(turnId);
+            this.freshTranscriptTurnIds.delete(turnId);
+            this.markForCheck();
+        }, LIVE_TRANSCRIPT_FRESH_HIGHLIGHT_MS);
+        this.freshTranscriptTimers.set(turnId, timer);
+    }
+
+    private clearFreshTranscriptHighlights(): void {
+        if (this.freshTranscriptTimers) {
+            for (const timer of this.freshTranscriptTimers.values()) {
+                clearTimeout(timer);
+            }
+            this.freshTranscriptTimers.clear();
+        }
+        this.freshTranscriptTurnIds?.clear();
+    }
+
+    private ensureLiveTranscriptTrackingState(): void {
+        if (!this.freshTranscriptTurnIds) {
+            this.freshTranscriptTurnIds = new Set<string>();
+        }
+        if (!this.freshTranscriptTimers) {
+            this.freshTranscriptTimers = new Map<string, ReturnType<typeof setTimeout>>();
+        }
+        if (!this.liveTranscriptTextById) {
+            this.liveTranscriptTextById = new Map<string, string>();
+        }
+    }
+
+    private scheduleLiveTranscriptScroll(behavior: ScrollBehavior): void {
+        this.cancelPendingLiveTranscriptScroll();
+        if (typeof requestAnimationFrame === 'function') {
+            this.liveTranscriptScrollFrameId = requestAnimationFrame(() => {
+                this.liveTranscriptScrollFrameId = null;
+                if (!this.isDestroyed && this.ActiveRecordingLeftTab === 'transcript' && this.IsLiveTranscriptAutoScrollActive) {
+                    this.scrollLiveTranscriptToBottom(behavior);
+                }
+            });
+            return;
+        }
+        this.scrollLiveTranscriptToBottom(behavior);
+    }
+
+    private cancelPendingLiveTranscriptScroll(): void {
+        if (this.liveTranscriptScrollFrameId !== null && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(this.liveTranscriptScrollFrameId);
+        }
+        this.liveTranscriptScrollFrameId = null;
+    }
+
+    private scrollLiveTranscriptToBottom(behavior: ScrollBehavior): void {
+        const scroller = this.LiveTranscriptScroller?.nativeElement;
+        if (!scroller) {
+            return;
+        }
+        if (typeof scroller.scrollTo === 'function') {
+            scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+        } else {
+            scroller.scrollTop = scroller.scrollHeight;
+        }
     }
 
     private unsubscribeLiveTranscript(): void {
@@ -1693,6 +2006,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
             this.liveCaptionsSub.unsubscribe();
             this.liveCaptionsSub = null;
         }
+        this.cancelPendingLiveTranscriptScroll();
+        this.clearFreshTranscriptHighlights();
+        this.liveTranscriptTextById?.clear();
     }
 
     private async disposeActiveMediaHost(): Promise<void> {
@@ -1797,6 +2113,9 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
         if (!this.disclosureNoticeUserModified) {
             this.loadDisclosureNoticeTextPrefFromEngine();
         }
+        if (!this.preferLiveTranscriptUserModified) {
+            this.loadPreferLiveTranscriptPrefFromEngine();
+        }
     }
 
     private loadAudioSourceModeFromEngine(): void {
@@ -1891,6 +2210,23 @@ export class NotetakerStudioComponent extends BaseAngularComponent implements On
     private persistDisclosureNoticeTextPref(text: string): void {
         try {
             UserInfoEngine.Instance.SetSettingDebounced(NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY, text);
+        } catch {
+            // Non-fatal: never block UI interaction if settings persistence fails.
+        }
+    }
+
+    private loadPreferLiveTranscriptPrefFromEngine(): void {
+        try {
+            const raw = UserInfoEngine.Instance.GetSetting(NOTETAKER_PREFER_LIVE_TRANSCRIPT_PREF_KEY);
+            this.DraftPreferLiveTranscript = ParseNotetakerPreferLiveTranscript(raw);
+        } catch {
+            // Keep default (false) when UserInfoEngine is unavailable.
+        }
+    }
+
+    private persistPreferLiveTranscriptPref(prefer: boolean): void {
+        try {
+            UserInfoEngine.Instance.SetSettingDebounced(NOTETAKER_PREFER_LIVE_TRANSCRIPT_PREF_KEY, String(prefer));
         } catch {
             // Non-fatal: never block UI interaction if settings persistence fails.
         }

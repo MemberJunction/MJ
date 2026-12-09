@@ -4,12 +4,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     CARDS_CHANNEL_CLIENT_PLUGIN_CLASS,
     CARDS_CHANNEL_KEY,
+    ResolveRealtimeChannelScope,
     type MJAIAgentEntityExtended,
+    type RealtimeChannelScopeCandidate,
     type RealtimeOpenAppEvent,
     type RealtimeOpenEntityRecordEvent,
     type RealtimeOpenUrlEvent,
     type RealtimeRunProposedActionEvent,
 } from '@memberjunction/ai-core-plus';
+import { ARTIFACT_WORKSPACE_CLIENT_PLUGIN_CLASS } from '../lib/components/realtime/artifact-workspace/artifact-workspace-types';
+import { INTERACTIVE_COMPONENT_CLIENT_PLUGIN_CLASS } from '../lib/components/realtime/interactive-component/interactive-component-types';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import type { IMetadataProvider, IRemoteOperationProvider, UserInfo } from '@memberjunction/core';
 import { InstanceConfigEngine, UserInfoEngine } from '@memberjunction/core-entities';
@@ -20,6 +24,8 @@ import {
     NOTETAKER_DISCLOSURE_METHOD_PREF_KEY,
     NOTETAKER_DISCLOSURE_NOTICE_TEXT_PREF_KEY,
     NOTETAKER_NOTE_TEMPLATE_ID_PREF_KEY,
+    NOTETAKER_PREFER_LIVE_TRANSCRIPT_PREF_KEY,
+    ParseNotetakerPreferLiveTranscript,
 } from '../lib/notetaker/notetaker-layout-prefs';
 import {
     BuildLiveCallAgentConfigOverridesJson,
@@ -27,11 +33,13 @@ import {
     BuildPostCallDebriefStartOptions,
     FilterRunnableNotetakerAgents,
     IsNotetakerLiveCallAgentEnabledByOrg,
+    LoadNotetakerAgentSessionChain,
     NOTETAKER_LIVE_AGENT_AUTO_JOIN_PREF_KEY,
     NOTETAKER_LIVE_AGENT_SELECTED_IDS_PREF_KEY,
     NOTETAKER_LIVE_CALL_AGENT_ORG_CONFIG_KEY,
     ParseAgentSessionTargetAgentId,
     ResolveNotetakerLiveAgentState,
+    WHITEBOARD_CHANNEL_CLIENT_PLUGIN_CLASS,
 } from '../lib/notetaker/notetaker-live-agent-prefs';
 import { NotetakerLiveAgentRailComponent } from '../lib/notetaker/notetaker-live-agent-rail.component';
 import { NotetakerStudioComponent } from '../lib/notetaker/notetaker-studio.component';
@@ -191,7 +199,81 @@ describe('Notetaker Live Call Agent org gate, DefaultAgentResolver & preferences
         });
         expect(opts.HostChannels).toEqual([
             { ClientPluginClass: CARDS_CHANNEL_CLIENT_PLUGIN_CLASS, DisplayPolicy: 'open-on-start' },
+            { ClientPluginClass: WHITEBOARD_CHANNEL_CLIENT_PLUGIN_CLASS, DisplayPolicy: 'on-demand' },
+            { ClientPluginClass: ARTIFACT_WORKSPACE_CLIENT_PLUGIN_CLASS, DisplayPolicy: 'on-demand' },
+            { ClientPluginClass: INTERACTIVE_COMPONENT_CLIENT_PLUGIN_CLASS, DisplayPolicy: 'on-demand' },
         ]);
+    });
+
+    it('resolves Cards open-on-start, overrides Whiteboard to on-demand, and opts in InteractiveComponent instead of dropping it as opt-in-not-included', () => {
+        const opts = BuildLiveCallAgentStartOptions(null);
+        const hostByPluginClass = new Map(
+            (opts.HostChannels ?? []).map((decl) => [decl.ClientPluginClass, decl]),
+        );
+
+        const buildCandidate = (
+            key: string,
+            pluginClass: string | null,
+            defaults: Pick<RealtimeChannelScopeCandidate, 'DefaultAvailability' | 'DisplayPolicy'>,
+        ): RealtimeChannelScopeCandidate => {
+            const hostDecl = pluginClass ? hostByPluginClass.get(pluginClass) : undefined;
+            return {
+                Key: key,
+                DefaultAvailability: defaults.DefaultAvailability,
+                DisplayPolicy: defaults.DisplayPolicy,
+                MaxExposure: 'state',
+                Registry: 'active',
+                ...(hostDecl
+                    ? {
+                          HostDeclared: true,
+                          ...(hostDecl.DisplayPolicy ? { HostDisplayPolicy: hostDecl.DisplayPolicy } : {}),
+                      }
+                    : {}),
+            };
+        };
+
+        const candidates: RealtimeChannelScopeCandidate[] = [
+            buildCandidate(CARDS_CHANNEL_KEY, CARDS_CHANNEL_CLIENT_PLUGIN_CLASS, {
+                DefaultAvailability: 'all-sessions',
+                DisplayPolicy: 'on-demand',
+            }),
+            buildCandidate('Whiteboard', WHITEBOARD_CHANNEL_CLIENT_PLUGIN_CLASS, {
+                DefaultAvailability: 'all-sessions',
+                DisplayPolicy: 'open-on-start',
+            }),
+            buildCandidate('ArtifactWorkspace', ARTIFACT_WORKSPACE_CLIENT_PLUGIN_CLASS, {
+                DefaultAvailability: 'all-sessions',
+                DisplayPolicy: 'on-demand',
+            }),
+            buildCandidate('InteractiveComponent', INTERACTIVE_COMPONENT_CLIENT_PLUGIN_CLASS, {
+                DefaultAvailability: 'opt-in',
+                DisplayPolicy: 'on-demand',
+            }),
+            buildCandidate('ClientContextChannel', null, {
+                DefaultAvailability: 'all-sessions',
+                DisplayPolicy: 'headless',
+            }),
+            buildCandidate('Media', null, {
+                DefaultAvailability: 'all-sessions',
+                DisplayPolicy: 'on-demand',
+            }),
+        ];
+
+        const scope = ResolveRealtimeChannelScope({
+            Candidates: candidates,
+            HostNarrowing: opts.HostNarrowing?.Channels ?? null,
+        });
+
+        const byKey = new Map(scope.Channels.map((c) => [c.Key, c]));
+        expect(byKey.get(CARDS_CHANNEL_KEY)?.DisplayPolicy).toBe('open-on-start');
+        expect(byKey.get('Whiteboard')?.DisplayPolicy).toBe('on-demand');
+        expect(byKey.get('ArtifactWorkspace')?.DisplayPolicy).toBe('on-demand');
+        expect(byKey.get('InteractiveComponent')?.DisplayPolicy).toBe('on-demand');
+        expect(byKey.get('InteractiveComponent')?.Source).toBe('host');
+        expect(byKey.get('ClientContextChannel')?.DisplayPolicy).toBe('headless');
+
+        // InteractiveComponent must NOT be excluded as opt-in-not-included; only Media is narrowed out by HostNarrowing.
+        expect(scope.Excluded).toEqual([{ Key: 'Media', Reason: 'excluded-by-host' }]);
     });
 });
 
@@ -694,5 +776,284 @@ describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event
         expect(studio3.DraftDisclosureNoticeText).toBe(
             DEFAULT_NOTETAKER_DISCLOSURE_NOTICE_BY_METHOD['Calendar Invite Notice'],
         );
+    });
+
+    it('persists mj.notetaker.preferLiveTranscript.v1 and walks forward LastSessionID debrief chains cleanly', async () => {
+        const stored = new Map<string, string>();
+        const setSettingDebounced = vi.fn((key: string, value: string) => {
+            stored.set(key, value);
+        });
+        vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+            Loaded: true,
+            GetSetting: (key: string) => stored.get(key),
+            SetSettingDebounced: setSettingDebounced,
+        } as unknown as UserInfoEngine);
+
+        expect(ParseNotetakerPreferLiveTranscript(undefined)).toBe(false);
+        expect(ParseNotetakerPreferLiveTranscript('true')).toBe(true);
+
+        const studio = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+        Object.assign(studio, {
+            cdr: { markForCheck: vi.fn() },
+            isDestroyed: false,
+            DraftPreferLiveTranscript: false,
+            preferLiveTranscriptUserModified: false,
+        });
+        studio.OnPreferLiveTranscriptChange(true);
+        expect(studio.DraftPreferLiveTranscript).toBe(true);
+        expect(setSettingDebounced).toHaveBeenCalledWith(NOTETAKER_PREFER_LIVE_TRANSCRIPT_PREF_KEY, 'true');
+
+        // Forward LastSessionID chain walk: Live Call -> Debrief #1 -> Debrief #2 (with cycle resilience)
+        const debrief1Id = 'aaaa1111-1111-4111-8111-111111111111';
+        const debrief2Id = 'bbbb2222-2222-4222-8222-222222222222';
+        const provider = makeProvider();
+        (provider.RunView as ReturnType<typeof vi.fn>).mockImplementation(
+            async (params: { ExtraFilter?: string }) => {
+                const filter = params.ExtraFilter ?? '';
+                if (filter.includes(`ID = '${LIVE_SESSION_ID}'`)) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: LIVE_SESSION_ID,
+                                AgentID: COS_AGENT_ID,
+                                Agent: 'Chief of Staff',
+                                LastSessionID: null,
+                                ClosedAt: '2026-12-09T13:00:00Z',
+                                __mj_CreatedAt: '2026-12-09T12:56:00Z',
+                            },
+                        ],
+                    };
+                }
+                if (filter.includes(`LastSessionID IN ('${LIVE_SESSION_ID}')`)) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: debrief1Id,
+                                AgentID: COS_AGENT_ID,
+                                Agent: 'Chief of Staff',
+                                LastSessionID: LIVE_SESSION_ID,
+                                ClosedAt: '2026-12-09T13:10:00Z',
+                                __mj_CreatedAt: '2026-12-09T13:04:00Z',
+                            },
+                        ],
+                    };
+                }
+                if (filter.includes(`LastSessionID IN ('${debrief1Id}')`)) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: debrief2Id,
+                                AgentID: COS_AGENT_ID,
+                                Agent: 'Chief of Staff',
+                                LastSessionID: debrief1Id,
+                                ClosedAt: '2026-12-09T13:20:00Z',
+                                __mj_CreatedAt: '2026-12-09T13:15:00Z',
+                            },
+                            // Simulated cyclic duplicate pointing back to root must be ignored
+                            {
+                                ID: LIVE_SESSION_ID,
+                                AgentID: COS_AGENT_ID,
+                                Agent: 'Chief of Staff',
+                                LastSessionID: debrief1Id,
+                                ClosedAt: null,
+                                __mj_CreatedAt: '2026-12-09T13:16:00Z',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            },
+        );
+
+        const chain = await LoadNotetakerAgentSessionChain(LIVE_SESSION_ID, provider);
+        expect(chain).toHaveLength(3);
+        expect(chain.map((c) => c.SessionID)).toEqual([LIVE_SESSION_ID, debrief1Id, debrief2Id]);
+        expect(chain.map((c) => c.Label)).toEqual(['Live Call', 'Debrief #1', 'Debrief #2']);
+        expect(chain[0].TimeLabel.length).toBeGreaterThan(0);
+
+        // StartPostCallDebrief(debrief2Id) chains onto the latest session in the chain and bumps refresh nonce on close
+        const startRealtimeSession = vi.fn<RealtimeSessionService['StartRealtimeSession']>(async () => undefined);
+        const endRealtimeSession = vi.fn(async () => undefined);
+        const newDebrief3Id = 'cccc3333-3333-4333-8333-333333333333';
+        const realtimeMock = {
+            StartRealtimeSession: startRealtimeSession,
+            EndRealtimeSession: endRealtimeSession,
+            IsActive: true,
+            CurrentAgentSessionId: newDebrief3Id,
+        };
+        const debriefStudio = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+        Object.assign(debriefStudio, {
+            cdr: { markForCheck: vi.fn() },
+            realtimeSession: realtimeMock,
+            Provider: provider,
+            isInitialized: true,
+            isDestroyed: false,
+            IsRecording: false,
+            IsDebriefActive: false,
+            IsStartingDebrief: false,
+            DebriefAgentName: 'Assistant',
+            DebriefError: null,
+            DebriefChainRefreshNonce: 0,
+            PreferredReviewAgentSessionID: null,
+            activeDebriefAgentSessionId: null,
+            RunnableLiveAgents: [makeAgent({ ID: COS_AGENT_ID, Name: 'Chief of Staff' })],
+            SelectedLiveAgentIds: [COS_AGENT_ID],
+            DefaultLiveAgentId: COS_AGENT_ID,
+            SelectedSession: { ID: NOTETAKER_SESSION_ID, LiveAgentSessionID: LIVE_SESSION_ID, Title: 'Sync' },
+            lastRecordedLiveAgentSessionByNotetakerId: new Map<string, string>(),
+        });
+
+        await debriefStudio.StartPostCallDebrief(debrief2Id);
+        expect(startRealtimeSession.mock.calls[0][2]).toBe(debrief2Id);
+
+        await debriefStudio.ClosePostCallDebrief();
+        expect(debriefStudio.DebriefChainRefreshNonce).toBe(1);
+        expect(debriefStudio.PreferredReviewAgentSessionID).toBe(newDebrief3Id);
+    });
+
+    it('shows instant live transcript preview while batch STT runs, and sends PreSuppliedSegments when preferLiveTranscript is enabled for mic-only calls', async () => {
+        // 1) Instant live preview (DraftPreferLiveTranscript = false): displays captured user turns immediately while FinalizeAndTranscribe is pending, then swaps to canonical segments.
+        let resolveFinalize!: (res: unknown) => void;
+        const finalizePromise = new Promise((resolve) => {
+            resolveFinalize = resolve;
+        });
+
+        const fakeSession = {
+            ID: NOTETAKER_SESSION_ID,
+            OwnerUserID: OWNER_USER_ID,
+            Title: 'Product Review',
+            Status: 'Transcribing',
+            TranscriptID: null,
+            TemplateID: null,
+            ScratchpadMarkdown: '',
+            ScratchpadAnchorsJSONObject: [],
+            Load: vi.fn().mockResolvedValue(true),
+            Save: vi.fn().mockResolvedValue(true),
+        };
+        const previewProvider = makeProvider();
+        (previewProvider.GetEntityObject as ReturnType<typeof vi.fn>).mockResolvedValue(fakeSession);
+
+        const finalizeSpy = vi.fn(() => finalizePromise);
+        const studio1 = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+        Object.assign(studio1, {
+            cdr: { markForCheck: vi.fn() },
+            Provider: previewProvider,
+            isDestroyed: false,
+            Mode: 'recording',
+            IsRecording: true,
+            IsStoppingRecording: false,
+            IsTranscribing: false,
+            IsLiveAgentActive: false,
+            _liveCallAgentEnabledOverride: true,
+            ActiveRecordingSessionID: NOTETAKER_SESSION_ID,
+            ActiveRecordingTitle: 'Product Review',
+            ActiveAudioModeLabel: 'Microphone Only',
+            ElapsedMs: 12_000,
+            LiveScratchpadMarkdown: '',
+            DraftTemplateID: null,
+            DraftPreferLiveTranscript: false,
+            LastShardError: null,
+            Sessions: [],
+            SessionSearchQuery: '',
+            TranscriptSegments: [],
+            TranscriptSearchQuery: '',
+            LivePreviewTranscriptTurns: [],
+            IsRefiningLiveTranscript: false,
+            LiveTranscriptTurns: [
+                { ID: 'User-0', Role: 'User', SpeakerLabel: 'Conversation', Text: 'Ship the hotfix today.', TimestampLabel: '00:02', StartMs: 2_000, IsFinal: true },
+                { ID: 'Assistant-1', Role: 'Assistant', SpeakerLabel: 'Chief of Staff', Text: 'Internal agent note.', TimestampLabel: '00:04', StartMs: 4_000, IsFinal: true },
+            ],
+            captureSession: { Stop: vi.fn(async () => undefined) },
+            activeTransport: { FinalizeAndTranscribe: finalizeSpy },
+            SessionSelected: { emit: vi.fn() },
+            StudioStateChanged: { emit: vi.fn() },
+            RecordingStateChanged: { emit: vi.fn() },
+        });
+
+        const stopPromise = studio1.StopAndTranscribe();
+        // Flush pending microtasks so Stop(), loadSingleSession(), and FinalizeAndTranscribe() start
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(studio1.Mode).toBe('detail');
+        expect(studio1.ActiveDetailTab).toBe('transcript');
+        expect(studio1.ShowLivePreviewTranscript).toBe(true);
+        expect(studio1.FilteredLivePreviewTurns.map((t) => t.Text)).toEqual(['Ship the hotfix today.']);
+        expect(finalizeSpy).toHaveBeenCalledWith(NOTETAKER_SESSION_ID, undefined);
+
+        resolveFinalize({
+            SessionID: NOTETAKER_SESSION_ID,
+            TranscriptID: '99999999-9999-4999-8999-999999999999',
+            TranscriptionRunID: '88888888-8888-4888-8888-888888888888',
+            SegmentCount: 1,
+            WordCount: 4,
+            DurationMs: 12_000,
+            DiarizationMethod: 'SingleSpeaker',
+            ShardsPurgedCount: 1,
+            AudioFileID: null,
+        });
+        await stopPromise;
+        expect(studio1.LivePreviewTranscriptTurns).toEqual([]);
+        expect(studio1.IsRefiningLiveTranscript).toBe(false);
+
+        // 2) Mic-only live-transcript fast-path (DraftPreferLiveTranscript = true): passes PreSuppliedSegments
+        const fastFinalizeSpy = vi.fn(async () => ({
+            SessionID: NOTETAKER_SESSION_ID,
+            TranscriptID: '99999999-9999-4999-8999-999999999999',
+            TranscriptionRunID: '88888888-8888-4888-8888-888888888888',
+            SegmentCount: 1,
+            WordCount: 4,
+            DurationMs: 12_000,
+            DiarizationMethod: 'SingleSpeaker',
+            ShardsPurgedCount: 1,
+            AudioFileID: null,
+        }));
+        const studio2 = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+        Object.assign(studio2, {
+            cdr: { markForCheck: vi.fn() },
+            Provider: previewProvider,
+            isDestroyed: false,
+            Mode: 'recording',
+            IsRecording: true,
+            IsStoppingRecording: false,
+            IsTranscribing: false,
+            IsLiveAgentActive: false,
+            _liveCallAgentEnabledOverride: true,
+            ActiveRecordingSessionID: NOTETAKER_SESSION_ID,
+            ActiveRecordingTitle: 'Mic Only Sync',
+            ActiveAudioModeLabel: 'Microphone Only',
+            ElapsedMs: 10_000,
+            LiveScratchpadMarkdown: '',
+            DraftTemplateID: null,
+            DraftPreferLiveTranscript: true,
+            LastShardError: null,
+            Sessions: [],
+            SessionSearchQuery: '',
+            TranscriptSegments: [],
+            TranscriptSearchQuery: '',
+            LivePreviewTranscriptTurns: [],
+            IsRefiningLiveTranscript: false,
+            LiveTranscriptTurns: [
+                { ID: 'User-0', Role: 'User', SpeakerLabel: 'Conversation', Text: 'Fast path works cleanly.', TimestampLabel: '00:01', StartMs: 1_000, IsFinal: true },
+            ],
+            captureSession: { Stop: vi.fn(async () => undefined) },
+            activeTransport: { FinalizeAndTranscribe: fastFinalizeSpy },
+            SessionSelected: { emit: vi.fn() },
+            StudioStateChanged: { emit: vi.fn() },
+            RecordingStateChanged: { emit: vi.fn() },
+        });
+
+        await studio2.StopAndTranscribe();
+        expect(fastFinalizeSpy).toHaveBeenCalledWith(NOTETAKER_SESSION_ID, {
+            PreSuppliedSegments: [
+                {
+                    StartMs: 1_000,
+                    EndMs: 10_000,
+                    Text: 'Fast path works cleanly.',
+                    SpeakerLabel: 'Conversation',
+                },
+            ],
+        });
     });
 });

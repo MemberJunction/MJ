@@ -79,7 +79,17 @@ export interface NotetakerLiveTranscriptTurn {
     SpeakerLabel: string;
     Text: string;
     TimestampLabel: string;
+    /** Recording offset in milliseconds when this turn first arrived. */
+    StartMs?: number;
     IsFinal: boolean;
+}
+
+/** One pre-captured user live transcript segment sent on the mic-only live-transcript finalize fast-path. */
+export interface NotetakerPreSuppliedTranscriptSegment {
+    StartMs: number;
+    EndMs: number;
+    Text: string;
+    SpeakerLabel?: string | null;
 }
 
 /** Top-level mode of the Notetaker Studio main workspace pane. */
@@ -153,6 +163,7 @@ export type NotetakerAppendScratchpadAnchorResponse = MJNotetakerSessionEntity_I
 /** Wire input for `Notetaker.FinalizeAndTranscribe`. */
 export interface NotetakerFinalizeAndTranscribeRequest {
     SessionID: string;
+    PreSuppliedSegments?: ReadonlyArray<NotetakerPreSuppliedTranscriptSegment>;
 }
 
 /** Wire output for `Notetaker.FinalizeAndTranscribe`. */

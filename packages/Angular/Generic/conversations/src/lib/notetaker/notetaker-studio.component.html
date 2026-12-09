@@ -231,6 +231,22 @@
               (SelectedAgentIdsChange)="OnLiveAgentSelectionChanged($event)"
               (AutoJoinChange)="OnLiveAgentAutoJoinChanged($event)">
             </mj-notetaker-live-agent-picker>
+
+            <div class="prefer-live-transcript-box">
+              <label class="prefer-live-transcript-row">
+                <input
+                  type="checkbox"
+                  [disabled]="IsStartingRecording"
+                  [ngModel]="DraftPreferLiveTranscript"
+                  (ngModelChange)="OnPreferLiveTranscriptChange($event)" />
+                <span>Use live transcript (skip end-of-call re-transcription for mic-only calls)</span>
+              </label>
+              @if (DraftPreferLiveTranscript && DraftAudioSourceMode === 'mic-and-tab') {
+                <p class="field-hint prefer-live-transcript-hint">
+                  Applies to Microphone Only calls; Microphone + Browser Tab Audio always runs full dual-track transcription.
+                </p>
+              }
+            </div>
           }
 
           <!-- Mandatory Disclosure Confirmation -->
@@ -398,18 +414,25 @@
                   (click)="SetActiveRecordingLeftTab('transcript')">
                   <i class="fa-solid fa-closed-captioning" aria-hidden="true"></i>
                   Live Transcript
-                  @if (LiveTranscriptTurns.length > 0) {
-                    <span class="tab-count">{{ LiveTranscriptTurns.length }}</span>
+                  @if (VisibleLiveTranscriptTurns.length > 0) {
+                    <span class="tab-count">{{ VisibleLiveTranscriptTurns.length }}</span>
                   }
                 </button>
               </div>
-              <span class="pane-hint">
-                @if (ActiveRecordingLeftTab === 'scratchpad') {
-                  Preserved verbatim alongside AI notes.
-                } @else {
-                  Real-time transcript stream from Live Call Agent.
-                }
-              </span>
+              @if (ActiveRecordingLeftTab === 'scratchpad') {
+                <span class="pane-hint">Preserved verbatim alongside AI notes.</span>
+              } @else {
+                <label class="live-transcript-agent-toggle" title="Include silent Live Call Agent assistant turns">
+                  <input
+                    type="checkbox"
+                    [ngModel]="ShowAgentLiveTranscriptTurns"
+                    (ngModelChange)="ToggleShowAgentLiveTranscriptTurns($event)" />
+                  <span>Show agent turns</span>
+                  @if (AgentLiveTranscriptTurnCount > 0) {
+                    <span class="tab-count">{{ AgentLiveTranscriptTurnCount }}</span>
+                  }
+                </label>
+              }
             </div>
 
             @if (ActiveRecordingLeftTab === 'scratchpad') {
@@ -473,52 +496,74 @@
                 }
               </div>
             } @else {
-              <div class="live-transcript-pane" aria-label="Live streaming transcript">
-                @if (LiveTranscriptTurns.length === 0) {
-                  <div class="live-transcript-empty">
-                    <i class="fa-solid fa-closed-captioning live-transcript-empty__icon" aria-hidden="true"></i>
-                    @if (IsLiveAgentActive) {
-                      <p class="live-transcript-empty__title">Listening for speech…</p>
-                      <p class="live-transcript-empty__copy">
-                        Live transcript turns will stream here in real time as participants speak.
-                      </p>
-                    } @else {
-                      <p class="live-transcript-empty__title">Live Transcript requires Live Call Agent</p>
-                      <p class="live-transcript-empty__copy">
-                        Start the Live Call Agent to stream live real-time captions while recording. Full transcription will also run when you stop recording.
-                      </p>
-                      @if (IsLiveCallAgentEnabled && SelectedLiveAgentIds.length > 0) {
-                        <button
-                          mjButton
-                          variant="primary"
-                          size="sm"
-                          [disabled]="IsStartingLiveAgent"
-                          (click)="StartLiveCallAgent()">
-                          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-                          Start Live Call Agent
-                        </button>
+              <div class="live-transcript-shell">
+                <div
+                  #LiveTranscriptScroller
+                  class="live-transcript-pane"
+                  aria-label="Live streaming transcript"
+                  (scroll)="OnLiveTranscriptScroll()">
+                  @if (VisibleLiveTranscriptTurns.length === 0) {
+                    <div class="live-transcript-empty">
+                      <i class="fa-solid fa-closed-captioning live-transcript-empty__icon" aria-hidden="true"></i>
+                      @if (IsLiveAgentActive) {
+                        <p class="live-transcript-empty__title">Listening for speech…</p>
+                        <p class="live-transcript-empty__copy">
+                          Live transcript turns will stream here in real time as participants speak.
+                        </p>
+                      } @else {
+                        <p class="live-transcript-empty__title">Live Transcript requires Live Call Agent</p>
+                        <p class="live-transcript-empty__copy">
+                          Start the Live Call Agent to stream live real-time captions while recording. Full transcription will also run when you stop recording.
+                        </p>
+                        @if (IsLiveCallAgentEnabled && SelectedLiveAgentIds.length > 0) {
+                          <button
+                            mjButton
+                            variant="primary"
+                            size="sm"
+                            [disabled]="IsStartingLiveAgent"
+                            (click)="StartLiveCallAgent()">
+                            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                            Start Live Call Agent
+                          </button>
+                        }
                       }
-                    }
+                    </div>
+                  } @else {
+                    <ul class="live-transcript-list">
+                      @for (turn of VisibleLiveTranscriptTurns; track turn.ID) {
+                        <li
+                          class="live-transcript-row"
+                          [class.live-transcript-row--interim]="!turn.IsFinal"
+                          [class.nt-transcript-entry--fresh]="IsLiveTranscriptTurnFresh(turn.ID)">
+                          <div class="live-transcript-row__meta">
+                            @if (turn.TimestampLabel) {
+                              <span class="timestamp-chip">{{ turn.TimestampLabel }}</span>
+                            }
+                            <span class="live-transcript-row__speaker">{{ turn.SpeakerLabel }}</span>
+                            @if (!turn.IsFinal) {
+                              <span class="live-transcript-row__live-badge">Streaming…</span>
+                            }
+                          </div>
+                          <p class="live-transcript-row__text">{{ turn.Text }}</p>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </div>
+
+                @if (ShowJumpToLatestTranscript) {
+                  <div class="live-transcript-jump-wrap">
+                    <button
+                      type="button"
+                      mjButton
+                      variant="primary"
+                      size="sm"
+                      aria-label="Jump to latest transcript entry"
+                      (click)="JumpToLatestTranscript()">
+                      <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
+                      Jump to latest
+                    </button>
                   </div>
-                } @else {
-                  <ul class="live-transcript-list">
-                    @for (turn of LiveTranscriptTurns; track turn.ID) {
-                      <li
-                        class="live-transcript-row"
-                        [class.live-transcript-row--interim]="!turn.IsFinal">
-                        <div class="live-transcript-row__meta">
-                          @if (turn.TimestampLabel) {
-                            <span class="timestamp-chip">{{ turn.TimestampLabel }}</span>
-                          }
-                          <span class="live-transcript-row__speaker">{{ turn.SpeakerLabel }}</span>
-                          @if (!turn.IsFinal) {
-                            <span class="live-transcript-row__live-badge">Streaming…</span>
-                          }
-                        </div>
-                        <p class="live-transcript-row__text">{{ turn.Text }}</p>
-                      </li>
-                    }
-                  </ul>
                 }
               </div>
             }
@@ -827,12 +872,47 @@
                       [ngModel]="TranscriptSearchQuery"
                       (ngModelChange)="SetTranscriptSearchQuery($event)" />
                   </div>
-                  <span class="transcript-count">
-                    Showing {{ FilteredTranscriptSegments.length }} of {{ TranscriptSegments.length }} segments
-                  </span>
+                  <div class="transcript-toolbar-right">
+                    @if (ShowLivePreviewTranscript) {
+                      <span class="live-preview-badge" role="status">
+                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                        Live preview — refining with full transcription…
+                      </span>
+                    }
+                    <span class="transcript-count">
+                      @if (ShowLivePreviewTranscript) {
+                        Showing {{ FilteredLivePreviewTurns.length }} of {{ LivePreviewTranscriptTurns.length }} live turns
+                      } @else {
+                        Showing {{ FilteredTranscriptSegments.length }} of {{ TranscriptSegments.length }} segments
+                      }
+                    </span>
+                  </div>
                 </div>
 
-                @if (FilteredTranscriptSegments.length === 0) {
+                @if (ShowLivePreviewTranscript) {
+                  @if (FilteredLivePreviewTurns.length === 0) {
+                    <mj-empty-state
+                      Icon="fa-solid fa-closed-captioning"
+                      Title="No matching live transcript turns"
+                      Message="No live preview turns match your current search filter.">
+                    </mj-empty-state>
+                  } @else {
+                    <ol class="transcript-list">
+                      @for (turn of FilteredLivePreviewTurns; track turn.ID) {
+                        <li class="transcript-row transcript-row--preview">
+                          <span class="timestamp-chip">{{ turn.TimestampLabel }}</span>
+                          <div class="transcript-row-content">
+                            <div class="transcript-row-header">
+                              <span class="speaker-badge">{{ turn.SpeakerLabel }}</span>
+                              <span class="channel-tag">Live Preview</span>
+                            </div>
+                            <p class="transcript-text">{{ turn.Text }}</p>
+                          </div>
+                        </li>
+                      }
+                    </ol>
+                  }
+                } @else if (FilteredTranscriptSegments.length === 0) {
                   <mj-empty-state
                     Icon="fa-solid fa-closed-captioning"
                     Title="No transcript segments"
@@ -968,11 +1048,13 @@
                 [Provider]="Provider"
                 [CurrentUser]="ProviderToUse.CurrentUser"
                 [LiveAgentSessionID]="SelectedLiveAgentSessionID"
+                [PreferredSessionID]="PreferredReviewAgentSessionID"
+                [ChainRefreshNonce]="DebriefChainRefreshNonce"
                 [IsDebriefActive]="IsDebriefActive"
                 [IsStartingDebrief]="IsStartingDebrief"
                 [DebriefAgentName]="DebriefAgentName"
                 [DebriefError]="DebriefError"
-                (StartDebriefRequested)="StartPostCallDebrief()"
+                (StartDebriefRequested)="StartPostCallDebrief($event)"
                 (CloseDebriefRequested)="ClosePostCallDebrief()"
                 (DebriefEnded)="OnDebriefEnded()"
                 (DebriefErrorDismissed)="DebriefError = null"
