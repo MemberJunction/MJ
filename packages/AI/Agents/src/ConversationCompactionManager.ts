@@ -322,15 +322,15 @@ export class ConversationCompactionManager {
      * left untouched and the pass re-triggers later.
      */
     private static async loadWindowFresh(input: CompactIfNeededInput): Promise<ConversationContextMessage[]> {
-        const rows = await ConversationEngine.LoadWindowRowsFresh(
+        const rows = await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh(
             input.ConversationId,
             input.ContextUser,
             input.Provider || Metadata.Provider, // global-provider-ok: caller-supplied provider preferred; global is the documented last-resort fallback
-            undefined,
             input.BranchID ?? null
         );
         return ConversationEngine.AssembleContextWindow(rows, {
-            excludeDetailIds: input.ExcludeDetailIds
+            excludeDetailIds: input.ExcludeDetailIds,
+            withholdUntrustedExternalContent: true,
         });
     }
 

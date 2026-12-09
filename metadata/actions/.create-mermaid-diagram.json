@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Create Mermaid Diagram",
-      "Description": "Generates SVG diagrams from Mermaid text syntax. Supports flowcharts, sequence diagrams, ER diagrams, class diagrams, state machines, Gantt charts, and more. Mermaid is a text-based diagram tool that converts markdown-like syntax into rich visualizations suitable for reports, documentation, and AI-generated content.",
+      "Description": "Generates raw SVG markup from Mermaid text syntax server-side (flowcharts, sequence, ER, class, state, Gantt, etc.) for server pipelines, files, reports, or HTML embedding. Does NOT display anything in the user's chat UI — to show a Mermaid diagram to a user in chat, include a ```mermaid fenced code block directly in your reply (or create an artifact via Create Governed Artifact).",
       "DriverClass": "__CreateMermaidDiagram",
       "Type": "Custom",
       "Status": "Active",
@@ -91,7 +91,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "SUCCESS",
             "IsSuccess": true,
-            "Description": "Diagram generated successfully. SVG markup returned in Message field."
+            "Description": "Diagram generated successfully. Raw SVG markup returned in Output param SVG and Message field (for server/pipeline/file use; does not display in the user's chat UI — include a ```mermaid fenced code block in your reply to show diagrams in chat)."
           },
           "primaryKey": {
             "ID": "FD9041C9-088D-4936-AAA8-CD306C2DE0A9"

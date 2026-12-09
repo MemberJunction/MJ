@@ -1653,11 +1653,42 @@
             "lastModified": "2026-11-10T23:41:06.195Z",
             "checksum": "ed09979be2c6bff484c8d45bb4c8fd4412cb093fc21c5f7f9ca8f1b8adca8769"
           }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EvidenceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Field Suggestions&Name=EvidenceRecordID"
+          }
         }
       ]
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Field Suggestions"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Conversation Details: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Conversation Details"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Conversation Details&Name=SourceRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Conversation Details"
     }
   },
   {
@@ -1687,6 +1718,290 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Graph Links"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Transcripts: HostRecordID pairs with HostEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Transcripts"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "HostEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcripts&Name=HostRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcripts"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Transcript Segments: SpeakerRecordID pairs with SpeakerEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Transcript Segments"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SpeakerEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcript Segments&Name=SpeakerRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcript Segments"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Notetaker Sessions: HostRecordID pairs with HostEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Sessions"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "HostEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=HostRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Sessions"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Notetaker Session Participants: ParticipantRecordID pairs with ParticipantEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Session Participants"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "ParticipantEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Session Participants&Name=ParticipantRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Session Participants"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Work Activities: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Work Activities"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Work Activities&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T11:31:51.286Z",
+            "checksum": "c84b370f28697b2edb7fa5864197b85dd1da7de383ec1512f99c8268aadb081a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Work Activities"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: User Connected Account Bindings: TargetRecordID pairs with TargetEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Bindings"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "TargetEntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings&Name=TargetRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Metadata Overrides: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Metadata Overrides"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Metadata Overrides&Name=RecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Metadata Overrides"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Principal Group Members: SourceRecordKey pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Principal Group Members"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Principal Group Members&Name=SourceRecordKey"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Principal Group Members"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Record Hierarchy Closures: AncestorKey, DescendantKey, AncestorUUID, and DescendantUUID pair with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Hierarchy Closures"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=AncestorKey"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=DescendantKey"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=AncestorUUID"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures&Name=DescendantUUID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Hierarchy Closures"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Record Access Grants: RecordKey and RecordUUID pair with EntityID; SourceRecordKey pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Record Access Grants"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=RecordKey"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=RecordUUID"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Record Access Grants&Name=SourceRecordKey"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants"
     }
   }
 ]

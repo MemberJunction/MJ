@@ -15,13 +15,14 @@ import { MJGlobal, MJEvent, MJEventType, NormalizeUUID, SafeJSONParse, UUIDsEqua
 import { FieldSecuritySQLContext, FieldSecuritySQLGate, FieldSecurityViolation } from "./fieldSecuritySQLGate";
 import { TelemetryManager } from "./telemetryManager";
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from "./logging";
+import { CoalescedCaller, SettleCoalescedBatch } from "./coalescedBatch";
 import { QueryCategoryInfo, QueryFieldInfo, QueryInfo, QueryPermissionInfo, QueryEntityInfo, QueryParameterInfo, QueryDependencyInfo, SQLDialectInfo, QuerySQLInfo } from "./queryInfo";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { LibraryInfo } from "./libraryInfo";
 import { CompositeKey } from "./compositeKey";
 import { ExplorerNavigationItem } from "./explorerNavigationItem";
 import { Metadata } from "./metadata";
-import { RunView, RunViewParams, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
+import { RunView, RunViewParams, GetServerSecurityPredicates, IsMaterializedDataSource, ExtractRunViewParameterNames } from "../views/runView";
 import { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
 import { Observable, Subscription } from "rxjs";
 import { GetDataHooks, IsPostRunViewProtectedEntity, PreRunViewHook, PostRunViewHook } from "./dataHooks";
@@ -31,6 +32,7 @@ import { ContextToken, GetLocalTimeZone } from "./contextTokens";
 import { FindQueryContextTokens, QueryContextCacheValues } from "./queryTemplateContext";
 import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
 import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 
 
 
@@ -437,6 +439,12 @@ export type MetadataRefreshScopeResult =
     | { Kind: 'scoped'; Codes: ReadonlyArray<string> }
     | { Kind: 'full'; Reason: string };
 
+/** One caller's RunViews waiting in the coalesce window, settled with only its own slice of results. */
+type CoalesceQueueEntry = CoalescedCaller<RunViewResult[]> & {
+    params: RunViewParams[];
+    contextUser?: UserInfo;
+};
+
 /**
  * Base class for all metadata providers in MemberJunction.
  * Implements common functionality for metadata caching, refresh, and dataset management.
@@ -577,12 +585,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * Each entry tracks the original params, contextUser, and a resolver
      * so the caller's promise resolves with only their slice of results.
      */
-    private _coalesceQueue: Array<{
-        params: RunViewParams[];
-        contextUser?: UserInfo;
-        resolve: (results: RunViewResult[]) => void;
-        reject: (err: unknown) => void;
-    }> = [];
+    private _coalesceQueue: CoalesceQueueEntry[] = [];
 
     /** Timer handle for the coalesce flush (when `CoalesceUseMicrotask === false`) */
     private _coalesceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2456,6 +2459,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     /**
      * Flushes the coalesce queue: merges all pending RunViews params into one
      * mega-batch, executes it, then splits results back to each original caller.
+     * The callers do not know about each other, so a merged batch that fails is
+     * re-run per caller and one caller's bad view never fails another (#6278).
      */
     private async flushCoalesceQueue(): Promise<void> {
         this._coalesceTimer = null;
@@ -2463,20 +2468,19 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
 
         // Grab and clear the queue atomically
         const queue = this._coalesceQueue.splice(0);
-        if (queue.length === 0) return;
+        await SettleCoalescedBatch(
+            queue,
+            entries => this.runMergedCoalesceBatch(entries),
+            entry => this.runViewsUncoalesced(entry.params, entry.contextUser),
+            'ProviderBase.flushCoalesceQueue'
+        );
+    }
 
-        // If only one caller, no merging needed
-        if (queue.length === 1) {
-            const entry = queue[0];
-            try {
-                const results = await this.runViewsUncoalesced(entry.params, entry.contextUser);
-                entry.resolve(results);
-            } catch (err) {
-                entry.reject(err);
-            }
-            return;
-        }
-
+    /**
+     * Runs every queued caller's params as one deduplicated batch and returns each
+     * caller's results, in queue order. Throws when the batch fails as a whole.
+     */
+    private async runMergedCoalesceBatch(queue: readonly CoalesceQueueEntry[]): Promise<RunViewResult[][]> {
         // Build a deduplicated unique-param list and per-caller index maps so a query
         // the same 5 engines ask for is executed once, not 5 times. Each caller's
         // params array maps to indices into the unique list, preserving order for
@@ -2487,20 +2491,23 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         const uniqueKeys = new Map<string, number>();
         const callerIndexMaps: number[][] = [];
 
+        // The pipeline edits params in place (platform SQL, PreRunView hooks, binary fields,
+        // widened Fields). The merged batch gets copies, so when it fails each caller's own
+        // re-run starts from the params that caller sent, not from a failed run's edits.
         for (const entry of queue) {
             const entryIndices: number[] = [];
             for (const param of entry.params) {
                 const key = this.generateDedupKey([param], contextUser);
                 if (key === null) {
                     entryIndices.push(uniqueParams.length);
-                    uniqueParams.push(param);
+                    uniqueParams.push({ ...param });
                     continue;
                 }
                 let idx = uniqueKeys.get(key);
                 if (idx === undefined) {
                     idx = uniqueParams.length;
                     uniqueKeys.set(key, idx);
-                    uniqueParams.push(param);
+                    uniqueParams.push({ ...param });
                 }
                 entryIndices.push(idx);
             }
@@ -2508,9 +2515,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         }
 
         const entityNames = uniqueParams.map(p => p.EntityName || p.ViewName || '?');
-        // Boundaries point into the deduplicated unique-param list; each caller's
-        // `count` is the number of their original requests (not the dedup'd count)
-        // so telemetry still reflects what each caller asked for.
+        // Boundaries are offsets in the callers' original (pre-dedup) request order;
+        // each caller's `count` is the number of their original requests (not the
+        // dedup'd count) so telemetry still reflects what each caller asked for.
         const boundaries: Array<{ start: number; count: number }> = [];
         let cursor = 0;
         for (const entry of queue) {
@@ -2531,23 +2538,27 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         try {
             // Execute the deduplicated mega-batch as a single pipeline call
             const uniqueResults = await this.runViewsUncoalesced(uniqueParams, contextUser);
+            if (!uniqueResults || uniqueResults.length !== uniqueParams.length) {
+                throw new Error(`merged RunViews returned ${uniqueResults?.length ?? 'no'} results for ${uniqueParams.length} views`);
+            }
+            // A batch that fails as a whole does not always throw: MJServer's RunViews resolver and
+            // the cache-check transport answer it with every view failed. When every distinct view
+            // failed we cannot tell whose view caused it, so treat it as a whole-batch failure and
+            // let each caller re-run alone. A batch where only some views failed is per-view truth.
+            if (uniqueResults.length > 1 && uniqueResults.every(r => !r.Success)) {
+                throw new Error(`every view in the merged batch failed (${uniqueResults[0].ErrorMessage || 'no error message'})`);
+            }
 
             // Route deduped results back to each original caller, preserving order.
             // ShallowCopyResult gives each caller an independent Results array (rows
             // are still shared refs; callers should not mutate rows in place).
-            for (let i = 0; i < queue.length; i++) {
-                const callerResults = callerIndexMaps[i].map(idx => this.shallowCopyResult(uniqueResults[idx]));
-                queue[i].resolve(callerResults);
-            }
-
+            // Routing comes before EndEvent, so a batch that cannot be routed ends as a failure.
+            const callerResults = callerIndexMaps.map(indices => indices.map(idx => this.shallowCopyResult(uniqueResults[idx])));
             TelemetryManager.Instance.EndEvent(eventId);
+            return callerResults;
         } catch (err) {
             TelemetryManager.Instance.EndEvent(eventId, { success: false, error: String(err) });
-
-            // If the mega-batch fails, reject all callers
-            for (const entry of queue) {
-                entry.reject(err);
-            }
+            throw err;
         }
     }
 
@@ -2761,6 +2772,11 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // the browser cannot see (token defaults, server-set values), so a browser slot could go stale
         // without any row changing. The server caches it, keyed on the resolved values.
         if (!this.TrustLocalCacheCompletely && ProviderBase.carriesViewProperties(param)) {
+            return false;
+        }
+        // Finding 439: never cache or auto-cache RunViews carrying server-attached security predicates
+        // (a cached slot could otherwise survive a revoked grant on a cacheable entity).
+        if (GetServerSecurityPredicates(param).length > 0) {
             return false;
         }
         return !param.BypassCache &&
@@ -3037,6 +3053,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const scopeId = (ak.ActingScopeID ?? '').trim().toLowerCase();
             const companies = (ak.ActingCompanyIDs ?? []).map(id => NormalizeUUID(id)).sort().join(',');
             segments.push(`ak:${orgId}:${personId}:${scopeId}:${companies}`);
+        }
+
+        if (contextUser.SupportAccessScope) {
+            const sas = contextUser.SupportAccessScope;
+            const supportUid = sas.UserID ? NormalizeUUID(sas.UserID) : '';
+            const supportCid = sas.ConversationID ? NormalizeUUID(sas.ConversationID) : '';
+            segments.push(`sas:${supportUid}:${supportCid}`);
         }
 
         if (contextUser.APIKeyRowFilters && contextUser.APIKeyRowFilters.length > 0) {
@@ -6025,6 +6048,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         // count_only result would poison the entity+filter slot just like the
         // main-path variants of those bugs.
         if (!this.runViewCacheEligible(params)) return false;
+        if (GetServerSecurityPredicates(params).length > 0) return false;
         if (this.hasNarrowFieldsOverride(params)) return false;
         if (!LocalCacheManager.Instance.IsInitialized) return false;
         if (!result.Success) return false;
@@ -7137,7 +7161,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 .filter(item => !keep.has(item.Code) || this.isSkippedMetadataItem(item.Code))
                 .map(item => ({ ItemCode: item.Code, Filter: '1=0' }));
             const start = Date.now();
-            const d = await this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, skipOthers, this.CurrentUser, providerToUse, true);
+            const metadataLoadUser = await this.resolveMetadataSystemUser(providerToUse);
+            const d = await RLSSessionContext.Instance.RunWithUser(metadataLoadUser ?? null, () =>
+                this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, skipOthers, metadataLoadUser, providerToUse, true)
+            );
             if (!d?.Success) {
                 LogStatus(`[Metadata] Scoped reload of ${codes.join(', ')} failed (${d?.Status ?? 'no result'})`);
                 return false;
@@ -7513,9 +7540,16 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const mutationSeqAtStart = this._metadataMemberMutationSeq;
             const itemFilters = this.MetadataDatasetItemFilters;
 
+            // Process-global metadata loads MUST run under the explicit System user on a database
+            // provider — NEVER the ambient request user — so a lazy refresh triggered during a
+            // restricted user's request cannot poison the shared metadata cache.
+            const metadataLoadUser = await this.resolveMetadataSystemUser(providerToUse);
+
             // Get the dataset and cache it for anyone else who wants to use it
             // When forceRefresh is true (from a hard Refresh() call), bypass LocalCacheManager
-            const d = await this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, itemFilters, this.CurrentUser, providerToUse, forceRefresh);
+            const d = await RLSSessionContext.Instance.RunWithUser(metadataLoadUser ?? null, () =>
+                this.GetDatasetByName(ProviderBase._mjMetadataDatasetName, itemFilters, metadataLoadUser, providerToUse, forceRefresh)
+            );
             // A dataset with no entities is a failed read, whatever its Success flag says: there
             // is no deployment in which MJ_Metadata legitimately holds zero entities. Returning
             // undefined here keeps the metadata already loaded (Config() treats undefined as
@@ -8488,7 +8522,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             const localDate = new Date(cachedDateStr);
             let status: DatasetStatusResultType;
             try {
-                status = await this.GetDatasetStatusByName(datasetName, itemFilters);
+                status = await this.GetDatasetStatusByName(datasetName, itemFilters, contextUser, providerToUse);
             }
             catch (e) {
                 // Only the TRANSPORT failing earns the fallback. A server that answered "no"
@@ -8850,13 +8884,25 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * Conflating these is how a broken status endpoint — or a refused identity — would become
      * permanently invisible.
      */
+    private async resolveMetadataSystemUser(providerToUse?: IMetadataProvider): Promise<UserInfo | undefined> {
+        if (this.ProviderType === ProviderType.Database) {
+            return (await WellKnownUserSource.Instance.GetSystemUser(providerToUse ?? this)) ?? this.CurrentUser;
+        }
+        return this.CurrentUser;
+    }
+
     protected async ReadRemoteMetadataTimestamps(
         providerToUse?: IMetadataProvider
     ): Promise<{ Reached: boolean; Timestamps: MetadataInfo[] | undefined }> {
         let d: DatasetStatusResultType;
         try {
-            // No schema filters for metadata — see comment in GetAllMetadata
-            d = await this.GetDatasetStatusByName(ProviderBase._mjMetadataDatasetName, this.MetadataDatasetItemFilters, this.CurrentUser, providerToUse)
+            // No schema filters for metadata — see comment in GetAllMetadata.
+            // Run under the explicit System user on database providers so cold boot and lazy
+            // staleness checks never execute unstamped or inherit a restricted request user's identity.
+            const metadataLoadUser = await this.resolveMetadataSystemUser(providerToUse);
+            d = await RLSSessionContext.Instance.RunWithUser(metadataLoadUser ?? null, () =>
+                this.GetDatasetStatusByName(ProviderBase._mjMetadataDatasetName, this.MetadataDatasetItemFilters, metadataLoadUser, providerToUse)
+            );
         }
         catch (e) {
             if (!IsTransportError(e)) {

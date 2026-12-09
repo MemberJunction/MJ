@@ -15,12 +15,14 @@ import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { CanonicalPrimaryKeyValue } from "./util";
-import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, ValidationResult, EscapeSQLString } from "@memberjunction/global";
+import { FormatBinaryChangeValue, ScanSQLForScreening, SQLExpressionValidator, uuidv4, UUIDsEqual, ValidationResult, EscapeSQLString } from "@memberjunction/global";
 import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
-import { GetDataHooks, PostRunViewHook } from "./dataHooks";
+import { GetDataHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from "./dataHooks";
+import { WellKnownUserSource } from "./wellKnownUserSource";
+import { RLSSessionContext } from "./rlsSessionIdentity";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -641,6 +643,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected abstract BuildChildDiscoverySQL(childEntities: EntityInfo[], recordPKValue: string): string;
 
     /**
+     * Parameterized counterpart to {@link BuildChildDiscoverySQL}. Defaults to calling
+     * {@link BuildChildDiscoverySQL} with no parameters for backward compatibility with subclasses
+     * and test doubles; dialect providers override to emit a bound key parameter.
+     */
+    protected BuildChildDiscoveryParameterizedSQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string
+    ): { sql: string; parameters?: unknown[] } {
+        return { sql: this.BuildChildDiscoverySQL(childEntities, recordPKValue) };
+    }
+
+    /**
      * Builds a batched UNION ALL query probing all `childEntities`' `BaseView`s for a set
      * of parent primary-key values (`WHERE pk IN (...)`), returning `(EntityName, RecordPK, Priority)`.
      * Dialect providers override this to use platform-native string-literal and CAST syntax.
@@ -994,10 +1008,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return null;
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return null;
 
-        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
+        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
         if (results && results.length > 0 && results[0].EntityName) {
             return { ChildEntityName: results[0].EntityName };
         }
@@ -1022,10 +1036,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return [];
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return [];
 
-        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
+        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
         if (results && results.length > 0) {
             return results
                 .filter((r) => r.EntityName)
@@ -1821,6 +1835,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildSaveExecuteOptions(entity: BaseEntity, sqlDetails: SaveSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields,
             description: `Save ${entity.EntityInfo.Name}`,
         };
         // Always offer the record-change-free form to the SQL logger, not only when the
@@ -1853,6 +1868,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected BuildDeleteExecuteOptions(entity: BaseEntity, sqlDetails: DeleteSQLResult): ExecuteSQLOptions {
         const opts: ExecuteSQLOptions = {
             isMutation: true,
+            // Deleting a non-audited parent with CascadeDeletes === true invokes spUpdate* on
+            // child entities (to null nullable FKs) which may themselves track __mj_UpdatedByUserID.
+            stampUserAudit: entity.EntityInfo.HasUserAuditFields || entity.EntityInfo.CascadeDeletes,
             description: `Delete ${entity.EntityInfo.Name}`,
         };
         if (entity.EntityInfo.TrackRecordChanges && 'simpleSQL' in sqlDetails) {
@@ -2206,6 +2224,35 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             if (entity && !this.CanUserReadRecordName(entity, contextUser)) {
                 return '';
             }
+            if (entity && IsPostRunViewProtectedEntity(entity.Name)) {
+                if (!contextUser) {
+                    return '';
+                }
+                if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+                    const keyFields = this.RecordNameKeyFieldsOf(entity, compositeKey);
+                    if (!keyFields) {
+                        return '';
+                    }
+                    const pkFilter = compositeKey.KeyValuePairs.map((kv, idx) => {
+                        const col = this.QuoteIdentifier(keyFields[idx].Name);
+                        return `${col} = '${EscapeSQLString(String(kv.Value ?? ''))}'`;
+                    }).join(' AND ');
+                    const visRes = await this.RunView<Record<string, unknown>>(
+                        {
+                            EntityName: entity.Name,
+                            ExtraFilter: pkFilter,
+                            Fields: keyFields.map(f => f.Name),
+                            MaxRows: 1,
+                            SkipTotalRowCount: true,
+                            ResultType: 'simple',
+                        },
+                        contextUser,
+                    );
+                    if (!visRes.Success || !visRes.Results || visRes.Results.length === 0) {
+                        return '';
+                    }
+                }
+            }
             const query = this.BuildEntityRecordNameSQL(entityName, compositeKey, contextUser);
             if (query) {
                 const data = await this.ExecuteSQL<Record<string, unknown>>(query.SQL, query.Parameters, undefined, contextUser);
@@ -2259,6 +2306,32 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     /**************************************************************************/
 
     /**
+     * Return the constraint name when `error` is a unique or primary key violation raised by this
+     * platform's driver ('' when the name cannot be read), otherwise null. The base class knows no
+     * driver, so it returns null and every failure is logged in full.
+     */
+    protected UniqueKeyViolationConstraint(_error: unknown): string | null {
+        return null;
+    }
+
+    /**
+     * Log a failed save on the server. A duplicate key is logged as one line naming the entity and
+     * the constraint: the driver's error carries the whole save batch, and a caller that expects
+     * duplicates (insert, then load the existing row) would otherwise write that batch to the log on
+     * every attempt (#7316). The line leaves out the key values, which the error can echo and the
+     * user may not be allowed to read. Every other failure is logged in full.
+     */
+    private logSaveFailure(error: unknown, entity: BaseEntity): void {
+        const constraint = this.UniqueKeyViolationConstraint(error);
+        if (constraint === null) {
+            LogError(error);
+            return;
+        }
+        const verb = entity.IsSaved ? 'Update' : 'Create';
+        LogError(`${verb} of a '${entity.EntityInfo.Name}' record failed: duplicate key (constraint ${constraint || 'not named'}). The save SQL is left out of this line; the caller's result has the error.`);
+    }
+
+    /**
      * Saves an entity record — the full orchestration flow shared by all DB providers.
      *
      * 1. Permission & dirty-state checks
@@ -2270,6 +2343,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * 7. Post-save cleanup via OnSaveCompleted hook (ISA propagation, etc.)
      */
     public async Save(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
+        // Explicit user ALWAYS wins over ambient RLS identity (Carry-over Item 2): whether a
+        // save runs outside HTTP middleware, as System inside an end-user's request, or as an
+        // end-user inside a System job, bind `user` for the duration of the save so internal SQL
+        // and post-commit RunAfterCommit callbacks run under `user` and restore the outer scope.
+        const ambientUser = RLSSessionContext.Instance.GetAmbientUser();
+        if (user && (!ambientUser || !UUIDsEqual(ambientUser.ID, user.ID))) {
+            return RLSSessionContext.Instance.RunWithUser(user, () => this.saveWithBoundContext(entity, user, options));
+        }
+        return this.saveWithBoundContext(entity, user, options);
+    }
+
+    private async saveWithBoundContext(entity: BaseEntity, user: UserInfo, options: EntitySaveOptions): Promise<{}> {
         const entityResult = new BaseEntityResult();
         let autoNumberTxScope: EntityTransactionScope | null = null;
         let autoNumberTxCommitted = false;
@@ -2744,9 +2829,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             entityResult.EndedAt = new Date();
             // A constraint error can echo column values, including the stored value of a column
             // this user may not read (a unique index spanning it). The caller gets the message
-            // without them; the server log keeps the original.
+            // without them. logSaveFailure writes the original to the server log, except for a
+            // duplicate key, which it logs as one line without the key values.
             entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
-            LogError(e);
+            this.logSaveFailure(e, entity);
             throw e;
         } finally {
             if (transactionPreprocessingRegistered && !transactionReadyRaised) {
@@ -2766,6 +2852,14 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * 6. After-delete actions via OnAfterDeleteExecute hook
      */
     public async Delete(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
+        const ambientUser = RLSSessionContext.Instance.GetAmbientUser();
+        if (user && (!ambientUser || !UUIDsEqual(ambientUser.ID, user.ID))) {
+            return RLSSessionContext.Instance.RunWithUser(user, () => this.deleteWithBoundContext(entity, options, user));
+        }
+        return this.deleteWithBoundContext(entity, options, user);
+    }
+
+    private async deleteWithBoundContext(entity: BaseEntity, options: EntityDeleteOptions, user: UserInfo): Promise<boolean> {
         const entityResult = new BaseEntityResult();
         let transactionPreprocessingRegistered = false;
         let transactionReadyRaised = false;
@@ -3132,7 +3226,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             auditLog.Set('UserID', user.ID);
             auditLog.Set('AuditLogTypeID', auditLogType.ID);
             auditLog.Set('Status', status?.trim().toLowerCase() === 'success' ? 'Success' : 'Failed');
-            auditLog.Set('EntityID', entityId);
+            if (entityId && entityId.trim().length > 0) auditLog.Set('EntityID', entityId);
             if (recordId != null) auditLog.Set('RecordID', recordId);
             if (authorization) auditLog.Set('AuthorizationID', authorization.ID);
             if (details) auditLog.Set('Details', details);
@@ -3757,6 +3851,15 @@ export interface ExecuteSQLOptions {
   ignoreLogging?: boolean;
   /** Whether this is a data mutation operation (INSERT/UPDATE/DELETE or SP call that results in any data change) */
   isMutation?: boolean;
+  /**
+   * Explicit per-statement override for lightweight `mj.user_id` session stamping when native RLS
+   * enforcement is `'off'`:
+   * - `true`: target entity actively tracks `__mj_CreatedByUserID` / `__mj_UpdatedByUserID`; stamp `mj.user_id`.
+   * - `false`: target entity does NOT track user-audit columns (e.g. non-audited `Save`/`Delete`); skip stamping.
+   * - `undefined`: raw SQL / unspecified caller — stamp automatically when the SQL is a write statement
+   *   (or `isMutation === true` / inside a transaction) and at least one loaded entity tracks user-audit columns.
+   */
+  stampUserAudit?: boolean;
   /** Simple SQL fallback for loggers to emit logging of a simpler SQL statement that doesn't have extra functionality that isn't important for migrations or other logging purposes. */
   simpleSQLFallback?: string;
   /**

@@ -7,6 +7,7 @@
         @for (app of Apps; track app.ID) {
           <mj-card
             class="qa-app-card"
+            [attr.data-testid]="'app-tile-' + app.Name"
             Level="base"
             Elevation="sm"
             Padding="none"

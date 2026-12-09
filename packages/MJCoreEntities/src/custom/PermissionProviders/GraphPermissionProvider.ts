@@ -75,6 +75,36 @@ export class GraphPermissionProvider extends PermissionProviderBase {
         return ['Graphs'];
     }
 
+    public async GetDirectUserDeniedGraphIds(
+        user: UserInfo,
+        graphIds: readonly string[],
+        provider?: IMetadataProvider
+    ): Promise<UUIDSet> {
+        const unique = Array.from(new UUIDSet(graphIds.filter((g) => typeof g === 'string' && g.trim().length > 0)));
+        if (unique.length === 0) {
+            return new UUIDSet();
+        }
+        if (this.validateActiveUser(user)) {
+            return new UUIDSet(unique);
+        }
+        const escapedUserId = EscapeSQLString(user.ID);
+        const inList = unique.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const rows = await this.runGraphPermissionView(
+            `UserID='${escapedUserId}' AND PermissionLevel='None' AND GraphID IN (${inList})`,
+            ['ID', 'GraphID', 'UserID', 'PermissionLevel'],
+            'GetDirectUserDeniedGraphIds',
+            provider,
+            user
+        );
+        const denied = new UUIDSet();
+        for (const row of rows) {
+            if (this.isUserDirectDeny(user, row)) {
+                denied.Add(row.GraphID);
+            }
+        }
+        return denied;
+    }
+
     public async CheckPermission(
         user: UserInfo,
         _resourceType: string,
@@ -244,6 +274,8 @@ export class GraphPermissionProvider extends PermissionProviderBase {
                 ExtraFilter: extraFilter,
                 Fields: fields,
                 ResultType: 'simple',
+                // Finding 526: explicitly unbounded so users with many graph grants are never silently capped.
+                IgnoreMaxRows: true,
             },
             runViewUser
         );

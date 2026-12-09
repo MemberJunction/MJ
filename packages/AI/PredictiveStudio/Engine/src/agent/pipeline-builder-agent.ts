@@ -18,17 +18,20 @@
  */
 
 import { RegisterClass } from '@memberjunction/global';
-import { LogError } from '@memberjunction/core';
-import type { MJMLModelEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString } from '@memberjunction/global';
+import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import type { MJMLModelEntity, MJMLTrainingRunEntity } from '@memberjunction/core-entities';
 import { BaseAgent } from '@memberjunction/ai-agents';
 import type { ExecuteAgentParams, AgentConfiguration, BaseAgentNextStep, ArtifactDirective } from '@memberjunction/ai-core-plus';
 import {
-  ImportanceDisplay, EvaluationLineage, GateRules, InnerScoreSelection, JsonParse, TracedNumbers, TrainingRunResultsParser, TrustVerdicts,
-  type Actor, type GateOutcome, type JsonValue, type MetricKey, type ModelingPlanSpec, type OutcomeTitleText, type FeatureStepWarning,
+  BuildApprovals, ImportanceDisplay, EvaluationLineage, GateRules, InnerScoreSelection, JsonParse, TracedNumbers, TrainingRunResultsParser, TrustVerdicts,
+  type Actor, type BuildApproval, type GateOutcome, type JsonValue, type MetricKey, type ModelingPlanSpec, type OutcomeTitleText, type FeatureStepWarning,
   type StoredGateRecord, type StoredTrainerResult, type TracedNumber, type TrainingRunResults, type TrustVerdict,
 } from '@memberjunction/predictive-studio-core';
 
 import { PredictiveStudioPipelineBuilder, type BuildPredictionResult, type MLLeaderboardEntryPayload, type ProtocolPromotionSetting } from './pipeline-builder';
+import { BuildApprovalClaims } from './build-approval-claims';
+import { AgentControlPath, type AgentBuildApprovalRefusal } from './control-path';
 export type { MLLeaderboardEntryPayload };
 
 /** The compact, payload-safe outcome the builder writes back so the agent can narrate the result. */
@@ -72,13 +75,14 @@ export interface PredictiveStudioBuilderPayload extends Omit<ModelingPlanSpec, '
   /** Optional display name */
   Name?: string;
   BuildResult?: PredictiveStudioBuildOutcome;
-  /**
-   * The count of USER messages in the conversation at the moment the orchestrator last FORCED a build
-   * (stamped by `PredictiveStudioModelDevAgent.determineNextStep`). After a **failed** build this is what
-   * distinguishes the stale "build it" message that triggered the failed attempt (same count → no re-force,
-   * the no-loop guard) from a FRESH user request to retry (higher count → deterministic rebuild).
-   */
-  BuildAttemptUserMessageCount?: number;
+  /** SHA-256 of the plan content the control path presented (`AgentControlPath.PlanHash`); written only by its code step. */
+  PlanHash?: string;
+  /** The presented plan's id; written only by the control path's present-plan step. */
+  PlanId?: string;
+  /** The approval claim the orchestrator took before dispatching this build (`BuildApprovalClaims.Claim`). */
+  BuildClaimID?: string;
+  /** The orchestrator's report text (one of the two slices its prompt may write, D5-25). */
+  Report?: string;
   /** Plain-language summary of results for MLExperimentResultsSpec */
   Summary?: string;
   /** Full markdown results narrative for MLExperimentResultsSpec */
@@ -112,12 +116,18 @@ export type CatalogStatus = 'published' | 'ready-to-publish' | 'held';
 /** The report's words for a catalog status. */
 const CATALOG_STATUS_TEXT: Readonly<Record<CatalogStatus, string>> = {
   'published': 'Published to Catalog',
-  'ready-to-publish': 'Evaluated — ready to publish when you ask',
+  'ready-to-publish': 'Evaluated — open Models → Model Registry to Publish',
   'held': 'Held for Review',
 };
 
 /** The hidden-list note for a model whose stored weights are not of a kind shown as drivers but are not split/impurity counts. */
 export const UNSHOWN_IMPORTANCE_KIND_NOTE = "This model's feature weights are not of a kind we show as drivers yet.";
+
+/**
+ * A training run's stored cost columns (§5.1.7, D5-A6-5): the compute seconds and USD it recorded and the tokens of the
+ * prompt runs attributed to it. The report traces each number it shows of them to its column of this row.
+ */
+export type TrainingRunCost = Pick<MJMLTrainingRunEntity, 'ID' | 'ComputeSeconds' | 'ComputeCost' | 'TokensUsed'>;
 
 /** What the experiment report is generated from: the build's words and its stored rows. */
 export interface ExperimentReportInput {
@@ -137,6 +147,11 @@ export interface ExperimentReportInput {
   readonly Trust: TrustVerdict | null;
   /** Where the build's model stands in the catalog. */
   readonly Status: CatalogStatus;
+  /**
+   * The training run's stored cost columns, shown beside the primary metric. Absent: the report has no cost line (an
+   * input built before the run's cost was read); null: the line says the cost was not measured.
+   */
+  readonly Cost?: TrainingRunCost | null;
 }
 
 /**
@@ -156,6 +171,8 @@ export interface ExperimentReportRows {
   readonly Run: ExperimentReportInput['Run'];
   /** The model row and its status; null when the build shipped no model. */
   readonly Model: (NonNullable<ExperimentReportInput['Model']> & { readonly Status: MJMLModelEntity['Status'] }) | null;
+  /** The training run's cost columns, as {@link ExperimentReportInput.Cost}. */
+  readonly Cost?: TrainingRunCost | null;
 }
 
 /** The experiment report: its Markdown and every number it renders, each traced to the stored row it was read from. */
@@ -206,6 +223,19 @@ export class ExperimentReports {
   /** How many of the model's weights the report lists. */
   private static readonly maxFeatures = 8;
 
+  /** The training-run columns the cost line traces its numbers to (each number's path is `$.<column>`). */
+  public static readonly COST_COLUMNS: readonly (keyof Omit<TrainingRunCost, 'ID'>)[] = ['ComputeSeconds', 'ComputeCost', 'TokensUsed'];
+
+  /** True when a traced number's path names a training-run cost column rather than a path in `ValidationResults`. */
+  public static IsCostPath(path: string): boolean {
+    return ExperimentReports.COST_COLUMNS.some((c) => path === `$.${c}`);
+  }
+
+  /** The cost columns of a training run as the JSON its cost numbers are traced in (a column with no value is null). */
+  public static CostColumnsJson(cost: TrainingRunCost): string {
+    return JSON.stringify({ ComputeSeconds: cost.ComputeSeconds, ComputeCost: cost.ComputeCost, TokensUsed: cost.TokensUsed });
+  }
+
   /**
    * The report for a build: the executive summary (the verdict's words around its traced headline numbers), the
    * performance section (the primary metric, the outcome, the inner-fold leaderboard), the features the model weighted
@@ -219,7 +249,7 @@ export class ExperimentReports {
     const rows = ExperimentReports.leaderboardRows(run);
     const summary = ExperimentReports.summary(input.Trust, run, numbers);
     const why = ExperimentReports.whyLine(gate, run, numbers);
-    const primary = ExperimentReports.primaryMetricLine(input, run, numbers);
+    const primary = ExperimentReports.primaryMetricLine(input, run, numbers) + ExperimentReports.costLine(input.Cost, numbers);
     const leaderboard = ExperimentReports.leaderboardSection(rows, gate, numbers);
     const features = ExperimentReports.featureLines(input.Model, numbers);
     const measured = ExperimentReports.measurementLines(rows, trainer, gate, numbers);
@@ -256,6 +286,7 @@ ${measured}
       Model: model === null ? null : { ID: model.ID, FeatureImportance: model.FeatureImportance, Lineage: model.Lineage },
       Trust: model === null ? null : TrustVerdicts.DeriveTrustVerdict({ ValidationResults: rows.Run === null ? null : rows.Run.ValidationResults, Lineage: model.Lineage }),
       Status: ExperimentReports.CatalogStatusOfModel(model === null ? null : model.Status),
+      ...(rows.Cost === undefined ? {} : { Cost: rows.Cost }),
     };
   }
 
@@ -358,6 +389,26 @@ ${measured}
     const n = run === null || path === undefined ? null : ExperimentReports.fromRun(run, path, ExperimentReports.threeDecimals);
     if (c === null || n === null) return `- **Primary Metric**: **${input.TargetMetric}** = **not measured**`;
     return `- **Primary Metric**: **${c.Metric} gain over the flat guess** = **${ExperimentReports.cite(numbers, n)}**`;
+  }
+
+  /**
+   * The training cost beside the primary metric (§5.1.7, D5-A6-5): the run's compute seconds, the USD they were priced
+   * at and the tokens attributed to it, each traced to its column of the training run. Empty when the input carries no
+   * cost; "not measured" for unset seconds, "not priced" for an unset cost, "no LLM tokens recorded" for unset tokens.
+   */
+  private static costLine(cost: TrainingRunCost | null | undefined, numbers: TracedNumber[]): string {
+    if (cost === undefined) return '';
+    if (cost === null) return '\n- **Training cost**: not measured';
+    const json = ExperimentReports.CostColumnsJson(cost);
+    const traced = (column: string, format: (v: number) => string): string => {
+      const n = TracedNumbers.FromStoredPath(TrustVerdicts.RunEntityName, cost.ID, json, `$.${column}`, format);
+      return n === null ? 'not measured' : ExperimentReports.cite(numbers, n);
+    };
+    const seconds = traced('ComputeSeconds', (v) => v.toFixed(3));
+    const usd = cost.ComputeCost === null ? 'not priced' : `$${traced('ComputeCost', (v) => v.toFixed(6))}`;
+    // An unset TokensUsed: no strategist or derivation call was attributed to the run (only an experiment iteration's are).
+    const tokens = cost.TokensUsed === null ? 'no LLM tokens recorded' : `${traced('TokensUsed', (v) => v.toLocaleString('en-US', { maximumFractionDigits: 0 }))} LLM tokens`;
+    return `\n- **Training cost**: ${seconds} s of compute, ${usd}, ${tokens}`;
   }
 
   /** The search's leaderboard, best-first by inner-fold mean, each row traced to its stored inner score's index. */
@@ -581,6 +632,20 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
     return value.autoPublishKeepBaseline === true ? { autoPublishKeepBaseline: true } : null;
   }
 
+  /**
+   * Whether this run may build (D-089, D-090): PR 4's trusted top-level gate-harness run
+   * ({@link ReadsPublishingSwitches}), or a run holding a {@link BuildApproval} — the claimed approval its parent
+   * orchestrator dispatched it under ({@link ResolveHeldApproval}). Anything else (a sub-agent with no approval, a
+   * GraphQL call naming this agent, a refusal) builds nothing.
+   */
+  public static BuildAllowed(params: Pick<ExecuteAgentParams, 'TrustReservedRunData' | 'parentRun'>, approval: BuildApproval | AgentBuildApprovalRefusal | null): boolean {
+    return PredictiveStudioPipelineBuilderAgent.ReadsPublishingSwitches(params) || BuildApprovals.IsApproval(approval);
+  }
+
+  /** The refusal message of a run that may not build. */
+  public static readonly NO_APPROVAL_MESSAGE =
+    'I did not build: a build starts only from an approved plan (approve the plan I presented), so nothing was created.';
+
   /** The catalog status of a build's outcome. */
   public static CatalogStatusOf(o: Pick<PredictiveStudioBuildOutcome, 'published' | 'readyToPublish'>): CatalogStatus {
     if (o.published) return 'published';
@@ -603,6 +668,29 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
     };
   }
 
+  /** Deep link to a trained model inside Predictive Studio's Model Registry. */
+  public static RegistryUrl(modelId: string): string {
+    return `/app/predictive-studio/Models?section=registry&modelId=${encodeURIComponent(modelId)}`;
+  }
+
+  /** True when the outcome reflects a kept simple baseline rather than a model clearing the bar. */
+  private static isKeepBaseline(o: Pick<PredictiveStudioBuildOutcome, 'trustTitle' | 'heldReason'>): boolean {
+    return o.trustTitle === 'Ships — a simple baseline' || (o.heldReason?.includes('KeepBaseline') ?? false);
+  }
+
+  /** Plain-language guidance telling the user how to publish an unpublished trained model in Predictive Studio. */
+  public static RegistryNextStepNote(o: Pick<PredictiveStudioBuildOutcome, 'modelId' | 'published' | 'readyToPublish' | 'trustTitle' | 'heldReason'>): string | null {
+    if (o.published || !o.modelId) return null;
+    const link = `[Models → Model Registry](${PredictiveStudioPipelineBuilderAgent.RegistryUrl(o.modelId)})`;
+    if (PredictiveStudioPipelineBuilderAgent.isKeepBaseline(o)) {
+      return `The gate kept the simple baseline instead of shipping the trained model. To publish it anyway, open ${link} and click Publish.`;
+    }
+    if (o.readyToPublish) {
+      return `Open ${link} and click Publish to put it in Predictions.`;
+    }
+    return `Open ${link} to review or Publish it.`;
+  }
+
   /** A plain, user-facing sentence describing what the build did (for the agent's reasoning/message). */
   public static BuildOutcomeMessage(o: PredictiveStudioBuildOutcome): string {
     const warningText = o.warnings && o.warnings.length > 0
@@ -611,11 +699,21 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
     if (!o.success) return `I couldn't build the prediction: ${o.errorMessage || 'unknown error'}.${warningText}`;
     // a published build has a model, so it carries its verdict's title
     if (o.published) return `Done — I built and published your prediction (${o.trustTitle}). It's now in your Predictions.${warningText}`;
-    if (o.readyToPublish) return `Done — I built and trained your prediction (${o.trustTitle}). It clears the bar to publish; it is published only when you ask.${warningText}`;
+    const nextStep = PredictiveStudioPipelineBuilderAgent.RegistryNextStepNote(o)
+      ?? (PredictiveStudioPipelineBuilderAgent.isKeepBaseline(o)
+        ? 'The gate kept the simple baseline instead of shipping the trained model. To publish it anyway, open Models → Model Registry and click Publish.'
+        : 'Open Models → Model Registry and click Publish to put it in Predictions.');
+    if (o.readyToPublish) {
+      if (PredictiveStudioPipelineBuilderAgent.isKeepBaseline(o)) {
+        return `Done — I built and trained your prediction (${o.trustTitle}). ${nextStep}${warningText}`;
+      }
+      return `Done — I built and trained your prediction (${o.trustTitle}). It clears the bar to publish. ${nextStep}${warningText}`;
+    }
     const heldMessage = o.heldReason
       ? (o.heldReason.trim().endsWith('.') ? o.heldReason.trim() : `${o.heldReason.trim()}.`)
       : 'it needs review before it can be published.';
-    return `I built and trained the prediction, but I'm holding it back: ${heldMessage}${warningText}`;
+    const heldNext = o.modelId ? ` ${nextStep}` : '';
+    return `I built and trained the prediction, but I'm holding it back: ${heldMessage}${heldNext}${warningText}`;
   }
 
   /**
@@ -639,6 +737,11 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
       return this.codeStep<P>('Failed', payload, 'No metadata provider available — cannot build the pipeline.');
     }
 
+    const approval = PredictiveStudioPipelineBuilderAgent.ReadsPublishingSwitches(params) ? null : await this.ResolveHeldApproval(params, payload);
+    if (!PredictiveStudioPipelineBuilderAgent.BuildAllowed(params, approval)) {
+      return this.codeStep<P>('Failed', payload, PredictiveStudioPipelineBuilderAgent.NO_APPROVAL_MESSAGE);
+    }
+
     let result: BuildPredictionResult;
     try {
       const autoPublish = PredictiveStudioPipelineBuilderAgent.AutoPublishOf(params);
@@ -653,7 +756,7 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
 
     const outcome = PredictiveStudioPipelineBuilderAgent.SummarizeBuildResult(result);
     const newPayload: PredictiveStudioBuilderPayload = result.success
-      ? PredictiveStudioPipelineBuilderAgent.ReportPayload(payload, result, outcome)
+      ? PredictiveStudioPipelineBuilderAgent.ReportPayload(payload, result, outcome, await this.ReadRunCost(result, provider, user))
       : { ...payload, BuildResult: outcome };
     const directive: ArtifactDirective | undefined = result.success
       ? { behavior: 'create-new', name: `ML Experiment Results - ${newPayload.Name}`, description: `Experiment results and performance evaluation for ${newPayload.Name}` }
@@ -662,12 +765,34 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
   }
 
   /**
+   * The build's training run's stored cost columns, read fresh (the run settled before the build returned), or null
+   * when the build has no run or the row cannot be read (the report then says the cost was not measured; a failed read
+   * is logged).
+   */
+  protected async ReadRunCost(result: BuildPredictionResult, provider: IMetadataProvider, user: UserInfo): Promise<TrainingRunCost | null> {
+    if (!result.run) return null;
+    const runId = result.run.ID;
+    try {
+      const rows = await RunView.FromMetadataProvider(provider).RunView<TrainingRunCost>({
+        EntityName: 'MJ: ML Training Runs', ExtraFilter: `ID='${EscapeSQLString(runId)}'`, Fields: ['ID', ...ExperimentReports.COST_COLUMNS], ResultType: 'simple', BypassCache: true,
+      }, user);
+      if (!rows.Success) LogError(`PredictiveStudioPipelineBuilderAgent: reading the cost of training run ${runId} failed: ${rows.ErrorMessage || 'unknown error'}`);
+      return rows.Success ? rows.Results[0] || null : null;
+    } catch (e) {
+      LogError(`PredictiveStudioPipelineBuilderAgent: reading the cost of training run ${runId} failed: ${e instanceof Error ? e.message : String(e)}`);
+      return null;
+    }
+  }
+
+  /**
    * The payload of a build that ran: the outcome plus the experiment report (name, goal, target metric, leaderboard,
    * the feature importance the lineage lets us show, the best model when one shipped, the summary and its markdown).
-   * The report is generated from the build's stored rows (its training run and its model); its traced numbers are not
-   * put in the payload (G3.7 regenerates the report from the stored rows).
+   * The report is generated from the build's stored rows (its training run, its cost columns and its model); its traced
+   * numbers are not put in the payload (G3.7 regenerates the report from the stored rows).
+   *
+   * @param cost the training run's stored cost columns ({@link ReadRunCost}); absent, the report has no cost line
    */
-  public static ReportPayload(payload: PredictiveStudioBuilderPayload, result: BuildPredictionResult, outcome: PredictiveStudioBuildOutcome): PredictiveStudioBuilderPayload {
+  public static ReportPayload(payload: PredictiveStudioBuilderPayload, result: BuildPredictionResult, outcome: PredictiveStudioBuildOutcome, cost?: TrainingRunCost | null): PredictiveStudioBuilderPayload {
     const targetVar = payload.TargetDefinition?.TargetVariable || 'Target';
     const name = payload.Name || `${targetVar} Prediction`;
     const goal = payload.Goal || `Predict ${targetVar}`;
@@ -683,6 +808,7 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
       Model: result.model ? { ID: result.model.ID, FeatureImportance: result.model.FeatureImportance, Lineage: result.model.Lineage } : null,
       Trust: result.trust || null,
       Status: PredictiveStudioPipelineBuilderAgent.CatalogStatusOf(outcome),
+      ...(cost === undefined ? {} : { Cost: cost }),
     });
     return {
       ...payload,
@@ -700,6 +826,21 @@ export class PredictiveStudioPipelineBuilderAgent extends BaseAgent {
       GateOutcome: result.Gate?.Outcome,
       GateReason: result.Gate?.Reason,
     };
+  }
+
+  /**
+   * The approval this run holds: the claim its parent orchestrator took and named in the payload (`BuildClaimID`), for
+   * this payload's plan, by that parent run. Null for a run with no parent, no claim, or a claim that does not match. A
+   * payload cannot grant one: the claim row is written only by `BuildApprovalClaims.Claim` (its guard refuses any other
+   * writer). Overridden in unit tests.
+   */
+  protected async ResolveHeldApproval(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<BuildApproval | AgentBuildApprovalRefusal | null> {
+    const parentRunId = params.parentRun?.ID;
+    const user = params.contextUser;
+    const provider = this.ProviderToUse;
+    if (!parentRunId || !payload.BuildClaimID || !user || !provider) return null;
+    const planHash = AgentControlPath.PlanHash(PredictiveStudioPipelineBuilderAgent.PlanOf(payload));
+    return BuildApprovalClaims.HeldApproval(payload.BuildClaimID, parentRunId, planHash, payload.PlanId || '', provider, user);
   }
 
   /** Builder seam — overridden in unit tests to inject a stub (no DB / sidecar). */

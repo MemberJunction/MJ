@@ -12,6 +12,7 @@
         "$TURBO_ROOT$/migrations-pg/**",
         "$TURBO_ROOT$/.github/scripts/**",
         "$TURBO_ROOT$/docs/**",
+        "$TURBO_ROOT$/guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md",
         "$TURBO_ROOT$/.mj-standards.json"
       ]
     }
