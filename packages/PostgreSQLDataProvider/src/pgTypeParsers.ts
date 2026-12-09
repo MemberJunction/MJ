@@ -10,6 +10,17 @@ export const PG_NUMERIC_OID = 1700;
 export const PG_DATE_OID = 1082;
 
 /**
+ * Snapshot of node-postgres' built-in DATE text parser, captured once at module load
+ * (when `pg.types` is present; unit tests that mock `pg` may omit it) so hosts that
+ * register {@link ParseDateOnly} globally via `pg.types.setTypeParser` do not cause
+ * infinite recursion when falling back for `infinity`, BC dates, or unparseable text.
+ */
+const defaultDateParser: ((v: string) => Date | number | null) | undefined =
+    typeof pg?.types?.getTypeParser === 'function'
+        ? (pg.types.getTypeParser(PG_DATE_OID as never, 'text' as never) as (v: string) => Date | number | null)
+        : undefined;
+
+/**
  * Parses a BIGINT (int8) text value to a JS number. Values outside the IEEE-754
  * safe-integer range are returned as the original string rather than silently
  * losing precision.
@@ -55,7 +66,13 @@ export function ParseDateOnly(value: string): Date | number | null {
         date.setUTCHours(0, 0, 0, 0);
         return date;
     }
+    if (defaultDateParser && defaultDateParser !== ParseDateOnly) {
+        return defaultDateParser(value);
+    }
     const fallback = pg.types.getTypeParser(PG_DATE_OID as never, 'text' as never) as (v: string) => Date | number | null;
+    if (fallback === ParseDateOnly) {
+        return null;
+    }
     return fallback(value);
 }
 
