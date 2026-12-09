@@ -6,7 +6,7 @@ import {
   UserInfo,
   type CompositeFilterDescriptor,
 } from '@memberjunction/core';
-import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import type { ExtendedCompositeFilterDescriptor } from '../filters/filter-pill.adapter.js';
 import { ViewerQueryPlanner } from './viewer-query-planner.js';
 
@@ -53,19 +53,58 @@ function makeEntity(options?: {
   return entity;
 }
 
-function makeFakeView(overrides: Partial<MJUserViewEntityExtended> = {}): MJUserViewEntityExtended {
-  return {
-    ID: 'VIEW-100',
-    Name: 'Active Contacts',
-    WhereClause: "Status = 'Active'",
-    OrderByClause: '',
-    CustomWhereClause: false,
-    SmartFilterEnabled: false,
-    PropertiesObject: null,
-    FilterStateObject: { logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: 'Active' }] },
-    AlternateBaseView: null,
-    ...overrides,
-  } as unknown as MJUserViewEntityExtended;
+function makeFakeView(
+  overrides: {
+    ID?: string;
+    Name?: string;
+    WhereClause?: string;
+    OrderByClause?: string;
+    CustomWhereClause?: boolean;
+    SmartFilterEnabled?: boolean;
+    PropertiesObject?: MJUserViewEntityExtended['PropertiesObject'];
+    FilterStateObject?: MJUserViewEntityExtended['FilterStateObject'];
+    FilterState?: string;
+    AlternateBaseView?: string | null;
+  } = {}
+): MJUserViewEntityExtended {
+  const uvEntity = new EntityInfo({ ID: 'uv-ent', Name: 'MJ: User Views' });
+  Object.defineProperty(uvEntity, 'Fields', {
+    value: [
+      new EntityFieldInfo({ ID: 'u1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true }),
+      new EntityFieldInfo({ ID: 'u2', Name: 'Name', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u3', Name: 'WhereClause', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u4', Name: 'SortState', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u5', Name: 'CustomWhereClause', Type: 'bit' }),
+      new EntityFieldInfo({ ID: 'u6', Name: 'SmartFilterEnabled', Type: 'bit' }),
+      new EntityFieldInfo({ ID: 'u7', Name: 'FilterState', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u8', Name: 'Properties', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u9', Name: 'DisplayState', Type: 'nvarchar' }),
+    ],
+    configurable: true,
+  });
+  const view = new MJUserViewEntityExtended(uvEntity);
+  view.ID = overrides.ID ?? 'VIEW-100';
+  view.Name = overrides.Name ?? 'Active Contacts';
+  view.WhereClause = overrides.WhereClause ?? "Status = 'Active'";
+  if (overrides.OrderByClause) {
+    Object.defineProperty(view, 'OrderByClause', {
+      value: overrides.OrderByClause,
+      configurable: true,
+    });
+  }
+  view.CustomWhereClause = overrides.CustomWhereClause ?? false;
+  view.SmartFilterEnabled = overrides.SmartFilterEnabled ?? false;
+  view.PropertiesObject = overrides.PropertiesObject ?? null;
+  if (overrides.FilterState !== undefined) {
+    view.FilterState = overrides.FilterState;
+  } else {
+    view.FilterStateObject = overrides.FilterStateObject ?? {
+      logic: 'and',
+      filters: [{ field: 'Status', operator: 'eq', value: 'Active' }],
+    };
+  }
+  view.AlternateBaseView = overrides.AlternateBaseView ?? null;
+  return view;
 }
 
 describe('ViewerQueryPlanner', () => {
@@ -153,7 +192,7 @@ describe('ViewerQueryPlanner', () => {
   it('runs saved views carrying PR #7481 runtime-compiled AST nodes via ViewID without legacy WhereClause fallback', () => {
     const entity = makeEntity();
     const viewWith7481 = makeFakeView({
-      FilterStateObject: {
+      FilterState: JSON.stringify({
         logic: 'and',
         filters: [
           {
@@ -161,7 +200,7 @@ describe('ViewerQueryPlanner', () => {
             quantifier: 'any',
           },
         ],
-      } as unknown as MJUserViewEntityExtended['FilterStateObject'],
+      }),
     });
 
     const plan = ViewerQueryPlanner.Plan({

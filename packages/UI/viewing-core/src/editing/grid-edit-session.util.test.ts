@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   BaseEntity,
+  BaseEntityResult,
+  CompositeKey,
   EntityFieldInfo,
   EntityInfo,
   EntityPermissionType,
   UserInfo,
 } from '@memberjunction/core';
+import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
 import {
   BuildEntityFieldEditEligibilityCache,
   CanInlineEditField,
@@ -61,67 +64,113 @@ function createMockEntity(opts: {
   const deniedRead = new Set((opts.deniedRead ?? []).map((s) => s.toLowerCase()));
   const deniedUpdate = new Set((opts.deniedUpdate ?? []).map((s) => s.toLowerCase()));
 
-  return {
+  const entity = new EntityInfo({
     ID: opts.id ?? 'ent-1',
     Name: opts.name ?? 'Test Accounts',
     AllowUpdateAPI: opts.allowUpdateAPI ?? true,
-    PrimaryKeys: fields.filter((f) => f.IsPrimaryKey),
-    Fields: fields,
-    UserExemptFromRowLevelSecurity: vi.fn().mockReturnValue(true),
-    GetUserRowLevelSecurityInfo: vi.fn().mockReturnValue([]),
-    GetUserPermisions: vi.fn().mockReturnValue({
-      CanCreate: true,
-      CanRead: true,
-      CanUpdate: opts.canUpdateRLS ?? true,
-      CanDelete: true,
-    }),
-    UserHasPermission: vi.fn().mockImplementation((_user: UserInfo, perm: EntityPermissionType) => {
-      if (perm === EntityPermissionType.Update) return opts.canUpdateRLS ?? true;
-      return true;
-    }),
-    GetDeniedReadFields: vi.fn().mockReturnValue(deniedRead),
-    GetDeniedUpdateFields: vi.fn().mockReturnValue(deniedUpdate),
-  } as unknown as EntityInfo;
+  });
+  Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+  entity.UserExemptFromRowLevelSecurity = vi.fn().mockReturnValue(true);
+  entity.GetUserRowLevelSecurityInfo = vi.fn().mockReturnValue([]);
+  entity.GetUserPermisions = vi.fn().mockReturnValue({
+    CanCreate: true,
+    CanRead: true,
+    CanUpdate: opts.canUpdateRLS ?? true,
+    CanDelete: true,
+  });
+  entity.UserHasPermission = vi.fn().mockImplementation((_user: UserInfo, perm: EntityPermissionType) => {
+    if (perm === EntityPermissionType.Update) return opts.canUpdateRLS ?? true;
+    return true;
+  });
+  entity.GetDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
+  entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(deniedUpdate);
+  return entity;
+}
+
+class MockEditableEntity extends BaseEntity {
+  private readonly canUpdateValue: boolean;
+  private readonly saveResultValue: boolean;
+  private readonly mockLatestResult: BaseEntityResult;
+  private readonly mockRecord: ViewingRecord;
+  private fieldValue: ViewingFieldValue;
+
+  constructor(
+    entityInfo: EntityInfo,
+    opts: {
+      initialName?: string;
+      canUpdate?: boolean;
+      saveResult?: boolean;
+      concurrencyConflictFields?: string[];
+      freshRecord?: ViewingRecord;
+    } = {}
+  ) {
+    super(entityInfo);
+    this.canUpdateValue = opts.canUpdate ?? true;
+    this.saveResultValue = opts.saveResult ?? true;
+    this.fieldValue = opts.initialName ?? 'Acme';
+    this.mockRecord = opts.freshRecord ?? { ID: 'row-1', Name: this.fieldValue };
+    const result = new BaseEntityResult(
+      this.saveResultValue,
+      opts.concurrencyConflictFields
+        ? `Concurrency conflict on ${opts.concurrencyConflictFields.join(', ')}`
+        : ''
+    );
+    if (opts.concurrencyConflictFields) {
+      result.ConcurrencyConflict = {
+        ConflictingFields: opts.concurrencyConflictFields,
+      };
+    }
+    this.mockLatestResult = result;
+  }
+
+  public override get LatestResult(): BaseEntityResult {
+    return this.mockLatestResult;
+  }
+
+  public override async LoadFromData(): Promise<boolean> {
+    return true;
+  }
+
+  public override async InnerLoad(_key: CompositeKey): Promise<boolean> {
+    return true;
+  }
+
+  public override CheckPermissions(): boolean {
+    return this.canUpdateValue;
+  }
+
+  public override GetAll(): ViewingRecord {
+    return { ...this.mockRecord };
+  }
+
+  public override async Save(): Promise<boolean> {
+    return this.saveResultValue;
+  }
+
+  public override GetFieldByName(name: string) {
+    const field = super.GetFieldByName(name);
+    if (name === 'Name' && field) {
+      Object.defineProperty(field, 'Value', {
+        get: () => this.fieldValue,
+        set: (v: ViewingFieldValue) => {
+          this.fieldValue = String(v);
+          this.mockRecord.Name = v;
+        },
+        configurable: true,
+      });
+    }
+    return name === 'Name' ? field : null;
+  }
 }
 
 function createHydratedBaseEntity(opts: {
+  entityInfo?: EntityInfo;
   initialName?: string;
   canUpdate?: boolean;
   saveResult?: boolean;
   concurrencyConflictFields?: string[];
 } = {}): BaseEntity {
-  const fieldState = { Value: opts.initialName ?? 'Acme' };
-  const record: Record<string, unknown> = { ID: 'row-1', Name: fieldState.Value };
-
-  return {
-    LoadFromData: vi.fn().mockResolvedValue(true),
-    InnerLoad: vi.fn().mockResolvedValue(true),
-    CheckPermissions: vi.fn().mockReturnValue(opts.canUpdate ?? true),
-    GetFieldByName: vi.fn().mockImplementation((name: string) => {
-      if (name === 'Name') {
-        return {
-          get Value() {
-            return fieldState.Value;
-          },
-          set Value(v: unknown) {
-            fieldState.Value = String(v);
-            record.Name = v;
-          },
-        };
-      }
-      return null;
-    }),
-    Save: vi.fn().mockResolvedValue(opts.saveResult ?? true),
-    GetAll: vi.fn().mockImplementation(() => ({ ...record })),
-    LatestResult: opts.concurrencyConflictFields
-      ? {
-          CompleteMessage: `Concurrency conflict on ${opts.concurrencyConflictFields.join(', ')}`,
-          ConcurrencyConflict: {
-            ConflictingFields: opts.concurrencyConflictFields,
-          },
-        }
-      : null,
-  } as unknown as BaseEntity;
+  return new MockEditableEntity(opts.entityInfo ?? createMockEntity(), opts);
 }
 
 describe('GridEditSessionCore & grid-edit-session.util', () => {
@@ -273,10 +322,9 @@ describe('GridEditSessionCore & grid-edit-session.util', () => {
 
   it('reloads latest entity row cleanly via ReloadLatestEntityRow', async () => {
     const entity = createMockEntity();
-    const mockRecord = {
-      InnerLoad: vi.fn().mockResolvedValue(true),
-      GetAll: vi.fn().mockReturnValue({ ID: 'row-1', Name: 'Fresh Value' }),
-    } as unknown as BaseEntity;
+    const mockRecord = new MockEditableEntity(entity, {
+      freshRecord: { ID: 'row-1', Name: 'Fresh Value' },
+    });
 
     const provider: GridMutationProvider = {
       CurrentUser: user,

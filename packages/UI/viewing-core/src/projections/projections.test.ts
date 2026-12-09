@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { EntityFieldInfo, EntityFieldValueListType, EntityInfo, UserInfo } from '@memberjunction/core';
+import { EntityFieldInfo, EntityFieldValueListType, EntityFieldValueInfo, EntityInfo, UserInfo } from '@memberjunction/core';
+import type { ViewingRecord } from '../types/view-metadata.types.js';
 import { KanbanGroupingEngine, KANBAN_UNASSIGNED_KEY } from './kanban-grouping.engine.js';
 import { PivotAggregatorEngine } from './pivot-aggregator.engine.js';
 import { ChartSeriesEngine } from './chart-series.engine.js';
@@ -7,37 +8,39 @@ import { CalendarPlacement } from './calendar-placement.js';
 
 function createProjectionEntity(deniedFields: string[] = []): EntityInfo {
   const deniedSet = new Set(deniedFields.map((s) => s.toLowerCase()));
+  const stageField = new EntityFieldInfo({
+    Name: 'Stage',
+    DisplayName: 'Stage',
+    Sequence: 2,
+    TSType: 'string',
+    Type: 'nvarchar',
+    ValueListType: EntityFieldValueListType.List,
+  });
+  Object.defineProperty(stageField, 'EntityFieldValues', {
+    value: [
+      new EntityFieldValueInfo({ Value: 'Qualified', Sequence: 1 }),
+      new EntityFieldValueInfo({ Value: 'Proposal', Sequence: 2 }),
+      new EntityFieldValueInfo({ Value: 'Won', Sequence: 3 }),
+    ],
+    configurable: true,
+  });
+
   const fields: EntityFieldInfo[] = [
-    { Name: 'ID', IsPrimaryKey: true, Sequence: 1, TSType: 'string', Type: 'uniqueidentifier', ValueListType: EntityFieldValueListType.None, EntityFieldValues: [] } as unknown as EntityFieldInfo,
-    {
-      Name: 'Stage',
-      DisplayName: 'Stage',
-      Sequence: 2,
-      TSType: 'string',
-      Type: 'nvarchar',
-      ValueListType: EntityFieldValueListType.List,
-      EntityFieldValues: [
-        { Value: 'Qualified', Sequence: 1 },
-        { Value: 'Proposal', Sequence: 2 },
-        { Value: 'Won', Sequence: 3 },
-      ],
-    } as unknown as EntityFieldInfo,
-    { Name: 'Region', DisplayName: 'Region', Sequence: 3, TSType: 'string', Type: 'nvarchar', ValueListType: EntityFieldValueListType.None, EntityFieldValues: [] } as unknown as EntityFieldInfo,
-    { Name: 'Amount', DisplayName: 'Amount', Sequence: 4, TSType: 'number', Type: 'decimal', ValueListType: EntityFieldValueListType.None, EntityFieldValues: [] } as unknown as EntityFieldInfo,
-    { Name: 'ClosedDate', DisplayName: 'Closed Date', Sequence: 5, TSType: 'Date', Type: 'date', ValueListType: EntityFieldValueListType.None, EntityFieldValues: [] } as unknown as EntityFieldInfo,
-    { Name: 'SecretScore', DisplayName: 'Secret Score', Sequence: 6, TSType: 'number', Type: 'int', ValueListType: EntityFieldValueListType.None, EntityFieldValues: [] } as unknown as EntityFieldInfo,
+    new EntityFieldInfo({ Name: 'ID', IsPrimaryKey: true, Sequence: 1, TSType: 'string', Type: 'uniqueidentifier', ValueListType: EntityFieldValueListType.None }),
+    stageField,
+    new EntityFieldInfo({ Name: 'Region', DisplayName: 'Region', Sequence: 3, TSType: 'string', Type: 'nvarchar', ValueListType: EntityFieldValueListType.None }),
+    new EntityFieldInfo({ Name: 'Amount', DisplayName: 'Amount', Sequence: 4, TSType: 'number', Type: 'decimal', ValueListType: EntityFieldValueListType.None }),
+    new EntityFieldInfo({ Name: 'ClosedDate', DisplayName: 'Closed Date', Sequence: 5, TSType: 'Date', Type: 'date', ValueListType: EntityFieldValueListType.None }),
+    new EntityFieldInfo({ Name: 'SecretScore', DisplayName: 'Secret Score', Sequence: 6, TSType: 'number', Type: 'int', ValueListType: EntityFieldValueListType.None }),
   ];
 
-  return {
-    ID: 'ent-deals',
-    Name: 'Deals',
-    Fields: fields,
-    PrimaryKeys: [fields[0]],
-    GetDeniedReadFields: () => deniedSet,
-  } as unknown as EntityInfo;
+  const entity = new EntityInfo({ ID: 'ent-deals', Name: 'Deals' });
+  Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+  entity.GetDeniedReadFields = () => deniedSet;
+  return entity;
 }
 
-const SAMPLE_DEALS: Array<Record<string, unknown>> = [
+const SAMPLE_DEALS: ViewingRecord[] = [
   { ID: '1', Title: 'Alpha', Stage: 'Qualified', Region: 'West', Amount: 100, ClosedDate: '2026-03-05' },
   { ID: '2', Title: 'Beta', Stage: 'Proposal', Region: 'West', Amount: 300, ClosedDate: '2026-03-18' },
   { ID: '3', Title: 'Gamma', Stage: 'Proposal', Region: 'East', Amount: 200, ClosedDate: '2026-04-02' },

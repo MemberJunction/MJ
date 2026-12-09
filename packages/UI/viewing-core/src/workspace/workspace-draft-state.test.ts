@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { CompositeFilterDescriptor, EntityInfo } from '@memberjunction/core';
-import { UserInfoEngine, type MJUserViewEntityExtended, type ViewGridState } from '@memberjunction/core-entities';
+import { EntityFieldInfo, EntityInfo, type CompositeFilterDescriptor } from '@memberjunction/core';
+import { MJUserViewEntityExtended, UserInfoEngine, type ViewGridState } from '@memberjunction/core-entities';
 import { WorkspaceDraftState } from './workspace-draft-state.js';
 import {
   CancelDataExplorerLayoutPrefs,
@@ -16,7 +16,7 @@ import {
 } from './workspace-preferences.js';
 
 function createEntity(id = 'ent-1'): EntityInfo {
-  return { ID: id, Name: 'Orders' } as EntityInfo;
+  return new EntityInfo({ ID: id, Name: 'Orders' });
 }
 
 function createSavedView(opts: {
@@ -26,15 +26,29 @@ function createSavedView(opts: {
   alternateBaseView?: string;
   viewTypeId?: string;
 } = {}): MJUserViewEntityExtended {
-  return {
-    ID: opts.id ?? 'view-1',
-    FilterState: opts.filter ? JSON.stringify(opts.filter) : '',
-    FilterStateObject: opts.filter ?? { logic: 'and', filters: [] },
-    GridStateObject: opts.gridState ?? { columnSettings: [], sortSettings: [] },
-    SortStateObject: opts.gridState?.sortSettings ?? [],
-    AlternateBaseView: opts.alternateBaseView ?? null,
-    ViewTypeID: opts.viewTypeId ?? null,
-  } as unknown as MJUserViewEntityExtended;
+  const uvEntity = new EntityInfo({ ID: 'uv-ent', Name: 'MJ: User Views' });
+  Object.defineProperty(uvEntity, 'Fields', {
+    value: [
+      new EntityFieldInfo({ ID: 'u1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true }),
+      new EntityFieldInfo({ ID: 'u2', Name: 'FilterState', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u3', Name: 'GridState', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u4', Name: 'SortState', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u5', Name: 'DisplayState', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'u6', Name: 'ViewTypeID', Type: 'uniqueidentifier' }),
+    ],
+    configurable: true,
+  });
+  const view = new MJUserViewEntityExtended(uvEntity);
+  view.ID = opts.id ?? 'view-1';
+  view.FilterStateObject = opts.filter ?? { logic: 'and', filters: [] };
+  view.GridStateObject = opts.gridState ?? { columnSettings: [], sortSettings: [] };
+  view.SortStateObject = (opts.gridState?.sortSettings ?? []).map((s) => ({
+    field: s.field,
+    direction: s.dir === 'desc' ? 'DESC' : 'ASC',
+  }));
+  view.AlternateBaseView = opts.alternateBaseView ?? null;
+  view.ViewTypeID = opts.viewTypeId ?? null;
+  return view;
 }
 
 describe('WorkspaceDraftState', () => {
@@ -133,8 +147,8 @@ describe('DataExplorerLayoutPrefsV1 (UserInfoEngine persistence)', () => {
     const normalized = NormalizeDataExplorerLayoutPrefs({
       navWidth: 9999,
       detailWidth: 10,
-      density: 'ultra-dense' as unknown as 'compact',
-      navCollapsed: 'yes' as unknown as boolean,
+      density: 'ultra-dense',
+      navCollapsed: 'yes',
     });
 
     expect(normalized.version).toBe(1);

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
-import type { MJViewTypeEntity } from '@memberjunction/core-entities';
+import { MJViewTypeEntity } from '@memberjunction/core-entities';
 import {
   AggregateField,
   AggregateFieldName,
@@ -64,13 +64,30 @@ describe('Zero framework coupling guard (@memberjunction/viewing-core L0 runtime
   });
 });
 
+function makeViewTypeRow(id: string, driverClass: string, isActive: boolean): MJViewTypeEntity {
+  const entityInfo = new EntityInfo({ ID: 'vt-entity', Name: 'MJ: View Types' });
+  Object.defineProperty(entityInfo, 'Fields', {
+    value: [
+      new EntityFieldInfo({ ID: 'vt-f1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true }),
+      new EntityFieldInfo({ ID: 'vt-f2', Name: 'DriverClass', Type: 'nvarchar' }),
+      new EntityFieldInfo({ ID: 'vt-f3', Name: 'IsActive', Type: 'bit' }),
+    ],
+    configurable: true,
+  });
+  const row = new MJViewTypeEntity(entityInfo);
+  row.ID = id;
+  row.DriverClass = driverClass;
+  row.IsActive = isActive;
+  return row;
+}
+
 describe('ViewTypeRegistryCore', () => {
   it('filters view type rows using descriptor IsAvailableFor() and ignores inactive rows', () => {
-    const orders = { Name: 'Orders' } as EntityInfo;
-    const rows = [
-      { ID: '1', DriverClass: 'Grid', IsActive: true } as unknown as MJViewTypeEntity,
-      { ID: '2', DriverClass: 'DealsOnly', IsActive: true } as unknown as MJViewTypeEntity,
-      { ID: '3', DriverClass: 'Grid', IsActive: false } as unknown as MJViewTypeEntity,
+    const orders = new EntityInfo({ ID: 'e-orders', Name: 'Orders' });
+    const rows: MJViewTypeEntity[] = [
+      makeViewTypeRow('1', 'Grid', true),
+      makeViewTypeRow('2', 'DealsOnly', true),
+      makeViewTypeRow('3', 'Grid', false),
     ];
     const resolver = (driverClass: string) =>
       driverClass === 'Grid'
@@ -94,10 +111,10 @@ describe('ViewTypeRegistryCore', () => {
       throw new Error('preload failed');
     };
 
-    const rows = [
-      { ID: '1', DriverClass: 'Grid', IsActive: true } as unknown as MJViewTypeEntity,
-      { ID: '2', DriverClass: 'Grid', IsActive: true } as unknown as MJViewTypeEntity,
-      { ID: '3', DriverClass: 'Broken', IsActive: true } as unknown as MJViewTypeEntity,
+    const rows: MJViewTypeEntity[] = [
+      makeViewTypeRow('1', 'Grid', true),
+      makeViewTypeRow('2', 'Grid', true),
+      makeViewTypeRow('3', 'Broken', true),
     ];
     const resolver = (dc: string) => (dc === 'Grid' ? okDescriptor : failingDescriptor);
 
@@ -123,19 +140,14 @@ describe('FieldFormatterCore & ColumnLayoutCore & CardTemplateEngine', () => {
 
   it('sorts columns by importance, respects FLS on sort fields, and generates card templates', () => {
     const fields: EntityFieldInfo[] = [
-      { Name: 'ID', DisplayName: 'ID', IsPrimaryKey: true, SQLFullType: 'uniqueidentifier', Sequence: 1, DefaultInView: false, TSType: 'string', Type: 'uniqueidentifier', Length: 16 } as EntityFieldInfo,
-      { Name: 'Amount', DisplayName: 'Amount', IsPrimaryKey: false, Sequence: 2, DefaultInView: true, TSType: 'number', Type: 'decimal', Length: 8 } as EntityFieldInfo,
-      { Name: 'Name', DisplayName: 'Account Name', IsNameField: true, IsPrimaryKey: false, Sequence: 3, DefaultInView: true, TSType: 'string', Type: 'nvarchar', Length: 200 } as EntityFieldInfo,
-      { Name: 'Status', DisplayName: 'Status', IsPrimaryKey: false, Sequence: 4, DefaultInView: true, TSType: 'string', Type: 'nvarchar', Length: 50 } as EntityFieldInfo,
+      new EntityFieldInfo({ Name: 'ID', DisplayName: 'ID', IsPrimaryKey: true, SQLFullType: 'uniqueidentifier', Sequence: 1, DefaultInView: false, TSType: 'string', Type: 'uniqueidentifier', Length: 16 }),
+      new EntityFieldInfo({ Name: 'Amount', DisplayName: 'Amount', IsPrimaryKey: false, Sequence: 2, DefaultInView: true, TSType: 'number', Type: 'decimal', Length: 8 }),
+      new EntityFieldInfo({ Name: 'Name', DisplayName: 'Account Name', IsNameField: true, IsPrimaryKey: false, Sequence: 3, DefaultInView: true, TSType: 'string', Type: 'nvarchar', Length: 200 }),
+      new EntityFieldInfo({ Name: 'Status', DisplayName: 'Status', IsPrimaryKey: false, Sequence: 4, DefaultInView: true, TSType: 'string', Type: 'nvarchar', Length: 50 }),
     ];
-    const entity = {
-      ID: 'e-1',
-      Name: 'Accounts',
-      Fields: fields,
-      PrimaryKeys: [fields[0]],
-      NameField: fields[2],
-      GetDeniedReadFields: () => new Set(['amount']),
-    } as unknown as EntityInfo;
+    const entity = new EntityInfo({ ID: 'e-1', Name: 'Accounts' });
+    Object.defineProperty(entity, 'Fields', { value: fields, configurable: true });
+    entity.GetDeniedReadFields = () => new Set(['amount']);
 
     const sorted = ColumnLayoutCore.SortFieldsByImportance(fields.filter(ColumnLayoutCore.ShouldShowField));
     expect(sorted[0].Name).toBe('Name');
@@ -157,16 +169,16 @@ describe('FieldFormatterCore & ColumnLayoutCore & CardTemplateEngine', () => {
 
 describe('Record, Highlight, Export, Aggregate, and PillColor utilities', () => {
   it('computes composite keys, FLS-safe Fields list, highlights, export types, and pill colors', () => {
-    const pkFields = [{ Name: 'ID', IsPrimaryKey: true }] as EntityFieldInfo[];
-    const entity = {
-      PrimaryKeys: pkFields,
-      Fields: [
-        pkFields[0],
-        { Name: 'Title', IsPrimaryKey: false, DefaultInView: true },
-        { Name: 'Amount', IsPrimaryKey: false, DefaultInView: true },
-        { Name: 'Photo', IsPrimaryKey: false, IsBinaryFieldType: true },
+    const entity = new EntityInfo({ ID: 'e-rec', Name: 'Invoices' });
+    Object.defineProperty(entity, 'Fields', {
+      value: [
+        new EntityFieldInfo({ Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }),
+        new EntityFieldInfo({ Name: 'Title', IsPrimaryKey: false, DefaultInView: true, Type: 'nvarchar' }),
+        new EntityFieldInfo({ Name: 'Amount', IsPrimaryKey: false, DefaultInView: true, Type: 'decimal' }),
+        new EntityFieldInfo({ Name: 'Photo', IsPrimaryKey: false, Type: 'varbinary', SQLFullType: 'varbinary(max)' }),
       ],
-    } as unknown as EntityInfo;
+      configurable: true,
+    });
 
     const ck = BuildCompositeKey({ ID: 'abc-123' }, entity);
     expect(ck.KeyValuePairs[0]).toEqual({ FieldName: 'ID', Value: 'abc-123' });
