@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get JotForm Submissions",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves submissions from a JotForm with filtering, pagination, and ordering capabilities. Supports regional endpoints (US, EU, HIPAA) and offset-based pagination through all submissions.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=JotForm&Parent=Form Builders",
       "DriverClass": "GetJotFormSubmissionsAction",
@@ -348,6 +351,9 @@
   {
     "fields": {
       "Name": "Get Single JotForm Submission",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves details of a specific JotForm submission by its unique submission ID. Includes all answers, metadata, and submission status.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=JotForm&Parent=Form Builders",
       "DriverClass": "GetSingleJotFormSubmissionAction",
@@ -604,6 +610,9 @@
   {
     "fields": {
       "Name": "Get JotForm Response Statistics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Calculates comprehensive statistics from JotForm submissions including response counts, trends, popular answers, and time-based analytics. Useful for dashboards and reporting.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=JotForm&Parent=Form Builders",
       "DriverClass": "GetJotFormStatisticsAction",
@@ -916,6 +925,9 @@
   {
     "fields": {
       "Name": "Export JotForm Submissions to CSV",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Exports JotForm submissions to CSV format for use in spreadsheets, data analysis tools, or archival. Supports custom delimiters and optional metadata columns.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=JotForm&Parent=Form Builders",
       "DriverClass": "ExportJotFormCSVAction",
@@ -1604,6 +1616,9 @@
   {
     "fields": {
       "Name": "Get JotForm Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves complete details of a JotForm including title, questions, properties, and settings. Use this to inspect or backup form configurations.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=JotForm&Parent=Form Builders",
       "DriverClass": "GetJotFormAction",

@@ -102,17 +102,35 @@ function maybeParseJsonScalar(raw: string): unknown {
 
 /**
  * Build the merged variable values map from a driver execution context.
- * Resolver values override env-var values when both are present.
+ * Priority (highest to lowest):
+ *   1. TestingFramework resolver values (`context.resolvedVariables.values`, e.g. CLI `--var`)
+ *   2. Explicit `MJ_TEST_VAR_*` env vars
+ *   3. Local auth credential env fallbacks (`HEADLESS_AUTH0_TEST_UID`/`PWD`, then `TEST_UID`/`PWD`)
  *
  * Accepts a loose shape so tests don't need the full DriverExecutionContext type.
  */
 export function BuildVariableValuesFromContext(
-    context: { resolvedVariables?: { values?: Record<string, unknown> } } | null | undefined,
+    context: {
+        resolvedVariables?: { values?: Record<string, unknown> };
+        options?: { variables?: Record<string, unknown> };
+    } | null | undefined,
     env: NodeJS.ProcessEnv = process.env
 ): Record<string, unknown> {
     const values: Record<string, unknown> = {};
 
-    // Layer 1: env vars (lowest priority) — JSON-parse when value looks structured.
+    // Layer 0 (lowest priority): local credential fallbacks so local runs outside
+    // Docker's `test-runner-entrypoint.sh` resolve `{{authUsername}}`/`{{authPassword}}`
+    // seamlessly from `HEADLESS_AUTH0_TEST_UID`/`PWD` or `TEST_UID`/`PWD`.
+    const fallbackUsername = firstNonEmpty(env.HEADLESS_AUTH0_TEST_UID, env.TEST_UID);
+    if (fallbackUsername !== undefined) {
+        values.authUsername = fallbackUsername;
+    }
+    const fallbackPassword = firstNonEmpty(env.HEADLESS_AUTH0_TEST_PWD, env.TEST_PWD);
+    if (fallbackPassword !== undefined) {
+        values.authPassword = fallbackPassword;
+    }
+
+    // Layer 1: env vars (overrides fallback) — JSON-parse when value looks structured.
     //
     // An EMPTY value counts as unset. docker-compose declares each variable as
     // `"${MJ_TEST_VAR_x:-}"`, so inside the container the key always exists — as ""
@@ -126,7 +144,18 @@ export function BuildVariableValuesFromContext(
         }
     }
 
-    // Layer 2: resolver values (overwrites env) — already typed by the resolver.
+    // Layer 2: ad-hoc CLI `--var` values from `context.options.variables` (when the
+    // test type declares no VariablesSchema, these may not appear in resolvedVariables).
+    const optionVars = context?.options?.variables;
+    if (optionVars) {
+        for (const [key, value] of Object.entries(optionVars)) {
+            if (value !== undefined) {
+                values[key] = value;
+            }
+        }
+    }
+
+    // Layer 3: resolver values (highest priority) — already typed by the resolver.
     const resolved = context?.resolvedVariables?.values;
     if (resolved) {
         for (const [key, value] of Object.entries(resolved)) {
@@ -135,6 +164,16 @@ export function BuildVariableValuesFromContext(
     }
 
     return values;
+}
+
+/** Return the first non-empty (trimmed) env string, or undefined when all are unset/blank. */
+function firstNonEmpty(...candidates: Array<string | undefined>): string | undefined {
+    for (const candidate of candidates) {
+        if (typeof candidate === 'string' && candidate.trim() !== '') {
+            return candidate;
+        }
+    }
+    return undefined;
 }
 
 /** @deprecated Use {@link BuildVariableValuesFromContext}. */
@@ -299,4 +338,248 @@ export function FindUnresolvedPlaceholders(value: string | undefined): string[] 
 /** @deprecated Use {@link FindUnresolvedPlaceholders}. */
 export function findUnresolvedPlaceholders(value: string | undefined): string[] {
     return FindUnresolvedPlaceholders(value);
+}
+
+/** Default local Explorer origin authored in legacy tests before `{{baseUrl}}` parameterization. */
+const DEFAULT_LOCAL_ORIGIN = 'http://localhost:4200';
+
+/**
+ * Single-pass matcher for either full `http://localhost:4200` (with optional regex
+ * backslash escapes) or bare `localhost:4200` in URL regex patterns. Single-pass
+ * prevents double-rewriting when `baseUrl` uses a port prefixed by `4200` (e.g.
+ * `:42001`), and `(?![0-9])` avoids corrupting longer port numbers like `:42000`.
+ */
+const DEFAULT_LOCAL_URL_PATTERN_RE = /(http(?:\\)?:(?:\\)?\/(?:\\)?\/)?localhost(?:\\)?:4200(?![0-9])/g;
+
+/** Matches literal `http://localhost:4200` inside goal prose (avoiding partial port prefixes like `:42000`). */
+const DEFAULT_LOCAL_ORIGIN_LITERAL_RE = /http:\/\/localhost:4200(?![0-9])/g;
+
+/** Escape regex metacharacters in a URL string for safe insertion into a JS RegExp pattern. */
+function escapeForRegex(literal: string, escapeSlashes: boolean): string {
+    const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return escapeSlashes ? escaped.replace(/\//g, '\\/') : escaped;
+}
+
+/** Rewrite occurrences of `http://localhost:4200` (and bare `localhost:4200`) inside a regex URL pattern in a single pass. */
+function rewriteUrlPatternOrigin(pattern: string, normalizedBaseUrl: string, targetHost: string): string {
+    return pattern.replace(DEFAULT_LOCAL_URL_PATTERN_RE, (matched, schemePart: string | undefined) => {
+        if (schemePart) {
+            const usedEscapedSlashes = matched.includes('\\/');
+            return escapeForRegex(normalizedBaseUrl, usedEscapedSlashes);
+        }
+        return escapeForRegex(targetHost, false);
+    });
+}
+
+/** Rewrite a literal `http://localhost:4200...` URL onto `normalizedBaseUrl`, preserving path/query/hash. */
+function rewriteLiteralOrigin(url: string, normalizedBaseUrl: string): string {
+    if (url === DEFAULT_LOCAL_ORIGIN) {
+        return normalizedBaseUrl;
+    }
+    if (
+        url.startsWith(`${DEFAULT_LOCAL_ORIGIN}/`) ||
+        url.startsWith(`${DEFAULT_LOCAL_ORIGIN}?`) ||
+        url.startsWith(`${DEFAULT_LOCAL_ORIGIN}#`)
+    ) {
+        return `${normalizedBaseUrl}${url.slice(DEFAULT_LOCAL_ORIGIN.length)}`;
+    }
+    return url;
+}
+
+/** Shape consumed by {@link ApplyBaseUrlOverride}. */
+interface BaseUrlOverridableInput {
+    goal?: string;
+    startUrl?: string;
+    allowedDomains?: string[];
+    auth?: {
+        bindings?: Array<{
+            domains: string[];
+            method: Record<string, unknown>;
+        }>;
+    };
+}
+
+/** Shape consumed by {@link ApplyBaseUrlOverride}. */
+interface BaseUrlOverridableExpected {
+    finalUrlPattern?: string;
+}
+
+/** Shape consumed by {@link ApplyBaseUrlOverride}. */
+interface BaseUrlOverridableConfig {
+    oracles?: Array<{
+        type: string;
+        config?: Record<string, unknown>;
+        weight?: number;
+        advisory?: boolean;
+    }>;
+}
+
+/**
+ * When a run explicitly supplies `baseUrl` (via `--var baseUrl=...` or
+ * `MJ_TEST_VAR_baseUrl`), rewrite any hardcoded `http://localhost:4200` default
+ * origin in `input.startUrl`, `expected.finalUrlPattern`, `url-match` oracle
+ * patterns, and domain allowlists/auth bindings so existing tests run cleanly
+ * against an alternate local port (e.g. `:4201`) or host without editing every
+ * test JSON.
+ *
+ * Pure and non-mutating: returns inputs unchanged when `baseUrl` is unset,
+ * invalid, or already `http://localhost:4200`.
+ */
+export function ApplyBaseUrlOverride<
+    TInput extends BaseUrlOverridableInput,
+    TExpected extends BaseUrlOverridableExpected,
+    TConfig extends BaseUrlOverridableConfig
+>(
+    input: TInput,
+    expected: TExpected,
+    config: TConfig,
+    baseUrl: unknown
+): { input: TInput; expected: TExpected; config: TConfig } {
+    if (typeof baseUrl !== 'string' || !baseUrl.trim()) {
+        return { input, expected, config };
+    }
+    const normalizedBase = baseUrl.trim().replace(/\/+$/, '');
+    let parsedBase: URL;
+    try {
+        parsedBase = new URL(normalizedBase);
+    } catch {
+        return { input, expected, config };
+    }
+    if (parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') {
+        return { input, expected, config };
+    }
+    if (normalizedBase === DEFAULT_LOCAL_ORIGIN) {
+        return { input, expected, config };
+    }
+
+    let nextInput = input;
+    if (typeof input.goal === 'string') {
+        const rewrittenGoal = input.goal.replace(DEFAULT_LOCAL_ORIGIN_LITERAL_RE, () => normalizedBase);
+        if (rewrittenGoal !== input.goal) {
+            nextInput = { ...nextInput, goal: rewrittenGoal };
+        }
+    }
+    if (typeof input.startUrl === 'string') {
+        const rewrittenStart = rewriteLiteralOrigin(input.startUrl, normalizedBase);
+        if (rewrittenStart !== input.startUrl) {
+            nextInput = { ...nextInput, startUrl: rewrittenStart };
+        }
+    }
+
+    const targetHost = parsedBase.hostname;
+    if (targetHost && targetHost !== 'localhost') {
+        if (Array.isArray(nextInput.allowedDomains) && nextInput.allowedDomains.includes('localhost') && !nextInput.allowedDomains.includes(targetHost)) {
+            nextInput = { ...nextInput, allowedDomains: [...nextInput.allowedDomains, targetHost] };
+        }
+        if (nextInput.auth?.bindings?.some(b => Array.isArray(b.domains) && b.domains.includes('localhost') && !b.domains.includes(targetHost))) {
+            nextInput = {
+                ...nextInput,
+                auth: {
+                    ...nextInput.auth,
+                    bindings: nextInput.auth.bindings.map(b =>
+                        Array.isArray(b.domains) && b.domains.includes('localhost') && !b.domains.includes(targetHost)
+                            ? { ...b, domains: [...b.domains, targetHost] }
+                            : b
+                    ),
+                },
+            };
+        }
+    }
+
+    let nextExpected = expected;
+    if (typeof expected.finalUrlPattern === 'string') {
+        const rewrittenPattern = rewriteUrlPatternOrigin(expected.finalUrlPattern, normalizedBase, parsedBase.host);
+        if (rewrittenPattern !== expected.finalUrlPattern) {
+            nextExpected = { ...expected, finalUrlPattern: rewrittenPattern };
+        }
+    }
+
+    let nextConfig = config;
+    if (Array.isArray(config.oracles)) {
+        let oraclesChanged = false;
+        const rewrittenOracles = config.oracles.map(o => {
+            if (o.type === 'url-match' && typeof o.config?.pattern === 'string') {
+                const rewritten = rewriteUrlPatternOrigin(o.config.pattern, normalizedBase, parsedBase.host);
+                if (rewritten !== o.config.pattern) {
+                    oraclesChanged = true;
+                    return { ...o, config: { ...o.config, pattern: rewritten } };
+                }
+            }
+            return o;
+        });
+        if (oraclesChanged) {
+            nextConfig = { ...config, oracles: rewrittenOracles };
+        }
+    }
+
+    return { input: nextInput, expected: nextExpected, config: nextConfig };
+}
+
+/**
+ * Rewrite literal `http://localhost:4200` origins inside a deep-copied replay
+ * trace onto `baseUrl` so a script recorded against the default local port
+ * replays cleanly when `--var baseUrl=...` points at an alternate port or host.
+ * Does not mutate `trace`; returns `trace` unchanged when `baseUrl` is unset,
+ * invalid, or already `http://localhost:4200`.
+ */
+export function ApplyBaseUrlOverrideToTrace<T extends {
+    Steps?: Array<{
+        UrlBefore?: string;
+        Action?: { Url?: string };
+        Precondition?: { UrlPattern?: string };
+        Postcondition?: { UrlPattern?: string };
+    }>;
+    GoalPostconditions?: Array<{ UrlPattern?: string }>;
+}>(trace: T, baseUrl: unknown): T {
+    if (typeof baseUrl !== 'string' || !baseUrl.trim()) {
+        return trace;
+    }
+    const normalizedBase = baseUrl.trim().replace(/\/+$/, '');
+    let parsedBase: URL;
+    try {
+        parsedBase = new URL(normalizedBase);
+    } catch {
+        return trace;
+    }
+    if ((parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') || normalizedBase === DEFAULT_LOCAL_ORIGIN) {
+        return trace;
+    }
+
+    const nextSteps = trace.Steps?.map(step => ({
+        ...step,
+        UrlBefore: typeof step.UrlBefore === 'string' ? rewriteLiteralOrigin(step.UrlBefore, normalizedBase) : step.UrlBefore,
+        Action: step.Action
+            ? {
+                ...step.Action,
+                Url: typeof step.Action.Url === 'string' ? rewriteLiteralOrigin(step.Action.Url, normalizedBase) : step.Action.Url,
+            }
+            : step.Action,
+        Precondition: step.Precondition
+            ? {
+                ...step.Precondition,
+                UrlPattern: typeof step.Precondition.UrlPattern === 'string'
+                    ? rewriteLiteralOrigin(step.Precondition.UrlPattern, normalizedBase)
+                    : step.Precondition.UrlPattern,
+            }
+            : step.Precondition,
+        Postcondition: step.Postcondition
+            ? {
+                ...step.Postcondition,
+                UrlPattern: typeof step.Postcondition.UrlPattern === 'string'
+                    ? rewriteLiteralOrigin(step.Postcondition.UrlPattern, normalizedBase)
+                    : step.Postcondition.UrlPattern,
+            }
+            : step.Postcondition,
+    }));
+
+    const nextGoals = trace.GoalPostconditions?.map(post => ({
+        ...post,
+        UrlPattern: typeof post.UrlPattern === 'string' ? rewriteLiteralOrigin(post.UrlPattern, normalizedBase) : post.UrlPattern,
+    }));
+
+    return {
+        ...trace,
+        ...(nextSteps !== undefined ? { Steps: nextSteps } : {}),
+        ...(nextGoals !== undefined ? { GoalPostconditions: nextGoals } : {}),
+    };
 }

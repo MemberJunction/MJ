@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t111-lists-browse-view-mode-toggle.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,lists",
@@ -51,7 +52,7 @@
     "ID": "F011EE33-C0AD-4DAB-B979-2B858BAB655C"
   },
   "sync": {
-    "lastModified": "2026-11-12T19:36:07.752Z",
-    "checksum": "9aaeb183a1d9b8fc385e0bff265531701b606f5d38b5e21aa4fe4186c75c7256"
+    "lastModified": "2026-12-05T16:13:43.423Z",
+    "checksum": "de3f262ba6f0ab1ca57d2d05bf72ab22031ebe78a366905fc9c5da38e20cd2aa"
   }
 }

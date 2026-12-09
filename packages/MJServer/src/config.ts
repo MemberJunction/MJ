@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
+export { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
@@ -22,6 +24,8 @@ import {
   AgentSessionsSchema,
   ConversationDetailReconcilerDefaultsFromEnv,
   ConversationDetailReconcilerSchema,
+  TaskGraphDispatcherDefaultsFromEnv,
+  TaskGraphDispatcherSchema,
 } from './backgroundSweepConfigUnits.js';
 
 const explorer = cosmiconfigSync('mj', { searchStrategy: 'global' });
@@ -444,7 +448,8 @@ const cacheSettingsSchema = z.object({
     .object({
       provider: z.string().optional().default('SequencedRoleBucket'),
       ringBufferSize: z.number().int().positive().optional().default(5000),
-      excludedEntities: z.array(z.string()).optional().default([]),
+      excludedEntities: z.array(z.string()).optional().default([...DEFAULT_BROADCAST_EXCLUDED_ENTITIES]),
+      additionalExcludedEntities: z.array(z.string()).optional().default([]),
       azureWebPubSub: z
         .object({
           endpoint: z.string().optional(),
@@ -1366,6 +1371,7 @@ const configInfoSchema = z.object({
   agentRunWatchdog: AgentRunWatchdogSchema.optional().default({}),
   conversationDetailReconciler: ConversationDetailReconcilerSchema.optional().default({}),
   integrationSyncWorker: integrationSyncWorkerSchema.optional().default({}),
+  taskGraphDispatcher: TaskGraphDispatcherSchema.optional().default({}),
   workQueue: WorkQueueSchema.optional().default({}),
   telemetry: telemetrySchema.optional().default({}),
   queryDialects: queryDialectSchema.optional().default({}),
@@ -1628,6 +1634,8 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
   agentSessions: AgentSessionsDefaultsFromEnv(process.env),
   conversationDetailReconciler: ConversationDetailReconcilerDefaultsFromEnv(process.env),
   agentRunWatchdog: AgentRunWatchdogDefaultsFromEnv(process.env),
+  // Task-graph dispatcher tuning (env MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS); empty keeps the dispatcher's defaults.
+  taskGraphDispatcher: TaskGraphDispatcherDefaultsFromEnv(process.env),
 
   // Integration sync worker defaults (off — syncs run inline unless a worker is enabled)
   integrationSyncWorker: {

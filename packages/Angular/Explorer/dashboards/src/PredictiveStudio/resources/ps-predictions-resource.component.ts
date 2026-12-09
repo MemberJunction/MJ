@@ -18,6 +18,17 @@ import { BuildImprovePrompt, PS_CAPABILITY_CARDS, type PSCapabilityCard } from '
 const PREDICTIVE_STUDIO_APP_ID = '299C9272-8D38-40CA-85D4-0980F2C9FAD1';
 const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
 
+/** One trained-but-not-yet-published model surfaced on the Predictions landing page. */
+interface TrainedNotPublishedCard {
+  readonly ModelID: string;
+  readonly Title: string;
+  readonly Status: MJMLModelEntity['Status'];
+  readonly TrustTitle: OutcomeTitleText;
+  readonly Headline: string;
+  readonly Reason: string;
+  readonly RegistryUrl: string;
+}
+
 /**
  * **Predictions** — the business-user home for Predictive Studio (`option-b-refined` mockup). Reframes
  * published ML models as plain-language "predictions" in a catalog, each with a trust badge; opening one
@@ -60,7 +71,7 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
               <div class="ps-biz-main">
                 <!-- ───────── CATALOG ───────── -->
                 @if (View === 'catalog') {
-                  @if (Cards.length === 0) {
+                  @if (Cards.length === 0 && TrainedNotPublishedCards.length === 0) {
                     <div class="ps-biz-intro" data-testid="ps-predictions-empty">
                       <div class="ps-biz-intro-head">
                         <i class="fa-solid fa-wand-magic-sparkles"></i>
@@ -79,26 +90,53 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
                       <button mjButton variant="primary" size="md" data-testid="ps-intro-build" (click)="NewPrediction()"><i class="fa-solid fa-plus"></i> Build your first prediction</button>
                     </div>
                   } @else {
-                    <div class="ps-biz-grid" data-testid="ps-predictions-grid">
-                      @for (c of Cards; track c.modelId) {
-                        <div class="ps-biz-card" [class.blocked]="!c.canOpen" data-testid="ps-prediction-card">
-                          <div class="ps-biz-card-top">
-                            <span class="ps-trust-badge" [class]="'ps-trust-badge ' + BadgeClass(c)" data-testid="ps-trust-badge">
-                              <i class="fa-solid fa-shield-halved"></i> {{ Title(c) }}
-                            </span>
+                    @if (Cards.length > 0) {
+                      <div class="ps-biz-grid" data-testid="ps-predictions-grid">
+                        @for (c of Cards; track c.modelId) {
+                          <div class="ps-biz-card" [class.blocked]="!c.canOpen" data-testid="ps-prediction-card">
+                            <div class="ps-biz-card-top">
+                              <span class="ps-trust-badge" [class]="'ps-trust-badge ' + BadgeClass(c)" data-testid="ps-trust-badge">
+                                <i class="fa-solid fa-shield-halved"></i> {{ Title(c) }}
+                              </span>
+                            </div>
+                            <h3 class="ps-biz-card-title">{{ c.title }}</h3>
+                            <p class="ps-biz-card-line">{{ c.canOpen ? c.trust.Headline : c.blockedReason }}</p>
+                            <div class="ps-biz-card-foot">
+                              @if (c.canOpen) {
+                                <button mjButton variant="secondary" size="sm" data-testid="ps-open-prediction" (click)="Open(c)">Open <i class="fa-solid fa-arrow-right"></i></button>
+                              } @else {
+                                <button mjButton variant="secondary" size="sm" data-testid="ps-improve-prediction" (click)="ImprovePrediction(c)"><i class="fa-solid fa-wand-magic-sparkles"></i> Improve this</button>
+                              }
+                            </div>
                           </div>
-                          <h3 class="ps-biz-card-title">{{ c.title }}</h3>
-                          <p class="ps-biz-card-line">{{ c.canOpen ? c.trust.Headline : c.blockedReason }}</p>
-                          <div class="ps-biz-card-foot">
-                            @if (c.canOpen) {
-                              <button mjButton variant="secondary" size="sm" data-testid="ps-open-prediction" (click)="Open(c)">Open <i class="fa-solid fa-arrow-right"></i></button>
-                            } @else {
-                              <button mjButton variant="secondary" size="sm" data-testid="ps-improve-prediction" (click)="ImprovePrediction(c)"><i class="fa-solid fa-wand-magic-sparkles"></i> Improve this</button>
-                            }
-                          </div>
+                        }
+                      </div>
+                    }
+                    @if (TrainedNotPublishedCards.length > 0) {
+                      <section class="ps-biz-trained" data-testid="ps-trained-not-published">
+                        <div class="ps-biz-trained-head">
+                          <h3>Built, not yet published</h3>
+                          <p class="ps-biz-trained-sub">These models finished training. Review their evidence and click Publish in the Model Registry to make them live predictions.</p>
                         </div>
-                      }
-                    </div>
+                        <div class="ps-biz-grid">
+                          @for (t of TrainedNotPublishedCards; track t.ModelID) {
+                            <div class="ps-biz-card" data-testid="ps-trained-card">
+                              <div class="ps-biz-card-top">
+                                <span class="ps-trust-badge trust-unmeasured"><i class="fa-solid fa-cube"></i> Built, not yet published</span>
+                                <span class="ps-trained-verdict">{{ t.TrustTitle }}</span>
+                              </div>
+                              <h3 class="ps-biz-card-title">{{ t.Title }}</h3>
+                              <p class="ps-biz-card-line">{{ t.Headline }} {{ t.Reason }}</p>
+                              <div class="ps-biz-card-foot">
+                                <a class="ps-registry-link" data-testid="ps-open-in-registry" [href]="t.RegistryUrl" (click)="OpenInRegistry($event, t.ModelID)">
+                                  Open in Models → Model Registry <i class="fa-solid fa-arrow-right"></i>
+                                </a>
+                              </div>
+                            </div>
+                          }
+                        </div>
+                      </section>
+                    }
                   }
                 }
 
@@ -146,7 +184,7 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
                     <div class="ps-action-bar" [class.locked]="!Selected.canOpen" data-testid="ps-action-bar">
                       @if (Selected.canOpen) {
                         <button mjButton variant="primary" size="sm" data-testid="ps-act-review" (click)="ScrollToList()"><i class="fa-solid fa-list-check"></i> Review the call list</button>
-                        <button mjButton variant="secondary" size="sm" data-testid="ps-act-save" (click)="AskAgentTo('Save these prediction scores onto the records so my team can use them.')"><i class="fa-solid fa-floppy-disk"></i> Save scores to records</button>
+                        <a class="ps-action-link" data-testid="ps-act-operate" [href]="ProductionUrl" (click)="OpenProductionOperate($event)"><i class="fa-solid fa-rocket"></i> Set up scoring in Models in Production → Operate</a>
                         <button mjButton variant="secondary" size="sm" data-testid="ps-act-list" [disabled]="CreatingList || AtRiskRows.length === 0 || !AtRiskListRanked" [title]="AtRiskListRanked ? '' : NoRankingReason" (click)="SendToList()"><i class="fa-solid" [class.fa-paper-plane]="!CreatingList" [class.fa-spinner]="CreatingList" [class.fa-spin]="CreatingList"></i> Send to a list</button>
                         <button mjButton variant="secondary" size="sm" data-testid="ps-act-export" [disabled]="AtRiskRows.length === 0" (click)="ExportList()"><i class="fa-solid fa-file-export"></i> Share / export</button>
                       } @else {
@@ -207,6 +245,12 @@ const MODEL_DEV_AGENT_NAME = 'Model Development Agent';
       .ps-biz-card-title { font-size: var(--mj-text-lg); font-weight: 600; color: var(--mj-text-primary); margin: 0; }
       .ps-biz-card-line { color: var(--mj-text-secondary); font-size: var(--mj-text-sm); margin: 0; flex: 1; }
       .ps-biz-card-foot { display: flex; justify-content: flex-end; }
+      .ps-biz-trained { margin-top: 24px; display: flex; flex-direction: column; gap: 12px; }
+      .ps-biz-trained-head h3 { margin: 0; font-size: var(--mj-text-base); font-weight: 600; color: var(--mj-text-primary); }
+      .ps-biz-trained-sub { margin: 4px 0 0; font-size: var(--mj-text-sm); color: var(--mj-text-secondary); }
+      .ps-trained-verdict { display: block; margin-top: 6px; font-size: var(--mj-text-xs); font-weight: 600; color: var(--mj-text-secondary); }
+      .ps-registry-link, .ps-action-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: var(--mj-radius-md); border: 1px solid var(--mj-border-default); background: var(--mj-bg-surface); color: var(--mj-text-link); font-size: var(--mj-text-sm); font-weight: 500; text-decoration: none; cursor: pointer; }
+      .ps-registry-link:hover, .ps-action-link:hover { border-color: var(--mj-brand-primary); background: var(--mj-bg-surface-hover); }
       .ps-trust-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: var(--mj-radius-full); font-size: var(--mj-text-xs); font-weight: 600; }
       .trust-ships { background: var(--mj-status-success-bg); color: var(--mj-status-success-text); border-color: var(--mj-status-success-border); }
       .trust-none { background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border-color: var(--mj-status-error-border); }
@@ -416,6 +460,45 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
         };
       }),
     );
+  }
+
+  /** Trained models not yet published (`Draft`, `Validated`, `KeepBaseline`), newest first. */
+  public get TrainedNotPublishedCards(): TrainedNotPublishedCard[] {
+    const models = this.engine.TrainedNotPublishedModels ?? [];
+    if (models.length === 0) return [];
+    const runByModel = IndexByUUID(this.engine.TrainingRuns, (r) => r.ResultingModelID);
+    return models.map((m: MJMLModelEntity) => {
+      const run = runByModel.Get(m.ID);
+      const trust = TrustVerdicts.DeriveTrustVerdict({
+        ValidationResults: run?.ValidationResults || null,
+        Lineage: m.Lineage || null,
+      });
+      return {
+        ModelID: m.ID,
+        Title: this.engine.ModelDisplayName(m),
+        Status: m.Status,
+        TrustTitle: TrustVerdicts.OutcomeTitle(trust),
+        Headline: trust.Headline,
+        Reason: m.StatusReason || trust.Reason,
+        RegistryUrl: this.RegistryUrl(m.ID),
+      };
+    });
+  }
+
+  public readonly ProductionUrl = '/app/predictive-studio/Models?section=production';
+
+  public RegistryUrl(modelId: string): string {
+    return `/app/predictive-studio/Models?section=registry&modelId=${encodeURIComponent(modelId)}`;
+  }
+
+  public OpenInRegistry(event: Event, modelId: string): void {
+    event.preventDefault();
+    void this.navigationService.SwitchToApp?.(PREDICTIVE_STUDIO_APP_ID, 'Models', { section: 'registry', modelId });
+  }
+
+  public OpenProductionOperate(event: Event): void {
+    event.preventDefault();
+    void this.navigationService.SwitchToApp?.(PREDICTIVE_STUDIO_APP_ID, 'Models', { section: 'production' });
   }
 
   /** "Checked against N past records it had never seen." — N is the locked holdout the stored decision was measured on. */
@@ -686,14 +769,6 @@ export class PSPredictionsResourceComponent extends PSResourceBase {
   /** "Review the call list" — scroll the ranked at-risk list into view. */
   public ScrollToList(): void {
     document.querySelector('[data-testid="ps-atrisk-list"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-
-  /** "Save scores" — still routed conversationally through the co-pilot (needs a designated write-back column). */
-  public AskAgentTo(prompt: string): void {
-    this.PendingPrompt = prompt;
-    this.ChatOpen = true;
-    void this.ensureModelDevAgentResolved();
-    this.cdrLocal.detectChanges();
   }
 
   /**
