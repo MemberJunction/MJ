@@ -74,6 +74,18 @@ export class PredictionUnitRowReader {
     return Number.isFinite(n) ? n : t;
   }
 
+  /**
+   * The label a `column-is-set` / `column-equals` rule writes for one cell: '1' when the cell holds a value (is-set) or
+   * one of the rule's values, read as a class label (equals); '0' otherwise, an empty cell included — never null, so
+   * no row is dropped as unlabelled.
+   */
+  public static ColumnTestLabel(rule: Extract<LabelRule, { kind: 'column-is-set' | 'column-equals' }>, value: CellValue): '0' | '1' {
+    const label = TaskTypeRules.ClassLabel(value);
+    if (label === null) return '0';
+    if (rule.kind === 'column-is-set') return '1';
+    return rule.values.some((v) => v.trim() === label) ? '1' : '0';
+  }
+
   /** In-memory filter (no SQL is built from unit JSON). */
   public static MatchesRowFilters(row: SourceRow, filters: readonly RowFilter[]): boolean {
     return filters.every((f) => {
@@ -282,6 +294,10 @@ export class PredictionUnitRowReader {
       case 'column':
         if (!rowEntity.Fields.some((f) => f.Name === rule.column)) return PredictionUnitRowReader.unitRefusal({ kind: 'unresolved-reference', entity: rowEntity.Name, field: rule.column });
         return (row) => ({ Kind: 'label', Label: PredictionUnitRowReader.CanonicalLabel(row[rule.column], unit.label.outcome) });
+      case 'column-is-set':
+      case 'column-equals':
+        if (!rowEntity.Fields.some((f) => f.Name === rule.column)) return PredictionUnitRowReader.unitRefusal({ kind: 'unresolved-reference', entity: rowEntity.Name, field: rule.column });
+        return (row) => ({ Kind: 'label', Label: PredictionUnitRowReader.ColumnTestLabel(rule, row[rule.column]) });
       case 'next-period':
         if (unit.rows.kind !== 'grain-x-periods') return PredictionUnitRowReader.unitRefusal({ kind: 'unresolved-reference', entity: rowEntity.Name, field: rule.periodIndexField });
         return this.nextPeriodLabeler(rule, unit.rows, rowEntity, keptRows);

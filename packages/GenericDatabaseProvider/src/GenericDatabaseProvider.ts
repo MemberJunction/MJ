@@ -203,6 +203,7 @@ import {
     type SameBatchRLSStampResult,
     type TransactionLocalRLSExecutionParams,
 } from './rlsStampingTemplate.js';
+import { AutoParameterizeLiteralUUIDs } from './uuidFilterParameterizer.js';
 import {
     BuildProtectedRLSBaseTableSet,
     BuildRLSFilterCatalogFromMetadata,
@@ -214,6 +215,7 @@ import {
     IsRLSHelperViewSourceEntity,
     SENSITIVE_RLS_ENTITY_NAMES,
     ValidateRLSRolloutAtStartup,
+    type RLSOperationType,
 } from './rlsEnforcementDriver.js';
 
 // Install Node AsyncLocalStorage-backed authority scope tracker on server startup so concurrent
@@ -792,9 +794,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this.LogUnstampedRLSStatements = source.LogUnstampedRLSStatements;
         this.OnUnstampedRLSStatement = source.OnUnstampedRLSStatement;
         this.RLSEnforcementRolloutConfig = source.RLSEnforcementRolloutConfig;
-        if (configChanged) {
-            this.lastValidatedRLSSignature = null;
+        this._lastRLSEnforcementHealthReport = source._lastRLSEnforcementHealthReport;
+        this._verifiedNativeReadEntities = new Set<string>(source._verifiedNativeReadEntities);
+        this._verifiedNativeReadEntitiesRef = source._verifiedNativeReadEntitiesRef;
+        const clonedOps = new Map<string, ReadonlySet<RLSOperationType>>();
+        for (const [entityName, ops] of source._verifiedNativeOpsByEntity.entries()) {
+            clonedOps.set(entityName, new Set<RLSOperationType>(ops));
         }
+        this._verifiedNativeOpsByEntity = clonedOps;
+        this._verifiedNativeOpsByEntityRef = source._verifiedNativeOpsByEntityRef;
+        this._rlsDriftEntities = new Map<string, string>(source._rlsDriftEntities);
+        this.lastValidatedRLSSignature = configChanged ? null : source.lastValidatedRLSSignature;
     }
 
     /**
@@ -817,6 +827,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Preserve lastValidatedRLSSignature when callers (e.g. SQLServerDataProvider.Config on
             // Refresh) re-apply the identical RLSEnforcementRolloutConfig after super.Config().
             this.lastValidatedRLSSignature = null;
+            this._lastRLSEnforcementHealthReport = null;
+            this._verifiedNativeReadEntities = new Set<string>();
+            this._verifiedNativeReadEntitiesRef = null;
+            this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
+            this._verifiedNativeOpsByEntityRef = null;
         }
     }
 
@@ -1136,6 +1151,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected _lastRLSEnforcementHealthReport: RLSEnforcementHealthReport | null = null;
     private _verifiedNativeReadEntities: Set<string> = new Set<string>();
     private _verifiedNativeReadEntitiesRef: readonly EntityInfo[] | null = null;
+    private _verifiedNativeOpsByEntity: Map<string, ReadonlySet<RLSOperationType>> = new Map<string, ReadonlySet<RLSOperationType>>();
+    private _verifiedNativeOpsByEntityRef: readonly EntityInfo[] | null = null;
 
     /** Returns the most recent runtime RLS health check report, if one has run. */
     public get LastRLSEnforcementHealthReport(): RLSEnforcementHealthReport | null {
@@ -1147,11 +1164,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * duplicating the app-layer Role RLS WHERE clause (`{ SkipRoleClause: true }`) because live
      * database native RLS (`Read` predicate on `BaseTable`) has been positively verified healthy
      * for the exact current metadata snapshot (never skips API-key row filters, never skips on
-     * materialized snapshots, and never skips on writes).
+     * materialized snapshots, and never skips on soft-delete Delete checks).
      */
     protected shouldSkipAppLayerRoleRLSForVerifiedNativeRead(
         entityInfo: EntityInfo,
         user: UserInfo | undefined,
+        isMaterializedTarget = false
+    ): boolean {
+        return this.shouldSkipAppLayerRoleRLSForVerifiedNativeOp(entityInfo, user, 'Read', isMaterializedTarget);
+    }
+
+    /**
+     * Positive, fail-closed per-operation gate confirming whether database native RLS (`FILTER`
+     * or `BLOCK` predicate on `BaseTable`) is positively verified active for `(entityInfo, op)`
+     * so redundant app-layer Role RLS queries/clauses may be skipped (`{ SkipRoleClause: true }`,
+     * leaving API-key row filters always active).
+     */
+    protected shouldSkipAppLayerRoleRLSForVerifiedNativeOp(
+        entityInfo: EntityInfo,
+        user: UserInfo | undefined,
+        op: RLSOperationType,
         isMaterializedTarget = false
     ): boolean {
         if (!user || isMaterializedTarget) {
@@ -1161,6 +1193,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return false;
         }
         if (IsRLSHelperViewSourceEntity(entityInfo.Name)) {
+            return false;
+        }
+        if (op === 'Delete' && entityInfo.DeleteType === 'Soft') {
             return false;
         }
         if (!EvaluateRLSEntityRollout(entityInfo, this.RLSEnforcementRolloutConfig, SENSITIVE_RLS_ENTITY_NAMES).Enabled) {
@@ -1184,10 +1219,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         ) {
             return false;
         }
-        if (this._verifiedNativeReadEntitiesRef !== this.Entities) {
+        if (op === 'Read') {
+            if (this._verifiedNativeReadEntitiesRef !== this.Entities) {
+                return false;
+            }
+            return this._verifiedNativeReadEntities.has(entityInfo.Name);
+        }
+        if (this._verifiedNativeOpsByEntityRef !== this.Entities) {
             return false;
         }
-        return this._verifiedNativeReadEntities.has(entityInfo.Name);
+        return Boolean(this._verifiedNativeOpsByEntity.get(entityInfo.Name)?.has(op));
     }
 
     /**
@@ -1272,6 +1313,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         this._rlsDriftEntities.set(entityName, reason);
         this._verifiedNativeReadEntities?.delete(entityName);
+        this._verifiedNativeOpsByEntity?.delete(entityName);
         LogError(
             `[RLS Drift Warning] Entity '${entityName}' requires database RLS policy reconciliation (${reason}). ` +
             `Run \`mj rls reconcile --mode ${this.RLSEnforcementRolloutConfig.Mode}\` or \`mj codegen\` so database policies match metadata.`
@@ -1420,6 +1462,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const expectedTableKeys = new Set<string>();
         const expectedEnforcedEntities: EntityInfo[] = [];
         const verifiedNativeReadEntities = new Set<string>();
+        const verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
 
         for (const entity of entities) {
             const decision = EvaluateRLSEntityRollout(entity, cfg, SENSITIVE_RLS_ENTITY_NAMES);
@@ -1487,11 +1530,26 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         liveNativeHash === expectedHash &&
                         (!needsView || (hasView && liveViewHash === expectedHash)) &&
                         !IsRLSHelperViewSourceEntity(entity.Name) &&
-                        rules.Operations.Read.EffectiveLayer === 'Native' &&
-                        rules.NativeOperations.includes('Read') &&
                         !driftedEntities.has(entity.Name)
                     ) {
-                        verifiedNativeReadEntities.add(entity.Name);
+                        const nativeOps = new Set<RLSOperationType>();
+                        for (const op of rules.NativeOperations) {
+                            if (rules.Operations[op].EffectiveLayer !== 'Native') {
+                                continue;
+                            }
+                            // Soft-delete stored procedures issue UPDATE rather than DELETE, so a
+                            // native BEFORE DELETE block predicate does not fire on Entity.Delete().
+                            if (op === 'Delete' && entity.DeleteType === 'Soft') {
+                                continue;
+                            }
+                            nativeOps.add(op);
+                        }
+                        if (nativeOps.size > 0) {
+                            verifiedNativeOpsByEntity.set(entity.Name, nativeOps);
+                        }
+                        if (nativeOps.has('Read')) {
+                            verifiedNativeReadEntities.add(entity.Name);
+                        }
                     }
                 }
             }
@@ -1664,9 +1722,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         ) {
             this._verifiedNativeReadEntities = verifiedNativeReadEntities;
             this._verifiedNativeReadEntitiesRef = entities;
+            this._verifiedNativeOpsByEntity = verifiedNativeOpsByEntity;
+            this._verifiedNativeOpsByEntityRef = entities;
         } else {
             this._verifiedNativeReadEntities = new Set<string>();
             this._verifiedNativeReadEntitiesRef = null;
+            this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
+            this._verifiedNativeOpsByEntityRef = null;
         }
 
         for (const err of errors) {
@@ -3208,13 +3270,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * PostgreSQL); a provider with no dialect keeps literals. Providers override it to choose the
      * parameter type.
      */
-    protected CreateRowFilterParameterBinder(): RowFilterParameterCollector | null {
+    protected CreateRowFilterParameterBinder(startIndex: number = 0): RowFilterParameterCollector | null {
         const dialect = this.getDialect();
         if (!dialect) {
             return null;
         }
         return new RowFilterParameterCollector((index, value) => {
-            const placeholder = dialect.Binding.ParameterPlaceholder(index);
+            const placeholder = dialect.Binding.ParameterPlaceholder(startIndex + index);
             return { Placeholder: placeholder, Parameter: new NamedQueryParameter(placeholder.startsWith('@') ? placeholder.slice(1) : placeholder, value) };
         });
     }
@@ -4738,7 +4800,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     protected BindExtraFilterParameters(
         extraFilter: string,
         parameters: RunViewParameters | undefined,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): string {
         const normalizedParams = NormalizeRunViewParameters(parameters);
 
@@ -4867,7 +4929,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         extraFilter: string,
         entityInfo: EntityInfo,
         parameters?: RunViewParameters,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): string {
         const targetParams = queryParameters ?? [];
         if (!extraFilter) {
@@ -4908,7 +4970,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams,
         entityInfo: EntityInfo,
         user: UserInfo,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): string {
         if (!params.Filter) {
             return '';
@@ -4937,7 +4999,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         _orderBySQL: string,
         _user: UserInfo,
         _schemaNameOverride?: string,
-        _queryParameters?: NamedQueryParameter[],
+        _queryParameters?: RowFilterBoundParameter[],
     ): Promise<{ executeViewSQL: string; runID: string } | null> {
         return null;
     }
@@ -5261,7 +5323,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             // ── Parameters (transform user-provided SQL clauses for platform compatibility) ──
-            const queryParameters: NamedQueryParameter[] = [];
+            const queryParameters: RowFilterBoundParameter[] = [];
             const extraFilter: string = this.PrepareExtraFilterSQL((params.ExtraFilter as string) || '', entityInfo, params.Parameters, queryParameters);
             const structuredFilter: string = this.CompileStructuredRunViewFilter(params, entityInfo, user, queryParameters);
             const userSearchString: string = params.UserSearchString ?? '';
@@ -5453,6 +5515,24 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 bHasWhere = true;
             }
 
+            if (bHasWhere) {
+                const preserveCountCoalescerLiteralPath =
+                    Boolean(countExecutor) && params.ResultType === 'count_only' && queryParameters.length === 0;
+                if (!preserveCountCoalescerLiteralPath) {
+                    const autoParam = AutoParameterizeLiteralUUIDs(
+                        [whereSQL],
+                        entityInfo,
+                        this.Entities ?? [],
+                        this.Dialect,
+                        queryParameters.length,
+                    );
+                    if (autoParam.RewroteAny) {
+                        whereSQL = autoParam.Clauses[0];
+                        queryParameters.push(...autoParam.Parameters);
+                    }
+                }
+            }
+
             // 5. Row-Level Security — role RLS AND API-key row filters (GetEffectiveRowFilterWhereClause; the role-RLS exemption applies only to the role layer)
             //    When a PreRunView security hook explicitly opted in (`SubsumesRoleFilter: true` with an
             //    explicit `SubsumedRoleFilterIDs` allow-list) AND positive DB RLS health proof holds for
@@ -5467,9 +5547,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 effectiveBaseView.trim().toLowerCase().startsWith('materialized_');
             const skipAppLayerRoleRLS = this.shouldSkipAppLayerRoleRLS(params, entityInfo, user, isMaterializedRead);
             const logsViewRun = !!(viewEntity?.ID && String(viewEntity.ID).length > 0 && saveViewResults && user);
-            const rlsBinder = countExecutor || logsViewRun || queryParameters.length > 0
+            const rlsBinder = countExecutor || logsViewRun
                 ? null
-                : this.CreateRowFilterParameterBinder();
+                : this.CreateRowFilterParameterBinder(queryParameters.length);
             const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
                 user,
                 EntityPermissionType.Read,
@@ -5489,7 +5569,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 )
                 : '';
             const rlsParameters: RowFilterBoundParameter[] = rlsBinder?.Parameters ?? [];
-            const boundParameters: RowFilterBoundParameter[] | undefined = rlsParameters.length > 0 ? rlsParameters : undefined;
+            const combinedBoundParameters: RowFilterBoundParameter[] = [...queryParameters, ...rlsParameters];
+            const boundParameters: RowFilterBoundParameter[] | undefined =
+                combinedBoundParameters.length > 0 ? combinedBoundParameters : undefined;
             if (rlsWhereClause && rlsWhereClause.length > 0) {
                 whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
                 bHasWhere = true;
@@ -5644,7 +5726,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const skipCount = params.SkipTotalRowCount === true && params.ResultType !== 'count_only';
             const willNeedCount = countSQL && ((usingPagination && !skipCount) || params.ResultType === 'count_only');
             if (willNeedCount) {
-                if (countExecutor && params.ResultType === 'count_only' && queryParameters.length === 0) {
+                if (countExecutor && params.ResultType === 'count_only' && combinedBoundParameters.length === 0) {
                     countExecutorPromise = countExecutor(countSQL!);
                 } else {
                     sqlQueries.push(countSQL!);
@@ -5658,15 +5740,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 sqlQueryKeys.push('aggregate');
             }
 
-            // At most one of the two lists is non-empty: row-filter values stay literal when the
-            // ExtraFilter binds parameters (step 5).
-            const boundParams: RowFilterBoundParameter[] | undefined = queryParameters.length > 0 ? queryParameters : boundParameters;
-            const boundBatchParams = queryParameters.length > 0 ? sqlQueries.map(() => queryParameters) : undefined;
+            // Combine ExtraFilter / structured / auto-parameterized UUID parameters with RLS binder
+            // parameters (whose indices/prefixes start after `queryParameters.length`).
+            const boundParams: RowFilterBoundParameter[] | undefined = boundParameters;
+            const boundBatchParams = boundParams ? sqlQueries.map(() => boundParams) : undefined;
             const resultMap: Record<string, unknown> = {};
             if (sqlQueries.length === 1 && !countExecutorPromise) {
                 resultMap[sqlQueryKeys[0]] = await this.ExecuteSQL(sqlQueries[0], boundParams, undefined, contextUser);
-            } else if (sqlQueries.length > 1 && boundParameters) {
-                const batchResults = await this.ExecuteSQLBatchWithSharedParameters(sqlQueries, boundParameters, undefined, contextUser);
+            } else if (sqlQueries.length > 1 && boundParams && !countExecutorPromise) {
+                const batchResults = await this.ExecuteSQLBatchWithSharedParameters(sqlQueries, boundParams, undefined, contextUser);
                 sqlQueryKeys.forEach((key, index) => { resultMap[key] = batchResults[index]; });
             } else if (sqlQueries.length > 0 && countExecutorPromise) {
                 const [batchResults, countRes] = await Promise.all([
@@ -6690,8 +6772,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams[],
         user: UserInfo,
         statuses: RunViewDatabaseStatus[],
-    ): Promise<Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }>> {
-        const items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }> = [];
+    ): Promise<Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: RowFilterBoundParameter[] }>> {
+        const items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: RowFilterBoundParameter[] }> = [];
         for (let index = 0; index < params.length; index++) {
             try {
                 const viewParams: RunViewParams = { ...params[index] };
@@ -6702,7 +6784,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     statuses[index] = { Success: false, ErrorMessage: `Entity ${hooked.EntityName ?? '(none)'} not found` };
                     continue;
                 }
-                const queryParameters: NamedQueryParameter[] = [];
+                const queryParameters: RowFilterBoundParameter[] = [];
                 const whereSQL = await this.buildWhereClauseForCacheCheck(hooked, entityInfo, user, queryParameters);
                 items.push({
                     index,
@@ -6977,7 +7059,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Phase 2: For server cache misses and TTL-expired server slots, validate against DB
             const differentialItems: Array<{
                 index: number; params: RunViewParams; entityInfo: EntityInfo; whereSQL: string;
-                queryParameters?: NamedQueryParameter[];
+                queryParameters?: RowFilterBoundParameter[];
                 clientMaxUpdatedAt: string; clientRowCount: number;
                 serverStatus: { maxUpdatedAt?: string; rowCount?: number };
             }> = [];
@@ -6988,7 +7070,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 entityInfo: EntityInfo,
                 whereSQL: string,
                 serverStatus: { maxUpdatedAt?: string; rowCount?: number },
-                queryParameters?: NamedQueryParameter[],
+                queryParameters?: RowFilterBoundParameter[],
             ): void => {
                 LogStatusEx({ message: `    🔄 [SmartCache DIFFERENTIAL] "${item.params.EntityName || 'unknown'}" — sending only changed rows (from DB)`, verboseOnly: true });
                 differentialItems.push({
@@ -7006,13 +7088,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     item: RunViewWithCacheCheckParams;
                     entityInfo: EntityInfo;
                     whereSQL: string;
-                    queryParameters?: NamedQueryParameter[];
+                    queryParameters?: RowFilterBoundParameter[];
                     serverCached?: CachedRunViewResult;
                     fingerprint?: string;
                 }> = [];
                 for (const { index, item, entityInfo, serverCached, fingerprint } of serverCacheMissItems) {
                     try {
-                        const queryParameters: NamedQueryParameter[] = [];
+                        const queryParameters: RowFilterBoundParameter[] = [];
                         const whereSQL = await this.buildWhereClauseForCacheCheck(item.params, entityInfo, user, queryParameters);
                         itemsForDBCheck.push({
                             index,
@@ -7250,7 +7332,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         params: RunViewParams,
         entityInfo: EntityInfo,
         user: UserInfo,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): Promise<string> {
         let whereSQL = '';
         let bHasWhere = false;
@@ -7283,13 +7365,30 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
+        if (bHasWhere && queryParameters) {
+            const autoParam = AutoParameterizeLiteralUUIDs(
+                [whereSQL],
+                entityInfo,
+                this.Entities ?? [],
+                this.Dialect,
+                queryParameters.length,
+            );
+            if (autoParam.RewroteAny) {
+                whereSQL = autoParam.Clauses[0];
+                queryParameters.push(...autoParam.Parameters);
+            }
+        }
+
         const isMaterializedRead = IsMaterializedDataSource(params?.DataSource);
         const skipAppLayerRoleRLS = this.shouldSkipAppLayerRoleRLS(params, entityInfo, user, isMaterializedRead);
+        const rlsBinder = queryParameters
+            ? this.CreateRowFilterParameterBinder(queryParameters.length)
+            : null;
         const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
             user,
             EntityPermissionType.Read,
             '',
-            undefined,
+            rlsBinder ?? undefined,
             undefined,
             skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
         );
@@ -7303,8 +7402,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 targetView.viewName,
                 targetView.schemaName,
                 user,
-                null,
+                rlsBinder,
             );
+            if (queryParameters && rlsBinder && rlsBinder.Parameters.length > 0) {
+                queryParameters.push(...rlsBinder.Parameters);
+            }
             whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
             bHasWhere = true;
         }
@@ -7346,7 +7448,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * SQL Server overrides to use ExecuteSQLBatch for multi-result-set efficiency.
      */
     protected async getBatchedServerCacheStatus(
-        items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: NamedQueryParameter[] }>,
+        items: Array<{ index: number; item: RunViewWithCacheCheckParams; entityInfo: EntityInfo; whereSQL: string; queryParameters?: RowFilterBoundParameter[] }>,
         contextUser?: UserInfo,
     ): Promise<Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>> {
         const results = new Map<number, { success: boolean; maxUpdatedAt?: string; rowCount?: number; errorMessage?: string }>();
@@ -7799,7 +7901,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         viewIndex: number,
         contextUser?: UserInfo,
         callerFields: string[] | null = null,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): Promise<RunViewWithCacheCheckResult<T>> {
         try {
             if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
@@ -7929,7 +8031,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         sinceTimestamp: string,
         whereSQL: string,
         contextUser?: UserInfo,
-        queryParameters?: NamedQueryParameter[],
+        queryParameters?: RowFilterBoundParameter[],
     ): Promise<T[]> {
         try {
             const timestampFilter = `(${this.QuoteIdentifier('__mj_UpdatedAt')} > '${this.toSQLTimestamp(sinceTimestamp)}')`;
@@ -11429,7 +11531,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '', rlsBinder ?? undefined);
+        const skipRoleClause = this.shouldSkipAppLayerRoleRLSForVerifiedNativeOp(
+            entityInfo,
+            user,
+            'Update',
+            false
+        );
+        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+            user,
+            EntityPermissionType.Update,
+            '',
+            rlsBinder ?? undefined,
+            undefined,
+            skipRoleClause ? { SkipRoleClause: true } : undefined
+        );
         if (!rawRlsWhereClause || rawRlsWhereClause.length === 0) {
             return true;
         }

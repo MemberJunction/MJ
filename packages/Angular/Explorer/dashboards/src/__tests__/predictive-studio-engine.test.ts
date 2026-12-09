@@ -135,3 +135,20 @@ describe('PredictiveStudioEngine.LoadRunDetails', () => {
     expect(PredictiveStudioEngine.MaxRunDetailRowsLabel).toBe('50,000');
   });
 });
+
+describe('PredictiveStudioEngine.TrainedNotPublishedModels', () => {
+  it('returns Draft, Validated, and KeepBaseline models that have TrainedAt, newest first, excluding Published/Archived/Unevaluated and untrained rows', () => {
+    const engine = Object.create(PredictiveStudioEngine.prototype) as PredictiveStudioEngine;
+    const models = [
+      { ID: 'm-draft-old', Status: 'Draft', TrainedAt: new Date('2026-10-01T00:00:00Z') },
+      { ID: 'm-published', Status: 'Published', TrainedAt: new Date('2026-10-05T00:00:00Z') },
+      { ID: 'm-archived', Status: 'Archived', TrainedAt: new Date('2026-10-06T00:00:00Z') },
+      { ID: 'm-unevaluated', Status: 'Unevaluated', TrainedAt: new Date('2026-10-07T00:00:00Z') },
+      { ID: 'm-untrained', Status: 'Draft', TrainedAt: null },
+      { ID: 'm-keep-mid', Status: 'KeepBaseline', TrainedAt: new Date('2026-10-03T00:00:00Z') },
+      { ID: 'm-val-new', Status: 'Validated', TrainedAt: new Date('2026-10-04T00:00:00Z') },
+    ];
+    Object.defineProperty(engine, 'Models', { get: () => models });
+    expect(engine.TrainedNotPublishedModels.map((m) => m.ID)).toEqual(['m-val-new', 'm-keep-mid', 'm-draft-old']);
+  });
+});
