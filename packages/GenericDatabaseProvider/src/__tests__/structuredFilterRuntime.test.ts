@@ -636,6 +636,48 @@ describe('GenericDatabaseProvider — structured filter runtime security & list 
             expect(boundValues).toContain('tenant-activities');
             expect(boundValues).toContain('tenant-list-details');
             expect(boundValues).toContain('owner-lists');
+
+            // Exact-SQL check on a single reverse hop for each dialect, proving the rewritten
+            // hop RLS predicate sits INSIDE the EXISTS subquery (not outside or omitted).
+            const reverseHopOnly: CompositeFilterDescriptor = {
+                logic: 'and',
+                filters: [
+                    {
+                        related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                        quantifier: 'any',
+                        where: {
+                            logic: 'and',
+                            filters: [{ field: 'RoleID', operator: 'eq', value: ROLES_ID }],
+                        },
+                    },
+                ],
+            };
+            const reverseParams: RowFilterBoundParameter[] = [];
+            const reverseSql = await provider.exposeCompileStructuredFilterForTarget(
+                reverseHopOnly,
+                fx.users,
+                readerUser,
+                { schemaName: '__mj', viewName: 'vwUsers' },
+                fixedNow,
+                reverseParams,
+            );
+            if (platform === 'sqlserver') {
+                expect(reverseSql).toBe(
+                    'EXISTS (SELECT 1 FROM [__mj].[vwUserRoles] AS [_mj_r0] WHERE [_mj_r0].[UserID] = [__mj].[vwUsers].[ID] AND ([_mj_r0].[TenantID] = @p0) AND (([_mj_r0].[RoleID] = @p1)))',
+                );
+                expect(reverseParams).toEqual([
+                    new NamedQueryParameter('p0', 'tenant-user-roles'),
+                    new NamedQueryParameter('p1', ROLES_ID),
+                ]);
+            } else {
+                expect(reverseSql).toBe(
+                    'EXISTS (SELECT 1 FROM "__mj"."vwUserRoles" AS "_mj_r0" WHERE "_mj_r0"."UserID" = "__mj"."vwUsers"."ID" AND ("_mj_r0"."TenantID" = $1) AND (("_mj_r0"."RoleID" = $2)))',
+                );
+                expect(reverseParams).toEqual([
+                    new NamedQueryParameter('$1', 'tenant-user-roles'),
+                    new NamedQueryParameter('$2', ROLES_ID),
+                ]);
+            }
         }
     });
 
