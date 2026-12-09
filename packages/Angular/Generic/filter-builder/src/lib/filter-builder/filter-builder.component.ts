@@ -3,6 +3,8 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import {
   FilterFieldInfo,
   FilterBuilderConfig,
+  FilterListOption,
+  FilterRelatedOption,
   FilterSource,
   CreateEmptyFilter
 } from '../types/filter.types';
@@ -10,7 +12,9 @@ import {
   CompositeFilter,
   CompositeFilterDescriptor,
   FilterDescriptor,
-  IsCompositeFilter
+  IsCompositeFilter,
+  IsListFilter,
+  IsRelatedFilter
 } from '@memberjunction/core';
 
 /**
@@ -68,6 +72,12 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   get sources(): FilterSource[] | null {
     return this.Sources;
   }
+
+  /** Optional related-entity relationships available for `RelatedFilterDescriptor` authoring. */
+  @Input() RelatedOptions: FilterRelatedOption[] = [];
+
+  /** Optional entity-scoped `MJ: Lists` records available for `ListFilterDescriptor` authoring. */
+  @Input() ListOptions: FilterListOption[] = [];
 
   /**
    * Current filter state (`CompositeFilterDescriptor` from `@memberjunction/core`)
@@ -356,8 +366,14 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
     for (const item of filter.filters || []) {
       if (IsCompositeFilter(item)) {
         count += this.countFilters(item);
+      } else if (IsRelatedFilter(item)) {
+        count += Math.max(1, this.countFilters(item.where));
+      } else if (IsListFilter(item)) {
+        if (item.list?.listId) {
+          count++;
+        }
       } else {
-        // Only count if the filter has a valid field and value (or null-check operators)
+        // Only count if the filter has a valid field
         const rule = item as FilterDescriptor;
         if (rule.field) {
           count++;

@@ -4,7 +4,16 @@ import {
   FilterFieldType,
   FilterSource
 } from '../types/filter.types';
-import { CompositeFilter, FilterDescriptor, FilterOperator } from '@memberjunction/core';
+import {
+  CompositeFilter,
+  FilterDescriptor,
+  FilterOperator,
+  IsRelativeDateValue,
+  MAX_RELATIVE_DATE_DAYS,
+  ResolveRelativeDateValue,
+  type RelativeDateDirection,
+  type RelativeDateValue,
+} from '@memberjunction/core';
 import { GetOperatorsForType, OperatorInfo, OperatorRequiresValue } from '../types/operators';
 
 /**
@@ -969,6 +978,70 @@ export class FilterRuleComponent implements OnInit, OnChanges {
     return this.OnBooleanChange(value);
   }
 
+  /** Default rolling-date window in days when switching a date rule from Fixed to Relative mode. */
+  private static readonly DEFAULT_RELATIVE_DAYS = 30;
+
+  /** Quick-select rolling-date presets (days) shown in Relative Date mode. */
+  public readonly RelativeDatePresets: readonly number[] = [7, 30, 90];
+
+  /** True when the current date rule carries a typed `RelativeDateValue`. */
+  public get IsRelativeDateMode(): boolean {
+    return IsRelativeDateValue(this.Filter?.value);
+  }
+
+  /** Direction (`'last'` | `'next'`) of the active `RelativeDateValue`, defaulting to `'last'`. */
+  public get RelativeDateDirection(): RelativeDateDirection {
+    return IsRelativeDateValue(this.Filter?.value) ? this.Filter.value.relative : 'last';
+  }
+
+  /** Positive integer day count of the active `RelativeDateValue`, defaulting to 30. */
+  public get RelativeDateAmount(): number {
+    return IsRelativeDateValue(this.Filter?.value)
+      ? this.Filter.value.amount
+      : FilterRuleComponent.DEFAULT_RELATIVE_DAYS;
+  }
+
+  /** Switch a date rule between Fixed calendar date and Relative rolling date mode. */
+  public SetDateMode(mode: 'fixed' | 'relative'): void {
+    if (mode === 'relative') {
+      if (this.IsRelativeDateMode) return;
+      const rel: RelativeDateValue = {
+        relative: 'last',
+        amount: FilterRuleComponent.DEFAULT_RELATIVE_DAYS,
+        unit: 'days',
+      };
+      this.emitChange({ ...this.Filter, value: rel });
+      return;
+    }
+    if (!this.IsRelativeDateMode) return;
+    const resolved = ResolveRelativeDateValue(this.Filter.value as RelativeDateValue, new Date());
+    this.emitChange({ ...this.Filter, value: resolved.toISOString() });
+  }
+
+  /** Update the direction (`'last'` | `'next'`) of a rolling date rule. */
+  public OnRelativeDateDirectionChange(direction: RelativeDateDirection): void {
+    const rel: RelativeDateValue = {
+      relative: direction,
+      amount: this.RelativeDateAmount,
+      unit: 'days',
+    };
+    this.emitChange({ ...this.Filter, value: rel });
+  }
+
+  /** Update the day count (`1..MAX_RELATIVE_DATE_DAYS`) of a rolling date rule. */
+  public OnRelativeDateAmountChange(rawAmount: number | string): void {
+    const parsed = Math.floor(Number(rawAmount));
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(1, Math.min(MAX_RELATIVE_DATE_DAYS, parsed))
+      : FilterRuleComponent.DEFAULT_RELATIVE_DAYS;
+    const rel: RelativeDateValue = {
+      relative: this.RelativeDateDirection,
+      amount: clamped,
+      unit: 'days',
+    };
+    this.emitChange({ ...this.Filter, value: rel });
+  }
+
   /**
    * Handle date change
    */
@@ -1029,9 +1102,10 @@ export class FilterRuleComponent implements OnInit, OnChanges {
    * Get the date value formatted for the date input
    */
   GetDateInputValue(): string {
-    if (!this.Filter.value) return '';
+    if (!this.Filter.value || IsRelativeDateValue(this.Filter.value)) return '';
     try {
       const date = new Date(this.Filter.value as string);
+      if (Number.isNaN(date.getTime())) return '';
       return date.toISOString().split('T')[0];
     } catch {
       return '';

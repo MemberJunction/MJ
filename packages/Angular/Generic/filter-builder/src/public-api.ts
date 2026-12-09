@@ -24,8 +24,13 @@ export {
   FilterValueOption,
   FilterBuilderConfig,
   FilterSource,
+  FilterRelatedOption,
+  FilterListOption,
   CreateEmptyFilter,
-  CreateFilterRule
+  CreateFilterRule,
+  CreateRelatedFilter,
+  CreateListFilter,
+  RelatedOptionKey
 } from './lib/types/filter.types';
 
 // Operators

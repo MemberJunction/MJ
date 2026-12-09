@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, OnChanges, OnInit, SimpleChanges, ChangeDetectorRef, HostListener } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties, RunView, IsListFilter, IsRelatedFilter, RequiresRuntimeFilterCompilation } from '@memberjunction/core';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
   MJUserViewEntityExtended,
   ViewColumnInfo,
@@ -22,7 +22,10 @@ import {
 import {
   FilterFieldInfo,
   FilterFieldType,
-  CreateEmptyFilter
+  FilterListOption,
+  FilterRelatedOption,
+  CreateEmptyFilter,
+  RelatedOptionKey
 } from '@memberjunction/ng-filter-builder';
 import {
   IsCompositeFilter,
@@ -317,6 +320,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   // Traditional Filter state
   public FilterState: CompositeFilterDescriptor = CreateEmptyFilter();
   public FilterFields: FilterFieldInfo[] = [];
+  public FilterRelatedOptions: FilterRelatedOption[] = [];
+  public FilterListOptions: FilterListOption[] = [];
+  private _loadedListsEntityId: string | null = null;
 
   // Filter mode: 'smart', 'traditional', or 'sql' (mutually exclusive)
   public FilterMode: 'smart' | 'traditional' | 'sql' = 'smart';
@@ -385,6 +391,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       console.warn('[ViewConfigPanel] Failed to persist advanced mode setting:', error);
     }
     this.FilterFields = this.buildFilterFields();
+    this.FilterRelatedOptions = this.buildFilterRelatedOptions(this.Entity, 0);
     if (!this.IsAdvancedMode && this.FilterMode === 'sql' && !this.CustomWhereClause) {
       // Return to whichever standard filter mode has active data, or Smart Filter (updating SmartFilterEnabled too)
       const targetMode = this.GetFilterCount() > 0 ? 'traditional' : 'smart';
@@ -660,6 +667,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
 
     // Initialize filter fields from entity
     this.FilterFields = this.buildFilterFields();
+    this.FilterRelatedOptions = this.buildFilterRelatedOptions(this.Entity, 0);
 
     const defaultTimelineDateField = this.AvailableDateFields[0]?.Name || '';
     this.IsSaveAsNewFlow = this.DefaultSaveAsNew;
@@ -760,6 +768,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
 
     // Rebuild filter fields now that FilterState and IsAdvancedMode are resolved
     this.FilterFields = this.buildFilterFields();
+    this.FilterRelatedOptions = this.buildFilterRelatedOptions(this.Entity, 0);
 
     // Load aggregates from currentGridState if available
     if (this.CurrentGridState?.aggregates?.expressions) {
@@ -803,10 +812,13 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     if (!this.Entity) return [];
 
     const activeFilterFields = this.collectFilterFieldNames(this.FilterState);
+    return this.buildFieldsForEntity(this.Entity, activeFilterFields);
+  }
 
-    return this.Entity.Fields
+  private buildFieldsForEntity(entity: EntityInfo, activeFilterFields?: ReadonlySet<string>): FilterFieldInfo[] {
+    return (entity.Fields ?? [])
       .filter(f => !f.IsBinaryFieldType)
-      .filter(f => this.IsAdvancedMode || !f.Name.startsWith('__mj_') || activeFilterFields.has(f.Name.toLowerCase()))
+      .filter(f => this.IsAdvancedMode || !f.Name.startsWith('__mj_') || Boolean(activeFilterFields?.has(f.Name.toLowerCase())))
       .map(field => ({
         name: field.Name,
         displayName: field.DisplayNameOrName,
@@ -818,6 +830,142 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
           ? field.EntityFieldValues.map(v => ({ value: v.Value, label: v.Value }))
           : undefined
       }));
+  }
+
+  /** Maximum hop depth populated eagerly in the View Config Panel relationship picker. */
+  private static readonly MAX_UI_RELATED_OPTION_DEPTH = 2;
+
+  /**
+   * Builds metadata-driven related-entity options (`Entity.RelatedEntities` reverse 1:N,
+   * `Entity.Fields` forward/soft FKs, and polymorphic `EntityIDFieldName` links) for `<mj-filter-builder>`.
+   */
+  private buildFilterRelatedOptions(entity: EntityInfo | null | undefined, depth: number): FilterRelatedOption[] {
+    if (!entity || depth >= ViewConfigPanelComponent.MAX_UI_RELATED_OPTION_DEPTH) {
+      return [];
+    }
+    const allEntities = this.ProviderToUse?.Entities ?? [];
+    if (allEntities.length === 0) {
+      return [];
+    }
+    const byName = new Map<string, EntityInfo>();
+    for (const e of allEntities) {
+      byName.set(e.Name.trim().toLowerCase(), e);
+    }
+
+    const options: FilterRelatedOption[] = [];
+    const seenKeys = new Set<string>();
+
+    // 1. Reverse 1:N relationships from Entity.RelatedEntities (uses DisplayName / Description)
+    for (const rel of entity.RelatedEntities ?? []) {
+      if (!rel.RelatedEntity || !rel.RelatedEntityJoinField) continue;
+      if (rel.Type && rel.Type.toLowerCase() !== 'one to many') continue;
+      const target = byName.get(rel.RelatedEntity.trim().toLowerCase());
+      if (!target) continue;
+      const reference = {
+        kind: 'reverse' as const,
+        relatedEntity: target.Name,
+        joinField: rel.RelatedEntityJoinField,
+      };
+      const key = RelatedOptionKey(reference);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const label = (rel.DisplayName && rel.DisplayName.trim()) || target.DisplayNameOrName || target.Name;
+      options.push({
+        Key: key,
+        Label: label,
+        Description: target.Description || undefined,
+        Reference: reference,
+        Fields: this.buildFieldsForEntity(target),
+        RelatedOptions: this.buildFilterRelatedOptions(target, depth + 1),
+      });
+    }
+
+    // 2. Forward N:1 & Soft Foreign Key relationships from Entity.Fields
+    for (const field of entity.Fields ?? []) {
+      if (!field.RelatedEntity) continue;
+      const target = byName.get(field.RelatedEntity.trim().toLowerCase());
+      if (!target) continue;
+      const reference = {
+        kind: 'forward' as const,
+        field: field.Name,
+        relatedEntity: target.Name,
+      };
+      const key = RelatedOptionKey(reference);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      const fieldLabel = field.DisplayNameOrName || field.Name;
+      const targetLabel = target.DisplayNameOrName || target.Name;
+      options.push({
+        Key: key,
+        Label: `${fieldLabel} → ${targetLabel}`,
+        Description: field.Description || undefined,
+        Reference: reference,
+        Fields: this.buildFieldsForEntity(target),
+        RelatedOptions: this.buildFilterRelatedOptions(target, depth + 1),
+      });
+    }
+
+    // 3. Polymorphic links (root depth only to keep picker concise)
+    if (depth === 0) {
+      for (const candidate of allEntities) {
+        for (const f of candidate.Fields ?? []) {
+          if (!f.EntityIDFieldName) continue;
+          const reference = {
+            kind: 'polymorphic' as const,
+            relatedEntity: candidate.Name,
+            recordIdField: f.Name,
+          };
+          const key = RelatedOptionKey(reference);
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          options.push({
+            Key: key,
+            Label: `${candidate.DisplayNameOrName || candidate.Name} (${f.Name})`,
+            Description: candidate.Description || undefined,
+            Reference: reference,
+            Fields: this.buildFieldsForEntity(candidate),
+          });
+        }
+      }
+    }
+
+    if (depth === 0) {
+      this.loadFilterListOptions(entity);
+    }
+    return options;
+  }
+
+  /** Loads entity-scoped `MJ: Lists` options asynchronously for the List Membership rule picker. */
+  private loadFilterListOptions(entity: EntityInfo): void {
+    const entityId = entity?.ID;
+    if (!entityId || UUIDsEqual(this._loadedListsEntityId, entityId)) {
+      return;
+    }
+    if (!this.ProviderToUse || typeof RunView.FromMetadataProvider !== 'function') {
+      return;
+    }
+    this._loadedListsEntityId = entityId;
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    void rv
+      .RunView<{ ID: string; Name: string; Description?: string | null }>({
+        EntityName: 'MJ: Lists',
+        ExtraFilter: `EntityID = '${EscapeSQLString(entityId)}'`,
+        Fields: ['ID', 'Name', 'Description'],
+        OrderBy: 'Name ASC',
+      })
+      .then((res) => {
+        if (res?.Success && Array.isArray(res.Results)) {
+          this.FilterListOptions = res.Results.map((row) => ({
+            ListID: row.ID,
+            Name: row.Name,
+            Description: row.Description || undefined,
+          }));
+          this.cdr.detectChanges();
+        }
+      })
+      .catch(() => {
+        // Non-fatal: offline or restricted callers simply omit list options.
+      });
   }
 
   /**
@@ -909,9 +1057,15 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   private countFilters(filter: CompositeFilterDescriptor): number {
     let count = 0;
     for (const item of filter.filters || []) {
-      if ('logic' in item && 'filters' in item) {
-        count += this.countFilters(item as CompositeFilterDescriptor);
-      } else if ('field' in item) {
+      if (IsCompositeFilter(item)) {
+        count += this.countFilters(item);
+      } else if (IsRelatedFilter(item)) {
+        count += Math.max(1, this.countFilters(item.where));
+      } else if (IsListFilter(item)) {
+        if (item.list?.listId) {
+          count++;
+        }
+      } else if (IsSimpleFilter(item) && item.field) {
         count++;
       }
     }
@@ -2623,6 +2777,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   CompileFilterStateToSqlWhere(filter: CompositeFilterDescriptor = this.FilterState): string {
     if (!filter?.filters?.length) {
       return '';
+    }
+    if (RequiresRuntimeFilterCompilation(filter)) {
+      return '-- Runtime-compiled parameterized filter (related entities, rolling dates, or list membership).\n-- Compiled securely on the server per execution.';
     }
     if (this.Entity?.Fields?.length) {
       const canonical = MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(

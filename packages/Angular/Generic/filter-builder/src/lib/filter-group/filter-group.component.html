@@ -43,6 +43,28 @@
           <span>Add Group</span>
         </button>
       }
+      @if (RelatedOptions.length > 0 && CanAddRelated()) {
+        <button
+          type="button"
+          class="add-btn add-related"
+          (click)="AddRelated()"
+          [disabled]="disabled"
+          title="Filter on a related entity">
+          <i class="fa-solid fa-diagram-project"></i>
+          <span>Add Related</span>
+        </button>
+      }
+      @if (ListOptions.length > 0) {
+        <button
+          type="button"
+          class="add-btn add-list"
+          (click)="AddList()"
+          [disabled]="disabled"
+          title="Filter by list membership">
+          <i class="fa-solid fa-list-check"></i>
+          <span>Add List</span>
+        </button>
+      }
       @if (!isRoot) {
         <button
           type="button"
@@ -75,6 +97,8 @@
             [filter]="asGroup(item)"
             [fields]="fields"
             [sources]="sources"
+            [RelatedOptions]="RelatedOptions"
+            [ListOptions]="ListOptions"
             [isRoot]="false"
             [depth]="depth + 1"
             [maxDepth]="maxDepth"
@@ -82,6 +106,108 @@
             (filterChange)="onGroupChange(i, $event)"
             (delete)="deleteFilter(i)">
           </mj-filter-group>
+        } @else if (IsRelated(item)) {
+          <!-- Related-Entity Condition Group -->
+          <div class="related-filter-card">
+            <div class="related-filter-header">
+              <div class="quantifier-toggle" role="group" aria-label="Related quantifier">
+                <button
+                  type="button"
+                  class="quantifier-btn"
+                  [class.active]="AsRelated(item).quantifier === 'any'"
+                  (click)="OnRelatedQuantifierChange(i, 'any')"
+                  [disabled]="disabled">
+                  Has any
+                </button>
+                <button
+                  type="button"
+                  class="quantifier-btn"
+                  [class.active]="AsRelated(item).quantifier === 'none'"
+                  (click)="OnRelatedQuantifierChange(i, 'none')"
+                  [disabled]="disabled">
+                  Has no
+                </button>
+              </div>
+              <select
+                class="related-entity-select"
+                aria-label="Related entity"
+                [value]="GetRelatedKey(AsRelated(item))"
+                (change)="OnRelatedReferenceChange(i, $any($event.target).value)"
+                [disabled]="disabled">
+                @if (!HasRelatedOption(AsRelated(item))) {
+                  <option [value]="GetRelatedKey(AsRelated(item))">{{ GetRelatedFallbackLabel(AsRelated(item)) }}</option>
+                }
+                @for (opt of RelatedOptions; track opt.Key) {
+                  <option [value]="opt.Key" [title]="opt.Description || ''">{{ opt.Label }}</option>
+                }
+              </select>
+              <span class="related-where-label">where</span>
+              <button
+                type="button"
+                class="delete-group-btn"
+                (click)="deleteFilter(i)"
+                [disabled]="disabled"
+                title="Remove related condition">
+                <i class="fa-solid fa-trash"></i>
+              </button>
+            </div>
+            <div class="related-filter-body">
+              <mj-filter-group
+                [filter]="AsRelated(item).where"
+                [fields]="GetRelatedFields(AsRelated(item))"
+                [RelatedOptions]="GetNestedRelatedOptions(AsRelated(item))"
+                [ListOptions]="GetNestedListOptions(AsRelated(item))"
+                [isRoot]="true"
+                [depth]="depth + 1"
+                [maxDepth]="maxDepth"
+                [disabled]="disabled"
+                (filterChange)="OnRelatedWhereChange(i, $event)">
+              </mj-filter-group>
+            </div>
+          </div>
+        } @else if (IsList(item)) {
+          <!-- List Membership Condition Row -->
+          <div class="list-filter-row">
+            <div class="quantifier-toggle" role="group" aria-label="List membership quantifier">
+              <button
+                type="button"
+                class="quantifier-btn"
+                [class.active]="AsList(item).quantifier === 'any'"
+                (click)="OnListQuantifierChange(i, 'any')"
+                [disabled]="disabled">
+                In list
+              </button>
+              <button
+                type="button"
+                class="quantifier-btn"
+                [class.active]="AsList(item).quantifier === 'none'"
+                (click)="OnListQuantifierChange(i, 'none')"
+                [disabled]="disabled">
+                Not in list
+              </button>
+            </div>
+            <select
+              class="list-select"
+              aria-label="Target list"
+              [value]="AsList(item).list.listId"
+              (change)="OnListIdChange(i, $any($event.target).value)"
+              [disabled]="disabled">
+              @if (!HasListOption(AsList(item).list.listId)) {
+                <option [value]="AsList(item).list.listId">List ({{ AsList(item).list.listId }})</option>
+              }
+              @for (listOpt of ListOptions; track listOpt.ListID) {
+                <option [value]="listOpt.ListID" [title]="listOpt.Description || ''">{{ listOpt.Name }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              class="delete-group-btn"
+              (click)="deleteFilter(i)"
+              [disabled]="disabled"
+              title="Remove list filter">
+              <i class="fa-solid fa-trash"></i>
+            </button>
+          </div>
         } @else if (isRule(item)) {
           <!-- Simple Rule -->
           <mj-filter-rule

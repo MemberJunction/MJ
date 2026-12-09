@@ -8,7 +8,15 @@
  * declares only the types the builder's UI needs on top of that payload.
  */
 
-import type { CompositeFilterDescriptor, FilterDescriptor, FilterOperator } from '@memberjunction/core';
+import type {
+  CompositeFilterDescriptor,
+  FilterDescriptor,
+  FilterOperator,
+  ListFilterDescriptor,
+  RelatedFilterDescriptor,
+  RelatedFilterQuantifier,
+  RelatedFilterReference,
+} from '@memberjunction/core';
 
 /**
  * Field types supported by the filter builder
@@ -49,6 +57,40 @@ export interface FilterSource {
   entityName?: string;
   /** Bare field names (not prefixed). */
   fields: FilterFieldInfo[];
+}
+
+/**
+ * Metadata describing a related entity relationship that can be authored as a
+ * `RelatedFilterDescriptor` in `<mj-filter-builder>`.
+ */
+export interface FilterRelatedOption {
+  /** Stable option key (e.g. `reverse:MJ: User Roles:UserID`) */
+  Key: string;
+  /** Human-readable relationship label shown in the picker */
+  Label: string;
+  /** Optional helper description */
+  Description?: string;
+  /** Portable relationship reference persisted into `RelatedFilterDescriptor.related` */
+  Reference: RelatedFilterReference;
+  /** Filterable fields on the target related entity */
+  Fields: FilterFieldInfo[];
+  /** Optional nested related options for multi-hop authoring */
+  RelatedOptions?: FilterRelatedOption[];
+  /** Optional entity-scoped list options for the target related entity */
+  ListOptions?: FilterListOption[];
+}
+
+/**
+ * Metadata describing an entity-scoped `MJ: Lists` record that can be authored as a
+ * `ListFilterDescriptor` in `<mj-filter-builder>`.
+ */
+export interface FilterListOption {
+  /** UUID of the `MJ: Lists` record */
+  ListID: string;
+  /** Human-readable list name */
+  Name: string;
+  /** Optional list description */
+  Description?: string;
 }
 
 /**
@@ -124,6 +166,50 @@ export const EMPTY_FILTER: CompositeFilterDescriptor = {
  */
 export function CreateEmptyFilter(): CompositeFilterDescriptor {
   return { logic: 'and', filters: [] };
+}
+
+/**
+ * Build a stable option key for a `RelatedFilterReference`.
+ */
+export function RelatedOptionKey(ref: RelatedFilterReference): string {
+  if (ref.kind === 'reverse') {
+    return `reverse:${ref.relatedEntity}:${ref.joinField}`;
+  }
+  if (ref.kind === 'forward') {
+    return `forward:${ref.field}:${ref.relatedEntity}`;
+  }
+  return `polymorphic:${ref.relatedEntity}:${ref.recordIdField}`;
+}
+
+/**
+ * Create a new `RelatedFilterDescriptor` seeded with a default child rule when fields exist.
+ */
+export function CreateRelatedFilter(
+  option: FilterRelatedOption,
+  quantifier: RelatedFilterQuantifier = 'any',
+): RelatedFilterDescriptor {
+  const defaultField = option.Fields[0];
+  return {
+    related: { ...option.Reference },
+    quantifier,
+    where: {
+      logic: 'and',
+      filters: defaultField ? [CreateFilterRule(defaultField.name, defaultField.type)] : [],
+    },
+  };
+}
+
+/**
+ * Create a new `ListFilterDescriptor` targeting `listId`.
+ */
+export function CreateListFilter(
+  listId: string,
+  quantifier: RelatedFilterQuantifier = 'any',
+): ListFilterDescriptor {
+  return {
+    list: { listId },
+    quantifier,
+  };
 }
 
 /**
