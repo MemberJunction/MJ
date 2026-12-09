@@ -1,0 +1,205 @@
+import type { SyncErrorCode } from './types.js';
+
+/** Who is responsible for a failure. Only `connector` counts against the connector. */
+export type FailureCause = 'credential' | 'vendor' | 'configuration' | 'platform' | 'connector' | 'unknown';
+
+const CAUSE_BY_ERROR_CODE: Partial<Record<SyncErrorCode, FailureCause>> = {
+    NETWORK_TIMEOUT: 'vendor',
+    RATE_LIMIT_EXCEEDED: 'connector',
+    CONNECTOR_ERROR: 'connector',
+    TRANSFORM_ERROR: 'connector',
+    CONFIGURATION_ERROR: 'configuration',
+    WATERMARK_INVALID: 'configuration',
+    DATABASE_ERROR: 'platform',
+    FK_CONSTRAINT_VIOLATION: 'platform',
+    DUPLICATE_KEY: 'platform',
+    WRITE_VERIFICATION_ERROR: 'platform',
+};
+
+function causeFromHTTPStatus(status: number): FailureCause | null {
+    if (status === 401 || status === 403) return 'credential';
+    if (status === 429) return 'connector';
+    if (status >= 500) return 'vendor';
+    return null;
+}
+
+/**
+ * Gives the cause of a failure. An HTTP status from the vendor wins over the error code,
+ * because it is the more specific signal.
+ */
+export function ClassifyFailureCause(code: SyncErrorCode, httpStatus?: number): FailureCause {
+    const fromStatus = httpStatus === undefined ? null : causeFromHTTPStatus(httpStatus);
+    return fromStatus ?? CAUSE_BY_ERROR_CODE[code] ?? 'unknown';
+}
+
+/** One HTTP call to the vendor API. */
+export interface ConnectorHTTPCall {
+    Status: number;
+    DurationMs: number;
+    /** True when this call repeats an earlier call that failed. */
+    IsRetry?: boolean;
+    /** True when the response had a `Retry-After` header. */
+    RetryAfterSeen?: boolean;
+}
+
+/** The result of one object in a run, as the engine reports it. */
+export interface ConnectorObjectOutcome {
+    /** ID of the `MJ: Integration Objects` record. */
+    ObjectID: string;
+    Mode: 'Full' | 'Incremental';
+    Direction: 'Pull' | 'Push';
+    DurationMs: number;
+    RecordsCreated: number;
+    RecordsUpdated: number;
+    RecordsDeleted: number;
+    RecordsSkipped: number;
+    RecordsErrored: number;
+    /** True when the object stopped before all its records were read. */
+    Incomplete: boolean;
+    /** One code for each error, in the order the errors occurred. */
+    ErrorCodes: SyncErrorCode[];
+}
+
+/** One object in the run summary. */
+export interface ConnectorObjectSummary extends Omit<ConnectorObjectOutcome, 'ErrorCodes'> {
+    /** Number of errors for each error code. */
+    ErrorClasses: Partial<Record<SyncErrorCode, number>>;
+    /** Cause of the first error, or null when the object had no error. */
+    FailureCause: FailureCause | null;
+}
+
+/** Differences between the declared metadata of an object and what the source returned. */
+export interface ConnectorObjectDriftInput {
+    ObjectID: string;
+    /** Names of source fields that the connector does not declare. These stay in the install. */
+    UndeclaredFieldNames: string[];
+    /** IDs of declared `MJ: Integration Object Fields` that the source did not return. */
+    MissingDeclaredFieldIDs: string[];
+}
+
+export interface ConnectorObjectDrift extends ConnectorObjectDriftInput {
+    UndeclaredFieldCount: number;
+}
+
+export interface ConnectorHTTPSummary {
+    Calls: number;
+    /** Number of calls for each HTTP status code. */
+    StatusCodes: Record<string, number>;
+    Retries: number;
+    RateLimitHits: number;
+    RetryAfterSeen: number;
+    AuthFailures: number;
+    ResponseTimeP50Ms: number | null;
+    ResponseTimeP95Ms: number | null;
+}
+
+/** What one run of a connector did. */
+export interface ConnectorRunSummary {
+    Http: ConnectorHTTPSummary;
+    Objects: ConnectorObjectSummary[];
+    /** Cause of the run failure, or of the first object error. Null when nothing failed. */
+    FailureCause: FailureCause | null;
+    Drift: ConnectorObjectDrift[];
+    /** Names of source objects that the connector does not declare. These stay in the install. */
+    UndeclaredObjectNames: string[];
+    UndeclaredObjectCount: number;
+}
+
+/** Nearest-rank percentile of a sorted list. */
+function percentile(sorted: number[], rank: number): number | null {
+    if (sorted.length === 0) return null;
+    const index = Math.max(0, Math.ceil((rank / 100) * sorted.length) - 1);
+    return sorted[index];
+}
+
+function countByCode(codes: SyncErrorCode[]): Partial<Record<SyncErrorCode, number>> {
+    const counts: Partial<Record<SyncErrorCode, number>> = {};
+    for (const code of codes) {
+        counts[code] = (counts[code] ?? 0) + 1;
+    }
+    return counts;
+}
+
+/**
+ * Collects what a connector does during one run and builds the run summary.
+ * Use one instance for each run.
+ */
+export class ConnectorRunRecorder {
+    private readonly statusCodes: Record<string, number> = {};
+    private readonly durations: number[] = [];
+    private retries = 0;
+    private retryAfterSeen = 0;
+    private readonly objects: ConnectorObjectSummary[] = [];
+    private readonly drift: ConnectorObjectDrift[] = [];
+    private readonly undeclaredObjectNames: string[] = [];
+    private runFailureCause: FailureCause | null = null;
+
+    public RecordHTTPCall(call: ConnectorHTTPCall): void {
+        const key = String(call.Status);
+        this.statusCodes[key] = (this.statusCodes[key] ?? 0) + 1;
+        this.durations.push(call.DurationMs);
+        if (call.IsRetry) this.retries++;
+        if (call.RetryAfterSeen) this.retryAfterSeen++;
+    }
+
+    public RecordObjectOutcome(outcome: ConnectorObjectOutcome): void {
+        const { ErrorCodes, ...rest } = outcome;
+        this.objects.push({
+            ...rest,
+            ErrorClasses: countByCode(ErrorCodes),
+            FailureCause: ErrorCodes.length > 0 ? ClassifyFailureCause(ErrorCodes[0]) : null,
+        });
+    }
+
+    /** Records an error that stopped the run. */
+    public RecordRunFailure(code: SyncErrorCode, httpStatus?: number): void {
+        this.runFailureCause = ClassifyFailureCause(code, httpStatus);
+    }
+
+    public RecordDrift(drift: ConnectorObjectDriftInput): void {
+        this.drift.push({
+            ObjectID: drift.ObjectID,
+            UndeclaredFieldNames: [...drift.UndeclaredFieldNames],
+            UndeclaredFieldCount: drift.UndeclaredFieldNames.length,
+            MissingDeclaredFieldIDs: [...drift.MissingDeclaredFieldIDs],
+        });
+    }
+
+    public RecordUndeclaredObjects(names: string[]): void {
+        this.undeclaredObjectNames.push(...names);
+    }
+
+    /** Returns a copy of the summary. Later recording does not change it. */
+    public BuildSummary(): ConnectorRunSummary {
+        return {
+            Http: this.buildHTTPSummary(),
+            Objects: this.objects.map(o => ({ ...o, ErrorClasses: { ...o.ErrorClasses } })),
+            FailureCause: this.runFailureCause ?? this.firstObjectFailureCause(),
+            Drift: this.drift.map(d => ({
+                ...d,
+                UndeclaredFieldNames: [...d.UndeclaredFieldNames],
+                MissingDeclaredFieldIDs: [...d.MissingDeclaredFieldIDs],
+            })),
+            UndeclaredObjectNames: [...this.undeclaredObjectNames],
+            UndeclaredObjectCount: this.undeclaredObjectNames.length,
+        };
+    }
+
+    private buildHTTPSummary(): ConnectorHTTPSummary {
+        const sorted = [...this.durations].sort((a, b) => a - b);
+        return {
+            Calls: this.durations.length,
+            StatusCodes: { ...this.statusCodes },
+            Retries: this.retries,
+            RateLimitHits: this.statusCodes['429'] ?? 0,
+            RetryAfterSeen: this.retryAfterSeen,
+            AuthFailures: (this.statusCodes['401'] ?? 0) + (this.statusCodes['403'] ?? 0),
+            ResponseTimeP50Ms: percentile(sorted, 50),
+            ResponseTimeP95Ms: percentile(sorted, 95),
+        };
+    }
+
+    private firstObjectFailureCause(): FailureCause | null {
+        return this.objects.find(o => o.FailureCause !== null)?.FailureCause ?? null;
+    }
+}

@@ -189,6 +189,7 @@ export type { CatalogSource } from './CatalogSource.js';
 export { SharedCatalogWriter, PerConnectionCatalogWriter } from './CatalogWriter.js';
 export type { CatalogWriter } from './CatalogWriter.js';
 export * from './ResourcePressure.js';
+export * from './ConnectorRunRecorder.js';
 
 // ── Three-Way Field Merge & Match Strategy (spec §10 / §11 / §19) ──
 export { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';
