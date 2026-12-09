@@ -54,7 +54,7 @@
           <span>Add Related</span>
         </button>
       }
-      @if (ListOptions.length > 0) {
+      @if (ListOptions.length > 0 || AllowListFilters) {
         <button
           type="button"
           class="add-btn add-list"
@@ -99,11 +99,13 @@
             [sources]="sources"
             [RelatedOptions]="RelatedOptions"
             [ListOptions]="ListOptions"
+            [AllowListFilters]="AllowListFilters"
             [isRoot]="false"
             [depth]="depth + 1"
             [maxDepth]="maxDepth"
             [disabled]="disabled"
             (filterChange)="onGroupChange(i, $event)"
+            (RequestListOptions)="RequestListOptions.emit()"
             (delete)="deleteFilter(i)">
           </mj-filter-group>
         } @else if (IsRelated(item)) {

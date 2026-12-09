@@ -46,10 +46,12 @@
       [sources]="ResolvedSources"
       [RelatedOptions]="RelatedOptions"
       [ListOptions]="ListOptions"
+      [AllowListFilters]="AllowListFilters"
       [isRoot]="true"
       [depth]="0"
       [maxDepth]="mergedConfig.maxDepth"
       [disabled]="disabled"
+      (RequestListOptions)="RequestListOptions.emit()"
       (filterChange)="onFilterChange($event)">
     </mj-filter-group>
   </div>

@@ -30,7 +30,9 @@ export {
   CreateFilterRule,
   CreateRelatedFilter,
   CreateListFilter,
-  RelatedOptionKey
+  RelatedOptionKey,
+  ResolveRelatedOptionFields,
+  ResolveNestedRelatedOptions
 } from './lib/types/filter.types';
 
 // Operators

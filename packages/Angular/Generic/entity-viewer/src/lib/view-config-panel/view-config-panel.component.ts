@@ -1,6 +1,6 @@
-import { Component, Input, Output, EventEmitter, OnChanges, OnInit, SimpleChanges, ChangeDetectorRef, HostListener } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnChanges, OnDestroy, OnInit, SimpleChanges, ChangeDetectorRef, HostListener } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties, RunView, IsListFilter, IsRelatedFilter, RequiresRuntimeFilterCompilation } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, EntityAlternateBaseViewInfo, EntityFieldTSType, Metadata, IsDateOnlySQLType, FormatDateOnly, ToPlainJSON, UserViewProperty, ValidateUserViewProperties, RunView, IsListFilter, IsRelatedFilter, LogError, RequiresRuntimeFilterCompilation } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
   MJUserViewEntityExtended,
@@ -25,6 +25,7 @@ import {
   FilterListOption,
   FilterRelatedOption,
   CreateEmptyFilter,
+  CreateListFilter,
   RelatedOptionKey
 } from '@memberjunction/ng-filter-builder';
 import {
@@ -136,7 +137,9 @@ export interface ViewSaveEvent {
   templateUrl: './view-config-panel.component.html',
   styleUrls: ['./view-config-panel.component.css']
 })
-export class ViewConfigPanelComponent extends BaseAngularComponent implements OnInit, OnChanges  {
+export class ViewConfigPanelComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
+  private _isDestroyed = false;
+
   /**
    * The entity being viewed
    */
@@ -406,6 +409,10 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   constructor(private cdr: ChangeDetectorRef) {
   super();}
 
+  ngOnDestroy(): void {
+    this._isDestroyed = true;
+  }
+
   /**
    * Handle keyboard shortcuts
    * Escape: Close open dropdown, format sub-panel, or the panel itself
@@ -667,7 +674,6 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
 
     // Initialize filter fields from entity
     this.FilterFields = this.buildFilterFields();
-    this.FilterRelatedOptions = this.buildFilterRelatedOptions(this.Entity, 0);
 
     const defaultTimelineDateField = this.AvailableDateFields[0]?.Name || '';
     this.IsSaveAsNewFlow = this.DefaultSaveAsNew;
@@ -766,9 +772,13 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       this.IsAdvancedMode = true;
     }
 
-    // Rebuild filter fields now that FilterState and IsAdvancedMode are resolved
+    // Rebuild filter fields & shallow lazy relationship stubs once now that FilterState and IsAdvancedMode are resolved
     this.FilterFields = this.buildFilterFields();
     this.FilterRelatedOptions = this.buildFilterRelatedOptions(this.Entity, 0);
+    // Defer MJ: Lists RunView on legacy views; only pre-load immediately when the view already uses a ListFilterDescriptor
+    if (this.Entity && this.hasListFilterNode(this.FilterState)) {
+      this.loadFilterListOptions(this.Entity);
+    }
 
     // Load aggregates from currentGridState if available
     if (this.CurrentGridState?.aggregates?.expressions) {
@@ -832,12 +842,74 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
       }));
   }
 
-  /** Maximum hop depth populated eagerly in the View Config Panel relationship picker. */
+  /** Maximum hop depth supported in the View Config Panel relationship picker (resolved lazily per hop). */
   private static readonly MAX_UI_RELATED_OPTION_DEPTH = 2;
 
+  /** Per-provider cache of polymorphic `EntityIDFieldName` candidates so opening the panel never rescans all entities. */
+  private static readonly _polymorphicCache = new WeakMap<
+    object,
+    Array<{ entity: EntityInfo; field: EntityFieldInfo }>
+  >();
+
+  /** True when the current user can read `target` according to metadata permissions. */
+  private canCurrentUserReadEntity(target: EntityInfo | null | undefined): boolean {
+    if (!target) return false;
+    const currentUser = this.ProviderToUse?.CurrentUser;
+    if (!currentUser || typeof target.GetUserPermisions !== 'function') {
+      return true;
+    }
+    return target.GetUserPermisions(currentUser)?.CanRead !== false;
+  }
+
+  /** True when list-membership filtering can be offered for the current entity (single PK + readable `MJ: Lists`). */
+  get CanAllowListFilters(): boolean {
+    if (!this.Entity || (this.Entity.PrimaryKeys?.length ?? 0) !== 1) {
+      return false;
+    }
+    const listsEntity = this.ProviderToUse?.Entities?.find((e) => e.Name === 'MJ: Lists');
+    if (listsEntity && !this.canCurrentUserReadEntity(listsEntity)) {
+      return false;
+    }
+    return true;
+  }
+
+  /** Returns cached polymorphic `(entity, field)` pairs for the current metadata provider. */
+  private getPolymorphicCandidates(allEntities: EntityInfo[]): Array<{ entity: EntityInfo; field: EntityFieldInfo }> {
+    const providerKey = this.ProviderToUse as object | null | undefined;
+    if (providerKey) {
+      const cached = ViewConfigPanelComponent._polymorphicCache.get(providerKey);
+      if (cached) return cached;
+    }
+    const discovered: Array<{ entity: EntityInfo; field: EntityFieldInfo }> = [];
+    for (const candidate of allEntities) {
+      for (const f of candidate.Fields ?? []) {
+        if (f.EntityIDFieldName) {
+          discovered.push({ entity: candidate, field: f });
+        }
+      }
+    }
+    if (providerKey) {
+      ViewConfigPanelComponent._polymorphicCache.set(providerKey, discovered);
+    }
+    return discovered;
+  }
+
+  /** True when `filter` contains at least one `ListFilterDescriptor` node anywhere in its tree. */
+  private hasListFilterNode(filter: CompositeFilterDescriptor | null | undefined): boolean {
+    if (!filter?.filters) return false;
+    for (const item of filter.filters) {
+      if (IsListFilter(item)) return true;
+      if (IsCompositeFilter(item) && this.hasListFilterNode(item)) return true;
+      if (IsRelatedFilter(item) && this.hasListFilterNode(item.where)) return true;
+    }
+    return false;
+  }
+
   /**
-   * Builds metadata-driven related-entity options (`Entity.RelatedEntities` reverse 1:N,
-   * `Entity.Fields` forward/soft FKs, and polymorphic `EntityIDFieldName` links) for `<mj-filter-builder>`.
+   * Builds shallow, lazy metadata-driven related-entity options (`Entity.RelatedEntities` reverse 1:N,
+   * `Entity.Fields` forward/soft FKs, and cached polymorphic `EntityIDFieldName` links) for `<mj-filter-builder>`.
+   * Target entity field lists and deeper hops are resolved lazily on first access so opening the panel
+   * for legacy views allocates only O(R) stubs with zero child-field or depth-2 traversal.
    */
   private buildFilterRelatedOptions(entity: EntityInfo | null | undefined, depth: number): FilterRelatedOption[] {
     if (!entity || depth >= ViewConfigPanelComponent.MAX_UI_RELATED_OPTION_DEPTH) {
@@ -858,9 +930,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     // 1. Reverse 1:N relationships from Entity.RelatedEntities (uses DisplayName / Description)
     for (const rel of entity.RelatedEntities ?? []) {
       if (!rel.RelatedEntity || !rel.RelatedEntityJoinField) continue;
-      if (rel.Type && rel.Type.toLowerCase() !== 'one to many') continue;
+      if (rel.Type && rel.Type.trim().toLowerCase() !== 'one to many') continue;
       const target = byName.get(rel.RelatedEntity.trim().toLowerCase());
-      if (!target) continue;
+      if (!target || !this.canCurrentUserReadEntity(target)) continue;
       const reference = {
         kind: 'reverse' as const,
         relatedEntity: target.Name,
@@ -875,8 +947,9 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         Label: label,
         Description: target.Description || undefined,
         Reference: reference,
-        Fields: this.buildFieldsForEntity(target),
-        RelatedOptions: this.buildFilterRelatedOptions(target, depth + 1),
+        Fields: [],
+        ResolveFields: () => this.buildFieldsForEntity(target),
+        ResolveRelatedOptions: () => this.buildFilterRelatedOptions(target, depth + 1),
       });
     }
 
@@ -884,7 +957,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     for (const field of entity.Fields ?? []) {
       if (!field.RelatedEntity) continue;
       const target = byName.get(field.RelatedEntity.trim().toLowerCase());
-      if (!target) continue;
+      if (!target || !this.canCurrentUserReadEntity(target)) continue;
       const reference = {
         kind: 'forward' as const,
         field: field.Name,
@@ -900,45 +973,57 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
         Label: `${fieldLabel} → ${targetLabel}`,
         Description: field.Description || undefined,
         Reference: reference,
-        Fields: this.buildFieldsForEntity(target),
-        RelatedOptions: this.buildFilterRelatedOptions(target, depth + 1),
+        Fields: [],
+        ResolveFields: () => this.buildFieldsForEntity(target),
+        ResolveRelatedOptions: () => this.buildFilterRelatedOptions(target, depth + 1),
       });
     }
 
-    // 3. Polymorphic links (root depth only to keep picker concise)
+    // 3. Polymorphic links (root depth only, backed by per-provider cache)
     if (depth === 0) {
-      for (const candidate of allEntities) {
-        for (const f of candidate.Fields ?? []) {
-          if (!f.EntityIDFieldName) continue;
-          const reference = {
-            kind: 'polymorphic' as const,
-            relatedEntity: candidate.Name,
-            recordIdField: f.Name,
-          };
-          const key = RelatedOptionKey(reference);
-          if (seenKeys.has(key)) continue;
-          seenKeys.add(key);
-          options.push({
-            Key: key,
-            Label: `${candidate.DisplayNameOrName || candidate.Name} (${f.Name})`,
-            Description: candidate.Description || undefined,
-            Reference: reference,
-            Fields: this.buildFieldsForEntity(candidate),
-          });
-        }
+      for (const { entity: candidate, field: f } of this.getPolymorphicCandidates(allEntities)) {
+        if (!this.canCurrentUserReadEntity(candidate)) continue;
+        const reference = {
+          kind: 'polymorphic' as const,
+          relatedEntity: candidate.Name,
+          recordIdField: f.Name,
+        };
+        const key = RelatedOptionKey(reference);
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        options.push({
+          Key: key,
+          Label: `${candidate.DisplayNameOrName || candidate.Name} (${f.Name})`,
+          Description: candidate.Description || undefined,
+          Reference: reference,
+          Fields: [],
+          ResolveFields: () => this.buildFieldsForEntity(candidate),
+        });
       }
     }
 
-    if (depth === 0) {
-      this.loadFilterListOptions(entity);
-    }
     return options;
   }
 
-  /** Loads entity-scoped `MJ: Lists` options asynchronously for the List Membership rule picker. */
-  private loadFilterListOptions(entity: EntityInfo): void {
+  /** Triggered when the user clicks "Add List" before list options have been loaded. */
+  OnRequestListOptions(): void {
+    if (!this.Entity) return;
+    this.loadFilterListOptions(this.Entity, true);
+  }
+
+  /** Loads entity-scoped `MJ: Lists` options asynchronously on demand for List Membership authoring. */
+  private loadFilterListOptions(entity: EntityInfo, addDefaultNodeOnLoad: boolean = false): void {
     const entityId = entity?.ID;
-    if (!entityId || UUIDsEqual(this._loadedListsEntityId, entityId)) {
+    if (!entityId) {
+      return;
+    }
+    if (UUIDsEqual(this._loadedListsEntityId, entityId)) {
+      if (addDefaultNodeOnLoad && this.FilterListOptions.length > 0) {
+        this.OnFilterChange({
+          ...this.FilterState,
+          filters: [...(this.FilterState.filters || []), CreateListFilter(this.FilterListOptions[0].ListID, 'any')],
+        });
+      }
       return;
     }
     if (!this.ProviderToUse || typeof RunView.FromMetadataProvider !== 'function') {
@@ -949,22 +1034,35 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     void rv
       .RunView<{ ID: string; Name: string; Description?: string | null }>({
         EntityName: 'MJ: Lists',
-        ExtraFilter: `EntityID = '${EscapeSQLString(entityId)}'`,
+        Filter: {
+          logic: 'and',
+          filters: [{ field: 'EntityID', operator: 'eq', value: entityId }],
+        },
         Fields: ['ID', 'Name', 'Description'],
         OrderBy: 'Name ASC',
       })
       .then((res) => {
+        if (this._isDestroyed) return;
         if (res?.Success && Array.isArray(res.Results)) {
           this.FilterListOptions = res.Results.map((row) => ({
             ListID: row.ID,
             Name: row.Name,
             Description: row.Description || undefined,
           }));
-          this.cdr.detectChanges();
+          if (addDefaultNodeOnLoad && this.FilterListOptions.length > 0) {
+            this.OnFilterChange({
+              ...this.FilterState,
+              filters: [...(this.FilterState.filters || []), CreateListFilter(this.FilterListOptions[0].ListID, 'any')],
+            });
+          } else {
+            this.cdr.detectChanges();
+          }
+        } else if (res && !res.Success) {
+          LogError(`[ViewConfigPanel] Failed to load list filter options for entity '${entity.Name}': ${res.ErrorMessage ?? 'unknown error'}`);
         }
       })
-      .catch(() => {
-        // Non-fatal: offline or restricted callers simply omit list options.
+      .catch((err) => {
+        LogError(`[ViewConfigPanel] Error loading list filter options for entity '${entity.Name}':`, undefined, err);
       });
   }
 
@@ -1057,15 +1155,15 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   private countFilters(filter: CompositeFilterDescriptor): number {
     let count = 0;
     for (const item of filter.filters || []) {
-      if (IsCompositeFilter(item)) {
-        count += this.countFilters(item);
-      } else if (IsRelatedFilter(item)) {
+      if (IsRelatedFilter(item)) {
         count += Math.max(1, this.countFilters(item.where));
       } else if (IsListFilter(item)) {
         if (item.list?.listId) {
           count++;
         }
-      } else if (IsSimpleFilter(item) && item.field) {
+      } else if (item && typeof item === 'object' && 'logic' in item && 'filters' in item) {
+        count += this.countFilters(item as CompositeFilterDescriptor);
+      } else if (item && typeof item === 'object' && 'field' in item) {
         count++;
       }
     }

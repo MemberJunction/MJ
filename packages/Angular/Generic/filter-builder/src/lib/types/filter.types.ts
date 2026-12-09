@@ -72,12 +72,16 @@ export interface FilterRelatedOption {
   Description?: string;
   /** Portable relationship reference persisted into `RelatedFilterDescriptor.related` */
   Reference: RelatedFilterReference;
-  /** Filterable fields on the target related entity */
+  /** Filterable fields on the target related entity (may be populated lazily via {@link ResolveFields}) */
   Fields: FilterFieldInfo[];
-  /** Optional nested related options for multi-hop authoring */
+  /** Optional nested related options for multi-hop authoring (may be populated lazily via {@link ResolveRelatedOptions}) */
   RelatedOptions?: FilterRelatedOption[];
   /** Optional entity-scoped list options for the target related entity */
   ListOptions?: FilterListOption[];
+  /** Optional lazy resolver for {@link Fields}, invoked once on first access when `Fields` is empty */
+  ResolveFields?: () => FilterFieldInfo[];
+  /** Optional lazy resolver for {@link RelatedOptions}, invoked once on first access when `RelatedOptions` is undefined */
+  ResolveRelatedOptions?: () => FilterRelatedOption[];
 }
 
 /**
@@ -182,13 +186,37 @@ export function RelatedOptionKey(ref: RelatedFilterReference): string {
 }
 
 /**
+ * Resolve `Fields` for a {@link FilterRelatedOption}, invoking and memoizing `ResolveFields` on first access.
+ */
+export function ResolveRelatedOptionFields(option: FilterRelatedOption | undefined): FilterFieldInfo[] {
+  if (!option) return [];
+  if (option.Fields.length === 0 && typeof option.ResolveFields === 'function') {
+    option.Fields = option.ResolveFields();
+  }
+  return option.Fields;
+}
+
+/**
+ * Resolve nested `RelatedOptions` for a {@link FilterRelatedOption}, invoking and memoizing
+ * `ResolveRelatedOptions` on first access.
+ */
+export function ResolveNestedRelatedOptions(option: FilterRelatedOption | undefined): FilterRelatedOption[] {
+  if (!option) return [];
+  if (option.RelatedOptions === undefined && typeof option.ResolveRelatedOptions === 'function') {
+    option.RelatedOptions = option.ResolveRelatedOptions();
+  }
+  return option.RelatedOptions ?? [];
+}
+
+/**
  * Create a new `RelatedFilterDescriptor` seeded with a default child rule when fields exist.
  */
 export function CreateRelatedFilter(
   option: FilterRelatedOption,
   quantifier: RelatedFilterQuantifier = 'any',
 ): RelatedFilterDescriptor {
-  const defaultField = option.Fields[0];
+  const fields = ResolveRelatedOptionFields(option);
+  const defaultField = fields[0];
   return {
     related: { ...option.Reference },
     quantifier,

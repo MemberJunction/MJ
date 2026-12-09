@@ -7,7 +7,9 @@ import {
   CreateFilterRule,
   CreateListFilter,
   CreateRelatedFilter,
-  RelatedOptionKey
+  RelatedOptionKey,
+  ResolveNestedRelatedOptions,
+  ResolveRelatedOptionFields
 } from '../types/filter.types';
 import {
   CompositeFilterDescriptor,
@@ -63,6 +65,9 @@ export class FilterGroupComponent implements OnInit {
 
   /** Optional entity-scoped `MJ: Lists` records available for authoring `ListFilterDescriptor` nodes. */
   @Input() ListOptions: FilterListOption[] = [];
+
+  /** When true, shows the "Add List" control even before `ListOptions` are loaded, emitting `RequestListOptions` on click. */
+  @Input() AllowListFilters: boolean = false;
 
   /** @deprecated Use {@link Sources}. */
   @Input() set sources(value: FilterSource[]) {
@@ -142,6 +147,9 @@ export class FilterGroupComponent implements OnInit {
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() filterChange = this.FilterChange;
+
+  /** Emitted when the user requests list membership options that have not been loaded yet. */
+  @Output() RequestListOptions = new EventEmitter<void>();
 
   /**
    * Emitted when the delete button is clicked (for nested groups)
@@ -251,10 +259,16 @@ export class FilterGroupComponent implements OnInit {
   }
 
   /**
-   * Add a new list-membership filter node (`ListFilterDescriptor`) using the first available list option.
+   * Add a new list-membership filter node (`ListFilterDescriptor`) using the first available list option,
+   * or request lazy list loading from the host when `AllowListFilters` is enabled and none are loaded yet.
    */
   AddList(): void {
-    if (this.ListOptions.length === 0) return;
+    if (this.ListOptions.length === 0) {
+      if (this.AllowListFilters) {
+        this.RequestListOptions.emit();
+      }
+      return;
+    }
     const newList = CreateListFilter(this.ListOptions[0].ListID, 'any');
     this.emitChange({
       ...this.Filter,
@@ -463,16 +477,16 @@ export class FilterGroupComponent implements OnInit {
     return this.RelatedOptions.some((o) => o.Key === key);
   }
 
-  /** Resolve target fields for a `RelatedFilterDescriptor`. */
+  /** Resolve target fields for a `RelatedFilterDescriptor` (lazily invoking `ResolveFields` once). */
   GetRelatedFields(node: RelatedFilterDescriptor): FilterFieldInfo[] {
     const key = this.GetRelatedKey(node);
-    return this.RelatedOptions.find((o) => o.Key === key)?.Fields ?? [];
+    return ResolveRelatedOptionFields(this.RelatedOptions.find((o) => o.Key === key));
   }
 
-  /** Resolve nested related options for multi-hop authoring inside a `RelatedFilterDescriptor`. */
+  /** Resolve nested related options for multi-hop authoring inside a `RelatedFilterDescriptor` (lazily invoking `ResolveRelatedOptions` once). */
   GetNestedRelatedOptions(node: RelatedFilterDescriptor): FilterRelatedOption[] {
     const key = this.GetRelatedKey(node);
-    return this.RelatedOptions.find((o) => o.Key === key)?.RelatedOptions ?? [];
+    return ResolveNestedRelatedOptions(this.RelatedOptions.find((o) => o.Key === key));
   }
 
   /** Resolve nested list options for a `RelatedFilterDescriptor`. */

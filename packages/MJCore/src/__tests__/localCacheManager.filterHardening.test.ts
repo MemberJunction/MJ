@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import { LocalCacheManager } from '../generic/localCacheManager';
+import { ProviderBase } from '../generic/providerBase';
 import type { BufferedEntityChange } from '../generic/entityEventBatch';
 import { RunViewParams } from '../views/runView';
 import { MockCacheStorageProvider } from './mocks/MockCacheStorageProvider';
@@ -72,5 +73,28 @@ describe('LocalCacheManager structured-filter hardening', () => {
 
         // Slot must be invalidated instead of left stale until TTL.
         expect(await manager.GetRunViewResult(fp)).toBeNull();
+    });
+
+    it('detects unicode-escaped runtime FilterState keys in ProviderBase cache eligibility (P14)', () => {
+        const fn = (ProviderBase as unknown as { requiresRuntimeFilterCompilationForParams: (p: RunViewParams) => boolean })
+            .requiresRuntimeFilterCompilationForParams;
+
+        // Literal JSON unicode escape `\u0072elated` parses to `"related"` — backslash must force JSON.parse
+        const escapedRelatedJson = '{"logic":"and","filters":[{"\\u0072elated":{"kind":"reverse","relatedEntity":"MJ: User Roles","joinField":"UserID"},"quantifier":"any","where":{"logic":"and","filters":[]}}]}';
+        expect(
+            fn({
+                EntityName: 'MJ: Users',
+                ViewEntity: { CustomWhereClause: false, SmartFilterEnabled: false, FilterState: escapedRelatedJson } as never,
+            }),
+        ).toBe(true);
+
+        // Plain legacy FilterState with no backslash or runtime token skips parsing cleanly
+        const plainLegacyJson = '{"logic":"and","filters":[{"field":"Name","operator":"eq","value":"Alice"}]}';
+        expect(
+            fn({
+                EntityName: 'MJ: Users',
+                ViewEntity: { CustomWhereClause: false, SmartFilterEnabled: false, FilterState: plainLegacyJson } as never,
+            }),
+        ).toBe(false);
     });
 });

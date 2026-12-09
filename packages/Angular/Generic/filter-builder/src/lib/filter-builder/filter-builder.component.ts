@@ -79,6 +79,12 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   /** Optional entity-scoped `MJ: Lists` records available for `ListFilterDescriptor` authoring. */
   @Input() ListOptions: FilterListOption[] = [];
 
+  /** When true, exposes the "Add List" control and emits {@link RequestListOptions} on first click when `ListOptions` is empty. */
+  @Input() AllowListFilters: boolean = false;
+
+  /** Emitted when the user opens list-membership authoring and `ListOptions` has not been loaded yet. */
+  @Output() RequestListOptions = new EventEmitter<void>();
+
   /**
    * Current filter state (`CompositeFilterDescriptor` from `@memberjunction/core`)
    */

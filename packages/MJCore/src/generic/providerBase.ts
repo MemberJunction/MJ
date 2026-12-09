@@ -2811,10 +2811,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             | null
             | undefined;
         if (view && !view.CustomWhereClause && !view.SmartFilterEnabled && typeof view.FilterState === 'string' && view.FilterState.trim().length > 0) {
-            // P7 fast-path: skip JSON.parse on the hot cache-eligibility path for all legacy FilterStates
-            // that do not contain any runtime-compiled token ('"related"', '"list"', '"relative"').
+            // P7/P14 fast-path: skip JSON.parse on the hot cache-eligibility path only when no runtime token
+            // ('"related"', '"list"', '"relative"') AND no backslash escape (e.g. "\u0072elated") is present.
             const raw = view.FilterState;
-            if (!raw.includes('"related"') && !raw.includes('"list"') && !raw.includes('"relative"')) {
+            if (!raw.includes('\\') && !raw.includes('"related"') && !raw.includes('"list"') && !raw.includes('"relative"')) {
                 return false;
             }
             try {

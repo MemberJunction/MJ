@@ -106,6 +106,22 @@ describe('CompositeFilter.Evaluate', () => {
         } as unknown as CompositeFilterDescriptor;
         expect(CompositeFilter.FromDescriptor(withUnknown).Evaluate(ctx)).toBe(true);
         expect(CompositeFilter.HasUnsupportedInMemoryFeatures(withUnknown)).toBe(false);
+
+        // R4: Named summary improvements on malformed legacy entries (no TypeError crash; empty text instead of "Status undefined ")
+        expect(CompositeFilter.FromDescriptor({ logic: 'and', filters: [null as unknown as never] }).SummaryText()).toBe('');
+        expect(CompositeFilter.FromDescriptor({ logic: 'and', filters: [null as unknown as never] }).SummaryHTML()).toBe('');
+        const withUndef = {
+            logic: 'and' as const,
+            filters: [undefined as unknown as never, { field: 'Status', operator: 'eq' as const, value: 'Open' }],
+        };
+        expect(CompositeFilter.FromDescriptor(withUndef).SummaryText()).toBe('Status equals Open');
+        expect(CompositeFilter.FromDescriptor(withUndef).SummaryHTML()).toContain('Status');
+        const missingOp = {
+            logic: 'and' as const,
+            filters: [{ field: 'Status' } as unknown as never],
+        };
+        expect(CompositeFilter.FromDescriptor(missingOp).SummaryText()).toBe('');
+        expect(CompositeFilter.FromDescriptor(missingOp).SummaryHTML()).toBe('');
     });
 
     it('preserves legacy plain-object evaluation parity while recognizing valid RelativeDateValue only', () => {

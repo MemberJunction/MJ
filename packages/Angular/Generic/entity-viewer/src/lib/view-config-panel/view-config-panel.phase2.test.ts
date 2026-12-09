@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { EntityFieldInfo, EntityInfo, EntityRelationshipInfo } from '@memberjunction/core';
+import { EntityFieldInfo, EntityInfo, EntityRelationshipInfo, RunView, UserInfo, type CompositeFilterDescriptor } from '@memberjunction/core';
+import { ResolveNestedRelatedOptions, ResolveRelatedOptionFields, type FilterRelatedOption } from '@memberjunction/ng-filter-builder';
 import { ViewConfigPanelComponent } from './view-config-panel.component';
 
 function makeField(init: {
@@ -76,7 +77,7 @@ describe('ViewConfigPanelComponent — Phase 2 Related/List Metadata Discovery &
           RelatedEntityJoinField: 'UserID',
           DisplayName: 'Assigned Roles',
           Description: 'Roles held by this user',
-          Type: 'One To Many',
+          Type: 'One To Many         ', // SQL Server NCHAR(20) padding
         }),
       ],
       writable: true,
@@ -104,13 +105,22 @@ describe('ViewConfigPanelComponent — Phase 2 Related/List Metadata Discovery &
     Object.defineProperty(panel, 'IsAdvancedMode', { value: false, writable: true, configurable: true });
     Object.defineProperty(panel, 'cdr', { value: { detectChanges: vi.fn() }, writable: true, configurable: true });
 
-    // Invoke private builder via panel ToggleAdvancedMode or helper call
-    const options = (panel as unknown as { buildFilterRelatedOptions: (e: EntityInfo, d: number) => Array<{ Key: string; Label: string; Reference: { kind: string } }> })
+    // Invoke private builder via helper call
+    const options = (panel as unknown as { buildFilterRelatedOptions: (e: EntityInfo, d: number) => FilterRelatedOption[] })
       .buildFilterRelatedOptions(users, 0);
 
-    expect(options.some((o) => o.Reference.kind === 'reverse' && o.Label === 'Assigned Roles')).toBe(true);
-    expect(options.some((o) => o.Reference.kind === 'forward' && o.Label.includes('Organizations'))).toBe(true);
-    expect(options.some((o) => o.Reference.kind === 'polymorphic' && o.Label.includes('Record Changes'))).toBe(true);
+    const assignedRoles = options.find((o) => o.Reference.kind === 'reverse' && o.Label === 'Assigned Roles');
+    const orgOpt = options.find((o) => o.Reference.kind === 'forward' && o.Label.includes('Organizations'));
+    const polyOpt = options.find((o) => o.Reference.kind === 'polymorphic' && o.Label.includes('Record Changes'));
+    expect(assignedRoles).toBeDefined();
+    expect(orgOpt).toBeDefined();
+    expect(polyOpt).toBeDefined();
+
+    // U2: Children & target fields are LAZY (empty until explicitly resolved on user expansion)
+    expect(assignedRoles!.Fields).toEqual([]);
+    expect(assignedRoles!.RelatedOptions).toBeUndefined();
+    expect(ResolveRelatedOptionFields(assignedRoles).map((f) => f.name)).toContain('Role');
+    expect(ResolveNestedRelatedOptions(assignedRoles)).toEqual([]);
 
     // Counts related & list nodes and displays runtime-compiled SQL comment banner instead of 1 = 0
     panel.FilterState = {
@@ -126,5 +136,116 @@ describe('ViewConfigPanelComponent — Phase 2 Related/List Metadata Discovery &
     };
     expect(panel.GetFilterCount()).toBe(2);
     expect(panel.CompileFilterStateToSqlWhere()).toContain('Runtime-compiled parameterized filter');
+  });
+
+  it('matches BASE GetFilterCount exactly for legacy blank/partial rules and nested groups (U1)', () => {
+    const panel = Object.create(ViewConfigPanelComponent.prototype) as ViewConfigPanelComponent;
+    // Values pinned from MJ BASE (fcd9228612c):
+    // BASE counted `'field' in item` regardless of empty field or missing operator.
+    panel.FilterState = {
+      logic: 'and',
+      filters: [{ field: '', operator: 'contains', value: '' }],
+    };
+    expect(panel.GetFilterCount()).toBe(1);
+
+    panel.FilterState = {
+      logic: 'and',
+      filters: [{ field: 'X' } as unknown as CompositeFilterDescriptor['filters'][number]],
+    };
+    expect(panel.GetFilterCount()).toBe(1);
+
+    panel.FilterState = {
+      logic: 'and',
+      filters: [
+        { field: '', operator: 'eq', value: '' },
+        {
+          logic: 'or',
+          filters: [
+            { field: 'Status', operator: 'eq', value: 'Open' },
+            { field: 'MissingOp' } as unknown as CompositeFilterDescriptor['filters'][number],
+          ],
+        },
+      ],
+    };
+    expect(panel.GetFilterCount()).toBe(3);
+  });
+
+  it('filters related options by CanRead and defers MJ: Lists RunView until explicitly requested (U2)', async () => {
+    const reader = new UserInfo(null, { ID: 'u-1', Name: 'Reader', Email: 'reader@example.test' });
+    const users = new EntityInfo({
+      ID: '20000000-0000-0000-0000-000000000001',
+      Name: 'MJ: Users',
+      SchemaName: '__mj',
+      BaseTable: 'User',
+      BaseView: 'vwUsers',
+    });
+    const allowedTarget = new EntityInfo({
+      ID: '20000000-0000-0000-0000-000000000002',
+      Name: 'Public Records',
+      SchemaName: 'dbo',
+      BaseTable: 'PublicRecord',
+      BaseView: 'vwPublicRecords',
+    });
+    const deniedTarget = new EntityInfo({
+      ID: '20000000-0000-0000-0000-000000000003',
+      Name: 'Restricted Audit',
+      SchemaName: 'dbo',
+      BaseTable: 'RestrictedAudit',
+      BaseView: 'vwRestrictedAudits',
+    });
+    Object.defineProperty(allowedTarget, 'GetUserPermisions', { value: () => ({ CanRead: true }), configurable: true });
+    Object.defineProperty(deniedTarget, 'GetUserPermisions', { value: () => ({ CanRead: false }), configurable: true });
+    Object.defineProperty(users, '_fields', {
+      value: [
+        makeField({ Name: 'ID', Type: 'uniqueidentifier' }),
+        makeField({ Name: 'PublicID', Type: 'uniqueidentifier', RelatedEntity: 'Public Records' }),
+        makeField({ Name: 'SecretID', Type: 'uniqueidentifier', RelatedEntity: 'Restricted Audit' }),
+      ],
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(users, '_relatedEntities', { value: [], writable: true, configurable: true });
+
+    const runViewSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      Results: [{ ID: 'list-1', Name: 'VIP List', Description: null }],
+    });
+    const fromProviderSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewSpy } as never);
+
+    const panel = Object.create(ViewConfigPanelComponent.prototype) as ViewConfigPanelComponent;
+    Object.defineProperty(panel, 'Entity', { value: users, writable: true, configurable: true });
+    Object.defineProperty(panel, 'ProviderToUse', {
+      value: { Entities: [users, allowedTarget, deniedTarget], CurrentUser: reader },
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(panel, 'IsAdvancedMode', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'cdr', { value: { detectChanges: vi.fn() }, writable: true, configurable: true });
+    panel.FilterState = { logic: 'and', filters: [] };
+    panel.FilterListOptions = [];
+    panel.ViewName = 'Test';
+
+    const opts = (panel as unknown as { buildFilterRelatedOptions: (e: EntityInfo, d: number) => FilterRelatedOption[] })
+      .buildFilterRelatedOptions(users, 0);
+
+    // Denied entity is excluded; allowed entity is included
+    expect(opts.some((o) => o.Reference.relatedEntity === 'Public Records')).toBe(true);
+    expect(opts.some((o) => o.Reference.relatedEntity === 'Restricted Audit')).toBe(false);
+    // Zero RunView calls on MJ: Lists when simply building options for a legacy view
+    expect(runViewSpy).not.toHaveBeenCalled();
+
+    // Clicking "Add List" triggers deferred structured Filter RunView on MJ: Lists
+    panel.OnRequestListOptions();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(runViewSpy).toHaveBeenCalledTimes(1);
+    const callArg = runViewSpy.mock.calls[0][0];
+    expect(callArg.EntityName).toBe('MJ: Lists');
+    expect(callArg.Filter).toEqual({
+      logic: 'and',
+      filters: [{ field: 'EntityID', operator: 'eq', value: users.ID }],
+    });
+    expect(callArg.ExtraFilter).toBeUndefined();
+    expect(panel.FilterListOptions).toHaveLength(1);
+    fromProviderSpy.mockRestore();
   });
 });
