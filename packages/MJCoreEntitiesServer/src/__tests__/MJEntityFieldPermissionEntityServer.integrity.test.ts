@@ -101,8 +101,15 @@ vi.mock('@memberjunction/core-entities', () => {
         public ResultHistory: { Message: string }[] = [];
         public SuperSaveCalled = false;
         public SuperDeleteCalled = false;
-        public ContextCurrentUser = null;
+        public ContextCurrentUser: { ID: string; Type: string } | null = null;
         public RunViewProviderToUse = null;
+        /** BaseEntity's protected caller getter; null (no caller) is exempt from the Owner-only rule. */
+        protected get ActiveUser(): { ID: string; Type: string } | null {
+            return this.ContextCurrentUser;
+        }
+        public RegisterResultHistoryEntry(result: { Message: string }): void {
+            this.ResultHistory.push(result);
+        }
         protected fields = new Map<string, StubField>();
 
         public get ProviderToUse() {
@@ -303,5 +310,43 @@ describe('re-pointing a rule is judged against the target it leaves', () => {
         const editing = loadedRow('r-dev-salary');
         Object.assign(editing, { UpdateAccess: 'No Access' });
         expect(await editing.Save()).toBe(true);
+    });
+});
+
+describe('Owner-only writes', () => {
+    const DEVELOPER = { ID: '22222222-2222-2222-2222-222222222222', Type: 'User' };
+
+    it('refuses a non-Owner changing a field rule', () => {
+        const row = loadedRow('r-dev-bonus');
+        row.ContextCurrentUser = DEVELOPER;
+        const result = row.Validate();
+        expect(result.Success).toBe(false);
+        expect(JSON.stringify(result.Errors)).toContain('Only an Owner may change a field permission');
+    });
+
+    it('refuses a non-Owner creating a field rule', () => {
+        const row = new MJEntityFieldPermissionEntityServer() as TestRow;
+        row.IsSaved = false;
+        Object.assign(row, { EntityFieldID: BONUS_FIELD_ID, RoleID: ROLE_CUSTOM, ReadAccess: 'Allow', UpdateAccess: 'No Access', CreateAccess: 'No Access' });
+        row.ContextCurrentUser = DEVELOPER;
+        const result = row.Validate();
+        expect(result.Success).toBe(false);
+        expect(JSON.stringify(result.Errors)).toContain('Only an Owner may create a field permission');
+    });
+
+    it('refuses a non-Owner delete before it reaches the write', async () => {
+        // A custom role the system user does not hold, so only the Owner-only rule can refuse it.
+        const row = new MJEntityFieldPermissionEntityServer() as TestRow;
+        Object.assign(row, { ID: 'r-custom-bonus', EntityFieldID: BONUS_FIELD_ID, RoleID: ROLE_CUSTOM });
+        row.ContextCurrentUser = DEVELOPER;
+        expect(await row.Delete()).toBe(false);
+        expect(row.SuperDeleteCalled).toBe(false);
+    });
+
+    it('refuses a non-Owner ReplayOnly save before it reaches the write', async () => {
+        const row = loadedRow('r-dev-bonus');
+        row.ContextCurrentUser = DEVELOPER;
+        expect(await row.Save({ ReplayOnly: true })).toBe(false);
+        expect(row.SuperSaveCalled).toBe(false);
     });
 });
