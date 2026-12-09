@@ -43,7 +43,8 @@
   </div>
   <div actions>
     <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
-    <button mjButton variant="primary" size="sm" (click)="createNewRole()" aria-label="Add new role">
+    <button mjButton variant="primary" size="sm" (click)="createNewRole()" aria-label="Add new role"
+      [disabled]="!CanManageRoles" [title]="CanManageRoles ? 'Add a new role' : ManageRolesReason">
       <i class="fa-solid fa-plus"></i> <span class="mj-action-label">Add Role</span>
     </button>
   </div>
@@ -71,6 +72,7 @@
         </div>
       </div>
     }
+
 
     <!-- Roles List -->
     @if (!isLoading && !error) {
@@ -109,18 +111,18 @@
                     <button
                       mjButton variant="flat" size="sm"
                       (click)="editRole(role)"
-                      title="Edit"
+                      [title]="CanManageRoles ? 'Edit' : ManageRolesReason"
                       [attr.aria-label]="'Edit ' + role.Name"
-                      [disabled]="isSystemRole(role)"
+                      [disabled]="isSystemRole(role) || !CanManageRoles"
                     >
                       <i class="fa-solid fa-edit" aria-hidden="true"></i>
                     </button>
                     <button
                       mjButton variant="danger" size="sm"
                       (click)="confirmDeleteRole(role)"
-                      title="Delete"
+                      [title]="CanManageRoles ? 'Delete' : ManageRolesReason"
                       [attr.aria-label]="'Delete ' + role.Name"
-                      [disabled]="isSystemRole(role)"
+                      [disabled]="isSystemRole(role) || !CanManageRoles"
                     >
                       <i class="fa-solid fa-trash" aria-hidden="true"></i>
                     </button>
@@ -142,9 +144,9 @@
                       <button
                         mjButton variant="flat" size="sm"
                         (click)="editRole(role)"
-                        title="Edit"
+                        [title]="CanManageRoles ? 'Edit' : ManageRolesReason"
                         [attr.aria-label]="'Edit ' + role.Name"
-                        [disabled]="isSystemRole(role)"
+                        [disabled]="isSystemRole(role) || !CanManageRoles"
                       >
                         <i class="fa-solid fa-edit" aria-hidden="true"></i>
                         <span class="btn-label">Edit</span>
@@ -152,9 +154,9 @@
                       <button
                         mjButton variant="danger" size="sm"
                         (click)="confirmDeleteRole(role)"
-                        title="Delete"
+                        [title]="CanManageRoles ? 'Delete' : ManageRolesReason"
                         [attr.aria-label]="'Delete ' + role.Name"
-                        [disabled]="isSystemRole(role)"
+                        [disabled]="isSystemRole(role) || !CanManageRoles"
                       >
                         <i class="fa-solid fa-trash" aria-hidden="true"></i>
                         <span class="btn-label">Delete</span>
@@ -166,7 +168,7 @@
                     <div class="stat-item">
                       <i class="fa-solid fa-users" aria-hidden="true"></i>
                       <span class="stat-label">Users:</span>
-                      <span class="stat-value">0</span>
+                      <span class="stat-value">{{ GetMemberCount(role) }}</span>
                     </div>
                     <div class="stat-item">
                       <i class="fa-solid fa-calendar" aria-hidden="true"></i>
@@ -180,13 +182,6 @@
                     </div>
                   </div>
 
-                  <div class="permissions-preview">
-                    <h4 class="section-title">
-                      <i class="fa-solid fa-key" aria-hidden="true"></i>
-                      Permissions Preview
-                    </h4>
-                    <p class="permissions-note">Full permission management available in the Permissions tab</p>
-                  </div>
                 </div>
               }
             </div>
@@ -242,12 +237,18 @@
           </button>
         </div>
         <div class="modal-body" id="delete-dialog-desc">
-          <p>Are you sure you want to delete the role <strong>{{ selectedRole.Name }}</strong>?</p>
-          <mj-alert Variant="warning" Message="This will affect all users assigned to this role." />
+          @if (GetMemberCount(selectedRole) > 0) {
+            <p><strong>{{ selectedRole.Name }}</strong> can't be deleted while users hold it.</p>
+            <mj-alert Variant="warning"
+              [Message]="GetMemberCount(selectedRole) + (GetMemberCount(selectedRole) === 1 ? ' user holds' : ' users hold') + ' this role. Remove it from them in Users first.'" />
+          } @else {
+            <p>Are you sure you want to delete the role <strong>{{ selectedRole.Name }}</strong>?</p>
+            <mj-alert Variant="warning" Message="This can't be undone." />
+          }
         </div>
         <div class="modal-footer">
           <!-- Primary action (Delete) on LEFT per MD3 design guide -->
-          <button mjButton variant="danger" (click)="deleteRole()" [disabled]="isLoading">
+          <button mjButton variant="danger" (click)="deleteRole()" [disabled]="isLoading || GetMemberCount(selectedRole) > 0">
             @if (isLoading) {
               <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
               Deleting...

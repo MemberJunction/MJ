@@ -1,6 +1,7 @@
-import { Component, Output, EventEmitter, OnInit, Input, SimpleChanges, OnChanges } from '@angular/core';
+import { Component, Output, EventEmitter, OnInit, Input, SimpleChanges, OnChanges, ChangeDetectorRef, inject } from '@angular/core';
 
-import { Metadata, RowLevelSecurityFilterInfo, RunView } from '@memberjunction/core';
+import { Metadata, RowLevelSecurityFilterInfo, RunView, TRANSACTION_ROLLED_BACK_MESSAGE, TransactionGroupBase } from '@memberjunction/core';
+import type { PermissionEnrolment } from '../field-grid/field-permissions-grid.component';
 import { MJEntityPermissionEntity, MJRowLevelSecurityFilterEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual, NormalizeUUID, ExcludeByUUIDs } from '@memberjunction/global';
 
@@ -44,8 +45,17 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
   @Input() EntityName!: string; // used when Mode is 'Entity'
   @Input() RoleName!: string; // used when Mode is 'Role'
   @Input() BottomMargin: number = 0;
+  /** Shows the grants without letting them be changed — the server accepts entity-permission writes from Owners only. */
+  @Input() ReadOnly = false;
+  /**
+   * Shows the grid's own Save and Cancel buttons. A host that saves these rows together with other
+   * changes (the Security Center's Save All) turns them off and calls {@link EnrolChanges} instead.
+   */
+  @Input() ShowActions = true;
 
   @Output() PermissionChanged = new EventEmitter<EntityPermissionChangedEvent>();
+  /** Emits the number of changed rows after every load and edit, so a host can track unsaved work. */
+  @Output() PendingCountChanged = new EventEmitter<number>();
 
   public Permissions: MJEntityPermissionEntity[] = [];
 
@@ -99,7 +109,26 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
     if (this.Mode === 'Role' && (!this.RoleName || this.RoleName.length === 0))
       throw new Error("RoleName is required when Mode is 'Role'")   
   }
-  async Refresh() { 
+  /**
+   * Loads the rows for the current entity or role. A failure is shown in the grid instead of
+   * thrown: callers start it without awaiting (ngOnInit / ngOnChanges), so a throw would leave the
+   * spinner up for good.
+   */
+  async Refresh(): Promise<void> {
+    this.LoadError = null;
+    try {
+      await this.loadPermissions();
+    } catch (e) {
+      this.LoadError = e instanceof Error ? e.message : String(e);
+      this.isLoading = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Why the last load failed, shown in place of the grid; null when it succeeded. */
+  public LoadError: string | null = null;
+
+  private async loadPermissions(): Promise<void> {
     this.ValidateInputs();
     const startTime = new Date().getTime();
     this.isLoading = true
@@ -116,7 +145,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
       throw new Error("Role not found: " + this.RoleName)
 
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const filter: string = this.Mode === 'Entity' ? `EntityID='${entity!.ID}'` : `RoleName='${r?.Name}'`;
+    const filter: string = this.Mode === 'Entity' ? `EntityID='${entity!.ID}'` : `RoleID='${r!.ID}'`;
     const result = await rv.RunView({
       EntityName: 'MJ: Entity Permissions',
       ExtraFilter: filter,
@@ -162,6 +191,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
             ID: null,
             Entity: e.Name,
             EntityID: e.ID,
+            RoleID: r!.ID,
             RoleName: r!.Name,
             CanRead: false,
             CanCreate: false,
@@ -177,6 +207,14 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
       throw new Error("Error loading entity permissions: " + result.ErrorMessage)
     }
     this.isLoading = false
+    // Explorer has no zone-driven change detection: a state change after an await renders only when asked.
+    this.cdr.markForCheck();
+    this.PendingCountChanged.emit(0);
+  }
+
+  /** True for an `MJ: Entity Permissions` row of type Deny: its checked operations are refused to the role. */
+  public IsDenyRow(permission: MJEntityPermissionEntity): boolean {
+    return permission.Type === 'Deny';
   }
     
 
@@ -203,26 +241,115 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
     return this.GetRoleName(roleID);
   }
   
-  public async SavePermissions() {
-    if (this.NumDirtyPermissions > 0) {
-      // iterate through each permisison and for the ones that are dirty, add to transaction group then commit at once
-      const md = this.ProviderToUse;
-      const tg = await md.CreateTransactionGroup();
-      let itemCount: number = 0;
-      for (const p of this.Permissions) {
-        if (this.IsPermissionReallyDirty(p)) {
-          p.TransactionGroup = tg;
-          itemCount++;
-          await p.Save();  
-        }
-      }
-      if (itemCount > 0)
-        await tg.Submit();
+  /** The outcome of the last Save, shown beside the Save/Cancel buttons; null before any save. */
+  public SaveStatus: { Success: boolean; Message: string } | null = null;
+  private cdr = inject(ChangeDetectorRef);
+
+  /** Records a save outcome and asks for a render: it settles after an await, outside any template event. */
+  private setSaveStatus(success: boolean, message: string): void {
+    this.SaveStatus = { Success: success, Message: message };
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Saves every changed permission in one transaction group. Inside a group Save() only enrols the
+   * row, so a false return is a client-side refusal that leaves it out; any refusal aborts before
+   * Submit() so nothing is written partially, and a refused Submit() reports the server's reasons.
+   */
+  public async SavePermissions(): Promise<boolean> {
+    const tg = await this.ProviderToUse.CreateTransactionGroup();
+    const enrolment = await this.EnrolChanges(tg);
+    if (enrolment.Count === 0) return true;
+
+    const submitted = enrolment.Refusals.length === 0 && await tg.Submit();
+    const reported = enrolment.Refusals.length > 0 ? enrolment.Refusals : this.DescribeFailedRows();
+    const failures = submitted ? [] : (reported.length > 0 ? reported : ['The server refused the change and rolled it back.']);
+    this.ReleaseFromGroup();
+    if (submitted) {
+      this.setSaveStatus(true, `Saved ${enrolment.Count} permission${enrolment.Count === 1 ? '' : 's'}.`);
+      this.PendingCountChanged.emit(this.NumDirtyPermissions);
+      return true;
+    }
+    this.setSaveStatus(false, `Nothing was saved.\n${failures.join('\n')}`);
+    return false;
+  }
+
+  /**
+   * Enrols every changed row in the caller's transaction group without submitting it, so one
+   * Submit() can carry these permissions together with other changes. Inside a group Save() only
+   * queues the row; a false return is a client-side refusal, reported in `Refusals`.
+   * Call {@link ReleaseFromGroup} once the group has been submitted or abandoned.
+   */
+  public async EnrolChanges(tg: TransactionGroupBase): Promise<PermissionEnrolment> {
+    const dirty = this.Permissions.filter(p => this.IsPermissionReallyDirty(p));
+    const refusals: string[] = [];
+    this.enrolledRows = dirty;
+    for (const p of dirty) {
+      p.TransactionGroup = tg;
+      if (!await p.Save()) refusals.push(this.describeRefusal(p));
+    }
+    return { Count: dirty.length, Refusals: refusals };
+  }
+
+  /**
+   * One line per enrolled row the server refused after a failed Submit(), for the caller's message.
+   * Rows that were only rolled back because another change failed are left out.
+   */
+  public DescribeFailedRows(): string[] {
+    return this.enrolledRows
+      .filter(p => p.LatestResult && !p.LatestResult.Success && !p.LatestResult.CompleteMessage?.includes(TRANSACTION_ROLLED_BACK_MESSAGE))
+      .map(p => this.describeRefusal(p));
+  }
+
+  /** Detaches the enrolled rows from the group, so later saves are not queued into a finished one. */
+  public ReleaseFromGroup(): void {
+    for (const p of this.enrolledRows) {
+      p.TransactionGroup = null;
     }
   }
 
+  /** One line per changed row for a host's confirmation, e.g. "Developer: Read, Update". */
+  public get PendingChangeSummaries(): string[] {
+    return this.Permissions.filter(p => this.IsPermissionReallyDirty(p)).map(p => {
+      const name = this.Mode === 'Entity' ? this.GetRoleName(p.RoleID) : p.Entity;
+      const verbs = [p.CanRead && 'Read', p.CanCreate && 'Create', p.CanUpdate && 'Update', p.CanDelete && 'Delete'].filter(Boolean);
+      const label = this.IsDenyRow(p) ? `${name} (Deny)` : name;
+      return `${label}: ${verbs.length > 0 ? verbs.join(', ') : 'nothing'}`;
+    });
+  }
+
+  /** Reverts every changed row (the host's Discard). */
+  public DiscardAll(): void {
+    for (const p of this.Permissions) {
+      if (this.IsPermissionReallyDirty(p)) p.Revert();
+    }
+    this.notifyPending();
+  }
+
+  private enrolledRows: MJEntityPermissionEntity[] = [];
+
+  /**
+   * A checkbox's model changed. The click handler fires before the two-way binding writes the new
+   * value, so the pending count is reported again from here, once the row reflects the edit.
+   */
+  public OnPermissionEdited(): void {
+    this.notifyPending();
+  }
+
+  /** Reports the current number of changed rows to the host and asks for a render. */
+  private notifyPending(): void {
+    this.PendingCountChanged.emit(this.NumDirtyPermissions);
+    this.cdr.markForCheck();
+  }
+
+  private describeRefusal(p: MJEntityPermissionEntity): string {
+    const name = this.Mode === 'Entity' ? this.GetRoleName(p.RoleID) : p.Entity;
+    const who = this.IsDenyRow(p) ? `${name} (Deny)` : name;
+    return `${who}: ${p.LatestResult?.CompleteMessage || 'refused without a reason'}`;
+  }
+
   /** @deprecated Use {@link SavePermissions}. */
-  public async savePermissions() {
+  public async savePermissions(): Promise<boolean> {
     return this.SavePermissions();
   }
 
@@ -235,6 +362,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
         }
       })
     }
+    this.notifyPending();
   }
 
   /** @deprecated Use {@link CancelEdit}. */
@@ -256,6 +384,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
   }
 
   public FlipAllPermissions(type: 'Read' | 'Create' | 'Update' | 'Delete') {
+    if (this.ReadOnly) return;
     // first, figure out what we have the majority of, if we have more ON, then we will flip to OFF, otherwise we will flip to ON
     let onCount = 0;
     let offCount = 0;
@@ -317,6 +446,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
       permission.Revert();
       event.stopPropagation(); // don't bubble up to the parent row because that will do something else...
     }
+    this.notifyPending();
   }
 
   /** @deprecated Use {@link RevertRow}. */
@@ -325,6 +455,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
   }
 
   public FlipRow(permission: MJEntityPermissionEntity) {
+    if (this.ReadOnly) return;
     // if 2 or more are on, flip all to off, otherwise flip all to on
     const onCount = (permission.CanRead ? 1 : 0) + (permission.CanCreate ? 1 : 0) + (permission.CanUpdate ? 1 : 0) + (permission.CanDelete ? 1 : 0);
     const newValue = onCount < 2;
@@ -384,10 +515,15 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
 
     if (!flipPermission && event)
       event.stopPropagation();
+    this.notifyPending();
   }
 
   /** @deprecated Use {@link FlipPermission}. */
   public flipPermission(event: MouseEvent | undefined, permission: MJEntityPermissionEntity, type: 'Read' | 'Create' | 'Update' | 'Delete', flipPermission: boolean) {
+    if (this.ReadOnly) {
+      event?.preventDefault();
+      return;
+    }
     return this.FlipPermission(event, permission, type, flipPermission);
   }
 

@@ -7,11 +7,24 @@ import { MJUserEntity, MJRoleEntity, MJUserRoleEntity } from '@memberjunction/co
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EnrolledRow, ServerRefusalReasons } from '../transaction-group-refusals';
+import {
+  CanAssignRole,
+  CanChangeIdentityFields,
+  CanChangeUserAccount,
+  CanCreateUsers,
+  USER_ADMIN_REASONS,
+  UserAdminActor,
+} from '../user-admin-permissions';
 export interface UserDialogData {
   user?: MJUserEntity;
   mode: 'create' | 'edit';
   availableRoles: MJRoleEntity[];
+  /** The signed-in administrator; the dialog locks whatever the server would refuse them. */
+  actor?: UserAdminActor | null;
 }
+
+/** Form controls holding the user's identity — frozen for every non-Owner, on their own record too. */
+const IDENTITY_CONTROLS = ['name', 'email', 'type'] as const;
 
 export interface UserDialogResult {
   action: 'save' | 'cancel';
@@ -96,10 +109,12 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
   constructor() {
     super();
     this.UserForm = this.fb.group({
-      name: ['', [Validators.required, Validators.email]],
+      // Name is the account's username — often but not necessarily an email address; the
+      // database only requires it to be present and to fit NVARCHAR(100).
+      name: ['', [Validators.required, Validators.maxLength(100)]],
       firstName: [''],
       lastName: [''],
-      email: ['', [Validators.required, Validators.email]],
+      email: ['', [Validators.required, Validators.email, Validators.maxLength(100)]],
       title: [''],
       type: ['User', Validators.required],
       isActive: [true]
@@ -145,6 +160,7 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
     });
     this.SelectedRoleIds.clear();
     this.error = null;
+    this.applyFieldLocks();
   }
 
   @HostListener('document:keydown.escape', ['$event'])
@@ -167,6 +183,40 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
     return this.Data?.mode === 'edit';
   }
 
+  private get actor(): UserAdminActor | null {
+    return this.Data?.actor ?? null;
+  }
+
+  /** Whether the account fields may be written at all: creating needs an Owner, editing needs Owner or self. */
+  public get CanEditAccount(): boolean {
+    return this.IsEditMode ? CanChangeUserAccount(this.actor, this.Data?.user?.ID) : CanCreateUsers(this.actor);
+  }
+
+  /** Why some or all account fields are read-only, or null when nothing is locked. */
+  public get AccountLockReason(): string | null {
+    if (!this.CanEditAccount) return USER_ADMIN_REASONS.ChangeOtherUser;
+    if (!CanChangeIdentityFields(this.actor)) return USER_ADMIN_REASONS.FrozenOwnFields;
+    return null;
+  }
+
+  public readonly RoleLockReason = USER_ADMIN_REASONS.UnheldRole;
+
+  public CanToggleRole(roleId: string): boolean {
+    return CanAssignRole(this.actor, roleId);
+  }
+
+  /** Disables the controls the server would refuse to write for this administrator. */
+  private applyFieldLocks(): void {
+    const editAccount = this.CanEditAccount;
+    const editIdentity = editAccount && CanChangeIdentityFields(this.actor);
+    for (const [name, control] of Object.entries(this.UserForm.controls)) {
+      const isIdentity = (IDENTITY_CONTROLS as readonly string[]).includes(name);
+      const allowed = isIdentity ? editIdentity : editAccount;
+      if (allowed) control.enable({ emitEvent: false });
+      else control.disable({ emitEvent: false });
+    }
+  }
+
   /** @deprecated Use {@link IsEditMode}. */
   public get isEditMode(): boolean {
     return this.IsEditMode;
@@ -185,6 +235,9 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
       type: user.Type,
       isActive: user.IsActive
     });
+    this.applyFieldLocks();
+    // Surface any field that is already invalid, so a disabled Save button always has a visible reason.
+    this.markFormGroupTouched(this.UserForm);
 
     // Load existing user roles
     await this.loadExistingUserRoles(user.ID);
@@ -219,6 +272,7 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
 
   public OnRoleToggle(roleId: string, event: Event): void {
     event.stopPropagation();
+    if (!this.CanToggleRole(roleId)) return;
     const checkbox = event.target as HTMLInputElement;
     if (checkbox.checked) {
       this.SelectedRoleIds.add(roleId);
@@ -233,6 +287,7 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
   }
 
   public ToggleRole(roleId: string): void {
+    if (!this.CanToggleRole(roleId)) return;
     if (this.SelectedRoleIds.has(roleId)) {
       this.SelectedRoleIds.delete(roleId);
     } else {
@@ -266,20 +321,21 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
         user.NewRecord();
       }
 
-      // Update user properties
-      const formValue = this.UserForm.value;
-      user.Name = formValue.name;
-      user.FirstName = formValue.firstName;
-      user.LastName = formValue.lastName;
-      user.Email = formValue.email;
-      user.Title = formValue.title;
-      user.Type = formValue.type;
-      user.IsActive = formValue.isActive;
+      // Locked controls are disabled, and a disabled control is missing from `.value` — read them
+      // all, and leave the record untouched when this administrator may not change it at all.
+      if (this.CanEditAccount) {
+        const formValue = this.UserForm.getRawValue();
+        user.Name = formValue.name;
+        user.FirstName = formValue.firstName;
+        user.LastName = formValue.lastName;
+        user.Email = formValue.email;
+        user.Title = formValue.title;
+        user.Type = formValue.type;
+        user.IsActive = formValue.isActive;
 
-      // Save user
-      const saveResult = await user.Save();
-      if (!saveResult) {
-        throw new Error(user.LatestResult?.Message || 'Failed to save user');
+        if (!await user.Save()) {
+          throw new Error(user.LatestResult?.Message || 'Failed to save user');
+        }
       }
 
       // Handle role assignments
@@ -289,6 +345,9 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
 
     } catch (error: unknown) {
       console.error('Error saving user:', error);
+      // The edit dialog writes onto the list's own entity; undo whatever did not save so the list
+      // never shows values the database does not hold. A no-op after a successful save.
+      if (this.IsEditMode) this.Data?.user?.Revert();
       this.ngZone.run(() => {
         this.error = error instanceof Error ? error.message : 'An unexpected error occurred';
         this.cdr.markForCheck();

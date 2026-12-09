@@ -785,11 +785,12 @@ import {
     WebURLPartComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 
-// @memberjunction/ng-explorer-settings (6 classes)
+// @memberjunction/ng-explorer-settings (7 classes)
 import {
     ApplicationManagementComponent,
     EntityPermissionsComponent,
     RoleManagementComponent,
+    SecurityCenterComponent,
     SettingsComponent,
     SqlLoggingComponent,
     UserManagementComponent,
@@ -898,7 +899,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (139 classes)
+// @memberjunction/ng-dashboards (138 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1007,7 +1008,6 @@ import {
     SchedulingHealthWidgetComponent,
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
-    SecurityPermissionsComponent,
     SettingsExplorerComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
@@ -1778,6 +1778,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ApplicationManagementComponent,
     EntityPermissionsComponent,
     RoleManagementComponent,
+    SecurityCenterComponent,
     SettingsComponent,
     SqlLoggingComponent,
     UserManagementComponent,
@@ -1983,7 +1984,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SchedulingHealthWidgetComponent,
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
-    SecurityPermissionsComponent,
     SettingsExplorerComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,

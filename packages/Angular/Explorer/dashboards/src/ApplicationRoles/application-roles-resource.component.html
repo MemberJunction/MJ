@@ -21,10 +21,10 @@
          per chrome conventions §2 [actions]. -->
     <mj-refresh-button [Loading]="IsLoading" [Disabled]="IsSaving" (Clicked)="loadData()"></mj-refresh-button>
     @if (HasUnsavedChanges) {
-      <button mjButton variant="secondary" size="sm" (click)="DiscardChanges()" [disabled]="IsSaving">
+      <button mjButton variant="secondary" size="sm" (click)="DiscardChanges()" [disabled]="IsSaving || !CanEdit">
         <i class="fa-solid fa-rotate-left"></i> <span class="mj-action-label">Discard</span>
       </button>
-      <button mjButton variant="primary" size="sm" (click)="SaveChanges()" [disabled]="IsSaving">
+      <button mjButton variant="primary" size="sm" (click)="SaveChanges()" [disabled]="IsSaving || !CanEdit">
         @if (IsSaving) {
           <i class="fa-solid fa-spinner fa-spin"></i> <span class="mj-action-label">Saving...</span>
         } @else {
@@ -55,6 +55,9 @@
       <p class="description">
         Configure which roles can access each application. Applications with no role assignments are open to all users (backwards compatible).
       </p>
+      @if (!CanEdit) {
+        <mj-alert Variant="info" [Message]="OwnerOnlyReason"></mj-alert>
+      }
 
       <div class="app-groups">
         @for (group of ApplicationGroups; track TrackByAppId($index, group)) {
@@ -95,16 +98,18 @@
                             <input type="checkbox"
                                    class="mj-checkbox"
                                    [checked]="row.CanAccess"
+                                   [disabled]="!CanEdit"
                                    (change)="ToggleCanAccess(row)">
                           </td>
                           <td class="col-admin">
                             <input type="checkbox"
                                    class="mj-checkbox"
                                    [checked]="row.CanAdmin"
+                                   [disabled]="!CanEdit"
                                    (change)="ToggleCanAdmin(row)">
                           </td>
                           <td class="col-actions">
-                            <button class="remove-btn" (click)="RemoveRole(group, row)" title="Remove role assignment">
+                            <button class="remove-btn" (click)="RemoveRole(group, row)" [disabled]="!CanEdit" [title]="CanEdit ? 'Remove role assignment' : OwnerOnlyReason">
                               <i class="fa-solid fa-trash-can"></i>
                             </button>
                           </td>
@@ -120,6 +125,7 @@
                 }
 
                 <!-- Add Role -->
+                @if (CanEdit) {
                 <div class="add-role-row">
                   <select class="mj-input add-role-select"
                           [value]="SelectedRoleIdToAdd.get(group.ApplicationID) || ''"
@@ -136,6 +142,7 @@
                     <i class="fa-solid fa-plus"></i> Add Role
                   </button>
                 </div>
+                }
               </div>
             </ng-template>
           </mj-accordion-panel>

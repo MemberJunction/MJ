@@ -20,9 +20,9 @@
       <!-- Modal Body -->
       <div class="modal-body">
         <form [formGroup]="userForm" (ngSubmit)="onSubmit()">
-          @if (error) {
+          @if (AccountLockReason) {
             <div class="content-section">
-              <mj-alert Variant="error" [Message]="error" />
+              <mj-alert Variant="info" [Message]="AccountLockReason" />
             </div>
           }
           <!-- Basic Information Section -->
@@ -37,23 +37,23 @@
               </div>
               <div class="form-grid">
                 <div class="form-field">
-                  <label class="field-label required" for="name">Username/Email</label>
+                  <label class="field-label required" for="name">Username</label>
                   <input
                     id="name"
-                    type="email"
+                    type="text"
                     class="field-input"
                     formControlName="name"
-                    placeholder="john@company.com"
+                    placeholder="jsmith or john@company.com"
                     [class.error]="userForm.get('name')?.invalid && userForm.get('name')?.touched"
                     />
                   @if (userForm.get('name')?.invalid && userForm.get('name')?.touched) {
                     <div class="field-error">
                       <i class="fa-solid fa-exclamation-circle"></i>
                       @if (userForm.get('name')?.errors?.['required']) {
-                        Username/Email is required
+                        Username is required
                       }
-                      @if (userForm.get('name')?.errors?.['email']) {
-                        Please enter a valid email address
+                      @if (userForm.get('name')?.errors?.['maxlength']) {
+                        Username must be 100 characters or fewer
                       }
                     </div>
                   }
@@ -171,6 +171,8 @@
                 @for (role of data?.availableRoles; track role.ID) {
                   <div class="role-card"
                     [class.selected]="selectedRoleIds.has(role.ID)"
+                    [class.locked]="!CanToggleRole(role.ID)"
+                    [attr.title]="CanToggleRole(role.ID) ? null : RoleLockReason"
                     (click)="toggleRole(role.ID)">
                     <div class="role-content">
                       <div class="checkbox-field">
@@ -179,6 +181,7 @@
                           class="checkbox-input"
                           [id]="'role-' + role.ID"
                           [checked]="selectedRoleIds.has(role.ID)"
+                          [disabled]="!CanToggleRole(role.ID)"
                           (change)="onRoleToggle(role.ID, $event)"
                           />
                         <label class="checkbox-label" [for]="'role-' + role.ID">
@@ -199,6 +202,10 @@
           </div>
           <!-- Modal Footer -->
           <div class="modal-footer">
+            @if (error) {
+              <!-- In the pinned footer, so a refusal is visible however far the body is scrolled. -->
+              <mj-alert class="footer-message" Variant="error" [Message]="error" />
+            }
             <button
               type="submit"
               class="btn btn-primary"

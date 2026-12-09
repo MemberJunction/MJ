@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ChangeDetectorRef, ElementRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { BaseEntity, type IMetadataProvider, type TransactionGroupBase } from '@memberjunction/core';
+import { BaseEntity, RunView, type IMetadataProvider, type RunViewResult, type TransactionGroupBase } from '@memberjunction/core';
 import type { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AITestHarnessDialogService } from '@memberjunction/ng-ai-test-harness';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -110,9 +110,57 @@ describe('MJAIAgentFormComponentExtended', () => {
         expect(form.ShowPermissionsDialog).toBe(false);
         expect(notifySpy).toHaveBeenCalled();
 
+        const signalled = vi.fn();
+        form.PermissionStateChanged$.subscribe(signalled);
         form.record = { ID: 'agent-1' } as unknown as MJAIAgentEntityExtended;
         form.OpenPermissionsDialog();
         expect(form.ShowPermissionsDialog).toBe(true);
+        expect(signalled).toHaveBeenCalledTimes(1);
+    });
+
+    describe('RefreshPermissionState (access badge)', () => {
+        function stubPermissionCount(outcome: Partial<RunViewResult> | Error): void {
+            vi.spyOn(form, 'ProviderToUse', 'get').mockReturnValue({} as IMetadataProvider);
+            const runView = outcome instanceof Error
+                ? vi.fn().mockRejectedValue(outcome)
+                : vi.fn().mockResolvedValue({ Results: [], ...outcome });
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as unknown as RunView);
+        }
+
+        it('reports unknown, not open, when the permission count fails', async () => {
+            form.record = { ID: 'agent-1', BaseAgentID: null } as unknown as MJAIAgentEntityExtended;
+            stubPermissionCount({ Success: false, ErrorMessage: 'timeout', TotalRowCount: 0 });
+            await form.RefreshPermissionState();
+            expect(form.IsOpenToEveryone).toBe(false);
+            expect(form.AccessBadgeState).toBe('unknown');
+        });
+
+        it('reports unknown, not open, when the permission count throws', async () => {
+            form.record = { ID: 'agent-1', BaseAgentID: null } as unknown as MJAIAgentEntityExtended;
+            stubPermissionCount(new Error('network down'));
+            await form.RefreshPermissionState();
+            expect(form.IsOpenToEveryone).toBe(false);
+            expect(form.AccessBadgeState).toBe('unknown');
+        });
+
+        it('reports a derived agent with no permission rows as private, not open', async () => {
+            form.record = { ID: 'agent-1', BaseAgentID: 'base-1' } as unknown as MJAIAgentEntityExtended;
+            stubPermissionCount({ Success: true, TotalRowCount: 0 });
+            await form.RefreshPermissionState();
+            expect(form.IsOpenToEveryone).toBe(false);
+            expect(form.AccessBadgeState).toBe('private');
+        });
+
+        it('reports a root agent with no permission rows as open and one with rows as restricted', async () => {
+            form.record = { ID: 'agent-1', BaseAgentID: null } as unknown as MJAIAgentEntityExtended;
+            stubPermissionCount({ Success: true, TotalRowCount: 0 });
+            await form.RefreshPermissionState();
+            expect(form.AccessBadgeState).toBe('open');
+
+            stubPermissionCount({ Success: true, TotalRowCount: 2 });
+            await form.RefreshPermissionState();
+            expect(form.AccessBadgeState).toBe('restricted');
+        });
     });
 
     it('atomically commits record, pending children, and agent-type section in one TransactionGroup', async () => {

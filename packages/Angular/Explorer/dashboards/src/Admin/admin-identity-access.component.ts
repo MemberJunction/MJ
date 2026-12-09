@@ -49,11 +49,13 @@ export class AdminIdentityAccessComponent extends BaseAdminContainerComponent {
             source: { kind: 'resource', driverClass: 'ApplicationRolesResource' }
         },
         {
-            id: 'permissions',
-            label: 'Permissions',
+            id: 'security',
+            // The section was 'permissions' before the Security Center replaced it.
+            aliases: ['permissions'],
+            label: 'Security Center',
             icon: 'fa-solid fa-lock',
-            description: 'Entity-level access and audit',
-            source: { kind: 'dashboard', dashboardName: 'Entity Permissions' }
+            description: 'Entity, field, and role-based access control',
+            source: { kind: 'dashboard', dashboardName: 'Security Center' }
         },
         {
             id: 'api-keys',

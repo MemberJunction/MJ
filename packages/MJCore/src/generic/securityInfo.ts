@@ -209,6 +209,16 @@ export class UserInfo extends BaseInfo {
      * User account type (User, Owner)
      */
     Type: string = null
+
+    /**
+     * True for an Owner. Only an Owner may administer users, roles and the records that define
+     * access (entity, field and row-level permissions, authorizations, application roles); the
+     * server enforces that, and UI uses this to offer only what will succeed. `Type` is a
+     * fixed-width column, so it arrives space-padded and is compared trimmed and case-insensitively.
+     */
+    public get IsOwner(): boolean {
+        return (this.Type ?? '').trim().toLowerCase() === 'owner';
+    }
     
     /**
      * Whether this user account is currently active and can log in

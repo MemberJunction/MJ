@@ -59,7 +59,7 @@ const loadNgAuthServicesWorkos = {
   load: () => import('@memberjunction/ng-auth-services/workos').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./actions-dashboards.module (6 entries) ---
+// --- @memberjunction/ng-dashboards → ./actions-dashboards.module (5 entries) ---
 const loadNgDashboardsActionsDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/actions-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/actions-dashboards.module').then(() => {})
@@ -179,7 +179,7 @@ const loadNgDashboardsWorkflowsDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/workflows-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-explorer-settings → ./settings.module (6 entries) ---
+// --- @memberjunction/ng-explorer-settings → ./settings.module (7 entries) ---
 const loadNgExplorerSettingsSettingsModule = {
   chunkId: '@memberjunction/ng-explorer-settings/settings.module',
   load: () => import('@memberjunction/ng-explorer-settings/settings.module').then(() => {})
@@ -223,7 +223,6 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::ActionsEntitiesResource': loadNgDashboardsActionsDashboardsModule,
   'BaseResourceComponent::ActionsMonitorResource': loadNgDashboardsActionsDashboardsModule,
   'BaseResourceComponent::ActionsOverviewResource': loadNgDashboardsActionsDashboardsModule,
-  'BaseResourceComponent::ActionsSecurityResource': loadNgDashboardsActionsDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./ai-dashboards.module
   'BaseResourceComponent::AIAgentRequestsResource': loadNgDashboardsAiDashboardsModule,
@@ -405,6 +404,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseDashboard::ApplicationManagement': loadNgExplorerSettingsSettingsModule,
   'BaseDashboard::EntityPermissions': loadNgExplorerSettingsSettingsModule,
   'BaseDashboard::RoleManagement': loadNgExplorerSettingsSettingsModule,
+  'BaseDashboard::SecurityCenter': loadNgExplorerSettingsSettingsModule,
   'BaseDashboard::SqlLogging': loadNgExplorerSettingsSettingsModule,
   'BaseDashboard::UserManagement': loadNgExplorerSettingsSettingsModule,
   'BaseNavigationComponent::Settings': loadNgExplorerSettingsSettingsModule,

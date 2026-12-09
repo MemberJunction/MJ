@@ -1,0 +1,172 @@
+@if (IsLoading) {
+  <div class="fp-loading"><mj-loading text="Loading field security rules..."></mj-loading></div>
+} @else if (LoadError) {
+  <div class="fp-alert fp-alert--error"><i class="fa-solid fa-triangle-exclamation"></i> {{ LoadError }}</div>
+} @else if (WorkingSet) {
+
+  <!-- role column control bar: the managed-columns answer to many-roles deployments -->
+  <div class="fp-role-bar">
+    <span class="fp-role-bar__label">Role columns:</span>
+    @for (role of VisibleRoles; track role.ID) {
+      <span class="fp-role-chip">
+        {{ role.Name }}
+        <button type="button" class="fp-role-chip__remove" [attr.aria-label]="'Hide role ' + role.Name" (click)="HideRole(role.ID)">
+          <i class="fa-solid fa-xmark"></i>
+        </button>
+      </span>
+    }
+    @if (HiddenRoles.length > 0) {
+      <span class="fp-add-role">
+        <button type="button" mjButton variant="flat" size="sm" class="fp-add-role__trigger" (click)="ToggleAddRoleMenu()">
+          <i class="fa-solid fa-plus"></i> Add role
+          <span class="fp-add-role__count">{{ HiddenRoles.length }} more</span>
+        </button>
+        @if (AddRoleMenuOpen) {
+          <div class="fp-menu fp-add-role__menu">
+            @for (role of HiddenRoles; track role.ID) {
+              <button type="button" class="fp-menu__item" (click)="ShowRole(role.ID)">{{ role.Name }}</button>
+            }
+          </div>
+        }
+      </span>
+    }
+  </div>
+  <div class="fp-role-bar__caption">Roles with rules on this entity are shown by default. The matrix scrolls horizontally for more.</div>
+
+  <!-- tri-state legend -->
+  <div class="fp-legend">
+    <span class="fp-legend__item"><span class="fp-cell fp-cell--allow fp-cell--static"><i class="fa-solid fa-check"></i></span> Allow</span>
+    <span class="fp-legend__item"><span class="fp-cell fp-cell--deny fp-cell--static"><i class="fa-solid fa-xmark"></i></span> Deny</span>
+    <span class="fp-legend__item"><span class="fp-cell fp-cell--none fp-cell--static">·</span> No Access <span class="fp-legend__hint">(neutral — other roles may still allow)</span></span>
+    <span class="fp-legend__sep" aria-hidden="true"></span>
+    <span class="fp-legend__item"><i class="fa-solid fa-eye fp-legend__verb" aria-hidden="true"></i> Read</span>
+    <span class="fp-legend__item"><i class="fa-solid fa-pen fp-legend__verb" aria-hidden="true"></i> Update</span>
+    <span class="fp-legend__item"><i class="fa-solid fa-plus fp-legend__verb" aria-hidden="true"></i> Create</span>
+  </div>
+
+  <div class="fp-table-scroll">
+    <table class="fp-table">
+      <thead>
+        <tr>
+          <th class="fp-th-field" rowspan="2">Field</th>
+          @for (role of VisibleRoles; track role.ID; let ri = $index) {
+            <th class="fp-th-role fp-group-start" [class.fp-group--alt]="ri % 2 === 1" colspan="3" [title]="role.Name">
+              <span class="fp-th-role__name">{{ role.Name }}</span>
+            </th>
+          }
+        </tr>
+        <tr>
+          @for (role of VisibleRoles; track role.ID; let ri = $index) {
+            <th class="fp-th-verb fp-group-start" [class.fp-group--alt]="ri % 2 === 1" title="Read"><i class="fa-solid fa-eye" aria-hidden="true"></i><span class="fp-sr-only">Read</span></th>
+            <th class="fp-th-verb" [class.fp-group--alt]="ri % 2 === 1" title="Update"><i class="fa-solid fa-pen" aria-hidden="true"></i><span class="fp-sr-only">Update</span></th>
+            <th class="fp-th-verb" [class.fp-group--alt]="ri % 2 === 1" title="Create"><i class="fa-solid fa-plus" aria-hidden="true"></i><span class="fp-sr-only">Create</span></th>
+          }
+        </tr>
+      </thead>
+      <tbody>
+        @for (field of OrderedFields; track field.ID) {
+          <tr [class.fp-row--locked]="!IsFieldEditable(field)">
+            <td class="fp-td-field">
+              @if (IsFieldEditable(field)) {
+                <button type="button" class="fp-field-expand" (click)="ToggleFieldExpansion(field)"
+                        [attr.aria-expanded]="ExpandedFieldID === field.ID"
+                        [attr.aria-label]="'Show all roles for ' + field.Name">
+                  <i class="fa-solid" [class.fa-chevron-right]="ExpandedFieldID !== field.ID" [class.fa-chevron-down]="ExpandedFieldID === field.ID"></i>
+                </button>
+                <span class="fp-field-name">{{ field.Name }}</span>
+                @if (field.ReadOnly) {
+                  <span class="fp-field-tag" title="Read-only field — Update and Create rules stay 'No Access'"><i class="fa-solid fa-ban"></i> read-only</span>
+                }
+              } @else {
+                <i class="fa-solid fa-lock fp-lock-icon"></i>
+                <span class="fp-field-name">{{ field.Name }}</span>
+                <span class="fp-field-tag">{{ field.IsPrimaryKey || field.IsSoftPrimaryKey ? 'Primary key — cannot be restricted' : 'System column' }}</span>
+              }
+            </td>
+            @for (role of VisibleRoles; track role.ID; let ri = $index) {
+              @for (verb of Verbs; track verb) {
+                <td class="fp-td-cell" [class.fp-group-start]="verb === 'ReadAccess'" [class.fp-group--alt]="ri % 2 === 1">
+                  @if (!IsFieldEditable(field)) {
+                    <span class="fp-cell fp-cell--inert">·</span>
+                  } @else if (verb !== 'ReadAccess' && WriteVerbBlockReason(field, role.ID); as reason) {
+                    <span class="fp-cell fp-cell--linked"
+                          [title]="reason === 'read-only' ? 'Read-only field — Update and Create do not apply' : 'Set Read to Allow first — Update and Create need Read'">
+                      –
+                    </span>
+                  } @else {
+                    <button type="button" class="fp-cell" [class.fp-cell--editable]="!ReadOnly" [disabled]="ReadOnly"
+                            [class.fp-cell--allow]="CellValue(field, role.ID, verb) === 'Allow'"
+                            [class.fp-cell--deny]="CellValue(field, role.ID, verb) === 'Deny'"
+                            [class.fp-cell--none]="CellValue(field, role.ID, verb) === 'No Access'"
+                            [class.fp-cell--dirty]="IsCellDirty(field, role.ID, verb)"
+                            [attr.aria-label]="field.Name + ' / ' + role.Name + ' / ' + verb"
+                            (click)="ToggleCellMenu(field, role.ID, verb)">
+                      @switch (CellValue(field, role.ID, verb)) {
+                        @case ('Allow') { <i class="fa-solid fa-check"></i> }
+                        @case ('Deny') { <i class="fa-solid fa-xmark"></i> }
+                        @default { · }
+                      }
+                    </button>
+                    @if (IsCellMenuOpen(field, role.ID, verb)) {
+                      <div class="fp-menu fp-cell-menu">
+                        <button type="button" class="fp-menu__item" (click)="SelectAccess('Allow')">
+                          <span class="fp-cell-menu__glyph fp-cell-menu__glyph--allow"><i class="fa-solid fa-check"></i></span> Allow
+                          @if (CellValue(field, role.ID, verb) === 'Allow') { <i class="fa-solid fa-circle-check fp-menu__current"></i> }
+                        </button>
+                        <button type="button" class="fp-menu__item" (click)="SelectAccess('Deny')">
+                          <span class="fp-cell-menu__glyph fp-cell-menu__glyph--deny"><i class="fa-solid fa-xmark"></i></span> Deny
+                          @if (CellValue(field, role.ID, verb) === 'Deny') { <i class="fa-solid fa-circle-check fp-menu__current"></i> }
+                        </button>
+                        <button type="button" class="fp-menu__item" (click)="SelectAccess('No Access')">
+                          <span class="fp-cell-menu__glyph fp-cell-menu__glyph--none">·</span> No Access
+                          @if (CellValue(field, role.ID, verb) === 'No Access') { <i class="fa-solid fa-circle-check fp-menu__current"></i> }
+                        </button>
+                        <div class="fp-menu__divider"></div>
+                        <div class="fp-menu__note">Deny beats every Allow across a user's roles.</div>
+                        @if (verb !== 'ReadAccess') {
+                          <div class="fp-menu__note">Allow here also sets Read = Allow.</div>
+                        }
+                      </div>
+                    }
+                  }
+                </td>
+              }
+            }
+          </tr>
+          @if (ExpandedFieldID === field.ID) {
+            <tr class="fp-drilldown-row">
+              <td [attr.colspan]="1 + VisibleRoles.length * 3">
+                <div class="fp-drilldown">
+                  <div class="fp-drilldown__title">{{ field.Name }} — roles with rules</div>
+                  @if (DrillDownRoles(field).length === 0) {
+                    <div class="fp-drilldown__empty">No role carries a rule on this field yet — on an enabled entity that means it is denied to everyone until rules exist.</div>
+                  } @else {
+                    <div class="fp-drilldown__grid">
+                      @for (entry of DrillDownRoles(field); track entry.Role.ID) {
+                        <div class="fp-drilldown__item">
+                          <span class="fp-drilldown__role">{{ entry.Role.Name }}</span>
+                          <span class="fp-drilldown__verbs">
+                            <span class="fp-mini" [class.fp-mini--allow]="entry.Read === 'Allow'" [class.fp-mini--deny]="entry.Read === 'Deny'" title="Read">{{ entry.Read === 'Allow' ? '✓' : entry.Read === 'Deny' ? '✕' : '·' }}</span>
+                            <span class="fp-mini" [class.fp-mini--allow]="entry.Update === 'Allow'" [class.fp-mini--deny]="entry.Update === 'Deny'" title="Update">{{ entry.Update === 'Allow' ? '✓' : entry.Update === 'Deny' ? '✕' : '·' }}</span>
+                            <span class="fp-mini" [class.fp-mini--allow]="entry.Create === 'Allow'" [class.fp-mini--deny]="entry.Create === 'Deny'" title="Create">{{ entry.Create === 'Allow' ? '✓' : entry.Create === 'Deny' ? '✕' : '·' }}</span>
+                          </span>
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+              </td>
+            </tr>
+          }
+        }
+      </tbody>
+    </table>
+  </div>
+
+  <!-- the aggregation reminder: per-role rules vs per-user outcomes -->
+  <div class="fp-aggregation-note">
+    <i class="fa-solid fa-circle-info"></i>
+    These are per-role rules. What a user actually gets is resolved across all their roles — any Allow wins
+    unless any role says Deny, and Read gates Update/Create.
+  </div>
+}

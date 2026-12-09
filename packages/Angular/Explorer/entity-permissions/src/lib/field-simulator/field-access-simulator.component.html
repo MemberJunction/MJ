@@ -1,0 +1,99 @@
+<div class="sim-header">
+  <i class="fa-solid fa-user-check"></i>
+  <span>Simulate access</span>
+</div>
+
+@if (IncludesPendingEdits) {
+  <div class="sim-pending-note">
+    <i class="fa-solid fa-circle-exclamation"></i> Includes your unsaved edits (preview)
+  </div>
+}
+
+<div class="sim-mode">
+  <button type="button" class="sim-mode__btn" [class.sim-mode__btn--active]="Mode === 'user'" (click)="Mode = 'user'">User</button>
+  <button type="button" class="sim-mode__btn" [class.sim-mode__btn--active]="Mode === 'roles'" (click)="Mode = 'roles'">Roles</button>
+</div>
+
+@if (Mode === 'user') {
+  @if (IsLoadingUsers) {
+    <div class="sim-muted">Loading users…</div>
+  } @else if (LoadError) {
+    <div class="sim-error"><i class="fa-solid fa-triangle-exclamation"></i> {{ LoadError }}</div>
+  } @else {
+    <select class="mj-input sim-user-select" [value]="SelectedUserID ?? ''" (change)="OnUserSelectChange($event)" aria-label="Simulate as user">
+      <option value="">Choose a user…</option>
+      @for (u of Users; track u.ID) {
+        <option [value]="u.ID">{{ u.Name }}</option>
+      }
+    </select>
+    @if (SelectedUser; as u) {
+      <div class="sim-user-roles">Roles: {{ u.RoleNames.length > 0 ? u.RoleNames.join(', ') : 'none' }}</div>
+    }
+  }
+} @else {
+  <div class="sim-role-chips">
+    @for (role of ProviderToUse.Roles; track role.ID) {
+      <button type="button" class="sim-role-chip" [class.sim-role-chip--on]="IsRoleSelected(role.ID)" (click)="ToggleRole(role.ID)">
+        {{ role.Name }}
+      </button>
+    }
+  </div>
+}
+
+@if (EntityGate; as gate) {
+  <div class="sim-entity">
+    <div class="sim-entity__head">
+      <span class="sim-entity__label">Entity level</span>
+      <span class="sim-field__chips">
+        <span class="sim-chip" [class.sim-chip--allow]="gate.CanRead" [class.sim-chip--deny]="!gate.CanRead" title="Read">R</span>
+        <span class="sim-chip" [class.sim-chip--allow]="gate.CanUpdate" [class.sim-chip--deny]="!gate.CanUpdate" title="Update">U</span>
+        <span class="sim-chip" [class.sim-chip--allow]="gate.CanCreate" [class.sim-chip--deny]="!gate.CanCreate" title="Create">C</span>
+        <span class="sim-chip" [class.sim-chip--allow]="gate.CanDelete" [class.sim-chip--deny]="!gate.CanDelete" title="Delete">D</span>
+      </span>
+    </div>
+    @for (why of EntityWhyLines; track why) {
+      <div class="sim-field__why">{{ why }}</div>
+    }
+  </div>
+}
+
+@if (Entity && !FieldSecurityEnabled) {
+  <div class="sim-muted sim-block">Field-level security is off on {{ Entity.Name }} — the entity-level permissions above apply to every column.</div>
+} @else if (SimulatedUser) {
+  <div class="sim-results">
+    @for (outcome of LimitedOutcomes; track outcome.Field.ID) {
+      <div class="sim-field">
+        <div class="sim-field__head">
+          <span class="sim-field__name">{{ outcome.Field.Name }}</span>
+          <span class="sim-field__chips">
+            <span class="sim-chip" [class.sim-chip--deny]="!outcome.Explanation.Read.Allowed" [class.sim-chip--allow]="outcome.Explanation.Read.Allowed">R</span>
+            <span class="sim-chip"
+                  [class.sim-chip--allow]="outcome.Explanation.Update.Allowed"
+                  [class.sim-chip--clamped]="outcome.Explanation.Update.Clamped"
+                  [class.sim-chip--na]="outcome.Explanation.Update.NotApplicable"
+                  [class.sim-chip--deny]="!outcome.Explanation.Update.Allowed && !outcome.Explanation.Update.Clamped && !outcome.Explanation.Update.NotApplicable">U</span>
+            <span class="sim-chip"
+                  [class.sim-chip--allow]="outcome.Explanation.Create.Allowed"
+                  [class.sim-chip--clamped]="outcome.Explanation.Create.Clamped"
+                  [class.sim-chip--na]="outcome.Explanation.Create.NotApplicable"
+                  [class.sim-chip--deny]="!outcome.Explanation.Create.Allowed && !outcome.Explanation.Create.Clamped && !outcome.Explanation.Create.NotApplicable">C</span>
+          </span>
+        </div>
+        @for (why of outcome.WhyLines; track why) {
+          <div class="sim-field__why">{{ why }}</div>
+        }
+      </div>
+    } @empty {
+      <div class="sim-open-note"><i class="fa-solid fa-circle-check"></i> No field restrictions for this audience.</div>
+    }
+    @if (LimitedOutcomes.length > 0 && FullyOpenCount > 0) {
+      <div class="sim-summary">{{ FullyOpenCount }} other field{{ FullyOpenCount === 1 ? '' : 's' }}: everything the entity level allows.</div>
+    }
+  </div>
+} @else {
+  <div class="sim-muted sim-block">Pick a user or compose a role set to preview effective field access — any Allow wins unless any role says Deny, and Read gates Update/Create.</div>
+}
+
+<div class="sim-footer">
+  <i class="fa-solid fa-circle-info"></i> Simulation shows rule outcomes only — never field values.
+</div>

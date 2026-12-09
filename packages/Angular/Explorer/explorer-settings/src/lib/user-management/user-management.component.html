@@ -47,7 +47,8 @@
     <button mjButton variant="secondary" size="sm" (click)="exportUsers()" aria-label="Export users to file">
       <i class="fa-solid fa-download"></i> <span class="mj-action-label">Export</span>
     </button>
-    <button mjButton variant="primary" size="sm" (click)="createNewUser()" aria-label="Add new user">
+    <button mjButton variant="primary" size="sm" (click)="createNewUser()" aria-label="Add new user"
+      [disabled]="!CanCreateUsers" [title]="CanCreateUsers ? 'Add a new user' : Reasons.CreateUser">
       <i class="fa-solid fa-plus"></i> <span class="mj-action-label">Add User</span>
     </button>
   </div>
@@ -65,11 +66,13 @@
         </button>
       </div>
       <div class="bulk-action-buttons">
-        <button mjButton variant="secondary" size="sm" (click)="confirmBulkAction('enable')" aria-label="Enable selected users">
+        <button mjButton variant="secondary" size="sm" (click)="confirmBulkAction('enable')" aria-label="Enable selected users"
+          [disabled]="!CanChangeSelectedAccounts" [title]="CanChangeSelectedAccounts ? 'Enable selected users' : Reasons.ChangeOtherUser">
           <i class="fa-solid fa-toggle-on" aria-hidden="true"></i>
           <span class="btn-text">Enable</span>
         </button>
-        <button mjButton variant="secondary" size="sm" (click)="confirmBulkAction('disable')" aria-label="Disable selected users">
+        <button mjButton variant="secondary" size="sm" (click)="confirmBulkAction('disable')" aria-label="Disable selected users"
+          [disabled]="!CanChangeSelectedAccounts" [title]="CanChangeSelectedAccounts ? 'Disable selected users' : Reasons.ChangeOtherUser">
           <i class="fa-solid fa-toggle-off" aria-hidden="true"></i>
           <span class="btn-text">Disable</span>
         </button>
@@ -77,7 +80,8 @@
           <i class="fa-solid fa-user-tag" aria-hidden="true"></i>
           <span class="btn-text">Assign Role</span>
         </button>
-        <button mjButton variant="danger" size="sm" (click)="confirmBulkAction('delete')" aria-label="Delete selected users">
+        <button mjButton variant="danger" size="sm" (click)="confirmBulkAction('delete')" aria-label="Delete selected users"
+          [disabled]="!CanDeleteUsers" [title]="CanDeleteUsers ? 'Delete selected users' : Reasons.DeleteUser">
           <i class="fa-solid fa-trash" aria-hidden="true"></i>
           <span class="btn-text">Delete</span>
         </button>
@@ -186,7 +190,8 @@
                       mjButton variant="flat" size="sm"
                       (click)="toggleUserStatus(user)"
                       [attr.aria-label]="(user.IsActive ? 'Deactivate ' : 'Activate ') + user.Name"
-                      [title]="user.IsActive ? 'Deactivate' : 'Activate'"
+                      [disabled]="!CanChangeAccount(user)"
+                      [title]="!CanChangeAccount(user) ? Reasons.ChangeOtherUser : (user.IsActive ? 'Deactivate' : 'Activate')"
                     >
                       <i [class]="user.IsActive ? 'fa-solid fa-toggle-on' : 'fa-solid fa-toggle-off'" aria-hidden="true"></i>
                     </button>
@@ -194,7 +199,8 @@
                       mjButton variant="danger" size="sm"
                       (click)="confirmDeleteUser(user)"
                       [attr.aria-label]="'Delete ' + user.Name"
-                      title="Delete"
+                      [disabled]="!CanDeleteUsers"
+                      [title]="CanDeleteUsers ? 'Delete' : Reasons.DeleteUser"
                     >
                       <i class="fa-solid fa-trash" aria-hidden="true"></i>
                     </button>
@@ -227,6 +233,8 @@
                         mjButton variant="flat" size="sm"
                         (click)="toggleUserStatus(user)"
                         [attr.aria-label]="(user.IsActive ? 'Deactivate ' : 'Activate ') + user.Name"
+                        [disabled]="!CanChangeAccount(user)"
+                        [title]="CanChangeAccount(user) ? '' : Reasons.ChangeOtherUser"
                       >
                         <i [class]="user.IsActive ? 'fa-solid fa-toggle-on' : 'fa-solid fa-toggle-off'" aria-hidden="true"></i>
                         <span class="btn-label">{{ user.IsActive ? 'Disable' : 'Enable' }}</span>
@@ -235,6 +243,8 @@
                         mjButton variant="danger" size="sm"
                         (click)="confirmDeleteUser(user)"
                         [attr.aria-label]="'Delete ' + user.Name"
+                        [disabled]="!CanDeleteUsers"
+                        [title]="CanDeleteUsers ? '' : Reasons.DeleteUser"
                       >
                         <i class="fa-solid fa-trash" aria-hidden="true"></i>
                         <span class="btn-label">Delete</span>
@@ -449,7 +459,7 @@
             <span class="field-label" id="bulk-role-label">Role</span>
             <mj-dropdown
               AriaLabelledBy="bulk-role-label"
-              [Data]="Roles"
+              [Data]="AssignableRoles"
               TextField="Name"
               ValueField="ID"
               [ValuePrimitive]="true"

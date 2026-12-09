@@ -1732,3 +1732,70 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(UUIDsEqual('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001')).toBe(true);
     });
 });
+
+// ────────────────────────────────────────────────────────────────────────────
+// A tab the worker dropped while it was silent (machine asleep, tab throttled)
+// ────────────────────────────────────────────────────────────────────────────
+
+describe('SharedTabKernel — a tab the worker dropped', () => {
+    const hosts: SharedTabKernelHost[] = [];
+    const providers: WireTestGraphQLProvider[] = [];
+
+    beforeEach(() => {
+        GraphQLWire.Reset();
+        GraphQLDataProvider.SetSharedWorkerFactory(null);
+        GraphQLDataProvider.EnableSharedTabKernel = true;
+        GraphQLDataProvider.EnableMultiTabInvalidationMultiplexing = true;
+    });
+
+    afterEach(() => {
+        for (const p of providers) {
+            try {
+                p.DisposeWebSocketResources();
+            } catch {
+                // Ignore cleanup error
+            }
+        }
+        providers.length = 0;
+        for (const h of hosts) {
+            try {
+                h.Dispose();
+            } catch {
+                // Ignore cleanup error
+            }
+        }
+        hosts.length = 0;
+        GraphQLDataProvider.SetSharedWorkerFactory(null);
+        ResetGraphQLProviderSingleton();
+    });
+
+    it('stops waiting on the worker and runs requests itself once the worker has gone silent', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hosts.push(host);
+        const tab = createTestTabProvider({ sessionId: 'dropped-tab', kernelEnv: createKernelWorkerEnv(host) });
+        providers.push(tab);
+        tab.SubscribeToCacheInvalidation();
+        const kernel = tab.SharedTabKernel!;
+        expect(await kernel.WaitUntilReady()).toBe(true);
+        expect(kernel.Mode).toBe('worker');
+
+        // The worker's sweep drops the tab as if its heartbeats had stopped for longer than the
+        // timeout; it closes the port without telling the tab, which still looks connected.
+        host.SweepExpiredTabs(Date.now() + 60_000);
+        expect(kernel.IsKernelConnected).toBe(true);
+
+        // A request sent now would wait forever for an acknowledgement from the closed port.
+        const NEVER = Symbol('never settled');
+        const slot = await Promise.race([
+            kernel.AcquireRunViewSlot('dropped-tab-key', ['Users'], true, true),
+            new Promise<typeof NEVER>((resolve) => setTimeout(() => resolve(NEVER), 1_000)),
+        ]);
+
+        expect(slot).not.toBe(NEVER);
+        expect(slot).toMatchObject({ Outcome: 'execute' });
+        expect(kernel.Mode).toBe('fallback');
+    });
+});

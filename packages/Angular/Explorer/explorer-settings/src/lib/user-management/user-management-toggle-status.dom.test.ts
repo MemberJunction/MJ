@@ -12,7 +12,7 @@
  * primary function — so for every non-Owner admin the toggle silently lies.
  *
  * The sibling `deleteUser` in the same component already handles this correctly (checks the
- * result, throws with `LatestResult?.Message`, catch sets `this.error`); these tests pin
+ * result, throws with `LatestResult?.Message`, catch sets `this.ActionError`); these tests pin
  * `toggleUserStatus` to that same in-file convention.
  *
  * The component is exercised through its prototype with minimal stubs for the two things the
@@ -33,7 +33,7 @@ function makeComponent(): ToggleHost {
     c['ngZone'] = { run: (fn: () => void) => fn() };
     c['cdr'] = { markForCheck: () => undefined };
     c['calculateStats'] = vi.fn();
-    c.error = null;
+    c.ActionError = null;
     return c;
 }
 
@@ -59,7 +59,7 @@ describe('UserManagementComponent.toggleUserStatus — a refused save must not l
         const c = makeComponent();
         const user = makeUser(false, 'You may only modify your own user record.');
         await c.toggleUserStatus(user);
-        expect(c.error).toBe('You may only modify your own user record.');
+        expect(c.ActionError).toBe('You may only modify your own user record.');
     });
 
     it('does NOT recalculate stats for a refused save — the row must not render as toggled', async () => {
@@ -71,7 +71,7 @@ describe('UserManagementComponent.toggleUserStatus — a refused save must not l
     it('falls back to a generic message when the entity carries no LatestResult', async () => {
         const c = makeComponent();
         await c.toggleUserStatus(makeUser(false));
-        expect(c.error).toBeTruthy();
+        expect(c.ActionError).toBeTruthy();
     });
 
     it('still succeeds normally when Save() returns true — the Owner path is untouched', async () => {
@@ -88,9 +88,9 @@ describe('UserManagementComponent.toggleUserStatus — a refused save must not l
     it('CLEARS a previous refusal banner on the next successful toggle', async () => {
         const c = makeComponent();
         await c.toggleUserStatus(makeUser(false, 'You may only modify your own user record.'));
-        expect(c.error).toBe('You may only modify your own user record.');
+        expect(c.ActionError).toBe('You may only modify your own user record.');
 
         await c.toggleUserStatus(makeUser(true));
-        expect(c.error).toBeNull();
+        expect(c.ActionError).toBeNull();
     });
 });

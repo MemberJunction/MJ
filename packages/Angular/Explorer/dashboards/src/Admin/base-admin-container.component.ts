@@ -13,6 +13,7 @@ import { BaseResourceComponent, BaseDashboard } from '@memberjunction/ng-shared'
 import { MJGlobal } from '@memberjunction/global';
 import { DashboardEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
+import { take } from 'rxjs';
 
 /** Persisted user preference shape for an Admin container's left rail. */
 export interface AdminRailPreferences {
@@ -24,6 +25,11 @@ export interface AdminRailPreferences {
 export interface AdminSection {
     /** Stable identifier — used in the URL `?section=` deep-link. */
     id: string;
+    /**
+     * Former ids that still resolve to this section, so links, pins and restored tabs saved before
+     * a section was renamed keep opening it.
+     */
+    aliases?: string[];
     label: string;
     icon: string;
     description: string;
@@ -129,12 +135,20 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         super.ngOnInit();
         this.loadRailPreferences();
 
-        const params = this.GetQueryParams();
-        const requested = params['section'];
-        const initial = this.findSection(requested)?.id ?? this.Sections[0]?.id ?? '';
-        const target = this.findSection(initial);
-        if (target) {
-            await this.selectSection(target, /*syncUrl*/ false);
+        // super.ngOnInit() delivers a deep link's params through OnQueryParamsChanged before they
+        // are merged into the tab configuration, so when a restored tab is reopened from a link,
+        // GetQueryParams() still holds the restored section. A section the deep link already chose wins.
+        const requested = this.ActiveSection || this.GetQueryParams()['section'];
+        if (!this.ActiveSection) {
+            const initial = this.findSection(requested)?.id ?? this.Sections[0]?.id ?? '';
+            const target = this.findSection(initial);
+            if (target) {
+                await this.selectSection(target, /*syncUrl*/ false);
+                // A link that used a former id (an alias) is rewritten to the section's current id.
+                if (requested && requested !== target.id && this.findSection(requested) === target) {
+                    this.UpdateQueryParams({ section: target.id });
+                }
+            }
         }
 
         if (!requested && this.ActiveSection) {
@@ -163,6 +177,14 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
      */
     public get NavSections(): MJLeftNavSection[] {
         return [{ items: this.Sections }];
+    }
+
+    /**
+     * Human-readable label of the active section, for the page header. The section id is a URL
+     * token (`app-roles`) and never shown to the user; an unknown id yields an empty string.
+     */
+    public get ActiveSectionLabel(): string {
+        return this.findSection(this.ActiveSection)?.label ?? '';
     }
 
     /** Adapter from `<mj-left-nav>`'s ItemClicked event back to `selectSection`. */
@@ -228,7 +250,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         this.cdr.markForCheck();
 
         if (syncUrl) {
-            this.UpdateQueryParams({ section: section.id });
+            this.UpdateQueryParams(this.buildSectionSwitchParams(section.id));
         }
 
         try {
@@ -241,6 +263,38 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         }
     }
 
+    /**
+     * Query params for a user-initiated section switch: the new `section`, plus a removal (`null`)
+     * for every other key the tab currently carries. The params a section writes (Security Center's
+     * `entity`, for example) describe that section's state only; carried over they would mislabel
+     * the next section's URL and be re-applied by whichever section reads a key of the same name.
+     * Deep-link entry and back/forward never come through here, so their params are kept intact.
+     */
+    private buildSectionSwitchParams(sectionId: string): Record<string, string | null> {
+        const params: Record<string, string | null> = { section: sectionId };
+        for (const key of Object.keys(this.currentTabQueryParams())) {
+            if (key !== 'section') {
+                params[key] = null;
+            }
+        }
+        return params;
+    }
+
+    /**
+     * Every query param the tab carries right now. The live workspace state is authoritative (the
+     * sections write their params there directly); the resource data's snapshot fills in when the
+     * tab cannot be observed. The workspace stream replays its current value on subscribe, so the
+     * read is synchronous.
+     */
+    private currentTabQueryParams(): Record<string, string> {
+        let live: Record<string, string> = {};
+        const tabId = this.getTabId();
+        if (tabId) {
+            this.navigationService.ObserveTabQueryParams(tabId).pipe(take(1)).subscribe(params => { live = params; });
+        }
+        return { ...this.GetQueryParams(), ...live };
+    }
+
     private async renderSection(section: AdminSection): Promise<void> {
         // Detach (don't destroy) the currently visible sub-component so it
         // stays alive in memory with its state intact.
@@ -251,6 +305,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         if (cached) {
             this.contentHost.insert(cached.hostView);
             this.currentSectionId = section.id;
+            this.keepOnlyActiveSectionAttached();
             return;
         }
 
@@ -263,6 +318,27 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             this.cache.set(section.id, ref);
             this.currentSectionId = section.id;
         }
+        this.keepOnlyActiveSectionAttached();
+    }
+
+    /**
+     * Creating a section awaits engine loads, so two selections can overlap — a deep link arriving
+     * while the tab's restored section is still being created. Neither call has a current section to
+     * detach yet, so both views land in the host and the earlier one would stay mounted beneath every
+     * later section. After each render, detach every view except the active section's (they stay
+     * cached), and re-attach the active one if a slower render displaced it.
+     */
+    private keepOnlyActiveSectionAttached(): void {
+        const activeView = this.cache.get(this.ActiveSection)?.hostView ?? null;
+        for (let i = this.contentHost.length - 1; i >= 0; i--) {
+            if (this.contentHost.get(i) !== activeView) {
+                this.contentHost.detach(i);
+            }
+        }
+        if (activeView && this.contentHost.indexOf(activeView) < 0) {
+            this.contentHost.insert(activeView);
+        }
+        this.currentSectionId = activeView ? this.ActiveSection : null;
     }
 
     private detachCurrent(): void {
@@ -328,13 +404,16 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             this.LoadError = err.message;
         });
         instance.Config = { dashboard, userState: undefined };
-        instance.Refresh();
+        // No explicit Refresh(): BaseDashboard.ngOnInit runs initDashboard() then loadData() when the
+        // view is first checked. Calling Refresh() here as well loaded every section twice, the first
+        // time before initDashboard() had read its query params.
         return ref;
     }
 
+    /** The section with this id, or the one that lists it among its former ids. */
     private findSection(id: string | undefined | null): AdminSection | undefined {
         if (!id) return undefined;
-        return this.Sections.find(s => s.id === id);
+        return this.Sections.find(s => s.id === id) ?? this.Sections.find(s => s.aliases?.includes(id));
     }
 
     private clampRailWidth(width: number): number {
