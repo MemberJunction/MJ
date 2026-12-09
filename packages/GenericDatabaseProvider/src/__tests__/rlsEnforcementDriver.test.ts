@@ -8,6 +8,7 @@ import {
 import type { RLSFilterCatalog } from '@memberjunction/sql-parser';
 import {
     BuildProtectedRLSBaseTableSet,
+    BuildRLSAllowedExpression,
     BuildRLSFilterCatalogFromMetadata,
     BuildRLSFilterEntitySchema,
     ClassifyRLSFilterRecord,
@@ -1094,7 +1095,7 @@ describe('Generic RLS Enforcement Orchestrator', () => {
     });
 
     it('ComputeRLSEntityRuleHash incorporates bumped RLS_RULE_HASH_FORMAT_VERSION so warm reconciles re-apply helper ACL hardening and compile-barrier upgrades', () => {
-        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v7-ss-compile-barriers');
+        expect(RLS_RULE_HASH_FORMAT_VERSION).toBe('v8-ss-inline-compact-rolematch');
         const convEntity = makeEntity({
             ID: '11111111-1111-4111-8111-111111111111',
             Name: 'MJ: Conversations',
@@ -1361,5 +1362,73 @@ describe('Generic RLS Enforcement Orchestrator', () => {
         expect(convIdx).toBeDefined();
         expect(convIdx!.Columns[0]).toBe('UserID');
         expect(convIdx!.Columns[0]).not.toBe('__mj_DeletedAt');
+    });
+
+    it('BuildRLSAllowedExpression folds each filtered branch RoleMatchExpr into TransformFilteredRoleBranch.StartupGuardExpr and InjectSubqueryStartupGuard', () => {
+        const branchEntity = makeEntity({
+            ID: 'b1111111-1111-4111-8111-111111111111',
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'UserID' }],
+        });
+        const grantEntity = makeEntity({
+            ID: 'b2222222-2222-4222-8222-222222222222',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'RecordUUID' }],
+        });
+        const subFilter = new RowLevelSecurityFilterInfo({
+            ID: 'f-rolematch-guard',
+            Name: 'Subquery Filter',
+            FilterText: 'ID IN (SELECT RecordUUID FROM __mj.RecordAccessGrant)',
+        });
+        const entities = [branchEntity, grantEntity];
+        const builtCatalog = BuildRLSFilterCatalogFromMetadata(entities);
+        const compiled = CompileRLSEntityEnforcementRules(
+            branchEntity,
+            [new EntityPermissionInfo({ EntityID: branchEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: subFilter.ID })],
+            new Map([[subFilter.ID, subFilter]]),
+            builtCatalog,
+            'sqlserver',
+            entities
+        );
+
+        const capturedStartupGuards: string[] = [];
+        const rendered = BuildRLSAllowedExpression(
+            {
+                Platform: 'sqlserver',
+                RenderBypassRoleCheck: role => `IS_MEMBER(N'${role}') = 1`,
+                RenderNotBypassRoleCheck: role => `IS_MEMBER(N'${role}') = 0`,
+                RenderUserPresentCheck: () => 'USER_PRESENT()',
+                RenderSingleRoleMatch: roleId => `HAS_ROLE('${roleId}')`,
+                RenderAnyRoleMatch: roleIds => roleIds.map(id => `HAS_ROLE('${id}')`).join(' OR '),
+                RenderNullSafeAllow: expr => `(${expr})`,
+                QuoteIdent: name => `[${name}]`,
+                RenderInlineParentJoin: (_specs, _pk, expr) => expr,
+                InjectSubqueryStartupGuard: (sql, guard) => {
+                    capturedStartupGuards.push(guard);
+                    return `EXISTS (GUARD(${guard}) -> ${sql})`;
+                },
+            },
+            {
+                Entity: branchEntity,
+                Rules: compiled,
+                OperationRule: compiled.Operations.Read,
+                BypassRoleName: 'mj_rls_bypass',
+                TransformFilteredRoleBranch: input => {
+                    capturedStartupGuards.push(input.StartupGuardExpr);
+                    return null;
+                },
+            }
+        );
+
+        // Both TransformFilteredRoleBranch and fallback InjectSubqueryStartupGuard receive the role-gated startup guard
+        const expectedGuard = `IS_MEMBER(N'mj_rls_bypass') = 0 AND (HAS_ROLE('${ROLE_UI.toLowerCase()}'))`;
+        expect(capturedStartupGuards).toEqual([expectedGuard, expectedGuard]);
+        expect(rendered).toContain(`GUARD(${expectedGuard})`);
     });
 });

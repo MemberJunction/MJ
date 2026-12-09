@@ -338,7 +338,7 @@ export const RLS_EXPR_MD5_MARKER_PREFIX = '@mj-rls-expr-md5:';
  * tightening PostgreSQL `fn_rls_*_check` ACLs or SQL Server integrity digests) so warm
  * `ReconcileRLSEnforcement` runs re-apply updated DDL onto already-reconciled databases.
  */
-export const RLS_RULE_HASH_FORMAT_VERSION = 'v7-ss-compile-barriers';
+export const RLS_RULE_HASH_FORMAT_VERSION = 'v8-ss-inline-compact-rolematch';
 
 /**
  * Sanitizes arbitrary display text (such as a Role name, RowLevelSecurityFilter name, Entity name,
@@ -683,6 +683,12 @@ export function BuildRLSAllowedExpression(
             group.RoleIDs.length === 1
                 ? primitives.RenderSingleRoleMatch(group.RoleIDs[0])
                 : primitives.RenderAnyRoleMatch(group.RoleIDs);
+        // Include roleMatchExpr inside subquery/barrier startup guards so SQL Server
+        // short-circuits cold MSTVF or helper subtrees with zero reads for non-member roles.
+        const branchStartupGuardExpr =
+            startupGuardExpr.length > 0
+                ? `${startupGuardExpr} AND (${roleMatchExpr})`
+                : roleMatchExpr;
         const transformedBranch = options.TransformFilteredRoleBranch?.({
             Entity: options.Entity,
             Rules: options.Rules,
@@ -693,7 +699,7 @@ export function BuildRLSAllowedExpression(
             RoleIDs: group.RoleIDs,
             RoleLabels: group.RoleLabels,
             RoleMatchExpr: roleMatchExpr,
-            StartupGuardExpr: startupGuardExpr,
+            StartupGuardExpr: branchStartupGuardExpr,
             FilterSQL: group.FilterSQL,
             OuterColumnMap: options.OuterColumnMap,
             PreserveViews: options.PreserveViews,
@@ -709,8 +715,8 @@ export function BuildRLSAllowedExpression(
             );
         } else {
             const effectiveFilterSQL =
-                startupGuardExpr.length > 0 && primitives.InjectSubqueryStartupGuard
-                    ? primitives.InjectSubqueryStartupGuard(group.FilterSQL, startupGuardExpr)
+                branchStartupGuardExpr.length > 0 && primitives.InjectSubqueryStartupGuard
+                    ? primitives.InjectSubqueryStartupGuard(group.FilterSQL, branchStartupGuardExpr)
                     : group.FilterSQL;
             roleBranches.push(
                 [
