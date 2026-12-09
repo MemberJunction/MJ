@@ -2658,7 +2658,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         if (binding.kind !== 'pg-positional' && binding.kind !== 'pg-json-arg') {
             throw new Error(`PostgreSQLDataProvider.WrapSaveCallWithRecordChange: unexpected binding kind '${binding.kind}'`);
         }
-        const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options);
+        const resolvedReturn = returnContext ?? this.ResolveSaveReturnContext(entity, options, payload.type === 'Create');
         const parameters: unknown[] = [...(saveSQL.parameters ?? [])];
         const bind = (value: unknown, cast: string): string => {
             parameters.push(value);

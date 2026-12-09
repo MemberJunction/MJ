@@ -1040,16 +1040,11 @@ import {
     WorkflowsResourceComponent,
 } from '@memberjunction/ng-dashboards';
 
-// @memberjunction/ng-explorer-core (16 classes)
+// @memberjunction/ng-explorer-core (11 classes)
 import {
-    ArtifactResource,
-    ChatCollectionsResource,
-    ChatConversationsResource,
     ConnectedAccountOAuthConsentCommandHandler,
-    ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
-    LibraryResource,
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -2018,14 +2013,9 @@ const CLASS_REGISTRATIONS_4: any[] = [
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
     WorkflowsResourceComponent,
-    ArtifactResource,
-    ChatCollectionsResource,
-    ChatConversationsResource,
     ConnectedAccountOAuthConsentCommandHandler,
-    ConversationFeedbackResource,
     DashboardResource,
     EntityRecordResource,
-    LibraryResource,
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -2049,7 +2039,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 949;
+export const CLASS_REGISTRATIONS_COUNT = 944;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

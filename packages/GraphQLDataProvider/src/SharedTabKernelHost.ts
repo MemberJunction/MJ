@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
-import { InMemoryLocalStorageProvider, type ILocalStorageProvider } from '@memberjunction/core';
+import type { ILocalStorageProvider } from '@memberjunction/core';
 import { ExcludeByUUIDs, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { createClient } from 'graphql-ws';
 import type { CacheInvalidationEventData } from './ClientTabInvalidationMultiplexer';
@@ -8,8 +8,8 @@ import {
     WS_KEEPALIVE_MS,
     WS_PONG_TIMEOUT_MS,
     type SocketConnectionState,
-} from './graphQLDataProvider';
-import { BrowserIndexedDBStorageProvider } from './storage-providers';
+} from './wsConstants';
+import { BrowserIndexedDBStorageProvider, BrowserStorageProviderBase } from './storage-providers';
 import {
     AttachTabPortMessageListener,
     CloneKernelValue,
@@ -1763,7 +1763,7 @@ export class SharedTabKernelHost {
             this._sharedBrowserStorage =
                 typeof indexedDB !== 'undefined'
                     ? new BrowserIndexedDBStorageProvider()
-                    : new InMemoryLocalStorageProvider();
+                    : new BrowserStorageProviderBase();
         }
         return this._sharedBrowserStorage;
     }

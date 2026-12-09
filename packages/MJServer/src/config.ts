@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
+export { DEFAULT_BROADCAST_EXCLUDED_ENTITIES } from './broadcast/broadcastExclusionRegistry.js';
 import { DEFAULT_WORK_QUEUE_CONFIG, WorkQueueSchema } from './services/workQueueConfig.js';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberjunction/core';
@@ -446,7 +448,8 @@ const cacheSettingsSchema = z.object({
     .object({
       provider: z.string().optional().default('SequencedRoleBucket'),
       ringBufferSize: z.number().int().positive().optional().default(5000),
-      excludedEntities: z.array(z.string()).optional().default([]),
+      excludedEntities: z.array(z.string()).optional().default([...DEFAULT_BROADCAST_EXCLUDED_ENTITIES]),
+      additionalExcludedEntities: z.array(z.string()).optional().default([]),
       azureWebPubSub: z
         .object({
           endpoint: z.string().optional(),

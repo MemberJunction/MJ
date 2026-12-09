@@ -18,6 +18,8 @@ import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
 import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
+import { LazyModuleRegistry } from '../services/lazy-module-registry';
+import { CONVERSATIONS_LAZY_CHUNK_ID } from '../resource-wrappers/conversations-lazy-config';
 import { LogoGradient } from '@memberjunction/ng-shared-generic';
 import { NavItemClickEvent } from './components/header/app-nav.component';
 import { MJAuthBase } from '@memberjunction/ng-auth-services';
@@ -874,6 +876,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   private readonly shellChromePolicyService = inject(ShellChromePolicyService, { optional: true });
   private readonly impersonationService = inject(MJUserImpersonationService, { optional: true });
   private readonly sharedService = inject(SharedService, { optional: true });
+  private readonly lazyModuleRegistry = inject(LazyModuleRegistry, { optional: true });
   public DiagnosticDialogOpen = false;
 
   constructor(
@@ -1068,6 +1071,14 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       user.ID,
       startupIsDeepLink ? { PrepareConfiguration: config => this.applyStartupDeepLink(config, startupUrl) } : undefined
     );
+
+    // Warm lazy Conversations and Core Entity Forms chunks during browser idle right after
+    // first paint / workspace hydration so Chat and Record Forms open instantaneously without
+    // blocking initial AppModule parse and bootstrap.
+    this.lazyModuleRegistry?.ScheduleIdlePrefetch([
+      CONVERSATIONS_LAZY_CHUNK_ID,
+      '@memberjunction/ng-core-entity-forms',
+    ]);
 
     // A saved tab of a nav item that moved to another app becomes a tab of that app's nav item: once now, before the
     // shell syncs the URL or the active app from the saved tabs, and again each time the user's app list changes.

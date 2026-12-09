@@ -11,13 +11,9 @@ export * from './lib/resource-wrappers/record-resource.component'
 export * from './lib/resource-wrappers/search-results-resource.component'
 export * from './lib/resource-wrappers/view-resource.component'
 export * from './lib/resource-wrappers/list-detail-resource.component'
-export * from './lib/resource-wrappers/chat-conversations-resource.component'
-export * from './lib/resource-wrappers/chat-collections-resource.component'
-export * from './lib/resource-wrappers/library-resource.component'
 export * from './lib/resource-wrappers/library-agent-context'
-export * from './lib/resource-wrappers/artifact-resource.component'
+export * from './lib/resource-wrappers/conversations-lazy-config'
 export * from './lib/resource-wrappers/livekit-lazy-config'
-export * from './lib/conversation-feedback'
 
 // Command Palette (only component and service, no module)
 export * from './lib/command-palette/command-palette.component';
