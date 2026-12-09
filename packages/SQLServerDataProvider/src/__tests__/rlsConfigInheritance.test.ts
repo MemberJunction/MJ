@@ -31,6 +31,7 @@ describe('SQLServerDataProvider.Config RLS session-stamping inheritance', () => 
 
     const child = new SQLServerDataProvider();
     vi.spyOn(child as unknown as { loadViewColumnOrderCache: () => Promise<void> }, 'loadViewColumnOrderCache').mockResolvedValue();
+    vi.spyOn(child as unknown as { loadMstvfCapabilityCache: () => Promise<void> }, 'loadMstvfCapabilityCache').mockResolvedValue();
 
     const ok = await child.Config(
       new SQLServerProviderConfigData(makeStubPool(), '__mj', 0, undefined, undefined, false),
@@ -50,6 +51,7 @@ describe('SQLServerDataProvider.Config RLS session-stamping inheritance', () => 
 
     const secondary = new SQLServerDataProvider();
     vi.spyOn(secondary as unknown as { loadViewColumnOrderCache: () => Promise<void> }, 'loadViewColumnOrderCache').mockResolvedValue();
+    vi.spyOn(secondary as unknown as { loadMstvfCapabilityCache: () => Promise<void> }, 'loadMstvfCapabilityCache').mockResolvedValue();
 
     const ok = await secondary.Config(
       new SQLServerProviderConfigData(makeStubPool(), '__mj', 0, undefined, undefined, false),
@@ -68,6 +70,7 @@ describe('SQLServerDataProvider.Config RLS session-stamping inheritance', () => 
 
     const optOut = new SQLServerDataProvider();
     vi.spyOn(optOut as unknown as { loadViewColumnOrderCache: () => Promise<void> }, 'loadViewColumnOrderCache').mockResolvedValue();
+    vi.spyOn(optOut as unknown as { loadMstvfCapabilityCache: () => Promise<void> }, 'loadMstvfCapabilityCache').mockResolvedValue();
 
     const cfg = new SQLServerProviderConfigData(makeStubPool(), '__mj', 0, undefined, undefined, false);
     cfg.RLSEnforcementRolloutConfig = { Mode: 'off' };

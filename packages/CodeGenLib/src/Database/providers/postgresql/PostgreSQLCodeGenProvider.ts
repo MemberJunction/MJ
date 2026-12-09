@@ -1326,7 +1326,9 @@ ${permissions}
 CREATE OR REPLACE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}()
 RETURNS TRIGGER AS $$
 BEGIN
-    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();
+    IF NEW."${EntityInfo.UpdatedAtFieldName}" IS NOT DISTINCT FROM OLD."${EntityInfo.UpdatedAtFieldName}" THEN
+        NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();
+    END IF;
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
@@ -1343,7 +1345,11 @@ EXECUTE FUNCTION ${pgDialect.QuoteSchema(entity.SchemaName, trigFnName)}();
         const assignments: string[] = [];
         const headerFields: string[] = [];
         if (updatedAtField) {
-            assignments.push(`    NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();`);
+            assignments.push(
+                `    IF NEW."${EntityInfo.UpdatedAtFieldName}" IS NOT DISTINCT FROM OLD."${EntityInfo.UpdatedAtFieldName}" THEN\n` +
+                `        NEW."${EntityInfo.UpdatedAtFieldName}" := NOW();\n` +
+                `    END IF;`
+            );
             headerFields.push(EntityInfo.UpdatedAtFieldName);
         }
         if (updatedByField) {
@@ -3004,6 +3010,33 @@ FROM pg_proc p
 JOIN pg_namespace n ON n.oid = p.pronamespace
 WHERE p.prokind IN ('f', 'p')
   AND n.nspname IN (${inList});`;
+    }
+
+    /** @inheritdoc */
+    public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
+        if (schemas.length === 0) return '';
+        const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
+        return `SELECT n.nspname AS schema_name,
+       t.relname AS table_name,
+       i.relname AS index_name,
+       (ix.indpred IS NOT NULL) AS has_filter,
+       (NOT ix.indisready) AS is_disabled,
+       false AS is_hypothetical,
+       k.ord::int AS key_ordinal,
+       a.attname::text AS column_name
+FROM pg_index ix
+JOIN pg_class i ON i.oid = ix.indexrelid
+JOIN pg_class t ON t.oid = ix.indrelid
+JOIN pg_namespace n ON n.oid = t.relnamespace
+LEFT JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+       ON k.ord <= ix.indnkeyatts
+LEFT JOIN pg_attribute a
+       ON a.attrelid = ix.indrelid
+      AND a.attnum = k.attnum
+      AND k.attnum > 0
+WHERE ix.indisvalid
+  AND n.nspname IN (${inList})
+ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
     }
 
     /**

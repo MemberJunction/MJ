@@ -31,7 +31,12 @@ import { CreateAuthProviderCatalogRouter, AUTH_CATALOG_MOUNT_PATH } from './auth
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
-import { EventLoopStallMonitor, BuildHealthcheckPayload, type HealthcheckRLSEnforcementStatus } from './eventLoopStallMonitor.js';
+import {
+    EventLoopStallMonitor,
+    BuildHealthcheckPayload,
+    HasRecordAccessGrantDrift,
+    type HealthcheckRLSEnforcementStatus,
+} from './eventLoopStallMonitor.js';
 
 type RouteLog = Pick<StartupLogger, 'LogIf'>;
 
@@ -56,13 +61,21 @@ function getHealthcheckRLSEnforcementStatus(): HealthcheckRLSEnforcementStatus |
     }
     const report = provider.LastRLSEnforcementHealthReport;
     const runtimeDriftCount = provider.GetRLSEntitiesNeedingReconciliation().length;
+    const hasGrantDrift = HasRecordAccessGrantDrift();
+
+    let status: HealthcheckRLSEnforcementStatus | null = null;
     if (report && report.Status !== 'healthy') {
-        return { status: report.Status, mode: report.Mode };
+        status = { status: report.Status, mode: report.Mode };
+    } else if (runtimeDriftCount > 0) {
+        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
+    } else if (hasGrantDrift) {
+        status = { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
     }
-    if (runtimeDriftCount > 0) {
-        return { status: 'degraded', mode: provider.RLSEnforcementRolloutConfig.Mode };
+
+    if (status && hasGrantDrift) {
+        status.grantDriftDetected = true;
     }
-    return null;
+    return status;
 }
 
 export function MountHealthcheckRoute(app: Application, eventLoopMonitor?: EventLoopStallMonitor | null): void {

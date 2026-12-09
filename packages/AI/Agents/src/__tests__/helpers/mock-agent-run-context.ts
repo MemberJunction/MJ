@@ -482,6 +482,8 @@ export function CreateMockAgentRunContext(
         MessageLifecycleCallback: undefined,
         FeedbackRequestId: undefined,
         MediaOutputs: [],
+        QueuedActionableCommands: [],
+        QueuedAutomaticCommands: [],
         PayloadManager: payloadManager,
         AgentDecisionService: {} as AgentDecisionService,
         HeldCompletionChanges: [],

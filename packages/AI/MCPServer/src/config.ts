@@ -157,8 +157,13 @@ const oauthProxySettingsSchema = z.object({
    * If not specified, the first available provider is used.
    */
   upstreamProvider: z.string().optional(),
-  /** TTL for registered clients in milliseconds (default: 24 hours) */
-  clientTtlMs: z.number().default(24 * 60 * 60 * 1000),
+  /**
+   * Lifetime of a client registration in milliseconds; `0` means it never expires.
+   * When unset: with `jwtSigningSecret` configured, registrations are signed into the client ID,
+   * survive restarts and never expire; without it they are held in memory for 24 hours and lost
+   * on restart.
+   */
+  clientTtlMs: z.number().nonnegative().optional(),
   /** TTL for authorization state in milliseconds (default: 10 minutes) */
   stateTtlMs: z.number().default(10 * 60 * 1000),
   /**
@@ -264,6 +269,14 @@ const mcpServerInfoSchema = z.object({
    * Defaults to 5 minutes (`300_000`).
    */
   sessionSweepIntervalMs: z.number().nonnegative().optional(),
+  /**
+   * The oldest (seconds) this server's cached users and roles may be when a request is
+   * authenticated. Every request is authenticated, so this bounds how long a user deactivated or a
+   * role reassigned in MJAPI can keep working here. When the cache is older, it is compared with
+   * the database first (one small query) and reloaded only if something changed. The check runs on
+   * demand, so an idle server sends no queries. Defaults to 60. Set to `0` to turn the check off.
+   */
+  userCacheMaxAgeSeconds: z.number().nonnegative().optional(),
 });
 
 const configInfoSchema = z.object({

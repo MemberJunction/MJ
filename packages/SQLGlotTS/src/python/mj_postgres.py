@@ -936,6 +936,8 @@ def _first_keyword(text: str) -> str:
     low = text.lower()
     if "sp_addextendedproperty" in low:
         return "sp_addextendedproperty"
+    if "sp_updateextendedproperty" in low:
+        return "sp_updateextendedproperty"
     if token in ("IF", "BEGIN", "DECLARE", "PRINT", "EXEC", "EXECUTE", "WHILE"):
         return token
     return token
@@ -956,16 +958,21 @@ def _first_keyword(text: str) -> str:
 _CODEGEN_OBJECT_NAME = _re.compile(r"^(spCreate|spUpdate|spDelete|spRecompile|vw|fn|trgUpdate|trgCreate|trgDelete)", _re.IGNORECASE)
 
 # EXEC sp_addextendedproperty @name=N'MS_Description', @value=N'...', ... ;
+# sp_updateextendedproperty takes the same arguments and maps to the same COMMENT ON, since
+# PostgreSQL's COMMENT ON overwrites an existing comment.
 # The terminating `;` must be the one OUTSIDE the quoted args — description @values
 # routinely contain semicolons ("applies to all apps; when set, …"). A naive `.*?;`
 # cuts at the first in-string semicolon, corrupting this and every later envelope
 # boundary. Match args as a run of (whole single-quoted string | non-quote/non-`;` char).
+# An escaped quote (`''`) is read as one string closing and the next opening: the boundary
+# is the same, and there is only one way to match, so a value full of `''` can't backtrack
+# exponentially.
 # The terminator itself is optional when the EXEC is the last statement of its chunk
 # (end-of-input, a GO separator, or the END of a surrounding BEGIN block) — T-SQL does
 # not require it, and a missing `;` must not skip the comment. Args are lazy so the
 # match stops at the first such boundary rather than swallowing following statements.
 _SP_EXTPROP = _re.compile(
-    r"EXEC(?:UTE)?\s+sp_addextendedproperty\b(?P<args>(?:'(?:[^']|'')*'|[^';])*?)"
+    r"EXEC(?:UTE)?\s+sp_(?:add|update)extendedproperty\b(?P<args>(?:'[^']*'|[^';])*?)"
     r"(?:;|(?=\s*(?:\Z|GO\b|END\b)))",
     _re.IGNORECASE | _re.DOTALL,
 )
@@ -1800,7 +1807,7 @@ def _drop_dependent_views_block(table: str, col: str) -> str:
 # Map to `COMMENT ON … IS NULL`; dropped today, so 7 stale column comments survive.
 # Terminator semantics match _SP_EXTPROP (optional at chunk boundaries).
 _SP_DROPEXTPROP = _re.compile(
-    r"EXEC(?:UTE)?\s+sp_dropextendedproperty\b(?P<args>(?:'(?:[^']|'')*'|[^';])*?)"
+    r"EXEC(?:UTE)?\s+sp_dropextendedproperty\b(?P<args>(?:'[^']*'|[^';])*?)"
     r"(?:;|(?=\s*(?:\Z|GO\b|END\b)))",
     _re.IGNORECASE | _re.DOTALL,
 )
@@ -1971,14 +1978,119 @@ def _rewrite_delete_from_cte(stmt: exp.Delete, cte: exp.CTE) -> exp.Delete | Non
     return stmt
 
 
+_UUID_HEX_REGEX = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+def _is_uuid_datatype(dt: exp.Expression | None) -> bool:
+    return isinstance(dt, exp.DataType) and dt.this == exp.DataType.Type.UUID
+
+
+def _is_statically_uuid_computed_expr(expr: exp.Expression | None) -> bool:
+    """True when `expr` is statically guaranteed to evaluate to NULL or UUID."""
+    if expr is None:
+        return False
+    inner = _unwrap_paren(expr)
+    if isinstance(inner, exp.Null):
+        return True
+    if isinstance(inner, (exp.Cast, exp.TryCast)):
+        return _is_uuid_datatype(inner.args.get("to"))
+    if isinstance(inner, exp.Convert):
+        return _is_uuid_datatype(inner.this)
+    if isinstance(inner, exp.Case):
+        ifs = inner.args.get("ifs") or []
+        if not ifs:
+            return False
+        if not all(isinstance(i, exp.If) and _is_statically_uuid_computed_expr(i.args.get("true")) for i in ifs):
+            return False
+        default = inner.args.get("default")
+        return default is None or _is_statically_uuid_computed_expr(default)
+    if isinstance(inner, exp.Coalesce):
+        args = [a for a in [inner.this, *(inner.expressions or [])] if a is not None]
+        return bool(args) and all(_is_statically_uuid_computed_expr(a) for a in args)
+    if isinstance(inner, exp.Nullif):
+        return _is_statically_uuid_computed_expr(inner.this)
+    return False
+
+
+def _is_supported_persisted_uuid_column(cd: exp.ColumnDef, comp: exp.ComputedColumnConstraint) -> bool:
+    """True for `col AS (<uuid_expr>) PERSISTED` columns that safely transpile to PG `UUID GENERATED ALWAYS AS (...) STORED`."""
+    if not comp.args.get("persisted"):
+        return False
+    kind = cd.args.get("kind")
+    if kind is not None and not _is_uuid_datatype(kind):
+        return False
+    expr = comp.this
+    if not _is_statically_uuid_computed_expr(expr):
+        return False
+    for node in expr.walk():
+        if isinstance(node, exp.TryCast) and not _is_uuid_datatype(node.args.get("to")):
+            return False
+        if isinstance(node, exp.Convert) and node.args.get("safe") and not _is_uuid_datatype(node.this):
+            return False
+    return True
+
+
+def _build_safe_uuid_cast(inner: exp.Expression) -> exp.Case:
+    """Pure IMMUTABLE PostgreSQL `TRY_CONVERT(UNIQUEIDENTIFIER, x)` equivalent returning NULL on non-UUID inputs."""
+    trimmed_text = exp.func(
+        "BTRIM",
+        exp.Cast(this=inner.copy(), to=exp.DataType.build("TEXT")),
+    )
+    return exp.Case(
+        ifs=[
+            exp.If(
+                this=exp.RegexpILike(
+                    this=trimmed_text,
+                    expression=exp.Literal.string(_UUID_HEX_REGEX),
+                ),
+                true=exp.Cast(
+                    this=trimmed_text.copy(),
+                    to=exp.DataType.build("UUID"),
+                ),
+            )
+        ],
+        default=exp.Null(),
+    )
+
+
+def _rewrite_try_uuid_in_expr(node: exp.Expression) -> exp.Expression:
+    if isinstance(node, exp.TryCast) and _is_uuid_datatype(node.args.get("to")):
+        rewritten_arg = node.this.transform(_rewrite_try_uuid_in_expr, copy=False) if node.this is not None else exp.Null()
+        return _build_safe_uuid_cast(rewritten_arg)
+    if isinstance(node, exp.Convert) and _is_uuid_datatype(node.this):
+        expr = node.args.get("expression")
+        rewritten_arg = expr.transform(_rewrite_try_uuid_in_expr, copy=False) if expr is not None else exp.Null()
+        if node.args.get("safe"):
+            return _build_safe_uuid_cast(rewritten_arg)
+        return exp.Cast(this=rewritten_arg, to=exp.DataType.build("UUID"))
+    return node
+
+
+def _rewrite_persisted_uuid_computed_columns(stmt: exp.Expression) -> None:
+    """Attach explicit `UUID` column type and rewrite `TRY_CONVERT`/`TRY_CAST` to PG-immutable regex guard."""
+    if not isinstance(stmt, (exp.Create, exp.Alter)):
+        return
+    for cd in stmt.find_all(exp.ColumnDef):
+        constraints = list(cd.args.get("constraints") or [])
+        for c in constraints:
+            kind = c.args.get("kind")
+            if isinstance(kind, exp.ComputedColumnConstraint) and _is_supported_persisted_uuid_column(cd, kind):
+                cd.set("kind", exp.DataType.build("UUID"))
+                if kind.this is not None:
+                    kind.set("this", kind.this.transform(_rewrite_try_uuid_in_expr, copy=False))
+                if kind.args.get("not_null") and not any(
+                    isinstance(cc.args.get("kind"), exp.NotNullColumnConstraint) for cc in constraints
+                ):
+                    constraints.append(exp.ColumnConstraint(kind=exp.NotNullColumnConstraint()))
+                    cd.set("constraints", constraints)
+
+
 def _has_computed_column(stmt: exp.Expression) -> bool:
-    """True if `stmt` declares a computed/generated column (T-SQL `col AS (expr) [PERSISTED]`).
-    Such columns cannot be transpiled mechanically: sqlglot emits `GENERATED ALWAYS AS (...)
-    STORED` WITHOUT the PG-required column type (invalid), and a non-persisted T-SQL computed
-    column has no STORED equivalent at all. Callers report the statement rather than emit it."""
+    """True if `stmt` declares an unsupported computed/generated column (e.g. non-PERSISTED or non-UUID)."""
     for cd in stmt.find_all(exp.ColumnDef):
         for c in cd.args.get("constraints") or []:
-            if isinstance(c.args.get("kind"), exp.ComputedColumnConstraint):
+            kind = c.args.get("kind")
+            if isinstance(kind, exp.ComputedColumnConstraint) and not _is_supported_persisted_uuid_column(cd, kind):
                 return True
     return False
 
@@ -2242,6 +2354,7 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             .transform(_split_multi_add_constraint, copy=False)  # PG needs ADD per constraint; run last
             .transform(_sanitize_nested_comments, copy=False)  # break /* */ in comments (pin version-skew)
         )
+        _rewrite_persisted_uuid_computed_columns(stmt)
         # An ALTER TABLE whose only action was dropped (e.g. an ISJSON ADD CONSTRAINT)
         # is left actionless — emitting bare `ALTER TABLE x` is a PG syntax error. Skip.
         # NOTE: do NOT render the actionless ALTER to T-SQL for the snippet — sqlglot's

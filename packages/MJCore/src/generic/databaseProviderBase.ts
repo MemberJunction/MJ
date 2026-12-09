@@ -643,6 +643,18 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     protected abstract BuildChildDiscoverySQL(childEntities: EntityInfo[], recordPKValue: string): string;
 
     /**
+     * Parameterized counterpart to {@link BuildChildDiscoverySQL}. Defaults to calling
+     * {@link BuildChildDiscoverySQL} with no parameters for backward compatibility with subclasses
+     * and test doubles; dialect providers override to emit a bound key parameter.
+     */
+    protected BuildChildDiscoveryParameterizedSQL(
+        childEntities: EntityInfo[],
+        recordPKValue: string
+    ): { sql: string; parameters?: unknown[] } {
+        return { sql: this.BuildChildDiscoverySQL(childEntities, recordPKValue) };
+    }
+
+    /**
      * Builds a batched UNION ALL query probing all `childEntities`' `BaseView`s for a set
      * of parent primary-key values (`WHERE pk IN (...)`), returning `(EntityName, RecordPK, Priority)`.
      * Dialect providers override this to use platform-native string-literal and CAST syntax.
@@ -996,10 +1008,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return null;
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return null;
 
-        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
+        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
         if (results && results.length > 0 && results[0].EntityName) {
             return { ChildEntityName: results[0].EntityName };
         }
@@ -1024,10 +1036,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return [];
 
-        const unionSQL = this.BuildChildDiscoverySQL(childEntities, recordPKValue);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return [];
 
-        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, undefined, undefined, contextUser);
+        const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
         if (results && results.length > 0) {
             return results
                 .filter((r) => r.EntityName)
@@ -2294,6 +2306,32 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     /**************************************************************************/
 
     /**
+     * Return the constraint name when `error` is a unique or primary key violation raised by this
+     * platform's driver ('' when the name cannot be read), otherwise null. The base class knows no
+     * driver, so it returns null and every failure is logged in full.
+     */
+    protected UniqueKeyViolationConstraint(_error: unknown): string | null {
+        return null;
+    }
+
+    /**
+     * Log a failed save on the server. A duplicate key is logged as one line naming the entity and
+     * the constraint: the driver's error carries the whole save batch, and a caller that expects
+     * duplicates (insert, then load the existing row) would otherwise write that batch to the log on
+     * every attempt (#7316). The line leaves out the key values, which the error can echo and the
+     * user may not be allowed to read. Every other failure is logged in full.
+     */
+    private logSaveFailure(error: unknown, entity: BaseEntity): void {
+        const constraint = this.UniqueKeyViolationConstraint(error);
+        if (constraint === null) {
+            LogError(error);
+            return;
+        }
+        const verb = entity.IsSaved ? 'Update' : 'Create';
+        LogError(`${verb} of a '${entity.EntityInfo.Name}' record failed: duplicate key (constraint ${constraint || 'not named'}). The save SQL is left out of this line; the caller's result has the error.`);
+    }
+
+    /**
      * Saves an entity record — the full orchestration flow shared by all DB providers.
      *
      * 1. Permission & dirty-state checks
@@ -2791,9 +2829,10 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             entityResult.EndedAt = new Date();
             // A constraint error can echo column values, including the stored value of a column
             // this user may not read (a unique index spanning it). The caller gets the message
-            // without them; the server log keeps the original.
+            // without them. logSaveFailure writes the original to the server log, except for a
+            // duplicate key, which it logs as one line without the key values.
             entityResult.Message = SaveErrorMessageForUser((e as Error).message, entity.EntityInfo, user);
-            LogError(e);
+            this.logSaveFailure(e, entity);
             throw e;
         } finally {
             if (transactionPreprocessingRegistered && !transactionReadyRaised) {
