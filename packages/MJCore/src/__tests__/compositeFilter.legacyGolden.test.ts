@@ -1,154 +1,172 @@
+/**
+ * Legacy golden parity test for `CompositeFilter` and `CompositeFilterSQLCompiler`.
+ *
+ * Every expected output in `fixtures/compositeFilter.legacyGolden.json` was generated
+ * directly from MJ BASE commit `fcd9228612c13eba3897bc0ba6cade7003b67b4c` — never
+ * hand-typed — covering all 17 operators × 4 field types × scalar, array, and plain-object
+ * values, odd top-level shapes, nested groups, `allowSourcePrefix`, and
+ * `coerceNullBooleanToFalse` across both SQL Server and PostgreSQL.
+ *
+ * Any input containing no new node kind (`RelatedFilterDescriptor` / `ListFilterDescriptor`)
+ * and no valid `RelativeDateValue` MUST match BASE verbatim (including exact errors).
+ */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { EntityFieldInfo, EntityInfo } from '../generic/entityInfo';
-import { CompositeFilter } from '../generic/filters/compositeFilter';
 import {
     CanonicalCompositeFilterKey,
+    CompositeFilter,
     CompositeFilterSQLCompiler,
-} from '../generic/filters/compositeFilterSQL';
-import type { CompositeFilterDescriptor, FilterNode } from '../generic/filters/filter.types';
+    EntityFieldInfo,
+    EntityInfo,
+    type CompositeFilterDescriptor,
+} from '../index';
 
-function makeField(name: string, tsType: 'string' | 'number' | 'boolean' | 'Date', sqlType: string): EntityFieldInfo {
+interface GoldenOutcome {
+    ok?: unknown;
+    err?: string;
+}
+
+interface GoldenCase {
+    id: string;
+    filter: unknown;
+    allowSourcePrefix: boolean;
+    coerceNullBooleanToFalse: boolean;
+    compile: Record<'sqlserver' | 'postgresql', GoldenOutcome>;
+    compileLiteral: Record<'sqlserver' | 'postgresql', GoldenOutcome>;
+    evaluate: GoldenOutcome;
+    canonicalKey: GoldenOutcome;
+    fromJsonToJson: GoldenOutcome;
+}
+
+interface GoldenFixture {
+    meta: {
+        baseCommit: string;
+        generator: string;
+        caseCount: number;
+    };
+    cases: GoldenCase[];
+}
+
+function makeField(Name: string, TSType: string, Type: string): EntityFieldInfo {
     const f = new EntityFieldInfo({
-        ID: `golden-${name}`,
-        Name: name,
+        ID: `field-${Name}`,
+        Name,
         Sequence: 1,
-        Type: sqlType,
+        Type,
         AllowsNull: true,
     });
-    Object.defineProperty(f, 'TSType', { value: tsType, configurable: true });
+    Object.defineProperty(f, 'TSType', { value: TSType, configurable: true });
     return f;
 }
 
-function makeOrdersEntity(): EntityInfo {
+function buildOrdersEntity(): EntityInfo {
     const entity = new EntityInfo({
-        ID: '10000000-0000-0000-0000-000000000099',
+        ID: '11111111-1111-1111-1111-111111111111',
         Name: 'Orders',
         BaseTable: 'Order',
         BaseView: 'vwOrders',
-        SchemaName: '__mj',
+        SchemaName: 'sales',
     });
     Object.defineProperty(entity, '_fields', {
+        writable: true,
+        configurable: true,
         value: [
             makeField('Status', 'string', 'nvarchar'),
-            makeField('Amount', 'number', 'decimal'),
+            makeField('Total', 'number', 'decimal'),
             makeField('IsPriority', 'boolean', 'bit'),
             makeField('OrderedAt', 'Date', 'datetimeoffset'),
         ],
-        writable: true,
-        configurable: true,
     });
     return entity;
 }
 
-describe('CompositeFilter legacy golden regression suite (dual-dialect + in-memory)', () => {
-    const entity = makeOrdersEntity();
-
-    const goldenCases: Array<{
-        name: string;
-        filter: CompositeFilterDescriptor;
-        sqlServer: string;
-        postgres: string;
-        literalSqlServer: string;
-        evalMatch: Record<string, unknown>;
-        evalMiss: Record<string, unknown>;
-    }> = [
-        {
-            name: 'simple equality + numeric threshold + boolean',
-            filter: {
-                logic: 'and',
-                filters: [
-                    { field: 'Status', operator: 'eq', value: 'Open' },
-                    { field: 'Amount', operator: 'gte', value: 100 },
-                    { field: 'IsPriority', operator: 'eq', value: true },
-                ],
-            },
-            sqlServer: '([Status] = @f0) AND ([Amount] >= @f1) AND ([IsPriority] = @f2)',
-            postgres: '("Status" = @f0) AND ("Amount" >= @f1) AND ("IsPriority" = @f2)',
-            literalSqlServer: `([Status] = 'Open') AND ([Amount] >= 100) AND ([IsPriority] = 1)`,
-            evalMatch: { Status: 'Open', Amount: 150, IsPriority: true },
-            evalMiss: { Status: 'Open', Amount: 50, IsPriority: true },
-        },
-        {
-            name: 'nested OR with contains, startswith, in, notin, and between',
-            filter: {
-                logic: 'and',
-                filters: [
-                    {
-                        logic: 'or',
-                        filters: [
-                            { field: 'Status', operator: 'contains', value: "O'Brien" },
-                            { field: 'Status', operator: 'startswith', value: '50%' },
-                        ],
-                    },
-                    { field: 'Amount', operator: 'between', value: [10, 500] },
-                    { field: 'Status', operator: 'notin', value: ['Archived', 'Deleted'] },
-                ],
-            },
-            sqlServer: `(([Status] LIKE @f0) OR ([Status] LIKE @f1)) AND ([Amount] BETWEEN @f2 AND @f3) AND ([Status] NOT IN (@f4, @f5))`,
-            postgres: `(("Status" LIKE @f0) OR ("Status" LIKE @f1)) AND ("Amount" BETWEEN @f2 AND @f3) AND ("Status" NOT IN (@f4, @f5))`,
-            literalSqlServer: `(([Status] LIKE '%O''Brien%') OR ([Status] LIKE '50[%]%')) AND ([Amount] BETWEEN 10 AND 500) AND ([Status] NOT IN ('Archived', 'Deleted'))`,
-            evalMatch: { Status: "O'Brien Co", Amount: 250 },
-            evalMiss: { Status: 'Other', Amount: 250 },
-        },
-        {
-            name: 'null and empty string checks with source-prefixed entity field',
-            filter: {
-                logic: 'and',
-                filters: [
-                    { field: 'Orders.Status', operator: 'isnotempty', value: null },
-                    { field: 'OrderedAt', operator: 'isnull', value: null },
-                ],
-            },
-            sqlServer: `([Status] IS NOT NULL AND [Status] <> '') AND ([OrderedAt] IS NULL)`,
-            postgres: `("Status" IS NOT NULL AND "Status" <> '') AND ("OrderedAt" IS NULL)`,
-            literalSqlServer: `([Status] IS NOT NULL AND [Status] <> '') AND ([OrderedAt] IS NULL)`,
-            evalMatch: { Status: 'Open', OrderedAt: null },
-            evalMiss: { Status: '', OrderedAt: null },
-        },
-        {
-            name: 'empty group evaluates true and compiles to empty clause',
-            filter: { logic: 'and', filters: [] },
-            sqlServer: '',
-            postgres: '',
-            literalSqlServer: '',
-            evalMatch: { Status: 'Anything' },
-            evalMiss: { Status: 'Anything' },
-        },
-    ];
-
-    for (const tc of goldenCases) {
-        it(`preserves exact SQL, literal SQL, canonical key, and Evaluate semantics for: ${tc.name}`, () => {
-            const ss = CompositeFilterSQLCompiler.Compile(tc.filter, entity, {
-                platform: 'sqlserver',
-                allowSourcePrefix: true,
-            });
-            const pg = CompositeFilterSQLCompiler.Compile(tc.filter, entity, {
-                platform: 'postgresql',
-                allowSourcePrefix: true,
-            });
-            const lit = CompositeFilterSQLCompiler.CompileLiteral(tc.filter, entity, {
-                platform: 'sqlserver',
-                allowSourcePrefix: true,
-                coerceNullBooleanToFalse: true,
-            });
-
-            expect(ss.whereClause).toBe(tc.sqlServer);
-            expect(pg.whereClause).toBe(tc.postgres);
-            expect(lit).toBe(tc.literalSqlServer);
-
-            const cf = CompositeFilter.FromDescriptor(tc.filter);
-            expect(CanonicalCompositeFilterKey(tc.filter)).toBe(CanonicalCompositeFilterKey(cf));
-            expect(cf.Evaluate({ '': tc.evalMatch, Orders: tc.evalMatch })).toBe(true);
-            if (tc.filter.filters.length > 0) {
-                expect(cf.Evaluate({ '': tc.evalMiss, Orders: tc.evalMiss })).toBe(false);
-            }
-        });
+function normalizeDates(v: unknown): unknown {
+    if (v instanceof Date) {
+        return { __date__: Number.isNaN(v.getTime()) ? 'NaN' : v.toISOString() };
     }
-
-    it('preserves legacy degenerate empty FilterState normalization in CompositeFilter while keeping SQL compiler strict', () => {
-        for (const emptyShape of [{}, [], { logic: 'and' }, { logic: 'or' }, { filters: [] }] as unknown as FilterNode[]) {
-            expect(CompositeFilter.FromDescriptor(emptyShape).Evaluate({ '': { Status: 'Open' } })).toBe(true);
-            expect(() => CompositeFilterSQLCompiler.Compile(emptyShape, entity)).toThrow(/Invalid filter descriptor/i);
+    if (Array.isArray(v)) {
+        return v.map(normalizeDates);
+    }
+    if (v && typeof v === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+            out[k] = normalizeDates(val);
         }
+        return out;
+    }
+    return v;
+}
+
+function capture(fn: () => unknown): GoldenOutcome {
+    try {
+        return { ok: normalizeDates(fn()) };
+    } catch (err) {
+        return { err: String((err as Error)?.message ?? err) };
+    }
+}
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fixture: GoldenFixture = JSON.parse(
+    readFileSync(join(here, 'fixtures', 'compositeFilter.legacyGolden.json'), 'utf8'),
+);
+
+const evalRow = {
+    '': {
+        Status: 'Open',
+        Total: 150,
+        IsPriority: true,
+        OrderedAt: '2026-06-15T12:00:00.000Z',
+    },
+};
+
+describe('CompositeFilter legacy golden parity (recorded from BASE fcd9228612c)', () => {
+    const entity = buildOrdersEntity();
+
+    it('matches BASE verbatim across all 370 recorded legacy cases for Compile, CompileLiteral, Evaluate, CanonicalKey, and FromJSON/ToJSON', () => {
+        expect(fixture.meta.baseCommit).toBe('fcd9228612c13eba3897bc0ba6cade7003b67b4c');
+        expect(fixture.cases.length).toBeGreaterThanOrEqual(350);
+
+        const diffs: Array<{ id: string; op: string; expected: unknown; actual: unknown }> = [];
+
+        for (const c of fixture.cases) {
+            const filter = c.filter as CompositeFilterDescriptor;
+            for (const platform of ['sqlserver', 'postgresql'] as const) {
+                const opts = {
+                    platform,
+                    allowSourcePrefix: c.allowSourcePrefix,
+                    coerceNullBooleanToFalse: c.coerceNullBooleanToFalse,
+                };
+                const actualCompile = capture(() => CompositeFilterSQLCompiler.Compile(filter, entity, opts));
+                if (JSON.stringify(actualCompile) !== JSON.stringify(c.compile[platform])) {
+                    diffs.push({ id: c.id, op: `Compile:${platform}`, expected: c.compile[platform], actual: actualCompile });
+                }
+                const actualLiteral = capture(() => CompositeFilterSQLCompiler.CompileLiteral(filter, entity, opts));
+                if (JSON.stringify(actualLiteral) !== JSON.stringify(c.compileLiteral[platform])) {
+                    diffs.push({ id: c.id, op: `CompileLiteral:${platform}`, expected: c.compileLiteral[platform], actual: actualLiteral });
+                }
+            }
+
+            const actualEval = capture(() => CompositeFilter.FromDescriptor(filter).Evaluate(evalRow));
+            if (JSON.stringify(actualEval) !== JSON.stringify(c.evaluate)) {
+                diffs.push({ id: c.id, op: 'Evaluate', expected: c.evaluate, actual: actualEval });
+            }
+
+            const actualKey = capture(() => CanonicalCompositeFilterKey(filter));
+            if (JSON.stringify(actualKey) !== JSON.stringify(c.canonicalKey)) {
+                diffs.push({ id: c.id, op: 'CanonicalCompositeFilterKey', expected: c.canonicalKey, actual: actualKey });
+            }
+
+            const actualJson = capture(() => {
+                const parsed = CompositeFilter.FromJSON(JSON.stringify(c.filter));
+                return { isEmpty: parsed.IsEmpty, json: parsed.ToJSON() };
+            });
+            if (JSON.stringify(actualJson) !== JSON.stringify(c.fromJsonToJson)) {
+                diffs.push({ id: c.id, op: 'FromJSON/ToJSON', expected: c.fromJsonToJson, actual: actualJson });
+            }
+        }
+
+        expect(diffs).toEqual([]);
     });
 });

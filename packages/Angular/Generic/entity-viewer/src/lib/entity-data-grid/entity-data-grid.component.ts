@@ -2945,7 +2945,6 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
             EntityName: this._entityInfo.Name,
             MaxRows: 0, // Only get aggregates, no row data
             ExtraFilter: extraFilter,
-            Filter: this._params?.Filter,
             AlternateBaseView: alternateBaseView,
             Aggregates: aggregateExpressions,
           };

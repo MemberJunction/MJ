@@ -265,9 +265,9 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
         let parsed: FilterNode;
         try {
             parsed = JSON.parse(raw) as FilterNode;
-        } catch (e) {
-            const msg = e instanceof Error ? e.message : String(e);
-            result.Errors.push(new ValidationErrorInfo('FilterState', `Invalid FilterState JSON: ${msg}`, raw, ValidationErrorType.Failure));
+        } catch {
+            // P5: legacy views with non-JSON or malformed FilterState saved without error on BASE;
+            // only validate when FilterState parses to a runtime-compiled structured filter tree.
             return;
         }
         if (!RequiresRuntimeFilterCompilation(parsed)) {
@@ -284,11 +284,13 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
         }
         try {
             CompositeFilterSQLCompiler.Compile(parsed, entityInfo, {
-                user: this.ActiveUser,
+                user: this.ContextCurrentUser ?? this.ActiveUser,
                 entities,
                 allowSourcePrefix: true,
-                // List existence/entity validation runs again fail-closed on every RunView;
-                // save-time validation verifies node shape, single-PK constraint, and field/relationship metadata.
+                // S1: validation-only compile — SQL output is discarded and never executed.
+                // Per-hop CanRead is still enforced via `user` above; full RLS and list existence
+                // validation run fail-closed on every RunView.
+                allowUnsecuredValidationOnly: true,
                 validateListReference: () => undefined,
             });
         } catch (e) {

@@ -39,6 +39,8 @@ export interface IRelatedFilterReference {
     entityKeyField?: string;
     /** Foreign-key or soft-FK column on current entity (forward) */
     field?: string;
+    /** Polymorphic entity-ID column on `relatedEntity` (polymorphic) */
+    entityIdField?: string;
     /** Polymorphic record-ID column on `relatedEntity` declaring `EntityIDFieldName` */
     recordIdField?: string;
 }

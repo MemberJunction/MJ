@@ -213,6 +213,7 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
             platform: 'sqlserver',
             entities: fx.entities,
             outerRelation: { schemaName: '__mj', viewName: 'vwUsersActive' },
+            resolveEntityHopSecurity: () => ({}),
         });
         expect(sqlServer.whereClause).toContain('EXISTS (SELECT 1 FROM [__mj].[vwUserRoles] AS [_mj_r0] WHERE [_mj_r0].[UserID] = [__mj].[vwUsersActive].[ID]');
         expect(sqlServer.whereClause).toContain('EXISTS (SELECT 1 FROM [__mj].[vwRoles] AS [_mj_r1] WHERE [_mj_r1].[ID] = [_mj_r0].[RoleID] AND (([_mj_r1].[Name] = @f0)))');
@@ -222,6 +223,7 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
             platform: 'postgresql',
             entities: fx.entities,
             outerRelation: { schemaName: '__mj', viewName: 'vwUsersActive' },
+            resolveEntityHopSecurity: () => ({}),
         });
         expect(pg.whereClause).toContain('EXISTS (SELECT 1 FROM "__mj"."vwUserRoles" AS "_mj_r0" WHERE "_mj_r0"."UserID" = "__mj"."vwUsersActive"."ID"');
         expect(pg.whereClause).toContain('EXISTS (SELECT 1 FROM "__mj"."vwRoles" AS "_mj_r1" WHERE "_mj_r1"."ID" = "_mj_r0"."RoleID" AND (("_mj_r1"."Name" = @f0)))');
@@ -247,6 +249,7 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
         const compiled = CompositeFilterSQLCompiler.Compile(filter, fx.users, {
             platform: 'sqlserver',
             entities: fx.entities,
+            resolveEntityHopSecurity: () => ({}),
         });
         expect(compiled.whereClause).toContain('NOT EXISTS (SELECT 1 FROM [__mj].[vwUsers] AS [_mj_r0] WHERE [_mj_r0].[ID] = [__mj].[vwUsers].[ManagerID] AND (([_mj_r0].[IsActive] = @f0)))');
         expect(compiled.parameters).toEqual({ f0: false });
@@ -276,6 +279,7 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
         const ss = CompositeFilterSQLCompiler.Compile(filter, fx.users, {
             platform: 'sqlserver',
             entities: fx.entities,
+            resolveEntityHopSecurity: () => ({}),
         });
         expect(ss.whereClause).toContain('[_mj_r0].[EntityID] = @f0');
         expect(ss.whereClause).toContain('[_mj_r0].[RecordID] = CAST([__mj].[vwUsers].[ID] AS NVARCHAR(750))');
@@ -286,6 +290,7 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
         const pg = CompositeFilterSQLCompiler.Compile(filter, fx.users, {
             platform: 'postgresql',
             entities: fx.entities,
+            resolveEntityHopSecurity: () => ({}),
         });
         expect(pg.whereClause).toContain('"_mj_r0"."EntityID" = @f0');
         expect(pg.whereClause).toContain('LOWER("_mj_r0"."RecordID") = LOWER(CAST("__mj"."vwUsers"."ID" AS TEXT))');
@@ -318,12 +323,18 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
 
         // Depth 4 succeeds by default
         expect(() =>
-            CompositeFilterSQLCompiler.Compile(buildNested(4), fx.users, { entities: fx.entities }),
+            CompositeFilterSQLCompiler.Compile(buildNested(4), fx.users, {
+                entities: fx.entities,
+                resolveEntityHopSecurity: () => ({}),
+            }),
         ).not.toThrow();
 
         // Depth 5 fails by default
         expect(() =>
-            CompositeFilterSQLCompiler.Compile(buildNested(5), fx.users, { entities: fx.entities }),
+            CompositeFilterSQLCompiler.Compile(buildNested(5), fx.users, {
+                entities: fx.entities,
+                resolveEntityHopSecurity: () => ({}),
+            }),
         ).toThrow(/depth.*4/i);
 
         // Depth 5 succeeds when maxRelatedDepth is raised to 6
@@ -331,6 +342,7 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
             CompositeFilterSQLCompiler.Compile(buildNested(5), fx.users, {
                 entities: fx.entities,
                 maxRelatedDepth: 6,
+                resolveEntityHopSecurity: () => ({}),
             }),
         ).not.toThrow();
 
@@ -339,6 +351,7 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
             CompositeFilterSQLCompiler.Compile(buildNested(9), fx.users, {
                 entities: fx.entities,
                 maxRelatedDepth: 99,
+                resolveEntityHopSecurity: () => ({}),
             }),
         ).toThrow(/depth.*8/i);
     });
@@ -381,6 +394,7 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
             CompositeFilterSQLCompiler.Compile(flsViolation, fx.users, {
                 user,
                 entities: fx.entities,
+                resolveEntityHopSecurity: () => ({}),
             }),
         ).toThrow(FieldSecurityError);
 
@@ -388,6 +402,110 @@ describe('CompositeFilterSQLCompiler — RelatedFilterDescriptor (dual dialect)'
         expect(() =>
             CompositeFilterSQLCompiler.AssertFieldsAllowed(flsViolation, fx.users, user, false, fx.entities),
         ).toThrow(FieldSecurityError);
+
+        // P8: Verify legacy 3-argument AssertFieldsAllowed call works identically to BASE
+        expect(() =>
+            CompositeFilterSQLCompiler.AssertFieldsAllowed(
+                { logic: 'and', filters: [{ field: 'Name', operator: 'eq', value: 'UI' }] },
+                fx.roles,
+                user,
+            ),
+        ).not.toThrow();
+        expect(() =>
+            CompositeFilterSQLCompiler.AssertFieldsAllowed(
+                { logic: 'and', filters: [{ field: 'SecretNote', operator: 'eq', value: 'x' }] },
+                fx.roles,
+                user,
+            ),
+        ).toThrow(FieldSecurityError);
+
+        // S1: Compiling related or list hops without resolveEntityHopSecurity (and without allowUnsecuredValidationOnly)
+        // MUST fail closed so no caller can accidentally emit unprotected EXISTS SQL.
+        const simpleRelated: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [
+                {
+                    related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                    quantifier: 'any',
+                    where: { logic: 'and', filters: [] },
+                },
+            ],
+        };
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(simpleRelated, fx.users, { entities: fx.entities }),
+        ).toThrow(/resolveEntityHopSecurity/i);
+
+        // allowUnsecuredValidationOnly permits metadata/shape validation when explicitly opted in
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(simpleRelated, fx.users, {
+                entities: fx.entities,
+                allowUnsecuredValidationOnly: true,
+            }),
+        ).not.toThrow();
+
+        // S1: allowUnsecuredValidationOnly STILL enforces user CanRead when user is supplied
+        Object.defineProperty(fx.userRoles, 'GetUserPermisions', {
+            value: () => ({ CanRead: false }),
+            configurable: true,
+        });
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(simpleRelated, fx.users, {
+                user,
+                entities: fx.entities,
+                allowUnsecuredValidationOnly: true,
+            }),
+        ).toThrow(/Read permission/i);
+        // Restore default permission for subsequent assertions
+        Object.defineProperty(fx.userRoles, 'GetUserPermisions', {
+            value: () => ({ CanRead: true }),
+            configurable: true,
+        });
+
+        // S2: Reverse hop refuses non-declared entityKeyField values fail-closed
+        const badReverseKey: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [
+                {
+                    related: {
+                        kind: 'reverse',
+                        relatedEntity: 'MJ: User Roles',
+                        joinField: 'UserID',
+                        entityKeyField: 'Name',
+                    },
+                    quantifier: 'any',
+                    where: { logic: 'and', filters: [] },
+                },
+            ],
+        };
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(badReverseKey, fx.users, {
+                entities: fx.entities,
+                resolveEntityHopSecurity: () => ({}),
+            }),
+        ).toThrow(/does not match the declared parent key/i);
+
+        // S2: Reverse hop allows matching declared entityKeyField ('ID')
+        const okReverseKey: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [
+                {
+                    related: {
+                        kind: 'reverse',
+                        relatedEntity: 'MJ: User Roles',
+                        joinField: 'UserID',
+                        entityKeyField: 'ID',
+                    },
+                    quantifier: 'any',
+                    where: { logic: 'and', filters: [] },
+                },
+            ],
+        };
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(okReverseKey, fx.users, {
+                entities: fx.entities,
+                resolveEntityHopSecurity: () => ({}),
+            }),
+        ).not.toThrow();
 
         // Verify per-hop RLS injection + parameter rebinding with zero collision across two hops
         const multiHopOk: CompositeFilterDescriptor = {
@@ -463,10 +581,19 @@ describe('CompositeFilterSQLCompiler — ListFilterDescriptor & RelativeDateValu
             ),
         ).toThrow(ListFilterError);
 
+        // Missing resolveEntityHopSecurity fails closed on list nodes too (S1)
+        expect(() =>
+            CompositeFilterSQLCompiler.Compile(filter, fx.users, {
+                entities: fx.entities,
+                validateListReference: () => undefined,
+            }),
+        ).toThrow(/resolveEntityHopSecurity/i);
+
         const ss = CompositeFilterSQLCompiler.Compile(filter, fx.users, {
             platform: 'sqlserver',
             entities: fx.entities,
             validateListReference: () => undefined,
+            resolveEntityHopSecurity: () => ({}),
         });
         expect(ss.whereClause).toContain('EXISTS (SELECT 1 FROM [__mj].[vwListDetails] AS [_mj_l0] INNER JOIN [__mj].[vwLists] AS [_mj_lh0] ON [_mj_lh0].[ID] = [_mj_l0].[ListID]');
         expect(ss.whereClause).toContain('[_mj_lh0].[EntityID] = @f1');
@@ -482,6 +609,7 @@ describe('CompositeFilterSQLCompiler — ListFilterDescriptor & RelativeDateValu
             platform: 'postgresql',
             entities: fx.entities,
             validateListReference: () => undefined,
+            resolveEntityHopSecurity: () => ({}),
         });
         expect(pg.whereClause).toContain('EXISTS (SELECT 1 FROM "__mj"."vwListDetails" AS "_mj_l0" INNER JOIN "__mj"."vwLists" AS "_mj_lh0" ON "_mj_lh0"."ID" = "_mj_l0"."ListID"');
         expect(pg.whereClause).toContain(`LOWER('ID|' || CAST("__mj"."vwUsers"."ID" AS TEXT))`);
@@ -491,7 +619,7 @@ describe('CompositeFilterSQLCompiler — ListFilterDescriptor & RelativeDateValu
             CompositeFilterSQLCompiler.Compile(
                 { logic: 'and', filters: [{ list: { listId }, quantifier: 'any' }] },
                 fx.compositePkEntity,
-                { entities: fx.entities, validateListReference: () => undefined },
+                { entities: fx.entities, validateListReference: () => undefined, resolveEntityHopSecurity: () => ({}) },
             ),
         ).toThrow(/single-column primary key/i);
     });
@@ -565,8 +693,7 @@ describe('CompositeFilterSQLCompiler — ListFilterDescriptor & RelativeDateValu
         expect(() => CompositeFilterSQLCompiler.Compile([] as unknown as FilterNode, fx.users)).toThrow(/Invalid filter descriptor/i);
         expect(() => CompositeFilterSQLCompiler.Compile({ logic: 'and' } as unknown as FilterNode, fx.users)).toThrow(/Invalid filter descriptor/i);
         expect(() => CompositeFilterSQLCompiler.Compile({ filters: [] } as unknown as FilterNode, fx.users)).toThrow(/Invalid filter descriptor/i);
-        // Wrapped via CompositeFilter, normalized legacy empty shapes compile cleanly to empty WHERE clause,
-        // and `{ filters: [rule] }` compiles as AND instead of silently dropping rules.
+        // Wrapped via CompositeFilter, legacy empty/malformed shapes match BASE normalization (no rules -> empty WHERE)
         expect(CompositeFilterSQLCompiler.Compile(CompositeFilter.FromJSON('{}'), fx.users).whereClause).toBe('');
         expect(CompositeFilterSQLCompiler.Compile(CompositeFilter.FromJSON('[]'), fx.users).whereClause).toBe('');
         expect(CompositeFilterSQLCompiler.Compile(CompositeFilter.FromJSON('{"logic":"and"}'), fx.users).whereClause).toBe('');
@@ -576,11 +703,8 @@ describe('CompositeFilterSQLCompiler — ListFilterDescriptor & RelativeDateValu
                 CompositeFilter.FromJSON(JSON.stringify({ filters: [{ field: 'Name', operator: 'eq', value: 'Alice' }] })),
                 fx.users,
             ).whereClause,
-        ).toBe('([Name] = @f0)');
-        // Wrapped top-level unknown node via CompositeFilter also throws in SQL compiler (closes fail-open)
-        expect(() => CompositeFilterSQLCompiler.Compile(CompositeFilter.FromDescriptor(unknownTop), fx.users)).toThrow(
-            /Invalid filter (descriptor|entry)|Unsupported filter node/i,
-        );
+        ).toBe('');
+        expect(CompositeFilterSQLCompiler.Compile(CompositeFilter.FromDescriptor(unknownTop), fx.users).whereClause).toBe('');
     });
 
     it('builds typed related, list, and rolling-date filters via FilterOf<T>() and computes stable canonical keys', () => {

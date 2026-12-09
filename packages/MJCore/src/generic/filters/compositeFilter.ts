@@ -207,25 +207,8 @@ export class CompositeFilter {
         return { Text: this.SummaryText(options), HTML: this.SummaryHTML(options) };
     }
 
-    /**
-     * Normalizes an input payload into a {@link CompositeFilterDescriptor}.
-     *
-     * Legacy empty/partial shapes that may exist in stored `UserView.FilterState` rows are
-     * normalized explicitly:
-     * - `null`, `undefined`, `{}`, `[]` -> empty AND group
-     * - `{ logic: 'and' | 'or' }` (with missing/nullish `filters` and no unknown keys) -> empty group with that logic
-     * - `{ filters: [...] }` (with missing/nullish `logic` and no unknown keys) -> AND group over those filters
-     *
-     * Any other non-empty object or non-empty bare array is preserved as an unrecognized node
-     * so both `Evaluate()` and `CompositeFilterSQLCompiler` fail closed instead of silently
-     * returning all rows.
-     */
     private static normalize(source?: FilterNode | null): CompositeFilterDescriptor {
         if (source == null) return { logic: 'and', filters: [] };
-        if (Array.isArray(source)) {
-            if (source.length === 0) return { logic: 'and', filters: [] };
-            return { logic: 'and', filters: [source as unknown as FilterNode] };
-        }
         if (IsCompositeFilter(source)) {
             return {
                 logic: source.logic ?? 'and',
@@ -235,58 +218,17 @@ export class CompositeFilter {
         if (IsSimpleFilter(source) || IsRelatedFilter(source) || IsListFilter(source)) {
             return { logic: 'and', filters: [source] };
         }
-        if (typeof source === 'object') {
-            const record = source as Record<string, unknown>;
-            const keys = Object.keys(record);
-            if (keys.length === 0) {
-                return { logic: 'and', filters: [] };
-            }
-            const allowedGroupKeys = keys.every(k => k === 'logic' || k === 'filters');
-            if (allowedGroupKeys) {
-                const rawLogic = record['logic'];
-                const rawFilters = record['filters'];
-                const validOrMissingLogic = rawLogic == null || rawLogic === 'and' || rawLogic === 'or';
-                const validOrMissingFilters = rawFilters == null || Array.isArray(rawFilters);
-                if (validOrMissingLogic && validOrMissingFilters) {
-                    return {
-                        logic: (rawLogic === 'or' ? 'or' : 'and'),
-                        filters: Array.isArray(rawFilters) ? [...(rawFilters as FilterNode[])] : [],
-                    };
-                }
-            }
-            // Preserve unrecognized non-empty node objects so Evaluate() and SQL compilation
-            // fail closed rather than silently treating them as an always-true empty filter.
-            return { logic: 'and', filters: [source as FilterNode] };
-        }
         return { logic: 'and', filters: [] };
     }
 
     /**
      * Returns `true` if `node` (or any descendant) requires runtime compilation (related hops,
-     * list membership, or rolling dates) OR contains an unrecognized node / unsupported plain
-     * object value that single-record cache maintenance cannot safely evaluate in place.
+     * list membership, or rolling dates) so single-record cache/engine maintenance bypasses
+     * root-only in-memory updates.
      */
     public static HasUnsupportedInMemoryFeatures(node: FilterNode | null | undefined): boolean {
         if (node == null) return false;
-        if (RequiresRuntimeFilterCompilation(node)) {
-            return true;
-        }
-        if (IsCompositeFilter(node)) {
-            return (node.filters ?? []).some((child) => CompositeFilter.HasUnsupportedInMemoryFeatures(child));
-        }
-        if (!IsSimpleFilter(node)) {
-            return true;
-        }
-        return CompositeFilter.hasUnsupportedObjectValue(node.value);
-    }
-
-    private static hasUnsupportedObjectValue(value: unknown): boolean {
-        if (value == null) return false;
-        if (value instanceof Date) return false;
-        if (Array.isArray(value)) {
-            return value.some((item) => CompositeFilter.hasUnsupportedObjectValue(item));
-        }
-        return typeof value === 'object';
+        return RequiresRuntimeFilterCompilation(node);
     }
 
     private static evaluateNode(
@@ -309,12 +251,7 @@ export class CompositeFilter {
         if (IsListFilter(filter)) {
             return CompositeFilter.evaluateListNode(filter, context, options);
         }
-        if (!IsSimpleFilter(filter)) {
-            throw new Error(
-                'Unsupported filter node in CompositeFilter.Evaluate(): expected a composite group, simple rule, related node, or list node.',
-            );
-        }
-        return CompositeFilter.evaluateRule(filter, context, options);
+        return CompositeFilter.evaluateRule(filter as FilterDescriptor, context, options);
     }
 
     private static evaluateRelatedNode(
@@ -416,7 +353,7 @@ export class CompositeFilter {
         return null;
     }
 
-    private static resolveRuleValue(value: unknown, field: string, now: Date): unknown {
+    private static resolveRuleValue(value: unknown, now: Date): unknown {
         if (value == null || value instanceof Date) {
             return value;
         }
@@ -424,12 +361,7 @@ export class CompositeFilter {
             return ResolveRelativeDateValue(value, now);
         }
         if (Array.isArray(value)) {
-            return value.map((item) => CompositeFilter.resolveRuleValue(item, field, now));
-        }
-        if (typeof value === 'object') {
-            throw new Error(
-                `Unsupported object filter value on field '${field}' in CompositeFilter.Evaluate().`,
-            );
+            return value.map((item) => CompositeFilter.resolveRuleValue(item, now));
         }
         return value;
     }
@@ -440,7 +372,7 @@ export class CompositeFilter {
         options: ResolvedEvalOptions,
     ): boolean {
         if (!rule?.field) return true;
-        const expected = CompositeFilter.resolveRuleValue(rule.value, rule.field, options.now);
+        const expected = CompositeFilter.resolveRuleValue(rule.value, options.now);
         const actual = CompositeFilter.readValue(context, rule.field);
         return CompositeFilter.compare(actual, rule.operator, expected);
     }

@@ -6,11 +6,18 @@ import {
     UserInfo,
     type CompositeFilterDescriptor,
 } from '@memberjunction/core';
+import { ViewInfo } from '@memberjunction/core-entities';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
 
 class TestStructuredFilterProvider extends GenericDatabaseProvider {
     public override get PlatformKey(): 'sqlserver' | 'postgresql' {
         return 'sqlserver';
+    }
+    public override QuoteIdentifier(name: string): string {
+        return `[${name}]`;
+    }
+    public override QuoteSchemaAndView(schemaName: string, viewName: string): string {
+        return `[${schemaName}].[${viewName}]`;
     }
     public async ExecuteSQL<T>(): Promise<T[]> {
         return [];
@@ -170,5 +177,94 @@ describe('GenericDatabaseProvider — structured filter runtime security & list 
         await expect(provider.exposeRenderViewWhereClause(mockView, readerUser)).rejects.toThrow(
             /cannot be rendered without a parameter bag/i,
         );
+    });
+
+    it('uses a per-call cryptographic nonce for runtimeFragments placeholders so forged literals cannot be substituted (P10) and preserves BASE empty-inner WhereClause (P2)', async () => {
+        const provider = new TestStructuredFilterProvider();
+        const usersEntity = makeEntity('10000000-0000-0000-0000-000000000001', 'MJ: Users', true);
+        const createdAt = new EntityFieldInfo({
+            ID: 'u-created',
+            Name: '__mj_CreatedAt',
+            Sequence: 2,
+            Type: 'datetimeoffset',
+            AllowsNull: false,
+        });
+        Object.defineProperty(createdAt, 'TSType', { value: 'Date', configurable: true });
+        Object.defineProperty(usersEntity, '_fields', { value: [usersEntity.Fields[0], createdAt], writable: true, configurable: true });
+
+        const innerRuntimeView = {
+            ID: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+            Name: 'Inner Runtime View',
+            EntityID: usersEntity.ID,
+            ViewEntityInfo: usersEntity,
+            CustomWhereClause: false,
+            SmartFilterEnabled: false,
+            WhereClause: '1 = 0',
+            FilterState: JSON.stringify({
+                logic: 'and',
+                filters: [{ field: '__mj_CreatedAt', operator: 'gte', value: { relative: 'last', amount: 7, unit: 'days' } }],
+            }),
+        } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+
+        const innerLegacyEmptyView = {
+            ID: 'cccccccc-dddd-eeee-ffff-000000000000',
+            Name: 'Inner Legacy Empty View',
+            EntityID: usersEntity.ID,
+            ViewEntityInfo: usersEntity,
+            CustomWhereClause: false,
+            SmartFilterEnabled: false,
+            WhereClause: '',
+            FilterState: null,
+        } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+
+        const outerView = {
+            ID: 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff',
+            Name: 'Outer View With Forged Literal',
+            EntityID: usersEntity.ID,
+            ViewEntityInfo: usersEntity,
+            CustomWhereClause: false,
+            SmartFilterEnabled: false,
+            WhereClause: `(Name <> '__MJ_RUNTIME_USERVIEW_FRAGMENT_0__') AND (ID IN ({%UserView "${innerRuntimeView.ID}"%}))`,
+            FilterState: null,
+        } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+
+        const outerLegacyView = {
+            ID: 'dddddddd-eeee-ffff-0000-111111111111',
+            Name: 'Outer Legacy View',
+            EntityID: usersEntity.ID,
+            ViewEntityInfo: usersEntity,
+            CustomWhereClause: false,
+            SmartFilterEnabled: false,
+            WhereClause: `ID IN ({%UserView "${innerLegacyEmptyView.ID}"%})`,
+            FilterState: null,
+        } as unknown as Parameters<GenericDatabaseProvider['RenderViewWhereClause']>[0];
+
+        vi.spyOn(ViewInfo, 'GetViewEntity').mockImplementation(async (id: string) => {
+            if (id === innerRuntimeView.ID) return innerRuntimeView as never;
+            if (id === innerLegacyEmptyView.ID) return innerLegacyEmptyView as never;
+            return null;
+        });
+
+        const params1: unknown[] = [];
+        const frags1 = new Map<string, string>();
+        const rendered1 = await provider.RenderViewWhereClause(outerView, readerUser, [], params1 as never, undefined, frags1);
+
+        const params2: unknown[] = [];
+        const frags2 = new Map<string, string>();
+        const rendered2 = await provider.RenderViewWhereClause(outerView, readerUser, [], params2 as never, undefined, frags2);
+
+        expect(frags1.size).toBe(1);
+        expect(frags2.size).toBe(1);
+        const [ph1] = [...frags1.keys()];
+        const [ph2] = [...frags2.keys()];
+        // P10: Per-call cryptographic nonce differs across invocations and never collides with static forged literals
+        expect(ph1).not.toBe(ph2);
+        expect(ph1).toMatch(/^SELECT '__MJ_RV_[0-9a-f]{32}_0__'$/);
+        expect(rendered1).toContain(`Name <> '__MJ_RUNTIME_USERVIEW_FRAGMENT_0__'`);
+        expect(rendered1).toContain(ph1);
+
+        // P2: Legacy non-runtime inner view with empty WhereClause emits exact BASE `WHERE ()` text
+        const renderedLegacy = await provider.RenderViewWhereClause(outerLegacyView, readerUser, []);
+        expect(renderedLegacy).toBe('ID IN (SELECT [ID] FROM [__mj].[vwMJUsers] WHERE ())');
     });
 });

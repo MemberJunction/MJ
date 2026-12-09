@@ -2811,8 +2811,14 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             | null
             | undefined;
         if (view && !view.CustomWhereClause && !view.SmartFilterEnabled && typeof view.FilterState === 'string' && view.FilterState.trim().length > 0) {
+            // P7 fast-path: skip JSON.parse on the hot cache-eligibility path for all legacy FilterStates
+            // that do not contain any runtime-compiled token ('"related"', '"list"', '"relative"').
+            const raw = view.FilterState;
+            if (!raw.includes('"related"') && !raw.includes('"list"') && !raw.includes('"relative"')) {
+                return false;
+            }
             try {
-                const parsed = JSON.parse(view.FilterState) as FilterNode;
+                const parsed = JSON.parse(raw) as FilterNode;
                 if (RequiresRuntimeFilterCompilation(parsed)) {
                     return true;
                 }

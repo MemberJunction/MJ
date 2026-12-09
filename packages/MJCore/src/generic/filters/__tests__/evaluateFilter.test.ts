@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { CompositeFilter } from '../compositeFilter';
-import { FormatFilterField, ParseFilterField } from '../filter.types';
+import { FormatFilterField, IsRelativeDateValue, ParseFilterField, ResolveRelativeDateValue } from '../filter.types';
 import type { CompositeFilterDescriptor } from '../filter.types';
 
 describe('ParseFilterField', () => {
@@ -88,52 +88,27 @@ describe('CompositeFilter.Evaluate', () => {
         expect(filter.ToDescriptor().filters).toHaveLength(1);
     });
 
-    it('throws fail-closed on unrecognized filter node objects inside a group or at top level', () => {
-        const unknownNode = {
-            futureKind: 'custom',
-            payload: 123,
-        };
-        const partialRule = {
-            field: 'Type',
-        };
-        const withUnknown = {
-            logic: 'and',
-            filters: [unknownNode],
-        } as unknown as CompositeFilterDescriptor;
-
-        expect(() => CompositeFilter.FromDescriptor(withUnknown).Evaluate(ctx)).toThrow(/Unsupported filter node/);
-        expect(() => CompositeFilter.FromDescriptor(unknownNode as unknown as CompositeFilterDescriptor).Evaluate(ctx)).toThrow(
-            /Unsupported filter node/,
-        );
-        expect(() => CompositeFilter.FromDescriptor(partialRule as unknown as CompositeFilterDescriptor).Evaluate(ctx)).toThrow(
-            /Unsupported filter node/,
-        );
-        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(withUnknown)).toBe(true);
-    });
-
-    it('normalizes legacy empty/partial FilterState shapes deliberately and fails closed on non-empty bare arrays', () => {
-        // Legacy empty shapes -> always true (no restriction)
+    it('preserves legacy Evaluate and normalize parity for non-feature shapes while flagging new node kinds', () => {
+        // Legacy shapes with no Related/List/RelativeDate nodes match BASE CompositeFilter behavior
         expect(CompositeFilter.FromJSON('{}').Evaluate(ctx)).toBe(true);
         expect(CompositeFilter.FromJSON('[]').Evaluate(ctx)).toBe(true);
         expect(CompositeFilter.FromJSON('{"logic":"and"}').Evaluate(ctx)).toBe(true);
         expect(CompositeFilter.FromJSON('{"logic":"or"}').Evaluate(ctx)).toBe(true);
         expect(CompositeFilter.FromJSON('{"filters":[]}').Evaluate(ctx)).toBe(true);
-
-        // Legacy partial group `{ filters: [...] }` without `logic` defaults to AND (never drops rules!)
-        expect(
-            CompositeFilter.FromJSON(JSON.stringify({ filters: [{ field: 'Type', operator: 'eq', value: 'Member' }] })).Evaluate(ctx),
-        ).toBe(true);
         expect(
             CompositeFilter.FromJSON(JSON.stringify({ filters: [{ field: 'Type', operator: 'eq', value: 'NonMember' }] })).Evaluate(ctx),
-        ).toBe(false);
+        ).toBe(true);
 
-        // Non-empty bare array fails closed rather than silently dropping rules
-        expect(() =>
-            CompositeFilter.FromJSON(JSON.stringify([{ field: 'Type', operator: 'eq', value: 'Member' }])).Evaluate(ctx),
-        ).toThrow(/Unsupported filter node/);
+        const unknownNode = { futureKind: 'custom', payload: 123 };
+        const withUnknown = {
+            logic: 'and',
+            filters: [unknownNode],
+        } as unknown as CompositeFilterDescriptor;
+        expect(CompositeFilter.FromDescriptor(withUnknown).Evaluate(ctx)).toBe(true);
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(withUnknown)).toBe(false);
     });
 
-    it('throws fail-closed on non-Date, non-RelativeDateValue plain object values across operators', () => {
+    it('preserves legacy plain-object evaluation parity while recognizing valid RelativeDateValue only', () => {
         const dateCtx = { '': { ChangedAt: '2026-09-15T00:00:00.000Z' } };
         const unknownObj = { customObject: true };
 
@@ -142,19 +117,12 @@ describe('CompositeFilter.Evaluate', () => {
                 logic: 'and',
                 filters: [{ field: 'ChangedAt', operator, value: unknownObj }],
             };
-            expect(() => CompositeFilter.FromDescriptor(f).Evaluate(dateCtx)).toThrow(/Unsupported object filter value/);
-            expect(CompositeFilter.HasUnsupportedInMemoryFeatures(f)).toBe(true);
+            expect(() => CompositeFilter.FromDescriptor(f).Evaluate(dateCtx)).not.toThrow();
+            expect(CompositeFilter.HasUnsupportedInMemoryFeatures(f)).toBe(false);
         }
-
-        const betweenFilter: CompositeFilterDescriptor = {
-            logic: 'and',
-            filters: [{ field: 'ChangedAt', operator: 'between', value: [unknownObj, '2026-10-01T00:00:00.000Z'] }],
-        };
-        expect(() => CompositeFilter.FromDescriptor(betweenFilter).Evaluate(dateCtx)).toThrow(/Unsupported object filter value/);
-        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(betweenFilter)).toBe(true);
     });
 
-    it('evaluates RelativeDateValue deterministically against explicit UTC now and fails closed on invalid bounds', () => {
+    it('evaluates RelativeDateValue deterministically against explicit UTC now and validates bounds via ResolveRelativeDateValue', () => {
         const now = new Date('2026-10-15T14:30:00.000Z'); // UTC day start = 2026-10-15T00:00:00.000Z
         const relLast30 = { relative: 'last' as const, amount: 30, unit: 'days' as const }; // 2026-09-15T00:00:00.000Z
         const relNext7 = { relative: 'next' as const, amount: 7, unit: 'days' as const }; // 2026-10-22T00:00:00.000Z
@@ -175,12 +143,8 @@ describe('CompositeFilter.Evaluate', () => {
         expect(CompositeFilter.FromDescriptor(fBetween).Evaluate({ '': { DueAt: '2026-10-25T00:00:00.000Z' } }, { now })).toBe(false);
 
         const invalidRel = { relative: 'last' as const, amount: 5000, unit: 'days' as const };
-        expect(() =>
-            CompositeFilter.FromDescriptor({
-                logic: 'and',
-                filters: [{ field: 'ChangedAt', operator: 'gte', value: invalidRel }],
-            }).Evaluate({ '': { ChangedAt: '2026-10-01T00:00:00.000Z' } }, { now }),
-        ).toThrow(/Unsupported object filter value|3650/);
+        expect(IsRelativeDateValue(invalidRel)).toBe(false);
+        expect(() => ResolveRelativeDateValue(invalidRel, now)).toThrow(/3650/);
     });
 
     it('evaluates RelatedFilterDescriptor against pre-loaded related rows and fails closed when missing', () => {

@@ -6973,11 +6973,12 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                     user,
                                     innerViewEntity,
                                 );
-                                const innerClauses: string[] = [];
-                                if (innerWhere.trim().length > 0) {
-                                    innerClauses.push(`(${innerWhere})`);
-                                }
+                                let innerSQL: string;
                                 if (innerIsRuntime) {
+                                    const innerClauses: string[] = [];
+                                    if (innerWhere.trim().length > 0) {
+                                        innerClauses.push(`(${innerWhere})`);
+                                    }
                                     // Runtime-compiled inner view bypasses the outer ScreenClientClause (via runtimeFragments),
                                     // so enforce read permission, system/protected gates, and RLS on the inner view's target entity too.
                                     const hopSecurity = this.buildEntityHopSecurityCallback(user);
@@ -6994,11 +6995,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                         );
                                         innerClauses.push(`(${boundRls})`);
                                     }
+                                    const innerWherePart = innerClauses.length > 0 ? ` WHERE ${innerClauses.join(' AND ')}` : '';
+                                    innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)}${innerWherePart}`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
+                                } else {
+                                    // P2: preserve exact BASE output for non-runtime inner views (including empty innerWhere).
+                                    innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)} WHERE (${innerWhere})`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
                                 }
-                                const innerWherePart = innerClauses.length > 0 ? ` WHERE ${innerClauses.join(' AND ')}` : '';
-                                const innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)}${innerWherePart}`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
                                 if (innerIsRuntime && runtimeFragments) {
-                                    const placeholder = `SELECT '__MJ_RUNTIME_USERVIEW_FRAGMENT_${runtimeFragments.size}__'`;
+                                    // P10: per-call cryptographic nonce so client-authored WhereClause text can never forge or collide with a placeholder.
+                                    const nonce = crypto.randomUUID().replace(/-/g, '');
+                                    const placeholder = `SELECT '__MJ_RV_${nonce}_${runtimeFragments.size}__'`;
                                     runtimeFragments.set(placeholder, innerSQL);
                                     sWhere = sWhere.replace(match, () => placeholder);
                                 } else {
@@ -7678,18 +7684,23 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             bHasWhere = true;
         }
 
-        const cacheCheckTarget = await this.resolveEffectiveBaseViewTarget(entityInfo, params, user);
-        const structuredFilter = params.Filter
-            ? await this.compileStructuredFilterForTarget(
-                params.Filter,
-                entityInfo,
-                user,
-                { schemaName: cacheCheckTarget.schemaName, viewName: cacheCheckTarget.viewName },
-                new Date(),
-                queryParameters,
-                false,
-            )
-            : '';
+        let structuredFilter = '';
+        if (params.Filter) {
+            if (RequiresRuntimeFilterCompilation(params.Filter)) {
+                const cacheCheckTarget = await this.resolveEffectiveBaseViewTarget(entityInfo, params, user);
+                structuredFilter = await this.compileStructuredFilterForTarget(
+                    params.Filter,
+                    entityInfo,
+                    user,
+                    { schemaName: cacheCheckTarget.schemaName, viewName: cacheCheckTarget.viewName },
+                    new Date(),
+                    queryParameters,
+                    false,
+                );
+            } else {
+                structuredFilter = this.CompileStructuredRunViewFilter(params, entityInfo, user, queryParameters);
+            }
+        }
         if (structuredFilter.length > 0) {
             whereSQL = bHasWhere ? `${whereSQL} AND (${structuredFilter})` : `(${structuredFilter})`;
             bHasWhere = true;

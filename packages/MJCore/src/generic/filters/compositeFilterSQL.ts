@@ -119,6 +119,15 @@ export interface CompositeFilterSQLCompileOptions {
         rootEntity: EntityInfo;
         user?: UserInfo;
     }) => void;
+    /**
+     * Validation-only opt-out for metadata/shape checks (e.g., `MJ: User Views` save-time
+     * validation) where no SQL is ever executed. When `false` (default), compiling any
+     * {@link RelatedFilterDescriptor} without {@link resolveEntityHopSecurity} throws fail-closed
+     * so cross-entity SQL can never run without per-hop Read permission, system-entity gates, and
+     * row-level security. Output produced with `allowUnsecuredValidationOnly: true` MUST NEVER be
+     * executed against a database.
+     */
+    allowUnsecuredValidationOnly?: boolean;
 }
 
 /**
@@ -219,6 +228,7 @@ export class CompositeFilterSQLCompiler {
             nextListAliasIndex: 0,
             resolveEntityHopSecurity: options?.resolveEntityHopSecurity,
             validateListReference: options?.validateListReference,
+            allowUnsecuredValidationOnly: options?.allowUnsecuredValidationOnly ?? false,
         };
 
         const descriptor = CompositeFilterSQLCompiler.unwrapDescriptor(filter);
@@ -703,7 +713,28 @@ export class CompositeFilterSQLCompiler {
                 );
             }
 
-            let parentKeyName = ref.entityKeyField?.trim() || matchingRel?.EntityKeyField?.trim() || '';
+            // S2: constrain optional ref.entityKeyField to declared parent keys only (relationship's
+            // EntityKeyField, FK's RelatedEntityFieldName, or the single-column PK when no custom key is declared).
+            const allowedParentKeys = new Set<string>();
+            if (matchingRel?.EntityKeyField?.trim()) {
+                allowedParentKeys.add(matchingRel.EntityKeyField.trim().toLowerCase());
+            }
+            if (isDirectFk && targetJoinField.RelatedEntityFieldName?.trim()) {
+                allowedParentKeys.add(targetJoinField.RelatedEntityFieldName.trim().toLowerCase());
+            }
+            if (allowedParentKeys.size === 0 && currentEntity.PrimaryKeys?.length === 1) {
+                allowedParentKeys.add(currentEntity.FirstPrimaryKey.Name.trim().toLowerCase()); // first-pk-ok: single-column PK verified above
+            }
+
+            let parentKeyName = ref.entityKeyField?.trim() || matchingRel?.EntityKeyField?.trim() || (isDirectFk ? targetJoinField.RelatedEntityFieldName?.trim() : '') || '';
+            if (ref.entityKeyField?.trim()) {
+                const requestedKey = ref.entityKeyField.trim().toLowerCase();
+                if (!allowedParentKeys.has(requestedKey)) {
+                    throw new Error(
+                        `Reverse relationship entityKeyField '${ref.entityKeyField}' does not match the declared parent key for '${currentEntity.Name}' -> '${targetEntity.Name}.${targetJoinField.Name}'.`,
+                    );
+                }
+            }
             if (!parentKeyName) {
                 if (!currentEntity.PrimaryKeys || currentEntity.PrimaryKeys.length !== 1) {
                     throw new Error(
@@ -844,6 +875,11 @@ export class CompositeFilterSQLCompiler {
             }
         }
         if (!state.resolveEntityHopSecurity) {
+            if (!state.allowUnsecuredValidationOnly) {
+                throw new Error(
+                    `Related filter on '${targetEntity.Name}' requires a server-side resolveEntityHopSecurity callback to enforce per-hop Read permission, protected-entity gates, and row-level security.`,
+                );
+            }
             return { rlsWhereClause: '' };
         }
         const sec = state.resolveEntityHopSecurity({
@@ -1053,8 +1089,8 @@ export class CompositeFilterSQLCompiler {
         if (rawValue == null) {
             throw new Error(`Filter operator '${kind}' requires a non-null string value.`);
         }
-        if (IsRelativeDateValue(rawValue) || (typeof rawValue === 'object' && !(rawValue instanceof Date))) {
-            throw new Error(`Filter operator '${kind}' requires a scalar string value.`);
+        if (IsRelativeDateValue(rawValue)) {
+            throw new Error(`RelativeDateValue is not supported with '${kind}' operator.`);
         }
         const escaped = state.dialect.EscapeLikePattern(String(rawValue));
         const pattern =
@@ -1147,9 +1183,6 @@ export class CompositeFilterSQLCompiler {
                     }
                     return rawValue.toISOString();
                 }
-                if (typeof rawValue === 'object') {
-                    throw new Error(`Invalid object filter value for field '${fieldInfo.Name}'.`);
-                }
                 return String(rawValue);
             }
         }
@@ -1228,6 +1261,7 @@ interface CompileState {
     nextListAliasIndex: number;
     resolveEntityHopSecurity?: CompositeFilterSQLCompileOptions['resolveEntityHopSecurity'];
     validateListReference?: CompositeFilterSQLCompileOptions['validateListReference'];
+    allowUnsecuredValidationOnly?: boolean;
 }
 
 /**

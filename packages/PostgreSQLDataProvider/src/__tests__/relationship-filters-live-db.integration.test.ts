@@ -8,6 +8,7 @@
  * DB_USERNAME / DB_PASSWORD).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     CompositeFilter,
     RelatedFilterContextKey,
@@ -457,5 +458,127 @@ describeIfLiveDB('Relationship-aware structured filters, rolling dates & list me
         );
         expect(outerRes.Success).toBe(true);
         expect(outerRes.Results.map((r) => r.ID.toLowerCase())).toEqual([userAId.toLowerCase()]);
+    });
+
+    it('enforces non-Owner per-hop security on PostgreSQL (inner CanRead refusal + parameterized inner RLS)', async () => {
+        const usersEntity = provider.EntityByName('MJ: Users')!;
+        const rolesEntity = provider.EntityByName('MJ: Roles')!;
+        const userRolesEntity = provider.EntityByName('MJ: User Roles')!;
+
+        const restrictedUser = new UserInfo(null, {
+            ID: userCId,
+            Name: `${runTag}_user_C`,
+            Email: `${runTag}_C@example.test`,
+            Type: 'User',
+            IsActive: true,
+            UserRoles: [],
+        });
+
+        const origUsersPerm = usersEntity.GetUserPermisions.bind(usersEntity);
+        const origUserRolesPerm = userRolesEntity.GetUserPermisions.bind(userRolesEntity);
+        const origRolesPerm = rolesEntity.GetUserPermisions.bind(rolesEntity);
+        const origRolesRls = rolesEntity.GetEffectiveRowFilterWhereClause.bind(rolesEntity);
+
+        const rv = new RunView(provider);
+        try {
+            Object.defineProperty(usersEntity, 'GetUserPermisions', {
+                value: (u: UserInfo) => (UUIDsEqual(u.ID, restrictedUser.ID) ? { CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false } : origUsersPerm(u)),
+                configurable: true,
+            });
+            Object.defineProperty(userRolesEntity, 'GetUserPermisions', {
+                value: (u: UserInfo) => (UUIDsEqual(u.ID, restrictedUser.ID) ? { CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false } : origUserRolesPerm(u)),
+                configurable: true,
+            });
+            Object.defineProperty(rolesEntity, 'GetUserPermisions', {
+                value: (u: UserInfo) => (UUIDsEqual(u.ID, restrictedUser.ID) ? { CanRead: false, CanCreate: false, CanUpdate: false, CanDelete: false } : origRolesPerm(u)),
+                configurable: true,
+            });
+
+            // 1. Inner-hop CanRead denied on MJ: Roles -> refused even though outer MJ: Users is readable
+            const deniedInner = await rv.RunView(
+                {
+                    EntityName: 'MJ: Users',
+                    Filter: {
+                        logic: 'and',
+                        filters: [
+                            { field: 'Name', operator: 'startswith', value: `${runTag}_user_` },
+                            {
+                                related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                                quantifier: 'any',
+                                where: {
+                                    logic: 'and',
+                                    filters: [
+                                        {
+                                            related: { kind: 'forward', field: 'RoleID', relatedEntity: 'MJ: Roles' },
+                                            quantifier: 'any',
+                                            where: {
+                                                logic: 'and',
+                                                filters: [{ field: 'Name', operator: 'eq', value: `${runTag}_role_Alpha` }],
+                                            },
+                                        },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                },
+                restrictedUser,
+            );
+            expect(deniedInner.Success).toBe(false);
+            expect(deniedInner.ErrorMessage).toMatch(/does not have Read permission.*MJ: Roles/i);
+
+            // 2. Inner-hop Read granted WITH parameterized RLS on MJ: Roles restricting to roleBeta only ->
+            // exercises binder -> @_hoprls_0 -> @_cf_N -> $N rebinding live on PostgreSQL 17!
+            Object.defineProperty(rolesEntity, 'GetUserPermisions', {
+                value: (u: UserInfo) => (UUIDsEqual(u.ID, restrictedUser.ID) ? { CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false } : origRolesPerm(u)),
+                configurable: true,
+            });
+            Object.defineProperty(rolesEntity, 'GetEffectiveRowFilterWhereClause', {
+                value: (u: UserInfo, _type: unknown, _prefix: unknown, binder?: { Bind?: (t: string, v: string) => string }, ...rest: unknown[]) => {
+                    if (UUIDsEqual(u.ID, restrictedUser.ID)) {
+                        const placeholder = binder?.Bind ? binder.Bind('RoleID', roleBetaId) : `'${roleBetaId}'`;
+                        return `"ID" = ${placeholder}`;
+                    }
+                    return (origRolesRls as (...a: unknown[]) => string)(u, _type, _prefix, binder, ...rest);
+                },
+                configurable: true,
+            });
+
+            const rlsScoped = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Users',
+                    Filter: {
+                        logic: 'and',
+                        filters: [
+                            { field: 'Name', operator: 'startswith', value: `${runTag}_user_` },
+                            {
+                                related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                                quantifier: 'any',
+                                where: {
+                                    logic: 'and',
+                                    filters: [
+                                        {
+                                            related: { kind: 'forward', field: 'RoleID', relatedEntity: 'MJ: Roles' },
+                                            quantifier: 'any',
+                                            where: { logic: 'and', filters: [] },
+                                        },
+                                    ],
+                                },
+                            },
+                        ],
+                    },
+                    Fields: ['ID', 'Name'],
+                },
+                restrictedUser,
+            );
+            expect(rlsScoped.Success).toBe(true);
+            // userB only has roleAlpha (hidden by PG parameterized RLS on Roles); ONLY userA has roleBeta!
+            expect(rlsScoped.Results.map((r) => r.ID.toLowerCase())).toEqual([userAId.toLowerCase()]);
+        } finally {
+            Object.defineProperty(usersEntity, 'GetUserPermisions', { value: origUsersPerm, configurable: true });
+            Object.defineProperty(userRolesEntity, 'GetUserPermisions', { value: origUserRolesPerm, configurable: true });
+            Object.defineProperty(rolesEntity, 'GetUserPermisions', { value: origRolesPerm, configurable: true });
+            Object.defineProperty(rolesEntity, 'GetEffectiveRowFilterWhereClause', { value: origRolesRls, configurable: true });
+        }
     });
 });
