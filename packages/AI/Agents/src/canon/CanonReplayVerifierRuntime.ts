@@ -119,13 +119,79 @@ function didAttemptConsumePaidCall<T>(attempt: AIPromptRunResult<T>): boolean {
     return (Number.isFinite(tokens) && tokens > 0) || (Number.isFinite(cost) && cost > 0);
 }
 
+function resolveVendorIdByName(vendorName: string | null | undefined): string | undefined {
+    const normalized = normalizeVendor(vendorName);
+    if (!normalized) return undefined;
+    for (const v of AIEngine.Instance.Vendors ?? []) {
+        if (v.ID && v.Name && normalizeVendor(v.Name) === normalized) {
+            return v.ID;
+        }
+    }
+    return undefined;
+}
+
+interface CandidateModelSelection {
+    readonly ModelID: string;
+    readonly VendorID?: string;
+    readonly VendorName: string;
+}
+
+function candidateSelectionKey(modelId: string, vendorId?: string): string {
+    return `${modelId.trim().toLowerCase()}::${(vendorId ?? '').trim().toLowerCase()}`;
+}
+
+function appendUniqueCandidate(
+    target: CandidateModelSelection[],
+    seen: Set<string>,
+    candidate: CandidateModelSelection,
+): void {
+    const key = candidateSelectionKey(candidate.ModelID, candidate.VendorID);
+    if (seen.has(key)) {
+        return;
+    }
+    seen.add(key);
+    target.push(candidate);
+}
+
+function collectCredentialedPreviewCandidates(
+    prompt: NonNullable<(typeof AIEngine.Instance.Prompts)[number]>,
+    excluded: ReadonlySet<string>,
+    runner?: AIPromptRunner,
+): CandidateModelSelection[] {
+    if (!runner || typeof runner.PreviewModelSelection !== 'function') {
+        return [];
+    }
+    const previewItems = runner.PreviewModelSelection(prompt);
+    const out: CandidateModelSelection[] = [];
+    const seen = new Set<string>();
+    for (const item of previewItems) {
+        if (!item.HasCredentials || !item.VendorName) {
+            continue;
+        }
+        if (excluded.has(normalizeVendor(item.VendorName))) {
+            continue;
+        }
+        const vendorId = resolveVendorIdByName(item.VendorName);
+        appendUniqueCandidate(out, seen, {
+            ModelID: item.ModelID,
+            VendorID: vendorId,
+            VendorName: item.VendorName,
+        });
+    }
+    return out;
+}
+
 async function resolvePromptAndCandidateModels(
     promptName: string,
     contextUser: UserInfo,
-    options?: { readonly ModelID?: string; readonly ExcludedVendors?: readonly string[] },
+    options?: {
+        readonly ModelID?: string;
+        readonly ExcludedVendors?: readonly string[];
+        readonly PreviewRunner?: AIPromptRunner;
+    },
 ): Promise<{
     readonly Prompt: NonNullable<(typeof AIEngine.Instance.Prompts)[number]>;
-    readonly CandidateModelIDs: readonly string[];
+    readonly Candidates: readonly CandidateModelSelection[];
 }> {
     if (!AIEngine.Instance.Loaded) {
         await AIEngine.Instance.Config(false, contextUser);
@@ -146,14 +212,30 @@ async function resolvePromptAndCandidateModels(
         if (excluded.has(normalizeVendor(vendor))) {
             throw new Error(`CanonReplayVerifier: ModelID '${options.ModelID}' belongs to excluded vendor '${vendor}'.`);
         }
-        return { Prompt: prompt, CandidateModelIDs: [options.ModelID] };
+        const matchingPm = (AIEngine.Instance.PromptModels ?? []).find(
+            (pm) => UUIDsEqual(pm.PromptID, prompt.ID) && pm.Status === 'Active' && UUIDsEqual(pm.ModelID, options.ModelID!),
+        );
+        const vendorId = matchingPm?.VendorID ?? resolveVendorIdByName(vendor);
+        return {
+            Prompt: prompt,
+            Candidates: [{ ModelID: options.ModelID, VendorID: vendorId ?? undefined, VendorName: vendor }],
+        };
+    }
+
+    const candidates: CandidateModelSelection[] = [];
+    const seen = new Set<string>();
+
+    // Prefer candidates whose configured vendor is NOT excluded and already has credentials available,
+    // so an unconfigured top-priority vendor (e.g. absent Anthropic key) does not trigger an
+    // explicit-model failover onto an excluded aggregator vendor (e.g. OpenRouter).
+    for (const previewCandidate of collectCredentialedPreviewCandidates(prompt, excluded, options?.PreviewRunner)) {
+        appendUniqueCandidate(candidates, seen, previewCandidate);
     }
 
     const activePromptModels = (AIEngine.Instance.PromptModels ?? [])
         .filter((pm) => UUIDsEqual(pm.PromptID, prompt.ID) && pm.Status === 'Active' && Boolean(pm.ModelID))
         .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
 
-    const eligibleModelIds: string[] = [];
     const seenModelIds = new UUIDSet();
     for (const pm of activePromptModels) {
         const vendor = resolveVendorForCatalogModel(pm.ModelID, pm.VendorID);
@@ -162,12 +244,16 @@ async function resolvePromptAndCandidateModels(
         }
         if (!seenModelIds.Has(pm.ModelID)) {
             seenModelIds.Add(pm.ModelID);
-            eligibleModelIds.push(pm.ModelID);
+            appendUniqueCandidate(candidates, seen, {
+                ModelID: pm.ModelID,
+                VendorID: pm.VendorID ?? resolveVendorIdByName(vendor),
+                VendorName: vendor,
+            });
         }
     }
 
-    if (eligibleModelIds.length > 0) {
-        return { Prompt: prompt, CandidateModelIDs: eligibleModelIds };
+    if (candidates.length > 0) {
+        return { Prompt: prompt, Candidates: candidates };
     }
 
     throw new Error(
@@ -224,8 +310,10 @@ export class ManagedPromptCanonReplayResponder implements ICanonReplayResponder 
         }
 
         const promptName = this.options.PromptName ?? CANON_REPLAY_RESPONDER_PROMPT_NAME;
-        const { Prompt, CandidateModelIDs } = await resolvePromptAndCandidateModels(promptName, input.ContextUser, {
+        const previewRunner = this.options.RunnerFactory ? this.options.RunnerFactory() : new AIPromptRunner();
+        const { Prompt, Candidates } = await resolvePromptAndCandidateModels(promptName, input.ContextUser, {
             ModelID: input.PinnedModelID ?? this.options.ModelID,
+            PreviewRunner: previewRunner,
         });
         const promptData = {
             question: EscapeUntrustedReviewPromptText(input.Trial.Question),
@@ -234,11 +322,13 @@ export class ManagedPromptCanonReplayResponder implements ICanonReplayResponder 
         };
 
         let lastError = 'empty response';
-        for (const modelId of CandidateModelIDs) {
+        for (const candidate of Candidates) {
             const promptParams = new AIPromptParams();
             promptParams.prompt = Prompt;
             promptParams.contextUser = input.ContextUser;
-            promptParams.override = { modelId };
+            promptParams.override = candidate.VendorID
+                ? { modelId: candidate.ModelID, vendorId: candidate.VendorID }
+                : { modelId: candidate.ModelID };
             promptParams.data = promptData;
 
             const runner = this.options.RunnerFactory ? this.options.RunnerFactory() : new AIPromptRunner();
@@ -246,7 +336,7 @@ export class ManagedPromptCanonReplayResponder implements ICanonReplayResponder 
             if (!res.success || !res.rawResult?.trim()) {
                 lastError = res.errorMessage ?? 'empty response';
                 LogError(
-                    `ManagedPromptCanonReplayResponder: candidate ModelID '${modelId}' failed (${lastError}).`,
+                    `ManagedPromptCanonReplayResponder: candidate ModelID '${candidate.ModelID}' failed (${lastError}).`,
                 );
                 if (didAttemptConsumePaidCall(res)) {
                     break;
@@ -308,9 +398,11 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
         }
 
         const promptName = this.options.PromptName ?? CANON_REPLAY_JUDGE_PROMPT_NAME;
-        const { Prompt, CandidateModelIDs } = await resolvePromptAndCandidateModels(promptName, input.ContextUser, {
+        const previewRunner = this.options.RunnerFactory ? this.options.RunnerFactory() : new AIPromptRunner();
+        const { Prompt, Candidates } = await resolvePromptAndCandidateModels(promptName, input.ContextUser, {
             ModelID: this.options.ModelID,
             ExcludedVendors: mergedExcluded,
+            PreviewRunner: previewRunner,
         });
         const promptData = {
             question: EscapeUntrustedReviewPromptText(input.Trial.Question),
@@ -320,37 +412,45 @@ export class ManagedPromptCanonReplayJudge implements ICanonReplayJudge {
             presentationOrder: input.Order,
         };
 
+        const excludedNorm = new Set(mergedExcluded.map(normalizeVendor));
         let res: AIPromptRunResult<ParsedReplayJudgePayload> | null = null;
+        let executed: { readonly ModelID: string; readonly VendorName: string } | null = null;
         let lastError = 'unknown error';
-        for (const modelId of CandidateModelIDs) {
+        let exclusionViolationError: string | null = null;
+        for (const candidate of Candidates) {
             const promptParams = new AIPromptParams();
             promptParams.prompt = Prompt;
             promptParams.contextUser = input.ContextUser;
-            promptParams.override = { modelId };
+            promptParams.override = candidate.VendorID
+                ? { modelId: candidate.ModelID, vendorId: candidate.VendorID }
+                : { modelId: candidate.ModelID };
             promptParams.data = promptData;
 
             const runner = this.options.RunnerFactory ? this.options.RunnerFactory() : new AIPromptRunner();
             const attempt = await runner.ExecutePrompt<ParsedReplayJudgePayload>(promptParams);
             if (attempt.success) {
+                const attemptExecuted = resolveActualExecutedModelAndVendor(attempt, 'ManagedPromptCanonReplayJudge');
+                if (excludedNorm.has(normalizeVendor(attemptExecuted.VendorName))) {
+                    exclusionViolationError =
+                        `ManagedPromptCanonReplayJudge: actual executed judge vendor '${attemptExecuted.VendorName}' (ModelID '${attemptExecuted.ModelID}') violates cross-vendor exclusion [${mergedExcluded.join(', ')}] (Finding 1181).`;
+                    LogError(exclusionViolationError);
+                    continue;
+                }
                 res = attempt;
+                executed = attemptExecuted;
                 break;
             }
             lastError = attempt.errorMessage ?? 'unknown error';
-            LogError(`ManagedPromptCanonReplayJudge: candidate ModelID '${modelId}' failed (${lastError}).`);
+            LogError(`ManagedPromptCanonReplayJudge: candidate ModelID '${candidate.ModelID}' failed (${lastError}).`);
             if (didAttemptConsumePaidCall(attempt)) {
                 break;
             }
         }
-        if (!res) {
+        if (!res || !executed) {
+            if (exclusionViolationError) {
+                throw new Error(exclusionViolationError);
+            }
             throw new Error(`ManagedPromptCanonReplayJudge: judge execution failed (${lastError}).`);
-        }
-
-        const executed = resolveActualExecutedModelAndVendor(res, 'ManagedPromptCanonReplayJudge');
-        const excludedNorm = new Set(mergedExcluded.map(normalizeVendor));
-        if (excludedNorm.has(normalizeVendor(executed.VendorName))) {
-            throw new Error(
-                `ManagedPromptCanonReplayJudge: actual executed judge vendor '${executed.VendorName}' (ModelID '${executed.ModelID}') violates cross-vendor exclusion [${mergedExcluded.join(', ')}] (Finding 1181).`,
-            );
         }
 
         const parsed: ParsedReplayJudgePayload | null =

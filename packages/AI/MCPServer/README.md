@@ -194,6 +194,31 @@ When configured, the server acts as both an OAuth resource server and an OAuth p
 
 The OAuth proxy handles the authorization flow for MCP clients that don't natively support OAuth, proxying between the client and your identity provider.
 
+#### Client registrations
+
+An MCP client such as Claude registers itself once (RFC 7591) and keeps the client ID it is given. If the server later does not recognize that ID, the client's next token refresh is refused and its user has to connect again.
+
+With `auth.proxy.jwtSigningSecret` set (or `MCP_JWT_SECRET`), the server stores no registrations. The client ID itself carries the registration, signed with a key derived from that secret, so:
+
+- A registration survives restarts and redeploys, and every server instance that shares the secret accepts it.
+- A registration does not expire. Set `auth.proxy.clientTtlMs` (milliseconds) to give registrations a lifetime; `0` also means never.
+- One registration cannot be revoked. It grants nothing by itself (signing in and PKCE are still required), so cut off access per user. Changing the secret invalidates every registration and every access token at once, and all users connect again.
+
+Without a signing secret, registrations are held in memory: they last 24 hours unless `clientTtlMs` says otherwise, and a restart forgets them all.
+
+```javascript
+mcpServerSettings: {
+  auth: {
+    mode: 'oauth',
+    proxy: {
+      enabled: true,
+      jwtSigningSecret: process.env.MCP_JWT_SECRET,   // keep it the same across restarts and instances
+      // clientTtlMs: 90 * 24 * 60 * 60 * 1000,       // optional: expire registrations after 90 days
+    },
+  },
+},
+```
+
 #### Rate limit and reverse proxies
 
 The OAuth proxy router limits requests per client IP: 60 per minute by default. It is mounted at the app root, so `/mcp` traffic counts against the limit too, not only the `/oauth/*` routes. Size the limit with `auth.proxy.rateLimit`.
