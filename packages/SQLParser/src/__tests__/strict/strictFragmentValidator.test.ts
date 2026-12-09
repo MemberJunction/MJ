@@ -304,6 +304,28 @@ describe('StrictFragmentValidator.ValidateReadOnlyStatement', () => {
         expect(result.Reads?.Relations.map(describeRelation).sort()).toEqual(['public|artifact_types||table', 'public|orders||table']);
     });
 
+    it('accepts no-whitespace FOR JSON and PostgreSQL AT / AT TIME ZONE forms without gluing tokens', () => {
+        const tsSql = 'SELECT(SELECT a,b FROM dbo.vwAIAgentRuns FOR JSON PATH)x FROM dbo.vwUsers';
+        const tsRes = StrictFragmentValidator.ValidateReadOnlyStatement(tsSql, ss, { CollectReads: true });
+        expect(tsRes).toMatchObject({ IsValid: true, ParsedSQL: tsSql });
+        expect(tsRes.Reads?.Relations.map(describeRelation).sort()).toEqual(['dbo|vwAIAgentRuns||table', 'dbo|vwUsers||table']);
+
+        const pgSql = 'SELECT "ID"at,at."Name" FROM public.artifact_types at WHERE at."CreatedAt">=CAST(\'2026-01-01\' AS TIMESTAMPTZ)AT TIME ZONE\'UTC\'';
+        const pgRes = StrictFragmentValidator.ValidateReadOnlyStatement(pgSql, pg, { CollectReads: true });
+        expect(pgRes).toMatchObject({ IsValid: true, ParsedSQL: pgSql });
+        expect(pgRes.Reads?.Relations.map(describeRelation).sort()).toEqual(['public|artifact_types||table']);
+    });
+
+    it.each([
+        ['unterminated AT TIME ZONE string on PostgreSQL', "SELECT 1 AT TIME ZONE 'UTC FROM public.secret", pg],
+        ['unterminated AT TIME ZONE string after FROM on PostgreSQL', "SELECT a FROM public.ok WHERE a = x AT TIME ZONE 'UTC UNION SELECT s FROM public.secret", pg],
+        ['unterminated ESCAPE string on SQL Server', "SELECT a FROM dbo.ok WHERE a LIKE '%' ESCAPE ' UNION SELECT s FROM dbo.secret", ss],
+        ['unterminated block comment with FOR JSON on SQL Server', 'SELECT (SELECT a, b FROM dbo.ok FOR JSON PATH) /* FROM dbo.secret', ss],
+    ])('refuses %s instead of dropping trailing SQL (F1)', (_case, sql, dialect) => {
+        const result = StrictFragmentValidator.ValidateReadOnlyStatement(sql, dialect, { CollectReads: true });
+        expect(result).toMatchObject({ IsValid: false, Parsed: false, Refusal: 'Unparseable', Reads: null });
+    });
+
     it.each([
         ['get-conversation-complete.sql', 'get-conversation-complete.pg.sql'],
         ['get-conversation-artifacts-for-agent.sql', 'get-conversation-artifacts-for-agent.pg.sql'],
