@@ -263,3 +263,41 @@ describe('PredictionUnitRowReader — outcomes in the gap, the row filter and du
     expect(out).toEqual({ Status: 'refused', Refusal: { stage: 'unit', reason: { kind: 'duplicate-period-index', entity: 'Periods', field: 'PeriodIndex', entityKey: 'M3', periodIndex: 2 } } });
   });
 });
+
+describe('Task 14b: "column is set" and "column equals" labels', () => {
+  const orderRows: SourceRow[] = [
+    { ID: 'r1', D: '2020-01-01', ReversedOn: '2020-03-01', Status: 'Voided' },
+    { ID: 'r2', D: '2020-01-01', ReversedOn: null, Status: 'Confirmed' },
+    { ID: 'r3', D: '2020-01-01', ReversedOn: '', Status: null },
+    { ID: 'r4', D: '2020-01-01', ReversedOn: '2020-02-01', Status: ' Voided ' },
+  ];
+  const orderUnit = (rule: PredictionUnitSpec['label']['rule']): PredictionUnitSpec => ({
+    ...unit,
+    rows: { kind: 'grain', grainEntity: 'SaleOrders', decisionDate: { kind: 'column', column: 'D' }, filter: [] },
+    label: { ...unit.label, rule, windowDays: 1, outcome: { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 1 } },
+    censoring: { rule: 'exclude-unresolved', cutoff: { kind: 'fixed', at: '2026-01-01' } },
+  });
+  const readOrders = async (rule: PredictionUnitSpec['label']['rule']): Promise<Array<[string, string | number]>> => {
+    tables.SaleOrders = orderRows;
+    entities.SaleOrders = { ID: 'E-S', Name: 'SaleOrders', PrimaryKey: 'ID', TrackRecordChanges: true, Fields: [field('ID'), field('D', 'Date'), field('ReversedOn', 'Date'), field('Status')] };
+    try {
+      const out = await new PredictionUnitRowReader().Read(orderUnit(rule), { DataAccess: new TableDataAccess(tables), Metadata: metadata, Read: { mode: 'complete' }, Now: new Date() });
+      return out.Status === 'read' ? out.Rows.map((r): [string, string | number] => [r.RowID, r.Label]) : [];
+    } finally {
+      delete tables.SaleOrders;
+      delete entities.SaleOrders;
+    }
+  };
+
+  it('column-is-set labels a row "1" when the column holds a value and "0" when it is empty, keeping every row', async () => {
+    expect(await readOrders({ kind: 'column-is-set', column: 'ReversedOn' })).toEqual([['r1', '1'], ['r2', '0'], ['r3', '0'], ['r4', '1']]);
+  });
+
+  it('column-equals labels a row "1" when the column holds one of the values (trimmed) and "0" otherwise, an empty cell included', async () => {
+    expect(await readOrders({ kind: 'column-equals', column: 'Status', values: ['Voided'] })).toEqual([['r1', '1'], ['r2', '0'], ['r3', '0'], ['r4', '1']]);
+  });
+
+  it('refuses either rule naming a column the row entity does not have', async () => {
+    expect(await readOrders({ kind: 'column-is-set', column: 'Nope' })).toEqual([]);
+  });
+});
