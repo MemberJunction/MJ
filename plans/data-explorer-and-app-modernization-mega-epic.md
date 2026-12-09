@@ -3,19 +3,20 @@
 **Author:** Carbon (Principal Platform Architect)  
 **Audience:** Software Factory (Autonomous End-to-End Execution — Option B Full-Scope Mega-Epic)  
 **Target Branch Baseline:** `origin/next` (`MemberJunction/MJ`)  
-**Scope:** **9 Phases** spanning L0 Core, GraphQL/MJServer, Declarative Metadata (`0` SQL migrations!), L1 UI Primitives, L2 Generic Widgets (`ng-entity-viewer`, `ng-base-forms`, `ng-conversations`, `ng-record-changes`, `ng-record-tags`, `ng-file-storage`), and all **37** Built-In L3 Explorer Applications (`Data Explorer`, `UserViewResource`, `explorer-core`, `dashboards`, `explorer-settings`, and App Catalog consolidation `37 -> ~26`).  
-**Status:** **PLAN / MASTER DESIGN SPECIFICATION FOR REVIEW (DO NOT MERGE YET)** — self-contained blueprint with the complete **37-App Baseline Audit Scorecard** in **Appendix A**.
-**Related Repo Standards & Plans:** [`guides/UI_LAYERING_GUIDE.md`](../guides/UI_LAYERING_GUIDE.md) · [`.claude/rules/changesets.md`](../.claude/rules/changesets.md) · [`metadata/CLAUDE.md`](../metadata/CLAUDE.md) · [`plans/ui-consistency-program.md`](./ui-consistency-program.md) · [`plans/list-page-standardization.md`](./list-page-standardization.md)
+**Scope:** **11 Phases** spanning L0 Core (`@memberjunction/viewing-core`), `ComponentSpec` TS/TSX Viewing Runtime (`InteractiveComponents`, `React/runtime`, `React/linter`, `ng-react`, `metadata/components`), Agent & Action Tooling (`Query Builder` + `CoreActions`), GraphQL/MJServer, Declarative Metadata (`0` SQL migrations!), L1 UI Primitives, L2 Generic Widgets (`ng-entity-viewer`, `ng-base-forms`, `ng-conversations`, `ng-record-changes`, `ng-record-tags`, `ng-file-storage`), and all **37** Built-In L3 Explorer Applications (`Data Explorer`, `UserViewResource`, `explorer-core`, `dashboards`, `explorer-settings`, and App Catalog consolidation `37 -> ~26`).  
+**Companion Proposal & Audit:** `mj-builtin-apps-audit-and-data-explorer-proposal.md` (also summarized in **Appendix A** below so this plan is 100% self-contained).
 
 ---
 
 ## Executive Summary & Architectural Verdict
 
-This Master Design Document specifies **Option B — Maximum-Complexity All-in-One Mega-Epic**, combining:
+This Master Design Document specifies **Option B — Maximum-Complexity All-in-One Mega-Epic (Phases 1–11)**, combining:
 - **Phases 1–6 (Data Explorer & User Views Next-Gen Workspace):** Transforming `ng-entity-viewer`, `DataExplorerDashboardComponent`, and standalone `UserViewResource` into an Airtable/Linear/Notion-grade multi-view workbench (accessible persisted splitters, spreadsheet keyboard navigation & inline FLS-gated cell editing, bulk updates via `TransactionGroup`, visual Filter Pill Bar + non-mutating live AI Smart Filter preview, tabbed L2 Record Inspector Drawer with quick-edit/comments/suggestions/history/tags, `Kanban`/`Chart`/`Pivot` view plugins, `<mj-resource-permissions>` sharing + categories + pinning, and Wave 7 columnar/keyset performance).
 - **Phases 7–9 (Platform-Wide Built-In App Modernization & Consolidation):** Eradicating all **4** runtime `localStorage` leaks, rolling out `UserInfoEngine.Instance` persistence + `<mj-split-pane>` across the **17** stateless apps, wiring query-param deep-linking across the **21** missing/partial apps, eliminating all global `new RunView()` calls in L3, fixing structural/UI-layering debt (`FileBrowserResource`, `RubricDriftResource`, duplicate `Communication/` vs `Communications/`, last `*ngIf` in `ng-file-storage`), closing remaining Agent Context/Client Tool gaps (`UserViewResource`, `Meet` [3 tabs], `File Browser`, `Agent Feedback`), executing targeted raw-`<button>` / hex-color debt sweeps, and declaratively consolidating the built-in app catalog (`37 -> ~26` active apps) with backward-compatible URL/Home-pin redirects.
+- **Phase 10 (L0 Viewing Core & `TS`/`TSX` Viewing `MJ: Components` for Dynamic `ComponentSpec` + Angular Wrapping):** Extracting all non-UI viewing primitives (ViewType registry/metadata, `ViewerQueryPlanner` columnar/keyset/FLS planner, `FilterPillAdapter`, `GridEditSessionCore`, `WorkspaceDraftState`, Kanban/Pivot/Chart/Calendar projections, field formatting & column layout) into a framework-agnostic L0 package **`@memberjunction/viewing-core`** (`packages/UI/viewing-core`, `"mjUILayer": "runtime"`), consumed natively by Angular AND exposed to Skip / agent-generated TSX `ComponentSpec`s via host `utilities.views`, `callbacks.OpenUserView`, Sandbox FLS/metadata enforcement, first-class pure **`language: 'ts'` utility parts** (`InteractiveComponents` / `React/runtime` / `React/linter`), and reusable TSX `MJ: Components` (`UserViewViewer`, upgraded `EntityDataGrid`, `FilterPillBar`, `KanbanBoard`, `PivotMatrix`, `RecordCardGrid`) that also wrap cleanly back into Angular via `<mj-react-component>`.
+- **Phase 11 (Empower `Query Builder` to Create & Manage `MJ: User Views`):** Shipping strongly typed `Create User View`, `Update User View`, and `List User Views` CoreActions (FLS-scrubbed, dry-run `RunView`-validated before save, RLS & read-only policy-ceiling safe, deep-link + `OpenResourceCommand`-emitting) and teaching the `Query Builder` orchestrator + `Query Strategist` sub-agent a clear `MJ: User View` vs `MJ: Query` decision matrix — closing the end-to-end loop where `Query Builder` builds a view and Skip/Data Explorer renders it immediately via `UserViewViewer` / `ViewWorkspaceComponent`.
 
-### Twelve Critical Architectural Corrections Caught During Review
+### Fourteen Critical Architectural Corrections Caught During Review
 
 Before Software Factory edits a single file, every structural constraint verified against `origin/next` and open PR `#7481` below is mandatory:
 
@@ -33,6 +34,8 @@ Before Software Factory edits a single file, every structural constraint verifie
 | **10** | Eliminating OAuth `localStorage` & `ng-conversations` cross-tab `localStorage` in Phase 7 | `OAuthCallbackComponent` (`oauth-callback.component.ts:288-374`) handles third-party redirects across full-page reload (waiting for `isProviderReady()`), while `mcp-dashboard.component.ts:3765` also has a forbidden dynamic `import('@memberjunction/graphql-dataprovider')`. Meanwhile `ng-conversations/notification.service.ts` uses `localStorage` both for persistent state AND cross-tab window `'storage'` events. | Store OAuth return path in `UserInfoEngine.Instance` (`mj.mcp.oauthReturnPath.v1`) and load via `await UserInfoEngine.Instance.Config(false, provider.CurrentUser)` after `isProviderReady()` in `OAuthCallbackComponent` (also replacing dynamic `import()` in `mcp-dashboard.component.ts` with static import). In `notification.service.ts`, move state to `UserInfoEngine.Instance` and cross-tab broadcast to standard `BroadcastChannel('mj-conversation-notifications')`. |
 | **11** | Retired-app redirect trap in `MOVED_NAV_ITEMS` (`moved-nav-items.ts:57`) for Phase 9 | `ResolveMovedNavItem` (`packages/Angular/Explorer/shared/src/lib/moved-nav-items.ts:57`) immediately returns `null` if `oldApp` is missing from `apps`, and `app-routing.module.ts:497` logs `'Application not found'` and aborts when an old app is retired! | Extend `MovedNavItem` with `FromApplicationRetired?: boolean` so `ResolveMovedNavItem` and `app-routing.module.ts` + explicit `MovedNavItemGuard` routes seamlessly redirect `/app/agent-feedback/*`, `/app/file-browser/*`, `/app/realtime-recordings/*`, `/app/theme-studio/*`, and `/app/login-studio/*` plus existing Home pins! |
 | **12** | MobileApp live integration invariant (`app-host.itest.ts:42`) & `mj sync push` deletion rules | `packages/MobileApp/src/__tests__/integration/app-host.itest.ts:42` asserts `md.Applications.filter(a => a.Status !== 'Active').length > 0`, AND `mj sync push` does not emit `DELETE` statements on upgraded DBs if a JSON file is simply deleted. | Mark consolidated apps **`"Status": "Deprecated"`**, `DefaultForNewUser: false`, `DefaultNavItems: null` cleanly via declarative `metadata/applications/*.json`, prune their role grants in `.application-roles.json`, move `.field-notes-sample-application.json` to `metadata-optional/mobile-app-sample/`, and keep `retired.size > 0` satisfied so **zero SQL migrations** are needed and all tests pass on fresh + upgraded DBs. |
+| **13** | Expose viewing primitives to `ComponentSpec` & support pure-`TS` reusable `MJ: Components` parts | `ComponentSpec.language` (`component-language.ts:14`) accepts ONLY `'jsx' \| 'tsx'` (`'ts'` rejected in `component-spec-language-ops.test.ts:56`); `ComponentCompiler.wrapComponentCode()` (`component-compiler.ts:266-271, 333-422`) wraps EVERY component & dependency in `React.createElement('div', ...)`; `BridgeHostDispatcher` (`bridge-data-provider.ts:1080-1146`) gates `RunView` on static `EntityName` and returns minimal metadata without `DefaultInView`/`IsPrimaryKey`/`DisplayName`/`DeniedReadFields`. Wrapping Data Explorer's core UI inside React `<mj-react-component>` would regress Wave 1 AG Grid/CDK perf and AOT. | Split cleanly via **Dual-Layer L0 + `MJ: Components`**: **(1)** Put framework-free viewing core in **L0 `@memberjunction/viewing-core`** (`"mjUILayer": "runtime"`, sibling of `@memberjunction/ui-primitives-core`) consumed natively by Angular AND React; **(2)** Extend `ComponentSpec`/`ComponentCompiler`/`ComponentLinter` for non-JSX **`language: 'ts'`, `type: 'utility'` parts**, expose host **`utilities.views`** + **`callbacks.OpenUserView`** + Sandbox `dataRequirements.views` FLS scrubbing, ship reusable **TSX viewing `MJ: Components`** (`UserViewViewer`, `EntityDataGrid` v2, `FilterPillBar`, `KanbanBoard`, `PivotMatrix`, `RecordCardGrid`), and wrap custom TSX views in Angular via `<mj-react-component>`. |
+| **14** | Empower `Query Builder` to create `MJ: User Views` safely | `Query Builder` (`metadata/agents/.query-builder-agent.json`) knows only `MJ: Queries` / `ALL_ENTITIES` and has zero `User View` actions; `CoreActions` has only list-from-view actions; `Chief of Staff` delegates to `Query Builder` read-only under policy ceiling (`chief-of-staff-agent.json:888`); raw `Create Record` skips FLS column scrubbing, SQL `WhereClause` dry-run validation, entity read checks, and deep-link generation. | Ship typed **`Create User View`**, **`Update User View`**, **`List User Views`** CoreActions (honoring `ContextUser`, entity `CanRead`, `UI: Own Rows by UserID` RLS, FLS `GetDeniedReadFields(user)` checks, dry-run `RunView` (`MaxRows: 1`) BEFORE `.Save()`, read-only policy ceiling safety, and Explorer deep-link + `OpenResourceCommand` outputs), plus orchestrator decision matrix (`MJ: User View` vs `MJ: Query` vs `Both`). |
 
 ---
 
@@ -47,7 +50,7 @@ To guarantee zero merge conflicts whether `#7481` merges before, during, or afte
 | File Touched by PR `#7481` | Exact Scope Touched by PR `#7481` | This Epic's Non-Conflicting Ownership & Contract |
 |---|---|---|
 | `packages/MJCore/src/generic/filters/filter.types.ts` | Adds `FilterNode`, `RelatedFilterDescriptor`, `ListFilterDescriptor`, `RelativeDateValue`, `FilterValue`, type guards (`IsRelatedFilter`, `IsListFilter`, `IsRelativeDateValue`). | **DO NOT MODIFY.** Consume via structural duck-typed interfaces (`filter-pill.adapter.ts`) so code compiles both before and after `#7481`. |
-| `packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts` | Updates `Filter` / `WhereClause` compilation & `FilterOptions`. | **DO NOT MODIFY** filter compilation methods. Zero overlap required across all 9 phases. |
+| `packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts` | Updates `Filter` / `WhereClause` compilation & `FilterOptions`. | **DO NOT MODIFY** filter compilation methods. Zero overlap required across all 11 phases. |
 | `packages/MJCoreEntitiesServer/src/custom/MJUserViewEntityServer.server.ts` | Lines `~91`, `~244-305` (runtime filter clause screening). | **DO NOT MODIFY.** Enforce FLS column filtering in `SmartFilterPreviewResolver` by passing a shallow FLS-filtered wrapper (`Object.create(entityInfo)`)! |
 | `packages/Angular/Generic/filter-builder/**/*` | Adds related-entity, list, relative-date, negate, search-text UI controls. | **DO NOT MODIFY** any file inside `filter-builder/`. Compose `<mj-filter-builder>` / `<mj-filter-dialog>` strictly through `[Filter]`, `[Fields]`, `(FilterChange)`. |
 | `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/entity-data-grid.component.ts` | Lines `~16` (`UserViewRequiresRuntimeFilterCompilation`) and `~2911-2978` (`RefreshAggregates()`). | Leave `RefreshAggregates()` untouched. Extract inline edit state & context menu helpers into sibling files (`grid-edit-session.util.ts`, `grid-context-menu.component.ts`) to minimize diff footprint in `entity-data-grid.component.ts`. |
@@ -66,6 +69,7 @@ PR `#7481` makes **ZERO edits** to:
 - `packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts` + `packages/MJServer/src/index.ts`
 - `packages/Angular/Explorer/dashboards/**/*`, `packages/Angular/Explorer/explorer-core/**/*`, `packages/Angular/Explorer/shared/**/*`, `packages/Angular/Explorer/explorer-settings/**/*`, `packages/Angular/Generic/conversations/**/*`, `packages/Angular/Generic/file-storage/**/*`
 - `metadata/view-types/.view-types.json`, `metadata/applications/*.json`, `metadata/application-roles/.application-roles.json`, `metadata-optional/mobile-app-sample/`
+- **Phase 10 & Phase 11 (ZERO `#7481` overlap):** `packages/UI/viewing-core/**/*`, `packages/InteractiveComponents/**/*`, `packages/React/**/*`, `packages/Angular/Generic/react/**/*`, `metadata/components/**/*`, `packages/Actions/CoreActions/src/custom/views/**/*`, `metadata/actions/.user-views-actions.json`, `metadata/agents/.query-builder-agent.json`, `metadata/prompts/templates/query-builder/**/*` (*Note: Wave 2A / `Phase 10A` `@memberjunction/viewing-core` sits softly after `#7481` merges or uses structural filter typing so `FilterPillAdapter` natively renders `#7481` `Exists` nodes; Wave 2B / `Phase 11` has zero dependency on `#7481` and can run in parallel immediately*).
 
 ### 1.3 Filter Pill Adapter Contract (`filter-pill.adapter.ts`)
 File: `packages/Angular/Generic/entity-viewer/src/lib/utils/filter-pill.adapter.ts`:
@@ -112,7 +116,7 @@ export interface FilterPillViewModel {
 
 ## 2. Metadata, Schema, Changeset & Package Dependency Architecture
 
-### 2.1 Zero SQL Migrations Verification (All 9 Phases)
+### 2.1 Zero SQL Migrations Verification (All 11 Phases)
 
 | Capability | Backing Store / Entity Already in Repo | SQL Migration Needed? |
 |---|---|---|
@@ -122,10 +126,12 @@ export interface FilterPillViewModel {
 | View Categories & sharing (`User`/`Role` `View`/`Edit`/`Owner`) | `MJ: User View Categories`, `MJ: User Views.CategoryID`, `MJ: User Views.IsShared`, `MJ: Resource Permissions` | **None** |
 | Pin View to Home / Add View to Dashboard | `HomeAppPinService` (`MJ: User Settings`) & `MJ: Dashboards` (`View` part type) | **None** |
 | Built-in App Catalog consolidation (`37 -> ~26`) | `metadata/applications/.*.json`, `metadata/application-roles/.application-roles.json`, `metadata-optional/` | **None** (`mj sync push` generates release-time consolidated sync only!) |
+| Reusable `TS`/`TSX` Viewing `MJ: Components` (`UserViewViewer`, `EntityDataGrid` v2, `FilterPillBar`, `KanbanBoard`, `PivotMatrix`, `RecordCardGrid`, TS utility parts) | `MJ: Components` (`Specification` JSON column already stores `language`/`code`/`dependencies`/`typeDefinitions`) + `@memberjunction/viewing-core` npm package | **None** |
+| Query Builder User View Actions & Agent Prompts | `MJ: Actions`, `MJ: Action Params`, `MJ: AI Agents`, `MJ: AI Agent Actions`, `MJ: AI Prompts` via declarative `metadata/*.json` | **None** |
 
 ### 2.2 Changeset Bump Rule (`.claude/rules/changesets.md`)
-- Because **Phase 5** (`metadata/view-types/.view-types.json`) and **Phase 9** (`metadata/applications/.*.json`, `metadata/application-roles/.application-roles.json`) modify files under `metadata/` (non-doc JSON), **the Mega-Epic PR (and any PR batch touching `metadata/`) MUST carry a `minor` changeset bump** in `.changeset/<slug>.md` naming every `@memberjunction/*` package whose source files changed (`check:changeset` validates both directions).
-- If Phases 1–4 / 6–8 ship as intermediate code-only PRs without `metadata/` changes, those use **`patch`** bumps; a docs-only PR under `plans/` needs **no** changeset.
+- Because **Phase 5** (`metadata/view-types/.view-types.json`), **Phase 9** (`metadata/applications/.*.json`, `metadata/application-roles/.application-roles.json`), **Phase 10B** (`metadata/components/**`), and **Phase 11** (`metadata/actions/.user-views-actions.json`, `metadata/agents/.query-builder-agent.json`, `metadata/prompts/**`) modify files under `metadata/` (non-doc JSON), **the Mega-Epic PR (and any slice/PR batch touching `metadata/`) MUST carry a `minor` changeset bump** in `.changeset/<slug>.md` naming every `@memberjunction/*` package whose source files changed (`check:changeset` validates both directions).
+- If Phases 1–4 / 6–8 / 10A ship as intermediate code-only PRs without `metadata/` changes, those use **`patch`** bumps; a docs-only PR under `plans/` needs **no** changeset.
 
 ### 2.3 Declarative Metadata Additions (`metadata/view-types/.view-types.json`)
 Add 3 active view types following `metadata/CLAUDE.md` (no `sync` block, explicit lowercase UUIDs generated via `uuidgen` during execution):
@@ -135,23 +141,34 @@ Add 3 active view types following `metadata/CLAUDE.md` (no `sync` block, explici
 
 ### 2.4 Acyclic Workspace Package Dependency DAG (`check:ui-layers` & `check:browser-manifest` Safe)
 ```
-@memberjunction/ng-ui-components (L1: adds <mj-split-pane> using angular-split)
+@memberjunction/core -> @memberjunction/core-entities (Data/ORM base)
         ▲
-@memberjunction/ng-shared (L2/Shared: adds BaseResourceComponent UserInfoEngine pref helpers & MOVED_NAV_ITEMS retired-app support)
+@memberjunction/ui-primitives-core (L0 Design Tokens & Core Primitives — existing)
+@memberjunction/viewing-core (NEW L0 Runtime: "mjUILayer": "runtime", ZERO @angular/* / React deps)
         ▲
-@memberjunction/ng-entity-viewer (L2: deps on ng-kanban, ng-charts, ng-resource-permissions; adds BaseRecordDrawerDriver + 3 ViewTypes + Filter/AI/Bulk bars + query planner)
+        ├──────────────────────────────────────────────────────┐
+        ▼                                                      ▼
+@memberjunction/ng-ui-components (L1: <mj-split-pane>)    @memberjunction/interactive-component-types (ts/tsx + views/OpenUserView contracts)
+        ▲                                                      ▲
+@memberjunction/ng-shared (L2/Shared: UIE helpers/routes) @memberjunction/react-runtime (L0/React: language:'ts' utility parts + utilities.views)
+        ▲                                                 @memberjunction/react-linter (TS utility check + declarations)
+        ├──────────────────────────────────────────────────────┘
+        ▼
+@memberjunction/ng-react (L2: <mj-react-component>, BridgeHostDispatcher FLS + dataRequirements.views)
+@memberjunction/ng-entity-viewer (L2: consumes @memberjunction/viewing-core directly; adds BaseRecordDrawerDriver + 3 ViewTypes + Filter/AI/Bulk bars)
         ▲
 @memberjunction/ng-base-forms (L2: adds RichRecordInspectorDrawerComponent + Mode='inline' comments)
 @memberjunction/ng-record-changes & ng-record-tags (L2: add Embedded mode)
 @memberjunction/ng-conversations (L2: BroadcastChannel + UserInfoEngine notification store)
 @memberjunction/ng-file-storage (L2: remove FileBrowserResource L3 wrapper + last *ngIf)
         ▲
-@memberjunction/ng-explorer-core & @memberjunction/ng-dashboards (L3: UserViewResource workspace parity, thinned DataExplorer, Phase 7-9 modernization across apps)
+@memberjunction/ng-explorer-core & @memberjunction/ng-dashboards (L3: UserViewResource parity, thinned DataExplorer, Phase 7-9 modernization)
+@memberjunction/core-actions (Server Actions: Phase 11 Create/Update/List User Views)
 ```
 
 ---
 
-## 3. Detailed Phase-by-Phase Blueprint (Phases 1–9)
+## 3. Detailed Phase-by-Phase Blueprint (Phases 1–11)
 
 ---
 
@@ -398,14 +415,95 @@ Apply pure declarative metadata edits (**NO SQL migrations**; updates execute sa
 
 ---
 
-## 4. Guardrails, Edge Cases & Security Checklist (Phases 1–9)
+### Phase 10: L0 Viewing Core & `TS`/`TSX` Viewing `MJ: Components` for `ComponentSpec` + Angular Wrapping
+
+#### 10A: Framework-Agnostic L0 Package `@memberjunction/viewing-core` (`packages/UI/viewing-core`)
+Create a pure ES2022 runtime package mirroring `packages/UI/primitives-core` (`"mjUILayer": "runtime"`, `"type": "module"`, dependencies strictly `@memberjunction/core`, `@memberjunction/global`, `@memberjunction/core-entities`; **zero `@angular/*` or `react` dependencies** in `./core` so Node, Angular AOT, Web React, `ComponentSpec`, and React Native import the exact same code):
+
+1. **Extract Existing Pure-TS Primitives Out of `@memberjunction/ng-entity-viewer`:**
+   - **ViewType Registry (`src/view-types/`):** Decouple `ViewTypeEngine` (`packages/Angular/Generic/entity-viewer/src/lib/view-types/view-type.engine.ts`, already noted at line 18 as *"intentionally Angular-free"*) and UI-free `ViewTypeMetadata` / `ViewTypeCapability` / `ViewTypeSlot` descriptors from Angular `Type<unknown>` / `EventEmitter` bindings in `view-type.contracts.ts`. Angular keeps `AngularViewTypeHostRegistry` mapping `DriverClass -> AngularComponentClass`.
+   - **Records, Columns & Formatting (`src/records/`):** Move `record.util.ts` (`BuildCompositeKey`, `BuildUsablePkString`, `CanonicalizeColumnFields`, `ComputeFieldsList`, polymorphic resolution), `aggregate-field.util.ts`, `export-column.util.ts`, `highlight.util.ts`, plus extract `FieldFormatterCore` (`formatCustom*`, conditional styling evaluator) and `ColumnLayoutCore` (`sortFieldsByImportance`, `getFieldPriority`, `getDefaultFieldsFallback`) from `entity-data-grid.component.ts`.
+   - **Calendar & Edit Session (`src/projections/calendar-placement.ts` + `src/editing/grid-edit-session.util.ts`):** Move `calendar-placement.ts` and Slice 1's already Angular-free `grid-edit-session.util.ts` (`BuildEntityFieldEditEligibilityCache`, `SaveInlineCellEdit`, `ExecuteBulkFieldEdit`, `MAX_BULK_EDIT_RECORDS`) cleanly into L0.
+2. **Build Wave 2–7 Viewing Core Once in L0 (Zero Angular/React Duplication):**
+   - **Filter Pill Adapter (`src/filters/filter-pill.adapter.ts`):** Bidirectional `CompositeFilterDescriptor` ↔ `FilterPillViewModel[]` adapter, FLS-safe field allowlist filtering (`GetDeniedReadFields`), human-readable labels, and structural support for PR `#7481` `related`/`list`/`relative` date nodes.
+   - **Query Planner (`src/query/viewer-query-planner.ts`):** Pure `RunViewParams` builder computing narrowed FLS-safe `Fields`, `WireFormat: 'columnar'`, PK-only `AfterKey` cursor stacks vs `StartRow` fallback, `AlternateBaseView` pinning, and query fingerprint keys for `SkipTotalRowCount` memoization.
+   - **Workspace Draft State (`src/workspace/workspace-draft-state.ts` + layout types):** Pure dirty-state diffing (`Columns`, `FilterState`, `OrderBy`, `ViewTypeID`, `DisplayState`, `Properties`), `Rule-Builder` superseding vs `CustomWhereClause`/`SmartFilter` layering, plus pure layout preference normalizers/constants (`DataExplorerLayoutPrefsV1`).
+   - **Grouping, Pivot, Chart & Card Projections (`src/projections/`):**
+     - `kanban-grouping.engine.ts` (picklist/FK/boolean bucket resolution, card field summarization, drag-move FLS/permission guard)
+     - `pivot-aggregator.engine.ts` (2D row × col aggregation `count | sum | avg | min | max`, grand totals, click-cell filter emission)
+     - `chart-series.engine.ts` (group-by, date-binning, top-N + "Other", slice drill-down filter emission)
+     - `card-template.engine.ts` (auto-mapped title/subtitle/status-tone badge/key-value specs from `EntityInfo` + `DefaultInView`).
+3. **Wire Native Angular `@memberjunction/ng-entity-viewer` to `@memberjunction/viewing-core`:**
+   - Replace internal duplicates across `ng-entity-viewer` (`EntityViewerComponent`, `ViewWorkspaceComponent`, `EntityDataGridComponent`, Phase 3 Pill Bar, Phase 5 Kanban/Chart/Pivot renderers, Phase 6 Query Planner) with direct `@memberjunction/viewing-core` imports (remembering `.claude/rules/typescript-style.md`: update callers cleanly rather than re-exporting cross-package). Native Angular keeps full AOT, AG Grid v35, `cdk-virtual-scroll`, `<mj-split-pane>`, keyboard nav, and `RecordDrawerDriver` intact.
+
+#### 10B: Pure-TS `ComponentSpec` Utility Parts, Reusable Viewing `MJ: Components`, Host Runtime & Angular Wrapping
+1. **Enable Pure-TS (`language: 'ts'`, `type: 'utility'`) `MJ: Components` Parts:**
+   - **`packages/InteractiveComponents`:** Add `'ts'` to `COMPONENT_LANGUAGES = ['jsx', 'tsx', 'ts'] as const` (`IsComponentLanguage('ts') === true`), preserving G9 (`omitted -> 'jsx'`). Allow `type: 'utility'` / non-UI TS helper specs.
+   - **`packages/React/runtime`:**
+     - `babel-config.ts`: add `TS_BABEL_PRESET: ['typescript', { allExtensions: true }]` (`isTSX: false`) for `language === 'ts'`.
+     - `component-compiler.ts`: when `codeLanguage === 'ts'`, compile without `'react'` JSX preset and return the utility module/namespace/factory export verbatim (no `ComponentWithMethodRegistry` `div` wrapper); in parent `wrapComponentCode()`, pass `dep.language === 'ts'` (`dep.type === 'utility'`) dependencies cleanly onto `components.<DepName>` **without** wrapping them in `React.createElement('div', { 'data-mj-component': ... }, ...)`.
+     - `component-resolver.ts` & `component-manager.ts`: preserve resolved utility modules alongside React UI components.
+   - **`packages/React/linter`:** Allow `'ts'` utility parts (`SingleFunctionOnlyRule` permitting typed helper export objects/functions under `erasableSyntaxOnly: true`, verified via `TypeCheckTsxComponentSpec`), and update `declaration-generator.ts` so `components.<UtilityName>` emits exact TS helper method signatures inside parent TSX `spec-contract.d.ts`.
+2. **Host Viewing Surface (`utilities.views`), `OpenUserView` Callback & Sandbox FLS Bridge:**
+   - Add host-controlled **`utilities.views`** (modeled after P12 `props.primitives` isolation in `@memberjunction/ui-primitives-core`, backed by `@memberjunction/viewing-core` + active `Provider`) providing `LoadUserView({ viewId, entityName, viewName })`, `PlanViewQuery`, `FiltersToPills`, `BuildKanbanGroups`, `BuildPivotMatrix`, `BuildChartSeries`, and `FormatFieldValue` — offline-ready in both `'in-realm'` and `'iframe-opaque'` runtimes without external CDN dependencies.
+   - Add **`OpenUserView: (target: { viewId?: string; entityName?: string; extraFilter?: string; alternateBaseView?: string; viewName?: string }) => void`** to `ComponentCallbacks` (`packages/InteractiveComponents/src/runtime-types.ts`) and wire `@Output() OpenUserView` in `MJReactComponent` (`packages/Angular/Generic/react/src/lib/components/mj-react-component.component.ts`), bridged to `NavigationService.OpenView` / `OpenDynamicView` in Explorer hosts.
+   - **Sandbox Security Bridge (`packages/Angular/Generic/react/src/lib/sandbox/`):**
+     - Add `dataRequirements.views?: Array<{ viewId?: string; viewName?: string; entityName: string }>` to `ComponentDataRequirements` and enforce exact view-level allowlists in `ComponentAccessPolicy`.
+     - Extend `BridgeHostDispatcher` (`bridge-data-provider.ts`) to resolve view definitions (`ExecuteViewLoad` / `RunView` for allowed views), enforce target `EntityName` read permissions + `UI: Own or Shared User Views` RLS + `MJ: Resource Permissions`, strip `GetDeniedReadFields(user)` **host-side** before `MessagePort` serialization, and enrich `handleGetEntityMetadata()` (`lines 1132-1146`) with `DisplayName`, `IsPrimaryKey`, `IsNameField`, `DefaultInView`, `RelatedEntity`, `EntityFieldValues`, and `DeniedReadFields`.
+3. **Ship Reusable `MJ: Components` Library (`metadata/components/spec/generic/` & `code/generic/`):**
+   - **Upgrade `EntityDataGrid` (`Generic/UI/Table`, `.spec.json` + `.tsx`):** Preserve full prop backward compatibility (`entityName`, `extraFilter`, `fields`, `orderBy`, etc.), add optional `viewId`, `viewName`, `viewMode`, `showFilterPills`, `compositeFilter`, and delegate column selection (`ComputeFieldsList`), FLS projection, formatting, columnar `RunView` loading, and export to `utilities.views` (`@memberjunction/viewing-core`) instead of ad-hoc `fields.slice(0, 15)` JSX.
+   - **Author Composable Typed TSX Parts (`language: 'tsx'`, `erasableSyntaxOnly: true`, namespace `'Generic/UI/Views'`):**
+     - `UserViewViewer`: full live viewer accepting `viewId` OR `(entityName, viewName)` OR ad-hoc `(entityName, extraFilter | compositeFilter, viewMode)` across `grid | cards | kanban | chart | pivot`, optionally rendering `FilterPillBar` + view header + `OpenEntityRecord` / `OpenUserView` callbacks.
+     - `FilterPillBar`: interactive pill chip strip backed by `FilterPillAdapter`.
+     - `KanbanBoard`: card-column board backed by `KanbanGroupingEngine` + `@memberjunction/ui-primitives-core` `Card`/`Badge`/`Row` (with FLS/permission-gated drag move).
+     - `PivotMatrix`: cross-tab matrix backed by `PivotAggregatorEngine` with cell drill-down events.
+     - `RecordCardGrid`: smart responsive cards backed by `CardTemplateEngine` + `@memberjunction/ui-primitives-core`.
+   - **Register Lower-Level `'ts'` Utility Parts (`language: 'ts'`, `type: 'utility'`):** Register `ViewingQueryHelpers` / `ViewingFilterHelpers` / `ViewingProjectionHelpers` in `metadata/components/spec/generic/` so agent-authored specs can import fine-grained pure-TS helper parts directly via `dependencies` (while keeping the canonical runtime in `@memberjunction/viewing-core`).
+   - **Prompt & Catalog Updates:** Update `packages/UI/primitives-core` / Skip / Component Builder prompts (`metadata/prompts/`) so Skip prefers `<UserViewViewer viewId={...} />`, `<EntityDataGrid viewId={...} />`, `utilities.views`, and `callbacks.OpenUserView` over hand-built AntD tables.
+4. **Angular Wrapping Bridge:**
+   - Any custom TSX `ComponentSpec` dashboard, Home/Tray widget (`WidgetHostProps`), or optional `ComponentSpecViewType` plugin (a `ViewType` whose driver is an `MJ: Component` spec!) mounts cleanly inside Angular via `<mj-react-component>` (`@memberjunction/ng-react`), sharing exact `--mj-*` tokens (`tokens.css` / `primitives.css`) and exact L0 logic (`@memberjunction/viewing-core`).
+
+---
+
+### Phase 11: Empower Query Builder Agent to Create & Manage `MJ: User Views`
+
+#### 11.1 New Typed View CoreActions (`packages/Actions/CoreActions/src/custom/views/` + `metadata/actions/.user-views-actions.json`)
+Create 3 thin, strongly-typed CoreActions exported from `packages/Actions/CoreActions/src/index.ts` (strictly threading `params.ContextUser` & `params.Provider` — never `CreateRecordAction` directly!):
+1. **`Create User View`** (`@RegisterClass(BaseAction, 'Create User View')`):
+   - **Inputs:** `EntityName` (required), `Name` (required), `Description?`, `CategoryName?` / `CategoryID?`, `ViewTypeName?` (`'Grid' | 'Cards' | 'Kanban' | 'Pivot' | 'Chart' | 'Timeline' | 'Map' | 'Calendar' | 'TagCloud'`, default `'Grid'`), `FilterStateJson?` (`CompositeFilterDescriptor` — preferred for Phase 3 Pill Bar round-trip), `WhereClause?`, `SmartFilterPrompt?` (optional AI Smart Filter), `Columns?` (`string[]`), `SortBy?` (`Array<{ field: string; direction: 'asc' | 'desc' }>`), `DisplayStateJson?` (e.g., Kanban `groupByField`, Chart axes), `IsShared?` (boolean, default `false`), `OverwriteExisting?` (boolean, default `false`).
+   - **Security, FLS & Dry-Run Validation (Mandatory BEFORE `.Save()`):**
+     1. Require non-null `params.ContextUser`; verify `entityInfo.GetUserPermisions(user).CanRead` and `MJ: User Views` `CanCreate` (`UI: Own Rows by UserID` RLS); set `view.UserID = user.ID`.
+     2. Enforce policy-ceiling / read-only invocation guard (e.g., when a parent agent like `Chief of Staff` delegates strictly read-only to `Query Builder`, fail closed or return a declarative unsaved View Spec draft for user confirmation rather than mutating silently!).
+     3. Validate every field in `Columns`, `SortBy`, `FilterStateJson`, and `DisplayStateJson` against `entityInfo.Fields` AND scrub/reject any field in `entityInfo.GetDeniedReadFields(user)` (never store or leak FLS-denied fields!).
+     4. Resolve `ViewTypeName -> MJ: View Types.ID` and optional `CategoryName -> MJ: User View Categories.ID`; respect `IsShared` sharing permissions & server `CustomWhereClause` owner gates.
+     5. **Dry-Run Validation:** Compile `FilterStateJson` via `CompositeFilterSQLCompiler` (or validate `WhereClause`) and execute `RunView` with `{ EntityName, ExtraFilter, OrderBy, Fields: validColumns.slice(0, 1), MaxRows: 1 }` under `params.ContextUser` + `params.Provider`. Abort `.Save()` on any SQL/clause failure and return `ResultCode: 'INVALID_FILTER'` with exact error diagnostics for LLM self-correction.
+   - **Outputs:** `ViewID`, `ViewName`, `EntityName`, `ViewTypeName`, `SampleTotalRowCount`, `DeepLinkUrl` (`/app/data-explorer?entity=${encodeURIComponent(entityName)}&viewId=${view.ID}`), `DirectViewUrl` (`/resource/view/${view.ID}`), and `UICommand` (`OpenResourceCommand` `{ resourceType: 'View', resourceId: view.ID, label: view.Name }`).
+2. **`Update User View`** (`@RegisterClass(BaseAction, 'Update User View')`):
+   - Loads view under `params.ContextUser`, checks `view.UserCanEdit(contextUser)`, rejects `CustomWhereClause` changes unless `UUIDsEqual(view.UserID, contextUser.ID)`, applies partial field/filter/sort/display updates, re-runs FLS validation + dry-run `RunView`, saves, and returns updated deep links.
+3. **`List User Views`** (`@RegisterClass(BaseAction, 'List User Views')`):
+   - On-demand catalog lookup querying accessible `MJ: User Views` (filtered by optional `EntityName`, `SearchTerm`, `OnlyMine`), strictly honoring `UI: Own or Shared User Views` RLS + `ContextUser` without bloating Query Builder's base prompt context.
+
+#### 11.2 Query Builder Agent, Prompt Decision Matrix & Idea A × Idea B Synergy
+- **`metadata/agents/.query-builder-agent.json`:**
+  - Add `Create User View`, `Update User View`, `List User Views` to `MJ: AI Agent Actions` (and add `Create User View` / `List User Views` to `TypeConfiguration.realtime.directActions.actionNames`). Do NOT dump all user views into `MJ: AI Agent Data Sources`; use `List User Views` on demand.
+- **`metadata/prompts/templates/query-builder/system-prompt.md` & `query-strategist-prompt.md`:**
+  - Embed explicit **Decision Matrix**:
+    - **Create `MJ: User View`** for single-entity filtering/sorting/column curation, repeatable team workspaces, Grid/Cards/Kanban/Chart/Pivot/Timeline/Calendar/Map browsing, inline editing, and Data Explorer / `<UserViewViewer>` embedding. Prefer structured `FilterStateJson` over raw SQL when representable so Data Explorer's Filter Pill Bar stays editable!
+    - **Create `MJ: Query`** (`Query Strategist` path) for multi-entity JOINs, CTEs, SQL window functions, cross-entity aggregations, and parameterized analytical reporting.
+    - **Promote / Create Both** when an analysis has both a cross-entity summary metric (`MJ: Query`) and an actionable single-entity operational follow-up list (`MJ: User View`), or when a user asks to save a single-entity exploration as a view.
+  - Instruct `Query Builder` to always return clickable markdown links `[Open "<ViewName>" in Data Explorer](/app/data-explorer?entity=...&viewId=...)` plus structured `viewId` in payload output so upstream agents (`Sage`, Component Builder, `Video Studio`) can seamlessly feed `viewId` straight into `<UserViewViewer viewId="..." />` or `<EntityDataGrid viewId="..." />`!
+
+---
+
+## 4. Guardrails, Edge Cases & Security Checklist (Phases 1–11)
 
 | Domain | Mandatory Invariant / Edge Case | Proof Target |
 |---|---|---|
-| **Field-Level Security (FLS)** | Never render, edit inline, bulk-edit, quick-filter, sort, pass in `PreviewSmartFilter` prompt schema, or export any field in `entity.GetDeniedReadFields(user)` / `GetDeniedUpdateFields(user)` / `AllowUpdateAPI === false` / `Encrypt === true`. Preserve denied column prefs in `GridState` (never strip). | `entity-data-grid-field-security.test.ts` + `SmartFilterPreviewResolver.test.ts`. |
-| **Row-Level Security (RLS) & Permissions** | Gate `New`, `Bulk Edit`, `Delete`, `Merge`, `Kanban CardMoved` on `entity.GetUserPermisions(user)`. Handle server RLS denials on inline/drag saves gracefully by reverting UI state cleanly + displaying refusal message. | Unit + Playwright test with mocked refusal. |
+| **Field-Level Security (FLS)** | Never render, edit inline, bulk-edit, quick-filter, sort, pass in `PreviewSmartFilter` prompt schema, save via `Create/Update User View`, serialize across `BridgeHostDispatcher`, or export any field in `entity.GetDeniedReadFields(user)` / `GetDeniedUpdateFields(user)` / `AllowUpdateAPI === false` / `Encrypt === true`. Preserve denied column prefs in `GridState` (never strip). | `entity-data-grid-field-security.test.ts` + `SmartFilterPreviewResolver.test.ts` + `user-view-actions.test.ts` + `bridge-data-provider.test.ts`. |
+| **Row-Level Security (RLS) & Permissions** | Gate `New`, `Bulk Edit`, `Delete`, `Merge`, `Kanban CardMoved` on `entity.GetUserPermisions(user)`. Handle server RLS denials on inline/drag saves gracefully by reverting UI state cleanly + displaying refusal message. Enforce `UI: Own Rows by UserID` + entity `CanRead` + read-only agent policy ceiling on `Create/Update User View`. | Unit + Playwright test with mocked refusal + `user-view-actions.test.ts`. |
 | **View Sharing RLS + ResourcePermission** | Sync `view.IsShared = true` whenever >= 1 Approved share exists; offer `'UI'` role share on toggle so views never vanish behind `UI: Own or Shared User Views` RLS + `ResourcePermissionEngine`. | `view-sharing-panel.component.dom.test.ts`. |
-| **SQL Injection & Custom SQL** | `PreviewSmartFilter` MUST resolve user via `this.GetUserFromPayload(context.userPayload)`, enforce `CheckPermissions(..., Read)`, strip `deniedRead` fields from prompt schema, run `this.assertClientClauseUsesEntityBaseViews(...)` (`ResolverBase.ts:1571`), and fail closed on any denied identifier. | `SmartFilterPreviewResolver.test.ts` injection + FLS bypass suite. |
+| **SQL Injection & Custom SQL** | `PreviewSmartFilter` MUST resolve user via `this.GetUserFromPayload(context.userPayload)`, enforce `CheckPermissions(..., Read)`, strip `deniedRead` fields from prompt schema, run `this.assertClientClauseUsesEntityBaseViews(...)` (`ResolverBase.ts:1571`), and fail closed on any denied identifier. `Create/Update User View` runs dry-run `RunView` (`MaxRows: 1`) BEFORE `.Save()` and preserves owner-only `CustomWhereClause`. | `SmartFilterPreviewResolver.test.ts` + `user-view-actions.test.ts`. |
+| **ComponentSpec Sandbox & Pure-TS Compilation** | Default-deny `dataRequirements.views` in `ComponentAccessPolicy`; strip `DeniedReadFields` host-side in `BridgeHostDispatcher` before `MessagePort`; isolate `utilities.views` from user `props.components`; enforce `erasableSyntaxOnly: true` for `'ts'`/`'tsx'` specs + Gate G9 `'jsx'` backward compatibility. | `component-spec-language-ops.test.ts` + `tsx-type-checker.test.ts` + `legacy-jsx-and-tsx-backcompat.test.ts`. |
 | **Optimistic Concurrency** | Inline grid edits load `LoadFromData(originalRowSnapshot)` BEFORE assigning `GetFieldByName(f)!.Value = val` so `OldValues___` triggers conflict checks; update local `RowData` snapshot on save; catch `ConflictingFields` with rollback + Reload button. | `grid-edit-session.util.test.ts`. |
 | **Strict Typing (`check:standards`)** | Zero `any`, `as any`, `.Get()`, `.Set()`. Zero `new RunView()` without explicit provider (`RunView.FromMetadataProvider`). `UUIDsEqual` for all ID comparisons. Explanatory comments on every numeric constant (`check:limits-literals`). PascalCase public `@Input`/`@Output`/methods; Primary button LEFT, Cancel RIGHT in dialogs. | `test:types` + `check:guards` + `check:standards`. |
 | **Zero `localStorage` / `sessionStorage`** | ZERO runtime `localStorage` or `sessionStorage` across Explorer & Generic packages; OAuth callback uses `UserInfoEngine.Instance` post-auth and notifications use `UserInfoEngine` + `BroadcastChannel`. | Repo grep + `unit`/`dom` spies (`Storage.prototype`). |
@@ -413,9 +511,12 @@ Apply pure declarative metadata edits (**NO SQL migrations**; updates execute sa
 
 ---
 
-## 5. Exact File-by-File Creation & Modification Blueprint (All 9 Phases)
+## 5. Exact File-by-File Creation & Modification Blueprint (All 11 Phases)
 
 ### New Files
+- **Phase 10A (`packages/UI/viewing-core/`):** `package.json`, `tsconfig.json`, `vitest.config.ts`, `src/index.ts`, `src/view-types/{view-type-registry.ts,view-type-metadata.ts}`, `src/filters/filter-pill.adapter.ts` (+ `.test.ts`), `src/query/viewer-query-planner.ts` (+ `.test.ts`), `src/records/{record.util.ts,aggregate-field.util.ts,export-column.util.ts,highlight.util.ts,field-formatter.util.ts,column-layout.util.ts}`, `src/editing/grid-edit-session.util.ts` (+ `.test.ts`), `src/workspace/{workspace-draft-state.ts,workspace-preferences.ts}`, `src/projections/{calendar-placement.ts,kanban-grouping.engine.ts,pivot-aggregator.engine.ts,chart-series.engine.ts,card-template.engine.ts}` (+ `.test.ts`)
+- **Phase 10B (`InteractiveComponents` / `React` / `ng-react` / `metadata/components/`):** `packages/React/runtime/src/utilities/viewing-utilities.ts` (+ `.test.ts`), `metadata/components/spec/generic/{user-view-viewer,filter-pill-bar,kanban-board,pivot-matrix,record-card-grid,viewing-query-helpers,viewing-filter-helpers}.spec.json`, `metadata/components/code/generic/{user-view-viewer,filter-pill-bar,kanban-board,pivot-matrix,record-card-grid}.tsx`, `metadata/components/code/generic/{viewing-query-helpers,viewing-filter-helpers}.ts`, plus optional `packages/Angular/Generic/entity-viewer/src/lib/view-types/descriptors/component-spec-view-type.ts`
+- **Phase 11 (`CoreActions` + `metadata/`):** `packages/Actions/CoreActions/src/custom/views/{create-user-view,update-user-view,list-user-views}.action.ts`, `packages/Actions/CoreActions/src/__tests__/user-view-actions.test.ts`, `metadata/actions/.user-views-actions.json`
 - `packages/Angular/Explorer/shared/src/lib/user-preference.helper.ts` (+ `.test.ts`)
 - `packages/Angular/Generic/ui-components/src/lib/split-pane/split-pane.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
 - `packages/Angular/Generic/entity-viewer/src/lib/models/workspace-preferences.ts`
@@ -458,48 +559,64 @@ Apply pure declarative metadata edits (**NO SQL migrations**; updates execute sa
 - `packages/Angular/Explorer/dashboards/src/{DataExplorer/*,DashboardBrowser/dashboard-browser-resource.component.ts,KnowledgeHub/**/*,MCP/*,AI/**/*,Integration/**/*,Permissions/*,ThemeStudio/*,DatabaseDesigner/**/*,SystemDiagnostics/**/*,Communication/**/*,Lists/*,Scheduling/*,Credentials/*,Testing/*,Rubrics/*,BulkOperations/*,ComponentStudio/*,LoginStudio/*,VersionHistory/*,Archiving/*,WorkQueue/*,Actions/*,VideoStudio/*,ConnectedAccounts/*,UserRoutines/*,RealtimeRecordings/*,ChiefOfStaff/*,Admin/*,core-dashboards.module.ts,rubrics-dashboards.module.ts,public-api.ts}` (delete `Communications/` dir after merge + delete `Communication/communication-monitor-resource.component.ts.bak`)
 - `packages/Angular/Explorer/explorer-settings/src/**/*` (Phase 8 UI token/button sweep)
 - `guides/MOBILE_APP_HOSTING_GUIDE.md` & `packages/MobileApp/src/__tests__/integration/app-host.itest.ts` (update sample location / deprecated assertion comment)
-- Regenerate via `pnpm run mj:manifest`: `Bootstrap` & `BootstrapLite` `mj-class-registrations.ts`, `MJExplorer/src/app/generated/*`, `explorer-core/src/generated/lazy-feature-config.ts`, `MJAPI/src/generated/*`.
+- **Phase 10B & Phase 11 Modifications:** `packages/InteractiveComponents/src/{component-language.ts,component-spec.ts,runtime-types.ts,data-requirements.ts}`, `packages/React/runtime/src/{compiler/babel-config.ts,compiler/component-compiler.ts,registry/component-resolver.ts,component-manager/component-manager.ts,utilities/runtime-utilities.ts}`, `packages/React/linter/src/{runtime-rules/single-function-only.ts,tsx/declaration-generator.ts}`, `packages/Angular/Generic/react/src/lib/{components/mj-react-component.component.ts,sandbox/component-access-policy.ts,sandbox/bridge-data-provider.ts}`, `metadata/components/spec/generic/entity-data-grid.spec.json` & `code/generic/entity-data-grid.tsx` (replacing `.js`), `packages/Actions/CoreActions/src/index.ts`, `metadata/agents/.query-builder-agent.json`, `metadata/prompts/templates/query-builder/{system-prompt.md,query-strategist-prompt.md}`, Skip/component authoring prompts under `metadata/prompts/`
+- **Regenerate via `pnpm run mj:manifest`:** `Bootstrap` & `BootstrapLite` `mj-class-registrations.ts`, `MJExplorer/src/app/generated/*`, `explorer-core/src/generated/lazy-feature-config.ts`, `MJAPI/src/generated/*`, plus `.changeset/<mega-epic-slug>.md` (`minor` bump covering all modified `@memberjunction/*` packages including `@memberjunction/viewing-core`, `@memberjunction/interactive-component-types`, `@memberjunction/react-runtime`, `@memberjunction/react-linter`, `@memberjunction/ng-react`, `@memberjunction/core-actions`, and UI packages!).
 
 ---
 
-## 6. Phase Dependency DAG & Autonomous Execution Plan
+## 6. Phase Dependency DAG, SWF Wave Plan & Autonomous Execution Matrix
+
+> **SWF Wave 1 Continuity Mandate:** Wave 1 (`Slice 1: L1 Split-Pane Foundation, ViewWorkspace & UserViewResource Parity, Grid Keyboard Nav, FLS Inline Editing & Bulk Actions`) is ALREADY executing against `sf/epic-5206656d-data-explorer-user-views-platform-wi`. **Do NOT pause or re-baseline Wave 1** — Slice 1's pure-TS `grid-edit-session.util.ts` merges cleanly, and Wave 2A (`Slice 1.5` / Phase 10A) extracts `@memberjunction/viewing-core` right before Wave 3A/3B (`Slices 2–3`) so Filter Pill Bar, Query Planner, Kanban, Chart, and Pivot are written ONCE in L0 with zero rework!
+
+### Updated Wave / Slice Decomposition (SWF Execution Plan)
+
+| Wave | Slice | Phases Covered | Dependencies | Key Deliverables & Status |
+|---|---|---|---|---|
+| **Wave 1** | **Slice 1** *(UNTOUCHED / RUNNING)* | Phases 1–2 | — | L1 `<mj-split-pane>`, `UserInfoEngine` prefs, `ViewWorkspace` / `UserViewResource` parity, Grid keyboard nav, FLS inline editing (`grid-edit-session.util.ts`) & Bulk Action Bar |
+| **Wave 2A** | **Slice 1.5** *(NEW INSERT)* | **Phase 10A** | Slice 1 (+ PR `#7481` preferred) | Create `@memberjunction/viewing-core` (`packages/UI/viewing-core`), extract pure TS viewing primitives (`ViewTypeRegistryCore`, `GridEditSessionCore`, `FilterPillAdapter`, `ViewerQueryPlanner`, `WorkspaceDraftState`, `Kanban/Pivot/Chart/Calendar/Card` projections), point `ng-entity-viewer` to `@memberjunction/viewing-core` |
+| **Wave 2B** | **Slice 6** *(NEW — PARALLEL with 2A)* | **Phase 11** | None *(independent!)* | `Create/Update/List User Views` CoreActions (FLS + dry-run `RunView` + read-only policy-ceiling safe + deep links) + `metadata/actions/.user-views-actions.json` + `Query Builder` agent & prompts |
+| **Wave 3A** | **Slice 2** *(AMENDED)* | Phase 3 + Phase 6 (Filters & Wire) | Slice 1, Slice 1.5 | `<mj-filter-pill-bar>` + `SmartFilterPreviewResolver` AI bar + `GridDataSource` columnar/keyset wiring consuming `@memberjunction/viewing-core` directly |
+| **Wave 3B** | **Slice 3** *(AMENDED)* | Phase 4 + Phase 5 (Drawer, ViewTypes, Sharing) | Slice 1.5, Slice 2 | `RichRecordInspectorDrawerComponent` + `Kanban/Chart/Pivot` Angular renderers backed by `@memberjunction/viewing-core` + `<mj-resource-permissions>` Sharing + Pinning |
+| **Wave 3C** | **Slice 7** *(NEW — PARALLEL with 3A/3B)* | **Phase 10B** | Slice 1.5 | Pure `'ts'` utility parts in `InteractiveComponents` / `react-runtime` / `react-linter`; `utilities.views` + `callbacks.OpenUserView`; Sandbox `dataRequirements.views` FLS bridge; TSX `UserViewViewer`, `EntityDataGrid` v2, `FilterPillBar`, `KanbanBoard`, `PivotMatrix`, `RecordCardGrid` + `TS` utility parts + `<mj-react-component>` Angular wrapping |
+| **Wave 4** | **Slice 4** *(UNCHANGED)* | Phases 7–9 | Slices 1, 2, 3 | Zero-`localStorage` + 17 apps UIE prefs + 21 apps deep links + Global `RunView` / UI layering / Agent contexts + 37->~26 app catalog consolidation |
+| **Wave 5** | **Slice 5** *(UPDATED CLOSEOUT)* | Docs, Gates & Closeout | Waves 1–4 | Full schema/doc parity, `mj:manifest`, `minor` changeset validation, Playwright E2E + live integration suites |
 
 ```mermaid
 flowchart LR
-    P1["Phase 1: SplitPane + UIE Prefs + ViewWorkspace + UserViewResource Parity"]
-    P2["Phase 2: Grid Keyboard Nav + Context Menus + FLS Inline Edit + Bulk Bar"]
-    P3["Phase 3: Filter Pill Bar + PreviewSmartFilter AI Bar"]
-    P4["Phase 4: L2 RichRecordInspectorDrawer + Embedded Comments/Changes/Tags"]
-    P5["Phase 5: Kanban/Chart/Pivot ViewTypes + ResourcePermissions Sharing + Pinning"]
-    P6["Phase 6: Columnar Fields + AfterKey Seek + Count Memo + viewer Token Sweep"]
-    P7["Phase 7: Platform Zero-localStorage + 17 Apps UIE Prefs + 21 Apps Deep-Links"]
-    P8["Phase 8: Zero global RunView + UI Layering + Agent Contexts + Hotspot UI Sweep"]
-    P9["Phase 9: Declarative App Consolidation (37 to ~26) + Retired Route Redirects"]
-    V["Final Gate: mj:manifest + All Tests + CI Gates + Playwright + Live Integration"]
+    S1["Wave 1 / Slice 1: SplitPane + Workspace Parity + Grid Nav + Inline/Bulk Edit (Phases 1-2)"]
+    S15["Wave 2A / Slice 1.5: L0 @memberjunction/viewing-core Extraction (Phase 10A)"]
+    S6["Wave 2B / Slice 6: Query Builder MJ: User Views Actions & Prompts (Phase 11)"]
+    S2["Wave 3A / Slice 2: Filter Pill Bar + PreviewSmartFilter + Columnar/Keyset (Phases 3 & 6)"]
+    S3["Wave 3B / Slice 3: Rich Drawer + Kanban/Chart/Pivot + Sharing (Phases 4 & 5)"]
+    S7["Wave 3C / Slice 7: TS/TSX ComponentSpec Viewing Parts + Sandbox Bridge (Phase 10B)"]
+    S4["Wave 4 / Slice 4: Platform Zero-localStorage + 37-App Consolidation (Phases 7-9)"]
+    S5["Wave 5 / Slice 5: Final Gates, Playwright & Live Integration Closeout"]
 
-    P1 --> P4
-    P1 --> P3
-    P1 --> P6
-    P1 --> P7
-    P2 --> P3
-    P4 --> P6
-    P3 --> V
-    P5 --> V
-    P6 --> V
-    P7 --> P9
-    P8 --> P9
-    P9 --> V
+    S1 --> S15
+    S15 --> S2
+    S15 --> S3
+    S15 --> S7
+    S2 --> S3
+    S2 --> S4
+    S3 --> S4
+    S4 --> S5
+    S6 --> S5
+    S7 --> S5
 ```
 
 ---
 
-## 7. Objective Verification & Acceptance Matrix (All 9 Phases)
+## 7. Objective Verification & Acceptance Matrix (All 11 Phases)
 
 Software Factory is NOT finished until **every check below passes cleanly after the final edit**:
 
 ### 7.1 Unit, DOM & Type Checks
 | Package | Exact Command | Mandatory Verification Coverage |
 |---|---|---|
+| `@memberjunction/viewing-core` | `cd packages/UI/viewing-core && pnpm test && pnpm run test:types && pnpm run build` | Zero `@angular/*`/`react` imports; unit suites for `ViewTypeRegistryCore`, `FilterPillAdapter` (incl. `#7481` AST), `ViewerQueryPlanner` (`Columnar`, PK-only `AfterKey`, FLS omission), `GridEditSessionCore`, `KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement`, `FieldFormatterCore`. |
+| `@memberjunction/interactive-component-types`, `@memberjunction/react-runtime`, `@memberjunction/react-linter` | Run `pnpm test && pnpm run test:types && pnpm run build` in each | `'ts'` language validation (`IsComponentLanguage('ts') === true`), Babel TS utility compilation without `div` wrapper, G9 `'jsx'` parity, `declaration-generator` + `TypeCheckTsxComponentSpec` for TSX specs consuming `utilities.views`, `OpenUserView`, `dataRequirements.views`, and child `'ts'` utility parts. |
+| `@memberjunction/ng-react` | `cd packages/Angular/Generic/react && pnpm test && pnpm run test:types && pnpm run build` | `legacy-jsx-and-tsx-backcompat.test.ts`, `OpenUserView` emission, `ComponentAccessPolicy` + `BridgeHostDispatcher` view resolution, `DeniedReadFields` stripping, and enriched entity metadata serialization. |
+| `@memberjunction/core-actions` | `cd packages/Actions/CoreActions && pnpm test && pnpm run build` | `user-view-actions.test.ts`: `Create/Update/List User Views` entity read check, `UI: Own Rows by UserID` RLS, FLS `GetDeniedReadFields` blocking, dry-run `RunView` failure aborting `.Save()`, read-only policy ceiling safety, and `/app/data-explorer?entity=...&viewId=...` deep link output. |
 | `@memberjunction/server` | `cd packages/MJServer && pnpm test && pnpm run build` | `SmartFilterPreviewResolver.test.ts`: auth check, `CheckPermissions(Read)`, FLS column omission, fail-closed `assertClientClauseUsesEntityBaseViews` on injection & FLS field bypass. |
 | `@memberjunction/graphql-dataprovider` | `cd packages/GraphQLDataProvider && pnpm test && pnpm run build` | Client wire spec for `PreviewSmartFilter`. |
 | `@memberjunction/ng-ui-components` | `cd packages/Angular/Generic/ui-components && pnpm test && pnpm run test:types && pnpm run build` | `split-pane.component.dom.test.ts`: ARIA separator, Arrow +/-16px step, Collapse, DragEnd (`>= 3` assertions). |
@@ -525,6 +642,7 @@ Software Factory is NOT finished until **every check below passes cleanly after 
 ### 7.3 End-to-End Playwright Live Browser Verification (`MJAPI:4000` + `MJExplorer:4201`)
 1. **Phases 1–6 Data Explorer & `UserViewResource` Walkthrough:** Drag splitters + reload (`UserInfoEngine` persisted, 0 `localStorage`), arrow/`j`/`k`/inline cell edit/save/reload + restricted FLS cell block + `Bulk Edit` `TransactionGroup`, right-click cell filter + live `PreviewSmartFilter` pill bar (`Save as New` / `Discard`), Phase 4 tabbed drawer (`Quick Edit`, `Comments & Field Suggestions`, `History`, `Tags`) with zero nested slide-panels, **Kanban** card drag save + **Chart** + **Pivot**, `<mj-resource-permissions>` Sharing (`IsShared` auto-sync) + Pin to Home -> launch from Home, and Chrome DevTools GraphQL Network check verifying `WireFormat: 'columnar'`, narrowed `Fields`, and `SkipTotalRowCount: true` on Page 2.
 2. **Phases 7–9 Platform Apps Walkthrough:** Reload across `DashboardBrowser`, `Knowledge Hub Clusters`, `MCP`, and `Chat` confirming zero runtime `localStorage`/`sessionStorage` keys written; verify URL query-param deep links reload exact selections on `Lists`, `Testing`, `Scheduling`, `Integrations`, `Knowledge Hub`, `Rubrics`, `Component Studio`, `Theme Studio`; confirm App Switcher shows ~26 clean active apps while legacy URLs (`/app/agent-feedback/*`, `/app/file-browser/*`, `/app/realtime-recordings/*`, `/app/login-studio/*`) cleanly redirect to consolidated destinations with **zero console or uncaught page errors** across light & dark themes.
+3. **Phases 10–11 Cross-Agent & `ComponentSpec` Walkthrough:** Ask **`Query Builder`** in live Chat to create a filtered `MJ: User View` (e.g., Kanban or Grid with structured filters), verify dry-run SQL check succeeds and clickable `/app/data-explorer?entity=...&viewId=...` link opens directly in Data Explorer with matching Filter Pills; render a TSX `ComponentSpec` embedding **`<UserViewViewer viewId="..." />`** and **`<EntityDataGrid viewId="..." />`** inside Component Studio / Angular `<mj-react-component>`, confirming both `'in-realm'` and `'iframe-opaque'` respect FLS `GetDeniedReadFields` and fire `OpenEntityRecord` / `OpenUserView` cleanly.
 
 ---
 
