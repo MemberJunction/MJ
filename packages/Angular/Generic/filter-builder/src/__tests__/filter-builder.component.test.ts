@@ -3,7 +3,8 @@ import type { SimpleChange } from '@angular/core';
 import type { DomSanitizer } from '@angular/platform-browser';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { FilterBuilderComponent } from '../lib/filter-builder/filter-builder.component';
-import type { FilterSource } from '../lib/types/filter.types';
+import { FilterRuleComponent } from '../lib/filter-rule/filter-rule.component';
+import type { FilterFieldInfo, FilterSource } from '../lib/types/filter.types';
 
 function makeChange<T>(previousValue: T, currentValue: T, firstChange = false): SimpleChange {
   return {
@@ -94,5 +95,44 @@ describe('FilterBuilderComponent', () => {
     expect(comp.InternalFilter.logic).toBe('or');
     expect(comp.InternalFilter.filters).toHaveLength(2);
     expect(comp.HasActiveFilters).toBe(true);
+  });
+
+  it('refreshes EffectiveFields when a new fields array reference is bound without Sources', () => {
+    const comp = new FilterBuilderComponent(sanitizerStub);
+    const fieldsA: FilterFieldInfo[] = [{ name: 'Name', displayName: 'Name', type: 'string' }];
+    const fieldsB: FilterFieldInfo[] = [
+      { name: 'Name', displayName: 'Name', type: 'string' },
+      { name: 'Status', displayName: 'Status', type: 'string' },
+    ];
+    comp.fields = fieldsA;
+    expect(comp.EffectiveFields).toBe(fieldsA);
+
+    comp.fields = fieldsB;
+    expect(comp.EffectiveFields).toBe(fieldsB);
+    expect(comp.EffectiveFields).toHaveLength(2);
+  });
+
+  it('preserves FilterRuleComponent.ActiveSourceKey across repeated parent EffectiveFields reads', () => {
+    const builder = new FilterBuilderComponent(sanitizerStub);
+    builder.Sources = sampleSources;
+
+    const rule = new FilterRuleComponent();
+    rule.Sources = builder.ResolvedSources;
+    rule.fields = builder.EffectiveFields;
+    rule.Filter = { field: 'Users.Name', operator: 'eq', value: 'Alice' };
+    rule.ngOnInit();
+    expect(rule.ActiveSourceKey).toBe('Users');
+
+    // User switches source tab in the two-pane picker to 'Roles'
+    rule.SelectSource('Roles');
+    expect(rule.ActiveSourceKey).toBe('Roles');
+
+    // Repeated change-detection ticks read builder.EffectiveFields & builder.ResolvedSources;
+    // because references are memoized, Angular does not re-fire ngOnChanges and ActiveSourceKey sticks.
+    const nextFields = builder.EffectiveFields;
+    const nextSources = builder.ResolvedSources;
+    expect(nextFields).toBe(rule.fields);
+    expect(nextSources).toBe(rule.Sources);
+    expect(rule.ActiveSourceKey).toBe('Roles');
   });
 });

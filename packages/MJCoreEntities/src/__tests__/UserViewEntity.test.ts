@@ -15,7 +15,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
 
 vi.mock('@memberjunction/core', async () => {
     // The real validator, so the view's save-time Properties checks are exercised for real.
-    const { ValidateUserViewProperties, CompositeFilterSQLCompiler } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
+    const { ValidateUserViewProperties, CompositeFilterSQLCompiler, RequiresRuntimeFilterCompilation } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
     class MockBaseInfo {
         copyInitData(data: Record<string, unknown>) {
             if (data) Object.assign(this, data);
@@ -70,6 +70,7 @@ vi.mock('@memberjunction/core', async () => {
         ValidationErrorType: { Failure: 'Failure', Warning: 'Warning' },
         ValidateUserViewProperties,
         CompositeFilterSQLCompiler,
+        RequiresRuntimeFilterCompilation,
         ParseFilterField: (field: string) => {
             const raw = (field ?? '').trim();
             const dot = raw.indexOf('.');

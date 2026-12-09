@@ -82,7 +82,7 @@
             (filterChange)="onGroupChange(i, $event)"
             (delete)="deleteFilter(i)">
           </mj-filter-group>
-        } @else {
+        } @else if (isRule(item)) {
           <!-- Simple Rule -->
           <mj-filter-rule
             [filter]="asRule(item)"

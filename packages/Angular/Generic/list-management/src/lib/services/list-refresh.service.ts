@@ -34,7 +34,7 @@ const HISTORY_TYPES: Record<string, ListRefreshEventType> = {
 };
 
 /** The view fields its fingerprint covers, in the order the review screen shows them. */
-const VIEW_DEFINITION_FIELDS = ['WhereClause', 'CustomWhereClause', 'SmartFilterWhereClause', 'Properties'] as const;
+const VIEW_DEFINITION_FIELDS = ['WhereClause', 'CustomWhereClause', 'SmartFilterWhereClause', 'Properties', 'FilterState'] as const;
 
 type ListRow = Pick<MJListEntity,
   'ID' | 'Name' | 'Entity' | 'UserID' | 'User' | 'SourceViewID' | 'SourceView' | 'SourceQueryID' | 'SourceQuery' |

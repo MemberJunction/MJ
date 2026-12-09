@@ -88,42 +88,59 @@ describe('CompositeFilter.Evaluate', () => {
         expect(filter.ToDescriptor().filters).toHaveLength(1);
     });
 
-    it('throws fail-closed on unrecognized filter node objects inside a group', () => {
-        const relatedNode = {
-            related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
-            quantifier: 'any',
-            where: { logic: 'and', filters: [] },
+    it('throws fail-closed on unrecognized filter node objects inside a group or at top level', () => {
+        const unknownNode = {
+            futureKind: 'custom',
+            payload: 123,
         };
-        const listNode = {
-            list: { listId: '11111111-2222-3333-4444-555555555555' },
-            quantifier: 'none',
+        const partialRule = {
+            field: 'Type',
         };
-        const withRelated = {
+        const withUnknown = {
             logic: 'and',
-            filters: [relatedNode],
-        } as unknown as CompositeFilterDescriptor;
-        const withList = {
-            logic: 'and',
-            filters: [listNode],
+            filters: [unknownNode],
         } as unknown as CompositeFilterDescriptor;
 
-        expect(() => CompositeFilter.FromDescriptor(withRelated).Evaluate(ctx)).toThrow(/Unsupported filter node/);
-        expect(() => CompositeFilter.FromDescriptor(withList).Evaluate(ctx)).toThrow(/Unsupported filter node/);
-        expect(() => CompositeFilter.FromDescriptor(relatedNode as unknown as CompositeFilterDescriptor).Evaluate(ctx)).toThrow(
+        expect(() => CompositeFilter.FromDescriptor(withUnknown).Evaluate(ctx)).toThrow(/Unsupported filter node/);
+        expect(() => CompositeFilter.FromDescriptor(unknownNode as unknown as CompositeFilterDescriptor).Evaluate(ctx)).toThrow(
             /Unsupported filter node/,
         );
-        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(withRelated)).toBe(true);
-        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(withList)).toBe(true);
+        expect(() => CompositeFilter.FromDescriptor(partialRule as unknown as CompositeFilterDescriptor).Evaluate(ctx)).toThrow(
+            /Unsupported filter node/,
+        );
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(withUnknown)).toBe(true);
     });
 
-    it('throws fail-closed on non-Date plain object values (e.g. relative-date objects) across neq, lt, gte, between', () => {
+    it('normalizes legacy empty/partial FilterState shapes deliberately and fails closed on non-empty bare arrays', () => {
+        // Legacy empty shapes -> always true (no restriction)
+        expect(CompositeFilter.FromJSON('{}').Evaluate(ctx)).toBe(true);
+        expect(CompositeFilter.FromJSON('[]').Evaluate(ctx)).toBe(true);
+        expect(CompositeFilter.FromJSON('{"logic":"and"}').Evaluate(ctx)).toBe(true);
+        expect(CompositeFilter.FromJSON('{"logic":"or"}').Evaluate(ctx)).toBe(true);
+        expect(CompositeFilter.FromJSON('{"filters":[]}').Evaluate(ctx)).toBe(true);
+
+        // Legacy partial group `{ filters: [...] }` without `logic` defaults to AND (never drops rules!)
+        expect(
+            CompositeFilter.FromJSON(JSON.stringify({ filters: [{ field: 'Type', operator: 'eq', value: 'Member' }] })).Evaluate(ctx),
+        ).toBe(true);
+        expect(
+            CompositeFilter.FromJSON(JSON.stringify({ filters: [{ field: 'Type', operator: 'eq', value: 'NonMember' }] })).Evaluate(ctx),
+        ).toBe(false);
+
+        // Non-empty bare array fails closed rather than silently dropping rules
+        expect(() =>
+            CompositeFilter.FromJSON(JSON.stringify([{ field: 'Type', operator: 'eq', value: 'Member' }])).Evaluate(ctx),
+        ).toThrow(/Unsupported filter node/);
+    });
+
+    it('throws fail-closed on non-Date, non-RelativeDateValue plain object values across operators', () => {
         const dateCtx = { '': { ChangedAt: '2026-09-15T00:00:00.000Z' } };
-        const relativeVal = { relative: 'last', amount: 30, unit: 'days' };
+        const unknownObj = { customObject: true };
 
         for (const operator of ['neq', 'lt', 'lte', 'gt', 'gte', 'eq'] as const) {
             const f: CompositeFilterDescriptor = {
                 logic: 'and',
-                filters: [{ field: 'ChangedAt', operator, value: relativeVal }],
+                filters: [{ field: 'ChangedAt', operator, value: unknownObj }],
             };
             expect(() => CompositeFilter.FromDescriptor(f).Evaluate(dateCtx)).toThrow(/Unsupported object filter value/);
             expect(CompositeFilter.HasUnsupportedInMemoryFeatures(f)).toBe(true);
@@ -131,10 +148,133 @@ describe('CompositeFilter.Evaluate', () => {
 
         const betweenFilter: CompositeFilterDescriptor = {
             logic: 'and',
-            filters: [{ field: 'ChangedAt', operator: 'between', value: [relativeVal, '2026-10-01T00:00:00.000Z'] }],
+            filters: [{ field: 'ChangedAt', operator: 'between', value: [unknownObj, '2026-10-01T00:00:00.000Z'] }],
         };
         expect(() => CompositeFilter.FromDescriptor(betweenFilter).Evaluate(dateCtx)).toThrow(/Unsupported object filter value/);
         expect(CompositeFilter.HasUnsupportedInMemoryFeatures(betweenFilter)).toBe(true);
+    });
+
+    it('evaluates RelativeDateValue deterministically against explicit UTC now and fails closed on invalid bounds', () => {
+        const now = new Date('2026-10-15T14:30:00.000Z'); // UTC day start = 2026-10-15T00:00:00.000Z
+        const relLast30 = { relative: 'last' as const, amount: 30, unit: 'days' as const }; // 2026-09-15T00:00:00.000Z
+        const relNext7 = { relative: 'next' as const, amount: 7, unit: 'days' as const }; // 2026-10-22T00:00:00.000Z
+
+        const fLast: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ field: 'ChangedAt', operator: 'gte', value: relLast30 }],
+        };
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(fLast)).toBe(true);
+        expect(CompositeFilter.FromDescriptor(fLast).Evaluate({ '': { ChangedAt: '2026-09-15T00:00:00.000Z' } }, { now })).toBe(true);
+        expect(CompositeFilter.FromDescriptor(fLast).Evaluate({ '': { ChangedAt: '2026-09-14T23:59:59.999Z' } }, { now })).toBe(false);
+
+        const fBetween: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ field: 'DueAt', operator: 'between', value: [relLast30, relNext7] }],
+        };
+        expect(CompositeFilter.FromDescriptor(fBetween).Evaluate({ '': { DueAt: '2026-10-20T12:00:00.000Z' } }, { now })).toBe(true);
+        expect(CompositeFilter.FromDescriptor(fBetween).Evaluate({ '': { DueAt: '2026-10-25T00:00:00.000Z' } }, { now })).toBe(false);
+
+        const invalidRel = { relative: 'last' as const, amount: 5000, unit: 'days' as const };
+        expect(() =>
+            CompositeFilter.FromDescriptor({
+                logic: 'and',
+                filters: [{ field: 'ChangedAt', operator: 'gte', value: invalidRel }],
+            }).Evaluate({ '': { ChangedAt: '2026-10-01T00:00:00.000Z' } }, { now }),
+        ).toThrow(/Unsupported object filter value|3650/);
+    });
+
+    it('evaluates RelatedFilterDescriptor against pre-loaded related rows and fails closed when missing', () => {
+        const ref = { kind: 'reverse' as const, relatedEntity: 'MJ: User Roles', joinField: 'UserID' };
+        const key = 'reverse:MJ: User Roles:UserID';
+        const fAny: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [
+                {
+                    related: ref,
+                    quantifier: 'any',
+                    where: {
+                        logic: 'and',
+                        filters: [
+                            { field: 'Role', operator: 'eq', value: 'Administrator' },
+                            { field: 'Active', operator: 'eq', value: true },
+                        ],
+                    },
+                },
+            ],
+        };
+        const fNone: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [
+                {
+                    related: ref,
+                    quantifier: 'none',
+                    where: {
+                        logic: 'and',
+                        filters: [{ field: 'Role', operator: 'eq', value: 'Blocked' }],
+                    },
+                },
+            ],
+        };
+
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(fAny)).toBe(true);
+        // Missing pre-loaded collection throws fail-closed
+        expect(() => CompositeFilter.FromDescriptor(fAny).Evaluate({ '': { ID: 'u-1' } })).toThrow(/pre-loaded related rows/);
+
+        // Same related row must satisfy BOTH conditions (disjoint rows fail)
+        expect(
+            CompositeFilter.FromDescriptor(fAny).Evaluate({
+                '': { ID: 'u-1' },
+                [key]: [
+                    { Role: 'Administrator', Active: false },
+                    { Role: 'Viewer', Active: true },
+                ],
+            }),
+        ).toBe(false);
+        expect(
+            CompositeFilter.FromDescriptor(fAny).Evaluate({
+                '': { ID: 'u-1' },
+                [key]: [{ Role: 'Administrator', Active: true }],
+            }),
+        ).toBe(true);
+        expect(
+            CompositeFilter.FromDescriptor(fNone).Evaluate({
+                '': { ID: 'u-1' },
+                [key]: [{ Role: 'Administrator', Active: true }],
+            }),
+        ).toBe(true);
+        expect(
+            CompositeFilter.FromDescriptor(fNone).Evaluate({
+                '': { ID: 'u-1' },
+                [key]: [{ Role: 'Blocked', Active: true }],
+            }),
+        ).toBe(false);
+    });
+
+    it('evaluates ListFilterDescriptor against pre-loaded membership sets (case-insensitive UUID) and fails closed when missing', () => {
+        const listId = '11111111-2222-3333-4444-555555555555';
+        const recordId = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+        const fIn: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ list: { listId }, quantifier: 'any' }],
+        };
+        const fNotIn: CompositeFilterDescriptor = {
+            logic: 'and',
+            filters: [{ list: { listId }, quantifier: 'none' }],
+        };
+
+        expect(CompositeFilter.HasUnsupportedInMemoryFeatures(fIn)).toBe(true);
+        // Missing listMemberships throws fail-closed
+        expect(() => CompositeFilter.FromDescriptor(fIn).Evaluate({ '': { ID: recordId } })).toThrow(/listMemberships/);
+
+        const memberships = { [listId.toUpperCase()]: new Set([recordId.toLowerCase()]) };
+        expect(CompositeFilter.FromDescriptor(fIn).Evaluate({ '': { ID: recordId } }, { listMemberships: memberships })).toBe(true);
+        expect(CompositeFilter.FromDescriptor(fNotIn).Evaluate({ '': { ID: recordId } }, { listMemberships: memberships })).toBe(false);
+        expect(
+            CompositeFilter.FromDescriptor(fNotIn).Evaluate(
+                { '': { ID: '99999999-9999-9999-9999-999999999999' } },
+                { listMemberships: memberships },
+            ),
+        ).toBe(true);
     });
 
     it('continues to evaluate Date instances normally without throwing', () => {

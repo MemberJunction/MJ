@@ -31,6 +31,7 @@ import { LoadRelatedRecordsBatched } from "./relatedRecordBatchLoader";
 import { ContextToken, GetLocalTimeZone } from "./contextTokens";
 import { FindQueryContextTokens, QueryContextCacheValues } from "./queryTemplateContext";
 import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
+import { RequiresRuntimeFilterCompilation, type FilterNode } from "./filters/filter.types";
 import { WellKnownUserSource } from "./wellKnownUserSource";
 import { RLSSessionContext } from "./rlsSessionIdentity";
 
@@ -2779,6 +2780,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (GetServerSecurityPredicates(param).length > 0) {
             return false;
         }
+        // Cross-entity related filters, list memberships, and rolling dates cannot reuse root-only
+        // cache slots (mutating related rows / list details or crossing UTC midnight does not bump
+        // the root entity's maxUpdatedAt).
+        if (ProviderBase.requiresRuntimeFilterCompilationForParams(param)) {
+            return false;
+        }
         return !param.BypassCache &&
             param.CacheLocal !== false &&
             !param.AfterKey &&
@@ -2789,6 +2796,31 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             this.IsServerCacheAllowedForEntity(param);
         // Deliberately not user-dependent: field security changes which slot a request uses
         // (the fls: segment), never whether it is cacheable.
+    }
+
+    /**
+     * Returns true when `param.Filter` or an attached `param.ViewEntity`'s `FilterState` requires
+     * runtime parameterized compilation (related hops, list memberships, or rolling dates).
+     */
+    protected static requiresRuntimeFilterCompilationForParams(param: RunViewParams): boolean {
+        if (param.Filter && RequiresRuntimeFilterCompilation(param.Filter)) {
+            return true;
+        }
+        const view = param.ViewEntity as
+            | { CustomWhereClause?: boolean | number | null; SmartFilterEnabled?: boolean | number | null; FilterState?: string | null }
+            | null
+            | undefined;
+        if (view && !view.CustomWhereClause && !view.SmartFilterEnabled && typeof view.FilterState === 'string' && view.FilterState.trim().length > 0) {
+            try {
+                const parsed = JSON.parse(view.FilterState) as FilterNode;
+                if (RequiresRuntimeFilterCompilation(parsed)) {
+                    return true;
+                }
+            } catch {
+                // Malformed JSON is handled by the view save/run path, not the cache gate.
+            }
+        }
+        return false;
     }
 
     /**
@@ -4388,7 +4420,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             return;
         }
         if (params.Filter) {
-            CompositeFilterSQLCompiler.AssertFieldsAllowed(params.Filter, entity, contextUser);
+            CompositeFilterSQLCompiler.AssertFieldsAllowed(params.Filter, entity, contextUser, false, this.Entities);
         }
         const view = params.ViewEntity as SavedViewSortSource | undefined;
         const parameterNames = ExtractRunViewParameterNames(params.Parameters);

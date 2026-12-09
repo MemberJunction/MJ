@@ -1,5 +1,5 @@
 import { RegisterClass, CleanAndParseJSON, UUIDsEqual } from "@memberjunction/global";
-import { BaseEntity, EntityInfo, EntitySaveOptions, ExtractAlternateBaseViewFromDisplayState, LogError, IMetadataProvider, Metadata, ValidationErrorInfo, ValidationErrorType, ValidationResult } from "@memberjunction/core";
+import { BaseEntity, CompositeFilterSQLCompiler, EntityInfo, EntitySaveOptions, ExtractAlternateBaseViewFromDisplayState, LogError, IMetadataProvider, Metadata, RequiresRuntimeFilterCompilation, ValidationErrorInfo, ValidationErrorType, ValidationResult, type FilterNode } from "@memberjunction/core";
 import { ComputeUserViewFingerprintAsync, MJUserViewEntityExtended } from '@memberjunction/core-entities'
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
 import { AIEngine } from "@memberjunction/aiengine";
@@ -91,6 +91,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
                             SmartFilterWhereClause: stored.SmartFilterWhereClause ?? null,
                             Properties: stored.Properties ?? null,
                             AlternateBaseView: ExtractAlternateBaseViewFromDisplayState(stored.DisplayState) ?? null,
+                            FilterState: stored.FilterState ?? null,
                         }),
                 },
             );
@@ -244,10 +245,55 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
             const where = MJUserViewEntityServer.neutralizeViewTemplates(this.WhereClause ?? '');
             this.screenStoredClause(result, 'WhereClause', where, 'view WhereClause');
         }
+        if (!this.CustomWhereClause && !this.SmartFilterEnabled && changed('FilterState', 'CustomWhereClause', 'SmartFilterEnabled')) {
+            this.validateStructuredFilterState(result);
+        }
         const orderBy = changed('SortState', 'GridState') ? this.storedOrderBy() : null;
         if (orderBy) {
             // The provider transforms a stored sort for its platform before running it; screen that form.
             this.screenStoredClause(result, 'SortState', orderBy, 'OrderBy', this.ViewEntityInfo);
+        }
+    }
+
+    /**
+     * Validates structured `FilterState` containing related hops, list references, or rolling dates
+     * against entity/field/relationship metadata on save so malformed references are caught early.
+     */
+    private validateStructuredFilterState(result: ValidationResult): void {
+        const raw = this.FilterState?.trim();
+        if (!raw) return;
+        let parsed: FilterNode;
+        try {
+            parsed = JSON.parse(raw) as FilterNode;
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            result.Errors.push(new ValidationErrorInfo('FilterState', `Invalid FilterState JSON: ${msg}`, raw, ValidationErrorType.Failure));
+            return;
+        }
+        if (!RequiresRuntimeFilterCompilation(parsed)) {
+            return;
+        }
+        const entityInfo = this.ViewEntityInfo;
+        if (!entityInfo) {
+            return;
+        }
+        const metadataProvider = this.ProviderToUse as unknown as Partial<IMetadataProvider> | null | undefined;
+        const entities = metadataProvider?.Entities ?? [];
+        if (entities.length === 0) {
+            return;
+        }
+        try {
+            CompositeFilterSQLCompiler.Compile(parsed, entityInfo, {
+                user: this.ActiveUser,
+                entities,
+                allowSourcePrefix: true,
+                // List existence/entity validation runs again fail-closed on every RunView;
+                // save-time validation verifies node shape, single-PK constraint, and field/relationship metadata.
+                validateListReference: () => undefined,
+            });
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            result.Errors.push(new ValidationErrorInfo('FilterState', msg, raw, ValidationErrorType.Failure));
         }
     }
 

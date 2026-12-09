@@ -8,7 +8,9 @@ import {
   CompositeFilterDescriptor,
   FilterDescriptor,
   FilterLogic,
-  IsCompositeFilter
+  FilterNode,
+  IsCompositeFilter,
+  IsSimpleFilter
 } from '@memberjunction/core';
 
 /**
@@ -291,38 +293,50 @@ export class FilterGroupComponent implements OnInit {
   }
 
   /**
-   * Check if a filter is a composite (group) filter
+   * Check if a filter node is a composite (group) filter
    */
-  IsGroup(filter: FilterDescriptor | CompositeFilterDescriptor): boolean {
+  IsGroup(filter: FilterNode): boolean {
     return IsCompositeFilter(filter);
   }
 
   /** @deprecated Use {@link IsGroup}. */
-  isGroup(filter: FilterDescriptor | CompositeFilterDescriptor): boolean {
+  isGroup(filter: FilterNode): boolean {
     return this.IsGroup(filter);
+  }
+
+  /**
+   * Check if a filter node is a simple field rule
+   */
+  IsRule(filter: FilterNode): boolean {
+    return IsSimpleFilter(filter);
+  }
+
+  /** @deprecated Use {@link IsRule}. */
+  isRule(filter: FilterNode): boolean {
+    return this.IsRule(filter);
   }
 
   /**
    * Type guard cast to FilterDescriptor
    */
-  AsRule(filter: FilterDescriptor | CompositeFilterDescriptor): FilterDescriptor {
+  AsRule(filter: FilterNode): FilterDescriptor {
     return filter as FilterDescriptor;
   }
 
   /** @deprecated Use {@link AsRule}. */
-  asRule(filter: FilterDescriptor | CompositeFilterDescriptor): FilterDescriptor {
+  asRule(filter: FilterNode): FilterDescriptor {
     return this.AsRule(filter);
   }
 
   /**
    * Type guard cast to CompositeFilterDescriptor
    */
-  AsGroup(filter: FilterDescriptor | CompositeFilterDescriptor): CompositeFilterDescriptor {
+  AsGroup(filter: FilterNode): CompositeFilterDescriptor {
     return filter as CompositeFilterDescriptor;
   }
 
   /** @deprecated Use {@link AsGroup}. */
-  asGroup(filter: FilterDescriptor | CompositeFilterDescriptor): CompositeFilterDescriptor {
+  asGroup(filter: FilterNode): CompositeFilterDescriptor {
     return this.AsGroup(filter);
   }
 

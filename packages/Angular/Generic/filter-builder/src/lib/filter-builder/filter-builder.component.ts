@@ -229,8 +229,10 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
 
   /**
    * Fields the rule UI binds to. When `sources` is set, names are always `key.field`.
-   * Memoized by input references so Angular change detection does not receive a fresh array
-   * reference every tick (which would reset child `FilterRuleComponent.ActiveSourceKey`).
+   * Memoized by input array references (`Sources` and `fields`) so Angular change detection
+   * does not receive a fresh array reference every tick (which would reset child
+   * `FilterRuleComponent.ActiveSourceKey`). Callers must pass a new array reference when
+   * updating `Sources` or `fields` rather than mutating the bound array in place.
    */
   public get EffectiveFields(): FilterFieldInfo[] {
     if (

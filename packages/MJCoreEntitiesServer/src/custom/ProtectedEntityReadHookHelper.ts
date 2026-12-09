@@ -21,11 +21,14 @@ import {
     type CompositeFilterDescriptor,
     DatabaseProviderBase,
     type FilterDescriptor,
+    type FilterNode,
     GetDataHooks,
     GetServerSecurityPredicates,
     IMetadataProvider,
     IsCompositeFilter,
+    IsListFilter,
     IsPlatformSQL,
+    IsRelatedFilter,
     IsSimpleFilter,
     LogError,
     Metadata,
@@ -1059,7 +1062,7 @@ function platformSqlOrStringReferencesRestricted(
 }
 
 function compositeFilterReferencesRestrictedColumn(
-    filter: CompositeFilterDescriptor | CompositeFilter | FilterDescriptor,
+    filter: FilterNode | CompositeFilter,
     allowedFieldsLower: ReadonlySet<string>,
 ): boolean {
     const node = filter instanceof CompositeFilter ? filter.ToDescriptor() : filter;
@@ -1069,6 +1072,11 @@ function compositeFilterReferencesRestrictedColumn(
             return true;
         }
         return !allowedFieldsLower.has(parsed.Name.trim().toLowerCase());
+    }
+    if (IsRelatedFilter(node) || IsListFilter(node)) {
+        // Related-entity hops and list memberships probe cross-entity state outside the
+        // allowlisted root columns — fail closed so protected entities never leak via filters.
+        return true;
     }
     if (IsCompositeFilter(node)) {
         return node.filters.some((child) => compositeFilterReferencesRestrictedColumn(child, allowedFieldsLower));

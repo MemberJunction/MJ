@@ -6,8 +6,8 @@
  * When a field contains a dot, the first segment is a source key (`BillToOrganization.Type`).
  * Bare names are the legacy single-entity form (`Type`).
  *
- * This file is the data shape only. Evaluation, summary, and construction live on
- * {@link CompositeFilter}.
+ * This file is the data shape and pure helpers. Evaluation, summary, and construction live on
+ * {@link CompositeFilter}; SQL compilation lives on `CompositeFilterSQLCompiler`.
  */
 
 export type FilterOperator =
@@ -31,27 +31,300 @@ export type FilterOperator =
 
 export type FilterLogic = 'and' | 'or';
 
+/** Quantifier for related-entity and list-membership existence predicates. */
+export type RelatedFilterQuantifier = 'any' | 'none';
+
+/**
+ * Portable relationship reference resolved against entity metadata by natural names
+ * (never `EntityRelationship.ID` or raw `Entity.ID`, which vary across environments).
+ */
+export type RelatedFilterReference =
+    | {
+          /** Reverse 1:N / IS-A link: `relatedEntity.<joinField> = parent.<entityKeyField ?? PK>`. */
+          kind: 'reverse';
+          relatedEntity: string;
+          joinField: string;
+          entityKeyField?: string;
+      }
+    | {
+          /** Forward N:1 link (including `IsSoftForeignKey`): `current.<field> = relatedEntity.<RelatedEntityFieldName>`. */
+          kind: 'forward';
+          field: string;
+          relatedEntity?: string;
+      }
+    | {
+          /** Polymorphic reverse link via `EntityField.EntityIDFieldName`. */
+          kind: 'polymorphic';
+          relatedEntity: string;
+          recordIdField: string;
+      };
+
+/**
+ * Existence predicate on a related entity (`EXISTS` / `NOT EXISTS`). All conditions inside
+ * `where` bind to the same related row; multi-hop paths compose by nesting inside `where.filters`.
+ *
+ * Intentionally carries no top-level `logic`, `filters`, or `field` so unmodified older SQL
+ * compilers fail closed instead of misinterpreting the node as a plain group.
+ */
+export interface RelatedFilterDescriptor {
+    related: RelatedFilterReference;
+    quantifier: RelatedFilterQuantifier;
+    where: CompositeFilterDescriptor;
+}
+
+/** Reference to an `MJ: Lists` record validated at compile time against the root entity's `EntityID`. */
+export interface ListFilterReference {
+    listId: string;
+}
+
+/**
+ * Structured list inclusion (`quantifier: 'any'`) or exclusion (`quantifier: 'none'`) predicate.
+ * Intentionally carries no top-level `logic`, `filters`, or `field` so unmodified older SQL
+ * compilers fail closed.
+ */
+export interface ListFilterDescriptor {
+    list: ListFilterReference;
+    quantifier: RelatedFilterQuantifier;
+}
+
+export type RelativeDateDirection = 'last' | 'next';
+export type RelativeDateUnit = 'days';
+
+/**
+ * Typed rolling-date value for `Date` fields. Resolved in TypeScript from a single UTC
+ * calendar-day anchor per query or evaluation (never via SQL dialect date functions).
+ */
+export interface RelativeDateValue {
+    relative: RelativeDateDirection;
+    amount: number;
+    unit: RelativeDateUnit;
+}
+
+/** Upper bound on rolling-date day windows (~10 years) to reject malformed/extreme offsets. */
+export const MAX_RELATIVE_DATE_DAYS = 3650;
+
 export interface FilterDescriptor {
     field: string;
     operator: FilterOperator;
     value: unknown;
 }
 
+export type FilterNode =
+    | FilterDescriptor
+    | CompositeFilterDescriptor
+    | RelatedFilterDescriptor
+    | ListFilterDescriptor;
+
 export interface CompositeFilterDescriptor {
     logic: FilterLogic;
-    filters: (FilterDescriptor | CompositeFilterDescriptor)[];
+    filters: FilterNode[];
+}
+
+export type ListFilterErrorCode =
+    | 'LIST_NOT_FOUND'
+    | 'LIST_ENTITY_MISMATCH'
+    | 'LIST_PERMISSION_DENIED'
+    | 'LIST_COMPOSITE_PK_UNSUPPORTED'
+    | 'LIST_VALIDATOR_REQUIRED'
+    | 'LIST_CONTEXT_MISSING';
+
+/**
+ * Named fail-closed error thrown when a {@link ListFilterDescriptor} references a missing,
+ * deleted, wrong-entity, unreadable, or unvalidated list (for both `'any'` and `'none'`).
+ */
+export class ListFilterError extends Error {
+    public readonly Code: ListFilterErrorCode;
+    public readonly ListID: string;
+
+    constructor(code: ListFilterErrorCode, listId: string, message: string) {
+        super(message);
+        this.name = 'ListFilterError';
+        this.Code = code;
+        this.ListID = listId;
+    }
 }
 
 export function IsCompositeFilter(
-    filter: FilterDescriptor | CompositeFilterDescriptor,
+    filter: FilterNode | null | undefined,
 ): filter is CompositeFilterDescriptor {
     return filter != null && typeof filter === 'object' && 'logic' in filter && 'filters' in filter;
 }
 
 export function IsSimpleFilter(
-    filter: FilterDescriptor | CompositeFilterDescriptor,
+    filter: FilterNode | null | undefined,
 ): filter is FilterDescriptor {
     return filter != null && typeof filter === 'object' && 'field' in filter && 'operator' in filter;
+}
+
+export function IsRelatedFilter(
+    filter: FilterNode | null | undefined,
+): filter is RelatedFilterDescriptor {
+    return (
+        filter != null &&
+        typeof filter === 'object' &&
+        'related' in filter &&
+        'quantifier' in filter &&
+        'where' in filter
+    );
+}
+
+export function IsListFilter(
+    filter: FilterNode | null | undefined,
+): filter is ListFilterDescriptor {
+    return (
+        filter != null &&
+        typeof filter === 'object' &&
+        'list' in filter &&
+        'quantifier' in filter &&
+        !('where' in filter)
+    );
+}
+
+export function IsRelativeDateValue(value: unknown): value is RelativeDateValue {
+    if (value == null || typeof value !== 'object' || value instanceof Date || Array.isArray(value)) {
+        return false;
+    }
+    const candidate = value as Record<string, unknown>;
+    return (
+        (candidate['relative'] === 'last' || candidate['relative'] === 'next') &&
+        typeof candidate['amount'] === 'number' &&
+        Number.isInteger(candidate['amount']) &&
+        candidate['amount'] >= 1 &&
+        candidate['amount'] <= MAX_RELATIVE_DATE_DAYS &&
+        candidate['unit'] === 'days'
+    );
+}
+
+/**
+ * Resolves a {@link RelativeDateValue} to a UTC calendar-day start (`00:00:00.000Z`) anchor
+ * relative to `now` (defaults to `new Date()`). Validates bounds fail-closed.
+ */
+export function ResolveRelativeDateValue(value: RelativeDateValue, now: Date = new Date()): Date {
+    if (!IsRelativeDateValue(value)) {
+        throw new Error(
+            `Invalid RelativeDateValue: expected { relative: 'last'|'next', amount: 1..${MAX_RELATIVE_DATE_DAYS}, unit: 'days' }.`,
+        );
+    }
+    if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+        throw new Error('Invalid reference clock Date supplied to ResolveRelativeDateValue.');
+    }
+    const offset = value.relative === 'last' ? -value.amount : value.amount;
+    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset));
+}
+
+/**
+ * Deterministic in-memory `FilterEvalContext` key derived from a {@link RelatedFilterReference}
+ * so user-persisted filter JSON never needs an in-memory-only property.
+ */
+export function RelatedFilterContextKey(ref: RelatedFilterReference): string {
+    switch (ref.kind) {
+        case 'reverse': {
+            const base = `reverse:${ref.relatedEntity.trim()}:${ref.joinField.trim()}`;
+            return ref.entityKeyField?.trim() ? `${base}:${ref.entityKeyField.trim()}` : base;
+        }
+        case 'forward': {
+            const base = `forward:${ref.field.trim()}`;
+            return ref.relatedEntity?.trim() ? `${base}:${ref.relatedEntity.trim()}` : base;
+        }
+        case 'polymorphic':
+            return `polymorphic:${ref.relatedEntity.trim()}:${ref.recordIdField.trim()}`;
+    }
+}
+
+function unwrapFilterForInspection(
+    node: FilterNode | { ToDescriptor(): CompositeFilterDescriptor } | null | undefined,
+): FilterNode | null {
+    if (node == null) return null;
+    if (typeof node === 'object' && 'ToDescriptor' in node && typeof node.ToDescriptor === 'function') {
+        return node.ToDescriptor();
+    }
+    return node as FilterNode;
+}
+
+/** Recursively tests whether `node` contains any {@link RelatedFilterDescriptor}. */
+export function HasRelatedFilters(
+    node: FilterNode | { ToDescriptor(): CompositeFilterDescriptor } | null | undefined,
+): boolean {
+    const target = unwrapFilterForInspection(node);
+    if (!target) return false;
+    if (IsRelatedFilter(target)) return true;
+    if (IsCompositeFilter(target)) {
+        return (target.filters ?? []).some((child) => HasRelatedFilters(child));
+    }
+    return false;
+}
+
+/** Recursively tests whether `node` contains any {@link ListFilterDescriptor}. */
+export function HasListFilters(
+    node: FilterNode | { ToDescriptor(): CompositeFilterDescriptor } | null | undefined,
+): boolean {
+    const target = unwrapFilterForInspection(node);
+    if (!target) return false;
+    if (IsListFilter(target)) return true;
+    if (IsRelatedFilter(target)) return HasListFilters(target.where);
+    if (IsCompositeFilter(target)) {
+        return (target.filters ?? []).some((child) => HasListFilters(child));
+    }
+    return false;
+}
+
+function valueContainsRelativeDate(value: unknown): boolean {
+    if (IsRelativeDateValue(value)) return true;
+    if (Array.isArray(value)) {
+        return value.some((item) => IsRelativeDateValue(item));
+    }
+    return false;
+}
+
+/** Recursively tests whether `node` contains any {@link RelativeDateValue}. */
+export function HasRelativeDateValues(
+    node: FilterNode | { ToDescriptor(): CompositeFilterDescriptor } | null | undefined,
+): boolean {
+    const target = unwrapFilterForInspection(node);
+    if (!target) return false;
+    if (IsSimpleFilter(target)) return valueContainsRelativeDate(target.value);
+    if (IsRelatedFilter(target)) return HasRelativeDateValues(target.where);
+    if (IsCompositeFilter(target)) {
+        return (target.filters ?? []).some((child) => HasRelativeDateValues(child));
+    }
+    return false;
+}
+
+/**
+ * Single unified predicate identifying structured filters that require runtime parameterized
+ * compilation (never static literal `WhereClause` SQL and never root-only SmartCache reuse).
+ */
+export function RequiresRuntimeFilterCompilation(
+    node: FilterNode | { ToDescriptor(): CompositeFilterDescriptor } | null | undefined,
+): boolean {
+    return HasRelatedFilters(node) || HasRelativeDateValues(node) || HasListFilters(node);
+}
+
+/** Collects every `listId` referenced by {@link ListFilterDescriptor} nodes in `node`. */
+export function CollectListFilterIds(
+    node: FilterNode | { ToDescriptor(): CompositeFilterDescriptor } | null | undefined,
+): string[] {
+    const out: string[] = [];
+    const visit = (current: FilterNode | null | undefined): void => {
+        if (!current) return;
+        if (IsListFilter(current)) {
+            if (typeof current.list?.listId === 'string' && current.list.listId.trim().length > 0) {
+                out.push(current.list.listId.trim());
+            }
+            return;
+        }
+        if (IsRelatedFilter(current)) {
+            visit(current.where);
+            return;
+        }
+        if (IsCompositeFilter(current)) {
+            for (const child of current.filters ?? []) {
+                visit(child);
+            }
+        }
+    };
+    visit(unwrapFilterForInspection(node));
+    return out;
 }
 
 /** First segment before `.` is the source; the rest is the field. Bare names have source null. */

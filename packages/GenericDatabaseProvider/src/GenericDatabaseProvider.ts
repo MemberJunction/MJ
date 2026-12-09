@@ -114,8 +114,16 @@ import {
     BuildViewPropertyFilter,
     ServerOperationScopeManager,
     NormalizeRunViewParameters,
+    CollectListFilterIds,
+    CompositeFilter,
     CompositeFilterSQLCompiler,
     IsPostRunViewProtectedEntity,
+    ListFilterError,
+    RequiresRuntimeFilterCompilation,
+    type CompositeFilterDescriptor,
+    type CompositeFilterSQLCompileOptions,
+    type EntityHopSecurityResult,
+    type FilterNode,
     GetRecordChangeQueryRowFilter,
     WellKnownUserSource,
     type RLSEnforcementRolloutConfig,
@@ -4962,6 +4970,227 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
+     * Parses a saved view's `FilterState` when it must be compiled at runtime (related hops,
+     * list memberships, or rolling dates) rather than executing its fail-closed placeholder
+     * `WhereClause` (`1 = 0`). Returns `null` for CustomWhereClause, SmartFilterEnabled, or
+     * static single-entity views.
+     */
+    protected parseRuntimeCompiledViewFilter(
+        viewEntity: MJUserViewEntityExtended | null | undefined,
+    ): FilterNode | null {
+        if (!viewEntity || viewEntity.CustomWhereClause || viewEntity.SmartFilterEnabled) {
+            return null;
+        }
+        const raw = viewEntity.FilterState?.trim();
+        if (!raw) {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(raw) as FilterNode;
+            return RequiresRuntimeFilterCompilation(parsed) ? parsed : null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Pre-validates every `ListFilterDescriptor` referenced in `filter` for BOTH `'any'` and
+     * `'none'` quantifiers before SQL compilation. Fails closed with {@link ListFilterError} if
+     * any referenced list is missing/deleted, belongs to another entity, or cannot be read by
+     * `user` under entity permissions.
+     */
+    protected async validateListFiltersForRunView(
+        filter: FilterNode | CompositeFilter | null | undefined,
+        entityInfo: EntityInfo,
+        user: UserInfo,
+    ): Promise<UUIDSet> {
+        const listIds = CollectListFilterIds(filter);
+        const validated = new UUIDSet();
+        if (listIds.length === 0) {
+            return validated;
+        }
+
+        const uniqueIds = [...new UUIDSet(listIds)];
+        const listsEntity = this.EntityByName('MJ: Lists');
+        const listDetailsEntity = this.EntityByName('MJ: List Details');
+        if (!listsEntity || !listDetailsEntity) {
+            throw new ListFilterError(
+                'LIST_NOT_FOUND',
+                uniqueIds[0],
+                "Metadata for 'MJ: Lists' and 'MJ: List Details' is required to evaluate list membership filters.",
+            );
+        }
+        if (
+            !listsEntity.GetUserPermisions(user)?.CanRead ||
+            !listDetailsEntity.GetUserPermisions(user)?.CanRead
+        ) {
+            throw new ListFilterError(
+                'LIST_PERMISSION_DENIED',
+                uniqueIds[0],
+                `User '${user.Email ?? user.Name ?? user.ID}' does not have Read permission on 'MJ: Lists' and 'MJ: List Details'.`,
+            );
+        }
+
+        const lookupResult = await this.InternalRunView<{ ID: string; EntityID: string }>(
+            {
+                EntityName: 'MJ: Lists',
+                Filter: {
+                    logic: 'and',
+                    filters: [{ field: 'ID', operator: 'in', value: uniqueIds }],
+                },
+                Fields: ['ID', 'EntityID'],
+                ResultType: 'simple',
+                BypassCache: true,
+                IgnoreMaxRows: true,
+            },
+            user,
+        );
+        if (!lookupResult.Success) {
+            throw new ListFilterError(
+                'LIST_PERMISSION_DENIED',
+                uniqueIds[0],
+                `Unable to validate referenced list(s): ${lookupResult.ErrorMessage ?? 'unknown error'}`,
+            );
+        }
+
+        const byId = IndexByUUID(lookupResult.Results ?? [], (r) => r.ID);
+        for (const listId of uniqueIds) {
+            const row = byId.Get(listId);
+            if (!row) {
+                throw new ListFilterError(
+                    'LIST_NOT_FOUND',
+                    listId,
+                    `Referenced list '${listId}' was not found or is not readable.`,
+                );
+            }
+            if (!UUIDsEqual(row.EntityID, entityInfo.ID)) {
+                throw new ListFilterError(
+                    'LIST_ENTITY_MISMATCH',
+                    listId,
+                    `Referenced list '${listId}' targets entity '${row.EntityID}', not '${entityInfo.Name}' ('${entityInfo.ID}').`,
+                );
+            }
+            validated.Add(listId);
+        }
+        return validated;
+    }
+
+    /**
+     * Builds the per-hop security & RLS callback passed to {@link CompositeFilterSQLCompiler.Compile}.
+     * Enforces `CanRead`, protected/system-only entity refusals, and effective RLS rewritten to
+     * each hop's generated subquery alias with collision-free parameter binding.
+     */
+    protected buildEntityHopSecurityCallback(
+        user: UserInfo,
+    ): NonNullable<CompositeFilterSQLCompileOptions['resolveEntityHopSecurity']> {
+        return ({ entityInfo: hopEntity, alias }): EntityHopSecurityResult => {
+            if (!hopEntity.GetUserPermisions(user)?.CanRead) {
+                throw new Error(
+                    `User '${user.Email ?? user.Name ?? user.ID}' does not have Read permission on related entity '${hopEntity.Name}'.`,
+                );
+            }
+            if (
+                ClientClauseScreen.IsSystemOnlyEntity(hopEntity.Name) &&
+                !WellKnownUserSource.Instance.IsSystemUser(user)
+            ) {
+                throw new Error(
+                    `Related filter refused: entity '${hopEntity.Name}' is a server-only store and cannot be read by non-system callers.`,
+                );
+            }
+            if (
+                ClientClauseScreen.IsRecordAccessIndexEntity(hopEntity.Name) &&
+                !WellKnownUserSource.Instance.IsSystemUser(user)
+            ) {
+                throw new Error(
+                    `Related filter refused: internal record-access index entity '${hopEntity.Name}' cannot be read by non-system callers.`,
+                );
+            }
+            if (this.IsPostRunViewProtectedEntity(hopEntity.Name)) {
+                throw new Error(
+                    `Related filter refused: entity '${hopEntity.Name}' enforces row-level access via server PostRunView hooks and cannot be queried in a related-entity filter subquery.`,
+                );
+            }
+
+            const skipRole = this.shouldSkipAppLayerRoleRLSForVerifiedNativeRead(hopEntity, user, false);
+            const hopParams: Record<string, string> = {};
+            let hopParamIdx = 0;
+            const hopBinder: RowFilterParameterBinder = {
+                Bind: (_token: string, value: string): string => {
+                    const key = `_hoprls_${hopParamIdx++}`;
+                    hopParams[key] = value;
+                    return `@${key}`;
+                },
+            };
+            const rawRls = hopEntity.GetEffectiveRowFilterWhereClause(
+                user,
+                EntityPermissionType.Read,
+                '',
+                hopBinder,
+                this.PlatformKey,
+                skipRole ? { SkipRoleClause: true } : undefined,
+            );
+            if (!rawRls || rawRls.trim().length === 0) {
+                return {};
+            }
+            const rewritten = this.RewriteRLSClauseForTargetRelation(
+                rawRls,
+                hopEntity,
+                alias,
+                undefined,
+                user,
+                hopBinder,
+            );
+            return {
+                rlsWhereClause: rewritten,
+                parameters: hopParamIdx > 0 ? hopParams : undefined,
+            };
+        };
+    }
+
+    /**
+     * Compiles a structured filter tree (from `params.Filter` or a runtime-compiled saved view's
+     * `FilterState`) against the resolved `outerRelation` with per-hop security, fail-closed list
+     * validation, and a single shared `compileNow` clock instant.
+     */
+    protected async compileStructuredFilterForTarget(
+        filter: FilterNode | CompositeFilter | null | undefined,
+        entityInfo: EntityInfo,
+        user: UserInfo,
+        outerRelation: { schemaName: string; viewName: string },
+        compileNow: Date,
+        queryParameters?: RowFilterBoundParameter[],
+        allowSourcePrefix: boolean = false,
+    ): Promise<string> {
+        if (!filter) {
+            return '';
+        }
+        const validatedLists = await this.validateListFiltersForRunView(filter, entityInfo, user);
+        const compiled = CompositeFilterSQLCompiler.Compile(filter, entityInfo, {
+            platform: this.PlatformKey,
+            user,
+            parameterPrefix: '_cf_',
+            now: compileNow,
+            entities: this.Entities,
+            outerRelation,
+            allowSourcePrefix,
+            resolveEntityHopSecurity: this.buildEntityHopSecurityCallback(user),
+            validateListReference: ({ listId }) => {
+                if (!validatedLists.Has(listId)) {
+                    throw new ListFilterError(
+                        'LIST_NOT_FOUND',
+                        listId,
+                        `Referenced list '${listId}' was not validated for '${entityInfo.Name}'.`,
+                    );
+                }
+            },
+        });
+        if (!compiled.whereClause) {
+            return '';
+        }
+        return this.BindExtraFilterParameters(compiled.whereClause, compiled.parameters, queryParameters);
+    }
+
+    /**
      * Compiles `params.Filter` (a structured `CompositeFilter` / `CompositeFilterDescriptor`) into a
      * parameterized SQL WHERE fragment for `entityInfo` using {@link CompositeFilterSQLCompiler.Compile}
      * and binds its parameters onto `queryParameters` via {@link BindExtraFilterParameters}.
@@ -4979,6 +5208,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             platform: this.PlatformKey,
             user,
             parameterPrefix: '_cf_',
+            entities: this.Entities,
+            resolveEntityHopSecurity: this.buildEntityHopSecurityCallback(user),
         });
         if (!compiled.whereClause) {
             return '';
@@ -5323,9 +5554,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
 
             // ── Parameters (transform user-provided SQL clauses for platform compatibility) ──
+            const compileNow = new Date();
             const queryParameters: RowFilterBoundParameter[] = [];
             const extraFilter: string = this.PrepareExtraFilterSQL((params.ExtraFilter as string) || '', entityInfo, params.Parameters, queryParameters);
-            const structuredFilter: string = this.CompileStructuredRunViewFilter(params, entityInfo, user, queryParameters);
             const userSearchString: string = params.UserSearchString ?? '';
             const excludeUserViewRunID: string = params.ExcludeUserViewRunID ?? '';
             const overrideExcludeFilter: string = params.OverrideExcludeFilter ?? '';
@@ -5396,9 +5627,37 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             let whereSQL = '';
             let bHasWhere = false;
 
-            // 1. View where clause
-            if (viewEntity?.WhereClause && viewEntity.WhereClause.length > 0) {
-                const renderedWhere = await this.RenderViewWhereClause(viewEntity, user);
+            const structuredFilter: string = params.Filter
+                ? await this.compileStructuredFilterForTarget(
+                    params.Filter,
+                    entityInfo,
+                    user,
+                    { schemaName: effectiveSchemaName, viewName: effectiveBaseView },
+                    compileNow,
+                    queryParameters,
+                    false,
+                )
+                : '';
+
+            // 1. View where clause (or runtime-compiled structured FilterState)
+            const runtimeViewFilter = this.parseRuntimeCompiledViewFilter(viewEntity);
+            if (runtimeViewFilter) {
+                const compiledViewWhere = await this.compileStructuredFilterForTarget(
+                    runtimeViewFilter,
+                    entityInfo,
+                    user,
+                    { schemaName: effectiveSchemaName, viewName: effectiveBaseView },
+                    compileNow,
+                    queryParameters,
+                    true,
+                );
+                if (compiledViewWhere.length > 0) {
+                    whereSQL = `(${compiledViewWhere})`;
+                    bHasWhere = true;
+                }
+            } else if (viewEntity?.WhereClause && viewEntity.WhereClause.length > 0) {
+                const runtimeFragments = new Map<string, string>();
+                const renderedWhere = await this.RenderViewWhereClause(viewEntity, user, [], queryParameters, compileNow, runtimeFragments);
                 // SECURITY: a stored view WhereClause originates from a client save, so the rendered
                 // clause passes the full client-clause screen (ScreenStoredViewWhereClause) and the
                 // keyword denylist ExtraFilter gets. The one exemption is CustomWhereClause views:
@@ -5407,6 +5666,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // screens block. Auto-generated clauses (FilterState / SmartFilter / nested
                 // {%UserView%} templates) are written against entity base views, which the screens
                 // permit when the running user reads each of those entities unscoped.
+                // Nested runtime-compiled {%UserView%} subqueries were already compiled with per-hop
+                // permission/FLS/RLS enforcement and native dialect SQL, and are held in
+                // runtimeFragments until after screening and external-SQL rewriting of the outer clause.
                 this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user);
                 // Field-level security covers CustomWhereClause views too: their clause is
                 // admin-written, but it still runs as the acting user and could read a column
@@ -5419,13 +5681,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // The filter builder saves WhereClauses in SQL Server syntax (`[Field] LIKE ...`), so the
                 // rendered clause gets the same platform rewrite as ExtraFilter. Without it PostgreSQL
                 // rejects every filtered saved view run here: `syntax error at or near "["`.
-                const viewWhereSQL = this.TransformExternalSQLClause(renderedWhere, entityInfo);
+                let viewWhereSQL = this.TransformExternalSQLClause(renderedWhere, entityInfo);
                 // CustomWhereClause views too: an unbalanced clause would take row-level security
                 // out of force for everyone who runs the view. Only their admin-written text may
                 // carry comments. Checked after the rewrite, since that is the text that runs.
                 this.AssertClauseBalanced(viewWhereSQL, `view WhereClause for view '${viewEntity.Name ?? viewEntity.ID}'`, {
                     AllowComments: isCustomWhereClause,
                 });
+                for (const [placeholder, compiledFragment] of runtimeFragments.entries()) {
+                    viewWhereSQL = viewWhereSQL.replace(placeholder, () => compiledFragment);
+                }
                 whereSQL = `(${viewWhereSQL})`;
                 bHasWhere = true;
             }
@@ -6641,8 +6906,35 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         viewEntity: MJUserViewEntityExtended,
         user: UserInfo,
         stack: string[] = [],
+        queryParameters?: RowFilterBoundParameter[],
+        compileNow: Date = new Date(),
+        runtimeFragments?: Map<string, string>,
     ): Promise<string> {
         try {
+            const runtimeFilter = this.parseRuntimeCompiledViewFilter(viewEntity);
+            if (runtimeFilter) {
+                if (!queryParameters) {
+                    throw new Error(
+                        `View '${viewEntity.Name ?? viewEntity.ID}' uses runtime-compiled structured filters and cannot be rendered without a parameter bag.`,
+                    );
+                }
+                const targetEntityInfo = viewEntity.ViewEntityInfo;
+                const target = await this.resolveEffectiveBaseViewTarget(
+                    targetEntityInfo,
+                    { EntityName: targetEntityInfo.Name, ViewEntity: viewEntity } as RunViewParams,
+                    user,
+                    viewEntity,
+                );
+                return await this.compileStructuredFilterForTarget(
+                    runtimeFilter,
+                    targetEntityInfo,
+                    user,
+                    { schemaName: target.schemaName, viewName: target.viewName },
+                    compileNow,
+                    queryParameters,
+                    true,
+                );
+            }
             let sWhere: string = viewEntity.WhereClause ?? '';
             if (sWhere && sWhere.length > 0) {
                 const templateRegex = /{%([^%]+)%}/g;
@@ -6662,7 +6954,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
                             const innerViewEntity = variableValue ? await ViewInfo.GetViewEntity(variableValue, user) : null;
                             if (innerViewEntity) {
-                                const innerWhere = await this.RenderViewWhereClause(innerViewEntity, user, stack);
+                                const innerIsRuntime = this.parseRuntimeCompiledViewFilter(innerViewEntity) != null;
+                                const innerWhere = await this.RenderViewWhereClause(
+                                    innerViewEntity,
+                                    user,
+                                    stack,
+                                    queryParameters,
+                                    compileNow,
+                                    runtimeFragments,
+                                );
                                 // The template is substituted into a `<column> IN ({%UserView "x"%})` predicate, which
                                 // takes a one-column subquery — an entity with a composite key has no single column to return.
                                 const innerEntityInfo = innerViewEntity.ViewEntityInfo;
@@ -6673,10 +6973,39 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                     user,
                                     innerViewEntity,
                                 );
-                                const innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)} WHERE (${innerWhere})`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
-                                // Function replacement — `innerSQL` is generated SQL that can
-                                // legitimately contain `$`. See issue #3171.
-                                sWhere = sWhere.replace(match, () => innerSQL);
+                                const innerClauses: string[] = [];
+                                if (innerWhere.trim().length > 0) {
+                                    innerClauses.push(`(${innerWhere})`);
+                                }
+                                if (innerIsRuntime) {
+                                    // Runtime-compiled inner view bypasses the outer ScreenClientClause (via runtimeFragments),
+                                    // so enforce read permission, system/protected gates, and RLS on the inner view's target entity too.
+                                    const hopSecurity = this.buildEntityHopSecurityCallback(user);
+                                    const innerTargetSecurity = hopSecurity({
+                                        entityInfo: innerEntityInfo,
+                                        alias: this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName),
+                                        user,
+                                    });
+                                    if (innerTargetSecurity?.rlsWhereClause && innerTargetSecurity.rlsWhereClause.trim().length > 0) {
+                                        const boundRls = this.BindExtraFilterParameters(
+                                            innerTargetSecurity.rlsWhereClause.trim(),
+                                            innerTargetSecurity.parameters,
+                                            queryParameters,
+                                        );
+                                        innerClauses.push(`(${boundRls})`);
+                                    }
+                                }
+                                const innerWherePart = innerClauses.length > 0 ? ` WHERE ${innerClauses.join(' AND ')}` : '';
+                                const innerSQL = `SELECT ${this.QuoteIdentifier(innerEntityInfo.FirstPrimaryKey.Name)} FROM ${this.QuoteSchemaAndView(innerTarget.schemaName, innerTarget.viewName)}${innerWherePart}`; // first-pk-ok: guarded above — IN (subquery) takes one column, PrimaryKeys.length === 1 enforced
+                                if (innerIsRuntime && runtimeFragments) {
+                                    const placeholder = `SELECT '__MJ_RUNTIME_USERVIEW_FRAGMENT_${runtimeFragments.size}__'`;
+                                    runtimeFragments.set(placeholder, innerSQL);
+                                    sWhere = sWhere.replace(match, () => placeholder);
+                                } else {
+                                    // Function replacement — `innerSQL` is generated SQL that can
+                                    // legitimately contain `$`. See issue #3171.
+                                    sWhere = sWhere.replace(match, () => innerSQL);
+                                }
                             } else throw new Error(`View ID ${variableValue} not found in metadata`);
                         } else {
                             throw new Error(`Unknown variable ${variableName} as part of template match ${match} in view where clause`);
@@ -7349,7 +7678,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             bHasWhere = true;
         }
 
-        const structuredFilter = this.CompileStructuredRunViewFilter(params, entityInfo, user, queryParameters);
+        const cacheCheckTarget = await this.resolveEffectiveBaseViewTarget(entityInfo, params, user);
+        const structuredFilter = params.Filter
+            ? await this.compileStructuredFilterForTarget(
+                params.Filter,
+                entityInfo,
+                user,
+                { schemaName: cacheCheckTarget.schemaName, viewName: cacheCheckTarget.viewName },
+                new Date(),
+                queryParameters,
+                false,
+            )
+            : '';
         if (structuredFilter.length > 0) {
             whereSQL = bHasWhere ? `${whereSQL} AND (${structuredFilter})` : `(${structuredFilter})`;
             bHasWhere = true;
