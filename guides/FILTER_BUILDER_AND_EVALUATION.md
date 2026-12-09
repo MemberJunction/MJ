@@ -202,7 +202,7 @@ When a saved `MJ: User Views` record has a `FilterState` containing any of these
 
 ---
 
-## 7. Files
+## 8. Files
 
 | Piece | Package |
 |---|---|
