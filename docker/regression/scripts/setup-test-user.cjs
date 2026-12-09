@@ -26,6 +26,7 @@
  */
 
 const { sql, connect } = require('./lib/db.cjs');
+const { RetryOnDeadlock } = require('./lib/sql-retry.cjs');
 
 const EMPLOYEES_ENTITY = 'MJ: Employees';
 const COMPANIES_ENTITY = 'MJ: Companies';
@@ -69,10 +70,8 @@ function emailValues(request, emails, prefix) {
     }).join(', ');
 }
 
-(async () => {
-    const pool = await connect();
-    const email = process.env.TEST_UID || 'computeruse@bluecypress.io';
-
+/** Runs steps 1-5 for one user. Each step is safe to run again. */
+async function setUpUser(pool, email) {
     // 1. Upsert user
     let userId = (await pool.request()
         .input('email', sql.NVarChar, email)
@@ -164,7 +163,6 @@ function emailValues(request, emails, prefix) {
     const companies = await entityTable(pool, COMPANIES_ENTITY);
     if (!employees || !companies) {
         console.log(`  WARNING: ${EMPLOYEES_ENTITY} or ${COMPANIES_ENTITY} not found — lists and favorites not seeded`);
-        await pool.close();
         return;
     }
 
@@ -279,10 +277,15 @@ function emailValues(request, emails, prefix) {
             SELECT @employeeFavs + @@ROWCOUNT AS inserted;
         `);
     console.log(`  Added ${favResult.recordset[0].inserted} favorites`);
+}
 
+(async () => {
+    const pool = await connect();
+    // Parallel runs deadlock in the User and UserRole triggers, and SQL Server rolls back the losing insert.
+    await RetryOnDeadlock(() => setUpUser(pool, process.env.TEST_UID || 'computeruse@bluecypress.io'));
     await pool.close();
 })().catch(e => {
-    // This script is safety-net for the metadata sync — surface a warning but
-    // don't fail the entrypoint, because login + roles may already exist.
+    // Exits 1, so setup-per-test-users.cjs counts the user as not ready.
     console.error('  WARNING: SQL user setup failed:', e.message);
+    process.exitCode = 1;
 });

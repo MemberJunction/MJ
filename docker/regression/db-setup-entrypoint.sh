@@ -156,11 +156,11 @@ if [ -n "${BACPAC_FILE:-}" ]; then
 
     # Computer Use controller/judge prompts must exist in the tested DB for the
     # test engine to run. Non-fatal: an as-is current-version bacpac may already
-    # carry them. Prompt models refer to AI configurations by name, so those go in the same push.
+    # carry them. Prompt models refer to AI models and AI configurations by name, so those go in the same push.
     echo "Step 4: Syncing prompts metadata (Computer Use controller/judge templates)..."
     DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
         CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
-        node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="ai-configurations,prompts" 2>&1 || {
+        node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="ai-models,ai-configurations,prompts" 2>&1 || {
         echo "  WARNING: Prompts metadata sync failed — Computer Use prompts may be stale/missing"
     }
     echo ""
@@ -224,11 +224,11 @@ echo ""
 # Migration-seeded prompt records become stale as soon as a .template.md file
 # changes. Re-pushing here ensures the regression run uses the current
 # templates (e.g., new Computer Use action types). Prompt models refer to AI
-# configurations by name, so those go in the same push.
+# models and AI configurations by name, so those go in the same push.
 echo "Step 5: Syncing prompts metadata (refreshes Computer Use controller/judge templates)..."
 DB_USERNAME=mj_rls_codegen DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
     CODEGEN_DB_USERNAME=mj_rls_codegen CODEGEN_DB_PASSWORD="${CODEGEN_DB_PASSWORD:-$DB_PASSWORD}" \
-    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="ai-configurations,prompts" 2>&1 || {
+    node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="ai-models,ai-configurations,prompts" 2>&1 || {
     echo "  WARNING: Prompts metadata sync failed — Computer Use prompts may be stale"
 }
 echo "  ✓ Prompts metadata sync complete"
@@ -254,7 +254,8 @@ as_rls_bypass node /app/packages/MJCLI/bin/run.js sync push --dir="$TEST_METADAT
     echo "  WARNING: Test user metadata sync failed — the SQL setup still makes the user"
 }
 as_rls_bypass node "$SCRIPTS/fix-employee-bcmids.cjs" 2>&1
-as_rls_bypass node "$SCRIPTS/setup-test-user.cjs" 2>&1
+# Not fatal for the shared user: the metadata push above also makes it.
+as_rls_bypass node "$SCRIPTS/setup-test-user.cjs" 2>&1 || true
 as_rls_bypass node "$SCRIPTS/setup-per-test-users.cjs"
 as_rls_bypass node "$SCRIPTS/setup-lane-user.cjs"
 echo "  ✓ Test users ready"
