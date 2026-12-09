@@ -575,6 +575,16 @@
   gap: 4px;
 }
 
+.recording-body--with-live-agent {
+  grid-template-columns: minmax(0, 1.35fr) 10px minmax(220px, 0.75fr) minmax(300px, 1fr);
+  gap: 8px;
+}
+
+.live-agent-rail-pane {
+  min-width: 0;
+  min-height: 0;
+}
+
 .scratchpad-pane,
 .scratchpad-detail-main,
 .anchors-pane {

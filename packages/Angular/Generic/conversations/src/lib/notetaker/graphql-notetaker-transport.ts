@@ -10,6 +10,8 @@ import {
     NOTETAKER_REMOTE_OP_KEYS,
     type NotetakerAppendScratchpadAnchorRequest,
     type NotetakerAppendScratchpadAnchorResponse,
+    type NotetakerAttachLiveAgentSessionRequest,
+    type NotetakerAttachLiveAgentSessionResponse,
     type NotetakerFinalizeAndTranscribeRequest,
     type NotetakerFinalizeAndTranscribeResponse,
     type NotetakerGenerateEnhancedNotesRequest,
@@ -176,6 +178,17 @@ export class GraphQLNotetakerTransport implements IBrowserNotetakerTransport {
         );
     }
 
+    /** Calls `Notetaker.AttachLiveAgentSession` to link an owned Live Call Agent session onto a Notetaker session. */
+    public async AttachLiveAgentSession(
+        sessionId: string,
+        liveAgentSessionId: string,
+    ): Promise<NotetakerAttachLiveAgentSessionResponse> {
+        return this.invokeRemoteOp<NotetakerAttachLiveAgentSessionRequest, NotetakerAttachLiveAgentSessionResponse>(
+            NOTETAKER_REMOTE_OP_KEYS.ATTACH_LIVE_AGENT_SESSION,
+            { SessionID: sessionId, LiveAgentSessionID: liveAgentSessionId },
+        );
+    }
+
     /** Calls `Notetaker.FinalizeAndTranscribe` to assemble shards and run speech-to-text. */
     public async FinalizeAndTranscribe(sessionId: string): Promise<NotetakerFinalizeAndTranscribeResponse> {
         return this.invokeRemoteOp<NotetakerFinalizeAndTranscribeRequest, NotetakerFinalizeAndTranscribeResponse>(
@@ -190,6 +203,7 @@ export class GraphQLNotetakerTransport implements IBrowserNotetakerTransport {
         TemplateID?: string | null;
         Kind?: MJNotetakerNoteEntity['Kind'];
         Title?: string | null;
+        LiveAgentSessionID?: string | null;
     }): Promise<NotetakerGenerateEnhancedNotesResponse> {
         return this.invokeRemoteOp<NotetakerGenerateEnhancedNotesRequest, NotetakerGenerateEnhancedNotesResponse>(
             NOTETAKER_REMOTE_OP_KEYS.GENERATE_ENHANCED_NOTES,
@@ -198,6 +212,7 @@ export class GraphQLNotetakerTransport implements IBrowserNotetakerTransport {
                 TemplateID: input.TemplateID ?? null,
                 Kind: input.Kind,
                 Title: input.Title ?? null,
+                ...(input.LiveAgentSessionID ? { LiveAgentSessionID: input.LiveAgentSessionID } : {}),
             },
         );
     }

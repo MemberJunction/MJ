@@ -1452,7 +1452,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (75 classes)
+// @memberjunction/ai-agents (76 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1505,6 +1505,7 @@ import {
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
     NotetakerAppendScratchpadAnchorOperation,
+    NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
     NotetakerIngestShardOperation,
@@ -3351,6 +3352,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
     NotetakerAppendScratchpadAnchorOperation,
+    NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
     NotetakerIngestShardOperation,
@@ -3482,12 +3484,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
     MJAIAgentLearningCycleProposalEntityServer,
-    MJAIAgentLearningCycleProposalSourceEntityServer,
-    MJAIAgentModalityEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentLearningCycleProposalSourceEntityServer,
+    MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
     MJAIAgentPersonaEntityServer,
     MJAIAgentProposalBlindReviewEntityServer,
@@ -3686,12 +3688,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RemoteRenderDriver,
     VideoStudioAgent,
     VideoStudioArtDirectorAgent,
-    VideoStudioCriticAgent,
-    VideoStudioMotionEngineerAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    VideoStudioCriticAgent,
+    VideoStudioMotionEngineerAgent,
     VideoStudioPreProductionAgent,
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
@@ -3890,12 +3892,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
-    RunCanonWorkflowHealthAction,
-    RunClusterAnalysisAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RunCanonWorkflowHealthAction,
+    RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
     RunStoredQueryAction,
@@ -4017,7 +4019,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1703;
+export const CLASS_REGISTRATIONS_COUNT = 1704;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

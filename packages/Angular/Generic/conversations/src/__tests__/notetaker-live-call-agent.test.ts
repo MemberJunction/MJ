@@ -1,0 +1,360 @@
+import '@angular/compiler';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    CARDS_CHANNEL_CLIENT_PLUGIN_CLASS,
+    CARDS_CHANNEL_KEY,
+    type MJAIAgentEntityExtended,
+    type RealtimeOpenAppEvent,
+    type RealtimeOpenEntityRecordEvent,
+    type RealtimeOpenUrlEvent,
+    type RealtimeRunProposedActionEvent,
+} from '@memberjunction/ai-core-plus';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import type { IMetadataProvider, IRemoteOperationProvider, UserInfo } from '@memberjunction/core';
+import { InstanceConfigEngine, UserInfoEngine } from '@memberjunction/core-entities';
+import { BrowserNotetakerMediaHost } from '../lib/notetaker/browser-notetaker-media-host';
+import { NotetakerLiveAgentPickerComponent } from '../lib/notetaker/notetaker-live-agent-picker.component';
+import {
+    BuildLiveCallAgentConfigOverridesJson,
+    BuildLiveCallAgentStartOptions,
+    FilterRunnableNotetakerAgents,
+    IsNotetakerLiveCallAgentEnabledByOrg,
+    NOTETAKER_LIVE_AGENT_AUTO_JOIN_PREF_KEY,
+    NOTETAKER_LIVE_AGENT_SELECTED_IDS_PREF_KEY,
+    NOTETAKER_LIVE_CALL_AGENT_ORG_CONFIG_KEY,
+    ResolveNotetakerLiveAgentState,
+} from '../lib/notetaker/notetaker-live-agent-prefs';
+import { NotetakerLiveAgentRailComponent } from '../lib/notetaker/notetaker-live-agent-rail.component';
+import { NotetakerStudioComponent } from '../lib/notetaker/notetaker-studio.component';
+import { NOTETAKER_REMOTE_OP_KEYS } from '../lib/notetaker/notetaker-types';
+
+const COS_AGENT_ID = '11111111-1111-4111-8111-111111111111';
+const SALES_AGENT_ID = '22222222-2222-4222-8222-222222222222';
+const SAGE_AGENT_ID = '33333333-3333-4333-8333-333333333333';
+const REALTIME_COAGENT_ID = '44444444-4444-4444-8444-444444444444';
+const TEMPLATE_AGENT_ID = '55555555-5555-4555-8555-555555555555';
+const LIVE_SESSION_ID = '66666666-6666-4666-8666-666666666666';
+const NOTETAKER_SESSION_ID = '77777777-7777-4777-8777-777777777777';
+const OWNER_USER_ID = '88888888-8888-4888-8888-888888888888';
+
+function makeAgent(overrides: Partial<MJAIAgentEntityExtended>): MJAIAgentEntityExtended {
+    return {
+        ID: COS_AGENT_ID,
+        Name: 'Chief of Staff',
+        Description: 'Executive assistant',
+        Status: 'Active',
+        Type: 'Loop',
+        InstantiationMode: 'None',
+        ParentID: null,
+        IconClass: 'fa-solid fa-user-tie',
+        ...overrides,
+    } as unknown as MJAIAgentEntityExtended;
+}
+
+function makeProvider(): IMetadataProvider & IRemoteOperationProvider & { RouteOperation: ReturnType<typeof vi.fn> } {
+    return {
+        CurrentUser: { ID: OWNER_USER_ID, Name: 'Amith' } as UserInfo,
+        RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+        GetEntityObject: vi.fn(),
+        RouteOperation: vi.fn(async () => ({ Success: true, Output: {} })),
+    } as unknown as IMetadataProvider & IRemoteOperationProvider & { RouteOperation: ReturnType<typeof vi.fn> };
+}
+
+describe('Notetaker Live Call Agent org gate, DefaultAgentResolver & preferences', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('defaults org flag fail-closed to false and honors explicit InstanceConfigEngine or override', () => {
+        const provider = makeProvider();
+        const getBooleanSpy = vi.fn((_key: string, defaultVal: boolean) => defaultVal);
+        vi.spyOn(InstanceConfigEngine, 'GetProviderInstance').mockReturnValue({
+            GetBoolean: getBooleanSpy,
+        } as unknown as InstanceConfigEngine);
+
+        // Default is strictly false (fail-closed)
+        expect(IsNotetakerLiveCallAgentEnabledByOrg(provider)).toBe(false);
+        expect(getBooleanSpy).toHaveBeenCalledWith(NOTETAKER_LIVE_CALL_AGENT_ORG_CONFIG_KEY, false);
+
+        // Override true wins for Storybook / tests
+        expect(IsNotetakerLiveCallAgentEnabledByOrg(provider, true)).toBe(true);
+        expect(IsNotetakerLiveCallAgentEnabledByOrg(provider, false)).toBe(false);
+
+        // Explicit org enablement returns true
+        getBooleanSpy.mockReturnValue(true);
+        expect(IsNotetakerLiveCallAgentEnabledByOrg(provider)).toBe(true);
+    });
+
+    it('filters runnable agents consistently (excludes inactive, Required templates, sub-agents, Realtime co-agents, and denied agents)', () => {
+        const agents = [
+            makeAgent({ ID: COS_AGENT_ID, Name: 'Chief of Staff' }),
+            makeAgent({ ID: SALES_AGENT_ID, Name: 'Sales Specialist' }),
+            makeAgent({ ID: REALTIME_COAGENT_ID, Name: 'Voice Wrapper', Type: 'Realtime' }),
+            makeAgent({ ID: TEMPLATE_AGENT_ID, Name: 'Org Template', InstantiationMode: 'Required' }),
+            makeAgent({ ID: SAGE_AGENT_ID, Name: 'Inactive Agent', Status: 'Disabled' }),
+            makeAgent({ ID: '99999999-9999-4999-8999-999999999999', Name: 'Sub Agent', ParentID: COS_AGENT_ID }),
+        ];
+        const aiEngine = {
+            CanUserRunAgentSync: (agent: MJAIAgentEntityExtended) => agent.ID !== SALES_AGENT_ID,
+        };
+        const runnable = FilterRunnableNotetakerAgents(agents, { ID: OWNER_USER_ID } as UserInfo, aiEngine);
+        expect(runnable.map((a) => a.ID)).toEqual([COS_AGENT_ID]);
+    });
+
+    it('preselects DefaultAgentResolver winner when no user preference exists, and restores persisted multi-agent selection + autoJoin from UserInfoEngine', async () => {
+        const provider = makeProvider();
+        const cos = makeAgent({ ID: COS_AGENT_ID, Name: 'Chief of Staff' });
+        const sales = makeAgent({ ID: SALES_AGENT_ID, Name: 'Sales Specialist' });
+        const sage = makeAgent({ ID: SAGE_AGENT_ID, Name: 'Sage' });
+
+        vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
+            Config: vi.fn(async () => undefined),
+            ReadableAgents: [cos, sales, sage],
+            Agents: [cos, sales, sage],
+            CanUserRunAgentSync: () => true,
+        } as unknown as AIEngineBase);
+
+        const settings = new Map<string, string>();
+        vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue({
+            Loaded: true,
+            Config: vi.fn(async () => undefined),
+            GetSetting: (k: string) => settings.get(k),
+            SetSettingDebounced: vi.fn(),
+        } as unknown as UserInfoEngine);
+
+        const resolver = {
+            ResolveWithDetails: vi.fn(async () => ({ agent: cos })),
+        };
+
+        // No persisted preference -> preselects DefaultAgentResolver result (Chief of Staff)
+        const initial = await ResolveNotetakerLiveAgentState({ Provider: provider, Resolver: resolver });
+        expect(initial.DefaultAgentId).toBe(COS_AGENT_ID);
+        expect(initial.SelectedAgentIds).toEqual([COS_AGENT_ID]);
+        expect(initial.AutoJoin).toBe(false);
+
+        // Persisted multi-agent preference + autoJoin -> restores exact lead + colleague order
+        settings.set(NOTETAKER_LIVE_AGENT_SELECTED_IDS_PREF_KEY, JSON.stringify([SALES_AGENT_ID, COS_AGENT_ID]));
+        settings.set(NOTETAKER_LIVE_AGENT_AUTO_JOIN_PREF_KEY, 'true');
+
+        const restored = await ResolveNotetakerLiveAgentState({ Provider: provider, Resolver: resolver });
+        expect(restored.SelectedAgentIds).toEqual([SALES_AGENT_ID, COS_AGENT_ID]);
+        expect(restored.AutoJoin).toBe(true);
+    });
+
+    it('builds colleague configOverridesJson and strict listen-only / read-only / Cards-only start options', () => {
+        const cos = makeAgent({ ID: COS_AGENT_ID, Name: 'Chief of Staff' });
+        const sales = makeAgent({ ID: SALES_AGENT_ID, Name: 'Sales Specialist' });
+
+        expect(BuildLiveCallAgentConfigOverridesJson([cos])).toBeNull();
+        expect(JSON.parse(BuildLiveCallAgentConfigOverridesJson([cos, sales])!)).toEqual({
+            realtime: {
+                allowedAgents: [{ agentId: SALES_AGENT_ID, label: 'Sales Specialist' }],
+            },
+        });
+
+        const opts = BuildLiveCallAgentStartOptions(null);
+        expect(opts.OutputMode).toBe('listen-only');
+        expect(opts.HostNarrowing).toEqual({
+            Channels: { Only: [CARDS_CHANNEL_KEY, 'ClientContextChannel'] },
+            OutputMode: 'listen-only',
+            ToolPolicy: 'read-only',
+        });
+        expect(opts.HostChannels).toEqual([
+            { ClientPluginClass: CARDS_CHANNEL_CLIENT_PLUGIN_CLASS, DisplayPolicy: 'open-on-start' },
+        ]);
+    });
+});
+
+describe('NotetakerLiveAgentPickerComponent & NotetakerLiveAgentRailComponent', () => {
+    it('supports selecting 1 lead + colleagues, promoting a colleague to lead, and never deselecting the last remaining agent', () => {
+        const picker = new NotetakerLiveAgentPickerComponent();
+        picker.Agents = [
+            makeAgent({ ID: COS_AGENT_ID, Name: 'Chief of Staff' }),
+            makeAgent({ ID: SALES_AGENT_ID, Name: 'Sales Specialist' }),
+        ];
+        picker.SelectedAgentIds = [COS_AGENT_ID];
+
+        const emitted: string[][] = [];
+        picker.SelectedAgentIdsChange.subscribe((ids) => {
+            emitted.push(ids);
+            picker.SelectedAgentIds = ids;
+        });
+
+        // Cannot remove the only selected agent
+        picker.ToggleAgent(COS_AGENT_ID);
+        expect(emitted).toHaveLength(0);
+
+        // Adding colleague produces [lead, colleague]
+        picker.ToggleAgent(SALES_AGENT_ID);
+        expect(emitted[0]).toEqual([COS_AGENT_ID, SALES_AGENT_ID]);
+        expect(picker.IsLead(COS_AGENT_ID)).toBe(true);
+        expect(picker.IsSelected(SALES_AGENT_ID)).toBe(true);
+
+        // Promoting colleague moves it to index 0 (Lead)
+        picker.PromoteToLead(SALES_AGENT_ID);
+        expect(emitted[1]).toEqual([SALES_AGENT_ID, COS_AGENT_ID]);
+        expect(picker.IsLead(SALES_AGENT_ID)).toBe(true);
+    });
+
+    it('emits AskAgentSubmitted and clears input only when active, and exposes compact Cards-only channel config', () => {
+        const rail = new NotetakerLiveAgentRailComponent();
+        const asked: string[] = [];
+        rail.AskAgentSubmitted.subscribe((text) => asked.push(text));
+
+        rail.AllowedChannels;
+        expect(rail.AllowedChannels).toEqual([CARDS_CHANNEL_KEY, 'ClientContextChannel']);
+
+        // Inactive rail ignores submit
+        rail.IsActive = false;
+        rail.AskPrompt = 'Pull Acme renewal date';
+        rail.SubmitAskPrompt();
+        expect(asked).toEqual([]);
+
+        // Active rail emits trimmed prompt and clears draft
+        rail.IsActive = true;
+        rail.AskPrompt = '  Pull Acme renewal date  ';
+        rail.SubmitAskPrompt();
+        expect(asked).toEqual(['Pull Acme renewal date']);
+        expect(rail.AskPrompt).toBe('');
+    });
+});
+
+describe('NotetakerStudioComponent Live Call Agent lifecycle & router-free event bubbling', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('hides Live Call Agent when org flag defaults false, and starts narrowed silent session with audio tap + persists prefs via UserInfoEngine when enabled', async () => {
+        const provider = makeProvider();
+        const setSettingDebounced = vi.fn();
+        vi.spyOn(UserInfoEngine, 'GetProviderInstance').mockReturnValue({
+            Loaded: true,
+            GetSetting: () => undefined,
+            SetSettingDebounced: setSettingDebounced,
+        } as unknown as UserInfoEngine);
+        vi.spyOn(InstanceConfigEngine, 'GetProviderInstance').mockReturnValue({
+            GetBoolean: () => false,
+        } as unknown as InstanceConfigEngine);
+
+        const startRealtimeSession = vi.fn(async () => undefined);
+        const endRealtimeSession = vi.fn(async () => undefined);
+        const sendText = vi.fn();
+        const realtimeMock = {
+            StartRealtimeSession: startRealtimeSession,
+            EndRealtimeSession: endRealtimeSession,
+            SendText: sendText,
+            IsActive: true,
+            CurrentAgentSessionId: LIVE_SESSION_ID,
+        };
+
+        const mediaHost = new BrowserNotetakerMediaHost({ MediaDevices: null });
+        const createTapSpy = vi.spyOn(mediaHost, 'CreateRealtimeAudioTap');
+
+        const studio = Object.create(NotetakerStudioComponent.prototype) as NotetakerStudioComponent;
+        Object.assign(studio, {
+            cdr: { markForCheck: vi.fn() },
+            realtimeSession: realtimeMock,
+            Provider: provider,
+            isInitialized: true,
+            isDestroyed: false,
+            _liveCallAgentEnabledOverride: null,
+            RunnableLiveAgents: [
+                makeAgent({ ID: COS_AGENT_ID, Name: 'Chief of Staff' }),
+                makeAgent({ ID: SALES_AGENT_ID, Name: 'Sales Specialist' }),
+            ],
+            SelectedLiveAgentIds: [COS_AGENT_ID, SALES_AGENT_ID],
+            LiveAgentAutoJoin: false,
+            IsLiveAgentActive: false,
+            IsStartingLiveAgent: false,
+            LiveAgentError: null,
+            ActiveLiveAgentSessionID: null,
+            ActiveLiveSpeakerState: 'silence',
+            ActiveAudioTap: null,
+            activeSpeakerStateUnsub: null,
+            lastRecordedLiveAgentSessionByNotetakerId: new Map<string, string>(),
+            IsRecording: true,
+            ActiveRecordingSessionID: NOTETAKER_SESSION_ID,
+            activeMediaHost: mediaHost,
+            activeTransport: null,
+            OpenEntityRecord: { emit: vi.fn() },
+            OpenApp: { emit: vi.fn() },
+            OpenUrl: { emit: vi.fn() },
+            RunProposedAction: { emit: vi.fn() },
+        });
+
+        // Org gate default off -> disabled and StartLiveCallAgent is a strict no-op
+        expect(studio.IsLiveCallAgentEnabled).toBe(false);
+        await studio.StartLiveCallAgent();
+        expect(startRealtimeSession).not.toHaveBeenCalled();
+
+        // Enable via override -> persist selection & auto-join through UserInfoEngine
+        studio.LiveCallAgentEnabledOverride = true;
+        expect(studio.IsLiveCallAgentEnabled).toBe(true);
+        studio.OnLiveAgentSelectionChanged([COS_AGENT_ID, SALES_AGENT_ID]);
+        studio.OnLiveAgentAutoJoinChanged(true);
+        expect(setSettingDebounced).toHaveBeenCalledWith(
+            NOTETAKER_LIVE_AGENT_SELECTED_IDS_PREF_KEY,
+            JSON.stringify([COS_AGENT_ID, SALES_AGENT_ID]),
+        );
+        expect(setSettingDebounced).toHaveBeenCalledWith(NOTETAKER_LIVE_AGENT_AUTO_JOIN_PREF_KEY, 'true');
+
+        // Start Live Call Agent -> creates audio tap, calls StartRealtimeSession with listen-only + read-only + Cards + colleagues
+        await studio.StartLiveCallAgent();
+        expect(createTapSpy).toHaveBeenCalledTimes(1);
+        expect(startRealtimeSession).toHaveBeenCalledTimes(1);
+        const callArgs = startRealtimeSession.mock.calls[0];
+        expect(callArgs[0]).toBe(COS_AGENT_ID);
+        expect(JSON.parse(callArgs[7] as string)).toEqual({
+            realtime: { allowedAgents: [{ agentId: SALES_AGENT_ID, label: 'Sales Specialist' }] },
+        });
+        const startOpts = callArgs[12];
+        expect(startOpts.OutputMode).toBe('listen-only');
+        expect(startOpts.HostNarrowing.ToolPolicy).toBe('read-only');
+        expect(startOpts.HostNarrowing.Channels.Only).toEqual([CARDS_CHANNEL_KEY, 'ClientContextChannel']);
+        expect(startOpts.ExternalAudioTap).toBe(studio.ActiveAudioTap);
+        expect(studio.IsLiveAgentActive).toBe(true);
+        expect(studio.ActiveLiveAgentSessionID).toBe(LIVE_SESSION_ID);
+
+        // AttachLiveAgentSession remote op was fired best-effort
+        expect(provider.RouteOperation).toHaveBeenCalledWith(
+            NOTETAKER_REMOTE_OP_KEYS.ATTACH_LIVE_AGENT_SESSION,
+            { SessionID: NOTETAKER_SESSION_ID, LiveAgentSessionID: LIVE_SESSION_ID },
+            {},
+        );
+
+        // Manual "Ask Agent" forwards text cleanly
+        studio.SubmitAskLiveAgent('Check renewal status');
+        expect(sendText).toHaveBeenCalledWith('Check renewal status');
+
+        // Stopping agent disposes tap and closes realtime session
+        const tapRef = studio.ActiveAudioTap!;
+        await studio.StopLiveCallAgent();
+        expect(tapRef.IsDisposed).toBe(true);
+        expect(studio.IsLiveAgentActive).toBe(false);
+        expect(endRealtimeSession).toHaveBeenCalledWith('explicit');
+
+        // Verify router-free event outputs exist and emit cleanly
+        const entityEvt: RealtimeOpenEntityRecordEvent = {
+            EntityName: 'MJ: Users',
+            RecordID: OWNER_USER_ID,
+            SourceChannel: 'Cards',
+        };
+        const appEvt: RealtimeOpenAppEvent = { AppNameOrID: 'CRM', NavItemName: 'Accounts' };
+        const urlEvt: RealtimeOpenUrlEvent = { Url: 'https://docs.memberjunction.org' };
+        const actionEvt: RealtimeRunProposedActionEvent = {
+            CardID: 'c1',
+            ActionID: 'a1',
+            ActionType: 'execute-action',
+            ActionName: 'Create Follow-Up Task',
+            RequiresConfirmation: true,
+        };
+        studio.OpenEntityRecord.emit(entityEvt);
+        studio.OpenApp.emit(appEvt);
+        studio.OpenUrl.emit(urlEvt);
+        studio.RunProposedAction.emit(actionEvt);
+        expect(studio.OpenEntityRecord.emit).toHaveBeenCalledWith(entityEvt);
+        expect(studio.OpenApp.emit).toHaveBeenCalledWith(appEvt);
+        expect(studio.OpenUrl.emit).toHaveBeenCalledWith(urlEvt);
+        expect(studio.RunProposedAction.emit).toHaveBeenCalledWith(actionEvt);
+    });
+});
