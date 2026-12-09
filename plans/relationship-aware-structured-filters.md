@@ -2,7 +2,7 @@
 
 ## Status
 
-- **Status:** Draft implementation PR targeting `next` — ships this design plan alongside completed, green phases (starting with Phases 0 and 1, extending through Phases 2 and 3 as each phase passes verification; final included phases are listed in the PR description).
+- **Status:** Draft implementation PR targeting `next` — ships Phases 0, 1, and 2 (fail-closed hardening & `ng-filter-builder` input stability, core filter model + dual-dialect SQL compiler + runtime-compiled `MJ: User Views` + per-hop security, and Angular filter builder / View Config Panel authoring). Phase 3 (structured Smart Filter AI output) is deferred to a follow-up PR once the shared filter contract and UI land.
 - **Base commit (branch point):** `fcd9228612c13eba3897bc0ba6cade7003b67b4c` (`origin/next`). All file:line citations in Background and Design were verified at `06256e18704` before branching.
 - **Target packages:** `@memberjunction/core`, `@memberjunction/core-entities`, `@memberjunction/core-entities-server`, `@memberjunction/generic-database-provider`, `@memberjunction/ng-filter-builder`, `@memberjunction/ng-entity-viewer`, `@memberjunction/ng-list-management`.
 - **Related plans & guides:** [`guides/FILTER_BUILDER_AND_EVALUATION.md`](../guides/FILTER_BUILDER_AND_EVALUATION.md), [`plans/orm-improvements-ef-comparison.md`](orm-improvements-ef-comparison.md) (PR #6474), [`plans/alternate-base-views.md`](alternate-base-views.md) (PR #6022), [`plans/polymorphic-foreign-keys.md`](polymorphic-foreign-keys.md) (PR #4321), [`guides/ALTERNATE_BASE_VIEWS_GUIDE.md`](../guides/ALTERNATE_BASE_VIEWS_GUIDE.md), [`guides/NATIVE_RLS_GUIDE.md`](../guides/NATIVE_RLS_GUIDE.md).
