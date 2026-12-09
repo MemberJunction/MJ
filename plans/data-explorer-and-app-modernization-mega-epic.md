@@ -27,7 +27,7 @@ Before Software Factory edits a single file, every structural constraint verifie
 | **3** | Drop `<mj-record-comments>`, `<mj-record-changes>`, `<mj-record-tags>` directly into drawer tabs | All three wrap themselves in fixed overlays (`<mj-slide-panel>` in `ng-record-changes.component.html:1` and `record-tags.component.html:1`; fixed `<aside>` + backdrop in `record-comments.component.html:1-4`). | Add non-breaking `@Input() Embedded = false` to `RecordChangesComponent` (`ng-record-changes.component.ts:181`) & `RecordTagsComponent` (`record-tags.component.ts:45`), and extend `MjRecordCommentsComponent`'s `@Input() Mode` to `'drawer' | 'popover' | 'inline'` (`record-comments.component.ts:141`). |
 | **4** | Register `Cluster` / `Kanban` / `Chart` / `Pivot` plugins without checking repo & AG Grid tier | `ClusterViewType` is **already implemented & registered** in `@memberjunction/ng-clustering` (`cluster-view-type.ts`). `ng-kanban` & `ng-charts` are leaf L1 packages. AG Grid Community (`^35.0.1`) lacks Enterprise `rowGroup`/`pivotMode`. | Leave `ClusterViewType` untouched. Implement `KanbanViewType` (wrapping `<mj-kanban-board>`), `ChartViewType` (wrapping `<mj-bar-chart>`, `<mj-area-chart>`, `<mj-donut-chart>`), and pure TypeScript/Angular **`PivotViewType`** inside `@memberjunction/ng-entity-viewer`. |
 | **5** | Use `AfterKey` keyset pagination for general grid paging & infinite scroll | Verified `packages/MJCore/src/views/runView.ts:526-537` & `RunViewResolver.ts:184`: `AfterKey` **throws `AfterKeyNotSupportedError`** unless entity has a single-column PK AND `OrderBy` is absent or references ONLY the PK column. | Gate `AfterKey` cursor mode strictly behind `(entity.PrimaryKeys.length === 1 && !hasNonPKOrderBy)` + forward sequential cursor stack, seamlessly falling back to `StartRow`, paired with **`WireFormat: 'columnar'`**, **`Fields` projection**, and **`SkipTotalRowCount` count-fingerprint memoization**. |
-| **6** | Phase 3 live AI filter preview reuses `GenerateSmartFilterWhereClause` without saving | `GenerateSmartFilterWhereClause` (`MJUserViewEntityServer.server.ts:338`) ONLY runs inside `.Save()`, `BuildTemplateData` (`line 445`) maps all `entityInfo.Fields` without FLS checks, AND PR `#7481` modifies `MJUserViewEntityServer.server.ts`. | Add standalone resolver **`SmartFilterPreviewResolver`** (`packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts`) with **zero overlap** with `RunViewResolver.ts` or `#7481`, passing an FLS-filtered shallow wrapper over `entityInfo` (`GetDeniedReadFields(userInfo)`) + fail-closed `this.assertClientClauseUsesEntityBaseViews(...)`! |
+| **6** | Phase 3 live AI filter preview reuses `GenerateSmartFilterWhereClause` without saving | `GenerateSmartFilterWhereClause` (`MJUserViewEntityServer.server.ts:338`) ONLY runs inside `.Save()`; `EntityInfo.Fields` (`entityInfo.ts:5063`) is a getter-only property so `Object.create`/`Object.assign` throws `TypeError` in strict mode; `BuildTemplateData` & `BuildRelatedViewsDescription` (`:430-527`) read `entityInfo.Fields` & `md.Entities` without checking user `CanRead` or FLS; and `tempView.AlternateBaseView` must be set explicitly. | Add standalone **`SmartFilterPreviewResolver`** (`packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts`) instantiating `tempView` via `GetEntityObject(..., userInfo)` and setting `tempView.AlternateBaseView`; fix root FLS + related-entity `CanRead`/`GetDeniedReadFields` directly inside `MJUserViewEntityServer.BuildTemplateData` & `BuildRelatedViewsDescription` (disjoint from `#7481`'s `:91, :244-382` hunks and landing after `#7481` merges); screen returned SQL via `assertClientClauseUsesEntityBaseViews` + `FieldSecuritySQLGate.FindViolation` (no regex scan) with mandatory restricted-user tests. |
 | **7** | Enable inline grid editing + optimistic concurrency cleanly | `EntityDataGridComponent` ALREADY defines `EditMode`, `_editingRowKey`, `_pendingChanges`, and all 10 `Before*`/`After*` edit events; GraphQL optimistic concurrency uses `OldValues___` (`ResolverBase.ts:2734`). | Wire inline edit eligibility using bulk-cached `entityInfo.GetDeniedReadFields(user)` + `entityInfo.GetDeniedUpdateFields(user)` (never per-row `IsFieldUpdatableByUser`), hydrate via `LoadFromData(rowSnapshot)` -> mutate `GetFieldByName(f)!.Value` -> `Save()`, update local snapshot on success, and catch `LatestResult.ConcurrencyConflict.ConflictingFields` with rollback + *"Reload Latest"*. |
 | **8** | Replace `IsShared` toggle with `<mj-resource-permissions>` | `UI: Own or Shared User Views` RLS requires `IsShared = 1`; `UserViewEngine` requires `IsShared && UserCanView`; `ResourcePermissionsComponent` throws in `ngAfterViewInit` if `ResourceRecordID` is null AND `ResourceShareDialog` only queries `Type='User'`. | Wrap `<mj-resource-permissions>` inside guarded `ViewSharingPanelComponent`, sync `IsShared = true` whenever >= 1 Approved grant exists, offer 1-click `'UI'` Role grant when toggling `IsShared = true` with 0 grants, and stage pre-save shares until new `view.ID` exists. |
 | **9** | Refactor `DataExplorer` vs `UserViewResource` divergence | `UserViewResource` (`explorer-core/src/lib/resource-wrappers/view-resource.component.ts:141`) embeds bare `<mj-entity-viewer>`, losing View Studio, splitters, drawer, quick save, and Agent Context. | Upgrade L2 `<mj-view-workspace>` (`ng-entity-viewer`) to own split layout, density, filter pill bar, AI preview bar, bulk bar, drawer host, and view actions — trimming `DataExplorerDashboardComponent` (`3,635L -> <2,000L`) and giving `UserViewResource` 100% parity + Agent Context. |
@@ -49,12 +49,12 @@ To guarantee zero merge conflicts whether `#7481` merges before, during, or afte
 
 | File Touched by PR `#7481` | Exact Scope Touched by PR `#7481` | This Epic's Non-Conflicting Ownership & Contract |
 |---|---|---|
-| `packages/MJCore/src/generic/filters/filter.types.ts` | Adds `FilterNode`, `RelatedFilterDescriptor`, `ListFilterDescriptor`, `RelativeDateValue`, `FilterValue`, type guards (`IsRelatedFilter`, `IsListFilter`, `IsRelativeDateValue`). | **DO NOT MODIFY.** Consume via structural duck-typed interfaces (`filter-pill.adapter.ts`) so code compiles both before and after `#7481`. |
-| `packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts` | Updates `Filter` / `WhereClause` compilation & `FilterOptions`. | **DO NOT MODIFY** filter compilation methods. Zero overlap required across all 11 phases. |
-| `packages/MJCoreEntitiesServer/src/custom/MJUserViewEntityServer.server.ts` | Lines `~91`, `~244-305` (runtime filter clause screening). | **DO NOT MODIFY.** Enforce FLS column filtering in `SmartFilterPreviewResolver` by passing a shallow FLS-filtered wrapper (`Object.create(entityInfo)`)! |
-| `packages/Angular/Generic/filter-builder/**/*` | Adds related-entity, list, relative-date, negate, search-text UI controls. | **DO NOT MODIFY** any file inside `filter-builder/`. Compose `<mj-filter-builder>` / `<mj-filter-dialog>` strictly through `[Filter]`, `[Fields]`, `(FilterChange)`. |
-| `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/entity-data-grid.component.ts` | Lines `~16` (`UserViewRequiresRuntimeFilterCompilation`) and `~2911-2978` (`RefreshAggregates()`). | Leave `RefreshAggregates()` untouched. Extract inline edit state & context menu helpers into sibling files (`grid-edit-session.util.ts`, `grid-context-menu.component.ts`) to minimize diff footprint in `entity-data-grid.component.ts`. |
-| `packages/Angular/Generic/entity-viewer/src/lib/entity-viewer/entity-viewer.component.ts` | Lines `~5`, `~527-540` (`ViewRequiresRuntimeFilterCompilation`), `~1376-1390` (`BuildViewTargetParams`). | Isolate query planning (`WireFormat: 'columnar'`, `Fields`, `AfterKey` cursors, count fingerprint cache) in `viewer-query-planner.util.ts`; respect `#7481`'s `ViewRequiresRuntimeFilterCompilation` branch inside `BuildViewTargetParams`. |
+| `packages/MJCore/src/generic/filters/filter.types.ts` | Adds `FilterNode`, `RelatedFilterDescriptor` (`{ related, quantifier: 'any' \| 'none', where }`), `ListFilterDescriptor` (`{ list: { listId }, quantifier: 'any' \| 'none' }`), `RelativeDateValue` (`{ relative: 'last' \| 'next', amount, unit: 'days' }`), `FilterValue`, type guards (`IsRelatedFilter`, `IsListFilter`, `IsRelativeDateValue`). | **DO NOT MODIFY.** Match `#7481`'s exact union shapes structurally in `@memberjunction/viewing-core` `filter-pill.adapter.ts` + resolve `listId -> listName` from `MJ: Lists` so code compiles & renders identically both before and after `#7481`. |
+| `packages/MJCoreEntities/src/custom/MJUserViewEntityExtended.ts` | Updates `GenerateWhereClauseFromFilterState` (`:777`, returning `'1 = 0'` `RUNTIME_COMPILED_VIEW_WHERE_CLAUSE` for runtime-compiled filters). | **DO NOT MODIFY** filter compilation methods. When Phase 3 draft rules supersede a rule-builder view, drop `ViewID` and pass `RunViewParams.Filter` (`CompositeFilterDescriptor` object) directly instead of calling `GenerateWhereClauseFromFilterState` into `ExtraFilter`. |
+| `packages/MJCoreEntitiesServer/src/custom/MJUserViewEntityServer.server.ts` | `#7481` edits lines `~4, ~91-94, ~244-255, ~344-382` (`FilterState` fingerprint + `validateStructuredFilterState`). | Leave `#7481`'s lines untouched. In **Wave 3A / Slice 2** (after `#7481` merges), add user `CanRead` + `GetDeniedReadFields(user)` checks directly inside `BuildTemplateData` & `BuildRelatedViewsDescription` (`:430-527` on `next`) — never mutate getter-only `EntityInfo.Fields` on a prototype wrapper! |
+| `packages/Angular/Generic/filter-builder/**/*` | Adds related-entity, list, relative-date, search-text UI controls (`public-api.ts` exports `FilterBuilderComponent`, `FilterGroupComponent`, `FilterRuleComponent` — no `<mj-filter-dialog>`). | **DO NOT MODIFY** any file inside `filter-builder/`. Compose `<mj-filter-builder>` inside a new `ng-entity-viewer` `<mj-filter-builder-dialog>` (wrapping `<mj-dialog>`) or open `ViewConfigPanelComponent` to its Filters tab via `[Filter]`, `[Fields]`, `(FilterChange)`. |
+| `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/entity-data-grid.component.ts` | `#7481` edits `~16` (`UserViewRequiresRuntimeFilterCompilation`) and `~2911-2978` (`RefreshAggregates()` building `aggregateRunParams`). | In **Slice 1** (Wave 1), leave `RefreshAggregates()` untouched. In **Slice 2** (Wave 3A, rebased on `#7481`), extend `#7481`'s `RefreshAggregates()` via `ViewerQueryPlanner.BuildAggregateParams(...)` so `Filter`, `Properties`, `ExtraFilter`, `UserSearchString`, and `ViewID` stay synced with grid rows! |
+| `packages/Angular/Generic/entity-viewer/src/lib/entity-viewer/entity-viewer.component.ts` | `#7481` edits `~5`, `~527-540` (`ViewRequiresRuntimeFilterCompilation`), `~1376-1391` (`BuildViewTargetParams`). | Delegate `BuildViewTargetParams` to `@memberjunction/viewing-core`'s `ViewerQueryPlanner`: keep `ViewID` ONLY for `ViewHasProperties`, `CustomWhereClause`, `SmartFilterEnabled`, or un-modified `#7481` runtime-compiled views; drop `ViewID` & pass dynamic `Filter` object when drafts supersede a rule-builder view without `Properties`. |
 | `packages/Angular/Generic/entity-viewer/src/lib/view-config-panel/view-config-panel.component.ts` & `.html` | Lines `529-543` HTML (`[AllowRelatedFilters]`, `[AllowListFilters]`) and `~133-137` (`ViewSaveEvent`), `~317-409`, `758-1155`, `2624-2876` TS. | Leave filter-tab bindings and lines `529-543` / `758-1155` untouched. Add additive `CategoryID?: string | null` to `ViewSaveEvent` and host Category selector + `<mj-view-sharing-panel>` inside Identity header / new `'sharing'` tab. |
 
 ### 1.2 Zero-Overlap Files Owned Exclusively by This Epic
@@ -71,31 +71,47 @@ PR `#7481` makes **ZERO edits** to:
 - `metadata/view-types/.view-types.json`, `metadata/applications/*.json`, `metadata/application-roles/.application-roles.json`, `metadata-optional/mobile-app-sample/`
 - **Phase 10 & Phase 11 (ZERO `#7481` overlap):** `packages/UI/viewing-core/**/*`, `packages/InteractiveComponents/**/*`, `packages/React/**/*`, `packages/Angular/Generic/react/**/*`, `metadata/components/**/*`, `packages/Actions/CoreActions/src/custom/views/**/*`, `metadata/actions/.user-views-actions.json`, `metadata/agents/.query-builder-agent.json`, `metadata/prompts/templates/query-builder/**/*` (*Note: Wave 2A / `Phase 10A` `@memberjunction/viewing-core` sits softly after `#7481` merges or uses structural filter typing so `FilterPillAdapter` natively renders `#7481` `Exists` nodes; Wave 2B / `Phase 11` has zero dependency on `#7481` and can run in parallel immediately*).
 
-### 1.3 Filter Pill Adapter Contract (`filter-pill.adapter.ts`)
-File: `packages/Angular/Generic/entity-viewer/src/lib/utils/filter-pill.adapter.ts`:
+### 1.3 Filter Pill Adapter Contract (`filter-pill.adapter.ts` — Exact PR `#7481` Shapes)
+File: `packages/UI/viewing-core/src/filters/filter-pill.adapter.ts` (consumed by both Angular `<mj-filter-pill-bar>` and Phase 10B TSX `<FilterPillBar>`):
 ```typescript
+/** Exact PR #7481 RelativeDateValue shape (`packages/MJCore/src/generic/filters/filter.types.ts`). */
 export interface StructuredRelativeDate {
-    kind: 'relative';
-    unit: 'days' | 'weeks' | 'months' | 'quarters' | 'years';
+    relative: 'last' | 'next';
     amount: number;
-    direction: 'last' | 'next' | 'this';
+    unit: 'days';
 }
 
-export interface ExtendedFilterNode {
-    logic?: 'and' | 'or';
-    filters?: ExtendedFilterNode[];
-    field?: string;
-    operator?: string;
-    value?: unknown;
-    negate?: boolean;
-    // PR #7481 relationship/list extensions (duck-typed without hard import dependency):
-    kind?: 'simple' | 'composite' | 'related' | 'list';
-    relationshipName?: string;
-    relatedEntityName?: string;
-    quantifier?: 'some' | 'none' | 'every';
-    nestedFilter?: ExtendedFilterNode;
-    listId?: string;
-    listName?: string;
+/** Exact PR #7481 RelatedFilterReference union (no top-level `kind` on descriptor). */
+export type StructuredRelatedReference =
+    | { kind: 'reverse'; relatedEntity: string; joinField: string; entityKeyField?: string }
+    | { kind: 'forward'; field: string; relatedEntity?: string }
+    | { kind: 'polymorphic'; relatedEntity: string; recordIdField: string };
+
+/** Discriminated union matching PR #7481 `FilterNode` (`filter.types.ts`) structurally. */
+export type ExtendedFilterNode =
+    | {
+          logic: 'and' | 'or';
+          filters: ExtendedFilterNode[];
+      }
+    | {
+          field: string;
+          operator: string;
+          value: unknown;
+      }
+    | {
+          related: StructuredRelatedReference;
+          quantifier: 'any' | 'none';
+          where: { logic: 'and' | 'or'; filters: ExtendedFilterNode[] };
+      }
+    | {
+          list: { listId: string };
+          quantifier: 'any' | 'none';
+      };
+
+export interface FilterPillAdapterOptions {
+    /** Resolves `list.listId` from `MJ: Lists` cache; falls back to `#<shortId>` when async lookup is pending. */
+    ResolveListName?: (listId: string) => string | undefined;
+    FieldDisplayNames?: ReadonlyMap<string, string>;
 }
 
 export interface FilterPillViewModel {
@@ -105,12 +121,18 @@ export interface FilterPillViewModel {
     FieldName?: string;
     OperatorLabel: string;
     ValueLabel: string;
-    Negated: boolean;
+    Quantifier?: 'any' | 'none';
+    ListID?: string;
     Combinator: 'AND' | 'OR';
     RawNode: ExtendedFilterNode;
 }
 ```
-- Complex OR sub-groups collapse into a single clickable `Kind: 'group'` summary pill (`"(Any of 3 rules)"` opening `<mj-filter-dialog>`) rather than lossy flattening; `#7481` `related` and `list` nodes render as dedicated clickable pills; Grid cell *"Filter by this value"* / *"Exclude value"* injects standard `{ field, operator, value }` leaves via `ImmutableCloneFilter` into **ephemeral preview state** (`DraftFilterState`).
+- **Exact `#7481` discrimination:**
+  - Simple leaf: `'field' in node && 'operator' in node`; inspects `value` with `IsRelativeDateValue`-matching check (`value.relative === 'last' | 'next' && typeof value.amount === 'number' && value.unit === 'days'`) to format pills like `[CreatedAt: Last 30 days ×]`.
+  - Related hop (`'related' in node && 'quantifier' in node && 'where' in node`): formats `[Has <relatedEntity>: ... ×]` (`quantifier === 'any'`) or `[No <relatedEntity>: ... ×]` (`quantifier === 'none'`), summarizing nested `node.where.filters` (including multi-hop nested `related` nodes!).
+  - List membership (`'list' in node && 'quantifier' in node && !('where' in node)`): collects `listId`s (`CollectListFilterIds`), triggers async `MJ: Lists` name resolution (`FilterPillBar` resolves accessible list names once per view via `RunView`), and formats `[In List: <Name> ×]` / `[Not in List: <Name> ×]`.
+  - Complex `or` sub-groups (`'logic' in node && node.logic === 'or'`): collapse into a single clickable `Kind: 'group'` summary pill (`"(Any of 3 rules)"` opening `<mj-filter-builder-dialog>` — wrapping `<mj-filter-builder>` in `<mj-dialog>` inside `ng-entity-viewer` — or `ViewConfigPanelComponent` Filters tab) rather than lossy flattening.
+  - Grid cell *"Filter by this value"* / *"Exclude value"* injects standard `{ field, operator, value }` leaves via `ImmutableCloneFilter` into **ephemeral preview state** (`DraftFilterState`).
 
 ---
 
@@ -226,19 +248,40 @@ Add 3 active view types following `metadata/CLAUDE.md` (no `sync` block, explici
 
 ### Phase 3: Inline Filter Pill Bar & Live AI "Ask / Filter Data" Preview Bar
 
-#### 3.1 Ephemeral Live Preview State Machine (`workspace-draft-state.ts`)
-- Manage `CommittedFilterState`, `DraftFilterState`, `DraftSmartFilterPrompt`, `DraftSmartFilterWhereClause`, `DraftSmartFilterExplanation`, `DraftSortState`, and `HasDraftChanges` on `ViewWorkspaceComponent` (`OverrideFilterState` / `OverrideWhereClause` on `EntityViewerComponent`).
-- **Rule-Builder Superseding Rule:** When starting from a Rule-Builder saved view (`!view.CustomWhereClause && !view.SmartFilterEnabled`), `OverrideFilterState` supersedes `view.FilterState`/`WhereClause` so removing or modifying a pill actually broadens results instead of ANDing contradicting clauses! Custom SQL / Smart Filter views render a locked/clearable chip and AND additive pills cleanly.
+#### 3.1 Ephemeral Live Preview State Machine & Dynamic Target Routing (`workspace-draft-state.ts` + `ViewerQueryPlanner`)
+- Manage `CommittedFilterState`, `DraftFilterState`, `DraftSmartFilterPrompt`, `DraftSmartFilterWhereClause`, `DraftSmartFilterExplanation`, `DraftSortState`, and `HasDraftChanges` on `ViewWorkspaceComponent` (`DraftFilter: CompositeFilterDescriptor | null` / `AdditiveExtraFilter: string | null` on `EntityViewerComponent`).
+- **Critical `RunViewParams` Routing Rules (Fixing `ViewID` + `Filter` ANDing & `#7481` `'1 = 0'` traps):**
+  1. **Rule-Builder Saved Views WITHOUT `Properties` (`!view || (!view.CustomWhereClause && !view.SmartFilterEnabled && !this.ViewHasProperties)`):**
+     - When `HasDraftChanges` is false: preserve exact baseline / `#7481` behavior (`ViewID` when `ViewRequiresRuntimeFilterCompilation`, else `{ EntityName, ExtraFilter: view?.WhereClause }`).
+     - When `HasDraftChanges` is **true** (pill edited/added/removed, or AI preview applied): **DROP `ViewID` and `ViewEntity`** and run **dynamically**:
+       ```typescript
+       {
+         EntityName: entity.Name,
+         ...(DraftFilter?.filters.length ? { Filter: DraftFilter } : {}),
+         ...(DraftSmartWhereClause ? { ExtraFilter: DraftSmartWhereClause } : {}),
+         ...abvSpread,
+         Fields: effectiveFields,
+       }
+       ```
+       Never pass `JSON.stringify(DraftFilter)` to `RunViewParams.Filter` (`runView.ts:398` takes a `CompositeFilterDescriptor` object), never call `GenerateWhereClauseFromFilterState` for `ExtraFilter` (it returns `'1 = 0'` `RUNTIME_COMPILED_VIEW_WHERE_CLAUSE` for related/list/relative-date filters at `MJUserViewEntityExtended.ts:783-785`), and never keep `ViewID` beside superseding `Filter` (since `GenericDatabaseProvider.ts:5416-5461` ANDs `ViewID`'s clause with `Filter`, which would contradict broadened pills!). If `!entity.AllowAllRowsAPI` and removing all pills would leave both `Filter` and `ExtraFilter` empty, keep a 1-rule guard / clear user prompt rather than issuing an illegal empty dynamic view.
+  2. **Views WITH `Properties`, `CustomWhereClause`, OR `SmartFilterEnabled`:**
+     - **MUST keep `ViewID` + `ViewEntity` (+ `Properties`)** (`entity-viewer.component.ts:1382-1391`) so server-enforced property predicates, owner `CustomWhereClause`, or saved Smart Filter SQL keep running.
+     - Render `[🔒 Saved View Filter]` / `[⚡ View Property]` locked base chips in the pill bar and treat any added user pills (`Filter: DraftAdditiveFilter`) or AI preview (`ExtraFilter: DraftSmartWhereClause`) strictly as **additive (`AND`ed onto `ViewID`)**.
 
-#### 3.2 Filter Pill Bar (`filter-pill-bar.component.*`)
-- Compact pill strip above grid rendering `FilterPillViewModel[]` (`[Status = Active ×]`, `[🤖 "records created this quarter" ×]`, `[Has Orders: Status = Open ×]`, `[In List: VIPs ×]`, `[+ Add Filter]`), plus inline dirty banner: **`Save`** (gated on `UserCanEdit`), **`Save as New View`**, **`Discard`**.
+#### 3.2 Filter Pill Bar (`filter-pill-bar.component.*`), Filter Dialog & Aggregate Footer Sync
+- Compact pill strip above grid rendering `FilterPillViewModel[]` (`[Status = Active ×]`, `[CreatedAt: Last 30 days ×]`, `[🤖 "records created this quarter" ×]`, `[Has Orders: Status = Open ×]`, `[In List: VIPs ×]`, `[+ Add Filter]`), plus inline dirty banner: **`Save`** (gated on `UserCanEdit`), **`Save as New View`**, **`Discard`**. Clicking `Kind: 'group'` or `[+ Add Filter]` opens a new **`<mj-filter-builder-dialog>`** inside `ng-entity-viewer` (wrapping `<mj-filter-builder>` inside `<mj-dialog>`, keeping `@memberjunction/ng-filter-builder` 100% untouched!) OR switches `ViewConfigPanelComponent` to its Filters tab.
+- **Aggregate Footer Sync (`EntityDataGridComponent.RefreshAggregates`):** Building cleanly on `#7481`'s `RefreshAggregates()` (`entity-data-grid.component.ts:2911-2978`), construct `aggregateRunParams` from the **exact active `BuildViewTargetParams` / `this._params`** (propagating `ViewID`, `ViewEntity`, `Properties`, **`Filter`**, `ExtraFilter`, `UserSearchString`, and `AlternateBaseView` alongside `MaxRows: 0`, `Aggregates: aggregateExpressions`) via `ViewerQueryPlanner.BuildAggregateParams(...)` so aggregate footer totals always match filtered draft rows!
 
-#### 3.3 Live AI Preview Bar + Standalone `PreviewSmartFilter` GraphQL Resolver
-- **Server File (New):** `packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts` exported in `packages/MJServer/src/index.ts` (zero overlap with `RunViewResolver.ts` or `#7481`!):
+#### 3.3 Live AI Preview Bar + Standalone `PreviewSmartFilter` GraphQL Resolver & Server FLS Fix
+- **Server File 1 (New, zero overlap with `RunViewResolver.ts`):** `packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts` exported in `packages/MJServer/src/index.ts`:
   - Extract `const userInfo = this.GetUserFromPayload(context.userPayload)` (`ResolverBase.ts:2324`) and `const provider = GetReadOnlyProvider(context.providers)`.
   - Enforce `configInfo.enableSmartFilters !== false` (`packages/MJServer/src/config.ts:158`) and `entityInfo.CheckPermissions(userInfo, EntityPermissionType.Read)` (`entityInfo.ts:5857`).
-  - Because `MJUserViewEntityServer.BuildTemplateData` (`MJUserViewEntityServer.server.ts:445`) maps all `Fields` and `#7481` owns that file, create an FLS-filtered shallow wrapper over `entityInfo` omitting `entityInfo.GetDeniedReadFields(userInfo)` before invoking `tempView.GenerateSmartFilterWhereClause(prompt, flsSafeEntity)` (without calling `.Save()`).
-  - Screen returned `whereClause` fail-closed via **`this.assertClientClauseUsesEntityBaseViews(whereClause, 'SmartFilterPreview', provider as unknown as IMetadataProvider, userInfo)`** (`ResolverBase.ts:1571`), plus verify zero identifier references to `deniedRead`.
+  - Instantiate `const tempView = await provider.GetEntityObject<MJUserViewEntityServer>('MJ: User Views', userInfo)` so `tempView.ContextCurrentUser` is populated; if `alternateBaseView` is supplied, verify `entityInfo.GetAlternateBaseView(alternateBaseView)?.IsUsable` and **set `tempView.AlternateBaseView = alternateBaseView` BEFORE calling `tempView.GenerateSmartFilterWhereClause(prompt, entityInfo)`** (`MJUserViewEntityServer.server.ts:340, 431`, without calling `.Save()`).
+  - **NEVER** clone/shadow `EntityInfo.Fields` (`entityInfo.ts:5063` is getter-only and throws `TypeError` in strict mode!). Instead, screen returned SQL via canonical platform AST screens (**zero regex FLS scan**):
+    1. **`this.assertClientClauseUsesEntityBaseViews(whereClause, 'SmartFilterPreview', provider as unknown as IMetadataProvider, userInfo)`** (`ResolverBase.ts:1571`), AND
+    2. `provider.ValidateUserProvidedSQLClause` + **`FieldSecuritySQLGate.FindViolation(transformedClause, { User: userInfo, Dialect: provider.PlatformKey, Catalog: provider.Entities, TargetEntity: entityInfo })`** (`@memberjunction/core`, exact gate shared with `RunView`).
+- **Server File 2 (`MJUserViewEntityServer.server.ts`, Wave 3A after `#7481` merges, disjoint block at `:430-527`):**
+  - Filter `BuildTemplateData(entityInfo)` fields using `entityInfo.GetDeniedReadFields(user)` (`!denied.has(f.Name.toLowerCase())`), gate `listsFields`/`listDetailsFields` on read access to `MJ: Lists`/`MJ: List Details`, AND in `BuildRelatedViewsDescription(entityInfo, md, processedViews)` check `Boolean(e.GetUserPermisions(user)?.CanRead)` + `!e.GetDeniedReadFields(user).has(ef.Name.toLowerCase())` for every FK and related entity so restricted users neither crash nor leak unreadable related-entity schemas into LLM prompts (securing BOTH live preview AND saved Smart Filters!).
 - **Client UI:** `PreviewSmartFilter` helper on `GraphQLDataProvider` + `ai-filter-bar.component.*` rendering above the grid.
 
 ---
@@ -425,8 +468,8 @@ Create a pure ES2022 runtime package mirroring `packages/UI/primitives-core` (`"
    - **Records, Columns & Formatting (`src/records/`):** Move `record.util.ts` (`BuildCompositeKey`, `BuildUsablePkString`, `CanonicalizeColumnFields`, `ComputeFieldsList`, polymorphic resolution), `aggregate-field.util.ts`, `export-column.util.ts`, `highlight.util.ts`, plus extract `FieldFormatterCore` (`formatCustom*`, conditional styling evaluator) and `ColumnLayoutCore` (`sortFieldsByImportance`, `getFieldPriority`, `getDefaultFieldsFallback`) from `entity-data-grid.component.ts`.
    - **Calendar & Edit Session (`src/projections/calendar-placement.ts` + `src/editing/grid-edit-session.util.ts`):** Move `calendar-placement.ts` and Slice 1's already Angular-free `grid-edit-session.util.ts` (`BuildEntityFieldEditEligibilityCache`, `SaveInlineCellEdit`, `ExecuteBulkFieldEdit`, `MAX_BULK_EDIT_RECORDS`) cleanly into L0.
 2. **Build Wave 2–7 Viewing Core Once in L0 (Zero Angular/React Duplication):**
-   - **Filter Pill Adapter (`src/filters/filter-pill.adapter.ts`):** Bidirectional `CompositeFilterDescriptor` ↔ `FilterPillViewModel[]` adapter, FLS-safe field allowlist filtering (`GetDeniedReadFields`), human-readable labels, and structural support for PR `#7481` `related`/`list`/`relative` date nodes.
-   - **Query Planner (`src/query/viewer-query-planner.ts`):** Pure `RunViewParams` builder computing narrowed FLS-safe `Fields`, `WireFormat: 'columnar'`, PK-only `AfterKey` cursor stacks vs `StartRow` fallback, `AlternateBaseView` pinning, and query fingerprint keys for `SkipTotalRowCount` memoization.
+   - **Filter Pill Adapter (`src/filters/filter-pill.adapter.ts`):** Bidirectional `CompositeFilterDescriptor` ↔ `FilterPillViewModel[]` adapter using PR `#7481`'s exact union shapes (`RelatedFilterDescriptor { related, quantifier: 'any' | 'none', where }`, `ListFilterDescriptor { list: { listId }, quantifier: 'any' | 'none' }`, `RelativeDateValue { relative: 'last' | 'next', amount, unit: 'days' }`), FLS-safe field allowlist filtering (`GetDeniedReadFields`), and injected `ResolveListName` callback/cache for `MJ: Lists` name resolution (`CollectListFilterIds`).
+   - **Query Planner (`src/query/viewer-query-planner.ts`):** Pure `RunViewParams` builder computing narrowed FLS-safe `Fields`, **dynamic `Filter` object routing** (dropping `ViewID` when superseding rule-builder views without `Properties` vs keeping `ViewID` + `Properties` + additive `Filter` otherwise), `BuildAggregateParams` (ensuring `RefreshAggregates` matches grid row filters), `WireFormat: 'columnar'`, PK-only `AfterKey` cursor stacks vs `StartRow` fallback, `AlternateBaseView` pinning, and query fingerprint keys for `SkipTotalRowCount` memoization.
    - **Workspace Draft State (`src/workspace/workspace-draft-state.ts` + layout types):** Pure dirty-state diffing (`Columns`, `FilterState`, `OrderBy`, `ViewTypeID`, `DisplayState`, `Properties`), `Rule-Builder` superseding vs `CustomWhereClause`/`SmartFilter` layering, plus pure layout preference normalizers/constants (`DataExplorerLayoutPrefsV1`).
    - **Grouping, Pivot, Chart & Card Projections (`src/projections/`):**
      - `kanban-grouping.engine.ts` (picklist/FK/boolean bucket resolution, card field summarization, drag-move FLS/permission guard)
@@ -502,7 +545,7 @@ Create 3 thin, strongly-typed CoreActions exported from `packages/Actions/CoreAc
 | **Field-Level Security (FLS)** | Never render, edit inline, bulk-edit, quick-filter, sort, pass in `PreviewSmartFilter` prompt schema, save via `Create/Update User View`, serialize across `BridgeHostDispatcher`, or export any field in `entity.GetDeniedReadFields(user)` / `GetDeniedUpdateFields(user)` / `AllowUpdateAPI === false` / `Encrypt === true`. Preserve denied column prefs in `GridState` (never strip). | `entity-data-grid-field-security.test.ts` + `SmartFilterPreviewResolver.test.ts` + `user-view-actions.test.ts` + `bridge-data-provider.test.ts`. |
 | **Row-Level Security (RLS) & Permissions** | Gate `New`, `Bulk Edit`, `Delete`, `Merge`, `Kanban CardMoved` on `entity.GetUserPermisions(user)`. Handle server RLS denials on inline/drag saves gracefully by reverting UI state cleanly + displaying refusal message. Enforce `UI: Own Rows by UserID` + entity `CanRead` + read-only agent policy ceiling on `Create/Update User View`. | Unit + Playwright test with mocked refusal + `user-view-actions.test.ts`. |
 | **View Sharing RLS + ResourcePermission** | Sync `view.IsShared = true` whenever >= 1 Approved share exists; offer `'UI'` role share on toggle so views never vanish behind `UI: Own or Shared User Views` RLS + `ResourcePermissionEngine`. | `view-sharing-panel.component.dom.test.ts`. |
-| **SQL Injection & Custom SQL** | `PreviewSmartFilter` MUST resolve user via `this.GetUserFromPayload(context.userPayload)`, enforce `CheckPermissions(..., Read)`, strip `deniedRead` fields from prompt schema, run `this.assertClientClauseUsesEntityBaseViews(...)` (`ResolverBase.ts:1571`), and fail closed on any denied identifier. `Create/Update User View` runs dry-run `RunView` (`MaxRows: 1`) BEFORE `.Save()` and preserves owner-only `CustomWhereClause`. | `SmartFilterPreviewResolver.test.ts` + `user-view-actions.test.ts`. |
+| **SQL Injection & Custom SQL** | `SmartFilterPreviewResolver` MUST resolve user via `this.GetUserFromPayload(context.userPayload)`, enforce `CheckPermissions(..., Read)`, set `tempView.AlternateBaseView`, filter FLS & related-entity `CanRead`/`GetDeniedReadFields` inside `MJUserViewEntityServer.BuildTemplateData`/`BuildRelatedViewsDescription` (never `Object.create`/`Object.assign` on getter-only `EntityInfo.Fields`), and run `this.assertClientClauseUsesEntityBaseViews(...)` + `FieldSecuritySQLGate.FindViolation(...)` (no regex scan). `Create/Update User View` runs dry-run `RunView` (`MaxRows: 1`) BEFORE `.Save()` and preserves owner-only `CustomWhereClause`. | `SmartFilterPreviewResolver.test.ts` + `MJUserViewEntityServer.smartFilterFLS.test.ts` (mandatory restricted-user + denied related-entity tests) + `user-view-actions.test.ts`. |
 | **ComponentSpec Sandbox & Pure-TS Compilation** | Default-deny `dataRequirements.views` in `ComponentAccessPolicy`; strip `DeniedReadFields` host-side in `BridgeHostDispatcher` before `MessagePort`; isolate `utilities.views` from user `props.components`; enforce `erasableSyntaxOnly: true` for `'ts'`/`'tsx'` specs + Gate G9 `'jsx'` backward compatibility. | `component-spec-language-ops.test.ts` + `tsx-type-checker.test.ts` + `legacy-jsx-and-tsx-backcompat.test.ts`. |
 | **Optimistic Concurrency** | Inline grid edits load `LoadFromData(originalRowSnapshot)` BEFORE assigning `GetFieldByName(f)!.Value = val` so `OldValues___` triggers conflict checks; update local `RowData` snapshot on save; catch `ConflictingFields` with rollback + Reload button. | `grid-edit-session.util.test.ts`. |
 | **Strict Typing (`check:standards`)** | Zero `any`, `as any`, `.Get()`, `.Set()`. Zero `new RunView()` without explicit provider (`RunView.FromMetadataProvider`). `UUIDsEqual` for all ID comparisons. Explanatory comments on every numeric constant (`check:limits-literals`). PascalCase public `@Input`/`@Output`/methods; Primary button LEFT, Cancel RIGHT in dialogs. | `test:types` + `check:guards` + `check:standards`. |
@@ -520,14 +563,13 @@ Create 3 thin, strongly-typed CoreActions exported from `packages/Actions/CoreAc
 - `packages/Angular/Explorer/shared/src/lib/user-preference.helper.ts` (+ `.test.ts`)
 - `packages/Angular/Generic/ui-components/src/lib/split-pane/split-pane.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
 - `packages/Angular/Generic/entity-viewer/src/lib/models/workspace-preferences.ts`
-- `packages/Angular/Generic/entity-viewer/src/lib/utils/filter-pill.adapter.ts` (+ `.test.ts`)
-- `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/utils/grid-edit-session.util.ts` (+ `.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/utils/grid-edit-session.util.ts` (+ `.test.ts`) *(created in Slice 1, extracted to `@memberjunction/viewing-core` in Slice 1.5!)*
 - `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-context-menu/grid-context-menu.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
 - `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
 - `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
 - `packages/Angular/Generic/entity-viewer/src/lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
-- `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/workspace-draft-state.ts` (+ `.test.ts`)
 - `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/filter-pill-bar/filter-pill-bar.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
+- `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/filter-builder-dialog/filter-builder-dialog.component.ts` (+ `.html`, `.css`, `.dom.test.ts`) *(wraps `<mj-filter-builder>` inside `<mj-dialog>`, keeping `ng-filter-builder` untouched)*
 - `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/ai-filter-bar/ai-filter-bar.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
 - `packages/Angular/Generic/entity-viewer/src/lib/view-workspace/view-workspace.component.dom.test.ts`
 - `packages/Angular/Generic/entity-viewer/src/lib/entity-record-detail-panel/record-drawer-driver.ts`
@@ -535,8 +577,8 @@ Create 3 thin, strongly-typed CoreActions exported from `packages/Actions/CoreAc
 - `packages/Angular/Generic/entity-viewer/src/lib/view-types/descriptors/{kanban,chart,pivot}-view-type.ts`
 - `packages/Angular/Generic/entity-viewer/src/lib/view-types/renderers/{kanban,chart,pivot}-view-renderer.component.ts` & `{kanban,chart,pivot}-view-prop-sheet.component.ts` (+ `.dom.test.ts`)
 - `packages/Angular/Generic/entity-viewer/src/lib/view-config-panel/view-sharing-panel/view-sharing-panel.component.ts` (+ `.html`, `.css`, `.dom.test.ts`)
-- `packages/Angular/Generic/entity-viewer/src/lib/entity-viewer/viewer-query-planner.util.ts` (+ `.test.ts`)
 - `packages/MJServer/src/resolvers/SmartFilterPreviewResolver.ts` (+ `.test.ts`)
+- `packages/MJCoreEntitiesServer/src/custom/__tests__/MJUserViewEntityServer.smartFilterFLS.test.ts`
 - `packages/Angular/Explorer/explorer-core/src/lib/resource-wrappers/view-resource.component.dom.test.ts` (plus agent-context helpers & unit tests for `UserViewResource`, `Meet`, `File Browser`/`Library`, `ConversationFeedback`)
 - `packages/Angular/Explorer/dashboards/src/Rubrics/rubric-drift-resource.component.ts` (relocated from `AI/components/rubric-drift.component.ts`)
 - `packages/Angular/Explorer/dashboards/src/Communication/compliance/*` (relocated from `Communications/`)
@@ -559,7 +601,7 @@ Create 3 thin, strongly-typed CoreActions exported from `packages/Actions/CoreAc
 - `packages/Angular/Explorer/dashboards/src/{DataExplorer/*,DashboardBrowser/dashboard-browser-resource.component.ts,KnowledgeHub/**/*,MCP/*,AI/**/*,Integration/**/*,Permissions/*,ThemeStudio/*,DatabaseDesigner/**/*,SystemDiagnostics/**/*,Communication/**/*,Lists/*,Scheduling/*,Credentials/*,Testing/*,Rubrics/*,BulkOperations/*,ComponentStudio/*,LoginStudio/*,VersionHistory/*,Archiving/*,WorkQueue/*,Actions/*,VideoStudio/*,ConnectedAccounts/*,UserRoutines/*,RealtimeRecordings/*,ChiefOfStaff/*,Admin/*,core-dashboards.module.ts,rubrics-dashboards.module.ts,public-api.ts}` (delete `Communications/` dir after merge + delete `Communication/communication-monitor-resource.component.ts.bak`)
 - `packages/Angular/Explorer/explorer-settings/src/**/*` (Phase 8 UI token/button sweep)
 - `guides/MOBILE_APP_HOSTING_GUIDE.md` & `packages/MobileApp/src/__tests__/integration/app-host.itest.ts` (update sample location / deprecated assertion comment)
-- **Phase 10B & Phase 11 Modifications:** `packages/InteractiveComponents/src/{component-language.ts,component-spec.ts,runtime-types.ts,data-requirements.ts}`, `packages/React/runtime/src/{compiler/babel-config.ts,compiler/component-compiler.ts,registry/component-resolver.ts,component-manager/component-manager.ts,utilities/runtime-utilities.ts}`, `packages/React/linter/src/{runtime-rules/single-function-only.ts,tsx/declaration-generator.ts}`, `packages/Angular/Generic/react/src/lib/{components/mj-react-component.component.ts,sandbox/component-access-policy.ts,sandbox/bridge-data-provider.ts}`, `metadata/components/spec/generic/entity-data-grid.spec.json` & `code/generic/entity-data-grid.tsx` (replacing `.js`), `packages/Actions/CoreActions/src/index.ts`, `metadata/agents/.query-builder-agent.json`, `metadata/prompts/templates/query-builder/{system-prompt.md,query-strategist-prompt.md}`, Skip/component authoring prompts under `metadata/prompts/`
+- **Phase 10B & Phase 11 & Phase 3 Server/Core Modifications:** `packages/MJCoreEntitiesServer/src/custom/MJUserViewEntityServer.server.ts` (`BuildTemplateData` / `BuildRelatedViewsDescription` root FLS + related-entity `CanRead`/FLS filtering in Wave 3A after `#7481` merges), `packages/InteractiveComponents/src/{component-language.ts,component-spec.ts,runtime-types.ts,data-requirements.ts}`, `packages/React/runtime/src/{compiler/babel-config.ts,compiler/component-compiler.ts,registry/component-resolver.ts,component-manager/component-manager.ts,utilities/runtime-utilities.ts}`, `packages/React/linter/src/{runtime-rules/single-function-only.ts,tsx/declaration-generator.ts}`, `packages/Angular/Generic/react/src/lib/{components/mj-react-component.component.ts,sandbox/component-access-policy.ts,sandbox/bridge-data-provider.ts}`, `metadata/components/spec/generic/entity-data-grid.spec.json` & `code/generic/entity-data-grid.tsx` (replacing `.js`), `packages/Actions/CoreActions/src/index.ts`, `metadata/agents/.query-builder-agent.json`, `metadata/prompts/templates/query-builder/{system-prompt.md,query-strategist-prompt.md}`, Skip/component authoring prompts under `metadata/prompts/`
 - **Regenerate via `pnpm run mj:manifest`:** `Bootstrap` & `BootstrapLite` `mj-class-registrations.ts`, `MJExplorer/src/app/generated/*`, `explorer-core/src/generated/lazy-feature-config.ts`, `MJAPI/src/generated/*`, plus `.changeset/<mega-epic-slug>.md` (`minor` bump covering all modified `@memberjunction/*` packages including `@memberjunction/viewing-core`, `@memberjunction/interactive-component-types`, `@memberjunction/react-runtime`, `@memberjunction/react-linter`, `@memberjunction/ng-react`, `@memberjunction/core-actions`, and UI packages!).
 
 ---
@@ -613,17 +655,17 @@ Software Factory is NOT finished until **every check below passes cleanly after 
 ### 7.1 Unit, DOM & Type Checks
 | Package | Exact Command | Mandatory Verification Coverage |
 |---|---|---|
-| `@memberjunction/viewing-core` | `cd packages/UI/viewing-core && pnpm test && pnpm run test:types && pnpm run build` | Zero `@angular/*`/`react` imports; unit suites for `ViewTypeRegistryCore`, `FilterPillAdapter` (incl. `#7481` AST), `ViewerQueryPlanner` (`Columnar`, PK-only `AfterKey`, FLS omission), `GridEditSessionCore`, `KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement`, `FieldFormatterCore`. |
+| `@memberjunction/viewing-core` | `cd packages/UI/viewing-core && pnpm test && pnpm run test:types && pnpm run build` | Zero `@angular/*`/`react` imports; unit suites for `ViewTypeRegistryCore`, `FilterPillAdapter` (exact `#7481` `RelatedFilterDescriptor`/`ListFilterDescriptor`/`RelativeDateValue` shapes + `ResolveListName`), `ViewerQueryPlanner` (`Columnar`, dynamic `Filter` vs `ViewID+Properties` routing, `BuildAggregateParams`, PK-only `AfterKey`, FLS omission), `GridEditSessionCore`, `KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement`, `FieldFormatterCore`. |
 | `@memberjunction/interactive-component-types`, `@memberjunction/react-runtime`, `@memberjunction/react-linter` | Run `pnpm test && pnpm run test:types && pnpm run build` in each | `'ts'` language validation (`IsComponentLanguage('ts') === true`), Babel TS utility compilation without `div` wrapper, G9 `'jsx'` parity, `declaration-generator` + `TypeCheckTsxComponentSpec` for TSX specs consuming `utilities.views`, `OpenUserView`, `dataRequirements.views`, and child `'ts'` utility parts. |
 | `@memberjunction/ng-react` | `cd packages/Angular/Generic/react && pnpm test && pnpm run test:types && pnpm run build` | `legacy-jsx-and-tsx-backcompat.test.ts`, `OpenUserView` emission, `ComponentAccessPolicy` + `BridgeHostDispatcher` view resolution, `DeniedReadFields` stripping, and enriched entity metadata serialization. |
 | `@memberjunction/core-actions` | `cd packages/Actions/CoreActions && pnpm test && pnpm run build` | `user-view-actions.test.ts`: `Create/Update/List User Views` entity read check, `UI: Own Rows by UserID` RLS, FLS `GetDeniedReadFields` blocking, dry-run `RunView` failure aborting `.Save()`, read-only policy ceiling safety, and `/app/data-explorer?entity=...&viewId=...` deep link output. |
-| `@memberjunction/server` | `cd packages/MJServer && pnpm test && pnpm run build` | `SmartFilterPreviewResolver.test.ts`: auth check, `CheckPermissions(Read)`, FLS column omission, fail-closed `assertClientClauseUsesEntityBaseViews` on injection & FLS field bypass. |
+| `@memberjunction/server` & `@memberjunction/core-entities-server` | `cd packages/MJServer && pnpm test && pnpm run build` + `cd packages/MJCoreEntitiesServer && pnpm test && pnpm run build` | `SmartFilterPreviewResolver.test.ts` + `MJUserViewEntityServer.smartFilterFLS.test.ts`: auth check, `CheckPermissions(Read)`, `tempView.AlternateBaseView`, strict-mode restricted-user FLS (`GetDeniedReadFields`) + unreadable related-entity `CanRead` filtering inside `BuildTemplateData`/`BuildRelatedViewsDescription`, `assertClientClauseUsesEntityBaseViews` + `FieldSecuritySQLGate.FindViolation`. |
 | `@memberjunction/graphql-dataprovider` | `cd packages/GraphQLDataProvider && pnpm test && pnpm run build` | Client wire spec for `PreviewSmartFilter`. |
 | `@memberjunction/ng-ui-components` | `cd packages/Angular/Generic/ui-components && pnpm test && pnpm run test:types && pnpm run build` | `split-pane.component.dom.test.ts`: ARIA separator, Arrow +/-16px step, Collapse, DragEnd (`>= 3` assertions). |
 | `@memberjunction/ng-shared` | `cd packages/Angular/Explorer/shared && pnpm test && pnpm run test:types && pnpm run build` | `moved-nav-items.test.ts` (testing `FromApplicationRetired: true`), `user-preference.helper.test.ts`. |
 | `@memberjunction/ng-record-changes` & `ng-record-tags` & `ng-file-storage` | Run `pnpm test && pnpm run test:types && pnpm run build` in each | DOM specs proving `Embedded=true` hides `<mj-slide-panel>`, zero `*ngIf` remains in `ng-file-storage`, zero `FileBrowserResource` in `ng-file-storage`. |
 | `@memberjunction/ng-base-forms` & `ng-conversations` | Run `pnpm test && pnpm run test:types && pnpm run build` in each | `rich-record-inspector-drawer.component.dom.test.ts` (4 tabs, FLS quick-edit suppression, stepping, inline comments/history/tags); `notification.service.test.ts` asserting `0` `localStorage` calls & `BroadcastChannel` + `UserInfoEngine`. |
-| `@memberjunction/ng-entity-viewer` | `cd packages/Angular/Generic/entity-viewer && pnpm test && pnpm run test:types && pnpm run build` | `filter-pill.adapter.test.ts` (incl. `#7481` AST), `grid-edit-session.util.test.ts` (FLS, encrypt, PK, `ConcurrencyConflict`), `viewer-query-planner.util.test.ts` (PK-only `AfterKey` vs `StartRow`, count memoization), plus `.dom.test.ts` on ALL new components + `Kanban`/`Chart`/`Pivot` + `view-sharing-panel` + `view-workspace`. |
+| `@memberjunction/ng-entity-viewer` | `cd packages/Angular/Generic/entity-viewer && pnpm test && pnpm run test:types && pnpm run build` | `<mj-filter-pill-bar>` + `<mj-filter-builder-dialog>` (`ListFilterDescriptor` name resolution from `MJ: Lists`, PR `#7481` nodes), `RefreshAggregates` syncing draft `Filter` + `Properties` + `ViewID`, `grid-edit-session` (FLS, encrypt, PK, `ConcurrencyConflict`), `Kanban`/`Chart`/`Pivot` + `view-sharing-panel` + `view-workspace` `.dom.test.ts` specs. |
 | `@memberjunction/ng-explorer-core`, `ng-dashboards`, `ng-explorer-settings` | Run `pnpm test && pnpm run test:types && pnpm run build` in each | `view-resource.component.dom.test.ts`, Agent Context unit specs (`UserViewResource`, `Meet`, `File Browser`/`Library`, `Agent Feedback`), zero `localStorage` spies across `DashboardBrowser`, `KnowledgeHub`, `MCP`, query-param round-trip tests, `MovedNavItemGuard` redirects. |
 
 ### 7.2 Repo-Wide CI & Metadata Gates (Every Command Must Exit `0`)
