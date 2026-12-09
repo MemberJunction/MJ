@@ -15,14 +15,18 @@ import {
     type IMeetingCredentialResolver,
     type ResolvedCredentialMode,
     type ResolvedMeetingCredential,
-} from './meeting-provider-credentials';
-import { type ParsedTranscript, type TranscriptFormat } from './transcript-parsing';
+} from './meeting-provider-credentials.js';
+import { type ParsedTranscript, type TranscriptFormat } from './transcript-parsing.js';
+import type {
+    DownloadedRecordingContent,
+    MeetingRecordingDescriptor,
+} from './meeting-recording-types.js';
 import {
     DefaultTranscriptPersistenceStore,
     TranscriptAuthorizationError,
     type ExistingTranscriptLookupResult,
     type ITranscriptPersistenceStore,
-} from './transcript-persistence-store';
+} from './transcript-persistence-store.js';
 
 export { TranscriptAuthorizationError };
 
@@ -86,6 +90,8 @@ export interface TranscriptMeetingRequest {
     MeetingProviderID?: string | null;
     /** Explicit `MJ: Meeting Providers.Code` (e.g. `'Zoom'`, `'Teams'`, `'GoogleMeet'`). */
     MeetingProviderCode?: string | null;
+    /** Optional explicit `MJ: Meeting Provider Accounts.ID` supplying org credentials and storage defaults. */
+    MeetingProviderAccountID?: string | null;
     /** Platform-specific meeting identifier (Zoom numeric ID, Teams onlineMeeting ID, Google conferenceRecord name). */
     ExternalMeetingID?: string | null;
     /** Attached `MJ: Files.ID` when ingesting via `AttachedFileTranscriptSource`. */
@@ -164,6 +170,8 @@ export interface TranscriptRetrievalOptions {
     ApplicationId?: string | null;
     RequiredScopes?: readonly string[];
     RequireExplicitBinding?: boolean;
+    /** Optional explicit `MJ: Meeting Provider Accounts.ID` overriding `request.MeetingProviderAccountID`. */
+    MeetingProviderAccountID?: string | null;
 }
 
 export type PersistedTranscriptStatus =
@@ -171,6 +179,27 @@ export type PersistedTranscriptStatus =
     | 'NotReady'
     | 'NotConfigured'
     | 'UnsupportedProvider';
+
+/** Status returned by {@link BaseTranscriptSource.ResolveAuthorizedRecordingSession}. */
+export type AuthorizedRecordingSessionStatus =
+    | 'Authorized'
+    | 'NotReady'
+    | 'NotConfigured'
+    | 'UnsupportedProvider';
+
+/**
+ * Authorized meeting session pinned to an exact meeting occurrence after passing credential
+ * resolution and (under org-wide credentials) mandatory base-class host/attendee verification.
+ */
+export interface AuthorizedRecordingSession {
+    Status: AuthorizedRecordingSessionStatus;
+    Credential: ResolvedMeetingCredential | null;
+    CredentialMode: ResolvedCredentialMode | 'LocalFile' | null;
+    PinnedInstance: PinnedMeetingInstance | null;
+    MeetingProviderID: string | null;
+    Attempts: number;
+    Message: string;
+}
 
 export interface PersistedTranscriptResult {
     Status: PersistedTranscriptStatus;
@@ -346,6 +375,152 @@ export abstract class BaseTranscriptSource {
         credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo
     ): Promise<TranscriptFetchPayload>;
+
+    /**
+     * Lists downloadable cloud recording artifacts (audio, video, transcript) for the target meeting.
+     * Defaults to an empty catalog so sources without cloud media recordings (such as
+     * `AttachedFileTranscriptSource`) remain backward compatible.
+     */
+    public async FetchRecordingCatalog(
+        _request: TranscriptMeetingRequest,
+        _credential: ResolvedMeetingCredential | null,
+        _contextUser: UserInfo,
+        _pinnedInstance?: PinnedMeetingInstance | null
+    ): Promise<MeetingRecordingDescriptor[]> {
+        return [];
+    }
+
+    /**
+     * Downloads raw binary bytes for a single recording descriptor returned by
+     * {@link FetchRecordingCatalog}, enforcing strict provider host validation and byte caps.
+     */
+    public async DownloadRecordingContent(
+        _descriptor: MeetingRecordingDescriptor,
+        _credential: ResolvedMeetingCredential | null,
+        _contextUser: UserInfo,
+        _maxBytes?: number
+    ): Promise<DownloadedRecordingContent> {
+        throw new Error(`'${this.ProviderDisplayName}' does not support downloading meeting recordings.`);
+    }
+
+    /**
+     * Runs the non-bypassable credential resolution, exact occurrence pinning (with bounded retry),
+     * and mandatory org-credential host/attendee authorization gate for meeting recording sync.
+     */
+    public async ResolveAuthorizedRecordingSession(
+        request: TranscriptMeetingRequest,
+        provider: MJMeetingProviderEntity | null,
+        contextUser: UserInfo,
+        options: TranscriptRetrievalOptions = {}
+    ): Promise<AuthorizedRecordingSession> {
+        if (!contextUser || !contextUser.ID?.trim()) {
+            throw new TranscriptAuthorizationError(
+                'Authenticated contextUser is required to access meeting recordings.'
+            );
+        }
+
+        if (!this.RequiresProviderCredentials) {
+            return {
+                Status: 'Authorized',
+                Credential: null,
+                CredentialMode: 'LocalFile',
+                PinnedInstance: await this.ResolveMeetingInstance(request, null, contextUser),
+                MeetingProviderID: provider?.ID ?? null,
+                Attempts: 1,
+                Message: `Authorized local source '${this.ProviderDisplayName}'.`,
+            };
+        }
+
+        if (!provider) {
+            return {
+                Status: 'UnsupportedProvider',
+                Credential: null,
+                CredentialMode: null,
+                PinnedInstance: null,
+                MeetingProviderID: null,
+                Attempts: 0,
+                Message: `No active MJ: Meeting Providers record was provided for '${this.SourceKey}'.`,
+            };
+        }
+
+        const credentialResolver = options.CredentialResolver ?? new DefaultMeetingCredentialResolver();
+        const credential = await credentialResolver.ResolveForProvider(provider, contextUser, {
+            AgentId: options.AgentId,
+            ApplicationId: options.ApplicationId,
+            RequiredScopes:
+                options.RequiredScopes ??
+                ResolveRequiredScopesForMeetingProvider(
+                    provider.ConnectedAccountProvider ?? provider.Code ?? provider.Name,
+                    'GetTranscript'
+                ),
+            RequireExplicitBinding: options.RequireExplicitBinding,
+            MeetingProviderAccountID: options.MeetingProviderAccountID ?? request.MeetingProviderAccountID,
+            Provider: options.MetadataProvider,
+        });
+
+        if (!credential) {
+            return {
+                Status: 'NotConfigured',
+                Credential: null,
+                CredentialMode: null,
+                PinnedInstance: null,
+                MeetingProviderID: provider.ID,
+                Attempts: 0,
+                Message: `No per-user connected account or organization-wide credential is configured for meeting provider '${provider.Name}'.`,
+            };
+        }
+
+        const retryConfig = this.normalizeRetryOptions(options.Retry);
+        let pinnedInstance: PinnedMeetingInstance | null = null;
+        let attempts = 0;
+
+        for (let attempt = 1; attempt <= retryConfig.MaxAttempts; attempt++) {
+            attempts = attempt;
+            pinnedInstance = await this.ResolveMeetingInstance(request, credential, contextUser);
+            if (pinnedInstance) {
+                break;
+            }
+            if (attempt < retryConfig.MaxAttempts) {
+                const rawDelay =
+                    retryConfig.InitialDelayMs * Math.pow(retryConfig.BackoffMultiplier, attempt - 1);
+                const delayMs = Math.min(retryConfig.MaxDelayMs, Math.max(0, Math.round(rawDelay)));
+                if (delayMs > 0) {
+                    await retryConfig.Sleep(delayMs);
+                }
+            }
+        }
+
+        if (!pinnedInstance) {
+            return {
+                Status: 'NotReady',
+                Credential: credential,
+                CredentialMode: credential.Mode,
+                PinnedInstance: null,
+                MeetingProviderID: provider.ID,
+                Attempts: attempts,
+                Message: `Meeting instance or recordings are not ready yet on '${this.ProviderDisplayName}' after ${attempts} attempt(s).`,
+            };
+        }
+
+        if (credential.Mode === 'OrgCredential') {
+            await this.enforceOrgCredentialParticipantAuthorization(
+                request,
+                credential,
+                contextUser,
+                pinnedInstance
+            );
+        }
+
+        return {
+            Status: 'Authorized',
+            Credential: credential,
+            CredentialMode: credential.Mode,
+            PinnedInstance: pinnedInstance,
+            MeetingProviderID: provider.ID,
+            Attempts: attempts,
+            Message: `Authorized meeting session on '${this.ProviderDisplayName}'.`,
+        };
+    }
 
     /**
      * Executes the complete, non-bypassable retrieval and persistence pipeline:
@@ -915,7 +1090,8 @@ export function ResolveTranscriptSourceDriver(
  */
 export async function LoadActiveMeetingProvider(
     request: Pick<TranscriptMeetingRequest, 'MeetingProviderID' | 'MeetingProviderCode' | 'JoinUrl'>,
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    metadataProvider?: IMetadataProvider
 ): Promise<MJMeetingProviderEntity | null> {
     const resolvedId =
         request.MeetingProviderID?.trim() || ResolveMeetingProviderIDFromJoinUrl(request.JoinUrl);
@@ -925,7 +1101,7 @@ export async function LoadActiveMeetingProvider(
         return null;
     }
 
-    const rv = new RunView();
+    const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
     const filter = resolvedId
         ? `ID = '${EscapeSQLString(resolvedId)}' AND IsActive = 1`
         : `Code = '${EscapeSQLString(resolvedCode!)}' AND IsActive = 1`;
@@ -992,7 +1168,7 @@ export async function RetrieveMeetingTranscript(
     }
 
     // 2. External meeting platform path via MJ: Meeting Providers
-    const provider = await LoadActiveMeetingProvider(request, contextUser);
+    const provider = await LoadActiveMeetingProvider(request, contextUser, options.MetadataProvider);
     if (!provider) {
         return {
             Status: 'UnsupportedProvider',
