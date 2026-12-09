@@ -956,10 +956,12 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       return;
     }
     const container = this.RecordsGlContainer?.nativeElement;
-    if (!container || container.getBoundingClientRect().height === 0) {
+    const size = container?.getBoundingClientRect();
+    if (!container || !size || size.width <= 0 || size.height <= 0) {
       // NEVER initialize GL inside a missing or zero-size (hidden) container —
-      // it bakes a 0x0 internal size into every stack it later creates and the
-      // region renders collapsed forever. Watch the container instead: the
+      // it bakes the 0 dimension into every stack it later creates and the
+      // region renders collapsed forever. Both dimensions count: GL's own
+      // UpdateSize also needs width and height above 0. Watch the container instead: the
       // next size change (or the container appearing) runs this sync again.
       // No time limit — the container can stay 0x0 for as long as an ancestor
       // is display:none (startup deep link while the shell is still loading).
@@ -1007,13 +1009,18 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * Watch the records container for size changes while the records layout is not built, so
-   * init runs as soon as the container gets a size. Idempotent: re-watching the element already
-   * watched does nothing, and a new element (the region re-rendered) replaces the old watch.
+   * Watch the records container for size changes while the records layout is not built and
+   * there are record tabs to build it for, so init runs as soon as the container gets a size.
+   * Idempotent: re-watching the element already watched does nothing, and a new element (the
+   * region re-rendered) replaces the old watch. With no record tabs there is nothing to wait
+   * for: the next configuration emission that adds one runs the sync pass, which inits or
+   * comes back here. Without ResizeObserver (SSR, a bare test runtime) it does not watch, and
+   * init happens on the next configuration emission instead.
    */
   private watchRecordsContainerUntilInitialized(): void {
     const container = this.RecordsGlContainer?.nativeElement;
-    if (this.recordsLayoutInitialized || this.isDestroyed || !container) {
+    const hasRecordTabs = this.workspaceManager.GetConfiguration()?.tabs.some(t => this.isRecordTab(t)) ?? false;
+    if (this.recordsLayoutInitialized || this.isDestroyed || !container || !hasRecordTabs || typeof ResizeObserver === 'undefined') {
       this.stopWatchingRecordsContainer();
       return;
     }
@@ -1033,18 +1040,25 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * The watched records container changed size: run the sync pass, which initializes the
-   * records layout if the container now has a height (and keeps watching if it does not).
+   * The watched records container changed size: run the same records steps the configuration
+   * subscription runs, which initialize the records layout if the container now has a size
+   * (and keep watching if it does not). Errors are logged, as in that subscription: a throw
+   * out of a ResizeObserver callback reaches no handler, and the next resize retries.
    */
   private onRecordsContainerResized(): void {
-    if (this.recordsLayoutInitialized || this.isDestroyed) {
+    const config = this.workspaceManager.GetConfiguration();
+    if (this.recordsLayoutInitialized || this.isDestroyed || !config) {
       this.stopWatchingRecordsContainer();
       return;
     }
-    const config = this.workspaceManager.GetConfiguration();
-    if (config) {
+    try {
       this.syncRecordsRegion(config);
+      this.updateRecordSurfaceState(config);
+    } catch (err) {
+      LogError(`Records layout init on container resize failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    // Re-check: stops the watch if the layout got built or the last record tab closed.
+    this.watchRecordsContainerUntilInitialized();
   }
 
   /**

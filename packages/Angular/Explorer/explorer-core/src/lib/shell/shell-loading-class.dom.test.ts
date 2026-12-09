@@ -23,7 +23,7 @@ const SHELL_ID = 'shell';
 /** The class shell.component.html binds to `loading` on the shell container. */
 function loadingClass(): string {
   const html = readFileSync(join(__dirname, 'shell.component.html'), 'utf8');
-  const match = /<div class="shell-container"[^>]*\[class\.([\w-]+)\]="loading"/.exec(html);
+  const match = /<div class="shell-container"[^>]*\[class\.([\w-]+)\]="[Ll]oading"/.exec(html);
   if (!match) {
     throw new Error('shell.component.html no longer binds a loading class on .shell-container');
   }

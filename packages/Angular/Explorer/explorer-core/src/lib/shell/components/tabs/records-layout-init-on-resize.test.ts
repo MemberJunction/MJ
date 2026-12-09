@@ -90,11 +90,12 @@ function resize(target: Element): void {
   FakeResizeObserver.Instances.filter(o => o.Observed.has(target)).forEach(o => o.Fire());
 }
 
-/** The records container: its height is what init checks. */
-function container(height: number): { el: Element; setHeight(h: number): void } {
+/** The records container: its size is what init checks. Width follows height unless given. */
+function container(height: number, width?: number): { el: Element; setHeight(h: number): void; setWidth(w: number): void } {
   let h = height;
-  const el = { getBoundingClientRect: () => ({ height: h, width: h > 0 ? 1200 : 0 }) } as unknown as Element;
-  return { el, setHeight: (next: number) => { h = next; } };
+  let w = width;
+  const el = { getBoundingClientRect: () => ({ height: h, width: w ?? (h > 0 ? 1200 : 0) }) } as unknown as Element;
+  return { el, setHeight: (next: number) => { h = next; }, setWidth: (next: number) => { w = next; } };
 }
 
 const RECORD_TAB = {
@@ -107,12 +108,15 @@ const RECORD_TAB = {
   configuration: { resourceType: 'Records', Entity: 'MJ: Users', recordId: 'u1' },
 };
 const CONFIG = { tabs: [RECORD_TAB], activeTabId: RECORD_TAB.id };
+type Config = { tabs: (typeof RECORD_TAB)[]; activeTabId: string | null };
 
 interface Harness {
   component: TabContainerComponent;
   internals: Record<string, unknown>;
   initialize: ReturnType<typeof vi.fn>;
   destroy: ReturnType<typeof vi.fn>;
+  /** The workspace configuration the component reads; a spec may swap it. */
+  config: Config;
 }
 
 /** A records-style tab container whose only workspace tab is a record (the deep-link case). */
@@ -127,6 +131,7 @@ function createHarness(): Harness {
   internals['mobileRecordsActive'] = false;
   internals['recordsCreatingTabs'] = false;
   internals['recordsRebuilding'] = false;
+  internals['recordsInitWatch'] = null;
   internals['isDestroyed'] = false;
   internals['pendingRecordShows'] = new Set<string>();
   internals['subscriptions'] = [];
@@ -141,7 +146,7 @@ function createHarness(): Harness {
     GetAllTabIds: vi.fn(() => []),
     FocusTab: vi.fn(),
   };
-  internals['workspaceManager'] = { GetConfiguration: () => CONFIG };
+  internals['workspaceManager'] = { GetConfiguration: () => harness.config };
   internals['isRecordTab'] = () => true;
   internals['createRecordsRegionTab'] = vi.fn();
   internals['syncRecordsTabs'] = vi.fn();
@@ -150,12 +155,19 @@ function createHarness(): Harness {
   internals['reloadBlankActiveRecordTab'] = vi.fn();
   internals['cleanupSingleResourceComponent'] = vi.fn();
   internals['cacheManager'] = { clearCache: vi.fn() };
-  return { component, internals, initialize, destroy };
+  internals['updateRecordSurfaceState'] = vi.fn();
+  const harness: Harness = { component, internals, initialize, destroy, config: CONFIG };
+  return harness;
 }
 
 /** Run the sync pass the workspace-configuration subscription runs. */
 function sync(h: Harness): void {
-  (h.internals['syncRecordsRegion'] as (c: typeof CONFIG) => void).call(h.component, CONFIG);
+  (h.internals['syncRecordsRegion'] as (c: Config) => void).call(h.component, h.config);
+}
+
+/** Observers still watching `target`. */
+function watchers(target: Element): FakeResizeObserver[] {
+  return FakeResizeObserver.Instances.filter(o => o.Observed.has(target));
 }
 
 describe('records layout init waits for the container to get a size (MJ#7515)', () => {
@@ -238,5 +250,116 @@ describe('records layout init waits for the container to get a size (MJ#7515)', 
     box.setHeight(883);
     resize(box.el);
     expect(h.initialize).not.toHaveBeenCalled();
+  });
+
+  // ---- review of MJ#7517 ----
+
+  it('watches the container again when a breakpoint rebuild finds it 0-high (the refusal path, not the setter)', () => {
+    const h = createHarness();
+    const box = container(883);
+    h.component.RecordsGlContainer = { nativeElement: box.el } as never;
+    sync(h);
+    expect(h.initialize).toHaveBeenCalledTimes(1);
+    expect(watchers(box.el)).toHaveLength(0);
+
+    // A breakpoint rebuild tears GL down on the SAME element: the @ViewChild setter does not run again.
+    h.internals['recordsLayoutInitialized'] = false;
+    box.setHeight(0);
+    sync(h);
+    expect(h.initialize).toHaveBeenCalledTimes(1);
+
+    box.setHeight(883);
+    resize(box.el);
+    expect(h.initialize).toHaveBeenCalledTimes(2);
+  });
+
+  it('never initializes inside a container that has a height but no width', () => {
+    const h = createHarness();
+    const box = container(883, 0);
+    h.component.RecordsGlContainer = { nativeElement: box.el } as never;
+
+    sync(h);
+    resize(box.el);
+    expect(h.initialize).not.toHaveBeenCalled();
+
+    box.setWidth(1200);
+    resize(box.el);
+    expect(h.initialize).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not throw where ResizeObserver does not exist (SSR, a bare Node test)', () => {
+    vi.stubGlobal('ResizeObserver', undefined);
+    const h = createHarness();
+    const box = container(0);
+
+    expect(() => { h.component.RecordsGlContainer = { nativeElement: box.el } as never; }).not.toThrow();
+    expect(() => sync(h)).not.toThrow();
+    expect(h.initialize).not.toHaveBeenCalled();
+  });
+
+  it('does not watch the container while the workspace has no record tabs', () => {
+    const h = createHarness();
+    h.config = { tabs: [], activeTabId: null };
+    const box = container(883);
+    h.component.RecordsGlContainer = { nativeElement: box.el } as never;
+
+    expect(watchers(box.el)).toHaveLength(0);
+  });
+
+  it('stops watching when a resize finds the last record tab closed', () => {
+    const h = createHarness();
+    const box = container(0);
+    h.component.RecordsGlContainer = { nativeElement: box.el } as never;
+    sync(h);
+    expect(watchers(box.el)).toHaveLength(1);
+
+    h.config = { tabs: [], activeTabId: null };
+    resize(box.el);
+
+    expect(watchers(box.el)).toHaveLength(0);
+  });
+
+  it('logs a failing init from a resize instead of throwing out of the observer, and keeps watching', async () => {
+    const { LogError } = await import('@memberjunction/core');
+    const h = createHarness();
+    h.initialize.mockImplementationOnce(() => { throw new Error('GL init failed'); });
+    const box = container(0);
+    h.component.RecordsGlContainer = { nativeElement: box.el } as never;
+    sync(h);
+
+    box.setHeight(883);
+    expect(() => resize(box.el)).not.toThrow();
+    expect(LogError).toHaveBeenCalled();
+    expect(watchers(box.el)).toHaveLength(1);
+
+    resize(box.el);
+    expect(h.initialize).toHaveBeenCalledTimes(2);
+  });
+
+  it('moves the watch to a new container element and drops it when the container goes away', () => {
+    const h = createHarness();
+    const first = container(0);
+    const second = container(0);
+    h.component.RecordsGlContainer = { nativeElement: first.el } as never;
+    expect(watchers(first.el)).toHaveLength(1);
+
+    h.component.RecordsGlContainer = { nativeElement: second.el } as never;
+    expect(watchers(first.el)).toHaveLength(0);
+    expect(watchers(second.el)).toHaveLength(1);
+
+    h.component.RecordsGlContainer = undefined;
+    expect(watchers(second.el)).toHaveLength(0);
+    expect(h.internals['recordsInitWatch']).toBeNull();
+  });
+
+  it('refreshes the mobile record bar state when a resize runs the sync', () => {
+    const h = createHarness();
+    const box = container(0);
+    h.component.RecordsGlContainer = { nativeElement: box.el } as never;
+
+    box.setHeight(883);
+    resize(box.el);
+
+    expect(h.internals['updateRecordSurfaceState']).toHaveBeenCalledWith(h.config);
   });
 });
