@@ -12,10 +12,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BaseEntity, BaseEntityEvent, RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import { MJEventType, MJGlobal } from '@memberjunction/global';
+import { MJTaskEntity } from '@memberjunction/core-entities';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
 import { BuildTaskGraphParentInputPayload, TaskGraphService } from '../TaskGraphService';
 import { IdleGraphBackoff } from '../idle-graph-backoff';
 import { RegisterTaskGraphKick } from '../task-graph-kick';
+import { WAITING_STEP_MARKER } from '../waiting-steps';
 import type { TaskAgentRunner } from '../types';
 
 const TEST_USER = { ID: '00000000-0000-4000-8000-000000000001', Name: 'Tester', IsActive: true } as UserInfo;
@@ -148,7 +150,7 @@ function buildHarness(options: { maxConcurrent?: number; idleMaxBackoffSeconds?:
         vi.setSystemTime(Date.now() + POLL_MS);
         await internals.pollOnce();
     };
-    return { dispatcher, children, parent, rv, tick, childReads: () => childReads, pollOnce: () => internals.pollOnce() };
+    return { dispatcher, children, parent, rv, provider, tick, childReads: () => childReads, pollOnce: () => internals.pollOnce() };
 }
 
 /** The dispatcher's private parts these tests reach into. */
@@ -158,7 +160,28 @@ type DispatcherInternals = {
     governance: { HasPendingPausePersistence(id: string): boolean; FlushPendingPausePersistence(...args: unknown[]): Promise<unknown> };
     reconcileOnce(): Promise<void>;
     announceReclaims(...args: unknown[]): Promise<void>;
+    executeClaimed(...args: unknown[]): Promise<void>;
+    propagateAndRollup(provider: IMetadataProvider, graphIDs?: readonly string[]): Promise<unknown[]>;
+    propagateAndRollupGraph(...args: unknown[]): Promise<unknown>;
+    subscribeToWakeEvents(): () => void;
 };
+
+/** A Pending step of the graph that this instance could claim: no dependencies, not yet taken. */
+const claimableStep = (): MutableTask => makeChild('C3', 'Pending');
+
+/** Raises a BaseEntity event the way a save in this process does. */
+function raiseEntityEvent(args: BaseEntityEvent): void {
+    MJGlobal.Instance.RaiseEvent({ event: MJEventType.ComponentEvent, eventCode: BaseEntity.BaseEventCode, component: null as unknown as BaseEntity, args });
+}
+
+/** An `MJ: Tasks` entity object as a local save hands it to the event: only its keys matter here. */
+function savedTask(id: string, parentID: string): MJTaskEntity {
+    const task = Object.create(MJTaskEntity.prototype) as MJTaskEntity;
+    Object.defineProperty(task, 'ID', { value: id });
+    Object.defineProperty(task, 'ParentID', { value: parentID });
+    Object.defineProperty(task, 'EntityInfo', { value: { Name: 'MJ: Tasks' } });
+    return task;
+}
 
 describe('TaskGraphDispatcher — idle graphs are not reloaded on every poll', () => {
     beforeEach(() => {
@@ -317,6 +340,104 @@ describe('TaskGraphDispatcher — a resting graph is never slept through real wo
         vi.spyOn(internals, 'announceReclaims').mockResolvedValue(undefined);
         await internals.reconcileOnce();
         await h.pollOnce(); // same instant: only a wake explains a read
+        expect(h.childReads()).toBe(before + 1);
+    });
+});
+
+describe('TaskGraphDispatcher — every stated wake and never-rest guard is held by a test (PR #7440 review, mutation survivors)', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(T0);
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it('wakes the graph when a step this instance claimed finishes', async () => {
+        const h = buildHarness({ children: [makeChild('C1', 'Complete'), makeChild('C2', 'In Progress'), claimableStep()] });
+        const internals = h.dispatcher as unknown as DispatcherInternals;
+        let finishStep!: () => void;
+        const execution = vi.spyOn(internals, 'executeClaimed').mockReturnValue(new Promise<void>((resolve) => { finishStep = resolve; }));
+        internals.claims.TryClaim = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+        for (let i = 0; i < 6; i++) await h.tick();
+        expect(execution).toHaveBeenCalledTimes(1);
+        const before = h.childReads();
+        await h.tick();
+        expect(h.childReads()).toBe(before); // resting while the step runs
+        finishStep();
+        await vi.waitFor(() => expect(internals.idleGraphs.IsResting(GRAPH_ID, Date.now())).toBe(false));
+        await h.pollOnce(); // same instant: only the finish's wake explains a read
+        expect(h.childReads()).toBe(before + 1);
+    });
+
+    it('a local save of one MJ: Tasks row wakes that row\'s graph', async () => {
+        const h = buildHarness();
+        const internals = h.dispatcher as unknown as DispatcherInternals;
+        for (let i = 0; i < 6; i++) await h.tick();
+        const before = h.childReads();
+        const unsubscribe = internals.subscribeToWakeEvents();
+        try {
+            // RetryTask saves the step through BaseEntity; this event is its only wake.
+            raiseEntityEvent({ type: 'save', entityName: 'MJ: Tasks', baseEntity: savedTask('C2', GRAPH_ID), payload: null } as BaseEntityEvent);
+            await h.pollOnce();
+            expect(h.childReads()).toBe(before + 1);
+        } finally {
+            unsubscribe();
+        }
+    });
+
+    it('never rests a graph that has reached a waiting step (its moment comes by the clock, not by a row change)', async () => {
+        const waiting = makeChild('W1', 'Pending', { StepType: 'Wait', AgentID: null, ClaimedBy: WAITING_STEP_MARKER });
+        const h = buildHarness({ children: [makeChild('C1', 'Complete'), waiting] });
+        for (let i = 0; i < 6; i++) await h.tick();
+        expect(h.childReads()).toBe(6);
+    });
+
+    it('never rests a graph on a wave that filled capacity (eligible work may be left unscanned)', async () => {
+        const h = buildHarness({ maxConcurrent: 1, children: [makeChild('C1', 'Complete'), claimableStep()] });
+        for (let i = 0; i < 6; i++) await h.tick();
+        expect(h.childReads()).toBe(6);
+    });
+
+    it('never rests a graph on a wave whose claim write was refused (claims could not be written)', async () => {
+        const h = buildHarness({ children: [makeChild('C1', 'Complete'), claimableStep()] });
+        const internals = h.dispatcher as unknown as DispatcherInternals;
+        Object.defineProperty(internals.claims, 'LastWriteFailed', { get: () => true, configurable: true });
+        for (let i = 0; i < 6; i++) await h.tick();
+        expect(h.childReads()).toBe(6);
+    });
+
+    it('a change to a child row seen by a read restarts the streak, so the next poll reads again', async () => {
+        const h = buildHarness();
+        for (let i = 0; i < 12; i++) await h.tick(); // well into a long rest
+        // Another instance writes the running step's output — no event reaches this process.
+        h.children[1].OutputPayload = '{"progress":"half"}';
+        const readsBefore = h.childReads();
+        let ticks = 0;
+        while (h.childReads() === readsBefore && ticks++ < 13) await h.tick(); // the cap guarantees a read
+        expect(h.childReads()).toBe(readsBefore + 1);
+        await h.tick(); // the read saw a changed digest: no rest
+        expect(h.childReads()).toBe(readsBefore + 2);
+    });
+
+    it('forgets a graph that settled during the pass', async () => {
+        const h = buildHarness();
+        const internals = h.dispatcher as unknown as DispatcherInternals;
+        await h.tick();
+        expect(internals.idleGraphs.RestUntil(GRAPH_ID)).not.toBeNull(); // tracked
+        vi.spyOn(internals, 'propagateAndRollupGraph').mockResolvedValue(undefined); // settled: nothing live
+        await internals.propagateAndRollup(h.provider, [GRAPH_ID]);
+        expect(internals.idleGraphs.RestUntil(GRAPH_ID)).toBeNull();
+    });
+
+    it('an explicit sweep reads a resting graph', async () => {
+        const h = buildHarness();
+        const internals = h.dispatcher as unknown as DispatcherInternals;
+        for (let i = 0; i < 6; i++) await h.tick();
+        expect(internals.idleGraphs.IsResting(GRAPH_ID, Date.now())).toBe(true);
+        const before = h.childReads();
+        await internals.propagateAndRollup(h.provider, [GRAPH_ID]);
         expect(h.childReads()).toBe(before + 1);
     });
 });

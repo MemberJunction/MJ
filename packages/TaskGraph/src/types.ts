@@ -620,6 +620,13 @@ export type TaskGraphDispatcherConfig = {
      * resume, a step finishing here, a person's answer saved here) wake the graph at once. A value no
      * greater than {@link PollIntervalSeconds} (for example `0`) turns resting off, so every active
      * graph is re-read on every poll.
+     *
+     * In a split deployment (MJServer with `MJ_SERVER_ROLE=api` replicas and `worker` replicas), the
+     * dispatcher runs only on the workers while every person-driven action (answering a Human step,
+     * Cancel, Retry, Skip, ForceComplete, UpdateTaskInput, debugger Pause/Resume/Step/breakpoints)
+     * runs on an api replica. None of those wake this dispatcher, so there the cap also bounds how late
+     * a user action is seen. MJServer reads this from `mj.config` `taskGraphDispatcher.
+     * idleGraphMaxBackoffSeconds` or `MJ_TASK_GRAPH_IDLE_MAX_BACKOFF_SECONDS`.
      */
     IdleGraphMaxBackoffSeconds: number;
 
