@@ -1,5 +1,13 @@
 # Change Log - @memberjunction/core
 
+## 6.1.12
+
+### Patch Changes
+
+- 634c80a: Security fix in realtime agent sessions for anonymous visitors (backport of #5997).
+  - @memberjunction/global@6.1.12
+  - @memberjunction/sql-dialect@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

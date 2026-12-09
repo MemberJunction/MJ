@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/ai-form-builder",
   "type": "module",
-  "version": "6.1.11",
+  "version": "6.1.12",
   "description": "Form Builder agent — Designer (LLM) + Builder (deterministic code-agent) pattern for authoring runtime entity forms.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -21,16 +21,16 @@
   "author": "MemberJunction",
   "license": "BUSL-1.1",
   "dependencies": {
-    "@memberjunction/actions": "6.1.11",
-    "@memberjunction/ai-agents": "6.1.11",
-    "@memberjunction/ai-core-plus": "6.1.11",
-    "@memberjunction/ai-engine-base": "6.1.11",
-    "@memberjunction/ai-prompts": "6.1.11",
-    "@memberjunction/aiengine": "6.1.11",
-    "@memberjunction/core": "6.1.11",
-    "@memberjunction/core-entities": "6.1.11",
-    "@memberjunction/global": "6.1.11",
-    "@memberjunction/interactive-component-types": "6.1.11"
+    "@memberjunction/actions": "6.1.12",
+    "@memberjunction/ai-agents": "6.1.12",
+    "@memberjunction/ai-core-plus": "6.1.12",
+    "@memberjunction/ai-engine-base": "6.1.12",
+    "@memberjunction/ai-prompts": "6.1.12",
+    "@memberjunction/aiengine": "6.1.12",
+    "@memberjunction/core": "6.1.12",
+    "@memberjunction/core-entities": "6.1.12",
+    "@memberjunction/global": "6.1.12",
+    "@memberjunction/interactive-component-types": "6.1.12"
   },
   "devDependencies": {
     "@types/node": "^24.10.11",

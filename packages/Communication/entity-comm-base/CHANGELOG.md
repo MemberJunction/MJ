@@ -1,5 +1,15 @@
 # Change Log - @memberjunction/entity-communications-base
 
+## 6.1.12
+
+### Patch Changes
+
+- Updated dependencies [634c80a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/communication-types@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/global@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

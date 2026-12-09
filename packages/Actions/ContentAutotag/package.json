@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/actions-content-autotag",
   "type": "module",
-  "version": "6.1.11",
+  "version": "6.1.12",
   "description": "Action classes that execute the content autotagging and vectorization actions.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -22,14 +22,14 @@
     "vitest": "^4.0.18"
   },
   "dependencies": {
-    "@memberjunction/actions": "6.1.11",
-    "@memberjunction/actions-base": "6.1.11",
-    "@memberjunction/content-autotagging": "6.1.11",
-    "@memberjunction/core": "6.1.11",
-    "@memberjunction/core-actions": "6.1.11",
-    "@memberjunction/core-entities": "6.1.11",
-    "@memberjunction/global": "6.1.11",
-    "@memberjunction/ai-vector-sync": "6.1.11"
+    "@memberjunction/actions": "6.1.12",
+    "@memberjunction/actions-base": "6.1.12",
+    "@memberjunction/content-autotagging": "6.1.12",
+    "@memberjunction/core": "6.1.12",
+    "@memberjunction/core-actions": "6.1.12",
+    "@memberjunction/core-entities": "6.1.12",
+    "@memberjunction/global": "6.1.12",
+    "@memberjunction/ai-vector-sync": "6.1.12"
   },
   "repository": {
     "type": "git",

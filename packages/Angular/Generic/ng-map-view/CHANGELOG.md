@@ -1,5 +1,16 @@
 # @memberjunction/ng-map-view
 
+## 6.1.12
+
+### Patch Changes
+
+- Updated dependencies [634c80a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/ng-shared-generic@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/global@6.1.12
+  - @memberjunction/geo-maps@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

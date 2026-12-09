@@ -1,5 +1,18 @@
 # Change Log - @memberjunction/graphql-dataprovider
 
+## 6.1.12
+
+### Patch Changes
+
+- Updated dependencies [634c80a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/ai-core-plus@6.1.12
+  - @memberjunction/actions-base@6.1.12
+  - @memberjunction/interactive-component-types@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/lists-base@6.1.12
+  - @memberjunction/global@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

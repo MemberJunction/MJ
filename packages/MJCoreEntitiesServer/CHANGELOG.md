@@ -1,5 +1,41 @@
 # @memberjunction/core-entities-server
 
+## 6.1.12
+
+### Patch Changes
+
+- 634c80a: Security fix in realtime agent sessions for anonymous visitors (backport of #5997).
+- 240be1a: Security fix in MJServer API-key scope checks, REST entity lists, and the server's choice of system user for startup, CodeGen and CLI work (backport of #6295).
+- Updated dependencies [634c80a]
+- Updated dependencies [240be1a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/generic-database-provider@6.1.12
+  - @memberjunction/sqlserver-dataprovider@6.1.12
+  - @memberjunction/ai-engine-base@6.1.12
+  - @memberjunction/ai-core-plus@6.1.12
+  - @memberjunction/aiengine@6.1.12
+  - @memberjunction/tag-engine@6.1.12
+  - @memberjunction/ai-prompts@6.1.12
+  - @memberjunction/ai-vectordb@6.1.12
+  - @memberjunction/ai-vector-dupe@6.1.12
+  - @memberjunction/ai-vectors-memory@6.1.12
+  - @memberjunction/actions-base@6.1.12
+  - @memberjunction/communication-types@6.1.12
+  - @memberjunction/communication-engine@6.1.12
+  - @memberjunction/doc-utils@6.1.12
+  - @memberjunction/integration-engine@6.1.12
+  - @memberjunction/integration-pk-classifier@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/scheduling-engine@6.1.12
+  - @memberjunction/templates@6.1.12
+  - @memberjunction/ai-provider-bundle@6.1.12
+  - @memberjunction/ai@6.1.12
+  - @memberjunction/predictive-studio-core@6.1.12
+  - @memberjunction/global@6.1.12
+  - @memberjunction/sql-converter@6.1.12
+  - @memberjunction/sql-dialect@6.1.12
+  - @memberjunction/sql-parser@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

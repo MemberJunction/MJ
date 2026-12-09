@@ -1,5 +1,25 @@
 # @memberjunction/generic-database-provider
 
+## 6.1.12
+
+### Patch Changes
+
+- 240be1a: Security fix in MJServer API-key scope checks, REST entity lists, and the server's choice of system user for startup, CodeGen and CLI work (backport of #6295).
+- Updated dependencies [634c80a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/aiengine@6.1.12
+  - @memberjunction/ai-vectors-memory@6.1.12
+  - @memberjunction/actions-base@6.1.12
+  - @memberjunction/actions@6.1.12
+  - @memberjunction/encryption@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/queue@6.1.12
+  - @memberjunction/query-processor@6.1.12
+  - @memberjunction/geo-core@6.1.12
+  - @memberjunction/global@6.1.12
+  - @memberjunction/sql-dialect@6.1.12
+  - @memberjunction/sql-parser@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

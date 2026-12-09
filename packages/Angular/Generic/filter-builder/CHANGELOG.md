@@ -1,5 +1,13 @@
 # @memberjunction/ng-filter-builder
 
+## 6.1.12
+
+### Patch Changes
+
+- Updated dependencies [634c80a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/ng-ui-components@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

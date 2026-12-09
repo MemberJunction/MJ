@@ -1,5 +1,35 @@
 # @memberjunction/ng-bootstrap
 
+## 6.1.12
+
+### Patch Changes
+
+- Updated dependencies [634c80a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/ai-engine-base@6.1.12
+  - @memberjunction/ai-core-plus@6.1.12
+  - @memberjunction/tag-engine-base@6.1.12
+  - @memberjunction/ai-vectors-memory@6.1.12
+  - @memberjunction/actions-base@6.1.12
+  - @memberjunction/ng-auth-services@6.1.12
+  - @memberjunction/ng-core-entity-forms@6.1.12
+  - @memberjunction/ng-dashboards@6.1.12
+  - @memberjunction/ng-explorer-core@6.1.12
+  - @memberjunction/ng-explorer-settings@6.1.12
+  - @memberjunction/ng-shared@6.1.12
+  - @memberjunction/ng-artifacts@6.1.12
+  - @memberjunction/ng-clustering@6.1.12
+  - @memberjunction/ng-conversations@6.1.12
+  - @memberjunction/ng-dashboard-viewer@6.1.12
+  - @memberjunction/ng-entity-action-ux@6.1.12
+  - @memberjunction/ng-entity-viewer@6.1.12
+  - @memberjunction/ng-file-storage@6.1.12
+  - @memberjunction/communication-types@6.1.12
+  - @memberjunction/entity-communications-base@6.1.12
+  - @memberjunction/graphql-dataprovider@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/ai-realtime-client@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

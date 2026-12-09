@@ -1,5 +1,22 @@
 # @memberjunction/testing-cli
 
+## 6.1.12
+
+### Patch Changes
+
+- 240be1a: Security fix in MJServer API-key scope checks, REST entity lists, and the server's choice of system user for startup, CodeGen and CLI work (backport of #6295).
+- Updated dependencies [634c80a]
+- Updated dependencies [240be1a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/generic-database-provider@6.1.12
+  - @memberjunction/sqlserver-dataprovider@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/testing-engine@6.1.12
+  - @memberjunction/testing-engine-base@6.1.12
+  - @memberjunction/testing-integration@6.1.12
+  - @memberjunction/dynamic-packages@6.1.12
+  - @memberjunction/global@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

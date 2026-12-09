@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/actions",
   "type": "module",
-  "version": "6.1.11",
+  "version": "6.1.12",
   "description": "Main library for MemberJunction Actions. This library is only intended to be imported on the server side.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -22,14 +22,14 @@
     "vitest": "^3.1.1"
   },
   "dependencies": {
-    "@memberjunction/action-runtime": "6.1.11",
-    "@memberjunction/actions-base": "6.1.11",
-    "@memberjunction/ai": "6.1.11",
-    "@memberjunction/code-execution": "6.1.11",
-    "@memberjunction/core": "6.1.11",
-    "@memberjunction/core-entities": "6.1.11",
-    "@memberjunction/doc-utils": "6.1.11",
-    "@memberjunction/global": "6.1.11"
+    "@memberjunction/action-runtime": "6.1.12",
+    "@memberjunction/actions-base": "6.1.12",
+    "@memberjunction/ai": "6.1.12",
+    "@memberjunction/code-execution": "6.1.12",
+    "@memberjunction/core": "6.1.12",
+    "@memberjunction/core-entities": "6.1.12",
+    "@memberjunction/doc-utils": "6.1.12",
+    "@memberjunction/global": "6.1.12"
   },
   "repository": {
     "type": "git",

@@ -1,5 +1,41 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 6.1.12
+
+### Patch Changes
+
+- 240be1a: Security fix in MJServer API-key scope checks, REST entity lists, and the server's choice of system user for startup, CodeGen and CLI work (backport of #6295).
+- Updated dependencies [634c80a]
+- Updated dependencies [240be1a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/core-entities-server@6.1.12
+  - @memberjunction/server-bootstrap-lite@6.1.12
+  - @memberjunction/generic-database-provider@6.1.12
+  - @memberjunction/sqlserver-dataprovider@6.1.12
+  - @memberjunction/ai-core-plus@6.1.12
+  - @memberjunction/aiengine@6.1.12
+  - @memberjunction/ai-prompts@6.1.12
+  - @memberjunction/actions-base@6.1.12
+  - @memberjunction/actions@6.1.12
+  - @memberjunction/external-data-sources@6.1.12
+  - @memberjunction/external-data-source-databricks@6.1.12
+  - @memberjunction/external-data-source-mongodb@6.1.12
+  - @memberjunction/external-data-source-mysql@6.1.12
+  - @memberjunction/external-data-source-oracle@6.1.12
+  - @memberjunction/external-data-source-postgres@6.1.12
+  - @memberjunction/external-data-source-sqlserver@6.1.12
+  - @memberjunction/external-data-source-snowflake@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/postgresql-dataprovider@6.1.12
+  - @memberjunction/query-processor@6.1.12
+  - @memberjunction/ai-provider-bundle@6.1.12
+  - @memberjunction/ai@6.1.12
+  - @memberjunction/cli-core@6.1.12
+  - @memberjunction/config@6.1.12
+  - @memberjunction/global@6.1.12
+  - @memberjunction/sql-dialect@6.1.12
+  - @memberjunction/sql-parser@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

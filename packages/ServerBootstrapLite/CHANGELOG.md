@@ -1,5 +1,88 @@
 # @memberjunction/server-bootstrap-lite
 
+## 6.1.12
+
+### Patch Changes
+
+- 634c80a: Security fix in realtime agent sessions for anonymous visitors (backport of #5997).
+- Updated dependencies [634c80a]
+- Updated dependencies [240be1a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/core-entities-server@6.1.12
+  - @memberjunction/generic-database-provider@6.1.12
+  - @memberjunction/ai-agent-harness@6.1.12
+  - @memberjunction/ai-agent-manager@6.1.12
+  - @memberjunction/ai-agents@6.1.12
+  - @memberjunction/ai-engine-base@6.1.12
+  - @memberjunction/ai-core-plus@6.1.12
+  - @memberjunction/ai-form-builder@6.1.12
+  - @memberjunction/tag-engine-base@6.1.12
+  - @memberjunction/predictive-studio@6.1.12
+  - @memberjunction/ai-prompts@6.1.12
+  - @memberjunction/ai-recommendations-rex@6.1.12
+  - @memberjunction/ai-reranker@6.1.12
+  - @memberjunction/ai-vector-dupe@6.1.12
+  - @memberjunction/ai-vectors-memory@6.1.12
+  - @memberjunction/ai-vectors-pinecone@6.1.12
+  - @memberjunction/ai-vectors-qdrant@6.1.12
+  - @memberjunction/ai-vectors-sqlserver@6.1.12
+  - @memberjunction/ai-vectors-pgvector@6.1.12
+  - @memberjunction/actions-apollo@6.1.12
+  - @memberjunction/actions-base@6.1.12
+  - @memberjunction/actions-bizapps-accounting@6.1.12
+  - @memberjunction/actions-bizapps-crm@6.1.12
+  - @memberjunction/actions-bizapps-formbuilders@6.1.12
+  - @memberjunction/actions-bizapps-lms@6.1.12
+  - @memberjunction/actions-bizapps-social@6.1.12
+  - @memberjunction/core-actions@6.1.12
+  - @memberjunction/actions@6.1.12
+  - @memberjunction/communication-types@6.1.12
+  - @memberjunction/content-autotagging@6.1.12
+  - @memberjunction/doc-utils@6.1.12
+  - @memberjunction/encryption@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/data-context-server@6.1.12
+  - @memberjunction/queue@6.1.12
+  - @memberjunction/storage@6.1.12
+  - @memberjunction/react-linter@6.1.12
+  - @memberjunction/record-comparison@6.1.12
+  - @memberjunction/record-set-processor@6.1.12
+  - @memberjunction/scheduling-actions@6.1.12
+  - @memberjunction/scheduling-engine-base@6.1.12
+  - @memberjunction/scheduling-engine@6.1.12
+  - @memberjunction/search-engine@6.1.12
+  - @memberjunction/task-graph@6.1.12
+  - @memberjunction/templates@6.1.12
+  - @memberjunction/testing-engine@6.1.12
+  - @memberjunction/geo-core@6.1.12
+  - @memberjunction/ai-provider-bundle@6.1.12
+  - @memberjunction/ai-anthropic@6.1.12
+  - @memberjunction/ai-assemblyai@6.1.12
+  - @memberjunction/ai-azure@6.1.12
+  - @memberjunction/ai-bedrock@6.1.12
+  - @memberjunction/ai-betty-bot@6.1.12
+  - @memberjunction/ai-blackforestlabs@6.1.12
+  - @memberjunction/ai-cerebras@6.1.12
+  - @memberjunction/ai-cohere@6.1.12
+  - @memberjunction/ai-elevenlabs@6.1.12
+  - @memberjunction/ai-fireworks@6.1.12
+  - @memberjunction/ai-gemini@6.1.12
+  - @memberjunction/ai-groq@6.1.12
+  - @memberjunction/ai-heygen@6.1.12
+  - @memberjunction/ai-inception@6.1.12
+  - @memberjunction/ai-inworld@6.1.12
+  - @memberjunction/ai-lmstudio@6.1.12
+  - @memberjunction/ai-llamacpp@6.1.12
+  - @memberjunction/ai-local-embeddings@6.1.12
+  - @memberjunction/ai-minimax@6.1.12
+  - @memberjunction/ai-mistral@6.1.12
+  - @memberjunction/ai-ollama@6.1.12
+  - @memberjunction/ai-openai@6.1.12
+  - @memberjunction/ai-openrouter@6.1.12
+  - @memberjunction/ai-vertex@6.1.12
+  - @memberjunction/ai-zhipu@6.1.12
+  - @memberjunction/ai-xai@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

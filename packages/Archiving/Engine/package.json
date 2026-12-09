@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/archiving-engine",
   "type": "module",
-  "version": "6.1.11",
+  "version": "6.1.12",
   "description": "Core archiving engine for MemberJunction - handles field-level archiving, storage, and recovery of entity records.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -22,10 +22,10 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@memberjunction/core": "6.1.11",
-    "@memberjunction/core-entities": "6.1.11",
-    "@memberjunction/global": "6.1.11",
-    "@memberjunction/storage": "6.1.11"
+    "@memberjunction/core": "6.1.12",
+    "@memberjunction/core-entities": "6.1.12",
+    "@memberjunction/global": "6.1.12",
+    "@memberjunction/storage": "6.1.12"
   },
   "repository": {
     "type": "git",

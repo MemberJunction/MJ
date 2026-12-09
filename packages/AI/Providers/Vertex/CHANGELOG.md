@@ -1,5 +1,13 @@
 # @memberjunction/ai-vertex
 
+## 6.1.12
+
+### Patch Changes
+
+- @memberjunction/ai@6.1.12
+- @memberjunction/ai-gemini@6.1.12
+- @memberjunction/global@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

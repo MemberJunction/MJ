@@ -1,5 +1,50 @@
 # Change Log - @memberjunction/core-actions
 
+## 6.1.12
+
+### Patch Changes
+
+- Updated dependencies [634c80a]
+- Updated dependencies [240be1a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/core-entities-server@6.1.12
+  - @memberjunction/generic-database-provider@6.1.12
+  - @memberjunction/sqlserver-dataprovider@6.1.12
+  - @memberjunction/ai-agent-manager@6.1.12
+  - @memberjunction/ai-agents@6.1.12
+  - @memberjunction/ai-engine-base@6.1.12
+  - @memberjunction/clustering-engine@6.1.12
+  - @memberjunction/ai-core-plus@6.1.12
+  - @memberjunction/aiengine@6.1.12
+  - @memberjunction/ai-mcp-client@6.1.12
+  - @memberjunction/ai-prompts@6.1.12
+  - @memberjunction/ai-vector-sync@6.1.12
+  - @memberjunction/actions-base@6.1.12
+  - @memberjunction/code-execution@6.1.12
+  - @memberjunction/actions@6.1.12
+  - @memberjunction/communication-types@6.1.12
+  - @memberjunction/communication-engine@6.1.12
+  - @memberjunction/content-autotagging@6.1.12
+  - @memberjunction/external-change-detection@6.1.12
+  - @memberjunction/integration-engine@6.1.12
+  - @memberjunction/interactive-component-types@6.1.12
+  - @memberjunction/lists@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/storage@6.1.12
+  - @memberjunction/react-linter@6.1.12
+  - @memberjunction/record-set-processor-base@6.1.12
+  - @memberjunction/record-set-processor@6.1.12
+  - @memberjunction/search-engine@6.1.12
+  - @memberjunction/esignature@6.1.12
+  - @memberjunction/geo-core@6.1.12
+  - @memberjunction/ai@6.1.12
+  - @memberjunction/ai-betty-bot@6.1.12
+  - @memberjunction/lists-base@6.1.12
+  - @memberjunction/export-engine@6.1.12
+  - @memberjunction/global@6.1.12
+  - @memberjunction/network-utils@6.1.12
+  - @memberjunction/sql-dialect@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes

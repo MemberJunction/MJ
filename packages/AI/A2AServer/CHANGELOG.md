@@ -1,5 +1,27 @@
 # Change Log - @memberjunction/a2aserver
 
+## 6.1.12
+
+### Patch Changes
+
+- Updated dependencies [634c80a]
+- Updated dependencies [240be1a]
+  - @memberjunction/core@6.1.12
+  - @memberjunction/server@6.1.12
+  - @memberjunction/server-bootstrap-lite@6.1.12
+  - @memberjunction/generic-database-provider@6.1.12
+  - @memberjunction/sqlserver-dataprovider@6.1.12
+  - @memberjunction/ai-agents@6.1.12
+  - @memberjunction/ai-core-plus@6.1.12
+  - @memberjunction/aiengine@6.1.12
+  - @memberjunction/api-keys@6.1.12
+  - @memberjunction/encryption@6.1.12
+  - @memberjunction/core-entities@6.1.12
+  - @memberjunction/ai@6.1.12
+  - @memberjunction/config@6.1.12
+  - @memberjunction/dynamic-packages@6.1.12
+  - @memberjunction/global@6.1.12
+
 ## 6.1.11
 
 ### Patch Changes
