@@ -1,0 +1,326 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Own Rows by UserID",
+      "Description": "Restricts access to rows owned by the current user via UserID = '{{UserID}}'.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"UserID\" = '{{UserID}}'"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "91AF2B42-1D3F-4785-9E66-5B640A2EF30F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own AI Agent Requests",
+      "Description": "Restricts MJ: AI Agent Requests to requests addressed to the current user, originating from the current user's own AI Agent Runs, or unassigned Canon proposal review requests on graphs accessible to the current user.",
+      "FilterText": "([RequestForUserID] = '{{UserID}}' OR ([OriginatingAgentRunID] IS NOT NULL AND [OriginatingAgentRunID] IN (SELECT [ar].[ID] FROM [__mj].[AIAgentRun] [ar] WHERE [ar].[UserID] = '{{UserID}}')) OR ([RequestForUserID] IS NULL AND [ID] IN (SELECT [p].[ApprovalRequestID] FROM [__mj].[AIAgentLearningCycleProposal] [p] INNER JOIN [__mj].[GraphPermission] [gp] ON ([p].[AppliedGraphConceptID] IS NOT NULL AND [gp].[GraphID] IN (SELECT [gc].[GraphID] FROM [__mj].[GraphConcept] [gc] WHERE [gc].[ID] = [p].[AppliedGraphConceptID])) OR ([p].[AppliedGraphEdgeID] IS NOT NULL AND [gp].[GraphID] IN (SELECT [ge].[GraphID] FROM [__mj].[GraphEdge] [ge] WHERE [ge].[ID] = [p].[AppliedGraphEdgeID])) OR ([p].[PrimaryScopeRecordID] IS NOT NULL AND LOWER([p].[PrimaryScopeRecordID]) = LOWER(CONVERT(NVARCHAR(450), [gp].[GraphID]))) WHERE [p].[ApprovalRequestID] IS NOT NULL AND [gp].[PermissionLevel] IN ('Read', 'Use', 'Approve') AND ([gp].[UserID] = '{{UserID}}' OR [gp].[RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')) AND [gp].[GraphID] NOT IN (SELECT [d].[GraphID] FROM [__mj].[GraphPermission] [d] WHERE [d].[UserID] = '{{UserID}}' AND [d].[PermissionLevel] = 'None'))))",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(\"RequestForUserID\" = '{{UserID}}' OR (\"OriginatingAgentRunID\" IS NOT NULL AND \"OriginatingAgentRunID\" IN (SELECT ar.\"ID\" FROM \"__mj\".\"AIAgentRun\" ar WHERE ar.\"UserID\" = '{{UserID}}')) OR (\"RequestForUserID\" IS NULL AND \"ID\" IN (SELECT p.\"ApprovalRequestID\" FROM \"__mj\".\"AIAgentLearningCycleProposal\" p INNER JOIN \"__mj\".\"GraphPermission\" gp ON (p.\"AppliedGraphConceptID\" IS NOT NULL AND gp.\"GraphID\" IN (SELECT gc.\"GraphID\" FROM \"__mj\".\"GraphConcept\" gc WHERE gc.\"ID\" = p.\"AppliedGraphConceptID\")) OR (p.\"AppliedGraphEdgeID\" IS NOT NULL AND gp.\"GraphID\" IN (SELECT ge.\"GraphID\" FROM \"__mj\".\"GraphEdge\" ge WHERE ge.\"ID\" = p.\"AppliedGraphEdgeID\")) OR (p.\"PrimaryScopeRecordID\" IS NOT NULL AND LOWER(p.\"PrimaryScopeRecordID\") = LOWER(gp.\"GraphID\"::text)) WHERE p.\"ApprovalRequestID\" IS NOT NULL AND gp.\"PermissionLevel\" IN ('Read', 'Use', 'Approve') AND (gp.\"UserID\" = '{{UserID}}' OR gp.\"RoleID\" IN (SELECT ur.\"RoleID\" FROM \"__mj\".\"UserRole\" ur WHERE ur.\"UserID\" = '{{UserID}}')) AND gp.\"GraphID\" NOT IN (SELECT d.\"GraphID\" FROM \"__mj\".\"GraphPermission\" d WHERE d.\"UserID\" = '{{UserID}}' AND d.\"PermissionLevel\" = 'None'))))"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "E37CB99C-C0EB-453C-9A4F-3FAC186C295A"
+    },
+    "sync": {
+      "lastModified": "2026-12-07T19:41:19.811Z",
+      "checksum": "8b62b98fa23ec25a103b8c92fb75336ce5ced2513b19e1b46ba440a1f14cca93"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Communication Logs",
+      "Description": "Restricts MJ: Communication Logs to logs attached to a CommunicationRun owned by the current user.",
+      "FilterText": "([CommunicationRunID] IS NOT NULL AND [CommunicationRunID] IN (SELECT [cr].[ID] FROM [__mj].[CommunicationRun] [cr] WHERE [cr].[UserID] = '{{UserID}}'))",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(\"CommunicationRunID\" IS NOT NULL AND \"CommunicationRunID\" IN (SELECT cr.\"ID\" FROM \"__mj\".\"CommunicationRun\" cr WHERE cr.\"UserID\" = '{{UserID}}'))"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "AEB3D8C6-E966-4994-AC83-51764EDAF8BA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own User Routine Recipients",
+      "Description": "Restricts write access on MJ: User Routine Recipients to recipients of routines owned by the current user.",
+      "FilterText": "[RoutineID] IN (SELECT [ur].[ID] FROM [__mj].[UserRoutine] [ur] WHERE [ur].[UserID] = '{{UserID}}')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"RoutineID\" IN (SELECT ur.\"ID\" FROM \"__mj\".\"UserRoutine\" ur WHERE ur.\"UserID\" = '{{UserID}}')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "148BBF9E-53D8-48DE-8EB4-5EF3A62525E4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own or Recipient User Routine Recipients",
+      "Description": "Restricts read access on MJ: User Routine Recipients to rows belonging to the current user's own routines or naming the current user as recipient.",
+      "FilterText": "([UserID] = '{{UserID}}' OR [RoutineID] IN (SELECT [ur].[ID] FROM [__mj].[UserRoutine] [ur] WHERE [ur].[UserID] = '{{UserID}}'))",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(\"UserID\" = '{{UserID}}' OR \"RoutineID\" IN (SELECT ur.\"ID\" FROM \"__mj\".\"UserRoutine\" ur WHERE ur.\"UserID\" = '{{UserID}}'))"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "1B8A7970-41FC-4E6E-A9B5-BB9890BBEBBB"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own User Routine Runs",
+      "Description": "Restricts MJ: User Routine Runs to execution history of routines owned by the current user.",
+      "FilterText": "[RoutineID] IN (SELECT [ur].[ID] FROM [__mj].[UserRoutine] [ur] WHERE [ur].[UserID] = '{{UserID}}')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"RoutineID\" IN (SELECT ur.\"ID\" FROM \"__mj\".\"UserRoutine\" ur WHERE ur.\"UserID\" = '{{UserID}}')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "DA753E52-DECC-42FF-B469-A64288074A00"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Agent Session Bridge Participants",
+      "Description": "Restricts MJ: AI Agent Session Bridge Participants to rows for the current user or bridges belonging to the current user's own AI Agent Sessions.",
+      "FilterText": "([UserID] = '{{UserID}}' OR [SessionBridgeID] IN (SELECT [sb].[ID] FROM [__mj].[AIAgentSessionBridge] [sb] INNER JOIN [__mj].[AIAgentSession] [s] ON [s].[ID] = [sb].[AgentSessionID] WHERE [s].[UserID] = '{{UserID}}'))",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(\"UserID\" = '{{UserID}}' OR \"SessionBridgeID\" IN (SELECT sb.\"ID\" FROM \"__mj\".\"AIAgentSessionBridge\" sb INNER JOIN \"__mj\".\"AIAgentSession\" s ON s.\"ID\" = sb.\"AgentSessionID\" WHERE s.\"UserID\" = '{{UserID}}'))"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "17564CBD-040C-407A-8039-5CDEC996ADF4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own User View Runs",
+      "Description": "Restricts MJ: User View Runs to view runs executed by the current user.",
+      "FilterText": "[RunByUserID] = '{{UserID}}'",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"RunByUserID\" = '{{UserID}}'"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "BF6050DE-4181-47C4-AA33-4F49DD46555F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own User View Run Details",
+      "Description": "Restricts MJ: User View Run Details to details belonging to view runs executed by the current user.",
+      "FilterText": "[UserViewRunID] IN (SELECT [uvr].[ID] FROM [__mj].[UserViewRun] [uvr] WHERE [uvr].[RunByUserID] = '{{UserID}}')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"UserViewRunID\" IN (SELECT uvr.\"ID\" FROM \"__mj\".\"UserViewRun\" uvr WHERE uvr.\"RunByUserID\" = '{{UserID}}')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "172B013C-3FB2-4E9E-BE6C-34126F1AD8E4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Magic Link: Own Rows by UserID",
+      "Description": "Restricts access to rows owned by the current user via UserID = '{{UserID}}'.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"UserID\" = '{{UserID}}'"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "B3717817-E88C-4C79-87D8-0C2D4B869873"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Projects",
+      "Description": "Restricts write access on MJ: Projects to projects owned by the current user.",
+      "FilterText": "([OwnerUserID] = '{{UserID}}')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "(\"OwnerUserID\" = '{{UserID}}')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "92D0F486-F9E2-4916-A9E5-177024B6CB8C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Agent Sessions",
+      "Description": "Restricts MJ: AI Agent Sessions to sessions owned by the current user.",
+      "FilterText": "[UserID] = '{{UserID}}'",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"UserID\" = '{{UserID}}'"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "A4C4E680-8BBF-48B2-B77A-2DF120A5E469"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Agent Session Channels",
+      "Description": "Restricts MJ: AI Agent Session Channels to channels belonging to the current user's own AI Agent Sessions.",
+      "FilterText": "[AgentSessionID] IN (SELECT [s].[ID] FROM [__mj].[AIAgentSession] [s] WHERE [s].[UserID] = '{{UserID}}')",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"AgentSessionID\" IN (SELECT s.\"ID\" FROM \"__mj\".\"AIAgentSession\" s WHERE s.\"UserID\" = '{{UserID}}')"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "B0B439A8-C355-4995-8168-6EE805F32A7A"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Agent Sessions",
+      "Description": "Isolates a public web-widget guest to AI Agent Sessions belonging to its own conversations.",
+      "FilterText": "[ConversationID] IN (SELECT [c].[ID] FROM [__mj].[Conversation] [c] WHERE [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"ConversationID\" IN (SELECT c.\"ID\" FROM \"__mj\".\"Conversation\" c WHERE c.\"ExternalID\" = '{{ScopeResourceID}}' AND c.\"__mj_DeletedAt\" IS NULL)"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "B1E7C0A2-3D4F-4A5B-8C6D-7E8F9A0B1C2D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Agent Session Channels",
+      "Description": "Isolates a public web-widget guest to AI Agent Session Channels belonging to its own conversations.",
+      "FilterText": "[AgentSessionID] IN (SELECT [s].[ID] FROM [__mj].[AIAgentSession] [s] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [s].[ConversationID] WHERE [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"AgentSessionID\" IN (SELECT s.\"ID\" FROM \"__mj\".\"AIAgentSession\" s INNER JOIN \"__mj\".\"Conversation\" c ON c.\"ID\" = s.\"ConversationID\" WHERE c.\"ExternalID\" = '{{ScopeResourceID}}' AND c.\"__mj_DeletedAt\" IS NULL)"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "C2F8D1B3-4E5A-4B6C-9D7E-8F0A1B2C3D4E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Widget Guest: Own Agent Requests",
+      "Description": "Isolates a public web-widget guest to AI Agent Requests originating from its own conversations.",
+      "FilterText": "[OriginatingAgentRunID] IN (SELECT [ar].[ID] FROM [__mj].[AIAgentRun] [ar] INNER JOIN [__mj].[Conversation] [c] ON [c].[ID] = [ar].[ConversationID] WHERE [c].[ExternalID] = '{{ScopeResourceID}}' AND [c].[__mj_DeletedAt] IS NULL)",
+      "PlatformVariants": {
+        "FilterText": {
+          "postgresql": "\"OriginatingAgentRunID\" IN (SELECT ar.\"ID\" FROM \"__mj\".\"AIAgentRun\" ar INNER JOIN \"__mj\".\"Conversation\" c ON c.\"ID\" = ar.\"ConversationID\" WHERE c.\"ExternalID\" = '{{ScopeResourceID}}' AND c.\"__mj_DeletedAt\" IS NULL)"
+        },
+        "_meta": {
+          "translatedBy": "manual",
+          "sourceDialect": "sqlserver",
+          "verified": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "E5EEC668-2A81-46C2-AB14-D878B8E9A8CC"
+    }
+  }
+]

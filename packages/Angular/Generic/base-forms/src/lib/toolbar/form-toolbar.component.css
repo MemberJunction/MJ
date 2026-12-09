@@ -226,8 +226,8 @@
   padding: 0 5px;
   font-size: 10px;
   font-weight: var(--mj-font-bold);
-  color: var(--mj-text-inverse);
-  background: linear-gradient(135deg, var(--mj-status-success) 0%, color-mix(in srgb, var(--mj-status-success) 85%, black) 100%);
+  color: var(--mj-status-on-success);
+  background: var(--mj-status-success);
   border-radius: var(--mj-radius-full);
   display: flex;
   align-items: center;
@@ -247,8 +247,8 @@
   padding: 0 4px;
   font-size: 10px;
   font-weight: var(--mj-font-bold);
-  color: var(--mj-text-inverse);
-  background: linear-gradient(135deg, var(--mj-status-info) 0%, color-mix(in srgb, var(--mj-status-info) 85%, black) 100%);
+  color: var(--mj-status-on-info);
+  background: var(--mj-status-info);
   border-radius: var(--mj-radius-full);
   display: flex;
   align-items: center;
@@ -341,7 +341,7 @@
 
 .mj-child-count {
   background: var(--mj-status-info);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-info);
   font-size: 10px;
   padding: 1px 5px;
   border-radius: var(--mj-radius-full);

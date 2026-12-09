@@ -11,12 +11,14 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
     AuthorizationInfo,
     AuthorizationRoleInfo,
+    DatabaseProviderBase,
     EntityInfo,
     IMetadataProvider,
     RunViewParams,
     RunViewResult,
     ServerOperationScopeManager,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import {
     AGENT_REQUESTS_ENTITY,
@@ -61,6 +63,7 @@ function makeUser(id: string, type = 'User'): UserInfo {
         Name: `User ${id}`,
         Email: `${id}@example.com`,
         Type: type,
+        IsActive: true,
         UserRoles: [{ UserID: id, RoleID: 'role-ui', Role: 'UI' }],
     });
 }
@@ -264,6 +267,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 ],
             }),
             new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: '33333333-3333-4333-8333-999999999998', Name: 'MJ: Graph Contradiction Sweep Verdicts', BaseTable: 'GraphContradictionSweepVerdict', BaseView: 'vwGraphContradictionSweepVerdicts' }),
         ];
 
         const approveAuth = new AuthorizationInfo(
@@ -277,6 +281,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             Entities: ents,
             EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            QuoteIdentifier: (name: string) => `[${name}]`,
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => {
                 const isNested = txDepth > 0;
@@ -314,6 +319,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             RunQuery: vi.fn(),
             GetEntityObject: vi.fn(),
         } as unknown as IMetadataProvider;
+        Object.setPrototypeOf(provider, DatabaseProviderBase.prototype);
 
         vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
         vi.spyOn(MJGraphConceptEntity.prototype, 'Delete').mockImplementation(async () => {
@@ -398,6 +404,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             Entities: ents,
             EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            QuoteIdentifier: (name: string) => `[${name}]`,
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => {
                 const isNested = txDepth > 0;
@@ -434,6 +441,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             RunQuery: vi.fn(),
             GetEntityObject: vi.fn(),
         } as unknown as IMetadataProvider;
+        Object.setPrototypeOf(provider, DatabaseProviderBase.prototype);
 
         vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
         vi.spyOn(MJGraphEdgeEntity.prototype, 'Delete').mockResolvedValue(true);
@@ -517,6 +525,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 ],
             }),
             new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: '33333333-3333-4333-8333-999999999998', Name: 'MJ: Graph Contradiction Sweep Verdicts', BaseTable: 'GraphContradictionSweepVerdict', BaseView: 'vwGraphContradictionSweepVerdicts' }),
         ];
 
         const approveAuth = new AuthorizationInfo(
@@ -531,6 +540,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 Entities: ents,
                 EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
                 EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+                QuoteIdentifier: (name: string) => `[${name}]`,
                 ...(supportsTx
                     ? {
                           SupportsEntityTransactions: true,
@@ -573,10 +583,15 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                     throw new Error(`Unexpected GetEntityObject '${entityName}'`);
                 },
             }) as unknown as IMetadataProvider;
+        const makeDeleteProviderWithProto = (supportsTx: boolean): IMetadataProvider => {
+            const p = makeDeleteProvider(supportsTx);
+            Object.setPrototypeOf(p, DatabaseProviderBase.prototype);
+            return p;
+        };
 
         // Non-transactional provider must be refused when referencing proposals exist
         await expect(
-            DetachProposalReferencesForGraphTarget('Concept', CONCEPT_ID, owner, makeDeleteProvider(false)),
+            DetachProposalReferencesForGraphTarget('Concept', CONCEPT_ID, owner, makeDeleteProviderWithProto(false)),
         ).rejects.toThrow(/without an entity-transaction-capable provider/);
 
         // Transactional concept delete rolls open proposal back AND cancels its open review request in same tx
@@ -584,7 +599,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
         vi.spyOn(MJGraphConceptEntity.prototype, 'Delete').mockResolvedValue(true);
 
         const concept = new MJGraphConceptEntityServer(ents[0]);
-        Object.defineProperty(concept, 'ProviderToUse', { get: () => makeDeleteProvider(true), configurable: true });
+        Object.defineProperty(concept, 'ProviderToUse', { get: () => makeDeleteProviderWithProto(true), configurable: true });
         concept.ContextCurrentUser = owner;
         await concept.LoadFromData({
             ID: CONCEPT_ID,
@@ -617,7 +632,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
         vi.restoreAllMocks();
     });
 
-    function makeProposalServerProvider() {
+    function buildProposalServerEntities(): { readonly proposalEntityInfo: EntityInfo; readonly ents: EntityInfo[] } {
         const proposalEntityInfo = new EntityInfo({
             ID: PROPOSALS_ENTITY_ID,
             Name: PROPOSAL_LEDGER_ENTITY,
@@ -645,14 +660,78 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
                 { ID: 'p17', EntityID: PROPOSALS_ENTITY_ID, Name: 'SourceTrustCeiling', Type: 'nvarchar', IsPrimaryKey: false, Sequence: 17, AllowUpdateAPI: true, AllowsNull: true },
             ],
         });
+        const CHUNKS_ENTITY_ID = '44444444-4444-4444-8444-444444444443';
         const ents = [
             new EntityInfo({ ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
             new EntityInfo({ ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', BaseTable: 'GraphConcept', BaseView: 'vwGraphConcepts' }),
             new EntityInfo({ ID: EDGES_ENTITY_ID, Name: 'MJ: Graph Edges', BaseTable: 'GraphEdge', BaseView: 'vwGraphEdges' }),
             new EntityInfo({ ID: PERMS_ENTITY_ID, Name: 'MJ: Graph Permissions', BaseTable: 'GraphPermission', BaseView: 'vwGraphPermissions' }),
+            new EntityInfo({
+                ID: CHUNKS_ENTITY_ID,
+                Name: 'MJ: Content Item Chunks',
+                BaseTable: 'ContentItemChunk',
+                BaseView: 'vwContentItemChunks',
+                Fields: [{ ID: 'f-cc-id', EntityID: CHUNKS_ENTITY_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }],
+                Permissions: [{ ID: 'ep-cc-ui', EntityID: CHUNKS_ENTITY_ID, RoleID: 'role-ui', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            }),
+            new EntityInfo({
+                ID: 'e-citems',
+                Name: 'MJ: Content Items',
+                BaseTable: 'ContentItem',
+                BaseView: 'vwContentItems',
+                Fields: [{ ID: 'f-ci-id', EntityID: 'e-citems', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }],
+                Permissions: [{ ID: 'ep-ci-ui', EntityID: 'e-citems', RoleID: 'role-ui', CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false }],
+            }),
+            new EntityInfo({ ID: 'e-csrcs', Name: 'MJ: Content Sources', BaseTable: 'ContentSource', BaseView: 'vwContentSources' }),
+            new EntityInfo({ ID: 'e-users', Name: 'MJ: Users', BaseTable: 'User', BaseView: 'vwUsers' }),
+            new EntityInfo({ ID: 'e-psrc', Name: 'MJ: AI Agent Learning Cycle Proposal Sources', BaseTable: 'AIAgentLearningCycleProposalSource', BaseView: 'vwAIAgentLearningCycleProposalSources' }),
             new EntityInfo({ ID: 'e-req', Name: AGENT_REQUESTS_ENTITY, BaseTable: 'AIAgentRequest', BaseView: 'vwAIAgentRequests' }),
             proposalEntityInfo,
         ];
+        return { proposalEntityInfo, ents };
+    }
+
+    function buildProposalServerRunView(
+        savedRequests: Array<{ ID: string; Status: string; RequestTypeID: string; RequestType: string }>,
+    ): (params: RunViewParams) => Promise<RunViewResult> {
+        const CHUNK_ID = '55555555-5555-4555-8555-555555555555';
+        const ok = (results: unknown[]): RunViewResult => ({
+            Success: true,
+            Results: results,
+            RowCount: results.length,
+            TotalRowCount: results.length,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+            UserViewRunID: '',
+        });
+        return async (params: RunViewParams): Promise<RunViewResult> => {
+            const filter = String(params.ExtraFilter ?? '');
+            if (params.EntityName === 'MJ: Graph Permissions') {
+                return ok([
+                    { ID: 'gp-1', GraphID: GRAPH_ID, UserID: proposer.ID, RoleID: null, PermissionLevel: 'Use' },
+                    { ID: 'gp-2', GraphID: GRAPH_ID, UserID: readerOnly.ID, RoleID: null, PermissionLevel: 'Read' },
+                ]);
+            }
+            if (params.EntityName === AGENT_REQUESTS_ENTITY) {
+                const idMatch = /\[ID\] = '([^']+)'/.exec(filter);
+                return ok(idMatch ? savedRequests.filter((r) => r.ID.toLowerCase() === idMatch[1].toLowerCase()) : savedRequests);
+            }
+            if (params.EntityName === 'MJ: Content Item Chunks') return ok([{ ID: CHUNK_ID, ContentItemID: '55555555-5555-4555-8555-555555555556' }]);
+            if (params.EntityName === 'MJ: Content Items') {
+                return ok([{ ID: '55555555-5555-4555-8555-555555555556', ContentSourceID: 'cs-501', ParentID: null, RootParentID: null, EntityRecordDocumentID: null }]);
+            }
+            if (params.EntityName === 'MJ: Content Sources') {
+                return ok([{ ID: 'cs-501', Configuration: JSON.stringify({ GraphOverlay: { Enabled: true, SourceTrustTier: 'Verified Active' } }) }]);
+            }
+            if (params.EntityName === 'MJ: Users') {
+                return ok([{ ID: proposer.ID, Name: proposer.Name, Email: proposer.Email, Type: proposer.Type, IsActive: true }]);
+            }
+            return ok([]);
+        };
+    }
+
+    function makeProposalServerProvider() {
+        const { proposalEntityInfo, ents } = buildProposalServerEntities();
         const savedRequests: Array<{ ID: string; Status: string; RequestTypeID: string; RequestType: string }> = [
             {
                 ID: EXISTING_REQ_ID,
@@ -662,43 +741,23 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
             },
         ];
         let reqSeq = 2;
+        const runView = buildProposalServerRunView(savedRequests);
 
         const provider = {
             ProviderType: 'Database',
             Entities: ents,
             EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            QuoteIdentifier: (name: string) => `[${name}]`,
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => ({
                 IsNested: false,
                 Commit: async () => undefined,
                 Rollback: async () => undefined,
             }),
-            RunView: async (params: RunViewParams): Promise<RunViewResult> => {
-                const filter = String(params.ExtraFilter ?? '');
-                if (params.EntityName === 'MJ: Graph Permissions') {
-                    return {
-                        Success: true,
-                        Results: [
-                            { ID: 'gp-1', GraphID: GRAPH_ID, UserID: proposer.ID, RoleID: null, PermissionLevel: 'Use' },
-                            { ID: 'gp-2', GraphID: GRAPH_ID, UserID: readerOnly.ID, RoleID: null, PermissionLevel: 'Read' },
-                        ],
-                        RowCount: 2,
-                        TotalRowCount: 2,
-                        ExecutionTime: 0,
-                        ErrorMessage: '',
-                        UserViewRunID: '',
-                    };
-                }
-                if (params.EntityName === AGENT_REQUESTS_ENTITY) {
-                    const idMatch = /\[ID\] = '([^']+)'/.exec(filter);
-                    const rows = idMatch
-                        ? savedRequests.filter((r) => r.ID.toLowerCase() === idMatch[1].toLowerCase())
-                        : savedRequests;
-                    return { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-                }
-                return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
-            },
+            RunView: runView,
+            RunViews: async (paramsList: RunViewParams[]): Promise<RunViewResult[]> =>
+                Promise.all(paramsList.map((p) => runView(p))),
             GetEntityObject: async (entityName: string, user?: UserInfo) => {
                 if (entityName === 'MJ: Graph Concepts') {
                     const obj = {
@@ -769,6 +828,14 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
                     };
                     return reqObj;
                 }
+                if (entityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
+                    return {
+                        ID: '',
+                        NewRecord: () => undefined,
+                        Save: async () => true,
+                        LatestResult: null,
+                    };
+                }
                 if (entityName === PROPOSAL_LEDGER_ENTITY) {
                     const p = new MJAIAgentLearningCycleProposalEntityServer(proposalEntityInfo, provider as unknown as IMetadataProvider);
                     p.ContextCurrentUser = user ?? proposer;
@@ -792,6 +859,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
     }
 
     it('Finding 508: calling ValidateAsync() twice on a legitimate Draft edit succeeds both times, while tampering ClaimHash is still refused', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(proposer);
         const { provider, proposalEntityInfo } = makeProposalServerProvider();
         const draft = new MJAIAgentLearningCycleProposalEntityServer(proposalEntityInfo, provider);
         draft.ContextCurrentUser = proposer;
@@ -885,6 +953,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
     });
 
     it('Finding 501: refuses forged bind scope for pre-existing ApprovalRequestID and accepts real RecordCanonProposal creation', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(proposer);
         const { provider, proposalEntityInfo } = makeProposalServerProvider();
 
         // Raw RunWithAuthority with an existing open Canon request NOT created by the ledger in this scope -> REFUSED!
@@ -919,6 +988,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
                 ProblemKey: 'canon:legit-ledger-bind',
                 AppliedGraphConceptID: CONCEPT_ID,
                 ProposedPayload: { graphId: GRAPH_ID, conceptId: CONCEPT_ID },
+                Sources: [{ Kind: 'Record', EntityID: '44444444-4444-4444-8444-444444444443', RecordID: '55555555-5555-4555-8555-555555555555', Role: 'Other', TrustTier: 'Verified Active' }],
                 ReviewRequest: {
                     RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
                     RequestText: 'Canon proposal review required.',

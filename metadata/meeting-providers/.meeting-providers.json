@@ -1,0 +1,72 @@
+[
+  {
+    "fields": {
+      "Code": "Zoom",
+      "Name": "Zoom",
+      "Description": "Zoom meeting scheduling and cloud recording transcript retrieval (requires Cloud Recording with Audio Transcript enabled on the host account or tenant default). Supports per-user OAuth and organization-wide Server-to-Server OAuth.",
+      "IconClass": "fa-solid fa-video",
+      "ConnectedAccountProvider": "Zoom",
+      "UserCredentialTypeID": "@lookup:MJ: Credential Types.Name=Zoom User OAuth",
+      "OrgCredentialTypeID": "@lookup:MJ: Credential Types.Name=Zoom Server-to-Server OAuth",
+      "ConfigSchema": "{\"type\":\"object\",\"properties\":{\"apiBaseUrl\":{\"type\":\"string\",\"default\":\"https://api.zoom.us/v2\"},\"maxRetryAttempts\":{\"type\":\"integer\",\"default\":6},\"joinBeforeHost\":{\"type\":\"boolean\",\"default\":true},\"waitingRoom\":{\"type\":\"boolean\",\"default\":false}}}",
+      "DefaultConfiguration": "{\"apiBaseUrl\":\"https://api.zoom.us/v2\",\"maxRetryAttempts\":6,\"joinBeforeHost\":true,\"waitingRoom\":false}",
+      "TranscriptDriverClass": "ZoomTranscriptSource",
+      "MeetingDriverClass": "ZoomMeetingProvider",
+      "SupportsTranscriptReadyNotification": true,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "4F9E3C12-7A4D-4B8E-91C5-2E8A6D104F01"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T10:51:01.945Z",
+      "checksum": "9fd6bc86a1a1648f6f46ba07d871e2f9510f88ff61826c09f672b1935c5fc22c"
+    }
+  },
+  {
+    "fields": {
+      "Code": "Teams",
+      "Name": "Microsoft Teams",
+      "Description": "Microsoft Teams online meeting transcript retrieval via Microsoft Graph (requires tenant transcription enabled, EnableGraphTranscriptAccess enabled, and an Application Access Policy when using app-only credentials). Supports per-user Microsoft 365 OAuth and organization-wide Azure Service Principal.",
+      "IconClass": "fa-brands fa-microsoft",
+      "ConnectedAccountProvider": "Microsoft 365",
+      "UserCredentialTypeID": "@lookup:MJ: Credential Types.Name=Microsoft 365 User OAuth",
+      "OrgCredentialTypeID": "@lookup:MJ: Credential Types.Name=Azure Service Principal",
+      "ConfigSchema": "{\"type\":\"object\",\"properties\":{\"graphBaseUrl\":{\"type\":\"string\",\"default\":\"https://graph.microsoft.com/v1.0\"},\"maxRetryAttempts\":{\"type\":\"integer\",\"default\":6}}}",
+      "DefaultConfiguration": "{\"graphBaseUrl\":\"https://graph.microsoft.com/v1.0\",\"maxRetryAttempts\":6}",
+      "TranscriptDriverClass": "TeamsTranscriptSource",
+      "SupportsTranscriptReadyNotification": true,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "8B2C5E41-3D9A-4F62-A7E1-5C4B9E207A02"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T21:12:12.841Z",
+      "checksum": "cfc2e1901ed773b3d04633faf4b02a52996ca40f58188f0ec7e287bc60411e0c"
+    }
+  },
+  {
+    "fields": {
+      "Code": "GoogleMeet",
+      "Name": "Google Meet",
+      "Description": "Google Meet post-meeting transcript retrieval via Google Meet REST API v2 (requires a Workspace edition supporting automated transcripts such as Business Standard/Plus or Enterprise). Supports per-user Google Workspace OAuth and organization-wide Domain-Wide Delegation.",
+      "IconClass": "fa-brands fa-google",
+      "ConnectedAccountProvider": "Google",
+      "UserCredentialTypeID": "@lookup:MJ: Credential Types.Name=Google Workspace User OAuth",
+      "OrgCredentialTypeID": "@lookup:MJ: Credential Types.Name=Google Workspace Domain-Wide Delegation",
+      "ConfigSchema": "{\"type\":\"object\",\"properties\":{\"meetApiBaseUrl\":{\"type\":\"string\",\"default\":\"https://meet.googleapis.com/v2\"},\"maxRetryAttempts\":{\"type\":\"integer\",\"default\":6}}}",
+      "DefaultConfiguration": "{\"meetApiBaseUrl\":\"https://meet.googleapis.com/v2\",\"maxRetryAttempts\":6}",
+      "TranscriptDriverClass": "GoogleMeetTranscriptSource",
+      "SupportsTranscriptReadyNotification": false,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "D17A9B34-6E2F-4C18-8B53-9F1E4A308C03"
+    },
+    "sync": {
+      "lastModified": "2026-12-04T21:12:12.867Z",
+      "checksum": "2599d96bef46cacc1656cf770f5c404ee9bff3c1b0c59ca4e4558953d8c16bb7"
+    }
+  }
+]

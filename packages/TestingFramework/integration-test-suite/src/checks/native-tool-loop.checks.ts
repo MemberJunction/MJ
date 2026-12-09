@@ -18,7 +18,8 @@
  *   NTL4  a text-terminal agent's final permitted turn asks for text (toolChoice 'none');
  *   NTL5  native-only mode renders a tools-only system prompt and declares the framework tools; a
  *         scratchpad write made on a tool-call turn reaches the next turn's runtime state;
- *   NTL6  an agent without NativeOnly keeps the envelope-teaching prompt and its control tools;
+ *   NTL6  an implicit native agent without NativeOnly uses the unified native control plane (tools-only
+ *         prompt + framework/loop control tools), while a hybrid/envelope model keeps LoopAgentResponse;
  *   NTL7  with relaxed turn shapes, two payload_change_request calls in one turn apply in call order;
  *   NTL8  with relaxed turn shapes, complete_task after a payload write completes in one turn;
  *   NTL9  an Action plus ask_user in one turn: by default nothing runs and every call is answered
@@ -95,6 +96,7 @@ export class ITNtlDocAgent extends BaseAgent {
 
 interface NtlFixture extends NativeLoopFixture {
     ModelID: string;
+    HybridModelID: string;
     VendorID: string;
 }
 
@@ -109,7 +111,7 @@ const INSTRUCTIONS = '# Native Tool Loop Fixture\n\nDo what the user asks using 
 
 async function setup(ctx: IntegrationCheckContext): Promise<void> {
     await RemoveStaleFixtures(ctx, PREFIX);
-    const f: NtlFixture = { ...NewFixture(), ModelID: '', VendorID: '' };
+    const f: NtlFixture = { ...NewFixture(), ModelID: '', HybridModelID: '', VendorID: '' };
     fixture = f;
     // The prompt runner only calls a model it holds a credential for; the stand-in needs none.
     process.env[`AI_VENDOR_API_KEY__${SCRIPTED_DRIVER.toUpperCase()}`] ??= 'scripted';
@@ -117,7 +119,11 @@ async function setup(ctx: IntegrationCheckContext): Promise<void> {
     f.ModelID = await CreateModel(ctx, f, `${PREFIX}Scripted Model`, {
         LLM: { SupportsNativeToolCalling: true, DefaultToNativeToolCalling: true, NativeControlFlow: 'implicit', NativeToolResults: true }
     });
+    f.HybridModelID = await CreateModel(ctx, f, `${PREFIX}Scripted Hybrid Model`, {
+        LLM: { SupportsNativeToolCalling: true, DefaultToNativeToolCalling: true, NativeControlFlow: 'envelope', NativeToolResults: true }
+    });
     await CreateModelVendor(ctx, f, { ModelID: f.ModelID, VendorID: f.VendorID, DriverClass: SCRIPTED_DRIVER, APIName: 'it-ntl-scripted' });
+    await CreateModelVendor(ctx, f, { ModelID: f.HybridModelID, VendorID: f.VendorID, DriverClass: SCRIPTED_DRIVER, APIName: 'it-ntl-scripted-hybrid' });
     const actionPrompt = await CreateNativePrompt(ctx, f, `${ACTION_AGENT} - Prompt`, INSTRUCTIONS);
     const docPrompt = await CreateNativePrompt(ctx, f, `${DOC_AGENT} - Prompt`, INSTRUCTIONS);
     const docControl = { NativeControl: { Terminal: 'text', PayloadChangeTool: false, NativeOnly: true, CompactToolArguments: true } };
@@ -150,7 +156,7 @@ interface Outcome {
 }
 
 /** Runs a fixture agent against the scripted model and returns what happened. */
-async function run(ctx: IntegrationCheckContext, agentName: string, request: string, turns: ScriptedTurn[]): Promise<Outcome> {
+async function run(ctx: IntegrationCheckContext, agentName: string, request: string, turns: ScriptedTurn[], modelId: string = fx().ModelID): Promise<Outcome> {
     const agent = AIEngine.Instance.Agents.find((a) => a.Name === agentName);
     Assert(!!agent, `fixture agent '${agentName}' is loaded in AIEngine`);
     ResetScript(turns);
@@ -158,7 +164,7 @@ async function run(ctx: IntegrationCheckContext, agentName: string, request: str
         agent: agent!,
         conversationMessages: [{ role: ChatMessageRole.user, content: request }],
         contextUser: ctx.User,
-        override: { modelId: fx().ModelID, vendorId: fx().VendorID }
+        override: { modelId, vendorId: fx().VendorID }
     });
     const runID = result.agentRun?.ID;
     Assert(!!runID, `${agentName}: the run was recorded`);
@@ -320,16 +326,37 @@ export const NativeToolLoopChecks: NamedCheck[] = [
     },
     {
         Id: 'native-tool-loop.NTL6',
-        Name: 'NTL6: an agent without NativeOnly keeps the envelope-teaching prompt and the default control tools',
+        Name: 'NTL6: an implicit agent without NativeOnly uses the unified native control plane while a hybrid/envelope model keeps LoopAgentResponse',
         Fn: async (ctx) => {
             const o = await run(ctx, ACTION_AGENT, 'Say hello.', [TextTurn('Hello.')]);
-            assertCompleted(o, 'NTL6');
-            const first = request(o, 0, 'NTL6');
-            Assert(systemPrompt(first).includes('LoopAgentResponse'), 'NTL6: the hybrid prompt still renders');
-            for (const tool of [ACTION_TOOL, 'payload_change_request', 'ask_user', 'complete_task']) {
-                Assert(first.Tools.includes(tool), `NTL6: '${tool}' is declared, got [${first.Tools.join(', ')}]`);
+            assertCompleted(o, 'NTL6 implicit');
+            const first = request(o, 0, 'NTL6 implicit');
+            const prompt = systemPrompt(first);
+            Assert(prompt.includes('# How You Act'), 'NTL6 implicit: unified tools-only prompt renders without NativeOnly');
+            for (const envelope of ['LoopAgentResponse', 'nextStep', 'taskComplete']) {
+                Assert(!prompt.includes(envelope), `NTL6 implicit: unified prompt teaches no envelope token '${envelope}'`);
             }
-            Assert(!first.Tools.includes('scratchpad_write'), 'NTL6: no framework tools without NativeOnly');
+            for (const tool of [
+                ACTION_TOOL, 'payload_change_request', 'ask_user', 'complete_task',
+                'scratchpad_write', 'run_foreach', 'run_while', 'run_pipeline', 'expand_message', 'emit_ui_commands'
+            ]) {
+                Assert(first.Tools.includes(tool), `NTL6 implicit: '${tool}' is declared, got [${first.Tools.join(', ')}]`);
+            }
+
+            const hybrid = await run(
+                ctx,
+                ACTION_AGENT,
+                'Say hello.',
+                [TextTurn(JSON.stringify({ taskComplete: true, message: 'Hello.' }))],
+                fx().HybridModelID
+            );
+            assertCompleted(hybrid, 'NTL6 hybrid');
+            const firstHybrid = request(hybrid, 0, 'NTL6 hybrid');
+            Assert(systemPrompt(firstHybrid).includes('LoopAgentResponse'), 'NTL6 hybrid: envelope-teaching prompt still renders for non-implicit models');
+            Assert(firstHybrid.Tools.includes(ACTION_TOOL), `NTL6 hybrid: Action tool '${ACTION_TOOL}' is declared`);
+            for (const controlOnly of ['payload_change_request', 'ask_user', 'complete_task', 'scratchpad_write', 'run_foreach', 'run_while', 'run_pipeline']) {
+                Assert(!firstHybrid.Tools.includes(controlOnly), `NTL6 hybrid: control tool '${controlOnly}' is stripped on non-implicit turns`);
+            }
         }
     },
     {

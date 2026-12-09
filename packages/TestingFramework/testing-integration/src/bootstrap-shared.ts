@@ -15,7 +15,7 @@
  */
 import type * as sql from 'mssql';
 import { LocalCacheManager, InMemoryLocalStorageProvider } from '@memberjunction/core';
-import type { UserInfo, IMetadataProvider, ILocalStorageProvider } from '@memberjunction/core';
+import type { UserInfo, IMetadataProvider, ILocalStorageProvider, LoadAllResult, LoadResult } from '@memberjunction/core';
 import { InstrumentedLocalStorageProvider } from './instrumented-cache';
 import type { DbConfig, ClientConfig } from './config';
 
@@ -224,4 +224,26 @@ export async function InstallInstrumentedCacheFirst(opts: { VerboseCacheLogging?
 /** @deprecated Use {@link InstallInstrumentedCacheFirst}. */
 export async function installInstrumentedCacheFirst(opts: { VerboseCacheLogging?: boolean } = {}): Promise<InstrumentedLocalStorageProvider | null> {
     return InstallInstrumentedCacheFirst(opts);
+}
+
+/** Surfaces any fatal or failed deferred/startup engine loads visibly during integration bootstrap. */
+export function AssertIntegrationStartupSucceeded(
+    platformLabel: string,
+    startupResult: LoadAllResult | null,
+    flushed: LoadResult[]
+): void {
+    const allResults: LoadResult[] = [...(startupResult?.results ?? []), ...flushed];
+    for (const r of allResults) {
+        if (!r.success) {
+            console.error(`[${platformLabel} bootstrap] Startup engine '${r.className}' failed (severity=${r.severity ?? 'error'}):`, r.error);
+        }
+    }
+    const fatal = allResults.find(r => !r.success && r.severity === 'fatal');
+    if (fatal || (startupResult && !startupResult.success)) {
+        const cause = fatal?.error ?? startupResult?.fatalError;
+        throw new Error(
+            `Fatal startup engine failure during ${platformLabel} integration bootstrap` +
+            `${fatal ? ` (${fatal.className})` : ''}: ${cause?.message ?? 'unknown error'}`
+        );
+    }
 }

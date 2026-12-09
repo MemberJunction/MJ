@@ -4,7 +4,7 @@
  * minting a new Test record — the checks share the bundle's transport, fixture, and threat
  * model: one principal's rows must never reach another).
  *
- * The mechanism under test (plans/api-key-row-filters.md, WS3): API-key row-filter bindings
+ * The mechanism under test (plans/complete/api-key-row-filters.md, WS3): API-key row-filter bindings
  * are stamped on the per-request UserInfo (`APIKeyRowFilters`, plain data — no APIKeys
  * package dependency), and EntityInfo.GetEffectiveRowFilterWhereClause AND-composes them
  * with role RLS, OUTSIDE the role-RLS exemption. These checks stamp bindings directly onto
@@ -54,7 +54,7 @@
  * any v5.30+ database independent of the integration-test seed.
  */
 import { RunView, LocalCacheManager, EntityPermissionType, UserInfo } from '@memberjunction/core';
-import type { IMetadataProvider, RunViewParams, RowLevelSecurityFilterInfo, EntityInfo, APIKeyRowFilterBinding } from '@memberjunction/core';
+import type { DatabasePlatform, IMetadataProvider, RunViewParams, RowLevelSecurityFilterInfo, EntityInfo, APIKeyRowFilterBinding } from '@memberjunction/core';
 import type { MJQueryCategoryEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -69,6 +69,11 @@ const SMALL_ENTITY = 'MJ: Query Categories';
 /** ProviderBase exposes the per-instance connection string used in the fingerprint. */
 function connStrOf(provider: IMetadataProvider): string {
     return (provider as unknown as { InstanceConnectionString?: string }).InstanceConnectionString ?? '';
+}
+
+/** Database providers expose PlatformKey ('sqlserver' | 'postgresql') used for RLS PlatformVariants resolution. */
+function platformOf(provider: IMetadataProvider): DatabasePlatform | undefined {
+    return (provider as unknown as { PlatformKey?: DatabasePlatform }).PlatformKey;
 }
 
 /**
@@ -102,7 +107,7 @@ function keyBinding(entity: EntityInfo, type: APIKeyRowFilterBinding['Permission
  * UserID column, which is what lets the live checks bind it to SMALL_ENTITY.
  */
 function findSelfScopedFilter(provider: IMetadataProvider): RowLevelSecurityFilterInfo | undefined {
-    return (provider.RowLevelSecurityFilters ?? []).find(f => /^\s*UserID\s*=\s*'\{\{UserID\}\}'\s*$/i.test(f.FilterText ?? ''));
+    return (provider.RowLevelSecurityFilters ?? []).find(f => /^\s*[\["]?UserID[\]"]?\s*=\s*'\{\{UserID\}\}'\s*$/i.test(f.FilterText ?? ''));
 }
 
 /**
@@ -129,12 +134,14 @@ export async function CheckKf1KeyFilterIsolation(ctx: IntegrationCheckContext): 
     // appears" is a real assertion, not satisfied by the role layer's own text. Any filter
     // qualifies — no SQL executes here — and one always exists on real DBs (the core
     // migration seeds three UI filters with different texts).
+    const platform = platformOf(ctx.Provider);
+    const markupOpts = { unresolvedBehavior: 'match-nothing' as const, ...(platform ? { platform } : {}) };
     const withKey = cloneUser(seeded);
     const keyFilter = (ctx.Provider.RowLevelSecurityFilters ?? []).find(f => {
         if (!f.FilterText || f.FilterText.trim() === '') {
             return false;
         }
-        const term = f.MarkupFilterText(withKey, { unresolvedBehavior: 'match-nothing' });
+        const term = f.MarkupFilterText(withKey, markupOpts);
         return term.trim() !== '' && !roleClause.includes(term);
     });
     if (!keyFilter) {
@@ -147,7 +154,7 @@ export async function CheckKf1KeyFilterIsolation(ctx: IntegrationCheckContext): 
     Assert(effWith !== effWithout,
         `KEY FILTER DROPPED: two principals differing ONLY in APIKeyRowFilters produced IDENTICAL effective clauses ('${effWith}') — the key layer is silently absent`);
 
-    const keyTerm = keyFilter.MarkupFilterText(withKey, { unresolvedBehavior: 'match-nothing' });
+    const keyTerm = keyFilter.MarkupFilterText(withKey, markupOpts);
     Assert(effWith.includes(keyTerm), `bound principal's clause must contain the key term '${keyTerm}', got: '${effWith}'`);
     Assert(!effWithout.includes(keyTerm), `unbound principal's clause must NOT contain the key term, got: '${effWithout}'`);
     Assert(effWith.includes(roleClause), `bound principal's clause must still contain the role term '${roleClause}', got: '${effWith}'`);
@@ -200,7 +207,8 @@ export async function CheckKf2ExemptionIndependence(ctx: IntegrationCheckContext
     Assert(effective.trim() !== '',
         `FAIL-OPEN (§5.5): role-exempt principal with a key binding on '${entity.Name}' got an EMPTY effective clause — ` +
         `the key filter is silently absent for exactly the principals it exists to constrain`);
-    const keyTerm = filter.MarkupFilterText(bound, { unresolvedBehavior: 'match-nothing' });
+    const platform = platformOf(ctx.Provider);
+    const keyTerm = filter.MarkupFilterText(bound, { unresolvedBehavior: 'match-nothing', ...(platform ? { platform } : {}) });
     Assert(effective.includes(keyTerm), `effective clause must contain the key term '${keyTerm}', got: '${effective}'`);
 }
 

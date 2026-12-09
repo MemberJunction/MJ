@@ -36,7 +36,8 @@ export class MJActionFormComponent extends BaseFormComponent {
             { sectionKey: 'mJRecordProcesses', sectionName: 'Record Processes', isExpanded: false },
             { sectionKey: 'mJAISkillActions', sectionName: 'AI Skill Actions', isExpanded: false },
             { sectionKey: 'mJTasks', sectionName: 'Tasks', isExpanded: false },
-            { sectionKey: 'mJActionsCompensationActionID', sectionName: 'Actions (Compensation Action ID)', isExpanded: false }
+            { sectionKey: 'mJActionsCompensationActionID', sectionName: 'Actions (Compensation Action ID)', isExpanded: false },
+            { sectionKey: 'mJGraphMetricTriggers', sectionName: 'Graph Metric Triggers', isExpanded: false }
         ]);
     }
 }

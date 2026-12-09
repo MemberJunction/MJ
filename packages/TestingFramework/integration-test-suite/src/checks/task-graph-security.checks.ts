@@ -266,7 +266,7 @@ function providerFactory(ctx: IntegrationCheckContext): ProviderFactory {
         CreateProvider: async (): Promise<IMetadataProvider> => {
             const config = new SQLServerProviderConfigData(pool, ctx.Schema ?? '__mj', 0, undefined, undefined, false);
             const provider = new SQLServerDataProvider();
-            await provider.Config(config);
+            await provider.Config(config, ctx.Provider);
             return provider;
         },
     };

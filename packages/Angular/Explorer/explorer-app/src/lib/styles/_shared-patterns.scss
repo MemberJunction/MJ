@@ -258,14 +258,14 @@
 .action-btn.danger,
 .control-btn.danger {
   background: var(--mj-status-error);
-  color: var(--mj-brand-on-primary);
+  color: var(--mj-status-on-error);
   border-color: var(--mj-status-error);
 }
 
 .action-btn.danger:hover:not(:disabled),
 .control-btn.danger:hover:not(:disabled) {
-  background: var(--mj-color-error-600);
-  border-color: var(--mj-color-error-600);
+  background: var(--mj-status-error-hover);
+  border-color: var(--mj-status-error-hover);
 }
 
 /* Small button variant */

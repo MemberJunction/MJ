@@ -7,7 +7,7 @@ import { ResolveDeepLinkParam } from './chat-deeplink-params.js';
 import { ResolveChatSearchRoute } from './chat-search-routing.js';
 import { BuildExportArtifactLink } from './chat-export-artifact-link.js';
 import { ResolveComposeEmailDraft, BuildComposeEmailFallbackNotice } from './compose-email-fallback.js';
-import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget } from '@memberjunction/ng-conversations';
+import { ConversationChatAreaComponent, ConversationListComponent, ConversationStreamingService, ActiveTasksService, UICommandHandlerService, ConversationBridgeService, ConversationAgentService, HomeConversationService, SearchResult, ActionableCommandRequest, ExportArtifactLinkTarget } from '@memberjunction/ng-conversations';
 import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { PendingAttachment } from '@memberjunction/ng-composer';
 import { MentionAutocompleteService } from '@memberjunction/ng-conversations';
@@ -530,7 +530,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     private activeTasksService: ActiveTasksService,
     private uiCommandHandler: UICommandHandlerService,
     private bridge: ConversationBridgeService,
-    private agentService: ConversationAgentService
+    private agentService: ConversationAgentService,
+    private homeConversationService?: HomeConversationService
   ) {
     super();
   }
@@ -539,6 +540,9 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
     super.ngOnInit();
     const md = this.ProviderToUse;
     this.CurrentUser = md.CurrentUser;
+    if (this.CurrentUser) {
+      void this.homeConversationService?.LoadUserHomeConversations(this.CurrentUser);
+    }
 
     // Check initial mobile state and set default collapsed
     this.checkMobileView();
@@ -1430,13 +1434,28 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
   }
 
   /**
-   * Opens the user's most recent active conversation already pinned to this personal agent
-   * instance, or creates a new conversation pinned to it when none exists yet.
+   * Opens (or lazily creates on the server) the user's durable home conversation for this
+   * agent via `ResolveOrCreateHomeConversation` (Master Plan §6.2 & §6.5), replacing the
+   * legacy client-side guess.
    */
   async OnStartChatWithAgent(agent: MJAIAgentEntityExtended): Promise<void> {
     if (!this.CurrentUser || !this.EnvironmentId) {
       return;
     }
+
+    if (this.homeConversationService) {
+      const resolved = await this.homeConversationService.ResolveOrCreateHomeConversation(
+        agent.ID,
+        this.EnvironmentId
+      );
+      if (resolved.Success && resolved.ConversationID) {
+        await this.engine.EnsureConversationLoaded(resolved.ConversationID, this.CurrentUser);
+        await this.OnConversationSelected(resolved.ConversationID);
+        return;
+      }
+    }
+
+    // Fallback when running without GraphQLDataProvider (e.g., offline unit harness)
     const existing = this.engine.Conversations
       .filter(
         (c) =>

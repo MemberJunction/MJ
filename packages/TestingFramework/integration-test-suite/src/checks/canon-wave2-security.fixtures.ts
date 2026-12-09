@@ -7,7 +7,7 @@
  *     `MJEntityEntity.EnableFieldLevelSecurity` and `MJEntityFieldPermissionEntity`, with complete
  *     teardown on both SQL Server and PostgreSQL.
  */
-import { CompositeKey, EntityInfo, FlushPendingVisibilityAuditWrites, IMetadataProvider, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { CompositeKey, FlushPendingVisibilityAuditWrites, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import {
     MJEntityFieldPermissionEntity,
     MJEntityPermissionEntity,
@@ -17,7 +17,7 @@ import {
     MJUserEntity,
     MJUserRoleEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString } from '@memberjunction/global';
 import { Assert } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext } from '@memberjunction/testing-integration';
 
@@ -278,7 +278,6 @@ export async function EnableTemporaryFieldDenials(
         readonly UpdateAccess: MJEntityFieldPermissionEntity['UpdateAccess'];
         readonly CreateAccess: MJEntityFieldPermissionEntity['CreateAccess'];
     }> = [];
-    let restorePgFlsMirror: (() => void) | null = null;
 
     cleanups.push(async () => {
         // Finding 345: run EVERY teardown restore/delete step even if an earlier step fails,
@@ -342,18 +341,8 @@ export async function EnableTemporaryFieldDenials(
                 );
             }
         }
-        if (restorePgFlsMirror) {
-            restorePgFlsMirror();
-            restorePgFlsMirror = null;
-        }
         try {
             await ctx.Provider.Refresh();
-            if (!wasAlreadyEnabled) {
-                const postCleanup = ctx.Provider.EntityByName(options.EntityName);
-                if (postCleanup && postCleanup.EnableFieldLevelSecurity) {
-                    postCleanup.EnableFieldLevelSecurity = false;
-                }
-            }
         } catch (err: unknown) {
             teardownErrors.push(
                 `Failed refreshing provider after FLS cleanup: ${err instanceof Error ? err.message : String(err)}`,
@@ -438,58 +427,8 @@ export async function EnableTemporaryFieldDenials(
 
     await ctx.Provider.Refresh();
     const postRefresh = ctx.Provider.EntityByName(options.EntityName);
-    if (postRefresh && !postRefresh.EnableFieldLevelSecurity) {
-        // Finding 310 (tracked with sponsor — do NOT edit migrations/views here):
-        // Pre-existing PG view gap in V202611091235__v6.3.x__Store_Entity_Programmatic_Names.pg.sql:182
-        // recreated __mj."vwEntities" with an explicit column list that omitted EnableFieldLevelSecurity,
-        // so Refresh() loads real EntityFieldPermission rows from PG but leaves EnableFieldLevelSecurity=false.
-        // Mirror the already-updated Entity.EnableFieldLevelSecurity = TRUE DB flag on the loaded EntityInfo,
-        // AND keep the mirror active across any debounced background RefreshAfterMetadataMemberChange()
-        // triggered by the EntityFieldPermission saves above so a mid-test metadata reload cannot wipe it out.
-        postRefresh.EnableFieldLevelSecurity = true;
-        const provider = ctx.Provider;
-        const origEntityByName = provider.EntityByName;
-        const origEntityByID = provider.EntityByID;
-        const origRefresh = provider.Refresh;
-        const hadOwnByName = Object.prototype.hasOwnProperty.call(provider, 'EntityByName');
-        const hadOwnByID = Object.prototype.hasOwnProperty.call(provider, 'EntityByID');
-        const hadOwnRefresh = Object.prototype.hasOwnProperty.call(provider, 'Refresh');
-        const targetNameLower = options.EntityName.trim().toLowerCase();
-        const mirrorIfMatch = (ent: EntityInfo | undefined): EntityInfo | undefined => {
-            if (
-                ent &&
-                (UUIDsEqual(ent.ID, entityId) || ent.Name.trim().toLowerCase() === targetNameLower) &&
-                !ent.EnableFieldLevelSecurity
-            ) {
-                ent.EnableFieldLevelSecurity = true;
-            }
-            return ent;
-        };
-        provider.EntityByName = (name: string): EntityInfo | undefined =>
-            mirrorIfMatch(origEntityByName.call(provider, name));
-        provider.EntityByID = (id: string): EntityInfo | undefined =>
-            mirrorIfMatch(origEntityByID.call(provider, id));
-        provider.Refresh = async (providerToUse?: IMetadataProvider): Promise<boolean> => {
-            const result = await origRefresh.call(provider, providerToUse);
-            mirrorIfMatch(origEntityByName.call(provider, options.EntityName));
-            return result;
-        };
-        restorePgFlsMirror = () => {
-            if (hadOwnByName) {
-                provider.EntityByName = origEntityByName;
-            } else {
-                delete (provider as Partial<IMetadataProvider>).EntityByName;
-            }
-            if (hadOwnByID) {
-                provider.EntityByID = origEntityByID;
-            } else {
-                delete (provider as Partial<IMetadataProvider>).EntityByID;
-            }
-            if (hadOwnRefresh) {
-                provider.Refresh = origRefresh;
-            } else {
-                delete (provider as Partial<IMetadataProvider>).Refresh;
-            }
-        };
-    }
+    Assert(
+        postRefresh != null && postRefresh.EnableFieldLevelSecurity === true,
+        `Expected EntityInfo.EnableFieldLevelSecurity === true for '${options.EntityName}' after provider.Refresh()`,
+    );
 }

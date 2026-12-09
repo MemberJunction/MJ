@@ -79,6 +79,12 @@ vi.mock('@memberjunction/ai-agents', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/ai-agents')>();
     return {
         ...actual,
+        ResolveOrCreateHomeConversation: vi.fn(async (input: { userId: string; agentId: string }) => ({
+            conversationId: `HOME-${input.userId}-${input.agentId}`,
+            conversation: { ID: `HOME-${input.userId}-${input.agentId}` },
+            created: false,
+            policyUpdated: false,
+        })),
         AgentRunner: class MockAgentRunner {
             public RunAgentInConversation = agentRunInConvMock;
             public RunAgent = agentRunMock;
@@ -232,18 +238,16 @@ describe('UserRoutineDispatcherDriver — Active Policy Gating, Coalescing Recov
             GetSystemUser: () => SYSTEM,
         };
         driver = new UserRoutineDispatcherDriver();
-        agentRunInConvMock.mockResolvedValue({
-            agentResult: {
-                success: true,
-                agentRun: { ID: 'ARUN-1', Message: 'Done' },
-                payload: { ok: true },
-            },
-        });
         agentRunMock.mockResolvedValue({
             success: true,
             agentRun: { ID: 'ARUN-1', Message: 'Done' },
             payload: { ok: true },
         });
+        agentRunInConvMock.mockImplementation(async (params: unknown, opts: { conversationId?: string }) => ({
+            agentResult: await agentRunMock(params),
+            conversationId: opts?.conversationId ?? 'HOME-CONV',
+            userMessageDetailId: 'DETAIL-1',
+        }));
     });
 
     afterEach(() => {

@@ -185,7 +185,7 @@ describe('MJAIAgentRequestEntityServer — who answered', () => {
         r.RequestForUserID = ME;
         // Only the dispatcher creates a workflow request, so a create here is an agent's request.
         r.OriginatingTaskID = opts.saved ? 'task-1' : null;
-        r.Status = 'Approved';
+        r.Status = opts.saved ? 'Approved' : 'Responded';
         if (opts.saved) r.SetFieldState('Status', { Dirty: true, OldValue: 'Requested' });
         r.ResponseByUserID = THEM;
         r.ContextCurrentUser = opts.user;
@@ -319,5 +319,11 @@ describe('MJAIAgentRequestEntityServer — workflow requests', () => {
         const answering = workflowRequest({ saved: true, stored: 'Requested', next: 'Approved' });
         answering.SetFieldState('ResponseData', { Dirty: true, OldValue: null });
         expect(refusedFields(answering)).toEqual([]);
+    });
+});
+
+describe('MJAIAgentRequestEntityServer — transaction groups', () => {
+    it('opts in to EnforceSyncValidateOnTransactionVariable', () => {
+        expect(makeRequest().EnforceSyncValidateOnTransactionVariable).toBe(true);
     });
 });

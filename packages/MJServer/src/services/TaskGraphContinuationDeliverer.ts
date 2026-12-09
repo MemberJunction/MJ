@@ -286,8 +286,14 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
 
             if (replyDetail && replySaved) {
                 const succeeded = result?.success !== false;
-                replyDetail.Status = succeeded ? 'Complete' : 'Error';
-                replyDetail.Message = result?.agentRun?.Message || renderedContinuationMessage;
+                if (result && (result.paused || result.agentRun?.Status === 'Paused')) {
+                    const finalState = AgentRunner.ResolveFinalDetailState(result);
+                    replyDetail.Status = finalState.Status;
+                    replyDetail.Message = finalState.Message;
+                } else {
+                    replyDetail.Status = succeeded ? 'Complete' : 'Error';
+                    replyDetail.Message = result?.agentRun?.Message || renderedContinuationMessage;
+                }
                 if (result?.responseForm) {
                     replyDetail.ResponseForm = JSON.stringify(result.responseForm);
                 }

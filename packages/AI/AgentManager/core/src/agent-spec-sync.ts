@@ -17,6 +17,7 @@ import {
     AgentActionSpec,
     AgentStep,
     AgentStepPath,
+    SubAgentOutputMapping,
     SubAgentSpec
 } from '@memberjunction/ai-core-plus';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
@@ -745,7 +746,7 @@ export class AgentSpecSync {
             },
             AgentRelationshipID: relationship.ID,
             SubAgentInputMapping: this.parseJsonField<Record<string, string>>(relationship.SubAgentInputMapping),
-            SubAgentOutputMapping: this.parseJsonField<Record<string, string>>(relationship.SubAgentOutputMapping),
+            SubAgentOutputMapping: this.parseJsonField<SubAgentOutputMapping>(relationship.SubAgentOutputMapping),
             SubAgentContextPaths: this.parseJsonField<Record<string, string>>(relationship.SubAgentContextPaths),
             ChatHandlingOption: relationship.ChatHandlingOption || undefined,
             ConfigurationPresetID: relationship.ConfigurationPresetID || undefined

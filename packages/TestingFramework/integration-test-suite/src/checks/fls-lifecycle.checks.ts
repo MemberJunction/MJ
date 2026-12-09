@@ -39,7 +39,7 @@ import {
 import { MJEntityEntity, MJEntityFieldPermissionEntity, MJUserRoleEntity } from '@memberjunction/core-entities';
 import { ordinalCompare } from '@memberjunction/global';
 import {
-    Q, SchemaOf, FlsEntity, FieldOf, RestrictableFields, RolesWithRead, SkipIfUnusable, LoadEfpRow
+    Q, IsPostgres, QuoteIdent, QuoteTable, LowerUuidExpr, SchemaOf, FlsEntity, FieldOf, RestrictableFields, RolesWithRead, SkipIfUnusable, LoadEfpRow
 } from './fls-enforcement.checks';
 
 // Captured in Setup so Teardown can restore role membership even after a mid-check failure.
@@ -60,12 +60,23 @@ let captured: CapturedRoles | null = null;
 
 /** Direct-SQL reset: no permission rows, flag off, metadata refreshed. The known-clean baseline. */
 async function resetFls(ctx: IntegrationCheckContext): Promise<void> {
+    const pg = IsPostgres(ctx);
     const schema = SchemaOf(ctx);
     const entity = FlsEntity(ctx);
-    await Q(ctx,
-        `DELETE p FROM [${schema}].EntityFieldPermission p ` +
-        `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`);
-    await Q(ctx, `UPDATE [${schema}].Entity SET EnableFieldLevelSecurity = 0 WHERE ID = '${entity.ID}'`);
+    await Q(
+        ctx,
+        pg
+            ? `DELETE FROM "${schema}"."EntityFieldPermission" p USING "${schema}"."EntityField" f ` +
+              `WHERE f."ID" = p."EntityFieldID" AND f."EntityID" = '${entity.ID}'`
+            : `DELETE p FROM [${schema}].EntityFieldPermission p ` +
+              `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`,
+    );
+    await Q(
+        ctx,
+        pg
+            ? `UPDATE "${schema}"."Entity" SET "EnableFieldLevelSecurity" = FALSE WHERE "ID" = '${entity.ID}'`
+            : `UPDATE [${schema}].Entity SET EnableFieldLevelSecurity = 0 WHERE ID = '${entity.ID}'`,
+    );
     await ctx.Provider.Refresh();
 }
 
@@ -104,9 +115,10 @@ async function efpRowsForRoles(
 ): Promise<Array<{ ID: string; RoleID: string }>> {
     const fieldId = FieldOf(FlsEntity(ctx), fieldName).ID;
     const list = roleIds.map(r => `'${r.toLowerCase()}'`).join(',');
+    const c = (name: string): string => QuoteIdent(ctx, name);
     return Q<{ ID: string; RoleID: string }>(ctx,
-        `SELECT ID, RoleID FROM [${SchemaOf(ctx)}].EntityFieldPermission ` +
-        `WHERE EntityFieldID = '${fieldId}' AND LOWER(CONVERT(NVARCHAR(36), RoleID)) IN (${list}) ORDER BY RoleID`);
+        `SELECT ${c('ID')}, ${c('RoleID')} FROM ${QuoteTable(ctx, 'EntityFieldPermission')} ` +
+        `WHERE ${c('EntityFieldID')} = '${fieldId}' AND ${LowerUuidExpr(ctx, c('RoleID'))} IN (${list}) ORDER BY ${c('RoleID')}`);
 }
 
 /** Refresh the user cache from the live DB (role membership changed under it). */
@@ -119,9 +131,10 @@ async function refreshUsers(ctx: IntegrationCheckContext): Promise<void> {
 
 /** Load the UserRole row joining (user, role) through the entity path. */
 async function loadUserRole(ctx: IntegrationCheckContext, userId: string, roleId: string): Promise<MJUserRoleEntity> {
+    const c = (name: string): string => QuoteIdent(ctx, name);
     const rows = await Q<{ ID: string }>(ctx,
-        `SELECT ID FROM [${SchemaOf(ctx)}].UserRole ` +
-        `WHERE UserID = '${userId}' AND LOWER(CONVERT(NVARCHAR(36), RoleID)) = '${roleId.toLowerCase()}'`);
+        `SELECT ${c('ID')} FROM ${QuoteTable(ctx, 'UserRole')} ` +
+        `WHERE ${c('UserID')} = '${userId}' AND ${LowerUuidExpr(ctx, c('RoleID'))} = '${roleId.toLowerCase()}'`);
     Assert(rows.length === 1, `expected one UserRole row for user ${userId} / role ${roleId}, got ${rows.length}`);
     const ur = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
     Assert(await ur.Load(rows[0].ID), `failed to load UserRole ${rows[0].ID}`);
@@ -148,9 +161,17 @@ async function loadUserRole(ctx: IntegrationCheckContext, userId: string, roleId
 async function restoreUserRole(
     ctx: IntegrationCheckContext, userId: string, roleId: string, userRoleId: string
 ): Promise<void> {
-    await Q(ctx,
-        `IF NOT EXISTS (SELECT 1 FROM [${SchemaOf(ctx)}].UserRole WHERE UserID='${userId}' AND RoleID='${roleId}') ` +
-        `INSERT INTO [${SchemaOf(ctx)}].UserRole (ID, UserID, RoleID) VALUES ('${userRoleId}', '${userId}', '${roleId}')`);
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
+    await Q(
+        ctx,
+        pg
+            ? `INSERT INTO "${schema}"."UserRole" ("ID", "UserID", "RoleID") ` +
+              `SELECT '${userRoleId}', '${userId}', '${roleId}' ` +
+              `WHERE NOT EXISTS (SELECT 1 FROM "${schema}"."UserRole" WHERE "UserID"='${userId}' AND "RoleID"='${roleId}')`
+            : `IF NOT EXISTS (SELECT 1 FROM [${schema}].UserRole WHERE UserID='${userId}' AND RoleID='${roleId}') ` +
+              `INSERT INTO [${schema}].UserRole (ID, UserID, RoleID) VALUES ('${userRoleId}', '${userId}', '${roleId}')`,
+    );
     await refreshUsers(ctx);
     await ctx.Provider.Refresh();
 }
@@ -229,24 +250,39 @@ export async function CheckLc1FlagFlipIsAtomic(ctx: IntegrationCheckContext): Pr
     const entity = FlsEntity(ctx);
     const fields = RestrictableFields(entity);
     const midField = fields[Math.floor(fields.length / 2)];
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
     const constraint = `CK_IT_FLS_LC1_${Date.now()}`;
-    await Q(ctx,
-        `ALTER TABLE [${SchemaOf(ctx)}].EntityFieldPermission WITH NOCHECK ` +
-        `ADD CONSTRAINT [${constraint}] CHECK (EntityFieldID <> '${midField.ID}')`);
+    await Q(
+        ctx,
+        pg
+            ? `ALTER TABLE "${schema}"."EntityFieldPermission" ADD CONSTRAINT "${constraint}" CHECK ("EntityFieldID" <> '${midField.ID}') NOT VALID`
+            : `ALTER TABLE [${schema}].EntityFieldPermission WITH NOCHECK ADD CONSTRAINT [${constraint}] CHECK (EntityFieldID <> '${midField.ID}')`,
+    );
     try {
         const [ok, msg] = await setFlag(ctx, true);
         Assert(!ok, `the enable must FAIL on the planted constraint (got success; poison on ${midField.Name})`);
         Assert(msg.length > 0, 'the failed save must carry an error message');
 
         const flag = await Q<{ f: boolean }>(ctx,
-            `SELECT EnableFieldLevelSecurity AS f FROM [${SchemaOf(ctx)}].Entity WHERE ID = '${entity.ID}'`);
+            `SELECT ${QuoteIdent(ctx, 'EnableFieldLevelSecurity')} AS f FROM ${QuoteTable(ctx, 'Entity')} WHERE ${QuoteIdent(ctx, 'ID')} = '${entity.ID}'`);
         AssertEqual(flag[0].f, false, 'the flag must roll back to 0 with the snapshot');
-        const rows = await Q<{ n: number }>(ctx,
-            `SELECT COUNT(*) AS n FROM [${SchemaOf(ctx)}].EntityFieldPermission p ` +
-            `JOIN [${SchemaOf(ctx)}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`);
-        AssertEqual(rows[0].n, 0, 'no snapshot row may remain — a partial snapshot means the transaction tore');
+        const rows = await Q<{ n: number }>(
+            ctx,
+            pg
+                ? `SELECT COUNT(*)::int AS n FROM "${schema}"."EntityFieldPermission" p ` +
+                  `JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" WHERE f."EntityID" = '${entity.ID}'`
+                : `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission p ` +
+                  `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`,
+        );
+        AssertEqual(Number(rows[0].n), 0, 'no snapshot row may remain — a partial snapshot means the transaction tore');
     } finally {
-        await Q(ctx, `ALTER TABLE [${SchemaOf(ctx)}].EntityFieldPermission DROP CONSTRAINT [${constraint}]`).catch(() => undefined);
+        await Q(
+            ctx,
+            pg
+                ? `ALTER TABLE "${schema}"."EntityFieldPermission" DROP CONSTRAINT IF EXISTS "${constraint}"`
+                : `ALTER TABLE [${schema}].EntityFieldPermission DROP CONSTRAINT [${constraint}]`,
+        ).catch(() => undefined);
         await resetFls(ctx);
     }
 }
@@ -262,9 +298,16 @@ export async function CheckLc2ReconciliationIdempotent(ctx: IntegrationCheckCont
     await enableFresh(ctx);
     const entity = FlsEntity(ctx);
     const expected = RestrictableFields(entity).length * RolesWithRead(entity).length;
-    const count = async () => (await Q<{ n: number }>(ctx,
-        `SELECT COUNT(*) AS n FROM [${SchemaOf(ctx)}].EntityFieldPermission p ` +
-        `JOIN [${SchemaOf(ctx)}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`))[0].n;
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
+    const count = async () => Number((await Q<{ n: number }>(
+        ctx,
+        pg
+            ? `SELECT COUNT(*)::int AS n FROM "${schema}"."EntityFieldPermission" p ` +
+              `JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" WHERE f."EntityID" = '${entity.ID}'`
+            : `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission p ` +
+              `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`,
+    ))[0].n);
     AssertEqual(await count(), expected, 'the fresh snapshot must cover (restrictable fields × read-holding roles)');
 
     const [okAgain, msgAgain] = await setFlag(ctx, true); // not dirty → no reconcile
@@ -301,19 +344,31 @@ export async function CheckLc3DisableKeepsRowsReEnableKeepsTightening(ctx: Integ
     const [okOff, msgOff] = await setFlag(ctx, false);
     Assert(okOff, `disable must save: ${msgOff}`);
     await ctx.Provider.Refresh();
-    const rowsOff = await Q<{ n: number }>(ctx,
-        `SELECT COUNT(*) AS n FROM [${SchemaOf(ctx)}].EntityFieldPermission p ` +
-        `JOIN [${SchemaOf(ctx)}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`);
-    AssertEqual(rowsOff[0].n, expected, 'disable must KEEP every row (2.5)');
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
+    const rowsOff = await Q<{ n: number }>(
+        ctx,
+        pg
+            ? `SELECT COUNT(*)::int AS n FROM "${schema}"."EntityFieldPermission" p ` +
+              `JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" WHERE f."EntityID" = '${entity.ID}'`
+            : `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission p ` +
+              `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`,
+    );
+    AssertEqual(Number(rowsOff[0].n), expected, 'disable must KEEP every row (2.5)');
     AssertEqual(FlsEntity(ctx).GetDeniedReadFields(fx.Reader!).size, 0, 'with the flag off, enforcement must stop');
 
     const [okOn, msgOn] = await setFlag(ctx, true);
     Assert(okOn, `re-enable must save: ${msgOn}`);
     await ctx.Provider.Refresh();
-    const rowsOn = await Q<{ n: number }>(ctx,
-        `SELECT COUNT(*) AS n FROM [${SchemaOf(ctx)}].EntityFieldPermission p ` +
-        `JOIN [${SchemaOf(ctx)}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`);
-    AssertEqual(rowsOn[0].n, expected, 're-enable must add NOTHING (2.6 — no clobber)');
+    const rowsOn = await Q<{ n: number }>(
+        ctx,
+        pg
+            ? `SELECT COUNT(*)::int AS n FROM "${schema}"."EntityFieldPermission" p ` +
+              `JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" WHERE f."EntityID" = '${entity.ID}'`
+            : `SELECT COUNT(*) AS n FROM [${schema}].EntityFieldPermission p ` +
+              `JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID WHERE f.EntityID = '${entity.ID}'`,
+    );
+    AssertEqual(Number(rowsOn[0].n), expected, 're-enable must add NOTHING (2.6 — no clobber)');
     Assert(FlsEntity(ctx).GetDeniedReadFields(fx.Reader!).has('email'), 'the tightening must SURVIVE the disable/re-enable cycle');
 }
 
@@ -406,10 +461,18 @@ export async function CheckLc6_DenyOnSystemRoleRefused(ctx: IntegrationCheckCont
 
 /** Lower-cased IDs of the roles holding at least one Allow permission row on the entity's fields. */
 async function rolesHoldingAllow(ctx: IntegrationCheckContext, entityId: string): Promise<Set<string>> {
-    const rows = await Q<{ RoleID: string }>(ctx,
-        `SELECT DISTINCT LOWER(CONVERT(NVARCHAR(36), p.RoleID)) AS RoleID ` +
-        `FROM [${SchemaOf(ctx)}].EntityFieldPermission p JOIN [${SchemaOf(ctx)}].EntityField f ON f.ID = p.EntityFieldID ` +
-        `WHERE f.EntityID = '${entityId}' AND (p.ReadAccess='Allow' OR p.UpdateAccess='Allow' OR p.CreateAccess='Allow')`);
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
+    const rows = await Q<{ RoleID: string }>(
+        ctx,
+        pg
+            ? `SELECT DISTINCT LOWER(p."RoleID"::text) AS "RoleID" ` +
+              `FROM "${schema}"."EntityFieldPermission" p JOIN "${schema}"."EntityField" f ON f."ID" = p."EntityFieldID" ` +
+              `WHERE f."EntityID" = '${entityId}' AND (p."ReadAccess"='Allow' OR p."UpdateAccess"='Allow' OR p."CreateAccess"='Allow')`
+            : `SELECT DISTINCT LOWER(CONVERT(NVARCHAR(36), p.RoleID)) AS RoleID ` +
+              `FROM [${schema}].EntityFieldPermission p JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
+              `WHERE f.EntityID = '${entityId}' AND (p.ReadAccess='Allow' OR p.UpdateAccess='Allow' OR p.CreateAccess='Allow')`,
+    );
     return new Set(rows.map(r => r.RoleID));
 }
 
@@ -452,10 +515,18 @@ export async function CheckLc7SystemRoleRemovalGuard(ctx: IntegrationCheckContex
 
     // 2) narrow every OTHER role to No Access by direct SQL, so `keeper` carries the only Allows.
     const others = roles.filter(r => r !== keeper).map(r => `'${r.toLowerCase()}'`).join(',');
-    await Q(ctx,
-        `UPDATE p SET p.ReadAccess='No Access', p.UpdateAccess='No Access', p.CreateAccess='No Access' ` +
-        `FROM [${SchemaOf(ctx)}].EntityFieldPermission p JOIN [${SchemaOf(ctx)}].EntityField f ON f.ID = p.EntityFieldID ` +
-        `WHERE f.EntityID = '${entity.ID}' AND LOWER(CONVERT(NVARCHAR(36), p.RoleID)) IN (${others})`);
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
+    await Q(
+        ctx,
+        pg
+            ? `UPDATE "${schema}"."EntityFieldPermission" p SET "ReadAccess"='No Access', "UpdateAccess"='No Access', "CreateAccess"='No Access' ` +
+              `FROM "${schema}"."EntityField" f WHERE f."ID" = p."EntityFieldID" ` +
+              `AND f."EntityID" = '${entity.ID}' AND LOWER(p."RoleID"::text) IN (${others})`
+            : `UPDATE p SET p.ReadAccess='No Access', p.UpdateAccess='No Access', p.CreateAccess='No Access' ` +
+              `FROM [${schema}].EntityFieldPermission p JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
+              `WHERE f.EntityID = '${entity.ID}' AND LOWER(CONVERT(NVARCHAR(36), p.RoleID)) IN (${others})`,
+    );
     await ctx.Provider.Refresh();
     const lastCarrier = await loadUserRole(ctx, sysUser.ID, keeper!);
     const okLast = await lastCarrier.Delete();
@@ -505,11 +576,19 @@ export async function CheckLc9StartupSweepCatchesDirectSql(ctx: IntegrationCheck
 
     const sysUser = systemUser();
     const entity = FlsEntity(ctx);
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
     const sysList = sysUser.UserRoles.map(r => `'${r.RoleID.toLowerCase()}'`).join(',');
-    await Q(ctx,
-        `UPDATE p SET p.ReadAccess='No Access', p.UpdateAccess='No Access', p.CreateAccess='No Access' ` +
-        `FROM [${SchemaOf(ctx)}].EntityFieldPermission p JOIN [${SchemaOf(ctx)}].EntityField f ON f.ID = p.EntityFieldID ` +
-        `WHERE f.EntityID = '${entity.ID}' AND f.Name = 'LastName' AND LOWER(CONVERT(NVARCHAR(36), p.RoleID)) IN (${sysList})`);
+    await Q(
+        ctx,
+        pg
+            ? `UPDATE "${schema}"."EntityFieldPermission" p SET "ReadAccess"='No Access', "UpdateAccess"='No Access', "CreateAccess"='No Access' ` +
+              `FROM "${schema}"."EntityField" f WHERE f."ID" = p."EntityFieldID" ` +
+              `AND f."EntityID" = '${entity.ID}' AND f."Name" = 'LastName' AND LOWER(p."RoleID"::text) IN (${sysList})`
+            : `UPDATE p SET p.ReadAccess='No Access', p.UpdateAccess='No Access', p.CreateAccess='No Access' ` +
+              `FROM [${schema}].EntityFieldPermission p JOIN [${schema}].EntityField f ON f.ID = p.EntityFieldID ` +
+              `WHERE f.EntityID = '${entity.ID}' AND f.Name = 'LastName' AND LOWER(CONVERT(NVARCHAR(36), p.RoleID)) IN (${sysList})`,
+    );
     await ctx.Provider.Refresh();
 
     const dirty = FindSystemUserFieldAccessViolations(provider);
