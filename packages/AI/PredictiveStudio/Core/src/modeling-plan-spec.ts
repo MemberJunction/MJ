@@ -152,11 +152,28 @@ export interface UnitProposal {
   GroupKey?: string | null;
   /** Conditions the unit's rows must meet; default none. */
   Filter?: RowFilter[];
-  /** The task; default from the problem type and the development rows' labels. */
+  /** The task; default from the problem type and the development rows' labels. A malformed one is derived again from the rows. */
   TaskType?: TaskType;
+  /**
+   * A yes/no outcome's adverse (bad) class, as the development rows hold it (`"1"` for a bit column that is 1 when the
+   * bad thing happened). It decides a binary task's adverse class when the label's name does not; a number is read as
+   * its text. With a {@link LabelTest} the labels are `"1"` (the test holds) and `"0"`; the default adverse class is `"1"`.
+   */
+  AdverseClass?: string | number;
+  /**
+   * A yes/no outcome read from {@link LabelColumn}: `is-set` (the column holds a value — "whether the order was
+   * reversed" from a `ReversedOn` date) or `equals` (the column holds one of `Values` — "whether the order was voided"
+   * from `Status = 'Voided'`). Absent = the column's own values are the classes.
+   */
+  LabelTest?: UnitLabelTest;
   /** The decision the prediction informs; default a monthly analyst review. */
   DecisionSpec?: DecisionSpec;
 }
+
+/** A yes/no label test on the label column (the Goal Analyst's form of `column-is-set` / `column-equals`). */
+export type UnitLabelTest =
+  | { readonly Kind: 'is-set' }
+  | { readonly Kind: 'equals'; readonly Values: readonly (string | number | boolean)[] };
 
 /** The allowed kinds for candidate features proposed by the Data Scout. */
 export type CandidateFeatureKind = 'numeric' | 'categorical' | 'embedding' | 'llm-derived' | 'decision-derived';
