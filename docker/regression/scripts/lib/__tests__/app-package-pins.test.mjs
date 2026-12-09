@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'node:module';
 
-const { AppPackagePins } = createRequire(import.meta.url)('../app-package-pins.cjs');
+const { AppPackagePins, SiblingPins } = createRequire(import.meta.url)('../app-package-pins.cjs');
 
 describe('AppPackagePins', () => {
     it('pins each app package that the install added to the version of its range', () => {
@@ -32,5 +32,29 @@ describe('AppPackagePins', () => {
             After: { lodash: '^4.17.21', '@memberjunction/core': '^6.3.0', '@acme/linked': 'workspace:*', '@acme/listed': 'catalog:' },
         };
         expect(AppPackagePins([file])).toEqual({});
+    });
+});
+
+describe('SiblingPins', () => {
+    it('pins the packages of the same release that a pinned package needs', () => {
+        const registry = {
+            '@mj-biz-apps/common-server@5.67.0': {
+                '@mj-biz-apps/common-activity-sync': '^5.67.0',
+                '@mj-biz-apps/common-entities': '^5.67.0',
+                '@memberjunction/core': '^6.2.1',
+                lodash: '^4.17.21',
+            },
+            '@mj-biz-apps/common-activity-sync@5.67.0': { '@mj-biz-apps/common-core-entities-server': '^5.67.0' },
+            '@mj-biz-apps/common-core-entities-server@5.67.0': {},
+            '@mj-biz-apps/common-entities@5.67.0': {},
+            '@mj-biz-apps/tasks-server@2.1.0': { '@mj-biz-apps/common-actions': '^5.60.0', '@mj-biz-apps/tasks-entities': '^2.1.0' },
+            '@mj-biz-apps/tasks-entities@2.1.0': {},
+        };
+        const pins = { '@mj-biz-apps/common-server': '5.67.0', '@mj-biz-apps/common-entities': '5.67.0', '@mj-biz-apps/tasks-server': '2.1.0' };
+        expect(SiblingPins(pins, (name, version) => registry[`${name}@${version}`])).toEqual({
+            '@mj-biz-apps/common-activity-sync': '5.67.0',
+            '@mj-biz-apps/common-core-entities-server': '5.67.0',
+            '@mj-biz-apps/tasks-entities': '2.1.0',
+        });
     });
 });

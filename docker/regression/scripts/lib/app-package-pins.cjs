@@ -26,4 +26,36 @@ function AppPackagePins(files) {
     return pins;
 }
 
-module.exports = { AppPackagePins };
+/** The npm scope of a package name (`@scope/name` → `@scope`), or '' for a name with no scope. */
+function scopeOf(name) {
+    return name.startsWith('@') ? name.split('/')[0] : '';
+}
+
+/**
+ * The packages of the same release that the pinned packages need, directly or through each other:
+ * a dependency in the scope of the package whose range starts at the package's own version, such
+ * as `^5.67.0` in a 5.67.0 package. The installer adds only the packages that the app manifest
+ * names, and pnpm takes the newest version in the range for the others.
+ * @param {Record<string, string>} pins package name → exact version
+ * @param {(name: string, version: string) => Record<string, string>} readDependencies
+ *   the `dependencies` of one published package version
+ * @returns {Record<string, string>} the new pins: package name → exact version
+ */
+function SiblingPins(pins, readDependencies) {
+    const found = {};
+    const queue = Object.entries(pins);
+    while (queue.length > 0) {
+        const [name, version] = queue.shift();
+        const scope = scopeOf(name);
+        if (!scope) continue;
+        for (const [dependency, spec] of Object.entries(readDependencies(name, version) ?? {})) {
+            if (dependency in pins || dependency in found || dependency.startsWith(WORKSPACE_SCOPE)) continue;
+            if (scopeOf(dependency) !== scope || VERSION_SPEC.exec(spec)?.[1] !== version) continue;
+            found[dependency] = version;
+            queue.push([dependency, version]);
+        }
+    }
+    return found;
+}
+
+module.exports = { AppPackagePins, SiblingPins };

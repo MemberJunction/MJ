@@ -41,11 +41,12 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { DependencyNames, InstallTolerant, InstalledVersion, LastErrorLine } = require('./lib/open-apps-status.cjs');
 const { ClientPackages, ClientImportProblems, MarkNoClient } = require('./lib/client-imports.cjs');
-const { AppPackagePins } = require('./lib/app-package-pins.cjs');
+const { AppPackagePins, SiblingPins } = require('./lib/app-package-pins.cjs');
 
 const LIST_PATH = process.env.OPEN_APPS_FILE || path.resolve(__dirname, '..', 'open-apps.json');
 const SECRET_PATH = '/run/secrets/github_token';
@@ -213,15 +214,25 @@ function appPackageFileDependencies() {
     return APP_PACKAGE_FILES.map((file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).dependencies ?? {} : {}));
 }
 
+/** The `dependencies` of one published package version, from the npm registry. */
+function registryDependencies(name, version) {
+    const result = spawnSync('npm', ['view', `${name}@${version}`, 'dependencies', '--json'], { encoding: 'utf8', cwd: os.tmpdir() });
+    if (result.status !== 0) throw new Error(`npm view ${name}@${version} failed: ${(result.stderr || '').trim()}`);
+    const text = result.stdout.trim();
+    return text ? JSON.parse(text) : {};
+}
+
 /**
- * Pins each app package that the installs added to the version that the installer chose, with a
- * root `pnpm.overrides` entry, and installs again. The installer writes a range such as `^5.67.0`,
- * and pnpm takes the newest version in it, which can be newer than the database step's version.
- * The pin also applies where another app package asks for the package.
+ * Pins each app package that the installs added to the version that the installer chose, and the
+ * packages of the same release that those packages need, with root `pnpm.overrides` entries, and
+ * installs again. The installer writes a range such as `^5.67.0`, and pnpm takes the newest
+ * version in it, which can be newer than the database step's version. The pin also applies where
+ * another app package asks for the package.
  */
 function pinAppPackages(dependenciesBefore, env) {
     const after = appPackageFileDependencies();
-    const pins = AppPackagePins(dependenciesBefore.map((Before, index) => ({ Before, After: after[index] })));
+    const direct = AppPackagePins(dependenciesBefore.map((Before, index) => ({ Before, After: after[index] })));
+    const pins = { ...direct, ...SiblingPins(direct, registryDependencies) };
     const names = Object.keys(pins).sort();
     if (names.length === 0) return;
     const manifest = JSON.parse(fs.readFileSync(ROOT_MANIFEST, 'utf8'));
