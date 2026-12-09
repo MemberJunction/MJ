@@ -119,6 +119,7 @@ graph TD
 | `BaseSignatureAction` | [`esignature/`](./src/custom/esignature/README.md) | Shared `SignatureEngine` setup for eSignature actions |
 | `GitHubBaseAction` | [`github/`](./src/custom/github/docs/auth-and-guardrails.md) | Shared `GitHubCredentialResolver`, repository allowlists, protected-branch guardrails, and resilient REST client |
 | `BaseMeetingProvider` / `BaseTranscriptSource` | [`meetings/`](./src/custom/meetings/README.md) | Dual-mode per-user/org credentials, occurrence pinning, mandatory org-cred participant authorization, retries, and idempotent transcript persistence |
+| `BaseUserViewAction` | [`views/`](./src/custom/views/README.md) | Shared `ContextUser` & `Provider` threading, `MJ: User Views` ownership/RLS checks, FLS collection, read-only policy ceiling, dry-run `RunView`, and Data Explorer navigation outputs |
 
 ### Generated Actions (`src/generated/action_subclasses.ts`)
 

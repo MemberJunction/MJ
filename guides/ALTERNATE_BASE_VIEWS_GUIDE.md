@@ -255,7 +255,7 @@ When a record on `MJ: Users` is saved or updated, `BaseEngine` automatically cla
 
 ### 3. Saved User Views (`DisplayState.alternateBaseView`)
 
-Saved User Views (`MJ: User Views`) can pin an alternate base view inside `DisplayState` JSON (`ViewDisplayState.alternateBaseView`). When a user opens or executes that User View (in `MJExplorer`, `RunView`, `Lists`, or `DataContext`), MJ automatically executes the view against the pinned alternate base view unless overridden by an explicit `RunViewParams.AlternateBaseView`.
+Saved User Views (`MJ: User Views`) can pin an alternate base view inside `DisplayState` JSON (`ViewDisplayState.alternateBaseView`). When a user opens or executes that User View (in `MJExplorer`, `RunView`, `Lists`, or `DataContext`), MJ automatically executes the view against the pinned alternate base view unless overridden by an explicit `RunViewParams.AlternateBaseView`. The `Create User View` and `Update User View` actions (`@memberjunction/core-actions`) also validate any pinned `DisplayState.alternateBaseView` via `EntityInfo.GetAlternateBaseView(...)` (`IsUsable`) and probe it during their mandatory dry-run `RunView` before saving.
 
 ---
 
