@@ -26,7 +26,9 @@
  */
 
 const { sql, connect } = require('./lib/db.cjs');
-const { RetryOnDeadlock } = require('./lib/sql-retry.cjs');
+
+/** The application lock that parallel runs take to add users and roles one at a time. */
+const USER_LOCK = 'regression-test-user-setup';
 
 const EMPLOYEES_ENTITY = 'MJ: Employees';
 const COMPANIES_ENTITY = 'MJ: Companies';
@@ -70,15 +72,36 @@ function emailValues(request, emails, prefix) {
     }).join(', ');
 }
 
-/** Runs steps 1-5 for one user. Each step is safe to run again. */
-async function setUpUser(pool, email) {
+/**
+ * Runs `work` in a transaction that holds the exclusive application lock USER_LOCK. The triggers
+ * on User and UserRole deadlock when parallel runs insert at the same time.
+ */
+async function withUserLock(pool, work) {
+    const transaction = new sql.Transaction(pool);
+    await transaction.begin();
+    try {
+        await transaction.request().query(`
+            DECLARE @result int;
+            EXEC @result = sp_getapplock @Resource = N'${USER_LOCK}', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 120000;
+            IF @result < 0 THROW 50000, 'Timed out waiting for the test user lock', 1;`);
+        const result = await work(transaction);
+        await transaction.commit();
+        return result;
+    } catch (err) {
+        await transaction.rollback().catch(() => undefined);
+        throw err;
+    }
+}
+
+/** Steps 1-2: makes the user if it is missing and gives it the UI and Integration roles. Returns the user ID. */
+async function upsertUserAndRoles(db, email) {
     // 1. Upsert user
-    let userId = (await pool.request()
+    let userId = (await db.request()
         .input('email', sql.NVarChar, email)
         .query('SELECT ID FROM __mj.[User] WHERE Email = @email')).recordset[0]?.ID;
 
     if (!userId) {
-        await pool.request()
+        await db.request()
             .input('name', sql.NVarChar, email)
             .input('email', sql.NVarChar, email)
             .input('firstName', sql.NVarChar, 'Computer')
@@ -86,7 +109,7 @@ async function setUpUser(pool, email) {
             .input('type', sql.NChar, 'User')
             .query(`INSERT INTO __mj.[User] (Name, Email, FirstName, LastName, Type, IsActive, LinkedRecordType)
                     VALUES (@name, @email, @firstName, @lastName, @type, 1, 'None')`);
-        userId = (await pool.request()
+        userId = (await db.request()
             .input('email', sql.NVarChar, email)
             .query('SELECT ID FROM __mj.[User] WHERE Email = @email')).recordset[0].ID;
         console.log(`  Created user: ${email}`);
@@ -96,7 +119,7 @@ async function setUpUser(pool, email) {
 
     // 2. Ensure both UI and Integration roles are assigned.
     for (const roleName of ['UI', 'Integration']) {
-        const roleRow = (await pool.request()
+        const roleRow = (await db.request()
             .input('name', sql.NVarChar, roleName)
             .query('SELECT ID FROM __mj.[Role] WHERE Name = @name')).recordset[0];
         if (!roleRow) {
@@ -104,13 +127,13 @@ async function setUpUser(pool, email) {
             continue;
         }
 
-        const exists = (await pool.request()
+        const exists = (await db.request()
             .input('userId', sql.UniqueIdentifier, userId)
             .input('roleId', sql.UniqueIdentifier, roleRow.ID)
             .query('SELECT 1 FROM __mj.UserRole WHERE UserID = @userId AND RoleID = @roleId')).recordset.length > 0;
 
         if (!exists) {
-            await pool.request()
+            await db.request()
                 .input('userId', sql.UniqueIdentifier, userId)
                 .input('roleId', sql.UniqueIdentifier, roleRow.ID)
                 .query('INSERT INTO __mj.UserRole (UserID, RoleID) VALUES (@userId, @roleId)');
@@ -119,6 +142,12 @@ async function setUpUser(pool, email) {
             console.log(`  Role already assigned: ${roleName}`);
         }
     }
+    return userId;
+}
+
+/** Runs steps 1-5 for one user. */
+async function setUpUser(pool, email) {
+    const userId = await withUserLock(pool, (transaction) => upsertUserAndRoles(transaction, email));
 
     // 3. Pin every Active application to the user.
     // MJAPI's autoCreateNewUsers (CreateUserApplicationRecords:true) only pins
@@ -281,8 +310,7 @@ async function setUpUser(pool, email) {
 
 (async () => {
     const pool = await connect();
-    // Parallel runs deadlock in the User and UserRole triggers, and SQL Server rolls back the losing insert.
-    await RetryOnDeadlock(() => setUpUser(pool, process.env.TEST_UID || 'computeruse@bluecypress.io'));
+    await setUpUser(pool, process.env.TEST_UID || 'computeruse@bluecypress.io');
     await pool.close();
 })().catch(e => {
     // Exits 1, so setup-per-test-users.cjs counts the user as not ready.
