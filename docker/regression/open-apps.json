@@ -36,6 +36,10 @@
     "version": "release"
   },
   {
+    "repo": "https://github.com/BlueCypress/Skip-Client-Open-App",
+    "version": "release"
+  },
+  {
     "repo": "https://github.com/MemberJunction/more-cheese",
     "version": "release",
     "disableClientPackages": [
