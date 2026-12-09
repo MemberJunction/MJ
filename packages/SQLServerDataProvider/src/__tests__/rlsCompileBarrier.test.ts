@@ -419,6 +419,119 @@ describe('SQL Server RLS Compile Barriers (rlsCompileBarrier.ts)', () => {
         expect(joinedDDL).not.toContain('(a.AuthorizationID');
         expect(joinedDDL).toContain('WHERE a.AuthorizationID =');
     });
+
+    it('decomposes top-level AND conjunctions by hoisting 0-SELECT scalar guards and splitting heavy EXISTS/IN conjuncts into _b/_l/_s helpers', () => {
+        const catalog = BuildRLSFilterCatalogFromMetadata(allEntities);
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: 'f-and-conj',
+            Name: 'Writable Own Conversation Details',
+            FilterText: "UserID = '{{UserID}}'",
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            convDetailEntity,
+            [new EntityPermissionInfo({ EntityID: convDetailEntity.ID, RoleID: ROLE_UI, CanUpdate: true, UpdateRLSFilterID: filter.ID })],
+            new Map([[filter.ID, filter]]),
+            catalog,
+            'sqlserver'
+        );
+
+        const sixColdArms = Array.from({ length: 6 }, (_, i) =>
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [r${i}] WHERE [r${i}].[RecordUUID] = [c].[ID] AND [r${i}].[CanUpdate] = 1)`
+        ).join(' OR ');
+        const andFilterSQL =
+            `(@UserID IS NULL OR @UserID = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id'))) ` +
+            `AND EXISTS (SELECT 1 FROM [__mj].[Conversation] AS [c] WHERE [c].[ID] = @ConversationID AND (` +
+            `[c].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) ` +
+            `OR EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] WHERE [rag].[RecordUUID] = [c].[ID] AND [rag].[CanUpdate] = 1) ` +
+            `OR ([c].[LinkedEntityID] IS NOT NULL AND (${sixColdArms}))))`;
+
+        const res = BuildSQLServerCompiledBranchWithBarriers(
+            {
+                Entity: convDetailEntity,
+                Rules: rules,
+                OperationRule: rules.Operations.Update,
+                BranchIndex: 0,
+                RoleMatchExpr: `CHARINDEX(N',${ROLE_UI},', x) > 0`,
+                StartupGuardExpr: `IS_MEMBER(N'mj_rls_bypass') = 0`,
+                FilterSQL: andFilterSQL,
+            },
+            {
+                Operation: 'Update',
+                OpSuffix: 'update',
+                SchemaName: '__mj',
+                TableName: 'ConversationDetail',
+                RuleHash: 'hash-and-conj',
+                AllEntities: allEntities,
+                RewriteMSTVF: sql => RewriteEffectivePrincipalsViewToMSTVF(sql, '[__mj]'),
+                InjectStartupGuard: InjectSQLServerSubqueryStartupGuard,
+            }
+        );
+
+        expect(res.BranchExpr).not.toBeNull();
+        // Scalar guard hoisted into caller AND + CASE WHEN precheck
+        expect(res.BranchExpr).toContain("@UserID IS NULL OR @UserID = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id'))");
+        // Fast 1-hop owner path stays inline
+        expect(res.BranchExpr).toContain('EXISTS (SELECT 1 FROM [__mj].[Conversation] AS [c]');
+        // Cold arms decomposed into _b0 + _b0_l0 leaf UDFs
+        expect(res.HelperNames).toContain('fn_rls_h_ConversationDetail_update_b0');
+        expect(res.HelperNames).toContain('fn_rls_h_ConversationDetail_update_b0_l0');
+    });
+
+    it('respects CROSS APPLY and OUTER APPLY alias shadowing inside subqueries', () => {
+        const catalog = BuildRLSFilterCatalogFromMetadata(allEntities);
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: 'f-apply',
+            Name: 'Apply Shadowing',
+            FilterText: "ArtifactID IN (SELECT ID FROM __mj.Artifact WHERE UserID = '{{UserID}}')",
+        });
+        const rules = CompileRLSEntityEnforcementRules(
+            artifactVersionEntity,
+            [new EntityPermissionInfo({ EntityID: artifactVersionEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: filter.ID })],
+            new Map([[filter.ID, filter]]),
+            catalog,
+            'sqlserver',
+            allEntities
+        );
+
+        const sixArmsWithApply = [
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rg] CROSS APPLY (SELECT TOP (1) [rg].[RecordUUID] AS [ScopedID]) AS [a] WHERE [a].[ScopedID] = [rg].[RecordUUID])`,
+            ...Array.from({ length: 5 }, (_, i) =>
+                `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [r${i}] WHERE [r${i}].[RecordUUID] = [a].[ID])`
+            ),
+        ].join(' OR ');
+
+        const wrappedSQL =
+            `@ArtifactID IN (SELECT [a].[ID] FROM [__mj].[Artifact] [a] WHERE (` +
+            `[a].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) ` +
+            `OR (${sixArmsWithApply})))`;
+
+        const res = BuildSQLServerCompiledBranchWithBarriers(
+            {
+                Entity: artifactVersionEntity,
+                Rules: rules,
+                OperationRule: rules.Operations.Read,
+                BranchIndex: 0,
+                RoleMatchExpr: `CHARINDEX(N',${ROLE_UI},', x) > 0`,
+                StartupGuardExpr: `IS_MEMBER(N'mj_rls_bypass') = 0`,
+                FilterSQL: wrappedSQL,
+            },
+            {
+                Operation: 'Read',
+                OpSuffix: 'read',
+                SchemaName: '__mj',
+                TableName: 'ArtifactVersion',
+                RuleHash: 'hash-apply',
+                AllEntities: allEntities,
+                RewriteMSTVF: sql => RewriteEffectivePrincipalsViewToMSTVF(sql, '[__mj]'),
+                InjectStartupGuard: InjectSQLServerSubqueryStartupGuard,
+            }
+        );
+
+        const joinedDDL = res.HelperDefinitions.join('\n');
+        // CROSS APPLY alias `[a].[ScopedID]` is local and MUST NOT be lifted as outer `Artifact [a]` param
+        expect(joinedDDL).not.toContain('@__mj_p_a_ScopedID');
+        expect(joinedDDL).toContain('[a].[ScopedID]');
+    });
 });
 
 describe('SQLServerRLSEnforcementDriver barrier drop order, digest isolation, and mixed batch binding', () => {

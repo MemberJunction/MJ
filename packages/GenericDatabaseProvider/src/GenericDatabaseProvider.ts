@@ -3270,13 +3270,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * PostgreSQL); a provider with no dialect keeps literals. Providers override it to choose the
      * parameter type.
      */
-    protected CreateRowFilterParameterBinder(): RowFilterParameterCollector | null {
+    protected CreateRowFilterParameterBinder(startIndex: number = 0): RowFilterParameterCollector | null {
         const dialect = this.getDialect();
         if (!dialect) {
             return null;
         }
         return new RowFilterParameterCollector((index, value) => {
-            const placeholder = dialect.Binding.ParameterPlaceholder(index);
+            const placeholder = dialect.Binding.ParameterPlaceholder(startIndex + index);
             return { Placeholder: placeholder, Parameter: new NamedQueryParameter(placeholder.startsWith('@') ? placeholder.slice(1) : placeholder, value) };
         });
     }
@@ -5547,9 +5547,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 effectiveBaseView.trim().toLowerCase().startsWith('materialized_');
             const skipAppLayerRoleRLS = this.shouldSkipAppLayerRoleRLS(params, entityInfo, user, isMaterializedRead);
             const logsViewRun = !!(viewEntity?.ID && String(viewEntity.ID).length > 0 && saveViewResults && user);
-            const rlsBinder = countExecutor || logsViewRun || queryParameters.length > 0
+            const rlsBinder = countExecutor || logsViewRun
                 ? null
-                : this.CreateRowFilterParameterBinder();
+                : this.CreateRowFilterParameterBinder(queryParameters.length);
             const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
                 user,
                 EntityPermissionType.Read,
@@ -5569,7 +5569,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 )
                 : '';
             const rlsParameters: RowFilterBoundParameter[] = rlsBinder?.Parameters ?? [];
-            const boundParameters: RowFilterBoundParameter[] | undefined = rlsParameters.length > 0 ? rlsParameters : undefined;
+            const combinedBoundParameters: RowFilterBoundParameter[] = [...queryParameters, ...rlsParameters];
+            const boundParameters: RowFilterBoundParameter[] | undefined =
+                combinedBoundParameters.length > 0 ? combinedBoundParameters : undefined;
             if (rlsWhereClause && rlsWhereClause.length > 0) {
                 whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
                 bHasWhere = true;
@@ -5724,7 +5726,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const skipCount = params.SkipTotalRowCount === true && params.ResultType !== 'count_only';
             const willNeedCount = countSQL && ((usingPagination && !skipCount) || params.ResultType === 'count_only');
             if (willNeedCount) {
-                if (countExecutor && params.ResultType === 'count_only' && queryParameters.length === 0) {
+                if (countExecutor && params.ResultType === 'count_only' && combinedBoundParameters.length === 0) {
                     countExecutorPromise = countExecutor(countSQL!);
                 } else {
                     sqlQueries.push(countSQL!);
@@ -5738,15 +5740,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 sqlQueryKeys.push('aggregate');
             }
 
-            // At most one of the two lists is non-empty: row-filter values stay literal when the
-            // ExtraFilter binds parameters (step 5).
-            const boundParams: RowFilterBoundParameter[] | undefined = queryParameters.length > 0 ? queryParameters : boundParameters;
-            const boundBatchParams = queryParameters.length > 0 ? sqlQueries.map(() => queryParameters) : undefined;
+            // Combine ExtraFilter / structured / auto-parameterized UUID parameters with RLS binder
+            // parameters (whose indices/prefixes start after `queryParameters.length`).
+            const boundParams: RowFilterBoundParameter[] | undefined = boundParameters;
+            const boundBatchParams = boundParams ? sqlQueries.map(() => boundParams) : undefined;
             const resultMap: Record<string, unknown> = {};
             if (sqlQueries.length === 1 && !countExecutorPromise) {
                 resultMap[sqlQueryKeys[0]] = await this.ExecuteSQL(sqlQueries[0], boundParams, undefined, contextUser);
-            } else if (sqlQueries.length > 1 && boundParameters) {
-                const batchResults = await this.ExecuteSQLBatchWithSharedParameters(sqlQueries, boundParameters, undefined, contextUser);
+            } else if (sqlQueries.length > 1 && boundParams && !countExecutorPromise) {
+                const batchResults = await this.ExecuteSQLBatchWithSharedParameters(sqlQueries, boundParams, undefined, contextUser);
                 sqlQueryKeys.forEach((key, index) => { resultMap[key] = batchResults[index]; });
             } else if (sqlQueries.length > 0 && countExecutorPromise) {
                 const [batchResults, countRes] = await Promise.all([
@@ -7379,11 +7381,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         const isMaterializedRead = IsMaterializedDataSource(params?.DataSource);
         const skipAppLayerRoleRLS = this.shouldSkipAppLayerRoleRLS(params, entityInfo, user, isMaterializedRead);
+        const rlsBinder = queryParameters
+            ? this.CreateRowFilterParameterBinder(queryParameters.length)
+            : null;
         const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
             user,
             EntityPermissionType.Read,
             '',
-            undefined,
+            rlsBinder ?? undefined,
             undefined,
             skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
         );
@@ -7397,8 +7402,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 targetView.viewName,
                 targetView.schemaName,
                 user,
-                null,
+                rlsBinder,
             );
+            if (queryParameters && rlsBinder && rlsBinder.Parameters.length > 0) {
+                queryParameters.push(...rlsBinder.Parameters);
+            }
             whereSQL = bHasWhere ? `${whereSQL} AND (${rlsWhereClause})` : `(${rlsWhereClause})`;
             bHasWhere = true;
         }
@@ -11523,7 +11531,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     ): Promise<boolean> {
         const entityInfo = entity.EntityInfo;
         const rlsBinder = this.CreateRowFilterParameterBinder();
-        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Update, '', rlsBinder ?? undefined);
+        const skipRoleClause = this.shouldSkipAppLayerRoleRLSForVerifiedNativeOp(
+            entityInfo,
+            user,
+            'Update',
+            false
+        );
+        const rawRlsWhereClause = entityInfo.GetEffectiveRowFilterWhereClause(
+            user,
+            EntityPermissionType.Update,
+            '',
+            rlsBinder ?? undefined,
+            undefined,
+            skipRoleClause ? { SkipRoleClause: true } : undefined
+        );
         if (!rawRlsWhereClause || rawRlsWhereClause.length === 0) {
             return true;
         }
