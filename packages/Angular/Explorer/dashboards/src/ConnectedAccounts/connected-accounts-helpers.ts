@@ -78,6 +78,8 @@ export interface ConnectedAccountTypeCatalogItem {
     EnabledForOrg: boolean;
     Configured: boolean;
     Available: boolean;
+    /** True when live server availability was fetched from `/oauth/connected-accounts/providers`; false on metadata-only fallback. */
+    ServerAvailabilityKnown?: boolean;
     FieldSchema: ConnectedAccountFieldSchema | null;
     DefaultScopes?: readonly string[];
     AvailableScopes: readonly ConnectedAccountScopeOption[];
@@ -704,6 +706,7 @@ export function MergeConnectedAccountTypeCatalog(
             EnabledForOrg: enabledForOrg,
             Configured: configured,
             Available: server?.available ?? (enabledForOrg && configured),
+            ServerAvailabilityKnown: Boolean(server),
             FieldSchema: fieldSchema,
             DefaultScopes: defaultScopes,
             AvailableScopes: availableScopes,
@@ -724,6 +727,8 @@ export interface ConnectedAccountsAgentContextInput {
     ActiveAccounts: readonly MJUserConnectedAccountEntity[];
     AttentionAccountCount?: number;
     EnabledBindingCount: number;
+    EnabledWorkSurfaceCount?: number;
+    TotalWorkSurfaceCount?: number;
     VisibleTypeNames: readonly string[];
     SelectedAccountForBindingsLabel: string | null;
 }
@@ -752,6 +757,8 @@ export function BuildConnectedAccountsAgentContext(
         ConnectedAccountCount: input.ActiveAccounts.length,
         AttentionAccountCount: input.AttentionAccountCount ?? 0,
         EnabledBindingCount: input.EnabledBindingCount,
+        EnabledWorkSurfaceCount: input.EnabledWorkSurfaceCount ?? 0,
+        TotalWorkSurfaceCount: input.TotalWorkSurfaceCount ?? 0,
         VisibleTypes: visibleTypes,
         VisibleTypesTruncated: input.VisibleTypeNames.length > visibleTypes.length,
         ConnectedAccounts: connectedNames,

@@ -230,10 +230,10 @@ export function AssertCallerSQLRefusal(err: unknown, label: string): void {
     const e = err as Error;
     const isQuerySafetyError = e.name === 'QuerySafetyError';
     const isScreenRefusal =
-        /^(?:Invalid ExtraFilter|Invalid OrderBy|Invalid caller SQL|RenderPipeline:|SafetyGate:|Caller SQL|Ad-hoc SQL|Data context SQL|Stored query)/i.test(
+        /^(?:Invalid ExtraFilter|Invalid OrderBy|Invalid caller SQL|Invalid ad-hoc SQL|Invalid data context SQL|Invalid stored query|RenderPipeline:|SafetyGate:|Caller SQL|Ad-hoc SQL|Data context SQL|Stored query)/i.test(
             e.message
         ) ||
-        /(?:unfiltered RLS wrapper|RLS-protected base table|cannot be queried directly|statement separator|forbidden SQL function|forbidden function|multiple statements|only SELECT|read-only|may not reference|may not call|must reference entity base view|disallowed in caller SQL|session context|RLS-scoped entity)/i.test(
+        /(?:unfiltered RLS wrapper|RLS-protected base table|cannot be queried directly|statement separator|forbidden SQL function|forbidden function|multiple statements|only SELECT|read-only|may not reference|may not call|must reference entity base view|disallowed in caller SQL|session context|RLS-scoped entity|row-level-security filtered for you|enforces row-level access via server RunView hooks|fields you are not permitted to read|D41 blind-sample holdout store|internal record-access index entity)/i.test(
             e.message
         );
     Assert(

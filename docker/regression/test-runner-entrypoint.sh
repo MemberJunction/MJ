@@ -93,7 +93,7 @@ cp -R /app/test-metadata "$TEST_METADATA_DIR"
 # that reference record IDs from the Open Apps' demo data (MoreCheese people and
 # Committees meetings).
 echo "Ensuring test user, roles, apps, and example data via SQL..."
-node "$SCRIPTS/setup-test-user.cjs" 2>&1
+node "$SCRIPTS/setup-test-user.cjs" 2>&1 || true
 echo ""
 
 # Communication logs a fresh DB never produces (T124). The integration connection

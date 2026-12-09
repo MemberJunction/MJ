@@ -24,6 +24,7 @@ import { GroupByUUID, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/g
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
 import { SUB_AGENT_TOOL_PREFIX } from '../../native-tools/control-tools';
 import { BuildToolResultTurn } from '../../native-tools/tool-result-turns';
+import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
 import {
     FormatResponseFormSummary,
     GetMaxSubAgentConsultRounds,
@@ -366,7 +367,7 @@ export class AgentParallelSubAgentHelper {
                 runningPayload as Record<string, unknown>,
                 execution.relationship.SubAgentOutputMapping
             );
-            if (!payloadChange || !payloadChange.updateElements) {
+            if (!payloadChange) {
                 return { mergedPayload: runningPayload, stepPayloadAtEnd: execution.result.payload };
             }
             const mergeResult = ctx.PayloadManager.applyAgentChangeRequest<SR>(
@@ -572,7 +573,7 @@ export class AgentParallelSubAgentHelper {
             if (execution.result.agentRun?.FinalStep === 'Chat') {
                 const resolvedOption = ctx.Hooks.ResolveSubAgentChatHandlingOption(
                     params.agent,
-                    execution.relationship
+                    execution.relationship ?? FindChatHandlingRelationship(params.agent, execution.subAgentEntity)
                 );
                 if (subAgentHelper.IsSubAgentConsultActive(ctx, resolvedOption, params)) {
                     const round = (ctx.SubAgentConsultRounds.get(execution.subAgentEntity.ID) ?? 0) + 1;

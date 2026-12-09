@@ -9164,7 +9164,7 @@ export class MJAIAgentRelationshipEntity extends BaseEntity<MJAIAgentRelationshi
     * * Field Name: SubAgentOutputMapping
     * * Display Name: Sub Agent Output Mapping
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: JSON configuration mapping sub-agent result payload paths to parent agent payload paths. Enables controlled merging of sub-agent results. Format: {"subAgentPath": "parentPath", "*": "captureAllPath"}. If null, sub-agent results are not automatically merged into parent payload.
+    * * Description: JSON object mapping the related sub-agent's result paths to parent payload paths, applied when the sub-agent succeeds. Each value is a parent path string, or {"to": "parentPath", "merge": "update" | "replace"}. A string or "update" merges into what the parent holds: objects key by key and arrays position by position, so nothing is removed. "replace" overwrites the value at that path, so items and keys the sub-agent dropped are removed. "*" as the result path means the whole result; "*" as the target applies an object result at the root of the parent payload (with "replace", the parent payload becomes the result). "x[]" appends to the list x and cannot be combined with "replace". If null, the result is not merged into the parent payload.
     */
     get SubAgentOutputMapping(): string | null {
         return this.Get('SubAgentOutputMapping');
@@ -9177,7 +9177,7 @@ export class MJAIAgentRelationshipEntity extends BaseEntity<MJAIAgentRelationshi
     * * Field Name: SubAgentInputMapping
     * * Display Name: Sub Agent Input Mapping
     * * SQL Data Type: nvarchar(MAX)
-    * * Description: JSON mapping of parent payload paths to sub-agent initial payload paths. Enables structural data transfer from parent to related sub-agent. Format: {"parentPath": "subAgentPath", "parent.nested": "subAgent.field"}. Example: {"searchQuery": "query", "maxResults": "limit"}. If null, sub-agent starts with empty payload (default behavior).
+    * * Description: JSON object mapping parent payload paths to the related sub-agent's starting payload paths: {"parentPath": "subAgentPath", "parent.nested": "subAgent.field"}. "*" as the parent path means the whole parent payload: {"*": "*"} starts the sub-agent with every top-level key of the parent payload, and {"*": "someKey"} puts the whole parent payload under someKey. If null, the sub-agent is started without a payload, and its StartingPayloadValidation is not run.
     */
     get SubAgentInputMapping(): string | null {
         return this.Get('SubAgentInputMapping');
@@ -9210,7 +9210,7 @@ export class MJAIAgentRelationshipEntity extends BaseEntity<MJAIAgentRelationshi
     *   * Bookend
     *   * Latest
     *   * None
-    * * Description: Specifies how conversation messages are passed from parent agent to related sub-agent. Valid values: 'None' (fresh start - only context and task message, default), 'All' (all parent conversation history), 'Latest' (most recent MaxMessages messages), 'Bookend' (first 2 messages + most recent MaxMessages-2 messages with indicator between). Stored on relationship because related sub-agents can have multiple parents with different message passing needs.
+    * * Description: How much of the parent's conversation the sub-agent receives: 'None' (only context and the task message, the default), 'All' (all of it), 'Latest' (the most recent MaxMessages messages), 'Bookend' (the first 2 messages, an omission marker, then the most recent MaxMessages-2). While the row is Active, its value applies to every dispatch of this parent and sub-agent pair, including one that runs the sub-agent child-style; it overrides the sub-agent's own MessageMode. A row that is not Active is ignored.
     */
     get MessageMode(): 'All' | 'Bookend' | 'Latest' | 'None' {
         return this.Get('MessageMode');
@@ -9223,7 +9223,7 @@ export class MJAIAgentRelationshipEntity extends BaseEntity<MJAIAgentRelationshi
     * * Field Name: MaxMessages
     * * Display Name: Max Messages
     * * SQL Data Type: int
-    * * Description: Maximum number of conversation messages to include when MessageMode is 'Latest' or 'Bookend'. NULL means no limit (ignored for 'None' and 'All' modes). Must be greater than 0 if specified. For 'Latest': keeps most recent N messages. For 'Bookend': keeps first 2 + most recent (N-2) messages.
+    * * Description: Maximum number of conversation messages passed when MessageMode is 'Latest' or 'Bookend'. NULL means no limit; ignored for 'None' and 'All'. Must be greater than 0 when set. Like MessageMode, it applies to every dispatch of this parent and sub-agent pair while the row is Active.
     */
     get MaxMessages(): number | null {
         return this.Get('MaxMessages');
@@ -39329,6 +39329,15 @@ export class MJAgentChannelEntity extends BaseEntity<MJAgentChannelEntityType> {
     set ParentID(value: string | null) {
         this.Set('ParentID', value);
     }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
+    }
 }
 
 
@@ -43335,6 +43344,16 @@ export class MJArtifactEntity extends BaseEntity<MJArtifactEntityType> {
     }
 
     /**
+    * * Field Name: DelegateRecordUUID
+    * * Display Name: Delegate Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from DelegateRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant and containment closure joins.
+    */
+    get DelegateRecordUUID(): string | null {
+        return this.Get('DelegateRecordUUID');
+    }
+
+    /**
     * * Field Name: Environment
     * * Display Name: Environment
     * * SQL Data Type: nvarchar(255)
@@ -45839,6 +45858,19 @@ export class MJCollectionArtifactEntity extends BaseEntity<MJCollectionArtifactE
     }
 
     /**
+    * * Field Name: ArtifactID
+    * * Display Name: Artifact ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Denormalized parent Artifact.ID synchronized from ArtifactVersion.ArtifactID by database triggers to eliminate two-hop joins in Native RLS predicates on Artifact.
+    */
+    get ArtifactID(): string | null {
+        return this.Get('ArtifactID');
+    }
+    set ArtifactID(value: string | null) {
+        this.Set('ArtifactID', value);
+    }
+
+    /**
     * * Field Name: Collection
     * * Display Name: Collection Name
     * * SQL Data Type: nvarchar(255)
@@ -46934,6 +46966,15 @@ export class MJCommentEntity extends BaseEntity<MJCommentEntityType> {
     }
     set ParentID(value: string | null) {
         this.Set('ParentID', value);
+    }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
     }
 
     /**
@@ -65535,6 +65576,16 @@ export class MJConversationEntity extends BaseEntity<MJConversationEntityType> {
     */
     get __mj_DeletedAt(): Date | null {
         return this.Get('__mj_DeletedAt');
+    }
+
+    /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from LinkedRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
     }
 
     /**
@@ -86074,6 +86125,15 @@ export class MJFieldSuggestionEntity extends BaseEntity<MJFieldSuggestionEntityT
     }
 
     /**
+    * * Field Name: LinkedRecordUUID
+    * * Display Name: Linked Record UUID
+    * * SQL Data Type: uniqueidentifier
+    */
+    get LinkedRecordUUID(): string | null {
+        return this.Get('LinkedRecordUUID');
+    }
+
+    /**
     * * Field Name: AIPromptRun
     * * Display Name: AI Prompt Run Details
     * * SQL Data Type: nvarchar(255)
@@ -86367,6 +86427,16 @@ export class MJFileEntityRecordLinkEntity extends BaseEntity<MJFileEntityRecordL
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordUUID
+    * * Display Name: Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get RecordUUID(): string | null {
+        return this.Get('RecordUUID');
     }
 
     /**
@@ -117989,6 +118059,16 @@ export class MJRecordArtifactEntity extends BaseEntity<MJRecordArtifactEntityTyp
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: RecordUUID
+    * * Display Name: Record UUID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.
+    */
+    get RecordUUID(): string | null {
+        return this.Get('RecordUUID');
     }
 
     /**

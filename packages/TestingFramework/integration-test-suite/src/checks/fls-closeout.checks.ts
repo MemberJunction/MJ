@@ -70,7 +70,7 @@ import { AgentDataPreloader } from '@memberjunction/ai-agents';
 import { SearchEngine } from '@memberjunction/search-engine';
 import type { SearchResultItem } from '@memberjunction/search-engine';
 import {
-    Q, SchemaOf, FlsEntity, FieldOf, LoadEfpRow, SetRule,
+    Q, IsPostgres, QuoteIdent, QuoteTable, LowerUuidExpr, SchemaOf, FlsEntity, FieldOf, LoadEfpRow, SetRule,
     SetupFlsEnforcementFixture, TeardownFlsEnforcementFixture
 } from './fls-enforcement.checks';
 import {
@@ -203,7 +203,7 @@ async function saveFixtureView(ctx: IntegrationCheckContext, entityName: string,
 
 /** The view's WhereClause as stored, read back by SQL: a save may regenerate it. */
 async function storedWhereClause(ctx: IntegrationCheckContext, viewID: string): Promise<string> {
-    const rows = await Q<{ WhereClause: string | null }>(ctx, `SELECT WhereClause FROM [${SchemaOf(ctx)}].UserView WHERE ID = '${viewID}'`);
+    const rows = await Q<{ WhereClause: string | null }>(ctx, `SELECT ${QuoteIdent(ctx, 'WhereClause')} FROM ${QuoteTable(ctx, 'UserView')} WHERE ${QuoteIdent(ctx, 'ID')} = '${viewID}'`);
     return rows[0]?.WhereClause ?? '';
 }
 
@@ -229,9 +229,10 @@ interface StoredRule { ID: string; RoleID: string; ReadAccess: string; UpdateAcc
 
 async function rulesOnField(ctx: IntegrationCheckContext, fieldID: string, roleIDs: string[]): Promise<StoredRule[]> {
     const list = roleIDs.map(r => `'${r.toLowerCase()}'`).join(',');
+    const c = (name: string): string => QuoteIdent(ctx, name);
     return Q<StoredRule>(ctx,
-        `SELECT ID, RoleID, ReadAccess, UpdateAccess, CreateAccess FROM [${SchemaOf(ctx)}].EntityFieldPermission ` +
-        `WHERE EntityFieldID = '${fieldID}' AND LOWER(CONVERT(NVARCHAR(36), RoleID)) IN (${list})`);
+        `SELECT ${c('ID')}, ${c('RoleID')}, ${c('ReadAccess')}, ${c('UpdateAccess')}, ${c('CreateAccess')} FROM ${QuoteTable(ctx, 'EntityFieldPermission')} ` +
+        `WHERE ${c('EntityFieldID')} = '${fieldID}' AND ${LowerUuidExpr(ctx, c('RoleID'))} IN (${list})`);
 }
 
 /**
@@ -244,17 +245,19 @@ async function withKeeperCarryingLastAllow(
 ): Promise<void> {
     const others = roles.filter(r => !UUIDsEqual(r, keeper));
     const captured = others.length > 0 ? await rulesOnField(ctx, fieldID, others) : [];
+    const c = (name: string): string => QuoteIdent(ctx, name);
+    const efpTable = QuoteTable(ctx, 'EntityFieldPermission');
     try {
         for (const rule of captured) {
-            await Q(ctx, `UPDATE [${SchemaOf(ctx)}].EntityFieldPermission SET ReadAccess='No Access', UpdateAccess='No Access', CreateAccess='No Access' WHERE ID = '${rule.ID}'`);
+            await Q(ctx, `UPDATE ${efpTable} SET ${c('ReadAccess')}='No Access', ${c('UpdateAccess')}='No Access', ${c('CreateAccess')}='No Access' WHERE ${c('ID')} = '${rule.ID}'`);
         }
         await ctx.Provider.Refresh();
         await body();
     } finally {
         for (const rule of captured) {
             await Q(ctx,
-                `UPDATE [${SchemaOf(ctx)}].EntityFieldPermission SET ReadAccess='${rule.ReadAccess}', ` +
-                `UpdateAccess='${rule.UpdateAccess}', CreateAccess='${rule.CreateAccess}' WHERE ID = '${rule.ID}'`).catch(() => undefined);
+                `UPDATE ${efpTable} SET ${c('ReadAccess')}='${rule.ReadAccess}', ` +
+                `${c('UpdateAccess')}='${rule.UpdateAccess}', ${c('CreateAccess')}='${rule.CreateAccess}' WHERE ${c('ID')} = '${rule.ID}'`).catch(() => undefined);
         }
         await ctx.Provider.Refresh().catch(() => undefined);
     }
@@ -292,7 +295,7 @@ export async function CheckCo2LoadAndSaveWidth(ctx: IntegrationCheckContext): Pr
         emp.FirstName = 'CloseoutSave';
         Assert(await emp.Save(), `CO2: saving an allowed field must succeed: ${emp.LatestResult?.CompleteMessage ?? ''}`);
         await AssertEntityObjectWithholds(emp, FLS_DENY_READ_FIELD, r.Markers.Title, 'CO2 after Save');
-        const db = await Q<{ Title: string; FirstName: string }>(ctx, `SELECT Title, FirstName FROM [${SchemaOf(ctx)}].Employee WHERE ID = '${r.Fx.FixtureEmployeeID}'`);
+        const db = await Q<{ Title: string; FirstName: string }>(ctx, `SELECT ${QuoteIdent(ctx, 'Title')}, ${QuoteIdent(ctx, 'FirstName')} FROM ${QuoteTable(ctx, 'Employee')} WHERE ${QuoteIdent(ctx, 'ID')} = '${r.Fx.FixtureEmployeeID}'`);
         AssertEqual(db[0].FirstName, 'CloseoutSave', 'CO2: the edited field must persist');
         AssertEqual(db[0].Title, r.Markers.Title, 'CO2: the withheld field must keep its stored value through the save');
     } finally {
@@ -379,7 +382,7 @@ export async function CheckCo6CustomWhereClauseViewRefused(ctx: IntegrationCheck
 
 /** The constructs CO7 sends, each refused as a whole-row read for a caller with denials. */
 function wholeRowProbes(ctx: IntegrationCheckContext): Array<{ Sql: string; Construct: string }> {
-    const view = `[${SchemaOf(ctx)}].[${FlsEntity(ctx).BaseView}]`;
+    const view = QuoteTable(ctx, FlsEntity(ctx).BaseView);
     return [
         { Sql: `ID IN (SELECT e2.ID FROM ${view} e2 WHERE CHECKSUM(*) <> 0)`, Construct: 'CHECKSUM(*)' },
         { Sql: `EXISTS (SELECT e2.* FROM ${view} e2 WHERE e2.ID = ID)`, Construct: 'alias.*' },
@@ -643,7 +646,7 @@ export async function CheckCo13LowercaseDenyNormalized(ctx: IntegrationCheckCont
     try {
         const [ok, message] = await saveWithSpellings(efp, { ReadAccess: 'deny', UpdateAccess: 'No Access', CreateAccess: 'No Access' });
         Assert(ok, `CO13: a lowercase 'deny' on a non-system role must save: ${message}`);
-        const stored = await Q<{ ReadAccess: string }>(ctx, `SELECT ReadAccess FROM [${SchemaOf(ctx)}].EntityFieldPermission WHERE ID = '${efp.ID}'`);
+        const stored = await Q<{ ReadAccess: string }>(ctx, `SELECT ${QuoteIdent(ctx, 'ReadAccess')} FROM ${QuoteTable(ctx, 'EntityFieldPermission')} WHERE ${QuoteIdent(ctx, 'ID')} = '${efp.ID}'`);
         AssertEqual(stored[0].ReadAccess, 'Deny', 'CO13: the stored spelling must be normalized to the canonical value');
         await ctx.Provider.Refresh();
         Assert(FlsEntity(ctx).GetDeniedReadFields(r.Fx.Reader!).has(FLS_DENY_READ_FIELD.toLowerCase()), 'CO13: the normalized Deny must be enforced');
@@ -664,8 +667,9 @@ export async function CheckCo14LowercaseDenyOnSystemRoleRefused(ctx: Integration
     const [ok, message] = await saveWithSpellings(efp, { ReadAccess: 'deny', UpdateAccess: 'No Access', CreateAccess: 'No Access' });
     if (ok) {
         // The guard regressed: put the system user's rule back exactly as it was before failing.
-        await Q(ctx, `UPDATE [${SchemaOf(ctx)}].EntityFieldPermission SET ReadAccess='${before.ReadAccess}', UpdateAccess='${before.UpdateAccess}', ` +
-            `CreateAccess='${before.CreateAccess}' WHERE ID = '${before.ID}'`).catch(() => undefined);
+        const c = (name: string): string => QuoteIdent(ctx, name);
+        await Q(ctx, `UPDATE ${QuoteTable(ctx, 'EntityFieldPermission')} SET ${c('ReadAccess')}='${before.ReadAccess}', ${c('UpdateAccess')}='${before.UpdateAccess}', ` +
+            `${c('CreateAccess')}='${before.CreateAccess}' WHERE ${c('ID')} = '${before.ID}'`).catch(() => undefined);
         await ctx.Provider.Refresh().catch(() => undefined);
     }
     Assert(!ok, `CO14: a lowercase 'deny' on a system-user role must be refused like 'Deny' is (it SAVED: ${message})`);
@@ -677,9 +681,16 @@ export async function CheckCo14LowercaseDenyOnSystemRoleRefused(ctx: Integration
 /** A role holding no rule on `fieldID` and not held by the system user: a re-point target that collides with nothing. */
 async function roleWithoutRule(ctx: IntegrationCheckContext, fieldID: string, exclude: string[]): Promise<string | undefined> {
     const list = exclude.map(id => `'${id.toLowerCase()}'`).join(',');
-    const rows = await Q<{ ID: string }>(ctx,
-        `SELECT TOP 1 r.ID FROM [${SchemaOf(ctx)}].Role r WHERE LOWER(CONVERT(NVARCHAR(36), r.ID)) NOT IN (${list}) ` +
-        `AND NOT EXISTS (SELECT 1 FROM [${SchemaOf(ctx)}].EntityFieldPermission p WHERE p.EntityFieldID = '${fieldID}' AND p.RoleID = r.ID) ORDER BY r.ID`);
+    const pg = IsPostgres(ctx);
+    const schema = SchemaOf(ctx);
+    const rows = await Q<{ ID: string }>(
+        ctx,
+        pg
+            ? `SELECT r."ID" FROM "${schema}"."Role" r WHERE LOWER(r."ID"::text) NOT IN (${list}) ` +
+              `AND NOT EXISTS (SELECT 1 FROM "${schema}"."EntityFieldPermission" p WHERE p."EntityFieldID" = '${fieldID}' AND p."RoleID" = r."ID") ORDER BY r."ID" LIMIT 1`
+            : `SELECT TOP 1 r.ID FROM [${schema}].Role r WHERE LOWER(CONVERT(NVARCHAR(36), r.ID)) NOT IN (${list}) ` +
+              `AND NOT EXISTS (SELECT 1 FROM [${schema}].EntityFieldPermission p WHERE p.EntityFieldID = '${fieldID}' AND p.RoleID = r.ID) ORDER BY r.ID`,
+    );
     return rows[0]?.ID;
 }
 
@@ -705,11 +716,11 @@ export async function CheckCo15RuleRePointRefused(ctx: IntegrationCheckContext):
             message = ErrorText(e);
         }
         if (ok) {
-            await Q(ctx, `UPDATE [${SchemaOf(ctx)}].EntityFieldPermission SET RoleID = '${keeper}' WHERE ID = '${efp.ID}'`).catch(() => undefined);
+            await Q(ctx, `UPDATE ${QuoteTable(ctx, 'EntityFieldPermission')} SET ${QuoteIdent(ctx, 'RoleID')} = '${keeper}' WHERE ${QuoteIdent(ctx, 'ID')} = '${efp.ID}'`).catch(() => undefined);
         }
         Assert(!ok, 'CO15: moving the system user\'s last Allow to another role must be refused (it SAVED)');
         Assert(message.toLowerCase().includes('system user'), `CO15: the refusal must come from the system-user guard, got '${message}'`);
-        const stored = await Q<{ RoleID: string }>(ctx, `SELECT RoleID FROM [${SchemaOf(ctx)}].EntityFieldPermission WHERE ID = '${efp.ID}'`);
+        const stored = await Q<{ RoleID: string }>(ctx, `SELECT ${QuoteIdent(ctx, 'RoleID')} FROM ${QuoteTable(ctx, 'EntityFieldPermission')} WHERE ${QuoteIdent(ctx, 'ID')} = '${efp.ID}'`);
         Assert(UUIDsEqual(stored[0].RoleID, keeper), 'CO15: the refused re-point must leave the rule on its role');
     });
 }
@@ -725,8 +736,10 @@ export async function CheckCo16UserRoleRePointRefused(ctx: IntegrationCheckConte
     if (allowing.length < 2) return skip('CO16', `the system user must hold at least two roles reading '${SEEDED_FLS_ENTITY}' (holds ${allowing.length})`);
     const keeper = allowing[0];
     await withKeeperCarryingLastAllow(ctx, field.ID, keeper, allowing, async () => {
+        const c = (name: string): string => QuoteIdent(ctx, name);
+        const urTable = QuoteTable(ctx, 'UserRole');
         const rows = await Q<{ ID: string }>(ctx,
-            `SELECT ID FROM [${SchemaOf(ctx)}].UserRole WHERE UserID = '${sysUser.ID}' AND LOWER(CONVERT(NVARCHAR(36), RoleID)) = '${keeper.toLowerCase()}'`);
+            `SELECT ${c('ID')} FROM ${urTable} WHERE ${c('UserID')} = '${sysUser.ID}' AND ${LowerUuidExpr(ctx, c('RoleID'))} = '${keeper.toLowerCase()}'`);
         Assert(rows.length === 1, `CO16: expected one assignment of role ${keeper} to the system user, got ${rows.length}`);
         const assignment = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
         Assert(await assignment.Load(rows[0].ID), 'CO16: loading the system user\'s role assignment failed');
@@ -740,11 +753,11 @@ export async function CheckCo16UserRoleRePointRefused(ctx: IntegrationCheckConte
             message = ErrorText(e);
         }
         if (ok) {
-            await Q(ctx, `UPDATE [${SchemaOf(ctx)}].UserRole SET UserID = '${sysUser.ID}' WHERE ID = '${rows[0].ID}'`).catch(() => undefined);
+            await Q(ctx, `UPDATE ${urTable} SET ${c('UserID')} = '${sysUser.ID}' WHERE ${c('ID')} = '${rows[0].ID}'`).catch(() => undefined);
         }
         Assert(!ok, 'CO16: moving the system user\'s role assignment to another user must be refused when it carries the last Allow (it SAVED)');
         Assert(message.toLowerCase().includes('system user'), `CO16: the refusal must come from the system-user guard, got '${message}'`);
-        const stored = await Q<{ UserID: string }>(ctx, `SELECT UserID FROM [${SchemaOf(ctx)}].UserRole WHERE ID = '${rows[0].ID}'`);
+        const stored = await Q<{ UserID: string }>(ctx, `SELECT ${c('UserID')} FROM ${urTable} WHERE ${c('ID')} = '${rows[0].ID}'`);
         Assert(UUIDsEqual(stored[0].UserID, sysUser.ID), 'CO16: the refused re-point must leave the assignment on the system user');
     });
 }
@@ -900,7 +913,7 @@ async function postReaderGuess(
     const saved = await detail.Save();
     if (saved) created.push(detail);
 
-    const stored = await Q<{ AnchorMetadata: string | null }>(ctx, `SELECT AnchorMetadata FROM [${SchemaOf(ctx)}].Conversation WHERE ID = '${conv.ID}'`);
+    const stored = await Q<{ AnchorMetadata: string | null }>(ctx, `SELECT ${QuoteIdent(ctx, 'AnchorMetadata')} FROM ${QuoteTable(ctx, 'Conversation')} WHERE ${QuoteIdent(ctx, 'ID')} = '${conv.ID}'`);
     Assert(stored.length === 1, `CO20: the ${label} guess thread must exist`);
     const meta = JSON.parse(stored[0].AnchorMetadata ?? '{}') as { restrictedFields?: string[] };
     const visible = await RunView.FromMetadataProvider(ctx.Provider).RunView(

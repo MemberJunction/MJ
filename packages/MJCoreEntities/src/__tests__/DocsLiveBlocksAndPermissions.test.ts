@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { EntityFieldInfo, EntityFieldTSType, EntityInfo, IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { EntityFieldInfo, EntityFieldTSType, EntityInfo, IMetadataProvider, RunView, type RunViewParameters, type RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJGlobal } from '@memberjunction/global';
 import {
@@ -42,6 +42,32 @@ function createMockUser(id: string, name = 'Test User'): UserInfo {
   u.Email = `${id}@example.com`;
   u.IsActive = true;
   return u;
+}
+
+function expandMockExtraFilter(
+  filter: RunViewParams['ExtraFilter'],
+  parameters?: RunViewParameters
+): string {
+  const raw = typeof filter === 'string' ? filter : '';
+  if (!raw || !parameters) {
+    return raw;
+  }
+  const formatScalar = (val: unknown): string => {
+    if (val === null || val === undefined) return 'NULL';
+    if (typeof val === 'number') return String(val);
+    if (typeof val === 'boolean') return val ? '1' : '0';
+    return `'${String(val).replace(/'/g, "''")}'`;
+  };
+  return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+      return full;
+    }
+    const val = parameters[name];
+    if (Array.isArray(val)) {
+      return val.map(formatScalar).join(',');
+    }
+    return formatScalar(val);
+  });
 }
 
 describe('ArtifactPermissionEngine & ParentArtifactPermissionDelegate', () => {
@@ -174,7 +200,8 @@ describe('ArtifactPermissionEngine & ParentArtifactPermissionDelegate', () => {
     const colId = 'c011ec71-0000-0000-0000-000000000003';
 
     const provider = {
-      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter: string }) => {
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter: string; Parameters?: RunViewParameters }) => {
+        const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
         if (params.EntityName === 'MJ: Artifacts') {
           return {
             Success: true,
@@ -185,16 +212,16 @@ describe('ArtifactPermissionEngine & ParentArtifactPermissionDelegate', () => {
           return { Success: true, Results: [] };
         }
         if (params.EntityName === 'MJ: Artifact Versions') {
-          expect(params.ExtraFilter).toContain(artId);
+          expect(filter).toContain(artId);
           return { Success: true, Results: [{ ID: verId }] };
         }
         if (params.EntityName === 'MJ: Collection Artifacts') {
-          expect(params.ExtraFilter).toContain('ArtifactVersionID IN');
-          expect(params.ExtraFilter).toContain(verId);
+          expect(filter).toContain('ArtifactVersionID IN');
+          expect(filter).toContain(verId);
           return { Success: true, Results: [{ CollectionID: colId }] };
         }
         if (params.EntityName === 'MJ: Collection Permissions') {
-          expect(params.ExtraFilter).toContain(colId);
+          expect(filter).toContain(colId);
           return {
             Success: true,
             Results: [{ CanRead: true, CanEdit: true, CanDelete: false, CanShare: false }],
@@ -219,9 +246,10 @@ describe('ArtifactPermissionEngine & ParentArtifactPermissionDelegate', () => {
     const provider = {
       Entities: artifactEntities,
       EntityByID: (id: string) => artifactEntities.find((e) => UUIDsEqual(e.ID, id)),
-      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter: string }) => {
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter: string; Parameters?: RunViewParameters }) => {
+        const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
         if (params.EntityName === 'MJ: Artifacts') {
-          if (params.ExtraFilter.includes(childId)) {
+          if (filter.includes(childId)) {
             return {
               Success: true,
               Results: [
@@ -234,7 +262,7 @@ describe('ArtifactPermissionEngine & ParentArtifactPermissionDelegate', () => {
               ],
             };
           }
-          if (params.ExtraFilter.includes(parentId)) {
+          if (filter.includes(parentId)) {
             return {
               Success: true,
               Results: [
@@ -249,7 +277,7 @@ describe('ArtifactPermissionEngine & ParentArtifactPermissionDelegate', () => {
           }
         }
         if (params.EntityName === 'MJ: Artifact Permissions') {
-          if (params.ExtraFilter.includes(parentId) && params.ExtraFilter.includes(editorUser.ID)) {
+          if (filter.includes(parentId) && filter.includes(editorUser.ID)) {
             return {
               Success: true,
               Results: [
@@ -286,9 +314,10 @@ describe('ArtifactPermissionEngine & ParentArtifactPermissionDelegate', () => {
     const provider = {
       Entities: cycleEntities,
       EntityByID: (id: string) => cycleEntities.find((e) => UUIDsEqual(e.ID, id)),
-      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter: string }) => {
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter: string; Parameters?: RunViewParameters }) => {
+        const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
         if (params.EntityName === 'MJ: Artifacts') {
-          const isA = params.ExtraFilter.includes(cycleA);
+          const isA = filter.includes(cycleA);
           return {
             Success: true,
             Results: [
@@ -689,10 +718,11 @@ describe('DocumentLiveBlockEngine — RLS/FLS, IsServerSet Stripping, Freeze War
     const chainProvider = {
       Entities: chainEntities,
       EntityByID: (id: string) => chainEntities.find((e) => UUIDsEqual(e.ID, id)),
-      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; Parameters?: RunViewParameters }) => {
         if (params.EntityName === 'MJ: Artifacts') {
           artifactQueryCount++;
-          const m = /ID='([^']+)'/.exec(params.ExtraFilter ?? '');
+          const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
+          const m = /ID='([^']+)'/.exec(filter);
           const rec = m ? chainRecords[m[1]] : undefined;
           return { Success: true, Results: rec ? [rec] : [] };
         }
