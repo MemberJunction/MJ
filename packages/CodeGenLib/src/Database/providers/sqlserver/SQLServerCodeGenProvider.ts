@@ -1741,14 +1741,30 @@ WHERE s.name IN (${inList})`;
     public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
         if (schemas.length === 0) return '';
         const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
-        return `SELECT s.name AS schema_name, t.name AS table_name, i.name AS index_name
+        return `SELECT s.name AS schema_name,
+       t.name AS table_name,
+       i.name AS index_name,
+       i.has_filter AS has_filter,
+       i.is_disabled AS is_disabled,
+       i.is_hypothetical AS is_hypothetical,
+       CAST(ic.key_ordinal AS INT) AS key_ordinal,
+       c.name AS column_name
 FROM sys.indexes i
 INNER JOIN sys.tables t ON t.object_id = i.object_id
 INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+LEFT JOIN sys.index_columns ic
+       ON ic.object_id = i.object_id
+      AND ic.index_id = i.index_id
+      AND ic.is_included_column = 0
+      AND ic.key_ordinal > 0
+LEFT JOIN sys.columns c
+       ON c.object_id = ic.object_id
+      AND c.column_id = ic.column_id
 WHERE i.type > 0
   AND i.is_hypothetical = 0
   AND i.name IS NOT NULL
-  AND s.name IN (${inList})`;
+  AND s.name IN (${inList})
+ORDER BY s.name, t.name, i.name, ic.key_ordinal`;
     }
 
     /** @inheritdoc */
