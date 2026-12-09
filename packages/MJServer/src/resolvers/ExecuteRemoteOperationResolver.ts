@@ -5,15 +5,20 @@ import { ARTIFACT_SYNTHESIZE_FROM_SOURCES_KEY, RemoteOperationEngineBase } from 
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { AppContext } from '../types.js';
 import { GetReadWriteProvider } from '../util.js';
+import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
+import { RefuseImpersonationSessions } from '../auth/scopeLimitedAccess.js';
+import { AssertNotImpersonationSession } from '../auth/impersonationGuard.js';
 import { LoadSynthesizeArtifactFromSourcesOperation } from '../operations/SynthesizeArtifactFromSourcesServerOperation.js';
 import { LoadArtifactComplianceAuditOperation } from '../operations/ArtifactComplianceAuditHelper.js';
 import { LoadArtifactEvaluateAiFormulaOperation } from '../operations/ArtifactEvaluateAiFormulaServerOperation.js';
 import { LoadArtifactGuestShareOperations } from '../operations/ArtifactGuestShareServerOperations.js';
+import { LoadNotetakerRemoteOperations } from '@memberjunction/ai-agents';
 
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
+LoadNotetakerRemoteOperations();
 
 /** PubSub topic carrying RemoteOpProgress envelopes for attached over-the-wire callers (RO-3). */
 const REMOTE_OP_PROGRESS_TOPIC = 'RemoteOperationProgress';
@@ -103,19 +108,21 @@ export class ExecuteRemoteOperationResultType {
 
 /**
  * The single generic server entry point for Remote Operations. Resolves the operation by key,
- * applies the framework authorization gates (API-key scope, system-user, then the operation's own
- * `Authorize`), and routes the operation through the per-request provider — which executes it
+ * applies the framework authorization gates (API-key scope, system-user, the scope-limited opt-in, then
+ * the operation's own `Authorize`), and routes the operation through the per-request provider — which executes it
  * in-process. Only registered, active operations are reachable, so the public `RouteOperation`
  * power-tool is safe by construction.
  */
 @Resolver()
 export class ExecuteRemoteOperationResolver extends ResolverBase {
+    @RefuseImpersonationSessions()
     @Mutation(() => ExecuteRemoteOperationResultType)
     async ExecuteRemoteOperation(
         @Arg('input', () => ExecuteRemoteOperationInput) input: ExecuteRemoteOperationInput,
         @Ctx() ctx: AppContext,
         @PubSub() pubSub: PubSubEngine,
     ): Promise<ExecuteRemoteOperationResultType> {
+        AssertNotImpersonationSession(ctx.userPayload, 'ExecuteRemoteOperation');
         try {
             const key = input.operationKey?.trim();
             if (!key) {
@@ -147,8 +154,13 @@ export class ExecuteRemoteOperationResolver extends ResolverBase {
             if (!user) {
                 return fail('NO_USER', 'Not authenticated');
             }
-            if (opDecl?.DisallowMagicLinkScope && (user.IsMagicLinkAnonymous || user.MagicLinkScope)) {
+            if (opDecl?.DisallowMagicLinkScope && (user.IsMagicLinkAnonymous || user.MagicLinkScope) && !ctx.userPayload.isSystemUser) {
                 return fail('FORBIDDEN', `Magic Link sessions cannot invoke remote operation '${key}'.`);
+            }
+            // (2b) Scope-limited gate: a magic-link guest or resource-scoped session may only run an
+            // operation that explicitly opts in — and an opted-in operation's Authorize checks the caller's scope.
+            if (IsScopeLimitedPrincipal(user) && !ctx.userPayload.isSystemUser && opDecl?.AllowScopeLimitedPrincipals !== true) {
+                return fail('FORBIDDEN', `Operation '${key}' is not available to scope-limited sessions`);
             }
 
             const provider = GetReadWriteProvider(ctx.providers);

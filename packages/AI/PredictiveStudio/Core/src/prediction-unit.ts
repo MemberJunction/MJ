@@ -41,9 +41,15 @@ export type UnitRows =
       readonly filter: readonly RowFilter[];  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
     };
 
-/** How a row's outcome is read: a column, the next period's value, or an aggregate of child events. */
+/**
+ * How a row's outcome is read: a column, whether a column is set, whether a column holds one of some values, the next
+ * period's value, or an aggregate of child events. `column-is-set` and `column-equals` write the labels '1' (the
+ * condition holds) and '0' (it does not, an empty cell included), so their task is binary over "0" and "1".
+ */
 export type LabelRule =
   | { readonly kind: 'column'; readonly column: string }  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
+  | { readonly kind: 'column-is-set'; readonly column: string }  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
+  | { readonly kind: 'column-equals'; readonly column: string; readonly values: readonly string[] }  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
   | { readonly kind: 'next-period'; readonly periodIndexField: string; readonly offset: number }  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
   | {
       readonly kind: 'child-event';  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
@@ -99,14 +105,18 @@ export type IncumbentHeuristic = { readonly kind: 'none' } | { readonly kind: 'r
 /**
  * Who authored a version or started an action — data, never a permission by itself. `human` is a user; `agent`,
  * `scheduled-job` and `system` are the automated authors, and every rule accepts them unless a protocol
- * opts into `GuardFieldsEditableBy: 'human-only'`. The publish record adds the `automated-gate` approver
- * (an automatic publish).
+ * opts into `GuardFieldsEditableBy: 'human-only'`. Only a human can sign off; the gate itself can approve a publish
+ * (the publish record's `automated-gate` approver). A `system` actor started by a Record Process run (auto-train)
+ * names that run in `processRunId`.
  */
 export type Actor =
   | { readonly kind: 'human'; readonly userId: string }  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
   | { readonly kind: 'agent'; readonly agentRunId: string }  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
   | { readonly kind: 'scheduled-job'; readonly scheduledJobRunId: string }  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
-  | { readonly kind: 'system'; readonly component: string };  // case-violation-ok-legacy-back-compat: stored Prediction Unit JSON field name
+  // case-violation-ok-legacy-back-compat: stored Prediction Unit and publish-record Initiator JSON field names
+  | { readonly kind: 'system'; readonly component: string; readonly processRunId?: string };
+/** The human variant of {@link Actor}: the only actor that can be a sign-off's approver. */
+export type HumanActor = Extract<Actor, { readonly kind: 'human' }>;  // case-violation-ok-legacy-back-compat: the stored Actor JSON discriminant
 
 /** The `MJ: ML Prediction Units` columns the parser reads (the generated entity satisfies this structurally). */
 export interface PredictionUnitColumns {
@@ -218,6 +228,10 @@ export class PredictionUnit {
     switch (rule.kind) {
       case 'column':
         return `${rule.column} ${window}`;
+      case 'column-is-set':
+        return `${rule.column} is set ${window}`;
+      case 'column-equals':
+        return `${rule.column} is ${rule.values.join(' or ')} ${window}`;
       case 'next-period':
         return `next period (${rule.periodIndexField} + ${rule.offset}) ${window}`;
       case 'child-event':
@@ -243,7 +257,7 @@ export class PredictionUnit {
     }
     for (const f of spec.rows.filter) out.push({ entity: rowEntity, field: f.field });
     const rule = spec.label.rule;
-    if (rule.kind === 'column') out.push({ entity: rowEntity, field: rule.column });
+    if (rule.kind === 'column' || rule.kind === 'column-is-set' || rule.kind === 'column-equals') out.push({ entity: rowEntity, field: rule.column });
     if (rule.kind === 'next-period') out.push({ entity: rowEntity, field: rule.periodIndexField });
     if (rule.kind === 'child-event') {
       out.push({ entity: rule.childEntity, field: rule.foreignKey }, { entity: rule.childEntity, field: rule.dateField });
@@ -354,9 +368,13 @@ export class PredictionUnit {
       return null;
     }
     const kind = JsonParse.JsonString(v, 'kind');
-    if (kind === 'column') {
+    if (kind === 'column' || kind === 'column-is-set') {
       const column = JsonParse.JsonString(v, 'column');
       if (column) return { kind, column };
+    } else if (kind === 'column-equals') {
+      const column = JsonParse.JsonString(v, 'column');
+      const values = JsonParse.JsonStringArray(v, 'values');
+      if (column && values !== null && values.length > 0) return { kind, column, values };
     } else if (kind === 'next-period') {
       const periodIndexField = JsonParse.JsonString(v, 'periodIndexField');
       const offset = JsonParse.JsonInteger(v, 'offset');
@@ -379,7 +397,7 @@ export class PredictionUnit {
         };
       }
     }
-    errors.push('LabelRule must be {kind:"column",column}, {kind:"next-period",periodIndexField,offset>=1} or {kind:"child-event",childEntity,foreignKey,dateField,aggregate,valueField,ownerKeyField,filter}');
+    errors.push('LabelRule must be {kind:"column",column}, {kind:"column-is-set",column}, {kind:"column-equals",column,values:[...]} (at least one value), {kind:"next-period",periodIndexField,offset>=1} or {kind:"child-event",childEntity,foreignKey,dateField,aggregate,valueField,ownerKeyField,filter}');
     return null;
   }
 
@@ -491,9 +509,17 @@ export class PredictionUnit {
       if (kind === 'human' && userId) return JsonParse.ParseOk({ kind, userId });
       if (kind === 'agent' && agentRunId) return JsonParse.ParseOk({ kind, agentRunId });
       if (kind === 'scheduled-job' && scheduledJobRunId) return JsonParse.ParseOk({ kind, scheduledJobRunId });
-      if (kind === 'system' && component) return JsonParse.ParseOk({ kind, component });
+      if (kind === 'system' && component) return PredictionUnit.parseSystemActor(v, component);
     }
-    return JsonParse.ParseFail('AuthoredBy must be an Actor: {kind:"human",userId}, {kind:"agent",agentRunId}, {kind:"scheduled-job",scheduledJobRunId} or {kind:"system",component}');
+    return JsonParse.ParseFail('AuthoredBy must be an Actor: {kind:"human",userId}, {kind:"agent",agentRunId}, {kind:"scheduled-job",scheduledJobRunId} or {kind:"system",component[,processRunId]}');
+  }
+
+  /** A system actor; a `processRunId` that is present must be a non-empty string (refused, never dropped). */
+  private static parseSystemActor(v: JsonObject, component: string): ParseResult<Actor> {
+    if (!Object.prototype.hasOwnProperty.call(v, 'processRunId')) return JsonParse.ParseOk({ kind: 'system', component });
+    const processRunId = JsonParse.JsonString(v, 'processRunId');
+    if (!processRunId) return JsonParse.ParseFail('AuthoredBy must be an Actor: a system actor\'s processRunId, when present, must be a non-empty string');
+    return JsonParse.ParseOk({ kind: 'system', component, processRunId });
   }
 
   /** The unit parser's actor reader: null when the column did not parse (already reported), else {@link ParseActor}. */
@@ -518,8 +544,16 @@ export class PredictionUnit {
    */
   private static checkCrossFields(rows: UnitRows | null, rule: LabelRule | null, task: TaskType | null, temporal: TemporalSpec | null, errors: string[]): void {
     if (rule?.kind === 'next-period' && rows !== null && rows.kind !== 'grain-x-periods') errors.push('LabelRule next-period requires UnitRows kind grain-x-periods');
+    if ((rule?.kind === 'column-is-set' || rule?.kind === 'column-equals') && task !== null && !PredictionUnit.IsBinaryZeroOne(task)) {
+      errors.push(`LabelRule ${rule.kind} writes the labels "0" and "1": its task must be binary with classOrder "0", "1"`);
+    }
     if (task?.kind === 'forecast' && temporal === null) errors.push('A forecast task requires a TemporalSpec');
     if (task !== null && task.kind !== 'forecast' && temporal !== null) errors.push(`A TemporalSpec requires a forecast task (this unit is ${task.kind})`);
+  }
+
+  /** True for a binary task whose two classes are "0" and "1" (either order). */
+  public static IsBinaryZeroOne(task: TaskType): boolean {
+    return task.kind === 'binary' && [...task.classOrder].sort().join(',') === '0,1';
   }
 
   /** The typed unit from a row's scalar columns and its parsed JSON columns. */

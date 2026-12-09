@@ -124,6 +124,8 @@ Schema Files/
 !/docs/decisions/
 !/docs/telemetry-shareable-schema.md
 !/docs/opentelemetry-setup.md
+!/docs/limits-sweep-inventory.csv
+!/docs/limits-config-and-sweep.md
 SQL Scripts/generated/
 **/SQL Scripts/generated/
 *.old
@@ -195,6 +197,7 @@ report.json
 report.html
 packages/MJAPI/src/generated/class-registrations-manifest.ts
 packages/MJExplorer/src/app/generated/class-registrations-manifest.ts
+packages/MJExplorer/src/app/generated/public-pages.generated.ts
 .needs-manifest-rebuild
 
 # Test coverage output
@@ -275,3 +278,6 @@ dist-stricttmpl/
 # hard-coded test data, so they never belong in the repo.
 scratch-*.mjs
 gen-lang-client-0516550786-6a039e3b0346.json
+
+# Internal Software Factory run specs — never committed to the public MJ repo
+.mj/specs/

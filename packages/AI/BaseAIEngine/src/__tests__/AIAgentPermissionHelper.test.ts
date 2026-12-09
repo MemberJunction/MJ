@@ -17,17 +17,25 @@ const mockAgentPermissions: Array<{
     CanDelete: boolean;
 }> = [];
 
-vi.mock('@memberjunction/core', () => ({
-    LogError: vi.fn(),
-    UserInfo: class {
-        ID: string = '';
-        UserRoles: Array<{ RoleID: string }> = [];
-    },
-}));
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    return {
+        ...actual,
+        LogError: vi.fn(),
+        UserInfo: class {
+            ID: string = '';
+            UserRoles: Array<{ RoleID: string }> = [];
+        },
+    };
+});
 
-vi.mock('@memberjunction/core-entities', () => ({
-    MJAIAgentEntity: class {},
-}));
+vi.mock('@memberjunction/core-entities', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core-entities')>();
+    return {
+        ...actual,
+        MJAIAgentEntity: class {},
+    };
+});
 
 vi.mock('../BaseAIEngine', () => ({
     AIEngineBase: {
@@ -41,7 +49,8 @@ vi.mock('../BaseAIEngine', () => ({
 
 import { AIAgentPermissionHelper, EffectiveAgentPermissions } from '../AIAgentPermissionHelper';
 import { UserInfo } from '@memberjunction/core';
-import type { MJAIAgentEntity } from '@memberjunction/core-entities';
+import { UUIDSet } from '@memberjunction/global';
+import { EvaluateAIAgentViewAccess, type MJAIAgentEntity } from '@memberjunction/core-entities';
 
 function createUser(id: string, roleIds: string[] = []): { ID: string; UserRoles: Array<{ RoleID: string }> } {
     return {
@@ -67,17 +76,19 @@ describe('AIAgentPermissionHelper', () => {
                 canRun: true,
                 canEdit: true,
                 canDelete: true,
+                canInstantiate: true,
                 isOwner: true,
             });
         });
 
-        it('should grant view and run by default when no permission records exist', async () => {
+        it('should grant view, run, and instantiate by default on root when no permission records exist', async () => {
             mockAgents.push({ ID: 'agent-1', OwnerUserID: 'owner-1' });
             const user = createUser('user-2');
 
             const perms = await AIAgentPermissionHelper.GetEffectivePermissions('agent-1', user as never);
             expect(perms.canView).toBe(true);
             expect(perms.canRun).toBe(true);
+            expect(perms.canInstantiate).toBe(true);
             expect(perms.canEdit).toBe(false);
             expect(perms.canDelete).toBe(false);
             expect(perms.isOwner).toBe(false);
@@ -129,6 +140,7 @@ describe('AIAgentPermissionHelper', () => {
             expect(perms.canDelete).toBe(false);
             expect(perms.canEdit).toBe(true);
             expect(perms.canRun).toBe(true);
+            expect(perms.canInstantiate).toBe(true);
             expect(perms.canView).toBe(true);
         });
 
@@ -149,6 +161,7 @@ describe('AIAgentPermissionHelper', () => {
             expect(perms.canDelete).toBe(false);
             expect(perms.canEdit).toBe(false);
             expect(perms.canRun).toBe(true);
+            expect(perms.canInstantiate).toBe(false);
             expect(perms.canView).toBe(true);
         });
 
@@ -395,6 +408,51 @@ describe('AIAgentPermissionHelper', () => {
             ['a child Sub-Agent', 'Sub-Agent', 'parent-1', false],
         ] as const)('decides for %s', (_label, invocationMode, parentId, expected) => {
             expect(AIAgentPermissionHelper.IsDirectlyDiscoverable({ InvocationMode: invocationMode, ParentID: parentId })).toBe(expected);
+        });
+    });
+
+    describe('Finding 308: parity with EvaluateAIAgentViewAccess in @memberjunction/core-entities', () => {
+        it('agrees across root/derived, owner/non-owner, zero/non-zero ACL, and Delete->Edit->Run->View hierarchy', () => {
+            const owner = createUser('u-owner', ['r-a']) as unknown as UserInfo;
+            const grantee = createUser('u-grantee', ['r-team']) as unknown as UserInfo;
+            const outsider = createUser('u-outsider', ['r-other']) as unknown as UserInfo;
+            const cases = [
+                {
+                    label: 'root agent, 0 ACL rows',
+                    agent: { ID: 'ag-1', OwnerUserID: 'u-owner', BaseAgentID: null, IsRestricted: false },
+                    perms: [],
+                },
+                {
+                    label: 'derived agent, 0 ACL rows',
+                    agent: { ID: 'ag-2', OwnerUserID: 'u-owner', BaseAgentID: 'ag-root', IsRestricted: false },
+                    perms: [],
+                },
+                {
+                    label: 'root agent, user CanRun grant',
+                    agent: { ID: 'ag-3', OwnerUserID: 'u-owner', BaseAgentID: null, IsRestricted: false },
+                    perms: [{ AgentID: 'ag-3', UserID: 'u-grantee', RoleID: null, CanView: false, CanRun: true, CanEdit: false, CanDelete: false }],
+                },
+                {
+                    label: 'derived agent, role CanEdit grant',
+                    agent: { ID: 'ag-4', OwnerUserID: 'u-owner', BaseAgentID: 'ag-root', IsRestricted: false },
+                    perms: [{ AgentID: 'ag-4', UserID: null, RoleID: 'r-team', CanView: false, CanRun: false, CanEdit: true, CanDelete: false }],
+                },
+            ];
+
+            for (const c of cases) {
+                for (const u of [owner, grantee, outsider]) {
+                    const roleSet = new UUIDSet((u.UserRoles ?? []).map(r => r.RoleID));
+                    const helperPerms = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(
+                        c.agent,
+                        [c.agent],
+                        c.perms as never,
+                        u,
+                        roleSet,
+                    );
+                    const graphCanView = EvaluateAIAgentViewAccess(c.agent, c.perms, u, roleSet);
+                    expect(graphCanView, `${c.label} for ${u.ID}`).toBe(helperPerms.canView);
+                }
+            }
         });
     });
 });

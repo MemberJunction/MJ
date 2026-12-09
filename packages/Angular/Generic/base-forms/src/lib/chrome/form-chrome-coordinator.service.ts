@@ -34,7 +34,8 @@ export class FormChromeCoordinator {
             const stillValid = active !== null
                 && (spec.Groups.some((g) => g.Key === active) || this.isMoreChild(active));
             if (!stillValid) {
-                this.ActiveGroupKey = spec.Groups[0]?.Key ?? null;
+                const lead = spec.Groups.find((g) => !g.IsMore && g.IsLead === true);
+                this.ActiveGroupKey = lead?.Key ?? spec.Groups[0]?.Key ?? null;
             }
         }
         this.Changes.next();

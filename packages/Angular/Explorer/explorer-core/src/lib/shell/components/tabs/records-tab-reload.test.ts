@@ -159,6 +159,30 @@ describe('records region — reload on in-place replacement', () => {
     expect(h.loadTabContent).not.toHaveBeenCalled();
   });
 
+  it('does NOTHING when ResourceRecordSaved rewrites ResourceRecordID to URL-segment form', () => {
+    // BaseResourceComponent.ResourceRecordSaved sets Data.ResourceRecordID to
+    // PrimaryKey.ToURLSegment() ('ID|<uuid>'), while the tab config may hold the
+    // bare UUID from a route or link. Treating that as a changed record detaches
+    // and reattaches the same cached component in an infinite microtask loop.
+    const id = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const h = createHarness({ bound: boundResource('Deals', `ID|${id}`) });
+    expect(reload(h, tabFor('Deals', id))).toBe(false);
+    expect(h.cleanupTabComponent).not.toHaveBeenCalled();
+    expect(h.loadTabContent).not.toHaveBeenCalled();
+  });
+
+  it('does NOTHING when SQL Server returns an uppercase UUID after save for a lowercase tab id', () => {
+    const lower = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const upper = lower.toUpperCase();
+    const hBare = createHarness({ bound: boundResource('Contracts', `ID|${upper}`) });
+    expect(reload(hBare, tabFor('Contracts', lower))).toBe(false);
+    expect(hBare.cleanupTabComponent).not.toHaveBeenCalled();
+
+    const hSegment = createHarness({ bound: boundResource('Contracts', `ID|${upper}`) });
+    expect(reload(hSegment, tabFor('Contracts', `ID|${lower}`))).toBe(false);
+    expect(hSegment.cleanupTabComponent).not.toHaveBeenCalled();
+  });
+
   it('does nothing for a tab with no live component', () => {
     // Never loaded, or already detached — nothing rendered to go stale, and it
     // reloads from current config on its next show.

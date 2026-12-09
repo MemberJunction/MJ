@@ -19,46 +19,49 @@
    All card-like containers share these base styles
    ------------------------------------------- */
 
-/* Base card styling - applied to all card variants */
-.mj-card,
-.dashboard-card,
-.entity-card,
-.user-card,
-.role-card,
-.app-card,
-.stat-card,
-.settings-card,
-.form-card,
-.data-card,
-.action-card,
-.prompt-card,
-.agent-card,
-.model-card,
-.config-card,
-.metric-card,
-.notification-card,
-.part-type-card,
-.category-card,
-.notification-type-card,
-.data-context-card,
-.entity-info-card,
-.entity-grid-card,
-.message-card,
-.parameter-card,
-.info-card,
-.summary-card,
-.chart-card,
-.detail-card,
-.ai-run-card,
-.job-card,
-.kpi-card,
-.type-card,
-.session-card,
-.component-card,
-.artifact-modal-card,
-.overview-card,
-.engine-card,
-.collapsible-card {
+/* Base card styling - applied to legacy card variants.
+   UI primitives (<mj-card>, <mj-stat-tile>, <mj-surface>) are styled exclusively by @layer primitives. */
+:is(
+  .mj-card,
+  .dashboard-card,
+  .entity-card,
+  .user-card,
+  .role-card,
+  .app-card,
+  .stat-card,
+  .settings-card,
+  .form-card,
+  .data-card,
+  .action-card,
+  .prompt-card,
+  .agent-card,
+  .model-card,
+  .config-card,
+  .metric-card,
+  .notification-card,
+  .part-type-card,
+  .category-card,
+  .notification-type-card,
+  .data-context-card,
+  .entity-info-card,
+  .entity-grid-card,
+  .message-card,
+  .parameter-card,
+  .info-card,
+  .summary-card,
+  .chart-card,
+  .detail-card,
+  .ai-run-card,
+  .job-card,
+  .kpi-card,
+  .type-card,
+  .session-card,
+  .component-card,
+  .artifact-modal-card,
+  .overview-card,
+  .engine-card,
+  .collapsible-card
+):not(mj-card):not(mj-stat-tile):not(mj-surface) {
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-default);
   border-radius: var(--mj-radius-lg);
@@ -69,37 +72,39 @@
               border-color var(--mj-transition-base);
 }
 
-/* Card hover effect (for clickable cards) */
-a.mj-card:hover,
-a.dashboard-card:hover,
-a.entity-card:hover,
-a.app-card:hover,
-a.action-card:hover,
-a.prompt-card:hover,
-a.agent-card:hover,
-a.model-card:hover,
-.mj-card.clickable:hover,
-.dashboard-card.clickable:hover,
-.entity-card.clickable:hover,
-.app-card.clickable:hover,
-.action-card.clickable:hover,
-.prompt-card.clickable:hover,
-.agent-card.clickable:hover,
-.model-card.clickable:hover,
-.mj-card:hover,
-.dashboard-card:hover,
-.entity-card:hover,
-.app-card:hover,
-.action-card:hover,
-.prompt-card:hover,
-.agent-card:hover,
-.model-card:hover {
+/* Card hover effect (for clickable legacy cards) */
+:is(
+  a.mj-card,
+  a.dashboard-card,
+  a.entity-card,
+  a.app-card,
+  a.action-card,
+  a.prompt-card,
+  a.agent-card,
+  a.model-card,
+  .mj-card.clickable,
+  .dashboard-card.clickable,
+  .entity-card.clickable,
+  .app-card.clickable,
+  .action-card.clickable,
+  .prompt-card.clickable,
+  .agent-card.clickable,
+  .model-card.clickable,
+  .mj-card,
+  .dashboard-card,
+  .entity-card,
+  .app-card,
+  .action-card,
+  .prompt-card,
+  .agent-card,
+  .model-card
+):not(mj-card):not(mj-stat-tile):not(mj-surface):hover {
   box-shadow: var(--mj-shadow-md);
   border-color: var(--mj-border-strong);
 }
 
 /* Card headers */
-.mj-card-header,
+:not(mj-card) > .mj-card-header:not([mjCardHeader]):not([mj-card-header]),
 .card-header {
   display: flex;
   align-items: center;
@@ -110,13 +115,13 @@ a.model-card:hover,
 }
 
 /* Card bodies */
-.mj-card-body,
+:not(mj-card) > .mj-card-body:not([mjCardBody]):not([mj-card-body]),
 .card-body {
   padding: var(--mj-space-5);
 }
 
 /* Card footers */
-.mj-card-footer,
+:not(mj-card) > .mj-card-footer:not([mjCardFooter]):not([mj-card-footer]),
 .card-footer,
 .mj-card-actions:not(.mj-card .mj-card-actions) {
   padding: var(--mj-space-3) var(--mj-space-5);
@@ -253,14 +258,14 @@ a.model-card:hover,
 .action-btn.danger,
 .control-btn.danger {
   background: var(--mj-status-error);
-  color: var(--mj-brand-on-primary);
+  color: var(--mj-status-on-error);
   border-color: var(--mj-status-error);
 }
 
 .action-btn.danger:hover:not(:disabled),
 .control-btn.danger:hover:not(:disabled) {
-  background: var(--mj-color-error-600);
-  border-color: var(--mj-color-error-600);
+  background: var(--mj-status-error-hover);
+  border-color: var(--mj-status-error-hover);
 }
 
 /* Small button variant */

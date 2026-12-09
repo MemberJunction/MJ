@@ -20,16 +20,20 @@ export function ConvertDropIndex(sql: string): string | null {
 
 /**
  * Quote one entry of an index column list when PostgreSQL would otherwise fold it to lowercase:
- * a name with an upper-case letter, or one of MJ's `__mj_` columns. A trailing `ASC`/`DESC` stays
- * outside the quotes. Before, only an entry that was a bare identifier was quoted, so
- * `Name ASC` and `__mj_CreatedAt DESC` reached PostgreSQL unquoted (issue #5567).
+ * a name with an upper-case letter, or one of MJ's `__mj_` columns. A trailing sort modifier
+ * (`ASC`/`DESC`, optionally `NULLS FIRST|LAST`) stays outside the quotes. Before, only an entry that
+ * was a bare identifier was quoted, so `Name ASC`, `StartedAt DESC` and `__mj_CreatedAt DESC` reached
+ * PostgreSQL unquoted and the CREATE INDEX failed with `column "startedat" does not exist` (issue #5567).
+ *
+ * @param entry - One comma-separated entry, with its surrounding whitespace.
+ * @returns The entry with its identifier quoted, or unchanged when it needs no quoting.
  */
 export function QuoteIndexColumn(entry: string): string {
-  const m = entry.match(/^(\s*)([A-Za-z_]\w*)(\s+(?:ASC|DESC))?(\s*)$/i);
+  const m = entry.match(/^(\s*)([A-Za-z_]\w*)((?:\s+(?:ASC|DESC))?(?:\s+NULLS\s+(?:FIRST|LAST))?\s*)$/i);
   if (!m) return entry;
-  const [, lead, name, direction = '', trail] = m;
+  const [, lead, name, modifier] = m;
   if (!/[A-Z]/.test(name) && !/^__mj_/i.test(name)) return entry;
-  return `${lead}"${name}"${direction}${trail}`;
+  return `${lead}"${name}"${modifier}`;
 }
 
 export class CreateIndexRule implements IConversionRule {
@@ -57,8 +61,7 @@ export class CreateIndexRule implements IConversionRule {
     // Remove ON [filegroup]
     result = result.replace(/\s+ON\s+"?\w+"?\s*$/gi, '');
 
-    // INCLUDE (cols) → comment (PG supports INCLUDE since v11, but keep it simple)
-    result = result.replace(/\s*INCLUDE\s*\([^)]+\)/gi, '');
+    // Preserve INCLUDE (...) clauses (PG 11+ covering indexes); columns inside INCLUDE are quoted below.
 
     // Remove WHERE ... filter for filtered indexes (PG syntax is different)
     // Actually PG supports WHERE, but the SQL Server syntax may need adjustment
@@ -73,10 +76,10 @@ export class CreateIndexRule implements IConversionRule {
       (_match, head: string, name: string) => `${head}"${name}"`
     );
 
-    // Quote PascalCase column names inside index column lists
-    // Matches: table("Col1", Col2 DESC) or table(Col1) — quote unquoted PascalCase identifiers
+    // Quote PascalCase column names inside index key and INCLUDE column lists
+    // Matches: table("Col1", Col2 DESC) or INCLUDE ("ColC", ColD) — quote unquoted PascalCase identifiers
     result = result.replace(
-      /(ON\s+\S+\s*\()([^)]+)(\))/gi,
+      /((?:\bON\s+\S+|\bINCLUDE)\s*\()([^)]+)(\))/gi,
       (_match, prefix: string, cols: string, suffix: string) =>
         `${prefix}${cols.split(',').map(QuoteIndexColumn).join(',')}${suffix}`
     );

@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Get Graph Context",
-      "Description": "Returns a bounded neighborhood of a semantic graph (default \"MJ Canon\") around concepts matching a natural-language Question and/or explicit seed nodes: the nodes and edges as JSON and as compact prompt text. Every node is one the caller may see. Use it to find the canonical definition of a business term and the views, queries and entities that define, measure or describe it. Fails with GRAPH_NOT_FOUND when the graph is unknown or not active.",
+      "Description": "Returns a bounded neighborhood of active semantic graphs (all active Canon graphs the caller can see when GraphName/GraphNames are omitted) around concepts matching a natural-language Question and/or explicit seed nodes: the nodes and edges as JSON and as compact prompt text. Every node is one the caller may see. Use it to find the canonical definition of a business term and the views, queries and entities that define, measure or describe it. Returns AMBIGUOUS_CONCEPT with the candidate concepts and their graphs when the question fits several equally well, NO_MATCH when nothing matches, and fails with GRAPH_NOT_FOUND when an explicitly named graph is unknown or not active.",
       "DriverClass": "Get Graph Context",
       "Type": "Custom",
       "Status": "Active",
@@ -18,16 +18,34 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Name or ID of an active graph to traverse. Default: \"MJ Canon\".",
+            "Description": "Optional name or ID of an active graph to traverse. When neither GraphName nor GraphNames is provided, searches all active Canon graphs the caller can see.",
             "IsRequired": false,
-            "DefaultValue": "MJ Canon"
+            "DefaultValue": null
           },
           "primaryKey": {
             "ID": "22D53579-281E-4A22-8094-6521AE139AA0"
           },
           "sync": {
-            "lastModified": "2026-11-10T23:41:29.742Z",
-            "checksum": "967ce22938ee708a7d0f05dc0841738b5a7aa3a6950e5cefdb9aeeab42c2ccc1"
+            "lastModified": "2026-12-02T00:02:44.292Z",
+            "checksum": "dd5d6e042a8f4e2739ea2c9244aa0401e700024a753da1f8f802ddb725c4cac3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphNames",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Optional list of active graph names or IDs to traverse (array, JSON array string, or comma-separated list).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BB0A828D-A2A1-48D6-B2DE-F43EC3766087"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.317Z",
+            "checksum": "f4965929d0872cfccdacf5206049d33383d06dc663e2b420396a0c59486daee5"
           }
         },
         {
@@ -162,6 +180,24 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AsOfDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ISO date or timestamp with timezone offset (e.g., \"2024-06-15\" or \"2024-06-15T00:00:00Z\") for point-in-time concept resolution against EffectiveFrom/EffectiveTo. Defaults to today; fails with INVALID_PARAMETER if invalid.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E4B9A2C-5F71-4D83-9C1A-6B3F2E74D105"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.344Z",
+            "checksum": "e8292217a5560fc9f2fda8267690bb9a369762078a3fb9edac5cb190fcefabee"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Subgraph",
             "Type": "Output",
             "ValueType": "Simple Object",
@@ -230,6 +266,42 @@
             "lastModified": "2026-11-10T23:41:30.009Z",
             "checksum": "f940c26c5829a00dfa9e82948261e56f6bbb34d05d72d46ebc66e9d38bc3b1d4"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Resolution",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "How the question and concept seeds resolved: Matched, Ambiguous or NoMatch.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BCE306FF-6524-4A19-8906-1239A25901D3"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:57.401Z",
+            "checksum": "fcbb998b822c07af92018c72b7d97f8bfd3467b8bd6fa9d860e32723380ebc1a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Candidates",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "When ResultCode is AMBIGUOUS_CONCEPT: the concepts the text fits about equally well, as { Name, RecordID, GraphName, GraphID, Status, Description, Score }.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B1529260-2FB2-4341-A85A-DE21E0AC4FC4"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.353Z",
+            "checksum": "d1249b82c196281e1de30cb50e72d3c2e013a5df1c6b00c3bf48aa3d632045c1"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -238,14 +310,14 @@
             "ActionID": "@parent:ID",
             "ResultCode": "SUCCESS",
             "IsSuccess": true,
-            "Description": "The subgraph was built. NodeCount is 0 when nothing the caller may see matched the inputs."
+            "Description": "The inputs resolved and the subgraph was built."
           },
           "primaryKey": {
             "ID": "163CB422-441F-47F9-80B5-4588E3881351"
           },
           "sync": {
-            "lastModified": "2026-11-10T23:41:30.024Z",
-            "checksum": "6a8983745c956e556923796afad1654fb8ee56fc5c61020f1dc35dd61696faec"
+            "lastModified": "2026-11-24T20:26:57.448Z",
+            "checksum": "72f487b610214399cf2c0f62bc1579fd91478d7bd31b85981a3a051cc228934d"
           }
         },
         {
@@ -261,6 +333,21 @@
           "sync": {
             "lastModified": "2026-11-10T23:41:30.038Z",
             "checksum": "c378acb3f3007136b63fc07fb5e7dd2e60371fdacbb4d926a8f5f37a868e07d0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "A parameter value was malformed (for example, AsOfDate was not a valid ISO date or timestamp with timezone offset)."
+          },
+          "primaryKey": {
+            "ID": "F4A8C31D-6E29-4B5A-9D72-8E1C4B093A21"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.367Z",
+            "checksum": "4411937b96b1bba86252353bee8c537640143fd1d6035c2291bb573c721d154a"
           }
         },
         {
@@ -292,6 +379,36 @@
             "lastModified": "2026-11-10T23:41:30.070Z",
             "checksum": "b6d124f2298e2a8bc7a54a8f53df9c09d4c7ee919dd9c8b9f9bb306a9d981b3e"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "AMBIGUOUS_CONCEPT",
+            "IsSuccess": true,
+            "Description": "The question or a concept seed fits several concepts about equally well. The subgraph covers all of them and Candidates lists them with their graphs; ask which one is meant, or call again with Seeds set to the chosen candidate's concept ID (RecordID) or specify GraphName."
+          },
+          "primaryKey": {
+            "ID": "1005A06E-94EB-4B47-AC93-E61AD20723DF"
+          },
+          "sync": {
+            "lastModified": "2026-12-02T00:02:44.374Z",
+            "checksum": "d6dab287e340005ef71a5d13212367007ed1f7e4279b58b40d143e3f46c3365b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_MATCH",
+            "IsSuccess": true,
+            "Description": "Nothing the caller may see matched the inputs; the subgraph is empty. This is an answer, not an error."
+          },
+          "primaryKey": {
+            "ID": "01F310E0-85D0-41B4-B1B2-5D28980C4DA7"
+          },
+          "sync": {
+            "lastModified": "2026-11-24T20:26:57.477Z",
+            "checksum": "029a13237cf0d4726a408a7ac45048f202a59a34de2d35e354085a6270eb9ced"
+          }
         }
       ]
     },
@@ -299,8 +416,8 @@
       "ID": "A39B5FF6-A7DD-4851-9172-32713A601273"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:29.708Z",
-      "checksum": "6e02b6509379d49a71c3694d9c72b6d4863cb2e2a7126852ccc2e9d834d6deb4"
+      "lastModified": "2026-12-02T00:02:44.285Z",
+      "checksum": "eb9cafdc295f438bc63141155dc76010dc06c48c7c9e9f6376d8993c91d0fd94"
     }
   }
 ]

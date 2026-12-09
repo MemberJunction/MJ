@@ -3,6 +3,7 @@ import type {
     ActionableCommand,
     OpenResourceCommand,
     OpenURLCommand,
+    InvokeUICommand,
     AutomaticCommand,
     RefreshDataCommand,
     ShowNotificationCommand,
@@ -184,6 +185,32 @@ describe('ActionableCommand discriminated union', () => {
         if (cmd.type === 'open:url') {
             expect(cmd.url).toBe('https://example.com');
         }
+    });
+
+    it('should discriminate invoke:handler commands and preserve typed params', () => {
+        const cmd: ActionableCommand = {
+            type: 'invoke:handler',
+            handler: 'connected-accounts:oauth-consent',
+            label: 'Grant Microsoft 365 Permissions',
+            icon: 'fa-key',
+            variant: 'primary',
+            params: {
+                accountTypeCode: 'microsoft365',
+                requestedScopes: ['Mail.ReadWrite'],
+            },
+            onSuccessPrompt: 'Permissions granted — please retry.',
+        };
+
+        expect(cmd.type).toBe('invoke:handler');
+        if (cmd.type === 'invoke:handler') {
+            expect(cmd.handler).toBe('connected-accounts:oauth-consent');
+            expect(cmd.variant).toBe('primary');
+            expect(cmd.params?.accountTypeCode).toBe('microsoft365');
+            expect(cmd.onSuccessPrompt).toBe('Permissions granted — please retry.');
+        }
+
+        const roundTripped = JSON.parse(JSON.stringify(cmd)) as InvokeUICommand;
+        expect(roundTripped).toEqual(cmd);
     });
 });
 

@@ -193,6 +193,8 @@ Actions used by the Chief of Staff agent (and other autonomous agents) to manage
 
 The mailbox actions run through the enterprise provider's app-level credential (Microsoft Graph or Gmail) and the gate in `BaseUserScopedCommunicationAction`: the caller's email domain must match the provider's `AllowedEmailDomains`, the provider's `EnterpriseScopeMode` must allow personal mailboxes (otherwise the action falls back to the user's `MJ: AI Bridge Agent Identities` utility inbox), and the provider's mailbox-access preflight must succeed. The per-user OAuth service described below is a separate, not-yet-wired path to the same mailboxes.
 
+The `Send` operation of `Manage My Email Inbox and Drafts` also checks its `To` address against Communications V2 endpoint status and suppressions, as a `Transactional` message: an address with a hard bounce, an invalid-address status or an erasure on record is refused with result code `COMPLIANCE_BLOCKED` before the provider is called. See the [Communications V2 Guide](../../../guides/COMMUNICATIONS_V2_GUIDE.md#10-v1-behavior-and-the-v1-bridge).
+
 ### Communication (3 actions)
 
 Send messages via the MJ Communication Framework or webhook integrations.
@@ -228,6 +230,32 @@ Parse, transform, aggregate, and explore structured data.
 | `Data Mapper` | `DataMapperAction` | Map fields between data structures using template expressions |
 | `Explore Database Schema` | `ExploreDatabaseSchemaAction` | Retrieve entity metadata and schema information |
 | `Run Ad-hoc Query` | `RunAdhocQueryAction` | Execute ad-hoc SQL queries against entity data |
+
+### Semantic Graph & Canon (3 actions)
+
+Retrieve governed Canon/semantic graph context, discover weighted paths, and propose domain clusters.
+
+| Registration Name | Class | Description |
+|---|---|---|
+| `Get Graph Context` | `GetGraphContextAction` | Resolve concepts from a `Question` or `Seeds` within explicit `GraphName`/`GraphNames` (or every active Canon graph the caller can read when omitted, D52) and return a bounded permission-checked subgraph + prompt text; fails closed (`GRAPH_NOT_FOUND`) on unknown/inactive/blank explicit graphs and logs non-blocking gap alerts on `NO_MATCH` / `AMBIGUOUS_CONCEPT` |
+| `Find Graph Path` | `FindGraphPathAction` | Find bounded weighted paths between two concepts or entity records within explicit `GraphName`/`GraphNames` (or every active Canon graph the caller can read when omitted, D52), resolving each endpoint once across graphs and failing closed (`GRAPH_NOT_FOUND`) on unknown/inactive/blank explicit graphs |
+| `Propose Canon Domains` | `ProposeCanonDomainsAction` | Group entities into candidate business domains by community detection (`DryRun` by default) |
+
+#### Graph Scoping (`Get Graph Context`, `Find Graph Path`, `Get Entity Details`)
+
+All three Canon-aware data actions thread `GraphName` and `GraphNames` cleanly to `CanonGraphEngine` with zero cross-graph bleed and caller-readable default scope owned by `CanonGraphEngine.Instance.ResolveReadableActiveGraphs()`:
+
+- **`Get Graph Context` & `Find Graph Path`**: Accept `GraphName` (single graph) and/or `GraphNames` (array, JSON array string, or comma-separated list). When both are omitted, `CanonGraphEngine` resolves the default scope once to the active Canon graphs the caller can read (no preferred default graph per D52), and responses never name graphs the caller did not name. Any unknown, inactive, or explicitly blank graph name fails closed with `GRAPH_NOT_FOUND`. Ambiguous concept responses include each candidate's `RecordID`, `GraphName`, `GraphID`, and `Status`, instructing callers to pass the chosen candidate's `RecordID` or specify `GraphName`. When multiple active graphs are supplied to `Get Graph Context`, each matched concept seed expands strictly in its own owning graph (`GraphID` -> `Graph.Name`) before merging subgraphs.
+- **`Get Entity Details`**: Threads optional `GraphName` / `GraphNames` inputs into `CanonGraphEngine.Instance.ExplainEntity()` (searching all active Canon graphs the caller can read when omitted) so the returned `Canon` section (`DescribedConcepts`, `AlternateBaseViews`, `ReadingQueries`, `MeasuringQueries`) reflects only the readable graph(s) in scope and fails closed (empty Canon section) on unknown, inactive, or explicitly blank graph names.
+
+#### Gap Alerts (`Get Graph Context`)
+
+When `Get Graph Context` resolves to `NO_MATCH` or `AMBIGUOUS_CONCEPT`, it records a fault-isolated `MJ: Audit Logs` entry (using the seeded `Graph Context No Match` or `Graph Context Ambiguous Concept` `MJ: Audit Log Types` from `metadata/audit-log-types/.canon-gap-alert-audit-types.json`) so knowledge stewards can query unanswered or ambiguous questions via `RunView`:
+
+- **`EntityID` / `RecordID`**: References the queried `MJ: Graphs` record (`graph.ID`).
+- **`UserID`**: The calling `ContextUser.ID` (persisted via `UserCache.Instance.GetSystemUser()` when available so non-admin callers never hit audit write denials).
+- **`Details` JSON**: `{ graphName, question, resolution, candidates, userId }`.
+- **Matched (`SUCCESS`) & Fault Isolation**: Emits nothing when concepts resolve cleanly (`SUCCESS`), and logs a warning via `LogWarning` without altering or failing the action response if metadata lookup or audit persistence fails.
 
 ### File Operations (8 actions)
 

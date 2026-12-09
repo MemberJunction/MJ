@@ -1,0 +1,68 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contradictionSweep.topK",
+      "Value": "8",
+      "Comments": "D37 / D63 contradiction sweep (Finding 603): maximum nearest vector neighbors inspected per Approved concept (avoids O(N^2) all-pairs)."
+    },
+    "primaryKey": {
+      "ID": "678B8109-5A30-4ED2-8B30-0F50D6625812"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contradictionSweep.minSimilarity",
+      "Value": "0.40",
+      "Comments": "D37 / D63 contradiction sweep (Finding 603): minimum cosine similarity threshold in [0, 1] for vector neighbor candidates."
+    },
+    "primaryKey": {
+      "ID": "D6C65F06-A677-4FED-B2B0-61B582E2A68A"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contradictionSweep.overfetchFactor",
+      "Value": "2",
+      "Comments": "D37 / D63 contradiction sweep (Finding 603): integer vector query overfetch multiplier to compensate for self-matches and non-Approved concepts."
+    },
+    "primaryKey": {
+      "ID": "E55EC82E-AFFE-48BE-B039-A3C83D154FCF"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contradictionSweep.maxCostUSD",
+      "Value": "2.00",
+      "Comments": "D37 / D63 contradiction sweep (Finding 603): maximum USD spend ceiling per graph contradiction sweep invocation."
+    },
+    "primaryKey": {
+      "ID": "4BCE1F7A-BEC5-4214-B9A3-24ED8C8CB2A8"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contradictionSweep.maxTotalCostUSD",
+      "Value": "10.00",
+      "Comments": "D37 / D63 contradiction sweep (Finding 1212): run-level maximum USD spend ceiling across all graphs swept in a single Sweep Canon Contradictions action run."
+    },
+    "primaryKey": {
+      "ID": "9E4A6B12-7C3F-48D1-A5E2-3F8C1D9A4B76"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.contradictionSweep.concurrency",
+      "Value": "8",
+      "Comments": "D37 / D63 contradiction sweep: maximum concurrent candidate pair judge calls executed in parallel per graph sweep run."
+    },
+    "primaryKey": {
+      "ID": "D4C7239D-3465-46AD-BE11-0BECAA5BCBB8"
+    }
+  }
+]

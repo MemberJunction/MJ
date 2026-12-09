@@ -7,9 +7,23 @@ import { AuthenticationError, AuthorizationError } from 'type-graphql';
 import sql from 'mssql';
 import { GetSigningKeys, GetSystemUser, GetValidationOptions, VerifyUserRecord, ExtractUserInfoFromPayload } from './auth/index.js';
 import { CloneUserForSessionContext } from './auth/sessionUserClone.js';
+import {
+  EvaluateTargetImpersonationEligibility,
+  ParseImpersonationKeyLabel,
+  RunWithImpersonationSession,
+  StampImpersonationSession,
+} from './auth/impersonationGuard.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
 import { IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
+import {
+  EvaluateExternalEmailVerification,
+  IsInviteOnlyMode,
+} from './auth/inviteOnlyPolicy.js';
+import {
+  InviteOnlyAuthenticationError,
+  IsInviteOnlyAuthenticationError,
+} from './auth/inviteOnlyAuthError.js';
 import { TokenExpiredError, AuthProviderFactory } from '@memberjunction/auth-providers';
 import { AuthCache, HashAuthToken } from './cache.js';
 import { userEmailMap, apiKey, mj_core_schema, configInfo } from './config.js';
@@ -24,11 +38,13 @@ import { RunWithRequestSessionId, StampProviderOriginSessionId } from './request
 import { v4 as uuidv4 } from 'uuid';
 import e from 'express';
 import type { RequestHandler, Request, Response, NextFunction } from 'express';
-import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
+import { DatabaseProviderBase, UserInfo, GetDiagnosticContext, RLSSessionContext, type IMetadataProvider, type MagicLinkScope, type ReturningVisitorContext, type WidgetGuestContext } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '@memberjunction/postgresql-dataprovider';
+import { GenericDatabaseProvider, RunWithServerRequestCache } from '@memberjunction/generic-database-provider';
 import { Metadata, IsValidTimeZone, TIME_ZONE_HEADER } from '@memberjunction/core';
 import { IdentityClaimEngineServer } from '@memberjunction/core-entities-server';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { UserCache, resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 
@@ -447,6 +463,77 @@ export const GetUserPayload = async (
         // BuildMagicLinkSessionUser — see sessionUserClone.ts).
         const userRecord = CloneUserForSessionContext(resolvedUser);
 
+        // Inspect the validated MJ: API Keys record directly from ValidateAPIKey (single lookup),
+        // falling back to ValidateKeyByHash ONLY when a mock/older engine omits APIKey — and
+        // strictly FAIL CLOSED when the key record cannot be read so an impersonation key can
+        // NEVER fall through as an unguarded regular API key on a revoke race or failed RunView.
+        let keyEntity = validationResult.APIKey;
+        if (!keyEntity) {
+          if (!validationResult.APIKeyHash) {
+            throw new AuthenticationError('Invalid API key');
+          }
+          const keyLookup = await apiKeyEngine.ValidateKeyByHash(validationResult.APIKeyHash, systemUser);
+          if (!keyLookup?.Valid || !keyLookup.APIKey) {
+            throw new AuthenticationError('Invalid API key');
+          }
+          keyEntity = keyLookup.APIKey;
+        }
+        const rawKeyExpiryMs = keyEntity.ExpiresAt ? new Date(keyEntity.ExpiresAt).getTime() : NaN;
+        const apiKeyExpiresAtMs = Number.isFinite(rawKeyExpiryMs) ? rawKeyExpiryMs : undefined;
+
+        const parsedImpersonation = ParseImpersonationKeyLabel(keyEntity.Label);
+        let impersonationSession: UserPayload['impersonationSession'] | undefined;
+        if (parsedImpersonation) {
+          if (
+            parsedImpersonation.format === 'v1' &&
+            parsedImpersonation.targetUserId &&
+            !UUIDsEqual(parsedImpersonation.targetUserId, userRecord.ID)
+          ) {
+            throw new AuthenticationError('Invalid API key');
+          }
+
+          // Mid-session TOCTOU protection: re-verify on every request that the target user has NOT
+          // been promoted to Owner, Administrator, Developer, Integration, or User Impersonation.
+          const md = Metadata.Provider; // global-provider-ok: pre-context auth path
+          const targetRoleNames = (userRecord.UserRoles ?? [])
+            .map((ur) => (ur.Role ?? '').trim())
+            .filter(Boolean);
+          const targetRoleIds = new Set(
+            (userRecord.UserRoles ?? [])
+              .map((ur) => (ur.RoleID ? NormalizeUUID(ur.RoleID) : ''))
+              .filter(Boolean)
+          );
+          const eligibility = EvaluateTargetImpersonationEligibility(
+            {
+              ID: userRecord.ID,
+              Name: userRecord.Name,
+              Email: userRecord.Email,
+              Type: userRecord.Type,
+              IsActive: userRecord.IsActive,
+              RoleNames: targetRoleNames,
+              RoleIDs: targetRoleIds,
+            },
+            {
+              actorUserId: parsedImpersonation.actorUserId,
+              systemUserId: systemUser?.ID ?? null,
+              authorizations: md?.Authorizations ?? [],
+              authorizationRoles: md?.AuthorizationRoles ?? [],
+            }
+          );
+          if (!eligibility.Eligible) {
+            throw new AuthenticationError('Impersonated target user is no longer eligible for impersonation');
+          }
+
+          impersonationSession = StampImpersonationSession(userRecord, {
+            apiKeyId: validationResult.APIKeyId,
+            mode: parsedImpersonation.mode,
+            readOnly: parsedImpersonation.readOnly,
+            actorUserId: parsedImpersonation.actorUserId,
+            targetUserId: userRecord.ID,
+            expiresAtMs: apiKeyExpiresAtMs,
+          });
+        }
+
         // Row-filter bindings for this key, rebuilt PER REQUEST from the
         // APIKeysEngineBase cache (staleness envelope = scopeCacheTTLMs, same
         // as scope enforcement). Consumed by
@@ -471,6 +558,8 @@ export const GetUserPayload = async (
           sessionId,
           apiKeyId: validationResult.APIKeyId,
           apiKeyHash: validationResult.APIKeyHash,
+          ...(apiKeyExpiresAtMs !== undefined ? { apiKeyExpiresAtMs } : {}),
+          ...(impersonationSession ? { impersonationSession } : {}),
         };
       }
 
@@ -545,6 +634,19 @@ export const GetUserPayload = async (
       AuthCache.set(authCacheKey, payload);
     }
 
+    // Enforce invite-only / verified-email gate before user lookup/provisioning.
+    const issuer = typeof payload.iss === 'string' ? payload.iss : undefined;
+    const matchedProvider = issuer ? AuthProviderFactory.Instance.getByIssuer(issuer) : undefined;
+    const emailVerification = EvaluateExternalEmailVerification({
+      Payload: payload,
+      UserHandling: configInfo.userHandling,
+      ProviderName: matchedProvider?.name,
+      Issuer: issuer,
+    });
+    if (emailVerification.Allowed === false && 'Reason' in emailVerification) {
+      throw new InviteOnlyAuthenticationError(emailVerification.Reason);
+    }
+
     // Use provider to extract user information
     const userInfo = ExtractUserInfoFromPayload(payload);
     // Refuses an email the IdP marks as not verified, before the user lookup and auto-create.
@@ -565,9 +667,15 @@ export const GetUserPayload = async (
     );
 
     if (!userRecord) {
+      if (IsInviteOnlyMode(configInfo.userHandling)) {
+        throw new InviteOnlyAuthenticationError('Invite-only sign-in refused: no invited user account exists for this email.');
+      }
       console.error(`User ${email} not found`);
       throw new AuthorizationError();
     } else if (!userRecord.IsActive) {
+      if (IsInviteOnlyMode(configInfo.userHandling)) {
+        throw new InviteOnlyAuthenticationError('Invite-only sign-in refused: the invited user account is inactive.');
+      }
       console.error(`User ${email} found but inactive`);
       throw new AuthorizationError();
     }
@@ -661,8 +769,8 @@ export const GetUserPayload = async (
     }
     // Best-effort failure audit (token scanning / brute-force signal). Never blocks auth.
     void auditLoginFailure(bearerToken, error, requestContext, requestDomain);
-    if (isMissingToken) {
-      throw error; // preserve the original message — see comment above
+    if (isMissingToken || IsInviteOnlyAuthenticationError(error)) {
+      throw error; // preserve explicit missing-token and invite-only refusal messages
     }
     throw new AuthenticationError('Unable to authenticate user');
   }
@@ -700,6 +808,21 @@ function readTimeZoneHeader(req: IncomingMessage): string | undefined {
   return typeof value === 'string' && IsValidTimeZone(value) ? value : undefined;
 }
 
+function readSingleAuthHeader(req: IncomingMessage, headerName: string): string {
+  const raw = req.headers[headerName];
+  if (raw === undefined) {
+    return '';
+  }
+  if (Array.isArray(raw)) {
+    const distinct = Array.from(new Set(raw.map((v) => v.trim()).filter(Boolean)));
+    if (distinct.length > 1) {
+      throw new AuthenticationError(`Conflicting duplicate '${headerName}' headers`);
+    }
+    return distinct[0] ?? '';
+  }
+  return raw.trim();
+}
+
 function extractAuthInputs(req: IncomingMessage): {
   bearerToken: string;
   sessionId: string;
@@ -712,9 +835,14 @@ function extractAuthInputs(req: IncomingMessage): {
   const sessionIdRaw = req.headers['x-session-id'];
   const requestDomain = parseRequestHostname(req.headers.origin);
   const sessionId = sessionIdRaw ? sessionIdRaw.toString() : '';
-  const bearerToken = req.headers.authorization ?? '';
-  const systemApiKey = String(req.headers['x-mj-api-key']);
-  const userApiKey = String(req.headers['x-api-key']);
+  const bearerToken = readSingleAuthHeader(req, 'authorization');
+  const systemApiKey = readSingleAuthHeader(req, 'x-mj-api-key');
+  const primaryUserApiKey = readSingleAuthHeader(req, 'x-api-key');
+  const altUserApiKey = readSingleAuthHeader(req, 'x-mj-user-api-key');
+  if (primaryUserApiKey && altUserApiKey && primaryUserApiKey !== altUserApiKey) {
+    throw new AuthenticationError('Conflicting user API key headers');
+  }
+  const userApiKey = primaryUserApiKey || altUserApiKey;
   const expressReq = req as e.Request;
 
   const requestContext: RequestContext = {
@@ -722,7 +850,7 @@ function extractAuthInputs(req: IncomingMessage): {
     method: expressReq.method || 'POST',
     operationName: undefined,
     ipAddress: expressReq.ip || expressReq.socket?.remoteAddress || undefined,
-    userAgent: req.headers['user-agent'] as string | undefined,
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
   };
 
   return {
@@ -785,11 +913,21 @@ export function CreateUnifiedAuthMiddleware(
       (req as unknown as Record<string, unknown>)['user'] = userPayload;
       (req as unknown as Record<string, unknown>)['mjUser'] = userPayload.userRecord;
 
-      if (typeof RunWithRequestSessionId === 'function') {
-        RunWithRequestSessionId(userPayload.sessionId, () => next());
-      } else {
-        next();
-      }
+      const proceed = (): void => {
+        const invokeNext = (): void => {
+          if (typeof RunWithRequestSessionId === 'function') {
+            RunWithRequestSessionId(userPayload.sessionId, () => next());
+          } else {
+            next();
+          }
+        };
+        RLSSessionContext.Instance.RunWithUser(userPayload.userRecord, () =>
+          typeof RunWithServerRequestCache === 'function'
+            ? RunWithServerRequestCache(invokeNext)
+            : invokeNext()
+        );
+      };
+      RunWithImpersonationSession(userPayload.impersonationSession, proceed);
     } catch (error) {
       if (error instanceof TokenExpiredError) {
         res.status(401).json({
@@ -809,6 +947,10 @@ export function CreateUnifiedAuthMiddleware(
       // copy across module/bundler boundaries, where `instanceof` silently never matches.
       if (error instanceof Error && error.message === 'Missing token') {
         res.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      if (IsInviteOnlyAuthenticationError(error)) {
+        res.status(401).json({ error: error.message });
         return;
       }
       console.error('Auth error:', error);
@@ -887,6 +1029,13 @@ export const ContextFunction =
         materializedProviders.length = 0;
       });
 
+      const hasRawApiKeyHeader = Boolean(
+        (typeof req.headers['x-api-key'] === 'string' && req.headers['x-api-key'].trim()) ||
+        (Array.isArray(req.headers['x-api-key']) && req.headers['x-api-key'].length > 0) ||
+        (typeof req.headers['x-mj-user-api-key'] === 'string' && req.headers['x-mj-user-api-key'].trim()) ||
+        (Array.isArray(req.headers['x-mj-user-api-key']) && req.headers['x-mj-user-api-key'].length > 0)
+      );
+
       return {
         dataSource,
         dataSources,
@@ -894,15 +1043,30 @@ export const ContextFunction =
         providers,
         ClientIp: expressReq.ip,
         RequestOrigin: ReadRequestOrigin(req.headers.origin),
+        UserAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+        HasRawApiKeyHeader: hasRawApiKeyHeader,
       };
     };
   };
+
+/**
+ * Propagates process-wide native RLS session-stamping configuration from `Metadata.Provider`
+ * onto a newly created per-request or read-only provider so per-request GraphQL providers
+ * sharing the same database pool never silently run unstamped when stamping is enabled.
+ */
+function inheritRLSSessionStampingConfig(provider: DatabaseProviderBase): void {
+  const globalProvider = Metadata.Provider; // global-provider-ok: per-request providers inherit process-wide RLS stamping configuration
+  if (globalProvider instanceof GenericDatabaseProvider && provider instanceof GenericDatabaseProvider) {
+    provider.CopyRLSSessionStampingConfigFrom(globalProvider);
+  }
+}
 
 function stampAndTrackMaterializedProvider(
   provider: DatabaseProviderBase,
   sessionId: string | undefined,
   materializedProviders: DatabaseProviderBase[],
 ): DatabaseProviderBase {
+  inheritRLSSessionStampingConfig(provider);
   if (typeof StampProviderOriginSessionId === 'function') {
     StampProviderOriginSessionId(provider, sessionId);
   }
@@ -1142,6 +1306,7 @@ async function createPerRequestProviders(
     p = sqlProvider as unknown as DatabaseProviderBase;
   }
 
+  inheritRLSSessionStampingConfig(p);
   const providers: Array<{ provider: DatabaseProviderBase; type: 'Read-Write' | 'Read-Only' | 'Adhoc-Read-Only' }> = [
     { provider: p, type: 'Read-Write' }
   ];
@@ -1154,6 +1319,7 @@ async function createPerRequestProviders(
   if (isPostgres) {
     const adhocRo = await tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.AdhocPool, 'adhoc-read-only');
     if (adhocRo) {
+      inheritRLSSessionStampingConfig(adhocRo);
       providers.push({ provider: adhocRo, type: 'Adhoc-Read-Only' });
     }
   }
@@ -1167,9 +1333,13 @@ async function createPerRequestProviders(
  * @param dataSources the data sources MJAPI opened at startup
  */
 export async function CreateReadOnlyProvider(dataSources: DataSourceInfo[]): Promise<DatabaseProviderBase | null> {
-  return resolveDbPlatformFromEnv() === 'postgresql'
-    ? tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.Pool, 'read-only')
-    : tryCreateReadOnlyProvider(dataSources);
+  const roProvider = resolveDbPlatformFromEnv() === 'postgresql'
+    ? await tryCreatePostgresReadOnlyProvider(PostgreSQLReadOnlyPool.Instance.Pool, 'read-only')
+    : await tryCreateReadOnlyProvider(dataSources);
+  if (roProvider) {
+    inheritRLSSessionStampingConfig(roProvider);
+  }
+  return roProvider;
 }
 
 /**
