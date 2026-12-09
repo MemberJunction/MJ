@@ -3,8 +3,8 @@
     "Name": "Testing",
     "Description": "Testing framework for evaluating AI agents, workflows, and system components through automated test suites with multi-oracle evaluation",
     "Icon": "fa-solid fa-vial-circle-check",
-    "DefaultForNewUser": true,
-    "DefaultSequence": 1004,
+    "DefaultForNewUser": false,
+    "DefaultSequence": 1000,
     "Color": "#00897b",
     "DefaultNavItems": [
       {

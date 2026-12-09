@@ -344,6 +344,9 @@
   {
     "fields": {
       "Name": "List My Entities",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns a list of all MemberJunction entities created by the current user via the Database Designer (based on MJ:UDT:Owner EntitySettings provenance records).",
       "DriverClass": "List My Entities",
       "Type": "Custom",
@@ -402,6 +405,9 @@
   {
     "fields": {
       "Name": "Describe Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Returns detailed column-level metadata for a MemberJunction entity. Useful for inspecting an entity's current structure before deciding to modify it.",
       "DriverClass": "Describe Entity",
       "Type": "Custom",
@@ -514,6 +520,9 @@
   {
     "fields": {
       "Name": "Validate Entity Schema",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Validates a TableDefinition against all Database Designer pre-creation checks (blocked schemas, reserved column names, naming conflicts). Returns a ValidationResult with Valid, Errors, and Warnings. Call this before CreateEntity to surface problems at the UI review step rather than mid-pipeline.",
       "DriverClass": "Validate Entity Schema",
       "Type": "Custom",

@@ -22,7 +22,8 @@ interface TrainingRunRow { ID: string; PipelineID: string; ExperimentSessionIter
 interface Tables {
   runs: AgentRunRow[];
   agents: Array<{ ID: string; MaxTokensPerRun: number | null }>;
-  steps: Array<{ AgentRunID: string; OutputData: string | null }>;
+  steps: Array<{ AgentRunID: string; OutputData: string | null; StepType?: string; TargetLogID?: string | null }>;
+  prompts: Array<{ ID: string; TokensUsed: number | null; Cost: number | null }>;
   claims: Array<{ ClaimingAgentRunID: string; MLTrainingPipelineID: string | null }>;
   sessions: Array<{ ID: string; AgentRunID: string | null }>;
   iterations: Array<{ ID: string; ExperimentSessionID: string }>;
@@ -55,7 +56,12 @@ function answer(p: ViewParams): { Success: boolean; Results: object[] } {
       return ok(tables.runs.filter((r) => idsOf(f, 'ID').includes(r.ID)));
     }
     case 'MJ: AI Agents': return ok(tables.agents.filter((a) => idsOf(f, 'ID').includes(a.ID)));
-    case 'MJ: AI Agent Run Steps': return ok(tables.steps.filter((s) => idsOf(f, 'AgentRunID').includes(s.AgentRunID) && (s.OutputData || '').includes('guardrailExceeded')));
+    case 'MJ: AI Agent Run Steps': {
+      const inTree = tables.steps.filter((s) => idsOf(f, 'AgentRunID').includes(s.AgentRunID));
+      if (f.includes("StepType='Prompt'")) return ok(inTree.filter((s) => s.StepType === 'Prompt' && s.TargetLogID));
+      return ok(inTree.filter((s) => (s.OutputData || '').includes('guardrailExceeded')));
+    }
+    case 'MJ: AI Prompt Runs': return ok(tables.prompts.filter((r) => idsOf(f, 'ID').map((x) => x.toLowerCase()).includes(r.ID.toLowerCase())));
     case 'MJ: ML Build Approval Claims': return ok(tables.claims.filter((c) => idsOf(f, 'ClaimingAgentRunID').includes(c.ClaimingAgentRunID)));
     case 'MJ: Experiment Sessions': return ok(tables.sessions.filter((s) => s.AgentRunID !== null && idsOf(f, 'AgentRunID').includes(s.AgentRunID)));
     case 'MJ: Experiment Session Iterations': return ok(tables.iterations.filter((i) => idsOf(f, 'ExperimentSessionID').includes(i.ExperimentSessionID)));
@@ -77,6 +83,7 @@ beforeEach(() => {
     ],
     agents: [{ ID: 'MDA', MaxTokensPerRun: 893_480 }],
     steps: [{ AgentRunID: 'ROOT', OutputData: '{"note":"fine"}' }],
+    prompts: [],
     claims: [{ ClaimingAgentRunID: 'ROOT', MLTrainingPipelineID: 'PIPE1' }, { ClaimingAgentRunID: 'ELSE', MLTrainingPipelineID: 'PIPE9' }],
     sessions: [{ ID: 'S1', AgentRunID: 'PB' }],
     iterations: [{ ID: 'IT1', ExperimentSessionID: 'S1' }],
@@ -124,6 +131,26 @@ describe('A6 attack 3: RunCostReport.Of equals the stored sums', () => {
     const cost = await RunCostReport.Of('ROOT', provider, user, { TotalTokensUsed: 40_000, TotalCost: 0.02 });
     expect(cost.tokens).toBe(42_000);
     expect(cost.usd).toBeCloseTo(0.02 + 0.1475, 9);
+  });
+
+  it("G4.9: counts a code-dispatched sub-agent's stored prompt runs the in-memory root totals do not hold yet", async () => {
+    // the approval path: the orchestrator made no prompt call; the builder's two prompt runs are stored
+    tables.steps.push(
+      { AgentRunID: 'PB', OutputData: null, StepType: 'Prompt', TargetLogID: 'P1' },
+      { AgentRunID: 'PB', OutputData: null, StepType: 'Prompt', TargetLogID: 'P2' },
+      { AgentRunID: 'ELSE', OutputData: null, StepType: 'Prompt', TargetLogID: 'P9' },
+    );
+    tables.prompts = [{ ID: 'P1', TokensUsed: 3000, Cost: 0.003 }, { ID: 'P2', TokensUsed: 2992, Cost: 0.002322 }, { ID: 'P9', TokensUsed: 99, Cost: 9 }];
+    const parts = await RunCostReport.Breakdown('ROOT', provider, user, { TotalTokensUsed: 0, TotalCost: 0 });
+    expect([parts.PromptTokens, parts.PromptUsd]).toEqual([5992, 0.005322]);
+    expect(parts.Cost.tokens).toBe(5992 + 2000);
+  });
+
+  it('G4.9: keeps the in-memory totals when they already hold the tree (nothing counted twice)', async () => {
+    tables.steps.push({ AgentRunID: 'PB', OutputData: null, StepType: 'Prompt', TargetLogID: 'P1' });
+    tables.prompts = [{ ID: 'P1', TokensUsed: 3000, Cost: 0.003 }];
+    const parts = await RunCostReport.Breakdown('ROOT', provider, user, { TotalTokensUsed: 40_000, TotalCost: 0.02 });
+    expect([parts.PromptTokens, parts.PromptUsd]).toEqual([40_000, 0.02]);
   });
 
   it('refuses a run that does not exist', async () => {

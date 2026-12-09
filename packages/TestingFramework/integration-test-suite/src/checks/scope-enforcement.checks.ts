@@ -63,7 +63,8 @@
  *      imported headlessly. SE5 pins the engine-side complement (full_access is not an engine bypass);
  *      the resolver fast-path + `@RequireSystemUser` boundary are left as a live-wire omission.
  */
-import { RunView } from '@memberjunction/core';
+import { DatabaseProviderBase, RunView } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import {
     MJAPIKeyEntity,
     MJAPIKeyScopeEntity,
@@ -485,13 +486,15 @@ async function waitFor(probe: () => Promise<boolean>, timeoutMs: number): Promis
  * SE6 ★ — out-of-process revocation. A key-scope row removed by another process (here: direct SQL,
  * which raises no entity event, so nothing in this process invalidates the cache) must stop granting
  * once the base engine's timed refresh re-reads the table. Before the timed refresh existed the
- * removed scope kept granting until restart. SQL Server transport only (needs the raw pool).
+ * removed scope kept granting until restart. Server transport only (SQL Server and PostgreSQL).
  */
 export async function CheckSe6OutOfProcessScopeRevocation(ctx: IntegrationCheckContext): Promise<void> {
-    const pool = ctx.Pool;
-    if (!pool) {
-        SkipCheck('no raw SQL pool on this transport — cannot simulate an out-of-process delete');
+    if (!(ctx.Provider instanceof DatabaseProviderBase)) {
+        SkipCheck('no server database provider on this transport — cannot simulate an out-of-process delete');
     }
+    const dbProvider = ctx.Provider;
+    const isPg = dbProvider.PlatformKey === 'postgresql';
+    const schema = ctx.Schema ?? '__mj';
     const engine = GetAPIKeyEngine();
     await engine.Config(true, ctx.User);
     const readScopeId = scopeIdByPath(engine, 'entity:read');
@@ -511,9 +514,11 @@ export async function CheckSe6OutOfProcessScopeRevocation(ctx: IntegrationCheckC
         const before = await authorize();
         Assert(before.Allowed, `fixture key was denied before the delete — not a revocation proof: ${before.Reason}`);
 
-        await pool.request().query(
-            `DELETE FROM [${ctx.Schema}].[APIKeyScope] WHERE [APIKeyID] = '${key.apiKeyId}'`
-        );
+        const escapedKeyId = EscapeSQLString(key.apiKeyId);
+        const deleteSql = isPg
+            ? `DELETE FROM "${schema}"."APIKeyScope" WHERE "APIKeyID" = '${escapedKeyId}'`
+            : `DELETE FROM [${schema}].[APIKeyScope] WHERE [APIKeyID] = '${escapedKeyId}'`;
+        await dbProvider.ExecuteSQL(deleteSql, undefined, { isMutation: true, description: 'SE6: simulate out-of-process APIKeyScope delete' }, ctx.User);
 
         const revoked = await waitFor(async () => !(await authorize()).Allowed, SE6_REFRESH_MS * 4);
         Assert(revoked, `a key scope deleted out of process still granted access after ${SE6_REFRESH_MS * 4} ms (SECURITY)`);

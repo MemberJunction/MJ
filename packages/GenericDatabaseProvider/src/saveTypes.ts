@@ -10,6 +10,8 @@
  * rather than on `SQLDialect`.
  */
 
+import type { EntitySaveReturnMode } from '@memberjunction/core';
+
 /**
  * Result of a provider's `CoerceSaveFieldValue` per-field value transform.
  *
@@ -104,14 +106,14 @@ export interface SaveSQLFragment {
  */
 export interface SaveReturnContext {
     /** The return mode compiled into the entity's generated SP/function (`EntityInfo.SaveReturnMode`). */
-    spReturnMode: 'full' | 'datestamps_only';
+    spReturnMode: EntitySaveReturnMode;
     /** The effective return mode requested for this save call (`options?.SaveReturnMode ?? spReturnMode`). */
-    effectiveReturnMode: 'full' | 'datestamps_only';
-    /** True when the compiled SP/function already returns only PK + datestamps (`spReturnMode === 'datestamps_only'`). */
+    effectiveReturnMode: EntitySaveReturnMode;
+    /** True when the compiled SP/function already returns only PK + datestamps for this save kind (create vs update). */
     spReturnsDatestampsOnly: boolean;
     /**
-     * True when runtime options requested `'datestamps_only'` on an entity whose compiled
-     * SP/function returns the full row (`!spReturnsDatestampsOnly && effectiveReturnMode === 'datestamps_only'`).
+     * True when runtime options requested datestamps-only on an entity whose compiled
+     * SP/function returns the full row for this save kind.
      */
     needsDatestampProjection: boolean;
     /** Comma-separated, dialect-quoted column list for `EntityInfo.DatestampReturnFields` (built via `QuoteIdentifier`). */

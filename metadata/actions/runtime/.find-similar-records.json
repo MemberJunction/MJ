@@ -8,6 +8,9 @@
     ],
     "fields": {
       "Name": "Find Similar Records",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Finds records in an entity whose text field is similar to a search string. Ranks matches by a blended score (30% containment, 70% normalized Levenshtein) so both typos and long-substring matches rank well. No AI dependency — cheap and deterministic. Validates the target field via metadata before scanning.",
       "Type": "Runtime",
       "Status": "Active",

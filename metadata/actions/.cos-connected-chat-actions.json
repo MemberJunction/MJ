@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "List My Connected Chat Channels",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Lists channels, spaces, and (when opted in via MJ: User Work Surface Preferences) direct messages across the calling user's connected Microsoft Teams, Slack, and/or Google Chat accounts strictly under the caller's own OAuth permissions.",
       "DriverClass": "List My Connected Chat Channels",
       "Type": "Custom",
@@ -33,9 +36,9 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Whether to include direct messages / group chats (honored only when the caller's MJ: User Work Surface Preferences has IncludeDirectMessages enabled).",
+            "Description": "Optional override for including direct messages / group chats. When omitted, automatically honors the caller's MJ: User Work Surface Preferences (IncludeDirectMessages). Pass false to narrow to channels/spaces only; pass true to request DMs (honored only when opted in).",
             "IsRequired": false,
-            "DefaultValue": "false"
+            "DefaultValue": null
           },
           "primaryKey": {
             "ID": "BEFE009E-32A6-4CE8-8BF7-2F8DB9464AD7"
@@ -185,6 +188,9 @@
   {
     "fields": {
       "Name": "Read Connected Chat Messages",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Reads recent messages or thread replies from a Microsoft Teams channel/chat, Slack channel/DM, or Google Chat space/DM strictly under the calling user's own connected account token, enforcing work-surface exclusions, DM opt-in gating, bounded caps, and prompt-injection boundary wrapping.",
       "DriverClass": "Read Connected Chat Messages",
       "Type": "Custom",

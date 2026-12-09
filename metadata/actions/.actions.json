@@ -403,6 +403,9 @@
   {
     "fields": {
       "Name": "Get Weather",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Looks up the current weather for a single location, either by city name or by latitude/longitude. Returns current conditions and temperature for a single point in time.",
       "DriverClass": "__GetWeather",
       "Type": "Custom",
@@ -581,6 +584,9 @@
   {
     "fields": {
       "Name": "Get Stock Price",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Looks up the current price and trading data for a single publicly-traded stock by ticker symbol. US/major-exchange tickers only. Returns the latest price snapshot.",
       "DriverClass": "__GetStockPrice",
       "Type": "Custom",
@@ -717,6 +723,9 @@
   {
     "fields": {
       "Name": "Calculate Expression",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Evaluates mathematical expressions supporting basic arithmetic, parentheses, and common math functions",
       "DriverClass": "__CalculateExpression",
       "Type": "Custom",
@@ -803,6 +812,9 @@
   {
     "fields": {
       "Name": "Color Converter",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Converts colors between different formats (HEX, RGB, HSL, HSV) and provides color analysis",
       "DriverClass": "__ColorConverter",
       "Type": "Custom",
@@ -920,6 +932,9 @@
   {
     "fields": {
       "Name": "Text Analyzer",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Analyzes text content providing statistics, readability scores, and word frequency analysis",
       "DriverClass": "__TextAnalyzer",
       "Type": "Custom",
@@ -1029,6 +1044,9 @@
   {
     "fields": {
       "Name": "Unit Converter",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Converts values between different units of measurement including length, weight, temperature, volume, area, speed, and time",
       "DriverClass": "__UnitConverter",
       "Type": "Custom",
@@ -1196,6 +1214,9 @@
   {
     "fields": {
       "Name": "Business Days Calculator",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Calculates business days between dates, accounting for weekends and holidays. Can add/subtract business days from a date",
       "DriverClass": "__BusinessDaysCalculator",
       "Type": "Custom",
@@ -1420,6 +1441,9 @@
   {
     "fields": {
       "Name": "IP Geolocation",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves geolocation information for an IP address including location, timezone, ISP, and privacy indicators",
       "DriverClass": "__IPGeolocation",
       "Type": "Custom",
@@ -1521,6 +1545,9 @@
   {
     "fields": {
       "Name": "Census Data Lookup",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves US Census demographic and economic data for a given ZIP code or city/state location",
       "DriverClass": "__CensusDataLookup",
       "Type": "Custom",
@@ -1709,7 +1736,8 @@
     "fields": {
       "Name": "Web Search",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       },
       "Description": "Searches the open web through whichever provider the administrator has configured, and returns ranked results with titles, URLs and snippets. This is the provider-neutral entry point: which vendor serves the request (Brave, Tavily, Perplexity, or a fallback when the first choice is rate-limited) is decided by the MJ: Web Search Providers records and their Priority, not by the caller. Use this for any question needing current information from outside this MemberJunction instance. For content MJ holds, use Search instead.",
       "DriverClass": "__WebSearch",
@@ -2266,7 +2294,8 @@
     "fields": {
       "Name": "Web Page Content",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       },
       "Description": "Fetches the content of a specific URL and converts it to text/markdown/JSON. Use when you already have a URL (from Web Search, a user-supplied link, or an API endpoint) and need its content. Handles HTML, PDF, DOCX, XML, CSV, and JSON automatically with format detection.",
       "DriverClass": "__WebPageContent",
@@ -2525,6 +2554,9 @@
   {
     "fields": {
       "Name": "URL Link Validator",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Validates URLs by checking accessibility, response codes, and performing health checks with detailed status information",
       "DriverClass": "__URLLinkValidator",
       "Type": "Custom",
@@ -2703,7 +2735,8 @@
     "fields": {
       "Name": "URL Metadata Extractor",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       },
       "Description": "Extracts comprehensive metadata from web pages including OpenGraph, Twitter Cards, Schema.org structured data, and standard HTML meta tags",
       "DriverClass": "__URLMetadataExtractor",
@@ -3392,6 +3425,9 @@
   {
     "fields": {
       "Name": "Get Record",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves a SINGLE record from an MJ entity by primary key. Use when you already know the exact record's primary key. To find records by other criteria (status, name, date range), use Run View with a filter. To execute a stored, named query, use Run Query. Returns the full record with all fields the user has read permission on.",
       "DriverClass": "GetRecordAction",
       "Type": "Custom",

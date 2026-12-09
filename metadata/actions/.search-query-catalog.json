@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Search Query Catalog",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches the saved query catalog using vector-based semantic search. Takes a natural language description of what data is needed and returns ranked matching queries with similarity scores. Use this to find existing queries before writing ad-hoc SQL.",
       "DriverClass": "Search Query Catalog",
       "Type": "Custom",

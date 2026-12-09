@@ -9,7 +9,8 @@
       "Status": "Active",
       "IconClass": "fa-brands fa-github",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -219,7 +220,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-file-code",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -519,7 +521,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-folder-tree",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -783,7 +786,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-magnifying-glass-code",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -1713,7 +1717,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-code-branch",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
@@ -2766,7 +2771,8 @@
       "Status": "Active",
       "IconClass": "fa-solid fa-list-check",
       "Config": {
-        "outputTrustLevel": "Untrusted"
+        "outputTrustLevel": "Untrusted",
+        "sideEffectLevel": "read"
       }
     },
     "relatedEntities": {
