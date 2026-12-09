@@ -14,6 +14,7 @@ export * from './lib/resource-wrappers/list-detail-resource.component'
 export * from './lib/resource-wrappers/library-agent-context'
 export * from './lib/resource-wrappers/conversations-lazy-config'
 export * from './lib/resource-wrappers/livekit-lazy-config'
+export * from './lib/resource-wrappers/lazy-dashboard-copilot-chat.component';
 
 // Command Palette (only component and service, no module)
 export * from './lib/command-palette/command-palette.component';
