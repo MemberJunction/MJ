@@ -1,0 +1,424 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Types",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Types&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concept Types",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Concept Types&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Authority Tiers",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Authority Tiers&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Edge Types",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Edge Types&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Edge Type Endpoints",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Edge Type Endpoints&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graphs",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graphs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.823Z",
+      "checksum": "f37999e2422493ce72afef1c858e09f95ddbe25a6524900f61fe56d84117c5b6"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graphs",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graphs&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.839Z",
+      "checksum": "19bad293322042b624dba22ce9647b30721b771e682fc6442ebf4c6278d542fd"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graphs",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graphs"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graphs&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.847Z",
+      "checksum": "fb59554449892ef9c8a31bcb5f1e5318e63906447a563e64d9864145552b7c26"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Concepts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.858Z",
+      "checksum": "bd57e88a465941ed6358ca8f8446e2691b900bd17cb3b631c4c5628f9af04213"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Concepts&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.866Z",
+      "checksum": "8828f85fbe998246c794df2a9f84f90d30493b09f65566e005080c8d73f1d457"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Concepts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Concepts&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.874Z",
+      "checksum": "06700c276804853f68f56a0fd0e6eb494d96670f33b183fd742a4f9548ac8296"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Edges",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Edges&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.885Z",
+      "checksum": "379488a5a6ecefda6047fa012248b96a46ad265951e3ca3839c170022bc22c6b"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Edges",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Edges&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.893Z",
+      "checksum": "44d7f394d8c192e8448510cbfdf84ea4f294bc276423102dd721344b6b2a1b87"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Edges",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Edges"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Edges&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.904Z",
+      "checksum": "1c6b2127f7cf1e09312cbdfff59bf3f847239e6679a369102b353292bb00bb9c"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Links",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Links&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.925Z",
+      "checksum": "a1f41bb11791223bdff77f9f0c30b84de15fe66f19f0c6f48587548053d49840"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Links",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Links&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.934Z",
+      "checksum": "fef2e2c19d6332aafae0f79bdd595f9b7fb87f96ccc7b758fbbb22294e0beb8b"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Links",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=UI: Accessible Graph Links"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Links&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.942Z",
+      "checksum": "7019395b4c61dd1e930c411a27b79d0682c49481429607fd8cc46f864ab0a661"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Permissions",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Permissions"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Permissions&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.954Z",
+      "checksum": "4bb8971837a644485a3e515a1ae5b1ea7bc9e1108eaa0d0f27dc2897e20204d4"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Permissions",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Permissions",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Permissions",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Permissions"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Permissions&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.962Z",
+      "checksum": "34b769a3ca9db8d4ac135e4a0ca548694e78ead324637965adeac75ccfd33e17"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Permissions",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Permissions",
+      "UpdateRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Permissions",
+      "DeleteRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Permissions"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Permissions&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:10.970Z",
+      "checksum": "aad2603d42c4879cbc3997500c28edf4f61c16a65eee8131037aa65943d4bd91"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Contradiction Sweep Verdicts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Contradiction Sweep Verdicts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts&RoleID=@lookup:MJ: Roles.Name=Developer&Type=Allow?create"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Graph: Accessible Contradiction Sweep Verdicts"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Graph Contradiction Sweep Verdicts&RoleID=@lookup:MJ: Roles.Name=Integration&Type=Allow?create"
+    }
+  }
+]

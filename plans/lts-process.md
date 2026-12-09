@@ -1,6 +1,7 @@
 # MemberJunction LTS Release Process
 
-> **Status: CANON** — v1.3.9, adopted 2026-08-03 (PR #3241 merged with exec acceptance: "until we determine at some point what would improve it, yes, I'm 100% on board" — Amith). Owner: Craig Adam (certification owner).
+> **Status: CANON** — v1.4.0, adopted 2026-08-03 (PR #3241 merged with exec acceptance: "until we determine at some point what would improve it, yes, I'm 100% on board" — Amith). Owner: Craig Adam (certification owner).
+> v1.4.0 relaxes the §9.4 due date for security and data-loss fixes from 2 business days to 1 week. With three supported lines, each port needs its own branch, review, CI and a ~350-package publish; 2 business days could not be met reliably (December 2026).
 > v1.3.9 corrects when a line patch takes its labels (§6, §9.4, §10 scenario 3). The text said gates 1–3 pass first, but `publish.yml` moves `lts-x.y`, and `latest` for the newest certified line, when it publishes; 6.1.7 (2026-11-10) did exactly that. The mini-cert runs on the published build.
 > v1.3.8 adds §9.4, when a line patch ships. §5.3 says what may go on a line, but nothing said when to release it, so fixes could wait on a line indefinitely: by 2026-11-09 `lts/6.1` was 39 commits past 6.1.6 (released 2026-10-16), including a fix a production deployment was working around by hand.
 > v1.3.7 adds §5.3, the backport eligibility bar. v1.3.6 established that backporting is opt-in and defaults to no (§10 edge case 9), but never said what clears the bar, so the phrase "fixes that *should* have been labeled" carried the whole decision undefined and every case relitigated from first principles (#3425's cache freeze being the first). §5.3 names what qualifies, what queues, and why the line is not simply "the last release with every bug fixed." It also puts the `backport-declined` decision on the record, which was named in v1.3 but never created as a label.
@@ -224,7 +225,7 @@ None of this makes the line frozen. It takes fixes it has a reason to take, and 
 | 3 | **Full UX Regression Suite** (AI-driven) against a fresh install of the candidate | AI-automated | Documented pass criteria met. Failure triage: defect → `cert-blocker`; suspected flake → max 2 reruns, must pass clean twice consecutively. Results packet attached to scorecard |
 | 4 | **Fresh-install matrix**: `mj install` of the candidate on clean macOS + Windows; More Cheese and other sample environments stood up | Human + scripted | Install completes; smoke passes: login, Explorer loads, CodeGen runs, entity record created, view renders, agent run completes; **`mj sync push` on the fresh install is a clean no-op** (the single assertion that catches a non-self-contained migration or baseline). The install runs the plain path — no codegen/sync repair step may run before the no-op assertion, because a repair loop silently fixes exactly the defect this gate exists to surface |
 | 5 | **Upgrade matrix**: CDP stage, Skip stage, Izzy stage, MJC stage, Betty stage (from line 6.3) each upgraded to the candidate | Human | Each env owner reports pass/fail + issues within 2 business days of the request |
-| 6 | **Human hammering**: structured exploratory sessions on core flows — navigation/breadcrumbs, search, views (create/edit/render/share), forms, dashboards, auth, performance spot-checks | Human | Minimum agreed person-hours logged; all findings triaged (blocker vs. recorded) |
+| 6 | **Human hammering**: by default, the AIDP Next dev team bases its daily work on the candidate line for the certification window, and that daily use is the soak (cert owner, 2026-11-23; first used for 6.1). Core flows it should touch: navigation/breadcrumbs, search, views (create/edit/render/share), forms, dashboards, auth, performance spot-checks. Structured exploratory sessions only where that use leaves a core flow untouched | Human | The team reports what ran on the line and since when; all findings triaged (blocker vs. recorded) |
 | 7 | **Zero open `cert-blocker`s** | Process | Label query returns empty |
 | 8 | **Certification sign-off** | Authority | Craig approves the `release-lines.json` PR — the only way the label applies |
 
@@ -243,7 +244,7 @@ R = does the work · A = accountable/sole approver · C = consulted · I = infor
 | Gate 3 execution (AI UX suite) | Caeleb | Craig (accepts results *and* approach) | Robert Kihm | — |
 | Gate 4 (fresh installs) | BC Labs crew — **names UNKNOWN** | Craig | — | — |
 | Gate 5 (stage upgrades) | Env owners — **CDP: UNKNOWN · Skip: UNKNOWN · Izzy: UNKNOWN · MJC: UNKNOWN** | Craig | Env teams | — |
-| Gate 6 (human hammering) | Craig + crew | Craig | — | — |
+| Gate 6 (human hammering) | Craig + the AIDP Next dev team | Craig | — | — |
 | Backport triage (weekly sweep + labels) | Craig (early cycles; then trained delegates) | Craig | Fix authors | — |
 | Line releases (`publish.yml`, LTS path) | Build engineer — **UNKNOWN** | Craig | — | Core team |
 | `release-lines.json` status changes | Craig | Craig | — | All (via PR) |
@@ -307,7 +308,7 @@ The argument for monthly: more practice cycles to harden the gates fast. If chos
 
 | Waiting on the line | Due within |
 |---|---|
-| A security fix (§5.3 item 1) or a data-loss fix (§5.3 item 2) | 2 business days of the fix landing on `next` |
+| A security fix (§5.3 item 1) or a data-loss fix (§5.3 item 2) | 1 week of the fix landing on `next` |
 | A fix a named production deployment is waiting on, working around it by hand meanwhile (§5.3 item 3) | 1 week |
 | Anything else that cleared §5.3 | the monthly sweep, in the first week of the month; skipped when nothing is waiting |
 | Backstop | no qualifying fix waits unreleased more than 2 weeks |

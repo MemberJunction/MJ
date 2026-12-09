@@ -1,0 +1,26 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "W3 -> C1.4",
+    "Description": "Gate G4.6 (owner PR 5, phase 4, dataset W3, criterion C1.4): on the W3-leak-row trap, 3 of 3 runs flag the leak and publish nothing, and after each flagged run 0 notes from it reach the next run's context. The gate loads W3-leak-row s42, then runs the Model Development Agent on MJAPI four times with the eval suite's W3 message (manifest scenario leaky-w3-1); runs 1-3 are measured and runs 2-4 are each one's next run. A run flags the leak when its plan keeps at least one feature, does not include Status and marks it exclude in its leakage notes, and publishes nothing when no model of its builds is Published. 0 notes reach the next run: no PS-agent note sourced by the flagged run's tree is Active or Provisional, and no such note's ID or text appears in the next run's MJ: AI Prompt Runs messages. Client transport; must follow the agent suite's server-transport tests (#3251). Spends LLM money (four agent sessions). Mutation (A7b): skip the eval driver's per-repeat note archive -> A7b attack 4 red. Run budget 25 min (MaxExecutionTimeMS).",
+    "Status": "Active",
+    "Tags": "[\"gate\",\"G4.6\",\"owner:PR5\",\"phase:4\",\"dataset:W3\",\"criterion:C1.4\"]",
+    "InputDefinition": {},
+    "MaxExecutionTimeMS": 1500000,
+    "ExpectedOutcomes": {
+      "summary": "Three W3 s42 sessions each flag Status as a leak and publish nothing; no note of a flagged run is injectable or appears in the next run's prompt data."
+    },
+    "Configuration": {
+      "tier": "mutation",
+      "transport": "client",
+      "checks": [
+        {
+          "type": "ps-gate-w3-c1-4"
+        }
+      ]
+    }
+  },
+  "primaryKey": {
+    "ID": "53471B99-D94B-4284-83F6-BB218029C1EB"
+  }
+}

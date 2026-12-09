@@ -2,6 +2,12 @@ import { createRequire } from 'module';
 import { BrowserManager } from './browser-context';
 import { CreateRunViewResultNormalizer, ROW_TYPE_HINTS_KEY, WithRowTypeHints } from './row-type-shaping';
 import type { HintedRunViewResult, RowTypeHintParams, RunViewBridge, RunViewResultNormalizer } from './row-type-shaping';
+import {
+  RunAccessibilityAudit,
+  ToHarnessAccessibilityViolations,
+  type AccessibilityAuditOptions,
+  type AccessibilityAuditResult,
+} from './accessibility-audit';
 import { Metadata, RunView, RunQuery, LogError } from '@memberjunction/core';
 
 // ESM compatibility: require is not available in ESM, use createRequire
@@ -554,6 +560,13 @@ export interface ComponentExecutionOptions extends LinterOptions {
    * the ceiling only ever clamps downward.
    */
   dataCaps?: DataCapOptions;
+
+  /**
+   * Optional accessibility audit executed against the rendered Playwright page
+   * using axe-core. Pass `true` for default WCAG 2.0/2.1 AA serious/critical blocking
+   * checks, or an options object for custom rules/tags/thresholds.
+   */
+  accessibilityAudit?: boolean | AccessibilityAuditOptions;
 }
 
 /**
@@ -692,6 +705,11 @@ export interface ComponentExecutionResult {
    * browser's own background traffic, can appear here too. They raise no warning.
    */
   proxyBlockedNetworkRequests?: string[];
+
+  /**
+   * Result of the axe-core accessibility audit when `accessibilityAudit` was requested.
+   */
+  accessibilityAudit?: AccessibilityAuditResult;
 }
 
 /**
@@ -2045,12 +2063,46 @@ export class ComponentRunner {
           column: 0
         }));
 
+      let accessibilityAudit: AccessibilityAuditResult | undefined;
+      const accessibilityErrorViolations: Violation[] = [];
+      const accessibilityWarningViolations: Violation[] = [];
+      if (options.accessibilityAudit) {
+        const auditOptions: AccessibilityAuditOptions =
+          options.accessibilityAudit === true ? {} : { ...options.accessibilityAudit, throwOnFailure: false };
+        try {
+          accessibilityAudit = await RunAccessibilityAudit(page, auditOptions);
+          const mappedA11y = ToHarnessAccessibilityViolations(accessibilityAudit);
+          for (const violation of mappedA11y) {
+            if (violation.severity === 'critical' || violation.severity === 'high') {
+              accessibilityErrorViolations.push(violation);
+            } else {
+              accessibilityWarningViolations.push(violation);
+            }
+          }
+        } catch (auditError: unknown) {
+          const auditMsg = auditError instanceof Error ? auditError.message : String(auditError);
+          accessibilityErrorViolations.push({
+            rule: 'a11y/audit-runner-error',
+            severity: 'high',
+            message: `Accessibility audit failed to execute: ${auditMsg}`,
+            line: 0,
+            column: 0,
+            source: 'test-harness',
+          });
+        }
+      }
+
       const blockedNetworkRequests = this.browserManager.GetBlockedRequests(page);
       const proxyBlockedNetworkRequests = [...new Set(this.browserManager.GetProxyBlockedRequests().slice(proxyBlockedBefore))];
       const result: ComponentExecutionResult = {
-        success: success && dataErrors.length === 0 && criticalWarningViolations.length === 0, // Fail on critical warnings too
+        success:
+          success &&
+          dataErrors.length === 0 &&
+          criticalWarningViolations.length === 0 &&
+          (accessibilityAudit ? accessibilityAudit.passed : true) &&
+          accessibilityErrorViolations.length === 0, // Fail on critical warnings and blocking a11y findings
         html,
-        errors: allErrorViolations,
+        errors: [...allErrorViolations, ...accessibilityErrorViolations],
         browserCrash: hasBrowserCrash,
         warnings: [
           ...regularWarnings.map(w => ({
@@ -2063,6 +2115,7 @@ export class ComponentRunner {
           ...capWarnings,
           ...ComponentRunner.buildUnavailableUtilityWarnings(unavailableUtilities),
           ...ComponentRunner.buildBlockedRequestWarnings(blockedNetworkRequests),
+          ...accessibilityWarningViolations,
         ],
         console: consoleLogs,
         screenshot,
@@ -2073,6 +2126,7 @@ export class ComponentRunner {
         blockedNetworkRequests,
         proxyBlockedNetworkRequests,
         sourceMaps: (this as any)._lastSourceMaps,
+        ...(accessibilityAudit ? { accessibilityAudit } : {}),
       };
 
       if (debug) {

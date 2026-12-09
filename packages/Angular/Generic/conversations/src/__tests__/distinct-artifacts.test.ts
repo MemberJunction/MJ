@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { SelectDistinctLatestArtifacts } from '../lib/utils/distinct-artifacts';
+import {
+  DeduplicateRepeatedArtifactVersionsAcrossMessages,
+  SelectDistinctLatestArtifacts,
+} from '../lib/utils/distinct-artifacts';
 
 /**
  * Regression guard for the bug where a message carrying TWO distinct artifacts
@@ -99,5 +102,89 @@ describe('selectDistinctLatestArtifacts', () => {
       'step-2-query-id',
       'research-report-id',
     ]);
+  });
+});
+
+describe('DeduplicateRepeatedArtifactVersionsAcrossMessages', () => {
+  const ART_PAYLOAD = '11111111-1111-4111-8111-111111111111';
+  const ART_REPORT = '22222222-2222-4222-8222-222222222222';
+  const VER_1 = 'aaaa1111-1111-4111-8111-111111111111';
+  const VER_2 = 'aaaa2222-2222-4222-8222-222222222222';
+  const VER_REPORT = 'bbbb1111-1111-4111-8111-111111111111';
+
+  it('shows v1 on Turn 1, suppresses repeated legacy v1 on Turn 2, shows new v2 on Turn 3, and suppresses repeated v2 on Turn 4', () => {
+    const map = new Map([
+      ['msg-1', [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 }]],
+      ['msg-2', [{ artifactId: ART_PAYLOAD.toUpperCase(), artifactVersionId: VER_1.toUpperCase(), versionNumber: 1 }]],
+      ['msg-3', [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_2, versionNumber: 2 }]],
+      ['msg-4', [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_2, versionNumber: 2 }]],
+    ]);
+
+    const deduped = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+      ['msg-1', 'msg-2', 'msg-3', 'msg-4'],
+      map
+    );
+
+    expect(deduped.Get('msg-1')?.map((a) => a.versionNumber)).toEqual([1]);
+    expect(deduped.Get('msg-2')).toBeUndefined();
+    expect(deduped.Get('msg-3')?.map((a) => a.versionNumber)).toEqual([2]);
+    expect(deduped.Get('msg-4')).toBeUndefined();
+  });
+
+  it('preserves a distinct sibling artifact on Turn 2 while suppressing only the repeated unchanged payload version', () => {
+    const map = new Map([
+      ['msg-1', [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 }]],
+      [
+        'msg-2',
+        [
+          { artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 },
+          { artifactId: ART_REPORT, artifactVersionId: VER_REPORT, versionNumber: 1 },
+        ],
+      ],
+    ]);
+
+    const deduped = DeduplicateRepeatedArtifactVersionsAcrossMessages(['msg-1', 'msg-2'], map);
+
+    expect(deduped.Get('msg-1')?.map((a) => a.artifactId)).toEqual([ART_PAYLOAD]);
+    expect(deduped.Get('msg-2')?.map((a) => a.artifactId)).toEqual([ART_REPORT]);
+  });
+
+  it('falls back to versionNumber when artifactVersionId is absent and handles mixed UUID casing on message IDs', () => {
+    const detail1 = 'dddd1111-1111-4111-8111-111111111111';
+    const detail2 = 'dddd2222-2222-4222-8222-222222222222';
+    const map = new Map([
+      [detail1.toUpperCase(), [{ artifactId: ART_PAYLOAD, versionNumber: 4 }]],
+      [detail2.toUpperCase(), [{ artifactId: ART_PAYLOAD, versionNumber: 4 }]],
+    ]);
+
+    const deduped = DeduplicateRepeatedArtifactVersionsAcrossMessages([detail1, detail2], map);
+
+    expect(deduped.Get(detail1)?.map((a) => a.versionNumber)).toEqual([4]);
+    expect(deduped.Get(detail2)).toBeUndefined();
+  });
+
+  it('handles nullish artifactsByMessageId safely without throwing', () => {
+    expect(DeduplicateRepeatedArtifactVersionsAcrossMessages(['msg-1'], null).Size).toBe(0);
+    expect(DeduplicateRepeatedArtifactVersionsAcrossMessages(['msg-1'], undefined).Size).toBe(0);
+  });
+
+  it('does not let a collapsed session row omitted from orderedMessageIds suppress the first visible message card', () => {
+    const collapsedSessionRowId = 'eeee1111-1111-4111-8111-111111111111';
+    const visibleReplyId = 'eeee2222-2222-4222-8222-222222222222';
+    const followUpReplyId = 'eeee3333-3333-4333-8333-333333333333';
+    const map = new Map([
+      [collapsedSessionRowId, [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 }]],
+      [visibleReplyId, [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 }]],
+      [followUpReplyId, [{ artifactId: ART_PAYLOAD, artifactVersionId: VER_1, versionNumber: 1 }]],
+    ]);
+
+    // Caller passes ONLY visible non-session message IDs (as MessageListComponent now does)
+    const deduped = DeduplicateRepeatedArtifactVersionsAcrossMessages(
+      [visibleReplyId, followUpReplyId],
+      map
+    );
+
+    expect(deduped.Get(visibleReplyId)?.map((a) => a.versionNumber)).toEqual([1]);
+    expect(deduped.Get(followUpReplyId)).toBeUndefined();
   });
 });

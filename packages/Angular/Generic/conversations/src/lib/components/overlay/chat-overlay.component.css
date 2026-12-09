@@ -118,7 +118,7 @@
     height: 1.2rem;
     border-radius: 9999px;
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     font-size: 0.65rem;
     font-weight: 700;
     display: flex;

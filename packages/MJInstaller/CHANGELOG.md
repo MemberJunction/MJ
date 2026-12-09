@@ -1,5 +1,26 @@
 # @memberjunction/installer
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- 4a27c7b: Harden Citizen Agent Builder runtime, OpenApp installation against edge/prerelease builds, and AI CLI audit and execution tooling:
+  - **OpenApp Engine & Installer**: Evaluate prerelease MJ versions (such as `6.3.0-edge.3`) cleanly against `mjVersionRange` and dependency ranges; resolve the newest MJ-compatible published tag instead of defaulting remote installs to git `HEAD` (while supporting explicit `--version HEAD`); configure `shamefully-hoist=true` in standalone pnpm workspaces so MJExplorer Vite resolves transitive OpenApp imports; and probe active API/Explorer HTTP endpoints during `mj doctor` instead of emitting false port-conflict warnings.
+  - **Citizen Builder Workspace & `mj agent init`**: Target distributed MJ releases without running full `mj codegen`; add anti-restart-loop failure hold with root-cause preservation to prevent exhausting GitHub anonymous API rate limits; auto-provision a read-only SQL login (`DB_READ_ONLY_USERNAME`/`DB_READ_ONLY_PASSWORD`) for Explorer Chat ad-hoc queries; supervise MJAPI and MJExplorer under `pm2-runtime` with Docker `/healthcheck` and `Cache-Control: no-cache` headers; bind-mount `CAPABILITIES.md` and emit schema/view/field metadata in `generate-capabilities.sh`; include root and child `.mj-sync.json` files in promotion packaging docs; and guard Docker auto-start and system memory checks in `mj agent init`.
+  - **AI CLI, Personas, MetadataSync & Templates**: Flush piped stdout and close the MJ provider cleanly before CLI exit to prevent large JSON output truncation; suppress progress output on stdout in `--format json` mode; include full cost rollups, token counts, actions, step statuses, and `PromptRun` traces in `mj ai audit` and `ExecutionLogger`; prevent unassigned text agents from inheriting voice-only model fallback personas (`Shimmer`); treat warnings-only `mj sync push` validation as non-failing in the progress spinner; and downgrade non-fatal template parameter warnings from `LogError` to `LogStatus`.
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- e750895: `mj migrate` on PostgreSQL now checks the database before it applies the first migration, and `mj doctor --db` runs the same checks on their own. The checks cover the server version (14 or later), the `cdp_*` group roles, the extensions the pending migrations create (including the `azure.extensions` allowlist on Azure), whether the migrate login has `CREATE` on the database and owns the target schema, TLS, and `max_connections`. When a check fails, the command exits non-zero with the SQL an administrator must run. That SQL comes from the installer's `BuildPostgresSetupSteps`, which `@memberjunction/installer` now exports with `POSTGRES_MJ_GROUP_ROLES`, `POSTGRES_MJ_EXTENSIONS`, `QuotePgIdentifier`, `QuotePgLiteral` and `PgSetupStep`. Before this, an unprovisioned database failed partway through the baseline. Pass `--skip-preflight` to skip the checks.
+- 066bf01: T-SQL → PostgreSQL converter fixes found by converting the unreleased 6.3 migrations against a real PostgreSQL 16.
+  - Converted migrations emit `CREATE EXTENSION` only for an extension the body actually uses (`uuid-ossp` for `uuid_generate_*`, `pgcrypto` for `digest`/`crypt`/`gen_salt`/`hmac`/`pgp_*`). MJ's minimum is PostgreSQL 14, where `gen_random_uuid()` is built in, so new migrations no longer need either extension allowlisted on a managed host. The installer still creates both, because shipped migrations still contain the statements.
+  - Index columns with `ASC`/`DESC` are quoted (they folded to lowercase and failed); `ASC`/`DESC` is stripped from `UNIQUE` and composite primary-key lists.
+  - `ORDER BY`/`GROUP BY` quoting no longer quotes an alias qualifier (`"cirInner"."StartedAt"` against an unquoted alias).
+  - CodeGen's 6.3 single-write `spUpdate` (named columns, `IF @@ROWCOUNT = 0 … ELSE …`) converts to a `RETURNS TABLE` function with `RETURN QUERY`, matching native PostgreSQL CodeGen.
+  - A bare `DROP TRIGGER` before a re-create is skipped like the other drops; `@var` renaming in DECLARE/DML blocks ignores comments; `OUTER APPLY` / `CROSS APPLY` inside functions become `LEFT JOIN LATERAL … ON TRUE` / `CROSS JOIN LATERAL`.
+
 ## 6.3.0-edge.1
 
 ### Minor Changes

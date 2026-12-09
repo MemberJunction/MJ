@@ -154,6 +154,32 @@ function createCollectionEntity(
     return { entity, history };
 }
 
+function expandMockExtraFilter(
+    filter: RunViewParams['ExtraFilter'],
+    parameters?: RunViewParams['Parameters']
+): string {
+    const raw = typeof filter === 'string' ? filter : '';
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        if (Array.isArray(val)) {
+            return val.map(formatScalar).join(',');
+        }
+        return formatScalar(val);
+    });
+}
+
 describe('MJCollectionEntityServer, Permissions, Attributes & Paged TotalRowCount Security', () => {
     const sysUser = makeUser(SYSTEM_ID, 'system@example.com');
     const ownerUser = makeUser(OWNER_ID, 'owner@example.com');
@@ -255,7 +281,7 @@ describe('MJCollectionEntityServer, Permissions, Attributes & Paged TotalRowCoun
     it('MJCollectionEntityServer enforces OwnerID auto-stamp/immutability, cycle rejection, reparent anti-escalation, and CanDelete', async () => {
         const provider = createMockSecurityProvider(async (params) => {
             if (params.EntityName === 'MJ: Collections') {
-                const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
                 if (filter.includes(COL_CHILD_ID)) {
                     return {
                         Success: true,
@@ -862,7 +888,7 @@ describe('MJCollectionEntityServer, Permissions, Attributes & Paged TotalRowCoun
         const ATTACKER_PARENT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
         const provider = createMockSecurityProvider(async (params) => {
             if (params.EntityName === 'MJ: Collections') {
-                const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
                 if (filter.includes(COL_CHILD_ID)) {
                     return {
                         Success: true,
@@ -1038,7 +1064,7 @@ describe('MJCollectionEntityServer, Permissions, Attributes & Paged TotalRowCoun
 
         const provider = createMockSecurityProvider(async (params) => {
             if (params.EntityName === 'MJ: Collections') {
-                const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+                const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
                 if (filter.includes(COL_COLLAB_SUB_ID)) {
                     return {
                         Success: true,
