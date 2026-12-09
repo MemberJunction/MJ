@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "clientId": {
+      "type": "string",
+      "title": "Application (Client) ID",
+      "description": "Microsoft Entra ID Application (Client) ID for delegated per-user sign-in",
+      "isSecret": false,
+      "order": 0
+    },
+    "clientSecret": {
+      "type": "string",
+      "title": "Client Secret",
+      "description": "Microsoft Entra ID Client Secret",
+      "isSecret": true,
+      "order": 1
+    },
+    "tenantId": {
+      "type": "string",
+      "title": "Tenant ID",
+      "description": "Microsoft Entra ID Tenant ID (or 'common' / 'organizations')",
+      "isSecret": false,
+      "order": 2
+    },
+    "scopes": {
+      "type": "string",
+      "title": "Scopes",
+      "description": "Space-separated Microsoft Graph delegated scopes (for example OnlineMeetings.Read OnlineMeetingTranscript.Read.All offline_access)",
+      "isSecret": false,
+      "order": 3
+    }
+  },
+  "required": ["clientId", "clientSecret", "tenantId"]
+}

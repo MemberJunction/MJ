@@ -13,18 +13,22 @@ import { ReplacedSectionKeys } from './form-contribution';
  * Slot positions inside the form, top to bottom:
  *
  *   ┌─ <mj-record-form-container>
- *   │     [top-area slot]            ← CodeGen-emitted; rare (entities with top-area section)
- *   │     [before-fields slot]       ← CodeGen-emitted; banners / warnings above field panels
- *   │     <connection details>
- *   │     <other generated field panels>
- *   │     [after-fields slot]        ← CodeGen-emitted; typed config knobs, secondary settings — most common slot
- *   │     <content items grid>
- *   │     <other related-entity grids>
- *   │     [after-related slot]       ← CodeGen-emitted; bottom-of-form addenda
- *   │     [after-everything slot]    ← Container-emitted; ALWAYS present (fallback target)
+ *   │     [header slot]              ← Container-emitted; persistent across rail switches above .mj-forms-layout-row
+ *   │     ┌─ .mj-forms-layout-row
+ *   │     │  [top-area slot]         ← CodeGen-emitted; rare (entities with top-area section)
+ *   │     │  [before-fields slot]    ← CodeGen-emitted; banners / warnings above field panels
+ *   │     │  <connection details>
+ *   │     │  <other generated field panels>
+ *   │     │  [after-fields slot]     ← CodeGen-emitted; typed config knobs, secondary settings — most common slot
+ *   │     │  <content items grid>
+ *   │     │  <other related-entity grids>
+ *   │     │  [after-related slot]    ← CodeGen-emitted; bottom-of-form addenda
+ *   │     │  [after-everything slot] ← Container-emitted; ALWAYS present (fallback target)
+ *   │     └─
  *   └─ </mj-record-form-container>
  *
- * Pick the slot that matches the panel's role. `after-fields` is the default
+ * Pick the slot that matches the panel's role. `header` renders persistently above
+ * the left-nav rail and body row (never as a rail tab). `after-fields` is the default
  * for most "additional settings" panels — it sits in the field column, before
  * the related-entity grids.
  *
@@ -36,6 +40,7 @@ import { ReplacedSectionKeys } from './form-contribution';
  * bottom of the form; post-regen forms show them in the preferred position.
  */
 export type FormPanelSlot =
+    | 'header'
     | 'top-area'
     | 'before-fields'
     | 'after-fields'

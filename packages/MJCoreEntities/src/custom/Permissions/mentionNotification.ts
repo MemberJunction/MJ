@@ -1,12 +1,45 @@
 import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { MJConversationEntity, MJUserEntity } from '../../generated/entity_subclasses';
 import {
     IsConversationHiddenByFieldSecurity,
     ParseConversationAnchorMetadata,
     UserCanReadLinkedRecord
 } from '../AnchoredConversationSecurity';
+import { CONVERSATIONS_RESOURCE_TYPE_ID } from '../ConversationWriteAccess';
 import { CreateShareNotification } from './shareNotification';
+
+const GLOBAL_KEY_SERVER_MENTION_READ_CHECKER = '__MJ_SERVER_CONVERSATION_MENTION_READ_CHECKER__';
+
+/**
+ * Server-side callback that evaluates whether `recipientUser` may read `conversation`
+ * using the canonical conversation read authorization policy (owner, active share window,
+ * folder inheritance, agent-channel membership, anchored record/FLS, etc.).
+ */
+export type ServerConversationMentionReadChecker = (
+    provider: IMetadataProvider,
+    recipientUser: UserInfo,
+    conversation: MJConversationEntity
+) => Promise<boolean>;
+
+/**
+ * Registers the server-side conversation read checker used when gating `@mention` notifications.
+ * Called by `@memberjunction/core-entities-server` at module load.
+ */
+export function RegisterServerConversationMentionReadChecker(
+    checker: ServerConversationMentionReadChecker | null
+): void {
+    const store = GetGlobalObjectStore();
+    if (store) {
+        store[GLOBAL_KEY_SERVER_MENTION_READ_CHECKER] = checker;
+    }
+}
+
+function getServerConversationMentionReadChecker(): ServerConversationMentionReadChecker | null {
+    const store = GetGlobalObjectStore();
+    const fn = store?.[GLOBAL_KEY_SERVER_MENTION_READ_CHECKER];
+    return typeof fn === 'function' ? (fn as ServerConversationMentionReadChecker) : null;
+}
 
 /**
  * A parsed `@mention` referencing a user inside `MJ: Conversation Details.Message`.
@@ -318,7 +351,20 @@ async function canRecipientAccessConversation(
         return false;
     }
 
-    if (!conversation.LinkedEntityID || !conversation.LinkedRecordID) {
+    // Prefer the canonical server-side conversation read evaluator when registered,
+    // except when a unit test supplies a synthetic customResolver without full server state.
+    const serverChecker = customResolver ? null : getServerConversationMentionReadChecker();
+    if (serverChecker) {
+        return serverChecker(provider, recipientUser, conversation);
+    }
+
+    // Only anchored conversations (AnchorType IS NOT NULL + LinkedEntityID + LinkedRecordID)
+    // inherit visibility from the linked record. Linked-but-unanchored conversations (such as
+    // routine threads or visitor sessions) follow standard conversation ownership/sharing rules.
+    const isAnchored = Boolean(
+        conversation.AnchorType && conversation.LinkedEntityID && conversation.LinkedRecordID
+    );
+    if (!isAnchored) {
         return canRecipientAccessUnlinkedConversation(
             provider,
             contextUser,
@@ -329,9 +375,9 @@ async function canRecipientAccessConversation(
 
     const entityInfo =
         (typeof provider?.EntityByID === 'function'
-            ? provider.EntityByID(conversation.LinkedEntityID)
+            ? provider.EntityByID(conversation.LinkedEntityID!)
             : undefined) ??
-        provider?.Entities?.find((e) => UUIDsEqual(e.ID, conversation.LinkedEntityID)) ??
+        provider?.Entities?.find((e) => UUIDsEqual(e.ID, conversation.LinkedEntityID!)) ??
         null;
     if (!entityInfo) {
         return false;
@@ -354,17 +400,25 @@ async function canRecipientAccessConversation(
     const recordAccess = await UserCanReadLinkedRecord(
         provider,
         recipientUser,
-        conversation.LinkedEntityID,
-        conversation.LinkedRecordID
+        conversation.LinkedEntityID!,
+        conversation.LinkedRecordID!
     );
     return recordAccess.Allowed;
 }
 
+interface ResourcePermissionWindowRow {
+    ID?: string;
+    ResourceTypeID?: string | null;
+    Status?: string | null;
+    StartSharingAt?: string | Date | null;
+    EndSharingAt?: string | Date | null;
+}
+
 /**
- * Verifies whether `recipientUser` can read a private (unlinked) `MJ: Conversations` record.
- * Only the conversation owner (`conversation.UserID`) or a user/role granted an `'Approved'`
- * `MJ: Resource Permissions` record for `conversation.ID` may receive `@mention` notifications,
- * preventing private unshared chats from leaking message previews to arbitrary users.
+ * Verifies whether `recipientUser` can read a non-anchored `MJ: Conversations` record.
+ * Only the conversation owner (`conversation.UserID`) or a user/role granted an active
+ * `'Approved'` `MJ: Resource Permissions` record for `conversation.ID` (within its
+ * `StartSharingAt` / `EndSharingAt` window) may receive `@mention` notifications.
  */
 async function canRecipientAccessUnlinkedConversation(
     provider: IMetadataProvider,
@@ -382,6 +436,7 @@ async function canRecipientAccessUnlinkedConversation(
         const rv = RunView.FromMetadataProvider(provider);
         const escapedConvId = EscapeSQLString(conversation.ID);
         const escapedUserId = EscapeSQLString(recipientUser.ID);
+        const escapedResTypeId = EscapeSQLString(CONVERSATIONS_RESOURCE_TYPE_ID);
         const roleIds = (recipientUser.UserRoles ?? [])
             .map((r) => (r.RoleID ?? '').trim())
             .filter((id) => id.length > 0)
@@ -391,17 +446,34 @@ async function canRecipientAccessUnlinkedConversation(
                 ? `((Type='User' AND UserID='${escapedUserId}') OR (Type='Role' AND RoleID IN (${roleIds.join(',')})))`
                 : `(Type='User' AND UserID='${escapedUserId}')`;
 
-        const permRes = await rv.RunView<{ ID: string }>(
+        const permRes = await rv.RunView<ResourcePermissionWindowRow>(
             {
                 EntityName: 'MJ: Resource Permissions',
-                ExtraFilter: `ResourceRecordID='${escapedConvId}' AND Status='Approved' AND ${granteeClause}`,
-                Fields: ['ID'],
-                MaxRows: 1,
+                ExtraFilter: `ResourceTypeID='${escapedResTypeId}' AND ResourceRecordID='${escapedConvId}' AND Status='Approved' AND ${granteeClause}`,
+                Fields: ['ID', 'ResourceTypeID', 'Status', 'StartSharingAt', 'EndSharingAt'],
                 ResultType: 'simple'
             },
             contextUser
         );
-        return Boolean(permRes?.Success && (permRes.Results?.length ?? 0) > 0);
+        if (!permRes?.Success || !Array.isArray(permRes.Results) || permRes.Results.length === 0) {
+            return false;
+        }
+        const now = new Date();
+        return permRes.Results.some((p) => {
+            if (p.ResourceTypeID && !UUIDsEqual(p.ResourceTypeID, CONVERSATIONS_RESOURCE_TYPE_ID)) {
+                return false;
+            }
+            if (p.Status && p.Status !== 'Approved') {
+                return false;
+            }
+            if (p.StartSharingAt && new Date(p.StartSharingAt) > now) {
+                return false;
+            }
+            if (p.EndSharingAt && new Date(p.EndSharingAt) <= now) {
+                return false;
+            }
+            return true;
+        });
     } catch (error) {
         LogError(
             `canRecipientAccessUnlinkedConversation failed for conversation ${conversation.ID}: ${

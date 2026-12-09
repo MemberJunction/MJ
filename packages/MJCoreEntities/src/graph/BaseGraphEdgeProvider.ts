@@ -3,10 +3,19 @@ import type {
     IRunQueryProvider,
     IRunViewProvider,
     UserInfo,
+    VisibilityDecision,
 } from '@memberjunction/core';
-import { LogStatus } from '@memberjunction/core';
-import { NormalizeUUID } from '@memberjunction/global';
-import type { MJGraphEntity } from '../generated/entity_subclasses';
+import { LogError, LogStatus, RunView } from '@memberjunction/core';
+import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
+import type { MJActionEntityType } from '../generated/entities/__mj';
+import type { MJGraphEdgeEntity, MJGraphEntity } from '../generated/entity_subclasses';
+import {
+    IsCanonStateAdmitted,
+    type BaseCanonMemberAdapter,
+    type CanonMemberFieldValue,
+    type CanonState,
+    type StaleMemberPolicy,
+} from './canon-members/BaseCanonMemberAdapter';
 
 /**
  * Polymorphic reference to any entity record node in a semantic graph (`EntityName` + `RecordID`).
@@ -16,6 +25,23 @@ export interface GraphNodeRef {
     RecordID: string;
     EntityID?: string;
 }
+
+/**
+ * Strongly-typed value union for graph node snapshots and edge attribute bags.
+ */
+export type GraphSnapshotValue =
+    | string
+    | number
+    | boolean
+    | Date
+    | null
+    | undefined
+    | object;
+
+/**
+ * Strongly-typed key-value record for graph node snapshots and derived edge attribute bags.
+ */
+export type GraphSnapshotRecord = Record<string, GraphSnapshotValue>;
 
 /**
  * Resolved view of a semantic graph node with display label, icon, and description.
@@ -40,6 +66,21 @@ export interface GraphNodeView {
     ParentKey?: string | null;
     /** ID of the edge this node was reached through (`null` for a seed). */
     ViaEdgeID?: string | null;
+    /** Unified Canon membership state evaluated by the entity's `BaseCanonMemberAdapter`. */
+    CanonState?: CanonState;
+    /** Warning surfaced when `CanonState === 'Stale'` and effective D20 policy is `'Show With Warning'`. */
+    StaleWarning?: string;
+    /**
+     * Last approved `MJ: Record Changes` snapshot (`FullRecordJSON`, projected for the viewer's FLS)
+     * when `CanonState === 'Stale'` and effective D20 policy is `'Show With Warning'`.
+     */
+    ApprovedSnapshot?: GraphSnapshotRecord | null;
+    /** Inclusive effective start timestamp for `MJ: Graph Concepts` when readable under FLS (D16). */
+    EffectiveFrom?: Date | null;
+    /** Inclusive effective end timestamp for `MJ: Graph Concepts` when readable under FLS (D16). */
+    EffectiveTo?: Date | null;
+    /** True when unified visibility or a node policy redacted this node's text fields (Finding 392). */
+    IsRedacted?: boolean;
 }
 
 /**
@@ -56,10 +97,23 @@ export interface GraphEdgeView {
     Weight: number;
     Description: string | null;
     Attributes: Record<string, unknown> | null;
+    /**
+     * Explicit allow-list of top-level scalar attribute keys on a derived edge that are guaranteed
+     * never to reveal a hidden/redacted endpoint's name (Finding 340). When either endpoint is hidden
+     * or redacted, `GraphEdgeSanitizer` strips `Attributes` to `null` unless keys are explicitly
+     * allow-listed here and hold scalar values only.
+     */
+    SafeAttributeKeys?: readonly string[];
     Origin: 'Derived' | 'Declared' | 'Inferred';
-    Status: 'Proposed' | 'Approved' | 'Rejected';
+    Status: MJGraphEdgeEntity['Status'];
     Confidence: number | null;
     InverseTypeName?: string | null;
+    /** Optional `MJ: Graph Authority Tiers` ID overriding the source default on this edge (D17). */
+    AuthorityTierID?: string | null;
+    /** Display name of the active `MJ: Graph Authority Tiers` row referenced by `AuthorityTierID`. */
+    AuthorityTier?: string | null;
+    /** Numeric evidentiary rank of the active `MJ: Graph Authority Tiers` row referenced by `AuthorityTierID`. */
+    AuthorityTierRank?: number | null;
 }
 
 /**
@@ -67,8 +121,11 @@ export interface GraphEdgeView {
  */
 export type GraphEdgeSlice = GraphEdgeView;
 
+/** Path search ranking strategy for {@link GraphEngine.FindPath} / {@link GraphEngine.FindPaths}. */
+export type GraphPathStrategy = 'HopFirst' | 'Weighted';
+
 /**
- * Options controlling bounded graph traversal (`GetEdges` and `Subgraph`).
+ * Options controlling bounded graph traversal (`GetEdges`, `Subgraph`, `FindPath`, `FindPaths`).
  */
 export interface GraphTraversalOptions {
     /** Traversal direction relative to seed/frontier nodes (`'Both'` by default). */
@@ -91,6 +148,31 @@ export interface GraphTraversalOptions {
      * through a node some reader cannot see is never reached.
      */
     AudienceReaders?: readonly UserInfo[];
+    /**
+     * Decision D20 handling of `Stale` fingerprinted Canon members (`'Hide'` or `'Show With Warning'`).
+     * The graph's `StaleMemberPolicy` acts as a non-loosening ceiling: callers may tighten
+     * `'Show With Warning'` to `'Hide'`, never loosen `'Hide'` to `'Show With Warning'`.
+     */
+    StaleMemberPolicy?: StaleMemberPolicy;
+    /**
+     * Point-in-time date for filtering `MJ: Graph Concepts` by their `[EffectiveFrom, EffectiveTo]`
+     * window (D16 / MJ #6998). Defaults to the current instant when omitted.
+     */
+    AsOfDate?: Date | string;
+    /**
+     * Optional visibility audit collector for multi-call callers (such as `CanonDocumentRenderer`
+     * or `CanonGraphExpansionService.Expand`) so all hops emit ONE consolidated audit event (Finding 374).
+     */
+    AuditCollector?: Map<string, VisibilityDecision>;
+    /**
+     * Path search strategy (`'HopFirst'` default BFS, or `'Weighted'` exact additive-cost Dijkstra
+     * with lexicographic Canon-first ranking and physical index/row-count tie-breaking, MJ #6956).
+     */
+    Strategy?: GraphPathStrategy;
+    /**
+     * Maximum alternative loopless paths returned by {@link GraphEngine.FindPaths} (`1..5`, default `1`).
+     */
+    MaxPaths?: number;
 }
 
 /**
@@ -104,6 +186,31 @@ export interface GraphSubgraph {
 }
 
 /**
+ * A path between two nodes returned by {@link GraphEngine.FindPath}. `Nodes` run from the start node
+ * to the end node; `Edges[i]` joins `Nodes[i]` and `Nodes[i + 1]`, in either of its directions.
+ */
+export interface GraphPath {
+    /** `true` when a path the caller may see was found within the limits. */
+    Found: boolean;
+    Nodes: GraphNodeView[];
+    Edges: GraphEdgeView[];
+    /** Product of the path's edge weights, decayed per hop (`0` when not found; `exp(-TotalCost)` in `Weighted` mode). */
+    PathWeight: number;
+    /** Why nothing was found: an unknown graph, no connection within the limits, or a cap reached. */
+    Message?: string;
+    /** Lexicographic semantic tier in `Weighted` mode (`0` = Canon-endorsed, `1` = Schema, `2` = Superseded/Proposed). */
+    SemanticTier?: number;
+    /** Total additive path cost in `Weighted` mode (lower is better). */
+    TotalCost?: number;
+    /** Physical access-path cost component in `Weighted` mode (breaks ties within the same semantic tier). */
+    PhysicalCost?: number;
+    /** `true` when frontier expansion stopped or dropped candidates because `MaxNodes` was reached (Finding 273). */
+    LimitReached?: boolean;
+    /** `true` when `From` or `To` was unavailable (inactive entity or unreadable to caller/audience, Finding 277). */
+    EndpointUnavailable?: boolean;
+}
+
+/**
  * Request passed to a {@link BaseGraphEdgeProvider} for one expansion step.
  */
 export interface GraphEdgeRequest {
@@ -111,6 +218,13 @@ export interface GraphEdgeRequest {
     Nodes: GraphNodeRef[];
     Direction: 'Out' | 'In' | 'Both';
     EdgeTypes?: string[];
+    /**
+     * Whether the caller accepts `Proposed` content. A provider that derives edges from stored edges
+     * or concepts uses only `Approved` ones unless this is `true`, and never `Rejected` ones.
+     */
+    IncludeProposed?: boolean;
+    /** Effective D20 stale-member policy resolved for this graph and caller (`'Hide'` by default). */
+    StaleMemberPolicy?: StaleMemberPolicy;
 }
 
 /**
@@ -148,6 +262,8 @@ export interface GraphProviderContext<TConfig = Record<string, unknown>> {
     /** The caller. Every data read runs as this user so entity permissions and row-level security apply. */
     User: UserInfo;
     Provider: GraphDataProvider;
+    /** Effective D20 stale-member policy resolved for this graph and caller (`'Hide'` by default). */
+    StaleMemberPolicy?: StaleMemberPolicy;
 }
 
 /** Default per-step row cap for data-scale providers (`MaxRowsPerStep` in their configuration). */
@@ -169,14 +285,126 @@ export function FormatGraphNodeKey(entityIdOrName: string, recordId: string): st
 }
 
 /**
- * Check whether an edge type name passes an optional `EdgeTypes` filter (case-insensitive).
+ * Normalized endpoints for an undirected edge (lower `<entityID>|<recordID>` node key first).
+ */
+export interface CanonicalGraphEdgeEndpoints {
+    readonly SourceEntityID: string;
+    readonly SourceRecordID: string;
+    readonly TargetEntityID: string;
+    readonly TargetRecordID: string;
+    readonly Swapped: boolean;
+}
+
+/**
+ * Canonicalize endpoints for an undirected edge (`IsDirected === false`) so the lower
+ * `<entityID>|<recordID>` key always occupies the `Source*` columns (Finding 571).
+ */
+export function CanonicalizeUndirectedEdgeEndpoints(
+    sourceEntityID: string,
+    sourceRecordID: string,
+    targetEntityID: string,
+    targetRecordID: string,
+): CanonicalGraphEdgeEndpoints {
+    const sourceKey = FormatGraphNodeKey(sourceEntityID, sourceRecordID);
+    const targetKey = FormatGraphNodeKey(targetEntityID, targetRecordID);
+    if (sourceKey > targetKey) {
+        return {
+            SourceEntityID: targetEntityID,
+            SourceRecordID: targetRecordID,
+            TargetEntityID: sourceEntityID,
+            TargetRecordID: sourceRecordID,
+            Swapped: true,
+        };
+    }
+    return {
+        SourceEntityID: sourceEntityID,
+        SourceRecordID: sourceRecordID,
+        TargetEntityID: targetEntityID,
+        TargetRecordID: targetRecordID,
+        Swapped: false,
+    };
+}
+
+/**
+ * Edge type a provider or stored edge falls back to when nothing names one: the seeded
+ * `MJ: Graph Edge Types` row `RelatedTo`.
+ */
+export const GRAPH_DEFAULT_EDGE_TYPE = 'RelatedTo';
+
+/**
+ * The comparison key for an edge type name: case and whitespace are ignored, so `'Related To'`,
+ * `'related to'` and `'RelatedTo'` are one edge type. The content pipeline resolves names to
+ * `MJ: Graph Edge Types` rows the same way when it writes edges, so a name may be written with or
+ * without spaces and reads back the same.
+ */
+export function NormalizeGraphEdgeTypeName(typeName: string | null | undefined): string {
+    return (typeName ?? '').replace(/\s+/g, '').toLowerCase();
+}
+
+/**
+ * Check whether an edge type name passes an optional `EdgeTypes` filter, ignoring case and whitespace
+ * ({@link NormalizeGraphEdgeTypeName}).
  */
 export function MatchesEdgeTypeFilter(typeName: string, allowedTypes?: readonly string[]): boolean {
     if (!allowedTypes || allowedTypes.length === 0) {
         return true;
     }
-    const target = typeName.trim().toLowerCase();
-    return allowedTypes.some((t) => t.trim().toLowerCase() === target);
+    const target = NormalizeGraphEdgeTypeName(typeName);
+    return allowedTypes.some((t) => NormalizeGraphEdgeTypeName(t) === target);
+}
+
+/** Core `MJ: Actions` fields required for D53 Canon admission (typed as a plain bag with zero casts; Findings 236 & 237). */
+export type CoreActionProviderField =
+    | 'ID'
+    | 'Name'
+    | 'Status'
+    | 'Type'
+    | 'Code'
+    | 'RuntimeActionConfiguration'
+    | 'CodeApprovalStatus'
+    | 'CodeApprovedAt'
+    | 'CodeApprovedByUserID';
+
+export const CORE_ACTION_PROVIDER_FIELDS: readonly CoreActionProviderField[] = [
+    'ID',
+    'Name',
+    'Status',
+    'Type',
+    'Code',
+    'RuntimeActionConfiguration',
+    'CodeApprovalStatus',
+    'CodeApprovedAt',
+    'CodeApprovedByUserID',
+];
+
+/** Plain-object action row assignable to `CanonMemberFieldBag` without type casts (Finding 236). */
+export type ActionProviderRow<TExtra extends keyof MJActionEntityType = never> = {
+    [K in CoreActionProviderField | TExtra]: MJActionEntityType[K];
+} & { readonly [key: string]: CanonMemberFieldValue };
+
+/** Admitted `MJ: Actions` row paired with its Canon edge status. */
+export interface AdmittedActionRow<TExtra extends keyof MJActionEntityType = never> {
+    readonly Row: ActionProviderRow<TExtra>;
+    readonly Status: 'Approved' | 'Proposed';
+}
+
+/**
+ * Format an iterable of IDs as a deduplicated, sorted, SQL-escaped, comma-separated single-quoted
+ * literal list (e.g. `'id1', 'id2'`) for `[Column] IN (...)` filters (Finding 237).
+ */
+export function FormatSqlInList(ids: Iterable<string>): string {
+    return Array.from(new Set(ids))
+        .sort()
+        .map((id) => `'${EscapeSQLString(id)}'`)
+        .join(', ');
+}
+
+/**
+ * Build `[columnName] IN ('id1', 'id2', ...)` from `ids`, or `'1 = 0'` when empty (Finding 237).
+ */
+export function BuildSqlInClause(columnName: string, ids: Iterable<string>): string {
+    const list = FormatSqlInList(ids);
+    return list.length > 0 ? `[${columnName}] IN (${list})` : '1 = 0';
 }
 
 /**
@@ -205,6 +433,82 @@ export abstract class BaseGraphEdgeProvider<TConfig = Record<string, unknown>> {
             `${providerName}: the per-step read of "${source}" in graph "${graphName}" reached its ${maxRows}-row cap; ` +
                 'this expansion step may be missing edges. Raise MaxRowsPerStep or narrow the frontier.',
         );
+    }
+
+    /** Format IDs as an escaped SQL `IN (...)` literal list (Finding 237). */
+    protected FormatIdList(ids: Iterable<string>): string {
+        return FormatSqlInList(ids);
+    }
+
+    /**
+     * Evaluate one loaded `MJ: Actions` row through `ActionCanonMemberAdapter` (D53) and cache the
+     * admission result (`AdmittedActionRow` or `null`) without any type casts (Findings 236 & 237).
+     */
+    protected async AdmitActionRow<TExtra extends keyof MJActionEntityType = never>(
+        row: ActionProviderRow<TExtra>,
+        adapter: BaseCanonMemberAdapter,
+        includeProposed: boolean,
+        cache: UUIDMap<AdmittedActionRow<TExtra> | null>,
+    ): Promise<void> {
+        if (cache.Has(row.ID)) {
+            return;
+        }
+        const evaluation = await adapter.Evaluate(row);
+        if (!IsCanonStateAdmitted(evaluation.State, { IncludeProposed: includeProposed })) {
+            cache.Set(row.ID, null);
+            return;
+        }
+        cache.Set(row.ID, {
+            Row: row,
+            Status: evaluation.State === 'Proposed' ? 'Proposed' : 'Approved',
+        });
+    }
+
+    /**
+     * Shared `MJ: Actions` loader & D53 admission helper used across U2 derived providers
+     * (Findings 235, 236, 237). Logs errors on failed `RunView` and marks unreadable/rejected IDs `null`.
+     */
+    protected async LoadAndAdmitActions<TExtra extends keyof MJActionEntityType = never>(
+        ids: UUIDSet,
+        adapter: BaseCanonMemberAdapter,
+        includeProposed: boolean,
+        maxRows: number,
+        cache: UUIDMap<AdmittedActionRow<TExtra> | null>,
+        ctx: GraphProviderContext<TConfig>,
+        providerName: string,
+        extraFields?: readonly TExtra[],
+    ): Promise<void> {
+        if (ids.Size === 0) {
+            return;
+        }
+        const fields: string[] = [...CORE_ACTION_PROVIDER_FIELDS, ...(extraFields ?? []).map((f) => String(f))];
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const res = await rv.RunView<ActionProviderRow<TExtra>>(
+            {
+                EntityName: 'MJ: Actions',
+                ExtraFilter: BuildSqlInClause('ID', ids),
+                Fields: fields,
+                OrderBy: '[ID]',
+                ResultType: 'simple',
+                MaxRows: maxRows,
+            },
+            ctx.User,
+        );
+        if (!res.Success) {
+            LogError(`${providerName}: failed loading MJ: Actions in graph "${ctx.Graph.Name}": ${res.ErrorMessage}`);
+        } else if (Array.isArray(res.Results)) {
+            if (res.Results.length >= maxRows) {
+                this.LogTruncation(providerName, 'MJ: Actions', maxRows, ctx.Graph.Name);
+            }
+            for (const row of res.Results) {
+                await this.AdmitActionRow(row, adapter, includeProposed, cache);
+            }
+        }
+        for (const id of ids) {
+            if (!cache.Has(id)) {
+                cache.Set(id, null);
+            }
+        }
     }
 }
 

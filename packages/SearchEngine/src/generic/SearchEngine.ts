@@ -21,17 +21,22 @@
  */
 
 import {
-    CompositeKey, EntityInfo, EntityPermissionType, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, RunView, RunViewParams,
-    RunViewResult, UserInfo
+    CompositeKey, EmitConsolidatedVisibilityAuditEvent, EntityInfo, EntityPermissionType, FormatVisibilityNodeKey, HasRegisteredVisibilityRule, IMetadataProvider, KeyValuePair, LogError, LogStatus, Metadata, ResolveVisibility, ResolveVisibilityRuleForEntity, RunView, RunViewParams,
+    RunViewResult, UserInfo, WellKnownUserSource, type VisibilityDecision, type VisibilityNodeRef
 } from '@memberjunction/core';
 import {
     SearchEngineBase,
+    SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY,
+    GraphEngine,
     MJSearchProviderEntity,
     MJSearchScopeEntity,
+    MJSearchScopeGraphEntity,
     MJSearchExecutionLogEntity,
     MJAIAgentEntity,
     MJAISkillEntity,
-    ScopeBundle
+    ScopeBundle,
+    LoadCoreVisibilityRules,
+    NeutralGraphNodeLabel,
 } from '@memberjunction/core-entities';
 import { BaseSingleton, EscapeSQLString, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { FileStorageEngine, StorageAccessEvaluator } from '@memberjunction/storage';
@@ -48,13 +53,14 @@ import {
     ScopeExternalIndexConstraint,
     ScopeEntityConstraint,
     ScopeStorageConstraint,
+    ScopeGraphConstraint,
     FusionWeightsByProvider,
     DimensionExplanation,
     ScopePrincipals,
     SearchAudience,
 } from './search.types';
 import { BaseSearchProvider, SearchProviderConfig } from './ISearchProvider';
-import { SearchFusion, LabeledResultList, ApplySemanticFloor } from './SearchFusion';
+import { SearchFusion, LabeledResultList, ApplySemanticFloor, StampOriginatingScope } from './SearchFusion';
 import { SearchEnricher } from './SearchEnricher';
 import { ProjectSearchResultForReader } from './ResultFieldProjection';
 import { FullTextSearchProvider } from './FullTextSearchProvider';
@@ -66,11 +72,12 @@ import { RerankerBudgetGuard } from '../rerankers/RerankerBudgetGuard';
 import { RenderScopeTemplate, RenderScopeJsonTemplate } from './ScopeTemplateRenderer';
 import { LaneKindForIndexType } from './ScopeValueEscaper';
 import { CheckRenderedFolderPath, CheckRenderedTemplate, CheckRequiredMetadataKeys, ParseRequiredMetadataKeys } from './ScopeFilterGuard';
-import { ScopeDimensionResolver } from './ScopeDimensionResolver';
+import { ScopeDimensionResolverBase, GetScopeDimensionResolver } from './ScopeDimensionResolver';
 import {
     ScopeExplanation,
     ExplainScopeInput,
     LaneExplanation,
+    IndexBackedGraphExplanation,
     EntitlementExplanation,
     EntitlementSource,
 } from './ScopeExplanation';
@@ -173,40 +180,31 @@ function refusedLanesDiagnostic(skipped: LaneExplanation[]): string {
         'A search refuses a scope with any unusable lane rather than search the others; fix the lane(s) to make it retrieve.';
 }
 
+/** Diagnostic and search-result notice emitted when `MJ: Search Scope Graphs` failed to load (Finding 406). */
+export const SCOPE_GRAPHS_LOAD_FAILED_NOTICE =
+    'Search scope graph bindings failed to load; graph lanes were skipped (fail closed) and legacy ScopeConfig.graphNames fallback was not used.';
+
+/** Neutral skip reason for a readable graph lane whose graph is inactive or deleted (Finding 409). */
+const UNAVAILABLE_GRAPH_LANE_REASON = 'graph is unavailable for search';
+
 // Keep the default re-ranker and graph search provider registrations alive under tree-shaking
 LoadNoopReRanker();
 LoadGraphSearchProvider();
 
+/**
+ * Non-serializable stamp placed on hits already verified by `hitsInsideLaneFilter`
+ * against both the entity's lane `ExtraFilter` AND the reader's effective RLS clause.
+ * Own enumerable Symbol properties survive `{ ...r }` shallow copies during fusion/dedup,
+ * are omitted from `JSON.stringify`/`Object.keys`, and cannot be forged via JSON metadata.
+ */
+const VERIFIED_OWNER_STAMP = Symbol('mjSearchVerifiedOwner');
+
+interface StampedSearchResultItem extends SearchResultItem {
+    [VERIFIED_OWNER_STAMP]?: string;
+}
+
 /** Where a content entity sits in the derived-content family (see `SearchEngine.VerifyOriginRecords`). */
 type ContentFamilyLevel = 'chunk' | 'item';
-
-/** The MJ record a content row was derived from, as its Entity Record Document names it. */
-interface ContentOriginRef {
-    EntityName: string;
-    /**
-     * A key segment: compact (bare value) today, possibly `ID|…` from writers that move to `ToRecordID()`.
-     * Parsed with `CompositeKey.FromURLSegment`, which reads both.
-     */
-    RecordID: string;
-}
-
-/**
- * The columns of `MJ: Content Items` the origin walk reads. For a root item (no `ParentID`) the view gives
- * `RootParentID` the row's own id; for a child it is null when the view cannot walk the `ParentID` chain.
- */
-interface ContentItemRow {
-    ID: string;
-    ParentID: string | null;
-    RootParentID: string | null;
-    EntityRecordDocumentID: string | null;
-}
-
-/** The columns of `MJ: Entity Record Documents` the origin walk reads. `Entity` is the view's join to the entity's name. */
-interface EntityRecordDocumentRow {
-    ID: string;
-    Entity: string | null;
-    RecordID: string | null;
-}
 
 /** One origin entity's readability check, asked in the `RunViews` batch of `SearchEngine.ReadableOriginRecordIDs`. */
 interface OriginReadCheck {
@@ -233,9 +231,9 @@ export interface SearchEngineConfig {
 }
 
 /**
- * Internal wrapper that pairs a provider instance with its metadata record.
+ * Wrapper that pairs a provider instance with its metadata record.
  */
-interface ProviderEntry {
+export interface SearchEngineProviderEntry {
     Provider: BaseSearchProvider;
     /** SearchProvider record ID from the database */
     ID: string;
@@ -249,6 +247,7 @@ interface ProviderEntry {
     /** The record's raw entity (for driver-class lookups + future per-scope filtering) */
     Record: MJSearchProviderEntity;
 }
+type ProviderEntry = SearchEngineProviderEntry;
 
 /** Parsed `SearchScope.ScopeConfig.reRanker` block. */
 interface ReRankerConfig {
@@ -354,15 +353,27 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     private static readonly MAX_OVERFETCH_FACTOR = 20;
 
     private _cache: Map<string, { result: SearchResult; expires: number }> = new Map();
-
-    private _dimensionResolver = new ScopeDimensionResolver();
+    /**
+     * Per-provider set of scope IDs observed to have governed `MJ: Search Scope Graphs` rows from
+     * the single batched `SearchEngineBase.ScopeGraphs` load (Finding 447). Ensures pre-marker
+     * scopes that already had governed rows without `ScopeConfig.hasGovernedGraphRows` never fall
+     * back to legacy `ScopeConfig.graphNames` without needing a migration backfill or per-scope DB query.
+     */
+    private readonly _observedGovernedScopeIdsByProvider = new WeakMap<IMetadataProvider, UUIDSet>();
+    /**
+     * Per-provider deduplication set of scope IDs whose `ScopeConfig.hasGovernedGraphRows = true`
+     * marker has already been persisted (or is currently being persisted) by this process (Finding 473 / A33).
+     */
+    private readonly _persistedGovernedMarkerScopeIdsByProvider = new WeakMap<IMetadataProvider, UUIDSet>();
 
     /**
-     * Resolver for a scope's declared Search Context dimensions. Overridable so a host can
-     * supply additional derivation sources (e.g. an external signal) without forking the engine.
+     * Resolver for a scope's declared Search Context dimensions. Defaults to the `ClassFactory`
+     * registration for {@link ScopeDimensionResolverBase} (via {@link GetScopeDimensionResolver}),
+     * and stays overridable on subclasses so a host can supply additional derivation sources
+     * without forking the engine.
      */
-    protected get dimensionResolver(): ScopeDimensionResolver {
-        return this._dimensionResolver;
+    protected get dimensionResolver(): ScopeDimensionResolverBase {
+        return GetScopeDimensionResolver();
     }
 
     /** Access the cached provider metadata from SearchEngineBase */
@@ -373,6 +384,17 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     /** Resolve the metadata provider via SearchEngineBase (which extends BaseEngine and tracks ProviderToUse). */
     protected get ProviderToUse(): IMetadataProvider {
         return this.Base.ProviderToUse;
+    }
+
+    /**
+     * Checks whether `MJ: Search Scope Graphs` failed to load for this engine's provider (Findings 406 & 436).
+     * Prefers the per-provider method `IsScopeGraphsLoadFailed(provider)` and falls back to the boolean getter
+     * only for minimal test stubs of `SearchEngineBase`.
+     */
+    private isScopeGraphsLoadFailed(): boolean {
+        return typeof this.Base.IsScopeGraphsLoadFailed === 'function'
+            ? this.Base.IsScopeGraphsLoadFailed(this.ProviderToUse)
+            : Boolean(this.Base.ScopeGraphsLoadFailed);
     }
 
     /**
@@ -555,6 +577,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // Per-scope decisions, captured for SearchExecutionLog.ScopeDecisionJSON. Empty on
             // the unconstrained path, which resolves no scope and therefore decides nothing.
             const scopeDecisions: ScopeExplanation[] = [];
+            const searchNotices: string[] = [];
 
             if (isUnconstrained) {
                 const labeledLists = await this.executeProviders(
@@ -570,6 +593,10 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 sourceCounts = this.countSources(labeledLists);
                 const defaultFusionWeights = params.FusionWeightsOverride;
                 fusedResults = this._fusion.Fuse(labeledLists, providerTopK, defaultFusionWeights);
+                if (resolvedScopes.length === 1) {
+                    const explicitScope = resolvedScopes[0].Scope;
+                    fusedResults = fusedResults.map(r => StampOriginatingScope(r, explicitScope.ID, explicitScope.Name));
+                }
             } else {
                 // Run each scope independently, then cross-scope RRF
                 const perScopeRunResults = await Promise.all(resolvedScopes.map(bundle =>
@@ -600,6 +627,11 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     sc.Graph += r.sourceCounts.Graph ?? 0;
                     perScopeFused.set(r.scopeID, r.fused);
                     scopeDecisions.push(r.decision);
+                    for (const notice of r.notices) {
+                        if (!searchNotices.includes(notice)) {
+                            searchNotices.push(notice);
+                        }
+                    }
                 }
                 sourceCounts = sc;
 
@@ -645,7 +677,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
             const beforePermCount = results.length;
             const permissionStats = { OriginGateRemoved: 0 };
-            results = await this.filterByPermissions(results, contextUser, permissionStats);
+            const requestAuditCollector = new Map<string, VisibilityDecision>();
+            results = await this.filterByPermissions(results, contextUser, permissionStats, requestAuditCollector);
             if (permissionStats.OriginGateRemoved > 0) {
                 // By design, not a push-down gap: content derived from a record the user may not read.
                 const removed = permissionStats.OriginGateRemoved;
@@ -658,7 +691,9 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 // number should be zero (the safety net should never trim anything).
                 LogStatus(`SearchEngine: Residual permission filter removed ${lateFilteredCount} result(s) — consider tightening provider push-down.`);
             }
-            results = await this.FilterForAudience(results, params, contextUser);
+            results = await this.FilterForAudience(results, params, contextUser, requestAuditCollector);
+            const auditPrincipals = [contextUser, ...this.distinctReaders(params.Audience, contextUser)];
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.Search', auditPrincipals, requestAuditCollector, this.ProviderToUse);
 
             // MinScore was applied to the semantic lane before fusion (ApplySemanticFloor). The
             // fused Score is rank-based RRF, so it is deliberately not compared to MinScore here.
@@ -666,10 +701,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // Trim to caller's requested topK (we overfetched earlier)
             if (results.length > topK) results = results.slice(0, topK);
 
-            // Always run enrichment (entity icons, entity display names, record names) on the final topK results,
-            // including preview searches (where topK <= 8, resolving names in a single fast batched query).
+            // Run enrichment (entity icons, entity display names, and optionally batched record names)
+            // on the final topK results.
             this._enricher.Provider = this.ProviderToUse;
-            await this._enricher.Enrich(results, contextUser);
+            await this._enricher.Enrich(results, contextUser, {
+                SkipNameEnrichment: params.SkipNameEnrichment,
+            });
 
             LogStatus(`SearchEngine: Search complete in ${Date.now() - startTime}ms - ${results.length} result(s)${resolvedScopes.length ? ` across ${resolvedScopes.length} scope(s)` : ''}`);
 
@@ -697,6 +734,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 ElapsedMs: Date.now() - startTime,
                 SourceCounts: sourceCounts,
                 Providers: this.buildProviderInfoList(),
+                ...(searchNotices.length > 0 ? { Notices: searchNotices } : {}),
             };
 
             if (cacheKey) {
@@ -942,6 +980,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             MaxResults: params.MaxResults ?? this._defaultMaxResults,
             MinScore: params.MinScore ?? 0,
             Mode: params.Mode ?? undefined,
+            SkipNameEnrichment: params.SkipNameEnrichment ?? undefined,
             // Order-SENSITIVE — do not sort (see doc comment).
             ScopeIDs: params.ScopeIDs ?? undefined,
             SearchContext: params.SearchContext
@@ -1088,7 +1127,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async FilterForAudience(
         results: SearchResultItem[],
         params: SearchParams,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        externalAuditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         const readers = this.distinctReaders(params.Audience, contextUser);
         if (readers.length === 0 || results.length === 0) return results;
@@ -1099,15 +1139,100 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 'storage hits are re-checked for the caller only; per-reader storage checks are a follow-up.');
         }
 
-        const survivors = await Promise.all(readers.map(reader => this.filterByPermissions(checkable, reader)));
+        const auditCollector = externalAuditCollector ?? new Map<string, VisibilityDecision>();
+        const survivors = await Promise.all(readers.map(reader => this.filterByPermissions(checkable, reader, undefined, auditCollector)));
         this.logAudienceNarrowing(readers, survivors, checkable.length);
         const keptByEveryReader = survivors.map(list => new Set(list.map(r => this.audienceIdentity(r))));
         const kept = checkable.filter(r => {
             const identity = this.audienceIdentity(r);
             return keptByEveryReader.every(set => set.has(identity));
         });
+        // U3 / D6: Run unified ResolveVisibility across the full audience [contextUser, ...readers]
+        // for derived/provenance/delegated entities (Content Items/Chunks, Graph Concepts, Artifacts,
+        // AI Agents, AI Skills, Queries) so shared-source audience intersection and redaction match
+        // GraphEngine identically.
+        const audienceVerified = await this.verifyAudienceUnifiedVisibility(kept, [contextUser, ...readers], auditCollector);
+        if (!externalAuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.FilterForAudience', [contextUser, ...readers], auditCollector, this.ProviderToUse);
+        }
         // Every reader sees the same results, so each one's denied fields come out of all of them.
-        return readers.reduce((projected, reader) => this.projectResultsForReader(projected, reader), kept);
+        return readers.reduce((projected, reader) => this.projectResultsForReader(projected, reader), audienceVerified);
+    }
+
+    /**
+     * Evaluates derived-content, concept-provenance, and delegated-artifact hits against the full
+     * audience `[contextUser, ...readers]` through core {@link ResolveVisibility} so shared-source
+     * intersection and redaction match `GraphEngine` identically (U3 / D6).
+     */
+    private async verifyAudienceUnifiedVisibility(
+        results: SearchResultItem[],
+        principals: UserInfo[],
+        auditCollector?: Map<string, VisibilityDecision>,
+    ): Promise<SearchResultItem[]> {
+        if (results.length === 0 || principals.length <= 1) {
+            return results;
+        }
+        LoadCoreVisibilityRules();
+        const trackedItems: Array<{ Index: number; Item: SearchResultItem; Entity: EntityInfo; Key: string; Ref: VisibilityNodeRef }> = [];
+        for (let i = 0; i < results.length; i++) {
+            const item = results[i];
+            const entity = this.entityOrNull(item.EntityName);
+            if (!entity || !this.requiresUnifiedVisibilityGate(entity)) {
+                continue;
+            }
+            const ref: VisibilityNodeRef = { EntityName: entity.Name, EntityID: entity.ID, RecordID: item.RecordID };
+            trackedItems.push({
+                Index: i,
+                Item: item,
+                Entity: entity,
+                Key: FormatVisibilityNodeKey(ref, this.ProviderToUse),
+                Ref: ref,
+            });
+        }
+        if (trackedItems.length === 0) {
+            return results;
+        }
+        try {
+            const decisions = await ResolveVisibility(
+                trackedItems.map((t) => t.Ref),
+                principals,
+                {
+                    Provider: this.ProviderToUse,
+                    Caller: 'SearchEngine.FilterForAudience',
+                    SkipBaseRowCheck: true,
+                    AuditCollector: auditCollector,
+                    RunViewFactory: (p) => RunView.FromMetadataProvider(p),
+                },
+            );
+            const dropIndices = new Set<number>();
+            const replacements = new Map<number, SearchResultItem>();
+            for (const entry of trackedItems) {
+                const dec = decisions.get(entry.Key);
+                if (!dec || dec.Outcome === 'Hidden') {
+                    dropIndices.add(entry.Index);
+                } else if (dec.Outcome === 'Redacted') {
+                    if (this.shouldDropRedactedConceptHit(entry.Entity, entry.Item)) {
+                        dropIndices.add(entry.Index);
+                    } else {
+                        replacements.set(entry.Index, this.redactSearchResultItem(entry.Entity, entry.Item));
+                    }
+                }
+            }
+            if (dropIndices.size === 0 && replacements.size === 0) {
+                return results;
+            }
+            const out: SearchResultItem[] = [];
+            for (let i = 0; i < results.length; i++) {
+                if (dropIndices.has(i)) continue;
+                out.push(replacements.get(i) ?? results[i]);
+            }
+            return out;
+        } catch (error: unknown) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogError(`SearchEngine: audience ResolveVisibility check failed; dropping ${trackedItems.length} derived hit(s): ${msg}`);
+            const dropSet = new Set(trackedItems.map((t) => t.Index));
+            return results.filter((_, idx) => !dropSet.has(idx));
+        }
     }
 
     /**
@@ -1364,8 +1489,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         // With dimensions unresolved there is no context to render lanes against, so every lane
         // is reported as skipped for that reason rather than rendered against a partial bound.
         const lanes = dimensionFailure
-            ? this.buildAllLanesSkipped(bundle, `dimension resolution failed: ${dimensionFailure}`)
-            : this.explainLanes(bundle, effectiveContext);
+            ? await this.buildAllLanesSkipped(bundle, `dimension resolution failed: ${dimensionFailure}`, contextUser, input.AudienceReaders)
+            : await this.explainLanes(bundle, effectiveContext, contextUser, input.AudienceReaders);
 
         // What the scope's rows let it reach — which providers run (listed, configured, available, and reading
         // a lane kind the scope configures) over which lanes — by the same judgement the search path makes, for
@@ -1373,6 +1498,12 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         // lane makes the scope unreachable rather than "reachable through the others".
         const bound = this.judgeScopeBound(bundle, lanes, false);
         diagnostics.push(...bound.Diagnostics);
+        if (this.isScopeGraphsLoadFailed()) {
+            diagnostics.push(SCOPE_GRAPHS_LOAD_FAILED_NOTICE);
+        } else if (this.usesLegacyGraphNamesFallback(bundle)) {
+            diagnostics.push('Graph lane is using legacy ScopeConfig.graphNames fallback; migrate to MJ: Search Scope Graphs rows (D8).');
+        }
+        const indexBackedGraphs = await this.resolveIndexBackedGraphs(bundle, contextUser, input.AudienceReaders);
 
         return {
             ScopeID: scope.ID,
@@ -1384,6 +1515,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             Reachable: entitlement.Allowed && bound.CanRetrieve && !dimensionFailure,
             Unbounded: bound.Unbounded,
             ResolvedContext: effectiveContext,
+            ...(indexBackedGraphs.length > 0 ? { IndexBackedGraphs: indexBackedGraphs } : {}),
         };
     }
 
@@ -1402,15 +1534,20 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         if (bundle.Scope.IsGlobal) return this.judgeGlobalScopeBound(lanes, isPreview);
         const runnable = this.runnableScopeProviders(bundle, isPreview);
         const serving = this.providersWithAnActiveLane(runnable, lanes);
-        const skipped = lanes.filter((l) => l.Status === 'Skipped');
+        // Finding 433: a readable-but-inactive/unavailable graph lane is informational on ExplainScope
+        // and does NOT cause the real search to refuse the scope's healthy vector/entity lanes.
+        // Only genuinely unusable/misconfigured skipped lanes refuse the scope.
+        const refused = lanes.filter(
+            (l) => l.Status === 'Skipped' && !(l.Kind === 'Graph' && l.Reason === UNAVAILABLE_GRAPH_LANE_REASON),
+        );
         const diagnostics: string[] = [];
         if (bundle.Providers.length === 0) diagnostics.push(NO_PROVIDER_ROWS_DIAGNOSTIC);
         else if (runnable.length === 0) diagnostics.push(noRunnableProviderDiagnostic(isPreview));
         if (lanes.length === 0) diagnostics.push(NO_LANES_DIAGNOSTIC);
-        if (skipped.length > 0) diagnostics.push(refusedLanesDiagnostic(skipped));
+        if (refused.length > 0) diagnostics.push(refusedLanesDiagnostic(refused));
         const hasActiveLane = lanes.some((l) => l.Status === 'Active');
         if (runnable.length > 0 && hasActiveLane && serving.length === 0) diagnostics.push(noProviderReadsALaneDiagnostic(runnable, lanes));
-        const canRetrieve = serving.length > 0 && skipped.length === 0;
+        const canRetrieve = serving.length > 0 && refused.length === 0;
         return { CanRetrieve: canRetrieve, Unbounded: false, Diagnostics: diagnostics, Providers: canRetrieve ? serving : [] };
     }
 
@@ -1531,6 +1668,15 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         }
     }
 
+    /**
+     * Test/subclass seam for injecting configured provider entries without unsafe casts (Finding 408).
+     */
+    protected configureProbeProviders(entries: SearchEngineProviderEntry[]): void {
+        this._providerEntries = [...entries];
+        this._configured = true;
+        this.ClearResultCache();
+    }
+
     /** Load an agent or skill principal by ID; null when no ID was supplied.
      * `protected` so a test can substitute principal loading; see {@link explainEntitlement}.
      */
@@ -1565,11 +1711,14 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
      * a separate explain-only renderer would be a second implementation of the guard rules,
      * free to drift from the enforcing one.
      */
-    private buildLaneExplanations(
+    private async buildLaneExplanations(
         bundle: ScopeBundle,
         constraints: ScopeConstraints,
-        problems: LaneProblemCollector
-    ): LaneExplanation[] {
+        problems: LaneProblemCollector,
+        contextUser: UserInfo,
+        audienceReaders?: readonly UserInfo[],
+        mode: 'explain' | 'search' = 'explain',
+    ): Promise<LaneExplanation[]> {
         const lanes: LaneExplanation[] = [];
 
         for (const row of bundle.ExternalIndexes) {
@@ -1612,25 +1761,197 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             });
         }
 
+        const graphLanes = await this.buildAuthorizedGraphLaneExplanations(
+            bundle,
+            constraints,
+            problems,
+            contextUser,
+            audienceReaders,
+            undefined,
+            mode,
+        );
+        lanes.push(...graphLanes);
+
         return lanes;
     }
 
+    /**
+     * Ensures `GraphEngine.Instance` is configured before synchronous `GetGraph` / `Graphs`
+     * lookups (Finding 433). Never throws: a configuration error is logged and the caller
+     * proceeds fail-closed against whatever graph state is available.
+     */
+    private async ensureGraphEngineLoaded(contextUser: UserInfo): Promise<void> {
+        if (GraphEngine.Instance.Loaded) {
+            return;
+        }
+        try {
+            await GraphEngine.Instance.Config(false, contextUser, this.ProviderToUse);
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`SearchEngine: failed configuring GraphEngine before resolving scope graphs: ${msg}`);
+        }
+    }
+
+    /**
+     * Builds `Graph` lane explanations filtered by `CanUserReadGraph` across `[contextUser, ...audienceReaders]`
+     * (Findings 403, 409, & 433):
+     * - Unreadable graphs are OMITTED completely (no name, no ID, no count — identical to missing).
+     * - On `explain`: readable graphs that are inactive or deleted are marked `Status: 'Skipped'` with
+     *   a neutral reason (`'graph is unavailable for search'`) that does not disclose whether the graph exists.
+     * - On `search`: unavailable/inactive graphs are DROPPED instead of emitted as `Status: 'Skipped'`
+     *   so an archived/inactive graph does not stop the scope's healthy vector/entity lanes (Finding 433).
+     */
+    private async buildAuthorizedGraphLaneExplanations(
+        bundle: ScopeBundle,
+        constraints: ScopeConstraints,
+        problems: LaneProblemCollector,
+        contextUser: UserInfo,
+        audienceReaders?: readonly UserInfo[],
+        forcedSkipReason?: string,
+        mode: 'explain' | 'search' = 'explain',
+    ): Promise<LaneExplanation[]> {
+        if (this.isScopeGraphsLoadFailed()) {
+            return [];
+        }
+        const graphRows = this.resolveGovernedRowsForScope(bundle);
+        const hasGraphCandidates = graphRows.length > 0 || (constraints.Graphs != null && constraints.Graphs.length > 0);
+        if (!hasGraphCandidates) {
+            return [];
+        }
+        await this.ensureGraphEngineLoaded(contextUser);
+        const principals = this.collectPrincipals(contextUser, audienceReaders);
+        const lanes: LaneExplanation[] = [];
+        if (graphRows.length > 0) {
+            for (const row of graphRows) {
+                const readable = await this.canAllPrincipalsReadGraph(principals, row.GraphID);
+                if (!readable) {
+                    continue; // Finding 403: omit unreadable graph completely
+                }
+                const graphRecord = GraphEngine.Instance.GetGraph(row.GraphID);
+                const isActive = graphRecord != null && graphRecord.Status === 'Active';
+                const problemReason = forcedSkipReason ?? problems.get(row.ID);
+                if (!isActive && !problemReason && mode === 'search') {
+                    // Finding 433: drop unavailable/inactive graph lanes on the search path so they
+                    // do not stop healthy vector/entity lanes in the same scope.
+                    continue;
+                }
+                const graphLabel = this.lookupGraphName(row.GraphID, row.Graph);
+                const status: 'Active' | 'Skipped' = problemReason || !isActive ? 'Skipped' : 'Active';
+                const reason = problemReason ?? (!isActive ? UNAVAILABLE_GRAPH_LANE_REASON : undefined);
+                lanes.push({
+                    Kind: 'Graph',
+                    Target: graphLabel || row.GraphID,
+                    LaneID: row.ID,
+                    Status: status,
+                    RenderedFilter: null,
+                    Reason: reason,
+                });
+            }
+        } else if (constraints.Graphs && constraints.Graphs.length > 0) {
+            for (let i = 0; i < constraints.Graphs.length; i++) {
+                const legacy = constraints.Graphs[i];
+                const lookupKey = legacy.GraphID || legacy.GraphName || '';
+                if (!lookupKey) {
+                    continue;
+                }
+                const graphRecord = GraphEngine.Instance.GetGraph(lookupKey);
+                if (!graphRecord) {
+                    // Unresolved legacy name: do not disclose or mark Active.
+                    continue;
+                }
+                const readable = await this.canAllPrincipalsReadGraph(principals, graphRecord.ID);
+                if (!readable) {
+                    continue; // Finding 403: omit unreadable graph completely
+                }
+                const isActive = graphRecord.Status === 'Active';
+                if (!isActive && !forcedSkipReason && mode === 'search') {
+                    continue;
+                }
+                const status: 'Active' | 'Skipped' = forcedSkipReason || !isActive ? 'Skipped' : 'Active';
+                const reason = forcedSkipReason ?? (!isActive ? UNAVAILABLE_GRAPH_LANE_REASON : undefined);
+                lanes.push({
+                    Kind: 'Graph',
+                    Target: graphRecord.Name || legacy.GraphName || graphRecord.ID,
+                    LaneID: legacy.SearchScopeGraphID ?? `legacy-scope-config-graph-${i}`,
+                    Status: status,
+                    RenderedFilter: null,
+                    Reason: reason,
+                });
+            }
+        }
+        return lanes;
+    }
+
+    private collectPrincipals(contextUser: UserInfo, audienceReaders?: readonly UserInfo[]): UserInfo[] {
+        const principals: UserInfo[] = [contextUser];
+        if (audienceReaders && audienceReaders.length > 0) {
+            const seen = new UUIDSet(contextUser.ID ? [contextUser.ID] : []);
+            for (const r of audienceReaders) {
+                if (r?.ID && !seen.Has(r.ID)) {
+                    seen.Add(r.ID);
+                    principals.push(r);
+                }
+            }
+        }
+        return principals;
+    }
+
+    private async canAllPrincipalsReadGraph(principals: readonly UserInfo[], graphID: string): Promise<boolean> {
+        if (!graphID || principals.length === 0) {
+            return false;
+        }
+        for (const principal of principals) {
+            try {
+                const canRead = await GraphEngine.Instance.CanUserReadGraph(principal, graphID, this.ProviderToUse);
+                if (!canRead) {
+                    return false;
+                }
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`SearchEngine: CanUserReadGraph failed for graph "${graphID}" and user "${principal.ID}"; failing closed: ${msg}`);
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Render every lane for a DRY RUN, collecting problems instead of throwing on the first. */
-    private explainLanes(bundle: ScopeBundle, effectiveContext: SearchContext | undefined): LaneExplanation[] {
+    private async explainLanes(
+        bundle: ScopeBundle,
+        effectiveContext: SearchContext | undefined,
+        contextUser: UserInfo,
+        audienceReaders?: readonly UserInfo[],
+    ): Promise<LaneExplanation[]> {
         const problems: LaneProblemCollector = new Map();
         try {
+            if (!this.isScopeGraphsLoadFailed() && (this.resolveGovernedRowsForScope(bundle).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
+                await this.ensureGraphEngineLoaded(contextUser);
+            }
             const constraints = this.buildScopeConstraints(bundle, effectiveContext, problems);
-            return this.buildLaneExplanations(bundle, constraints, problems);
+            return await this.buildLaneExplanations(bundle, constraints, problems, contextUser, audienceReaders, 'explain');
         } catch (e) {
             // buildScopeConstraints should not throw with a collector present, but a template
             // renderer can still fail for reasons the guards do not model.
             const msg = e instanceof Error ? e.message : String(e);
-            return this.buildAllLanesSkipped(bundle, `constraint building threw: ${msg}`);
+            return await this.buildAllLanesSkipped(bundle, `constraint building threw: ${msg}`, contextUser, audienceReaders);
         }
     }
 
     /** Every lane, reported as skipped for one shared reason. */
-    private buildAllLanesSkipped(bundle: ScopeBundle, reason: string): LaneExplanation[] {
+    private async buildAllLanesSkipped(
+        bundle: ScopeBundle,
+        reason: string,
+        contextUser: UserInfo,
+        audienceReaders?: readonly UserInfo[],
+    ): Promise<LaneExplanation[]> {
+        const graphLanes = await this.buildAuthorizedGraphLaneExplanations(
+            bundle,
+            {},
+            new Map(),
+            contextUser,
+            audienceReaders,
+            reason,
+        );
         return [
             ...bundle.ExternalIndexes.map((row): LaneExplanation => ({
                 Kind: 'ExternalIndex',
@@ -1658,6 +1979,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                 RenderedFilter: null,
                 Reason: reason,
             })),
+            ...graphLanes,
         ];
     }
 
@@ -1809,9 +2131,11 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
          * would make an unevaluated search read as authorized in the audit log.
          */
         decision: ScopeExplanation;
+        notices: string[];
     }> {
         const scope = bundle.Scope;
         const scopeConfig = this.parseJson(scope.ScopeConfig);
+        const scopeNotices: string[] = [];
         // Resolve this scope's DECLARED dimensions before building any constraint. For a scope
         // with no declaration this returns the caller's context untouched (legacy behaviour);
         // for a declared scope it discards caller-supplied values for ServerDerived keys,
@@ -1827,26 +2151,35 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             LogStatus(`SearchEngine: scope "${bundle.Scope.Name}" — ${note}`);
         }
         const effectiveContext = dimensionResult.Context;
+        if (!this.isScopeGraphsLoadFailed() && (this.resolveGovernedRowsForScope(bundle).length > 0 || this.usesLegacyGraphNamesFallback(bundle))) {
+            await this.ensureGraphEngineLoaded(contextUser);
+        }
         const constraints = this.buildScopeConstraints(bundle, effectiveContext);
         const perProviderQueryTransforms = constraints.QueryTransforms ?? {};
 
         // Capture the decision for the audit log, REUSING the constraints just built rather
-        // than re-rendering every template a second time. Reaching this line means every lane
-        // guard passed (buildScopeConstraints throws otherwise), so the problem map is empty
-        // and every lane is Active.
-        const lanes = this.buildLaneExplanations(bundle, constraints, new Map());
+        // than re-rendering every template a second time. Finding 403: Graph lanes are filtered
+        // by CanUserReadGraph across caller + audience so ScopeDecisionJSON never discloses
+        // unreadable graphs. Finding 433: pass mode='search' so unavailable/inactive graph lanes
+        // are dropped rather than causing judgeScopeBound to stop healthy vector/entity lanes.
+        const lanes = await this.buildLaneExplanations(bundle, constraints, new Map(), contextUser, audienceReaders, 'search');
         // The same judgement the dry run makes, so both produce the same verdict and the same prose —
         // an auditor reading a log row should not have to know which path wrote it. Its `Providers` are the ones
         // this search calls: listed by an enabled row, configured, available (preview-capable for a preview), and
         // reading a lane kind this scope configures.
         const bound = this.judgeScopeBound(bundle, lanes, isPreview);
+        const extraDiagnostics: string[] = [];
+        if (this.isScopeGraphsLoadFailed()) {
+            extraDiagnostics.push(SCOPE_GRAPHS_LOAD_FAILED_NOTICE);
+            scopeNotices.push(SCOPE_GRAPHS_LOAD_FAILED_NOTICE);
+        }
         const decision: ScopeExplanation = {
             ScopeID: scope.ID,
             ScopeName: scope.Name,
             Entitlement: null,
             Dimensions: dimensionResult.Provenance,
             Lanes: lanes,
-            Diagnostics: [...dimensionResult.Diagnostics, ...bound.Diagnostics],
+            Diagnostics: [...dimensionResult.Diagnostics, ...bound.Diagnostics, ...extraDiagnostics],
             Reachable: bound.CanRetrieve,
             Unbounded: bound.Unbounded,
             ResolvedContext: effectiveContext,
@@ -1855,7 +2188,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         const applicableProviders = bound.Providers;
         if (applicableProviders.length === 0) {
             LogStatus(`SearchEngine: Scope "${scope.Name}" runs no provider — skipping. ${bound.Diagnostics.join(' ')}`);
-            return { scopeID: scope.ID, fused: [], sourceCounts: { Vector: 0, FullText: 0, Entity: 0, Storage: 0 }, decision };
+            return { scopeID: scope.ID, fused: [], sourceCounts: { Vector: 0, FullText: 0, Entity: 0, Storage: 0 }, decision, notices: scopeNotices };
         }
 
         // Resolve per-provider `SearchScopeProvider.MaxResultsOverride` if present
@@ -1864,6 +2197,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             try {
                 const spRow = bundle.Providers.find(r => UUIDsEqual(r.SearchProviderID, entry.ID));
                 const effectiveTopK = spRow?.MaxResultsOverride ?? entry.MaxResultsOverride ?? topK;
+                const providerNotices: string[] = [];
 
                 // If this provider has a per-provider QueryTransform override, stash it
                 // under the provider's SourceType in QueryTransforms so the provider finds it.
@@ -1871,6 +2205,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     ...constraints,
                     QueryTransforms: { ...perProviderQueryTransforms },
                     ...(audienceReaders.length > 0 ? { AudienceReaders: audienceReaders } : {}),
+                    Notices: providerNotices,
                 };
                 // (Note: actual Nunjucks-rendered `QueryTransformTemplateID` resolution for
                 // stored templates lives in AgentPreExecutionRAG/ScopedSearchAction, not here.
@@ -1887,17 +2222,23 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                     ),
                     minScore,
                 );
-                // Stamp provider metadata onto each result
-                for (const r of providerResults) {
+                for (const notice of providerNotices) {
+                    if (!scopeNotices.includes(notice)) {
+                        scopeNotices.push(notice);
+                    }
+                }
+                // Stamp provider metadata and originating scope attribution onto each result
+                const attributedResults = providerResults.map(r => {
                     r.ProviderId = entry.ID;
                     r.ProviderLabel = entry.DisplayName;
                     r.ProviderIcon = entry.Icon;
-                }
+                    return StampOriginatingScope(r, scope.ID, scope.Name);
+                });
                 if (onProviderResolved) {
                     try {
                         onProviderResolved({
                             sourceType: entry.Provider.SourceType,
-                            results: providerResults,
+                            results: attributedResults,
                             durationMs: Date.now() - providerStart,
                             scopeID: scope.ID,
                         });
@@ -1906,7 +2247,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
                         LogError(`SearchEngine: onProviderResolved callback threw for "${entry.Provider.SourceType}" in scope "${scope.Name}": ${cbMsg}`);
                     }
                 }
-                return { Source: entry.Provider.SourceType, Results: providerResults };
+                return { Source: entry.Provider.SourceType, Results: attributedResults };
             } catch (error) {
                 const msg = error instanceof Error ? error.message : String(error);
                 LogError(`SearchEngine: Provider "${entry.Provider.SourceType}" failed in scope "${scope.Name}": ${msg}`);
@@ -1937,7 +2278,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         const fusionWeights = agentFusionWeights ?? scopeWeights;
 
         const fused = this._fusion.Fuse(labeled, topK, fusionWeights);
-        return { scopeID: scope.ID, fused, sourceCounts, decision };
+        return { scopeID: scope.ID, fused, sourceCounts, decision, notices: scopeNotices };
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -2075,7 +2416,17 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         return kept;
     }
 
-    /** `hits` (all of `bound`'s entity) whose record satisfies the lane filter, read as the user; none when the read fails. */
+    /**
+     * Builds the verification stamp binding a hit to `(entity, reader, rlsClause)` so `admitOwnRows`
+     * can avoid repeating an identical ownership + RLS RunView after `hitsInsideLaneFilter`.
+     * Returns `null` when `contextUser.ID` is absent so anonymous/incomplete contexts always re-verify.
+     */
+    private buildVerifiedOwnerStamp(entity: EntityInfo, contextUser: UserInfo, rlsClause: string): string | null {
+        if (!contextUser?.ID) return null;
+        return `${entity.Name.toLowerCase()}|${NormalizeUUID(contextUser.ID)}|${rlsClause}`;
+    }
+
+    /** `hits` (all of `bound`'s entity) whose record satisfies the lane filter AND the reader's RLS, read as the user; none when the read fails. */
     private async hitsInsideLaneFilter(
         bound: LaneEntityBound,
         hits: SearchResultItem[],
@@ -2085,13 +2436,29 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         try {
             const entity = this.ProviderToUse.EntityByName(bound.EntityName);
             if (!entity) throw new Error('the entity is not in metadata');
+            const perms = entity.GetUserPermisions(contextUser);
+            if (!perms || !perms.CanRead) return [];
+            const rlsClause = entity.GetEffectiveRowFilterWhereClause(
+                contextUser,
+                EntityPermissionType.Read,
+                ''
+            );
+            const effectiveClause = rlsClause ? `(${bound.Clause}) AND (${rlsClause})` : bound.Clause;
             const recordIDs = Array.from(new Set(hits.map(h => h.RecordID)));
-            const keys = await this.readableRecordKeys(entity, recordIDs, bound.Clause, contextUser);
+            const keys = await this.readableRecordKeys(entity, recordIDs, effectiveClause, contextUser);
             if (!keys) throw new Error('the read failed');
-            return hits.filter(h => {
+            const stamp = this.buildVerifiedOwnerStamp(entity, contextUser, rlsClause);
+            const matched: SearchResultItem[] = [];
+            for (const h of hits) {
                 const key = this.recordMatchKey(entity, h.RecordID);
-                return key !== null && keys.has(key);
-            });
+                if (key !== null && keys.has(key)) {
+                    if (stamp !== null && !h.PromotedFromContentItemID) {
+                        (h as StampedSearchResultItem)[VERIFIED_OWNER_STAMP] = stamp;
+                    }
+                    matched.push(h);
+                }
+            }
+            return matched;
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             LogError(`SearchEngine: scope "${scopeName}" — ${hits.length} hit(s) of "${bound.EntityName}" ` +
@@ -2218,15 +2585,397 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         // A NON-global scope hands every provider a defined list, even an empty one: an empty list means
         // "nothing for you", and `undefined` would read as "unscoped" — every entity, every index, no
         // filter. Only a global scope keeps the old collapse (it runs unconstrained anyway).
+        const graphs = this.buildGraphConstraints(bundle, scopeConfig);
         const lanesOrUnscoped = <T>(rows: T[]): T[] | undefined => (rows.length || !bundle.Scope.IsGlobal ? rows : undefined);
         return {
             ExternalIndexes: lanesOrUnscoped(externalIndexes),
             Entities: lanesOrUnscoped(entities),
             StorageAccounts: lanesOrUnscoped(storage),
+            Graphs: lanesOrUnscoped(graphs),
             Context: searchContext,
             QueryTransforms: queryTransforms,
             ScopeConfig: scopeConfig ?? undefined
         };
+    }
+
+    /**
+     * Resolves governed `MJ: Search Scope Graphs` rows for `bundle.Scope` and records every scope
+     * observed in the single batched `SearchEngineBase.ScopeGraphs` load (Finding 447). When a
+     * pre-marker scope already has rows in `SearchEngineBase.ScopeGraphs` (no migration backfill),
+     * derives its governed status directly from the loaded rows in one pass with zero extra DB reads.
+     */
+    private resolveGovernedRowsForScope(bundle: ScopeBundle): MJSearchScopeGraphEntity[] {
+        const provider = this.ProviderToUse;
+        let observed = provider ? this._observedGovernedScopeIdsByProvider.get(provider) : undefined;
+        if (provider && !observed) {
+            observed = new UUIDSet();
+            this._observedGovernedScopeIdsByProvider.set(provider, observed);
+        }
+        const canReadBaseCache = !this.Base.ProviderToUse || !provider || this.Base.ProviderToUse === provider;
+        const allLoadedRows = canReadBaseCache && Array.isArray(this.Base.ScopeGraphs) ? this.Base.ScopeGraphs : [];
+        const matchedFromCache: MJSearchScopeGraphEntity[] = [];
+        for (const row of allLoadedRows) {
+            if (!row?.SearchScopeID) {
+                continue;
+            }
+            observed?.Add(row.SearchScopeID);
+            if (UUIDsEqual(row.SearchScopeID, bundle.Scope.ID)) {
+                matchedFromCache.push(row);
+            }
+        }
+        const bundleRows = bundle.Graphs ?? [];
+        if (bundleRows.length > 0) {
+            observed?.Add(bundle.Scope.ID);
+            if (provider) {
+                void this.persistGovernedGraphRowsMarkerOnce(bundle.Scope, provider);
+            }
+            return bundleRows;
+        }
+        if (matchedFromCache.length > 0) {
+            if (provider) {
+                void this.persistGovernedGraphRowsMarkerOnce(bundle.Scope, provider);
+            }
+            return matchedFromCache.sort(
+                (a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0),
+            );
+        }
+        return [];
+    }
+
+    /**
+     * Finding 473 (A33): when a scope is observed to have governed `MJ: Search Scope Graphs` rows
+     * and its `ScopeConfig` does not yet carry `hasGovernedGraphRows: true`, persists the marker
+     * once (as system user, deduplicated per scope per provider in-process) so retirement of legacy
+     * `ScopeConfig.graphNames` survives restarts even if all governed rows are later deleted.
+     */
+    private async persistGovernedGraphRowsMarkerOnce(
+        scope: MJSearchScopeEntity,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        if (
+            !scope?.ID ||
+            provider.ProviderType !== 'Database' ||
+            typeof provider.GetEntityObject !== 'function' ||
+            !provider.EntityByName('MJ: Search Scopes')
+        ) {
+            return;
+        }
+        let persisted = this._persistedGovernedMarkerScopeIdsByProvider.get(provider);
+        if (!persisted) {
+            persisted = new UUIDSet();
+            this._persistedGovernedMarkerScopeIdsByProvider.set(provider, persisted);
+        }
+        if (persisted.Has(scope.ID)) {
+            return;
+        }
+
+        const rawConfig = scope.ScopeConfig;
+        if (typeof rawConfig === 'string' && rawConfig.trim().length > 0) {
+            const parsed = this.parseJson(rawConfig);
+            if (!parsed) {
+                persisted.Add(scope.ID);
+                LogError(`SearchEngine: cannot persist ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY} on scope '${scope.ID}' because ScopeConfig is not valid JSON.`);
+                return;
+            }
+            if (parsed[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+                persisted.Add(scope.ID);
+                return;
+            }
+        }
+
+        persisted.Add(scope.ID);
+        try {
+            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+            if (!systemUser) {
+                persisted.Delete(scope.ID);
+                LogError(`SearchEngine: cannot persist ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY} on scope '${scope.ID}' — system user unavailable.`);
+                return;
+            }
+            const scopeEntity = await provider.GetEntityObject<MJSearchScopeEntity>('MJ: Search Scopes', systemUser);
+            const loaded = await scopeEntity.Load(scope.ID);
+            if (!loaded) {
+                persisted.Delete(scope.ID);
+                LogError(`SearchEngine: failed loading MJ: Search Scopes '${scope.ID}' to persist ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}.`);
+                return;
+            }
+            const freshRaw = scopeEntity.ScopeConfig;
+            let nextObj: Record<string, unknown> = {};
+            if (typeof freshRaw === 'string' && freshRaw.trim().length > 0) {
+                const parsedFresh = this.parseJson(freshRaw);
+                if (!parsedFresh) {
+                    LogError(`SearchEngine: refusing to overwrite invalid ScopeConfig JSON on scope '${scope.ID}' while persisting ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}.`);
+                    return;
+                }
+                if (parsedFresh[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+                    return;
+                }
+                nextObj = { ...parsedFresh };
+            }
+            // Finding 506 / A33: write ONLY the governed marker and preserve legacy `graphNames`
+            // in place (A33 retires fallback behavior without erasing the legacy config property).
+            nextObj[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] = true;
+            scopeEntity.ScopeConfig = JSON.stringify(nextObj);
+            const saved = await scopeEntity.Save();
+            if (saved) {
+                LogStatus(`SearchEngine: persisted ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}=true on search scope '${scope.Name}' (${scope.ID}).`);
+            } else {
+                persisted.Delete(scope.ID);
+                LogError(`SearchEngine: failed saving ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}=true on search scope '${scope.ID}': ${scopeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            }
+        } catch (err: unknown) {
+            persisted.Delete(scope.ID);
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`SearchEngine: exception persisting ${SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY}=true on search scope '${scope.ID}': ${msg}`);
+        }
+    }
+
+    /**
+     * Returns `true` when `bundle.Scope` has governed `MJ: Search Scope Graphs` rows — either via
+     * `ScopeConfig.hasGovernedGraphRows === true` or derived from the single batched
+     * `SearchEngineBase.ScopeGraphs` load / bundle rows on this provider (Findings 432 & 447).
+     */
+    private scopeHasGovernedGraphRows(
+        bundle: ScopeBundle,
+        scopeConfig: Record<string, unknown> | null,
+    ): boolean {
+        if (scopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+            return true;
+        }
+        if (this.resolveGovernedRowsForScope(bundle).length > 0) {
+            return true;
+        }
+        const provider = this.ProviderToUse;
+        return Boolean(provider && this._observedGovernedScopeIdsByProvider.get(provider)?.Has(bundle.Scope.ID));
+    }
+
+    /**
+     * Build `ScopeGraphConstraint[]` from governed `MJ: Search Scope Graphs` rows (D8 / U4).
+     * Finding 406 / 436: if `MJ: Search Scope Graphs` failed to load (`IsScopeGraphsLoadFailed`), fail
+     * closed by returning `[]` and NEVER falling back to legacy `ScopeConfig.graphNames`.
+     * Findings 432 & 447: if `ScopeConfig.hasGovernedGraphRows === true` OR governed rows were
+     * derived from the batched `MJ: Search Scope Graphs` load for this scope, NEVER fall back to
+     * legacy `ScopeConfig.graphNames` even if `bundle.Graphs` is empty.
+     * Otherwise fall back to legacy `ScopeConfig.graphNames` ONLY when no governed rows exist.
+     */
+    private buildGraphConstraints(
+        bundle: ScopeBundle,
+        scopeConfig: Record<string, unknown> | null,
+    ): ScopeGraphConstraint[] {
+        if (this.isScopeGraphsLoadFailed()) {
+            return [];
+        }
+        const governedRows = this.resolveGovernedRowsForScope(bundle);
+        if (governedRows.length > 0) {
+            return [...governedRows]
+                .sort((a, b) => (a.Priority - b.Priority) || (a.ID < b.ID ? -1 : a.ID > b.ID ? 1 : 0))
+                .map((row) => ({
+                    SearchScopeGraphID: row.ID,
+                    GraphID: row.GraphID,
+                    GraphName: this.lookupGraphName(row.GraphID, row.Graph) || undefined,
+                    Priority: row.Priority,
+                    MaxResults: typeof row.MaxResults === 'number' && row.MaxResults > 0 ? row.MaxResults : undefined,
+                }));
+        }
+        if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {
+            return [];
+        }
+        const legacyNames = scopeConfig?.['graphNames'];
+        if (Array.isArray(legacyNames)) {
+            return legacyNames
+                .filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+                .map((name, idx) => ({
+                    GraphID: '',
+                    GraphName: name.trim(),
+                    Priority: 100 + idx,
+                    IsLegacyFallback: true,
+                }));
+        }
+        return [];
+    }
+
+    private usesLegacyGraphNamesFallback(bundle: ScopeBundle): boolean {
+        if (this.isScopeGraphsLoadFailed()) {
+            return false;
+        }
+        const scopeConfig = this.parseJson(bundle.Scope.ScopeConfig);
+        if (this.scopeHasGovernedGraphRows(bundle, scopeConfig)) {
+            return false;
+        }
+        const legacyNames = scopeConfig?.['graphNames'];
+        return Array.isArray(legacyNames) && legacyNames.some((g): g is string => typeof g === 'string' && g.trim().length > 0);
+    }
+
+    private lookupGraphName(graphID: string, rowGraphName?: string | null): string {
+        if (graphID) {
+            const active = GraphEngine.Instance.GetGraph(graphID);
+            if (active?.Name) {
+                return active.Name;
+            }
+            const cached = GraphEngine.Instance.Graphs.find((g) => UUIDsEqual(g.ID, graphID));
+            if (cached?.Name) {
+                return cached.Name;
+            }
+        }
+        if (typeof rowGraphName === 'string' && rowGraphName.trim().length > 0) {
+            return rowGraphName.trim();
+        }
+        return '';
+    }
+
+    /**
+     * Discovers semantic graphs fed by `MJ: Content Sources` that populate this scope's vector
+     * indexes (U4 / F10), filtered strictly to graphs every principal (`[contextUser, ...audienceReaders]`)
+     * has `Read` permission on so `ExplainScope` never discloses unreadable graphs (Findings 403 & 411).
+     */
+    protected async resolveIndexBackedGraphs(
+        bundle: ScopeBundle,
+        contextUser: UserInfo,
+        audienceReaders?: readonly UserInfo[],
+    ): Promise<IndexBackedGraphExplanation[]> {
+        const vectorIndexIds = Array.from(
+            new UUIDSet(
+                bundle.ExternalIndexes
+                    .map((idx) => idx.VectorIndexID)
+                    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+            ),
+        );
+        if (vectorIndexIds.length === 0) {
+            return [];
+        }
+        const provider = this.ProviderToUse;
+        if (!provider.EntityByName('MJ: Content Sources')) {
+            return [];
+        }
+        try {
+            const inList = vectorIndexIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{
+                ID: string;
+                Name: string | null;
+                VectorIndexID: string | null;
+                VectorIndex?: string | null;
+                GraphID: string | null;
+                Configuration?: string | null;
+            }>(
+                {
+                    EntityName: 'MJ: Content Sources',
+                    ExtraFilter: `[VectorIndexID] IN (${inList})`,
+                    Fields: ['ID', 'Name', 'VectorIndexID', 'VectorIndex', 'GraphID', 'Configuration'],
+                    ResultType: 'simple',
+                },
+                contextUser,
+            );
+            if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+                return [];
+            }
+            const boundGraphIds = new UUIDSet(this.resolveGovernedRowsForScope(bundle).map((g) => g.GraphID));
+            const indexNameById = new Map<string, string | null>();
+            for (const idx of bundle.ExternalIndexes) {
+                if (idx.VectorIndexID) {
+                    indexNameById.set(NormalizeUUID(idx.VectorIndexID), idx.ExternalIndexName ?? null);
+                }
+            }
+            const candidateGraphIds = new UUIDSet();
+            const sourceGraphPairs: Array<{
+                VectorIndexID: string;
+                VectorIndexName: string | null;
+                ContentSourceID: string;
+                ContentSourceName: string;
+                GraphID: string;
+            }> = [];
+            for (const src of res.Results) {
+                if (!src.VectorIndexID) continue;
+                const targets = this.extractContentSourceGraphIds(src.GraphID, src.Configuration);
+                for (const gid of targets) {
+                    candidateGraphIds.Add(gid);
+                    sourceGraphPairs.push({
+                        VectorIndexID: src.VectorIndexID,
+                        VectorIndexName: src.VectorIndex ?? indexNameById.get(NormalizeUUID(src.VectorIndexID)) ?? null,
+                        ContentSourceID: src.ID,
+                        ContentSourceName: src.Name ?? src.ID,
+                        GraphID: gid,
+                    });
+                }
+            }
+            if (sourceGraphPairs.length === 0) {
+                return [];
+            }
+            await this.ensureGraphEngineLoaded(contextUser);
+            const graphNamesById = new Map<string, string>();
+            const readableGraphIds = new UUIDSet();
+            const principals = this.collectPrincipals(contextUser, audienceReaders);
+            for (const gid of candidateGraphIds) {
+                const canRead = await this.canAllPrincipalsReadGraph(principals, gid);
+                if (!canRead) {
+                    continue;
+                }
+                readableGraphIds.Add(gid);
+                const cachedName = this.lookupGraphName(gid, null);
+                if (cachedName) {
+                    graphNamesById.set(NormalizeUUID(gid), cachedName);
+                }
+            }
+            const missingNames = Array.from(readableGraphIds).filter((gid) => !graphNamesById.has(NormalizeUUID(gid)));
+            if (missingNames.length > 0 && provider.EntityByName('MJ: Graphs')) {
+                const gRes = await rv.RunView<{ ID: string; Name: string }>(
+                    {
+                        EntityName: 'MJ: Graphs',
+                        ExtraFilter: `[ID] IN (${missingNames.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                        Fields: ['ID', 'Name'],
+                        ResultType: 'simple',
+                    },
+                    contextUser,
+                );
+                if (gRes.Success && Array.isArray(gRes.Results)) {
+                    for (const row of gRes.Results) {
+                        if (row.ID && row.Name) {
+                            graphNamesById.set(NormalizeUUID(row.ID), row.Name);
+                        }
+                    }
+                }
+            }
+            const out: IndexBackedGraphExplanation[] = [];
+            const seen = new Set<string>();
+            for (const pair of sourceGraphPairs) {
+                if (!readableGraphIds.Has(pair.GraphID)) continue;
+                const dedupKey = `${NormalizeUUID(pair.VectorIndexID)}|${NormalizeUUID(pair.ContentSourceID)}|${NormalizeUUID(pair.GraphID)}`;
+                if (seen.has(dedupKey)) continue;
+                seen.add(dedupKey);
+                out.push({
+                    ...pair,
+                    GraphName: graphNamesById.get(NormalizeUUID(pair.GraphID)) ?? pair.GraphID,
+                    AlreadyBoundInScope: boundGraphIds.Has(pair.GraphID),
+                });
+            }
+            return out;
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`SearchEngine.resolveIndexBackedGraphs failed for scope "${bundle.Scope.Name}": ${msg}`);
+            return [];
+        }
+    }
+
+    private extractContentSourceGraphIds(graphID: string | null | undefined, configuration: string | null | undefined): string[] {
+        const ids = new UUIDSet();
+        if (typeof graphID === 'string' && graphID.trim().length > 0) {
+            ids.Add(graphID.trim());
+        }
+        const parsed = this.parseJson(configuration);
+        const overlay = parsed?.['GraphOverlay'];
+        if (overlay && typeof overlay === 'object' && !Array.isArray(overlay)) {
+            const targets = (overlay as Record<string, unknown>)['TargetGraphs'];
+            if (Array.isArray(targets)) {
+                for (const t of targets) {
+                    if (t && typeof t === 'object' && !Array.isArray(t)) {
+                        const gid = (t as Record<string, unknown>)['GraphID'];
+                        if (typeof gid === 'string' && gid.trim().length > 0) {
+                            ids.Add(gid.trim());
+                        }
+                    }
+                }
+            }
+        }
+        return Array.from(ids);
     }
 
     /** One external-index lane's constraint, with its restricting fields guarded. */
@@ -2697,7 +3446,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async filterByPermissions(
         results: SearchResultItem[],
         contextUser: UserInfo,
-        stats?: { OriginGateRemoved: number }
+        stats?: { OriginGateRemoved: number },
+        externalAuditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         if (results.length === 0) return results;
 
@@ -2708,14 +3458,19 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
 
         const byEntity = this.groupResultsByEntity(entityResults);
         const permitted: SearchResultItem[] = [];
+        const auditCollector = externalAuditCollector ?? new Map<string, VisibilityDecision>();
 
         const promises: Promise<void>[] = [this.filterStorageResults(storageResults, contextUser, permitted)];
         for (const [entityName, groupResults] of byEntity) {
             promises.push(
-                this.filterEntityResults(entityName, groupResults, contextUser, permitted, stats)
+                this.filterEntityResults(entityName, groupResults, contextUser, permitted, stats, auditCollector)
             );
         }
         await Promise.all(promises);
+
+        if (!externalAuditCollector) {
+            EmitConsolidatedVisibilityAuditEvent('SearchEngine.FilterByPermissions', [contextUser], auditCollector, this.ProviderToUse);
+        }
 
         // Preserve the input order (which is the RRF/re-rank order). groupResultsByEntity
         // scrambles by entity; re-sort by original position so consumers still see the
@@ -2876,7 +3631,8 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         entityResults: SearchResultItem[],
         contextUser: UserInfo,
         permitted: SearchResultItem[],
-        stats?: { OriginGateRemoved: number }
+        stats?: { OriginGateRemoved: number },
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<void> {
         try {
             const md = this.ProviderToUse;
@@ -2903,7 +3659,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             // A row the user may read is not yet a row they may be shown: content derived from a record they
             // cannot read is still theirs to miss, so the admitted rows pass the origin gate next.
             const ownRows = await this.admitOwnRows(entity, entityResults, rlsClause, contextUser);
-            const kept = await this.VerifyOriginRecords(entity, ownRows, contextUser);
+            const kept = await this.VerifyOriginRecords(entity, ownRows, contextUser, auditCollector);
             if (stats) stats.OriginGateRemoved += Math.max(0, ownRows.length - kept.length);
             permitted.push(...this.projectEntityResultsForReader(entity, kept, contextUser));
         } catch (error) {
@@ -2951,13 +3707,25 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
         contextUser: UserInfo
     ): Promise<SearchResultItem[]> {
         const ownRows: SearchResultItem[] = [];
+        const expectedStamp = this.buildVerifiedOwnerStamp(entity, contextUser, rlsClause);
+        const alreadyVerifiedForReader = (item: SearchResultItem): boolean => {
+            if (expectedStamp === null || item.PromotedFromContentItemID) return false;
+            return (item as StampedSearchResultItem)[VERIFIED_OWNER_STAMP] === expectedStamp;
+        };
+
         if (rlsClause) {
-            await this.verifyOwnershipAndRowFilters(entity, entityResults, rlsClause, contextUser, ownRows);
+            const unverified: SearchResultItem[] = [];
+            for (const item of entityResults) {
+                (alreadyVerifiedForReader(item) ? ownRows : unverified).push(item);
+            }
+            if (unverified.length > 0) {
+                await this.verifyOwnershipAndRowFilters(entity, unverified, rlsClause, contextUser, ownRows);
+            }
             return ownRows;
         }
         const unverified: SearchResultItem[] = [];
         for (const item of entityResults) {
-            (this.isSelfEvidentRow(item) ? ownRows : unverified).push(item);
+            ((this.isSelfEvidentRow(item) || alreadyVerifiedForReader(item)) ? ownRows : unverified).push(item);
         }
         if (unverified.length > 0) {
             await this.verifyOwnershipAndRowFilters(entity, unverified, undefined, contextUser, ownRows);
@@ -3209,19 +3977,147 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
     protected async VerifyOriginRecords(
         entity: EntityInfo,
         results: SearchResultItem[],
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        auditCollector?: Map<string, VisibilityDecision>,
     ): Promise<SearchResultItem[]> {
         if (results.length === 0) return results;
-        const level = this.contentFamilyLevel(entity);
-        if (!level) return results;
+        if (!this.requiresUnifiedVisibilityGate(entity)) return results;
+        LoadCoreVisibilityRules();
+        // Derived content (`MJ: Content Items`, `MJ: Content Item Chunks` and subtypes) ALWAYS requires
+        // origin-record visibility verification even on self-evident RunView hits. For non-content
+        // entities (Finding 390), skip the gate on a self-evident RunView hit ONLY when the entity has
+        // no registered visibility rule OR its rule declares `EnforcedByRunView === true` (concepts and
+        // artifacts, which enforce visibility inside RunView hooks). Entities whose rule is NOT enforced
+        // by RunView (`MJ: AI Agents`, `MJ: AI Skills`, `MJ: Queries`) are ALWAYS verified even on
+        // entity/fulltext hits; external-index, vector, SemanticGraph, promoted, and unattributed hits
+        // are ALWAYS verified; and FilterForAudience always verifies all hits across multiple readers.
+        const isContentFamily = this.contentFamilyLevel(entity) !== null;
+        const rule = ResolveVisibilityRuleForEntity(entity, this.ProviderToUse);
+        const canSkipSelfEvident = !isContentFamily && (rule === null || rule.EnforcedByRunView === true);
+        const verifyIndices: number[] = [];
+        const toVerify: SearchResultItem[] = [];
+        for (let i = 0; i < results.length; i++) {
+            if (!canSkipSelfEvident || !this.isSelfEvidentRow(results[i])) {
+                verifyIndices.push(i);
+                toVerify.push(results[i]);
+            }
+        }
+        if (toVerify.length === 0) {
+            return results;
+        }
         try {
-            const origins = await this.resolveContentOrigins(entity, level, results, contextUser);
-            return await this.keepReadableOrigins(entity, results, origins, contextUser);
-        } catch (error) {
+            const refs: VisibilityNodeRef[] = toVerify.map((r) => ({
+                EntityName: entity.Name,
+                EntityID: entity.ID,
+                RecordID: r.RecordID,
+            }));
+            const decisions = await ResolveVisibility(refs, contextUser, {
+                Provider: this.ProviderToUse,
+                Caller: 'SearchEngine.VerifyOriginRecords',
+                SkipBaseRowCheck: true,
+                AuditCollector: auditCollector,
+                RunViewFactory: (p) => RunView.FromMetadataProvider(p),
+            });
+            const verifiedByIndex = new Map<number, SearchResultItem | null>();
+            for (let j = 0; j < toVerify.length; j++) {
+                const item = toVerify[j];
+                const key = FormatVisibilityNodeKey(
+                    { EntityName: entity.Name, EntityID: entity.ID, RecordID: item.RecordID },
+                    this.ProviderToUse,
+                );
+                const decision = decisions.get(key);
+                if (!decision || decision.Outcome === 'Hidden') {
+                    verifiedByIndex.set(verifyIndices[j], null);
+                } else if (decision.Outcome === 'Redacted') {
+                    if (this.shouldDropRedactedConceptHit(entity, item)) {
+                        verifiedByIndex.set(verifyIndices[j], null);
+                    } else {
+                        verifiedByIndex.set(verifyIndices[j], this.redactSearchResultItem(entity, item));
+                    }
+                } else {
+                    verifiedByIndex.set(verifyIndices[j], item);
+                }
+            }
+            const kept: SearchResultItem[] = [];
+            for (let i = 0; i < results.length; i++) {
+                if (!verifiedByIndex.has(i)) {
+                    kept.push(results[i]);
+                } else {
+                    const resolved = verifiedByIndex.get(i);
+                    if (resolved) {
+                        kept.push(resolved);
+                    }
+                }
+            }
+            return kept;
+        } catch (error: unknown) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`SearchEngine: origin-record check failed for entity "${entity.Name}": ${msg}`);
             return [];
         }
+    }
+
+    /** True when `entity` requires the unified U3 visibility gate (content family or any entity with a registered BaseVisibilityRule). */
+    private requiresUnifiedVisibilityGate(entity: EntityInfo): boolean {
+        LoadCoreVisibilityRules();
+        if (this.contentFamilyLevel(entity) !== null) {
+            return true;
+        }
+        return HasRegisteredVisibilityRule(entity, this.ProviderToUse);
+    }
+
+    /**
+     * Finding 396: returns `true` when a `'Redacted'` `MJ: Graph Concepts` hit arrived from the
+     * vector or external-index lanes (or any non-self-evident non-`SemanticGraph` lane). Returning
+     * such a hit redacted would confirm that the search query matched hidden concept text/meaning,
+     * so both `VerifyOriginRecords` and `verifyAudienceUnifiedVisibility` drop it instead.
+     */
+    private shouldDropRedactedConceptHit(entity: EntityInfo, item: SearchResultItem): boolean {
+        if (entity.Name.trim().toLowerCase() !== 'mj: graph concepts') {
+            return false;
+        }
+        if (item.SourceType === 'SemanticGraph') {
+            return false;
+        }
+        if (item.SourceType === 'vector') {
+            return true;
+        }
+        const provider = this.ProviderForResult(item);
+        if (provider && provider.ConsumesLaneKinds.includes('ExternalIndex')) {
+            return true;
+        }
+        return !this.isSelfEvidentRow(item);
+    }
+
+    /**
+     * Constructs a redacted SearchResultItem from an explicit allow-list of non-sensitive fields
+     * whenever `ResolveVisibility` returns `'Redacted'` (Finding 353 — no spread, no Tags, no
+     * RelevantSpans, no RawMetadata, no Snippet, neutral Title/RecordName).
+     */
+    private redactSearchResultItem(entity: EntityInfo, item: SearchResultItem): SearchResultItem {
+        const neutral = NeutralGraphNodeLabel(entity.Name, item.RecordID);
+        return {
+            ID: item.ID,
+            EntityName: item.EntityName,
+            RecordID: item.RecordID,
+            SourceType: item.SourceType,
+            Title: neutral,
+            Snippet: '',
+            Score: item.Score,
+            ScoreBreakdown: item.ScoreBreakdown,
+            Tags: [],
+            MatchedAt: item.MatchedAt,
+            ResultType: item.ResultType,
+            ...(item.EntityIcon !== undefined ? { EntityIcon: item.EntityIcon } : {}),
+            ...(item.RecordName !== undefined ? { RecordName: neutral } : {}),
+            ...(item.ProviderId !== undefined ? { ProviderId: item.ProviderId } : {}),
+            ...(item.ProviderLabel !== undefined ? { ProviderLabel: item.ProviderLabel } : {}),
+            ...(item.ProviderIcon !== undefined ? { ProviderIcon: item.ProviderIcon } : {}),
+            ...(item.FusionLane !== undefined ? { FusionLane: item.FusionLane } : {}),
+            ...(item.OriginatingScopeID !== undefined ? { OriginatingScopeID: item.OriginatingScopeID } : {}),
+            ...(item.OriginatingScopeName !== undefined ? { OriginatingScopeName: item.OriginatingScopeName } : {}),
+            ...(item.OriginatingScopes !== undefined ? { OriginatingScopes: item.OriginatingScopes } : {}),
+        };
     }
 
     /**
@@ -3240,207 +4136,6 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
             current = current.ParentID ? provider.EntityByID(current.ParentID) : undefined;
         }
         return null;
-    }
-
-    /**
-     * A content result's `RecordID` as the key value the origin lookups query and the origin map is keyed by.
-     * Read as a key segment, exactly as gate 1 reads it, so a prefixed `ID|value` id resolves to its value.
-     * Empty when the segment does not name the entity's key.
-     */
-    private contentRecordKey(entity: EntityInfo, recordID: string): string {
-        // canonicalKeyValues of a single-column key is the NormalizeUUID'd value itself.
-        const key = CompositeKey.FromURLSegment(entity, recordID);
-        return this.canonicalKeyValues(entity, key); // first-pk-ok: the content family is single-column by design (IS-A subtypes share the base key)
-    }
-
-    /**
-     * Resolve each result to its origin record. The returned map is keyed by {@link contentRecordKey}; a
-     * value of `null` means "a content row with no origin" (it passes); a missing key means a link in the
-     * chain could not be read as this user (it is dropped).
-     *
-     * Failures are scoped to the rows that depended on the failed hop. Every row depends on the chunk
-     * and item hops, so a failed lookup there throws and the caller drops the group. Only split children
-     * depend on the root hop, and only document-bearing items on the Entity Record Document hop, so a
-     * failure there leaves just those rows unresolved and lets the rest through on their own merits.
-     */
-    private async resolveContentOrigins(
-        entity: EntityInfo,
-        level: ContentFamilyLevel,
-        results: SearchResultItem[],
-        contextUser: UserInfo
-    ): Promise<Map<string, ContentOriginRef | null>> {
-        const recordIDs = Array.from(new Set(results.map(r => this.contentRecordKey(entity, r.RecordID)))).filter(id => id !== '');
-        const itemOfRecord = level === 'chunk'
-            ? await this.lookupChunkItems(entity, recordIDs, contextUser)
-            : new Map(recordIDs.map(id => [id, id]));
-        const itemIDs = Array.from(new Set(itemOfRecord.values()));
-        const erdOfItem = await this.lookupItemOrigins(itemIDs, contextUser);
-        const erdIDs = Array.from(new Set(Array.from(erdOfItem.values()).filter((id): id is string => id !== null)));
-        const originOfErd = await this.lookupEntityRecordDocuments(erdIDs, contextUser);
-
-        const origins = new Map<string, ContentOriginRef | null>();
-        for (const id of recordIDs) {
-            const itemID = itemOfRecord.get(id);
-            if (itemID === undefined) continue;             // the chunk is not a row the user can read
-            const erdID = erdOfItem.get(itemID);
-            if (erdID === undefined) continue;              // the item (or its root) is not a row the user can read
-            if (erdID === null) { origins.set(id, null); continue; } // external content: no origin
-            const origin = originOfErd.get(erdID);
-            if (origin) origins.set(id, origin);            // else: the document is not readable → dropped
-        }
-        return origins;
-    }
-
-    /**
-     * chunk id → owning Content Item id, read through the chunk entity's own view as the user. Every
-     * chunk result depends on this hop, so a failed lookup throws and the group is dropped.
-     */
-    private async lookupChunkItems(entity: EntityInfo, chunkIDs: string[], contextUser: UserInfo): Promise<Map<string, string>> {
-        const pkName = entity.FirstPrimaryKey.Name; // first-pk-ok: IS-A family shares the parent's single-column key
-        const rows = await this.runLookup<Record<string, unknown>>(entity.Name, [pkName, 'ContentItemID'], pkName, chunkIDs, contextUser);
-        if (!rows) throw new Error(`lookup of "${entity.Name}" failed; every result depends on it`);
-        const map = new Map<string, string>();
-        for (const row of rows) {
-            const itemID = row['ContentItemID'];
-            if (typeof row[pkName] === 'string' && typeof itemID === 'string') {
-                map.set(NormalizeUUID(row[pkName]), NormalizeUUID(itemID));
-            }
-        }
-        return map;
-    }
-
-    /**
-     * Content Item id → its Entity Record Document id, `null` when it has none.
-     *
-     * Always read through the base `MJ: Content Items`, whatever entity the result was labelled with:
-     * `RootParentID` is a view-computed column, and an IS-A subtype's view projects only its parent's
-     * base columns, so reading a subtype would silently lose the root link and let a split child
-     * through as "no origin". The key is shared across the family, so the base view holds every row.
-     *
-     * A split child is judged by its own document first and by its root's only when it has none — one more
-     * hop, taken once. A failed root lookup leaves only those children unresolved (dropped); a failed item
-     * lookup throws, since every row depends on it.
-     */
-    private async lookupItemOrigins(itemIDs: string[], contextUser: UserInfo): Promise<Map<string, string | null>> {
-        const fields = ['ID', 'ParentID', 'RootParentID', 'EntityRecordDocumentID'];
-        const rows = await this.runLookup<ContentItemRow>('MJ: Content Items', fields, 'ID', itemIDs, contextUser);
-        if (!rows) throw new Error('lookup of "MJ: Content Items" failed; every result depends on it');
-
-        const map = new Map<string, string | null>();
-        const rootOfChild = this.classifyItemRows(rows, map);
-        if (rootOfChild.size === 0) return map;
-
-        const roots = Array.from(new Set(rootOfChild.values()));
-        const rootRows = (await this.runLookup<ContentItemRow>('MJ: Content Items', fields, 'ID', roots, contextUser)) ?? [];
-        const docOfRoot = new Map(rootRows.map(r => [NormalizeUUID(r.ID), r.EntityRecordDocumentID ? NormalizeUUID(r.EntityRecordDocumentID) : null]));
-        for (const [child, root] of rootOfChild) {
-            const doc = docOfRoot.get(root);
-            if (doc !== undefined) map.set(child, doc); // an unreadable root leaves the child unresolved → dropped
-        }
-        return map;
-    }
-
-    /**
-     * Sort item rows: an item with its own document, or a root (no `ParentID`) with none, goes straight into
-     * `map`; a split child with no document of its own is returned as child → root, to be judged by its root.
-     * The view gives a root its own id as `RootParentID`, so a root is never re-read. A child whose
-     * `RootParentID` is missing or names itself (the view could not walk its `ParentID` chain) goes nowhere:
-     * unresolved, so dropped, rather than passed as "no origin".
-     */
-    private classifyItemRows(rows: ContentItemRow[], map: Map<string, string | null>): Map<string, string> {
-        const rootOfChild = new Map<string, string>();
-        for (const row of rows) {
-            const id = NormalizeUUID(row.ID);
-            const root = row.RootParentID ? NormalizeUUID(row.RootParentID) : null;
-            if (row.EntityRecordDocumentID) map.set(id, NormalizeUUID(row.EntityRecordDocumentID));
-            else if (!row.ParentID) map.set(id, null);                 // a root with no document: no origin
-            else if (root && root !== id) rootOfChild.set(id, root);   // a split child: judged by its root
-            else LogError(`SearchEngine: content item ${id} has a ParentID but no resolvable root; its hits are dropped`);
-        }
-        return rootOfChild;
-    }
-
-    /**
-     * Entity Record Document id → the (entity, record) it documents, read as the user. Only document-bearing
-     * items depend on this hop, so a failed lookup resolves nothing here and drops those rows alone. A
-     * document that names no entity or record resolves nothing either.
-     */
-    private async lookupEntityRecordDocuments(erdIDs: string[], contextUser: UserInfo): Promise<Map<string, ContentOriginRef>> {
-        const map = new Map<string, ContentOriginRef>();
-        if (erdIDs.length === 0) return map;
-        const fields = ['ID', 'Entity', 'RecordID'];
-        const rows = (await this.runLookup<EntityRecordDocumentRow>('MJ: Entity Record Documents', fields, 'ID', erdIDs, contextUser)) ?? [];
-        for (const row of rows) {
-            if (row.Entity && row.RecordID) map.set(NormalizeUUID(row.ID), { EntityName: row.Entity, RecordID: row.RecordID });
-        }
-        return map;
-    }
-
-    /**
-     * One `Fields` projection of `entityName` where `keyField IN (ids)`, as the user. `null` (logged) when the
-     * RunView fails, or when a row comes back without one of `fields`: field-level security drops a denied
-     * column from the projection silently, and reading the absent column as null would turn "may not see the
-     * link" into "has no origin" and let the hit through. The caller decides how far the failure reaches.
-     * `MaxRows` is the number of ids (each matches at most one row), so `UserViewMaxRows` cannot truncate it.
-     */
-    private async runLookup<T extends object>(
-        entityName: string,
-        fields: string[],
-        keyField: string,
-        ids: string[],
-        contextUser: UserInfo
-    ): Promise<T[] | null> {
-        if (ids.length === 0) return [];
-        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-        const result = await rv.RunView<T>({
-            EntityName: entityName,
-            Fields: fields,
-            ExtraFilter: `${keyField} IN (${ids.map(id => `'${EscapeSQLString(id)}'`).join(',')})`,
-            ResultType: 'simple',
-            MaxRows: ids.length,
-            SkipTotalRowCount: true
-        }, contextUser);
-        if (!result.Success) {
-            LogError(`SearchEngine: origin lookup of "${entityName}" failed for user ${contextUser.ID}: ${result.ErrorMessage ?? 'unknown error'}`);
-            return null;
-        }
-        const missing = fields.find(field => result.Results.some(row => !Object.prototype.hasOwnProperty.call(row, field)));
-        if (missing) {
-            LogError(`SearchEngine: origin lookup of "${entityName}" returned no "${missing}" column for user ${contextUser.ID} ` +
-                '(denied by field-level security?); the rows that depend on it are dropped');
-            return null;
-        }
-        return result.Results;
-    }
-
-    /**
-     * Keep the results whose origin record the user may read. Origins are verified through
-     * {@link ReadableOriginRecordIDs}: one batch, one view per origin entity.
-     */
-    private async keepReadableOrigins(
-        entity: EntityInfo,
-        results: SearchResultItem[],
-        origins: Map<string, ContentOriginRef | null>,
-        contextUser: UserInfo
-    ): Promise<SearchResultItem[]> {
-        const idsByEntity = new Map<string, Set<string>>();
-        for (const origin of origins.values()) {
-            if (!origin) continue;
-            const ids = idsByEntity.get(origin.EntityName) ?? new Set<string>();
-            ids.add(origin.RecordID);
-            idsByEntity.set(origin.EntityName, ids);
-        }
-        const readable = await this.ReadableOriginRecordIDs(
-            new Map(Array.from(idsByEntity, ([entityName, ids]) => [entityName, Array.from(ids)])),
-            contextUser
-        );
-
-        return results.filter(r => {
-            const origin = origins.get(this.contentRecordKey(entity, r.RecordID));
-            if (origin === undefined) return false;
-            if (origin === null) return true;
-            return readable.get(origin.EntityName)?.has(origin.RecordID) ?? false;
-        });
     }
 
     /**

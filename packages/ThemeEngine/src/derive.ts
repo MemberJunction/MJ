@@ -40,11 +40,13 @@ export interface DerivedTheme {
 /**
  * Fixed (non-brand-derived) status ramp steps referenced by the semantic maps.
  * Dark `-text` uses the 300 step to match `[data-theme="dark"]` in `_tokens.scss` (MJ#4564).
+ * Solid-fill hover (`--mj-status-*-hover`) steps lighter — 400 light, 300 dark — so the dark
+ * `--mj-status-on-*` label stays legible (MJ#3372).
  * Keep the two in lockstep or ThemeStudio previews drift from the running app.
  */
 const STATUS = {
-  successBg: '#f0fdf4', success: '#22c55e', successText: '#15803d', successText300: '#86efac',
-  warningBg: '#fffbeb', warning: '#f59e0b', warningText: '#b45309', warningText300: '#fcd34d',
+  successBg: '#f0fdf4', success: '#22c55e', successText: '#15803d', successText300: '#86efac', success400: '#4ade80',
+  warningBg: '#fffbeb', warning: '#f59e0b', warningText: '#b45309', warningText300: '#fcd34d', warning400: '#fbbf24',
   errorBg: '#fef2f2', error: '#ef4444', errorText: '#b91c1c', errorText300: '#fca5a5', error400: '#f87171',
   infoBg: '#eff6ff', info: '#3b82f6', infoText: '#1d4ed8', infoText300: '#93c5fd',
 };
@@ -99,6 +101,8 @@ function resolveSemantics(
       '--mj-status-warning': STATUS.warning, '--mj-status-warning-bg': STATUS.warningBg, '--mj-status-warning-text': STATUS.warningText,
       '--mj-status-error': STATUS.error, '--mj-status-error-bg': STATUS.errorBg, '--mj-status-error-text': STATUS.errorText,
       '--mj-status-info': STATUS.info, '--mj-status-info-bg': STATUS.infoBg, '--mj-status-info-text': STATUS.infoText,
+      '--mj-status-on-success': neutral[900], '--mj-status-on-warning': neutral[900], '--mj-status-on-error': neutral[900], '--mj-status-on-info': neutral[900],
+      '--mj-status-success-hover': STATUS.success400, '--mj-status-warning-hover': STATUS.warning400, '--mj-status-error-hover': STATUS.error400,
     };
   }
   return {
@@ -137,8 +141,9 @@ function resolveSemantics(
     '--mj-surface-elevated-text-link': brand[200], '--mj-surface-elevated-text-link-hover': brand[100],
     '--mj-surface-overlay-text-secondary': neutral[200], '--mj-surface-overlay-text-muted': neutral[300],
     '--mj-surface-overlay-text-link': brand[200], '--mj-surface-overlay-text-link-hover': brand[100],
+    // Dark primary moves UP the ramp (400 -> 300 -> 200), so its label is dark, not white (MJ#3372).
     '--mj-brand-primary': brand[400], '--mj-brand-primary-hover': brand[300], '--mj-brand-primary-active': brand[200],
-    '--mj-brand-primary-light': brand[350], '--mj-brand-secondary': brand[900], '--mj-brand-on-primary': neutral[0],
+    '--mj-brand-primary-light': brand[350], '--mj-brand-secondary': brand[900], '--mj-brand-on-primary': neutral[900],
     '--mj-brand-accent': accent[300], '--mj-brand-accent-hover': accent[200], '--mj-brand-accent-active': accent[100],
     '--mj-brand-accent-subtle': `color-mix(in srgb, ${accent[400]} 15%, transparent)`, '--mj-brand-on-accent': neutral[900],
     '--mj-brand-tertiary': tertiary[400], '--mj-brand-tertiary-hover': tertiary[300], '--mj-brand-tertiary-active': tertiary[200],
@@ -147,6 +152,8 @@ function resolveSemantics(
     '--mj-status-warning': STATUS.warning, '--mj-status-warning-bg': `rgba(${rgbTriplet(STATUS.warning)}, 0.15)`, '--mj-status-warning-text': STATUS.warningText300,
     '--mj-status-error': STATUS.error, '--mj-status-error-bg': `rgba(${rgbTriplet(STATUS.error)}, 0.15)`, '--mj-status-error-text': STATUS.errorText300,
     '--mj-status-info': STATUS.info, '--mj-status-info-bg': `rgba(${rgbTriplet(STATUS.info)}, 0.15)`, '--mj-status-info-text': STATUS.infoText300,
+    '--mj-status-on-success': neutral[900], '--mj-status-on-warning': neutral[900], '--mj-status-on-error': neutral[900], '--mj-status-on-info': neutral[900],
+    '--mj-status-success-hover': STATUS.successText300, '--mj-status-warning-hover': STATUS.warningText300, '--mj-status-error-hover': STATUS.errorText300,
   };
 }
 
@@ -219,8 +226,12 @@ export function Derive(seeds: ThemeSeeds = MJ_DEFAULT_SEEDS): DerivedTheme {
     '--mj-radius-overlay': 'var(--mj-radius-lg)',
     '--mj-radius-pill': 'var(--mj-radius-full)',
   };
+  // Omit --mj-font-family-display when seeds.fontFamilyDisplay is unset ("Match body font")
+  // so html[data-theme-overlay] does not shadow container-scoped --mj-font-family overrides;
+  // headings fall back to --mj-font-family via _typography.scss.
   const typeVars: Record<string, string> = {
     '--mj-font-family': s.fontFamily,
+    ...(seeds.fontFamilyDisplay?.trim() ? { '--mj-font-family-display': s.fontFamilyDisplay } : {}),
     '--mj-font-family-mono': s.fontFamilyMono,
   };
 

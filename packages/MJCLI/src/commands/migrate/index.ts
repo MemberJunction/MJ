@@ -3,15 +3,18 @@ import { Command, Flags } from '@oclif/core';
 import { Skyway } from '@memberjunction/skyway-core';
 import type { MigrateResult, MigrationExecutionResult, MigrationStatus, ResolvedMigration, SkywayConfig } from '@memberjunction/skyway-core';
 import ora from 'ora-classic';
-import { GetValidatedConfig, GetSkywayConfig, GetRawConfig, type MJConfig } from '../../config';
+import { GetValidatedConfig, GetSkywayConfig, GetRawConfig, ResolvePostgresMigrationSecurity, type MJConfig } from '../../config';
 import { FetchMigrationSlice, ResolveGitRef, type MigrationFetchResult } from '../../lib/migration-fetch';
 import { VerifyDatabaseConnection } from '../../lib/db-preflight';
+import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard';
 import { ReadAppliedMigrationState, type AppliedMigrationState } from '../../lib/db-version';
 import { DecideOutOfOrder, FindOutOfOrderPending, ReadExplicitOutOfOrder, ShouldProbeOutOfOrder } from '../../lib/out-of-order';
 import { executeOpenAppMetadataRefresh, isOpenAppSchema } from '@memberjunction/open-app-engine';
 import { ClearSharedCacheAfterWrite, MigrationChangedDatabase, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache';
 import { FindAppManifestSchema } from '../../lib/app-manifest-schema';
 import { DEFAULT_MIGRATION_REQUEST_TIMEOUT_MS, MigrationTimeoutHint } from '../../lib/migration-timeout';
+import { RunPgPreflightForConfig } from '../../lib/pg-preflight/run-for-config';
+import { FormatPgPreflightReport, SummarizePgPreflightReport } from '../../lib/pg-preflight/render';
 
 /** Skyway's default history table — matches `@memberjunction/skyway-core`'s config default. */
 const HISTORY_TABLE = 'flyway_schema_history';
@@ -39,6 +42,9 @@ export default class Migrate extends Command {
     'check-connection': Flags.boolean({
       description: 'Verify the database connection (including TLS) and exit without migrating',
     }),
+    'skip-preflight': Flags.boolean({
+      description: 'PostgreSQL only: skip the database readiness checks (server version, group roles, extensions, privileges, TLS) that run before migrating',
+    }),
     'skip-cache-clear': Flags.boolean({
       description: `Do not clear the shared Redis cache (REDIS_URL) after migrating. Also: ${SKIP_CACHE_CLEAR_ENV}=1`,
     }),
@@ -53,6 +59,12 @@ export default class Migrate extends Command {
     // cryptic error mid-migration. `--check-connection` runs only this and exits.
     await this.preflightConnection(config, flags['check-connection']);
     if (flags['check-connection']) return;
+
+    // W2: Refuse migrating a database with active MJ RLS policies unless the login is exempt.
+    const rlsExemption = await CheckCLILoginRLSExemption(config);
+    if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+      this.error(rlsExemption.ErrorMessage ?? 'Migration database login is not exempt from active Row-Level Security policies.');
+    }
 
     // For a remote ref we read what the DB has applied, then fetch only the slice needed
     // to reach the target — the versioned migrations it has not applied (above its baseline
@@ -73,6 +85,9 @@ export default class Migrate extends Command {
       const sourceDir = this.resolveSourceDir(fetched, flags.dir);
       const skywayConfig = await GetSkywayConfig(config, undefined, schema, sourceDir);
       this.logFetchSummary(flags.verbose, fetched);
+      if (config.dbPlatform === 'postgresql' && !flags['skip-preflight']) {
+        await this.preflightPostgres(config, schema, sourceDir, flags.verbose);
+      }
       await this.applyOutOfOrderPolicy(config, skywayConfig, schema, sourceDir);
       await this.executeMigration(config, flags, skywayConfig);
     } finally {
@@ -212,6 +227,33 @@ export default class Migrate extends Command {
   }
 
   /**
+   * PostgreSQL readiness preflight: checks the server version, the `cdp_*` group roles, the
+   * extensions the pending migrations create, the login's privileges and TLS, and stops with
+   * the exact SQL an administrator must run when the database is not ready — before the first
+   * migration, rather than partway through the baseline. `--skip-preflight` bypasses it.
+   */
+  private async preflightPostgres(config: MJConfig, schema: string | undefined, sourceDir: string | undefined, verbose: boolean): Promise<void> {
+    const probe = await GetSkywayConfig(config, undefined, schema, sourceDir);
+    let report: Awaited<ReturnType<typeof RunPgPreflightForConfig>>;
+    try {
+      report = await RunPgPreflightForConfig(config, probe);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.error(`PostgreSQL readiness preflight could not run: ${message}\n→ Pass --skip-preflight to migrate without it.`, { exit: 1 });
+    }
+    const lines = FormatPgPreflightReport(report);
+    const hasWarnings = report.Checks.some((c) => c.Status === 'warn');
+    if (!report.Passed || verbose || hasWarnings) {
+      for (const line of lines) this.log(line);
+    }
+    if (!report.Passed) {
+      this.log('');
+      this.error(`The database is not ready for migrations (${SummarizePgPreflightReport(report)}). Nothing was migrated.\n→ Run the SQL above, or pass --skip-preflight to migrate anyway.`, { exit: 1 });
+    }
+    this.log(`PostgreSQL readiness preflight passed (${SummarizePgPreflightReport(report)}).`);
+  }
+
+  /**
    * Resolves the migration source directory handed to Skyway. With a fetched slice,
    * the temp clone root is used (Skyway scans it recursively); a `--dir` override is
    * applied as a subpath within that clone.
@@ -281,9 +323,13 @@ export default class Migrate extends Command {
       this.printTimeoutHint(skywayConfig, [message, ...errorLog]);
       // A throw used to end the run with the fleet still holding pre-migration rows. Whatever had
       // already been applied was committed, so the cache is stale whether or not the run finished.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
+      const dbChangedOnThrow = MigrationChangedDatabase({
         Threw: true, Succeeded: false, MigrationsApplied: 0, StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      });
+      const throwMutated = dbChangedOnThrow
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
+      await this.clearSharedCache(flags['skip-cache-clear'], dbChangedOnThrow, throwMutated);
       this.error('Migrations failed');
     } finally {
       await skyway.Close();
@@ -301,11 +347,15 @@ export default class Migrate extends Command {
         }
       }
       await this.refreshMetadataAfterOpenAppMigrate(config, targetSchema, flags.verbose);
+      const dbChanged = MigrationChangedDatabase({
+        Threw: false, Succeeded: true, MigrationsApplied: result.MigrationsApplied, StartedApplying: lastMigrationStarted !== undefined,
+      });
+      const mutatedEntityNames = dbChanged
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
       // Only when the database actually changed: a run that found nothing pending used to make the
       // whole fleet drop its cache and reload every engine for no reason.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
-        Threw: false, Succeeded: true, MigrationsApplied: result.MigrationsApplied, StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      await this.clearSharedCache(flags['skip-cache-clear'], dbChanged, mutatedEntityNames);
     } else {
       spinner.fail();
       this.logToStderr(`\nMigration failed: ${result.ErrorMessage ?? 'unknown error'}\n`);
@@ -314,10 +364,14 @@ export default class Migrate extends Command {
       // succeeded migration. `Details` can be empty precisely because the run died before
       // assembling it, and a migration that began and failed can still have committed statements —
       // DDL is not transactional across batches on SQL Server.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
+      const dbChangedOnFail = MigrationChangedDatabase({
         Threw: false, Succeeded: false, MigrationsApplied: result.MigrationsApplied,
         StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      });
+      const failMutated = dbChangedOnFail
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
+      await this.clearSharedCache(flags['skip-cache-clear'], dbChangedOnFail, failMutated);
 
       if (result.Details.length > 0) {
         // We have per-migration details — show them
@@ -364,11 +418,70 @@ export default class Migrate extends Command {
    * @param wroteSomething - False when the run changed nothing (no migrations applied), in which
    *   case no server can be holding stale rows and the fleet is left alone.
    */
-  private async clearSharedCache(skip: boolean | undefined, wroteSomething: boolean): Promise<void> {
+  /**
+   * Lazily loads server-bootstrap-lite + dynamic packages and executes all registered
+   * {@link BasePostMigrationTask} plugins (e.g. `MetadataOverridePostMigrationTask` at order 100)
+   * ONLY when migrations actually touched the database, keeping `mj migrate` in `LIGHT_COMMANDS`
+   * with zero bootstrap overhead on `--check-connection` or 0-migration runs.
+   */
+  private async runPostMigrationTasks(targetSchema: string, verbose: boolean): Promise<string[]> {
+    let closePool: (() => Promise<void>) | undefined;
+    try {
+      await import('@memberjunction/server-bootstrap-lite/mj-class-registrations');
+      const { LoadDynamicPackagesForCommand } = await import('../../lib/dynamic-packages.js');
+      await LoadDynamicPackagesForCommand('migrate', { Verbose: verbose });
+
+      const { RunPostMigrationTasks } = await import('@memberjunction/core');
+      const { GetServerPrincipal } = await import('@memberjunction/generic-database-provider');
+      const { EnsureProviderInitialized, CloseConnectionPool } = await import('../../utils/open-app-context.js');
+      closePool = CloseConnectionPool;
+
+      const provider = await EnsureProviderInitialized();
+      const systemUser = GetServerPrincipal();
+      if (!systemUser) {
+        this.warn('Skipping post-migration tasks: unable to resolve System/Owner principal.');
+        return [];
+      }
+
+      const taskResult = await RunPostMigrationTasks({
+        Provider: provider,
+        ContextUser: systemUser,
+        Trigger: 'mj-migrate',
+        TargetSchema: targetSchema,
+        Verbose: verbose,
+        Log: (msg) => this.log(msg),
+        Warn: (msg) => this.warn(msg),
+      });
+      return taskResult.MutatedEntityNames;
+    } catch (err: unknown) {
+      this.warn(
+        `Post-migration tasks failed (migrations already succeeded; MJAPI startup will retry): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    } finally {
+      if (closePool) {
+        try {
+          await closePool();
+        } catch {
+          // Best-effort pool cleanup.
+        }
+      }
+    }
+  }
+
+  private async clearSharedCache(
+    skip: boolean | undefined,
+    wroteSomething: boolean,
+    mutatedEntityNames?: readonly string[],
+  ): Promise<void> {
     if (!wroteSomething) {
       return;
     }
-    const report = await ClearSharedCacheAfterWrite('mj migrate', skip);
+    const report = mutatedEntityNames && mutatedEntityNames.length > 0
+      ? await ClearSharedCacheAfterWrite('mj migrate', skip, mutatedEntityNames)
+      : await ClearSharedCacheAfterWrite('mj migrate', skip);
     if (!report) return;
     if (report.Ok) this.log(report.Message);
     else this.warn(report.Message);
@@ -391,6 +504,7 @@ export default class Migrate extends Command {
     const spinner = ora(`Refreshing metadata for ${targetSchema}...`);
     spinner.start();
     try {
+      const pgSecurity = config.dbPlatform === 'postgresql' ? await ResolvePostgresMigrationSecurity(config) : undefined;
       await executeOpenAppMetadataRefresh({
         platform: config.dbPlatform === 'postgresql' ? 'postgresql' : 'sqlserver',
         coreSchema,
@@ -403,6 +517,8 @@ export default class Migrate extends Command {
           Password: config.codeGenPassword,
           Encrypt: config.dbEncrypt,
           TrustServerCertificate: config.dbTrustServerCertificate,
+          ...(pgSecurity?.SSL ? { SSL: pgSecurity.SSL } : {}),
+          ...(pgSecurity?.PasswordSource ? { PasswordSource: pgSecurity.PasswordSource } : {}),
         },
       });
       spinner.succeed(`Metadata refreshed for ${targetSchema}`);

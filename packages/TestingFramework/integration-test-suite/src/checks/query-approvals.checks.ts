@@ -12,15 +12,16 @@
  * Fixtures: one category and two saved queries over a literal derived table (valid unchanged on
  * SQL Server and PostgreSQL), deleted in teardown. Self-cleaning, so the deterministic tier.
  */
-import { Metadata, RunQuery, RunView } from '@memberjunction/core';
-import type { EntitySaveOptions, RunQueryParams, RunQueryResult, UserInfo } from '@memberjunction/core';
-import { GetQueryApprovalStateAsync, QueryEngine } from '@memberjunction/core-entities';
-import type { MJQueryEntity, MJQueryParameterEntity } from '@memberjunction/core-entities';
+import { EntityPermissionType, Metadata, RunQuery, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import type { EntitySaveOptions, IRunQueryProvider, RunQueryParams, RunQueryResult } from '@memberjunction/core';
+import { GetQueryApprovalStateAsync, QUERY_DELETE_IN_USE_REFUSAL, QueryEngine, UserCanApproveQueries } from '@memberjunction/core-entities';
+import type { MJDataContextEntity, MJDataContextItemEntity, MJQueryEntity, MJQueryParameterEntity, MJQueryPermissionEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
 import { FixtureQuerySaveOptions } from './query-fixture-save-options';
 import { CreateRenderCategory, DeleteRenderQueries, RefreshRenderQueries } from './runquery-rendering-fixture';
+import { ForPlatform, PlatformOf } from './query-extraction-fixture';
 import type { RenderFixtures } from './runquery-rendering-fixture';
 
 /** Three rows, 1 to 3, valid unchanged on both platforms. */
@@ -123,6 +124,103 @@ async function captureErrors<T>(fn: () => Promise<T>): Promise<{ value: T; logge
 
 function rowNumbers(result: RunQueryResult): number[] {
     return (result.Results as Array<{ N: number | string }>).map(r => Number(r.N)).sort();
+}
+
+/**
+ * The caller as a plain UI user: the same person, holding only the UI role. The UI role may create
+ * queries but does not hold `Queries: Approve`, so it can save drafts and cannot approve.
+ */
+function uiOnlyUser(ctx: IntegrationCheckContext): UserInfo {
+    const ui = ctx.Provider.Roles.find(r => r.Name?.trim().toLowerCase() === 'ui');
+    Assert(!!ui, "the 'UI' role is required to act as a plain user and was not found");
+    return new UserInfo(ctx.Provider, {
+        ID: ctx.User.ID, Name: ctx.User.Name, Email: ctx.User.Email, Type: 'User', IsActive: true,
+        UserRoles: [new UserRoleInfo({ UserID: ctx.User.ID, RoleID: ui!.ID })],
+    });
+}
+
+/** The query's status as stored, bypassing every cache. */
+async function storedStatus(queryID: string, user: UserInfo): Promise<string | null> {
+    const result = await new RunView().RunView<{ Status: string | null }>({
+        EntityName: 'MJ: Queries', ExtraFilter: `ID='${EscapeSQLString(queryID)}'`,
+        Fields: ['Status'], ResultType: 'simple', BypassCache: true,
+    }, user);
+    Assert(result.Success && result.Results.length === 1, `query ${queryID} did not read back: ${result.ErrorMessage}`);
+    return result.Results[0].Status;
+}
+
+/** The query's owner as stored, bypassing every cache. */
+async function storedOwner(queryID: string, user: UserInfo): Promise<string | null> {
+    const result = await new RunView().RunView<{ OwnerUserID: string | null }>({
+        EntityName: 'MJ: Queries', ExtraFilter: `ID='${EscapeSQLString(queryID)}'`,
+        Fields: ['OwnerUserID'], ResultType: 'simple', BypassCache: true,
+    }, user);
+    Assert(result.Success && result.Results.length === 1, `query ${queryID} did not read back: ${result.ErrorMessage}`);
+    return result.Results[0].OwnerUserID;
+}
+
+/** An active user other than the harness user, to own a query the UI user does not. */
+async function anotherUserID(ctx: IntegrationCheckContext): Promise<string> {
+    const result = await new RunView().RunView<{ ID: string }>({
+        EntityName: 'MJ: Users', ExtraFilter: `IsActive = 1 AND ID <> '${EscapeSQLString(ctx.User.ID)}'`,
+        Fields: ['ID'], ResultType: 'simple', MaxRows: 1,
+    }, ctx.User);
+    Assert(result.Success && result.Results.length === 1, `another active user is required to own a query and was not found: ${result.ErrorMessage}`);
+    return result.Results[0].ID;
+}
+
+/** The ID of a role, by name (case-insensitive). */
+function roleID(ctx: IntegrationCheckContext, name: string): string {
+    const role = ctx.Provider.Roles.find(r => r.Name?.trim().toLowerCase() === name.toLowerCase());
+    Assert(!!role, `the '${name}' role is required and was not found`);
+    return role!.ID;
+}
+
+/** Shares a query with a role, as the holder (an `MJ: Query Permissions` row). */
+async function sharePermission(ctx: IntegrationCheckContext, queryID: string, roleIDToShare: string): Promise<void> {
+    const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+    const permission = await md.GetEntityObject<MJQueryPermissionEntity>('MJ: Query Permissions', ctx.User);
+    permission.QueryID = queryID;
+    permission.RoleID = roleIDToShare;
+    await saveOrThrow(permission, `sharing query ${queryID} with role ${roleIDToShare}`);
+}
+
+/** A query's permission rows as stored, loaded as `user`. */
+async function storedPermissions(queryID: string, user: UserInfo): Promise<MJQueryPermissionEntity[]> {
+    const result = await new RunView().RunView<MJQueryPermissionEntity>({
+        EntityName: 'MJ: Query Permissions', ExtraFilter: `QueryID='${EscapeSQLString(queryID)}'`,
+        ResultType: 'entity_object', BypassCache: true,
+    }, user);
+    Assert(result.Success, `the permissions of ${queryID} did not read back: ${result.ErrorMessage}`);
+    return result.Results;
+}
+
+/** How many queries compose this one, as stored. */
+async function storedDependentCount(queryID: string, user: UserInfo): Promise<number> {
+    const result = await new RunView().RunView<{ ID: string }>({
+        EntityName: 'MJ: Query Dependencies', ExtraFilter: `DependsOnQueryID='${EscapeSQLString(queryID)}'`,
+        Fields: ['ID'], ResultType: 'simple', BypassCache: true,
+    }, user);
+    Assert(result.Success, `the dependents of ${queryID} did not read back: ${result.ErrorMessage}`);
+    return result.Results.length;
+}
+
+/**
+ * Reloads a fixture query as the holder and keeps that copy for teardown, so teardown deletes every
+ * fixture the same way whichever user saved it.
+ */
+async function adoptAsHolder(ctx: IntegrationCheckContext, name: string, queryID: string): Promise<MJQueryEntity> {
+    const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+    const query = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+    Assert(await query.Load(queryID), `the query ${queryID} did not load for the holder`);
+    fixtures!.Queries.set(name, query);
+    return query;
+}
+
+/** Runs a saved query as `user`, after refreshing the engine so it runs what is stored. */
+async function runAs(ctx: IntegrationCheckContext, queryID: string, user: UserInfo): Promise<RunQueryResult> {
+    await RefreshRenderQueries(ctx.User);
+    return new RunQuery().RunQuery({ QueryID: queryID }, user);
 }
 
 async function editChapterSQL(ctx: IntegrationCheckContext, sql: string): Promise<void> {
@@ -250,8 +348,289 @@ export const QueryApprovalsChecks: NamedCheck[] = [
             Assert(restoredParent.Success, `composed parent must run again after restoring Qchild to D1: ${restoredParent.ErrorMessage}`);
             AssertEqual(JSON.stringify(rowNumbers(restoredParent)), JSON.stringify([2]), 'restored composed parent returns D1 rows');
         }
+    },
+    {
+        Id: 'query-approvals.QA6',
+        Name: 'QA6: a UI user saves a draft but cannot approve (Queries: Approve); a holder approves the draft (#6746)',
+        Fn: async (ctx) => {
+            const ui = uiOnlyUser(ctx);
+            Assert(!UserCanApproveQueries(ui, ctx.Provider), 'fixture invalid: the UI role alone must not hold Queries: Approve');
+            Assert(UserCanApproveQueries(ctx.User, ctx.Provider), 'the harness user must hold Queries: Approve (Developer or Integration role, or Owner)');
+
+            // Saving straight to Approved is refused for the UI user, and nothing is written.
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const approved = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ui);
+            approved.Name = 'IT120 UI Approve Attempt';
+            approved.CategoryID = fixtures!.Category.ID;
+            approved.SQL = `SELECT N FROM ${ROWS}`;
+            approved.Status = 'Approved';
+            AssertEqual(await approved.Save(FixtureQuerySaveOptions()), false, 'a UI user must not be able to save a query as Approved');
+            const refusal = approved.LatestResult?.CompleteMessage ?? '';
+            Assert(refusal.includes("'Queries: Approve'"), `the refusal must name the authorization — got: ${refusal}`);
+
+            // A draft saves; approving it as the UI user is refused; the holder then approves it.
+            const draft = await createQuery('IT120 UI Draft', `SELECT N FROM ${ROWS} WHERE N = 2`, ui);
+            AssertEqual(await storedStatus(draft.ID, ctx.User), 'Pending', 'the UI user\'s draft must be stored as Pending');
+            draft.Status = 'Approved';
+            AssertEqual(await draft.Save(FixtureQuerySaveOptions()), false, 'approving the draft as the UI user must be refused');
+            AssertEqual(await storedStatus(draft.ID, ctx.User), 'Pending', 'a refused approval must leave the draft Pending');
+
+            const asHolder = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ctx.User);
+            Assert(await asHolder.Load(draft.ID), `the draft ${draft.ID} did not load for the holder`);
+            asHolder.Status = 'Approved';
+            await saveOrThrow(asHolder, 'approving the draft as a holder', FixtureQuerySaveOptions());
+            // Teardown deletes as the holder.
+            fixtures!.Queries.set('IT120 UI Draft', asHolder);
+            Assert(UUIDsEqual(asHolder.ApprovedByUserID, ctx.User.ID), `the approver must be the holder — got ${asHolder.ApprovedByUserID}`);
+            AssertEqual(await storedStatus(draft.ID, ctx.User), 'Approved', 'the holder\'s approval must be stored');
+        }
+    },
+    {
+        Id: 'query-approvals.QA7',
+        Name: 'QA7: a draft that reads an entity row-filtered for the running user is refused at run, a comma join included; approved, it runs (#6746)',
+        Fn: async (ctx) => {
+            const ui = uiOnlyUser(ctx);
+            const platform = PlatformOf(ctx, 'query-approvals');
+            // The UI role reads MJ: AI Agent Runs only for the user's own runs (UI: Own AI Agent Runs).
+            const agentRuns = ctx.Provider.EntityByName('MJ: AI Agent Runs');
+            Assert(!!agentRuns, "the 'MJ: AI Agent Runs' entity is required and was not found");
+            Assert(agentRuns!.GetEffectiveRowFilterWhereClause(ui, EntityPermissionType.Read, '').length > 0,
+                'fixture invalid: the UI role must read MJ: AI Agent Runs under a row filter');
+
+            // The author's own draft over a row-filtered entity saves, but does not run for them.
+            const filtered = await createQuery('IT120 UI Draft Agent Runs', ForPlatform('SELECT r.[ID] FROM __mj.[vwAIAgentRuns] r WHERE 1 = 0', platform), ui);
+            await adoptAsHolder(ctx, 'IT120 UI Draft Agent Runs', filtered.ID);
+            const refused = await runAs(ctx, filtered.ID, ui);
+            AssertEqual(refused.Success, false, 'a draft reading a row-filtered entity must be refused for the UI user');
+
+            // Review bypass form 1: the filtered view after a comma that follows a JOIN … ON.
+            const commaJoin = await createQuery('IT120 UI Draft Comma Join',
+                ForPlatform('SELECT r.[ID] FROM __mj.[vwUsers] u JOIN __mj.[vwRoles] ro ON 1 = 1, __mj.[vwAIAgentRuns] r WHERE 1 = 0', platform), ui);
+            await adoptAsHolder(ctx, 'IT120 UI Draft Comma Join', commaJoin.ID);
+            const commaRefused = await runAs(ctx, commaJoin.ID, ui);
+            AssertEqual(commaRefused.Success, false, 'a draft reading the row-filtered view through a comma join after JOIN … ON must be refused for the UI user');
+
+            // A draft that reads no row-filtered entity still runs: drafts are not blocked as such.
+            const plain = await createQuery('IT120 UI Draft Rows', `SELECT N FROM ${ROWS}`, ui);
+            await adoptAsHolder(ctx, 'IT120 UI Draft Rows', plain.ID);
+            const ran = await runAs(ctx, plain.ID, ui);
+            Assert(ran.Success, `a draft over no row-filtered entity must run for the UI user: ${ran.ErrorMessage}`);
+
+            // Once a holder approves it, the same SQL runs with the approver's trust.
+            const approved = fixtures!.Queries.get('IT120 UI Draft Agent Runs')!;
+            approved.Status = 'Approved';
+            await saveOrThrow(approved, 'approving the agent-runs draft as a holder', FixtureQuerySaveOptions());
+            const afterApproval = await runAs(ctx, approved.ID, ui);
+            Assert(afterApproval.Success, `the approved query must run for the UI user: ${afterApproval.ErrorMessage}`);
+        }
+    },
+    {
+        Id: 'query-approvals.QA8',
+        Name: "QA8: a UI user cannot set a query's CacheValidationSQL, and a draft's is never run by a cache check (#6746)",
+        Fn: async (ctx) => {
+            const ui = uiOnlyUser(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            // Never reached: the save is refused, and a draft's validation SQL is never run. If it
+            // were, the zero-row result would still read as a status, so the route is what's checked.
+            const validationSQL = `SELECT N AS TotalRows FROM ${ROWS} WHERE N = 0`;
+
+            const refused = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ui);
+            refused.Name = 'IT120 UI Validation SQL Attempt';
+            refused.CategoryID = fixtures!.Category.ID;
+            refused.SQL = `SELECT N FROM ${ROWS}`;
+            refused.Status = 'Pending';
+            refused.CacheValidationSQL = validationSQL;
+            AssertEqual(await refused.Save(FixtureQuerySaveOptions()), false, 'a UI user must not be able to save CacheValidationSQL');
+            const refusal = refused.LatestResult?.CompleteMessage ?? '';
+            Assert(refusal.includes('cache validation SQL') && refusal.includes("'Queries: Approve'"),
+                `the refusal must name the field and the authorization — got: ${refusal}`);
+
+            // A holder's draft may carry it; a cache check by the UI user ignores it while it's a draft.
+            const draft = await createQuery('IT120 Draft Validation SQL', `SELECT N FROM ${ROWS}`, ctx.User);
+            draft.CacheValidationSQL = validationSQL;
+            await saveOrThrow(draft, 'adding validation SQL to the draft as a holder', FixtureQuerySaveOptions());
+            await RefreshRenderQueries(ctx.User);
+            const provider = Metadata.Provider as unknown as IRunQueryProvider; // global-provider-ok: integration test script — single-provider process by design
+            Assert(typeof provider.RunQueriesWithCacheCheck === 'function', 'provider must implement RunQueriesWithCacheCheck');
+            const checked = await provider.RunQueriesWithCacheCheck!([
+                { params: { QueryID: draft.ID }, cacheStatus: { maxUpdatedAt: '', rowCount: 3 } },
+            ], ui);
+            Assert(checked.success, `the cache check must succeed: ${checked.errorMessage}`);
+            AssertEqual(checked.results[0]?.status, 'no_validation', "a draft's validation SQL must not be used by a cache check");
+            AssertEqual(checked.results[0]?.results?.length, 3, 'the draft must return its rows from the normal run');
+        }
+    },
+    {
+        Id: 'query-approvals.QA9',
+        Name: "QA9: a UI user owns the queries they create, edits and deletes only those, and an owner's edit to an Approved query goes back to Pending",
+        Fn: async (ctx) => {
+            const ui = uiOnlyUser(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const otherUserID = await anotherUserID(ctx);
+
+            // A new query is owned by the user saving it, whatever owner a UI user names.
+            const draft = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ui);
+            draft.Name = 'IT120 UI Owned Draft';
+            draft.CategoryID = fixtures!.Category.ID;
+            draft.SQL = `SELECT N FROM ${ROWS}`;
+            draft.Status = 'Pending';
+            draft.OwnerUserID = otherUserID;
+            await saveOrThrow(draft, 'saving a draft as the UI user', FixtureQuerySaveOptions());
+            fixtures!.Queries.set('IT120 UI Owned Draft', draft);
+            Assert(UUIDsEqual(await storedOwner(draft.ID, ctx.User), ui.ID), 'a UI user\'s new query must be stored as theirs');
+
+            // The owner edits their own draft; giving it away is refused.
+            draft.SQL = `SELECT N FROM ${ROWS} WHERE N > 1`;
+            await saveOrThrow(draft, 'editing the UI user\'s own draft', FixtureQuerySaveOptions());
+            draft.OwnerUserID = otherUserID;
+            AssertEqual(await draft.Save(FixtureQuerySaveOptions()), false, 'a UI user must not be able to give their query away');
+            Assert(UUIDsEqual(await storedOwner(draft.ID, ctx.User), ui.ID), 'a refused change of owner must leave the owner as stored');
+
+            // Someone else's query: readable, but the UI user can neither edit nor delete it.
+            const theirs = await createQuery('IT120 Another User\'s Query', `SELECT N FROM ${ROWS}`, ctx.User);
+            theirs.OwnerUserID = otherUserID;
+            await saveOrThrow(theirs, 'reassigning a query to another user as a holder', FixtureQuerySaveOptions());
+            const theirsAsUI = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ui);
+            Assert(await theirsAsUI.Load(theirs.ID), 'the UI user must be able to read another user\'s query');
+            theirsAsUI.Description = 'edited by someone who does not own it';
+            AssertEqual(await theirsAsUI.Save(FixtureQuerySaveOptions()), false, 'a UI user must not be able to edit another user\'s query');
+            AssertEqual(await theirsAsUI.Delete(), false, 'a UI user must not be able to delete another user\'s query');
+
+            // A holder approves the UI user's query; the owner's edit to its SQL saves it as Pending.
+            const approved = await adoptAsHolder(ctx, 'IT120 UI Owned Draft', draft.ID);
+            approved.Status = 'Approved';
+            await saveOrThrow(approved, 'approving the UI user\'s query as a holder', FixtureQuerySaveOptions());
+            const edited = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ui);
+            Assert(await edited.Load(draft.ID), 'the owner must be able to load their approved query');
+            edited.SQL = `SELECT N FROM ${ROWS} WHERE N = 3`;
+            await saveOrThrow(edited, 'editing the SQL of an approved query as its owner', FixtureQuerySaveOptions());
+            AssertEqual(await storedStatus(draft.ID, ctx.User), 'Pending', 'an owner\'s change to an approved query\'s SQL must save it as Pending');
+
+            // The owner deletes their own query.
+            Assert(await edited.Delete(), `the owner must be able to delete their own query: ${edited.LatestResult?.CompleteMessage}`);
+            fixtures!.Queries.delete('IT120 UI Owned Draft');
+            const gone = await new RunView().RunView({ EntityName: 'MJ: Queries', ExtraFilter: `ID='${EscapeSQLString(draft.ID)}'`, Fields: ['ID'], ResultType: 'simple', BypassCache: true }, ctx.User);
+            AssertEqual(gone.Results?.length, 0, 'the deleted query must be gone');
+        }
+    },
+    {
+        Id: 'query-approvals.QA10',
+        Name: "QA10: a UI user can't change which roles may run a query (another user's or their own) or delete a query another query composes, and an owner's rename of an Approved query goes back to Pending",
+        // UpdateQueryExtended replaces a query's role list only for a caller with Create and Delete on
+        // MJ: Query Permissions, and deletes the stored rows as that caller (MJServer's
+        // QuerySystemUserResolver.permissions.test.ts covers the resolver). This pins what that
+        // relies on in the real metadata and database: the UI role has neither grant, and a UI
+        // user's delete of a stored permission row is refused.
+        Fn: async (ctx) => {
+            const ui = uiOnlyUser(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const uiRole = roleID(ctx, 'UI');
+
+            // Another user's query, shared with the UI role.
+            const theirs = await createQuery('IT120 Shared With UI', `SELECT N FROM ${ROWS}`, ctx.User);
+            theirs.OwnerUserID = await anotherUserID(ctx);
+            await saveOrThrow(theirs, 'reassigning a query to another user as a holder', FixtureQuerySaveOptions());
+            await sharePermission(ctx, theirs.ID, uiRole);
+
+            // The UI user's own query, which a holder approved, made reusable and shared with the UI role.
+            const ownDraft = await createQuery('IT120 UI Owned Shared', `SELECT N FROM ${ROWS}`, ui);
+            const own = await adoptAsHolder(ctx, 'IT120 UI Owned Shared', ownDraft.ID);
+            own.Status = 'Approved';
+            own.Reusable = true;
+            await saveOrThrow(own, 'approving the UI user\'s query as a reusable query', FixtureQuerySaveOptions());
+            await sharePermission(ctx, own.ID, uiRole);
+
+            // The resolver's gate: the UI role may neither create nor delete permission rows.
+            const grants = ctx.Provider.EntityByName('MJ: Query Permissions')?.GetUserPermisions(ui);
+            AssertEqual(`${grants?.CanCreate}:${grants?.CanDelete}`, 'false:false', 'the UI role must have neither Create nor Delete on MJ: Query Permissions');
+
+            // Deleting the stored rows as the UI user is refused for both queries, and leaves them as stored.
+            for (const query of [theirs, own]) {
+                const rows = await storedPermissions(query.ID, ui);
+                AssertEqual(rows.length, 1, `the UI user must be able to read the role list of '${query.Name}'`);
+                AssertEqual(await rows[0].Delete(), false, `a UI user must not be able to delete a role permission of '${query.Name}'`);
+                const kept = await storedPermissions(query.ID, ctx.User);
+                Assert(kept.length === 1 && UUIDsEqual(kept[0].RoleID, uiRole), `a refused delete must leave the role list of '${query.Name}' as stored`);
+            }
+
+            // A holder's query composes the UI user's query; the owner can't delete it.
+            await RefreshRenderQueries(ctx.User);
+            const catPath = QueryEngine.Instance.Queries.find(q => UUIDsEqual(q.ID, own.ID))?.CategoryPath?.replace(/^\/|\/$/g, '') ?? fixtures!.Category.Name;
+            await createQuery('IT120 Composes UI Query', `SELECT c.N FROM {{query:"${catPath}/IT120 UI Owned Shared"}} c`, ctx.User);
+            Assert(await storedDependentCount(own.ID, ctx.User) > 0, 'fixture invalid: the composing query must have a dependency row on the UI user\'s query');
+            const ownAsUI = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ui);
+            Assert(await ownAsUI.Load(own.ID), 'the owner must be able to load their query');
+            AssertEqual(await ownAsUI.Delete(), false, 'the owner must not be able to delete a query another query composes');
+            AssertEqual(ownAsUI.LatestResult?.Message, QUERY_DELETE_IN_USE_REFUSAL, 'the refusal must say why');
+            Assert(await storedDependentCount(own.ID, ctx.User) > 0, 'a refused delete must leave the composing query\'s dependency row');
+
+            // The owner renames their Approved query; it goes back to Pending.
+            ownAsUI.Name = 'IT120 UI Owned Shared Renamed';
+            await saveOrThrow(ownAsUI, 'renaming an approved query as its owner', FixtureQuerySaveOptions());
+            AssertEqual(await storedStatus(own.ID, ctx.User), 'Pending', 'an owner\'s rename of an approved query must save it as Pending');
+        }
+    },
+    {
+        Id: 'query-approvals.QA11',
+        Name: "QA11: a UI user can't delete their own query while an item in another user's data context points at it, and can once that item is gone",
+        // spDeleteQuery unlinks every data context item that points at the query, so a user who may
+        // delete only their own queries must not be able to change another user's data context that way.
+        Fn: async (ctx) => {
+            const ui = uiOnlyUser(ctx);
+            const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
+            const draft = await createQuery('IT120 UI Owned In Context', `SELECT N FROM ${ROWS}`, ui);
+
+            // Another user's data context has an item that points at the UI user's query. The UI user
+            // shares the harness user's ID, so the context is saved for a different user.
+            const context = await md.GetEntityObject<MJDataContextEntity>('MJ: Data Contexts', ctx.User);
+            context.Name = 'IT120 Other User Context';
+            context.UserID = await anotherUserID(ctx);
+            await saveOrThrow(context, 'saving another user\'s data context');
+            try {
+                const item = await md.GetEntityObject<MJDataContextItemEntity>('MJ: Data Context Items', ctx.User);
+                item.DataContextID = context.ID;
+                item.Type = 'query';
+                item.QueryID = draft.ID;
+                await saveOrThrow(item, 'adding the UI user\'s query to another user\'s data context');
+
+                const ownAsUI = await md.GetEntityObject<MJQueryEntity>('MJ: Queries', ui);
+                Assert(await ownAsUI.Load(draft.ID), 'the owner must be able to load their query');
+                AssertEqual(await ownAsUI.Delete(), false, 'the owner must not be able to delete a query an item in another user\'s data context points at');
+                AssertEqual(ownAsUI.LatestResult?.Message, QUERY_DELETE_IN_USE_REFUSAL, 'the refusal must say why');
+                AssertEqual(await storedContextItemQueryID(item.ID, ctx.User), draft.ID, 'a refused delete must leave the data context item pointing at the query');
+
+                // Once that item is removed, the owner can delete their query.
+                Assert(await item.Delete(), `the harness user must be able to remove the data context item: ${item.LatestResult?.CompleteMessage}`);
+                Assert(await ownAsUI.Delete(), `the owner must be able to delete their query once nothing else uses it: ${ownAsUI.LatestResult?.CompleteMessage}`);
+                fixtures!.Queries.delete('IT120 UI Owned In Context');
+            } finally {
+                await deleteContextAndItems(context, ctx.User);
+            }
+        }
     }
 ];
+
+/** The QueryID of a data context item, as stored. */
+async function storedContextItemQueryID(itemID: string, user: UserInfo): Promise<string | null> {
+    const result = await new RunView().RunView<{ QueryID: string | null }>({
+        EntityName: 'MJ: Data Context Items', ExtraFilter: `ID='${EscapeSQLString(itemID)}'`,
+        Fields: ['QueryID'], ResultType: 'simple', BypassCache: true,
+    }, user);
+    Assert(result.Success && result.Results.length === 1, `the data context item ${itemID} did not read back: ${result.ErrorMessage}`);
+    return result.Results[0].QueryID;
+}
+
+/** Deletes a fixture data context and any items still in it. */
+async function deleteContextAndItems(context: MJDataContextEntity, user: UserInfo): Promise<void> {
+    const items = await new RunView().RunView<MJDataContextItemEntity>({
+        EntityName: 'MJ: Data Context Items', ExtraFilter: `DataContextID='${EscapeSQLString(context.ID)}'`,
+        ResultType: 'entity_object', BypassCache: true,
+    }, user);
+    for (const item of items.Success ? items.Results : []) {
+        Assert(await item.Delete(), `cleanup could not delete a data context item: ${item.LatestResult?.CompleteMessage}`);
+    }
+    Assert(await context.Delete(), `cleanup could not delete the data context: ${context.LatestResult?.CompleteMessage}`);
+}
 
 for (const check of QueryApprovalsChecks) {
     IntegrationCheckRegistry.Instance.Register(check);

@@ -3,9 +3,9 @@ import { CodeEditorComponent } from '@memberjunction/ng-code-editor';
 import { Subject } from 'rxjs';
 import { GroupByUUID, IndexByUUID, RegisterClass , UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
-import { Metadata, CompositeKey, RunQuery, RunQueryResult } from '@memberjunction/core';
+import { Metadata, CompositeKey, EntityPermissionType, RunQuery, RunQueryResult } from '@memberjunction/core';
 import { TreeBranchConfig } from '@memberjunction/ng-trees';
-import { ResourceData, UserInfoEngine, MJQueryEntityExtended, MJQueryCategoryEntity, QueryEngine, ParseQuerySaveMessage } from '@memberjunction/core-entities';
+import { ResourceData, UserInfoEngine, MJQueryEntityExtended, MJQueryCategoryEntity, QueryEngine, ParseQuerySaveMessage, UserCanApproveQueries } from '@memberjunction/core-entities';
 import type { QueryDiagnosticLine } from '@memberjunction/core-entities';
 import {
     QueryEntityLinkClickEvent,
@@ -21,7 +21,7 @@ import {
     type LiveSheetJsonObject,
     type LiveSheetJsonValue,
     type LiveSheetToolResult,
-} from '../shared/live-sheet-client-tool.helper';
+} from '@memberjunction/ng-artifacts';
 import {
     DEFAULT_QUERY_MAX_ROWS,
     QUERY_MAX_ROWS_HARD_CAP,
@@ -242,9 +242,28 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
     /** Why the drawer's last save was refused, one finding per rule the SQL broke. */
     public DrawerSaveDiagnostics: QueryDiagnosticLine[] = [];
 
-    /** Ordered status options for the drawer dropdown — all valid Query statuses */
-    public readonly DrawerStatuses: Array<'Pending' | 'Approved' | 'Rejected' | 'Expired'> =
+    /** Every Query status, in the order the drawer dropdown lists them. */
+    private static readonly allDrawerStatuses: Array<MJQueryEntityExtended['Status']> =
         ['Pending', 'Approved', 'Rejected', 'Expired'];
+
+    /**
+     * The statuses the drawer dropdown offers. `Approved` is left out for a user who can't approve
+     * queries (the server would refuse the save), unless the query was Approved when the drawer
+     * opened, so moving it to another status can be undone before saving.
+     */
+    public get DrawerStatuses(): Array<MJQueryEntityExtended['Status']> {
+        const all = QueryBrowserResourceComponent.allDrawerStatuses;
+        if (this.CanApproveQueries || this.drawerLoadedStatus === 'Approved') return all;
+        return all.filter(s => s !== 'Approved');
+    }
+
+    /** The status of the query the drawer opened on; null when it is creating one. */
+    private drawerLoadedStatus: MJQueryEntityExtended['Status'] | null = null;
+
+    /** Whether the current user may approve queries (the `Queries: Approve` authorization). */
+    public get CanApproveQueries(): boolean {
+        return UserCanApproveQueries(this.metadata.CurrentUser, this.metadata);
+    }
 
     private initialDrawerSnapshot = '';
 
@@ -1579,11 +1598,54 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
             : (message?.trim() || 'Save failed. Please check your inputs and try again.');
     }
 
-    /** True when the current user has permission to edit queries. */
-    public get CanEditQuery(): boolean {
+    /**
+     * True when the current user may edit every query: Update on `MJ: Queries` that no row filter
+     * narrows. The bulk refreshes, which write every query they cover, need this.
+     */
+    public get CanEditAllQueries(): boolean {
         const entity = this.metadata.EntityByName('MJ: Queries');
-        if (!entity || !this.metadata.CurrentUser) return false;
-        return entity.GetUserPermisions(this.metadata.CurrentUser).CanUpdate;
+        const user = this.metadata.CurrentUser;
+        if (!entity || !user) return false;
+        return entity.GetUserPermisions(user).CanUpdate && entity.UserExemptFromRowLevelSecurity(user, EntityPermissionType.Update);
+    }
+
+    /**
+     * True when the current user may edit this query: every query, or, when a row filter narrows
+     * their Update (the UI role's "UI: Own Queries"), the ones they own. The server checks the
+     * filter on every save; this only decides which edit buttons to show.
+     */
+    public CanEditQuery(query: MJQueryEntityExtended): boolean {
+        if (this.CanEditAllQueries) return true;
+        const entity = this.metadata.EntityByName('MJ: Queries');
+        const user = this.metadata.CurrentUser;
+        if (!entity || !user || !entity.GetUserPermisions(user).CanUpdate) return false;
+        return UUIDsEqual(query.OwnerUserID, user.ID);
+    }
+
+    /**
+     * The child entities a metadata refresh rewrites. The server refuses a refresh unless the user
+     * has Create, Update and Delete on each (`UserCanRefreshQueries`), so the buttons ask the same.
+     */
+    private static readonly REFRESH_CHILD_ENTITIES = ['MJ: Query Fields', 'MJ: Query Parameters', 'MJ: Query Entities', 'MJ: Query Dependencies'];
+
+    /** Whether the current user may write every row a metadata refresh rewrites. */
+    private get canWriteRefreshRows(): boolean {
+        const user = this.metadata.CurrentUser;
+        if (!user) return false;
+        return QueryBrowserResourceComponent.REFRESH_CHILD_ENTITIES.every(name => {
+            const permissions = this.metadata.EntityByName(name)?.GetUserPermisions(user);
+            return !!permissions && permissions.CanCreate && permissions.CanUpdate && permissions.CanDelete;
+        });
+    }
+
+    /** True when the current user may refresh the metadata of every query (the bulk refreshes). */
+    public get CanRefreshAllQueries(): boolean {
+        return this.CanEditAllQueries && this.canWriteRefreshRows;
+    }
+
+    /** True when the current user may refresh this query's metadata. */
+    public CanRefreshQuery(query: MJQueryEntityExtended): boolean {
+        return this.CanEditQuery(query) && this.canWriteRefreshRows;
     }
 
     // ========================================
@@ -1608,6 +1670,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         // Default to the explicit category, or the most recently active category
         this.DrawerCategoryID = categoryID ?? this.activeCategoryID ?? '';
         this.DrawerStatus = 'Pending';
+        this.drawerLoadedStatus = null;
         this.DrawerReusable = false;
         this.DrawerNameError = false;
         this.DrawerSaveError = null;
@@ -1631,6 +1694,7 @@ export class QueryBrowserResourceComponent extends BaseResourceComponent impleme
         this.DrawerDescription = query.Description ?? '';
         this.DrawerCategoryID = query.CategoryID ?? '';
         this.DrawerStatus = query.Status ?? 'Pending';
+        this.drawerLoadedStatus = query.Status ?? null;
         this.DrawerReusable = query.Reusable ?? false;
         this.DrawerNameError = false;
         this.DrawerSaveError = null;

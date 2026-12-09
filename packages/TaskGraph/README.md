@@ -74,6 +74,7 @@ without standing up the agent framework.
 | `TaskGraphSubmitterImpl.ts` | Registers the durable submitter under the `ClassFactory` seam. |
 | `operations/` | The `TaskGraph.*` remote operations. |
 | `debug-state.ts` | Durable `$.debug` bag — pause, breakpoints, step allowance, `skipBreakpointTaskID`, edge overrides. Pure claim-gate. |
+| `isolation.ts` | Execution isolation contracts (`InProcess`, `Worker`, `Process`, `Container`), fault-boundary guarantees, `InProcessIsolationRunner`, and `ResolveTaskGraphIsolation` (defaults to `'Worker'` via `LimitsConfigResolver`). |
 | `task-graph-kick.ts` | Process-local kick set. `Start()` registers; `Submit` pokes every running dispatcher so the first pass is immediate. |
 
 ---
@@ -146,7 +147,7 @@ the payload they were reached with), and something else finishes them.
 |---|---|---|
 | `Wait` | the dispatcher, once `DueAt` passes | — |
 | `External` | a signal, by task ID or correlation key | `TaskGraphWaitingSteps.CompleteWaitingStep()` in-process; `TaskGraph.CompleteWaitingStep` remote operation |
-| `Human` + `provider` | the provider, with the same call | subclass `BaseHumanTaskProvider`, `@RegisterClass(BaseHumanTaskProvider, '<key>')` |
+| `Human` + `provider` | the provider, with the same call | subclass `BaseHumanTaskProvider` (`@memberjunction/ai-core-plus`), `@RegisterClass(BaseHumanTaskProvider, '<key>')`; may be the install default (see the guide) |
 
 A Human step with no provider (or `'AgentRequest'`) keeps the built-in `MJ: AI Agent Requests` inbox.
 Full model, examples and troubleshooting: [Workflows and Task Graphs Guide § Waiting steps](../../guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md#waiting-steps-external-wait-and-human-providers).

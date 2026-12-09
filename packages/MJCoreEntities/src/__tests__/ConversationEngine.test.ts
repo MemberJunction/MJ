@@ -249,8 +249,11 @@ vi.mock('../engines/artifacts', () => ({
 // Import the module under test AFTER mocks
 // ---------------------------------------------------------------------------
 import {
+    BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS,
     ConversationEngine,
     ConversationWindowFields,
+    GetBuiltInConversationDetailSourceTypeMeta,
+    IsProactiveConversationDetailSource,
     BuildProjectVisibilityFilter,
     ExplainProjectDeleteFailure,
     ShouldReplaceDetailAgentRun,
@@ -563,7 +566,7 @@ describe('ConversationEngine', () => {
 
             const params = runViewParamsLog.filter(p => p['EntityName'] === 'MJ: Conversations').at(-1)!;
             expect(params['ExtraFilter']).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
     });
@@ -578,7 +581,7 @@ describe('ConversationEngine', () => {
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
 
             expect(filter).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1','conv-s2')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1' OR ID IN ('conv-s1','conv-s2')) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
 
@@ -588,7 +591,7 @@ describe('ConversationEngine', () => {
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
 
             expect(filter).toBe(
-                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')"
             );
         });
 
@@ -597,7 +600,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeApplicationScoped: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND AnchorType IS NULL AND LinkedEntityID IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
         });
 
         it('includes anchored conversations only when asked to', async () => {
@@ -605,7 +608,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeAnchored: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND LinkedEntityID IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
         });
 
         it('includes record-linked conversations only when asked to', async () => {
@@ -613,7 +616,21 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser, { includeRecordLinked: true });
 
-            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL");
+            expect(filter).toBe("EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
+        });
+
+        it('excludes AGENT_CHANNEL conversations by default and includes them only when includeAgentChannels is true', async () => {
+            shareConversations();
+
+            const defaultFilter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
+            expect(defaultFilter).toContain("(TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')");
+
+            const withChannelsFilter = await engine.GetVisibleConversationsFilter('env-1', contextUser, {
+                includeAgentChannels: true,
+            });
+            expect(withChannelsFilter).toBe(
+                "EnvironmentID='env-1' AND (UserID='user-1') AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL"
+            );
         });
 
         it('asks the permission engine for the calling user, not a cached one', async () => {
@@ -998,9 +1015,9 @@ describe('ConversationEngine', () => {
             expect(engine.CanShareConversation(conversation('c-mine'), 'USER-1')).toBe(true);
         });
 
-        it('lets a person with an Owner-level grant share', async () => {
+        it('refuses a non-owner even with an Owner-level grant (owner-only conversation sharing)', async () => {
             await loadWithGrants();
-            expect(engine.CanShareConversation(conversation('c-owner'), 'user-1')).toBe(true);
+            expect(engine.CanShareConversation(conversation('c-owner'), 'user-1')).toBe(false);
         });
 
         it('refuses a person with an Edit or View grant', async () => {
@@ -2036,6 +2053,62 @@ describe('ConversationEngine', () => {
             expect(window).toHaveLength(3); // summary + boundary raw + tail
         });
 
+        it('drops an orphaned leading assistant message when maxTailMessages slices mid-exchange', () => {
+            // 23 alternating messages: U1, A2, U3, A4, ..., U21, A22, U23
+            const rows = Array.from({ length: 23 }, (_, idx) =>
+                row(idx + 1, idx % 2 === 0 ? 'User' : 'AI', `m${idx + 1}`)
+            );
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 20 });
+            // Slicing the last 20 starts on A4 (sequence 4); dropping orphaned A4 yields 19 messages starting on U5.
+            expect(window).toHaveLength(19);
+            expect(window[0].role).toBe('user');
+            expect(window[0].content).toBe('m5');
+            expect(window[window.length - 1].content).toBe('m23');
+        });
+
+        it('keeps an all-assistant capped window intact rather than emptying it', () => {
+            const rows = [1, 2, 3, 4, 5].map(n => row(n, 'AI', `a${n}`));
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 3 });
+            expect(window.map(m => m.content)).toEqual(['a3', 'a4', 'a5']);
+        });
+
+        it('drops multiple consecutive orphaned leading assistant messages and keeps a 2-message [assistant, user] or 1-message window intact', () => {
+            const multiAssistantRows = [
+                row(1, 'User', 'u1'),
+                row(2, 'AI', 'a1'),
+                row(3, 'AI', 'a2'),
+                row(4, 'User', 'u2'),
+                row(5, 'AI', 'a3'),
+                row(6, 'User', 'u3'),
+            ];
+            expect(ConversationEngine.AssembleContextWindow(multiAssistantRows, { maxTailMessages: 5 }).map(m => m.content))
+                .toEqual(['u2', 'a3', 'u3']);
+
+            const twoMsgWindowRows = [row(1, 'User', 'u1'), row(2, 'AI', 'a2'), row(3, 'User', 'u3')];
+            expect(ConversationEngine.AssembleContextWindow(twoMsgWindowRows, { maxTailMessages: 2 }).map(m => m.content))
+                .toEqual(['a2', 'u3']);
+
+            expect(ConversationEngine.AssembleContextWindow(twoMsgWindowRows, { maxTailMessages: 1 }).map(m => m.content))
+                .toEqual(['u3']);
+            expect(ConversationEngine.AssembleContextWindow([row(1, 'User', 'u1'), row(2, 'AI', 'a2')], { maxTailMessages: 1 }).map(m => m.content))
+                .toEqual(['a2']);
+        });
+
+        it('preserves a leading system message on a capped window', () => {
+            const rows = [
+                row(1, 'User', 'u1'),
+                row(2, 'System', 'sys'),
+                row(3, 'User', 'u2'),
+                row(4, 'AI', 'a2'),
+            ];
+            const window = ConversationEngine.AssembleContextWindow(rows, { maxTailMessages: 3 });
+            expect(window.map(m => ({ role: m.role, content: m.content }))).toEqual([
+                { role: 'system', content: 'sys' },
+                { role: 'user', content: 'u2' },
+                { role: 'assistant', content: 'a2' },
+            ]);
+        });
+
         it('folds at the highest-sequence summary and includes the boundary row raw', () => {
             const rows = [1, 2, 3, 4].map(n => row(n, 'User', `m${n}`, n === 2 || n === 3 ? `SUMMARY@${n}` : undefined));
             const window = ConversationEngine.AssembleContextWindow(rows);
@@ -2238,6 +2311,90 @@ describe('ConversationEngine', () => {
         it('does not query branches for the trunk', async () => {
             await ConversationEngine.LoadWindowRowsFresh('conv-1', contextUser, undefined, undefined, null);
             expect(runViewParamsLog).toHaveLength(1);
+        });
+    });
+
+    describe('LoadWindowRowsFromLatestBoundaryFresh & Home Thread Context', () => {
+        it('probes the latest summary boundary and reads only rows at or after that Sequence', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ Sequence: 42 }] });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [{ ID: 'd42', Sequence: 42, Role: 'User', Message: 'hi', SummaryOfEarlierConversation: 'Prior summary' }],
+            });
+
+            await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-home', contextUser);
+
+            expect(runViewParamsLog).toHaveLength(2);
+            expect(runViewParamsLog[0].MaxRows).toBe(1);
+            expect(runViewParamsLog[0].OrderBy).toBe('Sequence DESC');
+            expect(runViewParamsLog[0].ExtraFilter).toContain('[SummaryOfEarlierConversation] IS NOT NULL');
+            expect(runViewParamsLog[1].ExtraFilter).toContain('[Sequence] >= 42');
+            expect(runViewParamsLog[1].Fields).toEqual(expect.arrayContaining(['SourceTypeID', 'SourceType', 'SourceEntityID', 'SourceRecordID']));
+        });
+
+        it('ADV-4: falls back to full LoadWindowRowsFresh when the latest non-null summary row is blank/whitespace', async () => {
+            runViewResultQueue.push({ Success: true, Results: [{ Sequence: 50 }] });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [{ ID: 'd50', Sequence: 50, Role: 'User', Message: 'latest', SummaryOfEarlierConversation: '   ' }],
+            });
+            runViewResultQueue.push({
+                Success: true,
+                Results: [
+                    { ID: 'd20', Sequence: 20, Role: 'User', Message: 'earlier', SummaryOfEarlierConversation: 'Real earlier summary' },
+                    { ID: 'd50', Sequence: 50, Role: 'User', Message: 'latest', SummaryOfEarlierConversation: '   ' },
+                ],
+            });
+
+            const rows = await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-blank', contextUser);
+            expect(runViewParamsLog).toHaveLength(3);
+            expect(rows).toHaveLength(2);
+            const assembled = ConversationEngine.AssembleContextWindow(rows);
+            expect(assembled[0].metadata?.isConversationSummary).toBe(true);
+            expect(assembled[0].content).toContain('Real earlier summary');
+        });
+
+        it('falls back to loading all live rows when no summary boundary exists yet', async () => {
+            runViewResultQueue.push({ Success: true, Results: [] });
+            runViewResultQueue.push({ Success: true, Results: [] });
+
+            await ConversationEngine.LoadWindowRowsFromLatestBoundaryFresh('conv-fresh', contextUser);
+
+            expect(runViewParamsLog).toHaveLength(2);
+            expect(runViewParamsLog[1].ExtraFilter).toBe(`[ConversationID]='conv-fresh' AND [BranchID] IS NULL AND [ReplacedAt] IS NULL`);
+        });
+
+        it('caps the post-boundary tail when capTailAfterBoundary is true while preserving the summary message', () => {
+            const rows = [
+                { ID: 'd1', Sequence: 1, Role: 'User', Message: 'old', SummaryOfEarlierConversation: null },
+                { ID: 'd2', Sequence: 2, Role: 'User', Message: 'b2', SummaryOfEarlierConversation: 'Prior summary' },
+                { ID: 'd3', Sequence: 3, Role: 'AI', Message: 'a3', SummaryOfEarlierConversation: null },
+                { ID: 'd4', Sequence: 4, Role: 'User', Message: 'u4', SummaryOfEarlierConversation: null },
+                { ID: 'd5', Sequence: 5, Role: 'AI', Message: 'a5', SummaryOfEarlierConversation: null },
+            ];
+            const assembled = ConversationEngine.AssembleContextWindow(rows, {
+                maxTailMessages: 2,
+                capTailAfterBoundary: true,
+            });
+            expect(assembled[0].metadata?.isConversationSummary).toBe(true);
+            expect(assembled.slice(1).map((m) => m.content)).toEqual(['u4', 'a5']);
+        });
+
+        it('stamps [Source: <Name>] prefix on non-chat user turns while leaving direct chat turns untouched', () => {
+            const rows = [
+                { ID: 'd1', Sequence: 1, Role: 'User', Message: 'Hello directly', SummaryOfEarlierConversation: null, SourceTypeID: null },
+                { ID: 'd2', Sequence: 2, Role: 'User', Message: 'Check overdue tasks', SummaryOfEarlierConversation: null, SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE },
+                { ID: 'd3', Sequence: 3, Role: 'AI', Message: 'Checked!', SummaryOfEarlierConversation: null, SourceTypeID: BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.WAKE },
+            ];
+            const assembled = ConversationEngine.AssembleContextWindow(rows);
+            expect(assembled[0].content).toBe('Hello directly');
+            expect(assembled[1].content).toBe('[Source: Wake] Check overdue tasks');
+            expect(assembled[1].metadata?.sourceTypeName).toBe('Wake');
+            expect(assembled[1].metadata?.rawContent).toBe('Check overdue tasks');
+            expect(assembled[2].content).toBe('Checked!');
+            expect(IsProactiveConversationDetailSource(null)).toBe(false);
+            expect(IsProactiveConversationDetailSource(BUILT_IN_CONVERSATION_DETAIL_SOURCE_TYPE_IDS.EMAIL)).toBe(true);
+            expect(GetBuiltInConversationDetailSourceTypeMeta('SMS')?.IconClass).toBe('fa-solid fa-comment-sms');
         });
     });
 
@@ -2850,6 +3007,76 @@ describe('ConversationEngine', () => {
             expect(String(batch[2].ExtraFilter)).toContain(`Direction='Output'`);
         });
 
+        it('omits MJ: Conversation Detail Ratings from peripheral RunViews when user lacks CanRead permission', async () => {
+            enqueuePageAndProbe(createWindowRows([2, 1]), false);
+
+            const originalProvider = engine.ProviderToUse;
+            const restrictedProvider = {
+                Entities: [
+                    {
+                        Name: 'MJ: Conversation Detail Ratings',
+                        GetUserPermisions: () => ({ CanRead: false }),
+                    },
+                ],
+            };
+            Object.defineProperty(engine, 'ProviderToUse', {
+                configurable: true,
+                get: () => restrictedProvider,
+            });
+
+            try {
+                const result = await engine.LoadDetailWindow({ ConversationID: 'conv-1' }, contextUser);
+
+                expect(runViewsBatchLog).toHaveLength(1);
+                const batch = runViewsBatchLog[0];
+                expect(batch.map(p => p.EntityName)).toEqual([
+                    'MJ: AI Agent Runs',
+                    'MJ: Conversation Detail Artifacts',
+                ]);
+                expect(result.RatingsByDetailId.size).toBe(0);
+            } finally {
+                Object.defineProperty(engine, 'ProviderToUse', {
+                    configurable: true,
+                    get: () => originalProvider,
+                });
+            }
+        });
+
+        it('includes MJ: Conversation Detail Ratings in peripheral RunViews when user has CanRead permission', async () => {
+            enqueuePageAndProbe(createWindowRows([1]), false);
+
+            const originalProvider = engine.ProviderToUse;
+            const permittedProvider = {
+                Entities: [
+                    {
+                        Name: 'MJ: Conversation Detail Ratings',
+                        GetUserPermisions: () => ({ CanRead: true }),
+                    },
+                ],
+            };
+            Object.defineProperty(engine, 'ProviderToUse', {
+                configurable: true,
+                get: () => permittedProvider,
+            });
+
+            try {
+                await engine.LoadDetailWindow({ ConversationID: 'conv-1' }, contextUser);
+
+                expect(runViewsBatchLog).toHaveLength(1);
+                const batch = runViewsBatchLog[0];
+                expect(batch.map(p => p.EntityName)).toEqual([
+                    'MJ: AI Agent Runs',
+                    'MJ: Conversation Detail Ratings',
+                    'MJ: Conversation Detail Artifacts',
+                ]);
+            } finally {
+                Object.defineProperty(engine, 'ProviderToUse', {
+                    configurable: true,
+                    get: () => originalProvider,
+                });
+            }
+        });
+
         it('rebuilds artifact cards from the junction, version, and artifact rows', async () => {
             enqueuePageAndProbe(createWindowRows([1]), false);
             // Peripheral batch: agent runs, ratings, then one artifact junction row.
@@ -3218,7 +3445,7 @@ describe('ConversationEngine', () => {
 
             const filter = await engine.GetVisibleConversationsFilter('env-1', contextUser);
             expect(filter).toBe(
-                `EnvironmentID='env-1' AND (UserID='user-1' OR (ProjectID IN ('proj-shared-1') AND (AdditionalData LIKE '%"inheritFolderAccess":true%' OR AdditionalData LIKE '%"inheritFolderAccess": true%'))) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL`
+                `EnvironmentID='env-1' AND (UserID='user-1' OR (ParentID IS NULL AND ProjectID IN ('proj-shared-1') AND (AdditionalData LIKE '%"inheritFolderAccess":true%' OR AdditionalData LIKE '%"inheritFolderAccess": true%'))) AND (IsArchived IS NULL OR IsArchived=0) AND ApplicationScope IN ('Global', 'Both') AND AnchorType IS NULL AND LinkedEntityID IS NULL AND (TypeID IS NULL OR TypeID <> '09E7A069-DB29-4329-BB29-4DF8CB998D94')`
             );
         });
 
@@ -3262,7 +3489,7 @@ describe('ConversationEngine', () => {
                 .filter((p) => p['EntityName'] === 'MJ: Conversations')
                 .at(-1)!;
             expect(String(updatedConvoQuery['ExtraFilter'])).toContain(
-                `OR (ProjectID IN ('proj-shared-1') AND ${INHERIT_FOLDER_ACCESS_SQL_CLAUSE})`
+                `OR (ParentID IS NULL AND ProjectID IN ('proj-shared-1') AND ${INHERIT_FOLDER_ACCESS_SQL_CLAUSE})`
             );
 
             // Colleague's conversation in the shared folder gets View-only access automatically
@@ -3529,6 +3756,25 @@ describe('ConversationEngine', () => {
                 engineHandlers().handleConversationEntityEvent({ baseEntity: conversation }, 'save', row);
 
                 expect(engine.GetSharedByInfo('c-new')?.Level).toBe('Edit');
+            });
+
+            it('skips inserting AGENT_CHANNEL conversations in handleConversationEntityEvent even if ApplicationScope is Global', async () => {
+                runViewResultQueue.push({ Success: true, Results: [] });
+                await engine.LoadConversations('env-1', contextUser, true);
+                expect(engine.Conversations).toHaveLength(0);
+
+                const channelRow = {
+                    ID: 'chan-agent-1',
+                    UserID: 'user-1',
+                    TypeID: '09e7a069-db29-4329-bb29-4df8cb998d94',
+                    ApplicationScope: 'Global',
+                    EnvironmentID: 'env-1',
+                    IsArchived: false,
+                };
+                const channelConvo = createMockConversation(channelRow);
+                engineHandlers().handleConversationEntityEvent({ baseEntity: channelConvo }, 'save', channelRow);
+
+                expect(engine.Conversations).toHaveLength(0);
             });
 
             it('answers with the Role grant\'s level when no contextUser is passed after a load', async () => {

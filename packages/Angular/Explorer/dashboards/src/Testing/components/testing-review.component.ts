@@ -88,44 +88,14 @@ interface ReviewFormState {
 
       <!-- KPI Summary Row -->
       @if (Metrics) {
-        <div class="kpi-row">
-          <div class="kpi-card">
-            <div class="kpi-icon orange">
-              <i class="fa-solid fa-hourglass-half"></i>
-            </div>
-            <div class="kpi-content">
-              <div class="kpi-value">{{ Metrics.humanPendingCount }}</div>
-              <div class="kpi-label">Pending Review</div>
-            </div>
+        <mj-surface class="review-kpi-surface" Level="bare" [Frameless]="true" Padding="none" style="margin-bottom: 20px;">
+          <div class="kpi-row" style="margin-bottom: 0;">
+            <mj-stat-tile class="kpi-card" Label="Pending Review" [Value]="Metrics.humanPendingCount" IconName="alert-triangle" [IconTone]="Metrics.humanPendingCount > 0 ? 'warning' : 'neutral'" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="kpi-card" Label="Reviewed" [Value]="Metrics.humanReviewedCount" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="kpi-card" Label="Avg Rating" [Value]="FormatDecimal(Metrics.humanAvgRating, 1) + '/10'" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="kpi-card" Label="Agreement Rate" [Value]="FormatDecimal(Metrics.agreementRate, 0) + '%'" IconName="check" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
           </div>
-          <div class="kpi-card">
-            <div class="kpi-icon green">
-              <i class="fa-solid fa-check-circle"></i>
-            </div>
-            <div class="kpi-content">
-              <div class="kpi-value">{{ Metrics.humanReviewedCount }}</div>
-              <div class="kpi-label">Reviewed</div>
-            </div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-icon gold">
-              <i class="fa-solid fa-star"></i>
-            </div>
-            <div class="kpi-content">
-              <div class="kpi-value">{{ FormatDecimal(Metrics.humanAvgRating, 1) }}<span class="kpi-unit">/10</span></div>
-              <div class="kpi-label">Avg Rating</div>
-            </div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-icon blue">
-              <i class="fa-solid fa-handshake"></i>
-            </div>
-            <div class="kpi-content">
-              <div class="kpi-value">{{ FormatDecimal(Metrics.agreementRate, 0) }}<span class="kpi-unit">%</span></div>
-              <div class="kpi-label">Agreement Rate</div>
-            </div>
-          </div>
-        </div>
+        </mj-surface>
       }
 
       <!-- View Mode Toggle -->
@@ -417,7 +387,7 @@ interface ReviewFormState {
 
     .badge-count {
       background: var(--mj-status-warning);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-warning);
       min-width: 24px;
       height: 24px;
       padding: 0 6px;

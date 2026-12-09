@@ -1,5 +1,26 @@
 # @memberjunction/ng-explorer-service-worker
 
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- e466bea: Add unified `UpdateHostAdapter` integration (`SwUpdateHostAdapter`), multi-window-safe `inject(DOCUMENT)` refactoring, swappable `SHELL_*_HOST_ADAPTER` DI tokens, SemVer minimum-version enforcement (`'store-upgrade-required'`), and updated `UpdateNotificationService` / `UpdateNotificationComponent` UX while preserving full backward compatibility.
+- c9251cb: Adopt standalone `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) across Core Home KPI strip and default widgets, Dashboard Browser & Dashboard Card, and `UpdateNotificationComponent`, and fix `kbd.search-input-shortcut` Light-mode WCAG 2.1 AA contrast (`--mj-text-secondary` on `--mj-bg-surface-sunken`).
+- Updated dependencies [839ee11]
+- Updated dependencies [ac297da]
+- Updated dependencies [ab313db]
+- Updated dependencies [59ab658]
+- Updated dependencies [70f63ab]
+- Updated dependencies [7f9fcb8]
+  - @memberjunction/ui-primitives-core@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+
+## 6.3.0-edge.2
+
+### Patch Changes
+
+- 81a62ec: Adds `@memberjunction/ng-public-host`, which serves public pages from Open Apps at `/p/<slug>` before sign-in, and `StartExplorer()` in the new `@memberjunction/ng-explorer-app/bootstrap` entry. A host's `main.ts` now only calls `StartExplorer()`: a path under `/p/` starts the public host, which loads only the page, and every other path starts Explorer as before. Start-up changes now reach a host with a package update. For a wrong address the public host shows the nearest error page an installed app ships, or its own. Public pages extend `BasePublicPage` and use `PublicPageContext` for the brand, MJAPI URLs, the sign-in link and `ShowNotFound()`. Explorer's service worker no longer answers `/p/` addresses, so the web host always receives them and can serve each page's own HTML file.
+
 ## 6.3.0-edge.1
 
 ### Patch Changes

@@ -1,0 +1,23 @@
+{
+  "entity": "MJ: Notetaker Templates",
+  "filePattern": "**/.*.json",
+  "defaults": {},
+  "pull": {
+    "createNewFileIfNotFound": true,
+    "newFileName": ".notetaker-templates.json",
+    "appendRecordsToExistingFile": true,
+    "updateExistingRecords": true,
+    "preserveFields": [],
+    "excludeFields": [],
+    "mergeStrategy": "merge",
+    "backupBeforeUpdate": false,
+    "filter": "",
+    "externalizeFields": [],
+    "lookupFields": {
+      "NotetakerTypeID": {
+        "entity": "MJ: Notetaker Types",
+        "field": "Code"
+      }
+    }
+  }
+}

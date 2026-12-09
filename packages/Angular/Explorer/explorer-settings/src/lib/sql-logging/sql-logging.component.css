@@ -452,7 +452,7 @@
 
 .action-btn-danger:hover {
   background: var(--mj-status-error);
-  color: var(--mj-brand-on-primary);
+  color: var(--mj-status-on-error);
 }
 
 /* -----------------------------------------------------------------------------
