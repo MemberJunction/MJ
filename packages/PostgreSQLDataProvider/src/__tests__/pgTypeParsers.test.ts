@@ -62,7 +62,7 @@ describe('DATE columns arrive as UTC midnight, the same shape the SQL Server dri
     /**
      * A SQL `date` column is a calendar day with no time and no zone. node-postgres' default
      * parser builds it as LOCAL midnight on the API server, so the instant it hands the framework
-     * depends on where the server runs: a stored 2026-11-20 becomes 2026-11-19T22:00Z on a server
+     * depends on where the server runs: a stored 2026-11-20 becomes 2026-11-19T23:00Z on a server
      * in Berlin, and every display path that reads the UTC parts (the form field, the grid, the
      * cards) then shows the 19th. The SQL Server driver (tedious) returns UTC midnight, and the
      * framework's date-only rendering is built on that shape. These tests PIN A TIMEZONE on both
