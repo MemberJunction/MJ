@@ -498,6 +498,95 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(pinnedCss).toContain('@container pinned-widget (max-width: 420px)');
     });
 
+    it('HomePinnedShortcutsWidgetComponent lets users unpin existing pins via per-card button and Edit Pins mode without nesting interactive controls', async () => {
+        const provider = installProvider();
+        vi.spyOn(DashboardEngine.Instance, 'IsPermissionConstrained', 'get').mockReturnValue(false);
+        vi.spyOn(DashboardEngine.Instance, 'Dashboards', 'get').mockReturnValue([]);
+
+        const pins: HomeAppPinnedItem[] = [
+            {
+                Id: 'pin-a',
+                DisplayName: 'Executive Metrics',
+                ResourceType: 'Dashboards',
+                Configuration: { dashboardId: 'DASH-A' },
+                Sequence: 0,
+                PinnedAt: '2026-11-01T00:00:00.000Z',
+            },
+            {
+                Id: 'pin-b',
+                DisplayName: 'Pipeline View',
+                ResourceType: 'User Views',
+                Configuration: { viewId: 'VIEW-B' },
+                Sequence: 1,
+                PinnedAt: '2026-11-01T00:00:00.000Z',
+            },
+        ];
+        const pins$ = new BehaviorSubject<HomeAppPinnedItem[]>(pins);
+        const removePinSpy = vi.fn((pinId: string) => {
+            pins$.next(pins$.value.filter(p => p.Id !== pinId));
+        });
+        const navStub = { OpenDashboard: vi.fn(), OpenView: vi.fn() };
+
+        const fixture = RenderComponentFixture(HomePinnedShortcutsWidgetComponent, {
+            imports: [CommonModule, MJAccordionModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
+            declarations: [HomePinnedShortcutsWidgetComponent],
+            providers: [
+                {
+                    provide: HomeAppPinService,
+                    useValue: { Pins$: pins$.asObservable(), LoadPins: vi.fn(async () => undefined), RemovePin: removePinSpy },
+                },
+                { provide: NavigationService, useValue: navStub },
+            ],
+            setup: (instance) => {
+                instance.Provider = provider;
+                instance.Panel = { id: 'home-pinned-shortcuts', title: 'Pinned', partTypeId: '', config: { type: 'Component' } };
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        // Unpin button is a sibling inside .ps-card-wrap, NEVER nested inside mj-card.ps-card
+        const wraps = QueryAll(fixture, '.ps-card-wrap');
+        expect(wraps).toHaveLength(2);
+        expect(Query(fixture, 'mj-card.ps-card .ps-unpin-btn')).toBeNull();
+        const unpinBtns = QueryAll(fixture, '.ps-card-wrap > .ps-unpin-btn') as HTMLButtonElement[];
+        expect(unpinBtns).toHaveLength(2);
+        expect(unpinBtns[0].getAttribute('aria-label')).toBe('Unpin Executive Metrics');
+
+        // Enter Edit Pins mode from the Pinned title dropdown
+        (Query(fixture, '.ps-title-trigger') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        const editPinsBtn = Array.from(Query(fixture, '.ps-title-menu')!.querySelectorAll('button'))
+            .find(b => b.textContent?.includes('Edit Pins')) as HTMLButtonElement;
+        expect(editPinsBtn).toBeDefined();
+        editPinsBtn.click();
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance.EditPinsMode).toBe(true);
+        expect(Query(fixture, '.ps-edit-done-btn')).not.toBeNull();
+        expect(QueryAll(fixture, '.ps-card-wrap--editing')).toHaveLength(2);
+
+        // Clicking a card while in Edit Pins mode does not navigate
+        (Query(fixture, 'mj-card.ps-card') as HTMLElement).click();
+        expect(navStub.OpenDashboard).not.toHaveBeenCalled();
+
+        // Clicking Unpin removes the pin without navigating
+        (Query(fixture, '.ps-unpin-btn') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        expect(removePinSpy).toHaveBeenCalledWith('pin-a');
+        expect(navStub.OpenDashboard).not.toHaveBeenCalled();
+        expect(QueryAll(fixture, '.ps-card-wrap')).toHaveLength(1);
+
+        // Removing the last pin automatically exits Edit Pins mode and renders the empty state
+        (Query(fixture, '.ps-unpin-btn') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        expect(removePinSpy).toHaveBeenCalledWith('pin-b');
+        expect(fixture.componentInstance.EditPinsMode).toBe(false);
+        expect(Query(fixture, '.ps-edit-done-btn')).toBeNull();
+        expect(Query(fixture, '.ps-empty')).not.toBeNull();
+    });
+
     it('enforces semantic --mj-* design tokens across all Home widget and dashboard CSS files (zero raw color literals)', () => {
         const cssFiles = [
             'home-dashboard.component.css',
