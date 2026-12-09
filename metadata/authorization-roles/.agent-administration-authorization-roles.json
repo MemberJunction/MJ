@@ -1,0 +1,16 @@
+[
+  {
+    "fields": {
+      "AuthorizationID": "@lookup:MJ: Authorizations.Name=AI: Agent Administration",
+      "RoleID": "@lookup:MJ: Roles.Name=Agent Administrator",
+      "Type": "Allow"
+    },
+    "primaryKey": {
+      "ID": "5A9F4974-9198-4FC8-A440-1269C3D26840"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:02:41.743Z",
+      "checksum": "0ee44cc357e04cbc5d64d49e9951744164e80ee80ebfd4b47f68a685c72c3a60"
+    }
+  }
+]

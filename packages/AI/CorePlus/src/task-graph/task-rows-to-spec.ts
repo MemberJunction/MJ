@@ -158,11 +158,19 @@ function nodeFor(
                 promptName: row.Prompt?.trim() || row.PromptID?.trim() || row.Name,
             });
         case 'ForEach':
-            return TaskNode.ForEach(base, config?.forEach ?? { collectionPath: '' });
+            return TaskNode.ForEach(base, {
+                ...config?.forEach,
+                collectionPath: config?.forEach?.collectionPath ?? '',
+            });
         case 'While':
             return TaskNode.While(base, config?.while ?? { condition: '' });
         case 'External':
+            if (config?.stepKind === 'Enqueue' || config?.enqueue) {
+                return TaskNode.Enqueue(base, config.enqueue ?? {});
+            }
             return TaskNode.External(base, config?.external ?? { domain: 'external' });
+        case 'Enqueue':
+            return TaskNode.Enqueue(base, config?.enqueue ?? {});
         case 'Wait':
             // A wait whose settings are unreadable still draws as a wait; the run's DueAt is the truth.
             return TaskNode.Wait(base, config?.wait ?? { durationSeconds: 0 });
@@ -187,9 +195,11 @@ function nodeFor(
 type StoredConfiguration = {
     agent?: { message?: string; presetName?: string };
     human?: { instructions?: string; provider?: string; providerConfiguration?: Record<string, unknown> };
-    forEach?: { collectionPath: string };
+    forEach?: { collectionPath?: string; items?: unknown[] };
     while?: { condition: string };
+    stepKind?: TaskGraphNodeKind;
     external?: TaskGraphNodeConfigMap['External'];
+    enqueue?: TaskGraphNodeConfigMap['Enqueue'];
     wait?: TaskGraphNodeConfigMap['Wait'];
     decision?: Partial<TaskGraphNodeConfigMap['Decision']>;
     inputMapping?: string;

@@ -138,7 +138,7 @@ Before reaching for a full custom form override, check whether the lighter-weigh
 
 ### Pattern 1: `BaseFormPanel` slots (lightweight, additive)
 
-Standalone Angular components that extend `BaseFormPanel` and self-register via `@RegisterClassEx(BaseFormPanel, { metadata: { entity, slot, sortKey } })`. They mount into generated forms dynamically through `<mj-form-panel-slot>`. **No `*Extended` class, no restating the generated layout.** Panels live in `src/lib/panels/{entity-folder}/` in this package (see `panels/content-sources/` for the `TagPipelineConfigurationPanel` and `WebsiteCrawlerSettingsPanel` reference implementations).
+Standalone Angular components that extend `BaseFormPanel` and self-register via `@RegisterClassEx(BaseFormPanel, { metadata: { entity, slot, sortKey } })`. They mount into generated forms dynamically through `<mj-form-panel-slot>`. **No `*Extended` class, no restating the generated layout.** Panels live in `src/lib/panels/{entity-folder}/` in this package (see `panels/content-sources/` for the `GraphOverlayConfigurationPanel`, `TagPipelineConfigurationPanel`, and `WebsiteCrawlerSettingsPanel` reference implementations).
 
 When you'd reach for this:
 - Adding governance / metrics / typed-config panels alongside generated fields.
@@ -500,4 +500,24 @@ import { ModelPredictionPanel } from '@memberjunction/ng-core-entity-forms';
 // In custom entity form template or panel configuration:
 // <mj-model-prediction-panel [entity]="recordEntity" [recordId]="record.ID" />
 ```
+
+## One Contract Form Chrome, Lead Overview Panels & UI Primitives
+
+`@memberjunction/ng-core-entity-forms` standardizes overview panels and multi-section entity forms on the One Contract architecture (`<mj-record-form-container>`, `<mj-collapsible-panel>`, `BaseFormPolicy`, and `@memberjunction/ui-primitives-core/angular`):
+
+### Primary Overview Slot Panels (`inclusion: 'Primary'`, `sortKey: 250`)
+
+Five core entity overview panels render as standalone Lead Overview dashboards inside `<mj-collapsible-panel SectionKey="overview" SectionName="Overview" Icon="fa-solid fa-gauge-high">` using `<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, and `<mj-row>` with null-safe `FormComponent` handling:
+
+- **Companies** (`CompanyOverviewPanel`, `MJ: Companies`)
+- **Employees** (`EmployeeOverviewPanel`, `MJ: Employees`)
+- **AI Agent Categories** (`AIAgentCategoryOverviewPanel`, `MJ: AI Agent Categories`)
+- **Users** (`UserOverviewPanel`, `MJ: Users`)
+- **Conversations** (`ConversationOverviewPanel`, `MJ: Conversations`)
+
+### Standardized Multi-Section Form (`MJ: Lists`)
+
+- **`MJListFormComponentExtended` + `MJListFormPolicy` (`MJ: Lists`)**: Renders inside `<mj-record-form-container>` with sticky `[before-toolbar]` header (inline name editing + clickable stat tiles), left-nav policy across all 6 `<mj-collapsible-panel Variant="related-entity">` sections (`overview`, `items`, `refresh`, `sharing`, `activity`, `settings`), full dialog support, and MJ UI Primitives cards/rows/badges.
+- **Studio & Bespoke Form Preservation**: Bespoke full-body studios (`OwnsEntireFormBody = true` — Entities, Queries, AI Agent Sessions, Actions, Entity Actions, Templates, AI Prompts, AI Prompt Runs) remain untouched and guarded by `src/__tests__/form-ngondestroy-super.test.ts`.
+
 

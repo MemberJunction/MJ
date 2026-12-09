@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "clientId": {
+      "type": "string",
+      "title": "OAuth Client ID",
+      "description": "Google Cloud OAuth 2.0 Client ID for per-user Workspace sign-in",
+      "isSecret": false,
+      "order": 0
+    },
+    "clientSecret": {
+      "type": "string",
+      "title": "OAuth Client Secret",
+      "description": "Google Cloud OAuth 2.0 Client Secret",
+      "isSecret": true,
+      "order": 1
+    },
+    "scopes": {
+      "type": "string",
+      "title": "Scopes",
+      "description": "Space-separated Google OAuth scopes (for example https://www.googleapis.com/auth/meetings.space.readonly)",
+      "isSecret": false,
+      "order": 2
+    }
+  },
+  "required": ["clientId", "clientSecret"]
+}

@@ -98,8 +98,9 @@ vi.mock('@memberjunction/core-entities', () => ({
 vi.mock('@memberjunction/templates', () => ({
   TemplateEngineServer: {
     Instance: {
+      Loaded: true,
       Config: vi.fn().mockResolvedValue(undefined),
-      Templates: [],
+      Templates: [{ ID: 'tmpl-email-1', Name: 'Alert Email' }, { ID: 'tmpl-sms-1', Name: 'Alert SMS' }],
     },
   },
 }));
@@ -107,6 +108,7 @@ vi.mock('@memberjunction/templates', () => ({
 vi.mock('@memberjunction/communication-engine', () => ({
   CommunicationEngine: {
     Instance: {
+      Loaded: true,
       Config: vi.fn().mockResolvedValue(undefined),
       SendSingleMessage: vi.fn().mockResolvedValue({ Success: true }),
       Providers: [{ Name: 'SendGrid' }, { Name: 'MSGraph' }, { Name: 'Twilio' }],
@@ -125,12 +127,18 @@ vi.mock('@memberjunction/communication-types', () => ({
   },
 }));
 
+const { mockSystemUser } = vi.hoisted(() => ({
+  mockSystemUser: { ID: 'system-user-id', Name: 'System', Email: 'system@example.com' },
+}));
+
 vi.mock('@memberjunction/generic-database-provider', () => ({
   UserCache: {
     Instance: {
       Users: [
-        { ID: 'user-1', Email: 'user@example.com', Name: 'Test User' },
+        { ID: 'user-1', Email: 'user@example.com', Name: 'Test User', Phone: '+15551234567' },
+        { ID: 'user-2', Email: 'bob@example.com', Name: 'Bob User', Phone: '+15557654321' },
       ],
+      GetSystemUser: vi.fn(() => mockSystemUser),
     },
   },
 }));
@@ -456,7 +464,7 @@ describe('NotificationEngine — scoped configs for locked Denies and uncached r
   it('reads an uncached recipient\'s roles, so their role-scoped locked Deny applies', async () => {
     mockRunView.mockResolvedValueOnce({ Success: true, Results: [{ RoleID: ROLE }] });
     const result = await send('user-not-cached');
-    expect(mockRunView).toHaveBeenCalledWith(expect.objectContaining({ EntityName: 'MJ: User Roles', Fields: ['RoleID'], ResultType: 'simple' }), contextUser);
+    expect(mockRunView).toHaveBeenCalledWith(expect.objectContaining({ EntityName: 'MJ: User Roles', Fields: ['RoleID'], ResultType: 'simple' }), mockSystemUser);
     expect(result.deliveryChannels.inApp).toBe(false);
   });
 
@@ -475,5 +483,75 @@ describe('NotificationEngine — scoped configs for locked Denies and uncached r
   it('does not query for a cached recipient', async () => {
     await send('user-1');
     expect(mockRunView).not.toHaveBeenCalled();
+  });
+});
+
+describe('NotificationEngine — email/SMS delivery contextUser & concurrent safety', () => {
+  const callerUser = { ID: 'user-1' } as InstanceType<typeof import('@memberjunction/core').UserInfo>;
+  let engine: NotificationEngine;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    engine = new NotificationEngine();
+    (engine as unknown as Record<string, boolean>)['_loaded'] = true;
+    mockUserInfoEngineInstance.NotificationTypes = [
+      {
+        ID: 'type-email-sms',
+        Name: 'Cross-User Alert',
+        AllowUserPreference: false,
+        DefaultInApp: false,
+        DefaultEmail: true,
+        DefaultSMS: true,
+        EmailTemplateID: 'tmpl-email-1',
+        SMSTemplateID: 'tmpl-sms-1',
+      },
+    ];
+  });
+
+  it('passes resolved communication contextUser explicitly to SendSingleMessage and skips re-calling Config on loaded engines', async () => {
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    const { TemplateEngineServer } = await import('@memberjunction/templates');
+    (TemplateEngineServer.Instance as unknown as { Templates: Array<{ ID: string; Name: string }> }).Templates = [
+      { ID: 'tmpl-email-1', Name: 'Alert Email' },
+      { ID: 'tmpl-sms-1', Name: 'Alert SMS' },
+    ];
+
+    const result = await engine.SendNotification(
+      {
+        userId: 'user-2',
+        typeNameOrId: 'Cross-User Alert',
+        title: 'Shared with you',
+        message: 'Alice shared a report with Bob',
+      },
+      callerUser,
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.emailSent).toBe(true);
+    expect(result.smsSent).toBe(true);
+
+    // Flush fire-and-forget microtasks
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(CommunicationEngine.Instance.Config).not.toHaveBeenCalled();
+    expect(TemplateEngineServer.Instance.Config).not.toHaveBeenCalled();
+    expect(CommunicationEngine.Instance.SendSingleMessage).toHaveBeenCalledWith(
+      expect.any(String),
+      'Email',
+      expect.objectContaining({ To: 'bob@example.com' }),
+      undefined,
+      false,
+      undefined,
+      mockSystemUser,
+    );
+    expect(CommunicationEngine.Instance.SendSingleMessage).toHaveBeenCalledWith(
+      expect.any(String),
+      'Standard SMS',
+      expect.objectContaining({ To: '+15557654321' }),
+      undefined,
+      false,
+      undefined,
+      mockSystemUser,
+    );
   });
 });

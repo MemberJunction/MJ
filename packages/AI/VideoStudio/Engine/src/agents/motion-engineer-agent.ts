@@ -7,18 +7,21 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import {
-    RestoreStrippedFormatKeys,
-    type CheckIssue,
-    type VideoFormat,
-    type VideoGenerationSpec,
+import type {
+    CheckIssue,
+    VideoFormat,
+    VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
 import { LoadDataSnapshotValues } from '../data/data-snapshot.js';
 import {
     BuildCheckRequest,
     BuildRenderBundle,
+    FormatRootCompositionAttributes,
     ResolveDeliverableFormats,
+    ResolveRenderParameters,
 } from '../render/bundle.js';
+import { ResolveVideoStudioSettings } from '../settings.js';
+import { VideoRenderError } from '../render/video-render-driver-base.js';
 import { VideoRenderEngine } from '../render/video-render-engine.js';
 import { VideoStudioAgentBase } from './video-studio-agent-base.js';
 
@@ -133,57 +136,6 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
             params.payload ??
             {}) as Partial<VideoGenerationSpec>;
         const workingSpec = structuredClone(candidateSpec);
-        // INTERIM: PayloadManager drops keys that contain a dot (plan-notes 37)
-        const changeReq = nextStep.payloadChangeRequest as
-            | {
-                  newElements?: Partial<VideoGenerationSpec>;
-                  updateElements?: Partial<VideoGenerationSpec>;
-                  replaceElements?: Partial<VideoGenerationSpec>;
-              }
-            | undefined;
-        const requestedSource =
-            changeReq?.replaceElements?.Output?.Source ??
-            changeReq?.updateElements?.Output?.Source ??
-            changeReq?.newElements?.Output?.Source;
-        // INTERIM: JSONValidator.CleanValidationSyntax strips ':' from keys (plan-notes 38)
-        RestoreStrippedFormatKeys(workingSpec);
-        if (requestedSource && typeof requestedSource === 'object') {
-            // INTERIM: JSONValidator.CleanValidationSyntax strips ':' from keys (plan-notes 38)
-            const clonedRequested = structuredClone(requestedSource) as NonNullable<
-                VideoGenerationSpec['Output']
-            >['Source'];
-            const restoredSpec = RestoreStrippedFormatKeys({
-                Output: {
-                    Videos: {},
-                    RenderMetadata: {
-                        Renderer: 'HyperFrames',
-                        RendererVersion: '',
-                        Seed: 0,
-                        Fps: 30,
-                        DurationByFormat: {},
-                        RenderedAt: '',
-                    },
-                    Source: clonedRequested,
-                },
-            });
-            workingSpec.Output = {
-                ...(workingSpec.Output ?? {
-                    Videos: {},
-                    RenderMetadata: {
-                        Renderer: 'HyperFrames',
-                        RendererVersion: '',
-                        Seed: workingSpec.Render?.Seed ?? 0,
-                        Fps: workingSpec.Render?.Fps ?? 30,
-                        DurationByFormat: {},
-                        RenderedAt: '',
-                    },
-                }),
-                Source: {
-                    ...(workingSpec.Output?.Source ?? {}),
-                    ...(restoredSpec.Output?.Source ?? {}),
-                },
-            };
-        }
         const formats = ResolveDeliverableFormats(workingSpec);
 
         for (const fmt of formats) {
@@ -207,6 +159,7 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
 
         const contextUser = params.contextUser as UserInfo;
         const driver = VideoRenderEngine.Instance.Driver;
+        const settings = ResolveVideoStudioSettings(params.configurationId);
 
         let lastIssuesByFormat: Partial<Record<VideoFormat, CheckIssue[]>> = {};
         let lastFailingFormats: VideoFormat[] = [];
@@ -251,18 +204,52 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
                         fmt,
                         bundle,
                         loadedValues ?? {},
+                        settings,
                     );
-                    const checkResult = await driver.Check(
-                        checkRequest,
-                        params.cancellationToken,
-                    );
-                    const fmtIssues = Array.isArray(checkResult?.Issues)
-                        ? checkResult.Issues
-                        : [];
+                    let fmtIssues: CheckIssue[];
+                    let blockRender = false;
+                    try {
+                        const checkResult = await driver.Check(
+                            checkRequest,
+                            params.cancellationToken,
+                        );
+                        fmtIssues = Array.isArray(checkResult?.Issues)
+                            ? checkResult.Issues
+                            : [];
+                        blockRender = Boolean(checkResult?.BlockRender);
+                    } catch (checkErr) {
+                        if (
+                            checkErr instanceof VideoRenderError &&
+                            checkErr.Code === 'GEOMETRY_MISMATCH'
+                        ) {
+                            const { Quality, Fps, DurationSeconds } = ResolveRenderParameters(
+                                workingSpec,
+                                settings,
+                            );
+                            const expectedAttrs = FormatRootCompositionAttributes(
+                                fmt,
+                                Quality,
+                                Fps,
+                                DurationSeconds,
+                            );
+                            fmtIssues = [
+                                {
+                                    Category: 'Layout',
+                                    Severity: 'Error',
+                                    Code: 'GEOMETRY_MISMATCH',
+                                    File: bundle.EntryFile,
+                                    Message: `${checkErr.message} Set these exact attributes on the single root composition element for "${fmt}": ${expectedAttrs}.`,
+                                },
+                            ];
+                            blockRender = true;
+                        } else {
+                            throw checkErr;
+                        }
+                    }
                     issuesByFormat[fmt] = fmtIssues;
 
                     const hasError = fmtIssues.some((issue) => issue.Severity === 'Error');
-                    if (hasError || checkResult?.BlockRender) {
+                    if (hasError || blockRender) {
                         failingFormats.push(fmt);
                     }
                 }

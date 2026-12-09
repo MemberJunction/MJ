@@ -61,6 +61,7 @@ graph TD
 - **Resource Wrappers**: Specialized components for Records, Dashboards, Views, Queries, Lists, Search Results, Conversations, and Artifacts
 - **Command Palette**: Global keyboard-driven command search (Ctrl+K / Cmd+K)
 - **User Menu Plugin System**: Extensible via `BaseUserMenu` with `@RegisterClass` overrides
+- **Generic User Impersonation**: Authorization-gated `"View As User..."` flow under the user avatar menu, responsive searchable dialog, active session banner, and per-app `MJImpersonationAppAdapter` extension hook
 - **Route Guards**: `AuthGuardService` for authentication, `EntitiesGuard` for entity route validation
 - **System Validation**: Startup validation services with visual banner for configuration issues
 - **OAuth Module**: OAuth callback handling for external service integrations
@@ -147,6 +148,80 @@ export class CustomUserMenu extends BaseUserMenu {
 }
 ```
 
+### Generic User Impersonation ("View As User...")
+
+Explorer includes a built-in, dual-key, Read-Only-by-default user impersonation experience backed by `MJUserImpersonationService` and `UserImpersonationResolver` on `MJServer`.
+
+- **Dual-key locked down by default**: After sign-in, `ShellComponent` calls `MJUserImpersonationService.CheckCanImpersonate()`. Impersonation requires **BOTH** `MJ_ENABLE_USER_IMPERSONATION=true` on `MJServer` **AND** an explicit `Allow` grant on `User Impersonation` (`0` roles granted by default), so `"View As User..."` is hidden for every user until both keys are enabled.
+- **Read-Only (`ViewAs`) by default + mode visibility**: Sessions default to server-enforced Read-Only (`15m` default TTL, `60m` max). `<mj-user-impersonation-dialog>` and `<mj-user-impersonation-banner>` clearly surface `[Read-Only]` vs high-visibility `[Write Mode Enabled]` (shown only when triple-gated `ActAs` write mode is permitted on the server and granted via `User Impersonation: Act As (Allow Writes)`).
+- **No IdP logout, storage leaks, or shell teardown**: `MJUserImpersonationService` serializes switches through an async transition mutex, preserves the original Bearer-JWT `GraphQLDataProvider` for control-plane calls, holds `rawApiKey` only transiently during `GraphQLDataProvider(true)` creation (zero browser storage/DOM retention), flushes actor `UserInfoEngine` settings before switching, suppresses background `UserInfoEngine.SetSetting*` writes while in Read-Only mode, auto-exits at `ExpiresAt`, sends a best-effort `keepalive` revocation on `window.pagehide`, closes stale tabs, and raises `MJEventType.TenantChanged`.
+
+#### App-Specific Extension Hook (`MJImpersonationAppAdapter`)
+
+Any MemberJunction application can register an `MJImpersonationAppAdapter` to customize the dialog title/subtitle, add one-click Quick Switch presets, add category filter pills, enrich candidates with organization/badges (or hide service accounts), and run custom post-switch navigation:
+
+```typescript
+import { Injectable, inject } from '@angular/core';
+import {
+  MJUserImpersonationService,
+  type MJImpersonationAppAdapter,
+  type MJImpersonationCandidate,
+} from '@memberjunction/ng-explorer-core';
+import { NavigationService } from '@memberjunction/ng-shared';
+
+@Injectable({ providedIn: 'root' })
+export class CrmImpersonationRegistration {
+  private readonly impersonation = inject(MJUserImpersonationService);
+  private readonly navigation = inject(NavigationService);
+
+  public Register(): () => void {
+    const adapter: MJImpersonationAppAdapter = {
+      id: 'crm-impersonation',
+      appPaths: ['crm'],
+      priority: 10,
+      title: 'View CRM As User',
+      subtitle: 'Inspect territory RLS, pipeline visibility, and account access as any CRM user.',
+      categories: [
+        { key: 'reps', label: 'Sales Reps', icon: 'fa-solid fa-briefcase' },
+        { key: 'managers', label: 'Regional Managers', icon: 'fa-solid fa-users' },
+      ],
+      quickPresets: [
+        {
+          key: 'west-rep',
+          label: 'West Territory Rep',
+          description: 'Restricted to West region accounts',
+          icon: 'fa-solid fa-compass',
+          resolveCandidate: (users) =>
+            users.find((u) => u.email.toLowerCase() === 'west.rep@example.com'),
+        },
+      ],
+      enrichCandidates: async (users: readonly MJImpersonationCandidate[]) => {
+        const territoryMap = await this.loadUserTerritories();
+        return users.map((u) => {
+          const info = territoryMap.get(u.userId);
+          return {
+            ...u,
+            organization: info?.region ?? null,
+            categoryKey: info?.isManager ? 'managers' : 'reps',
+            badges: info
+              ? [{ label: info.region, tone: 'info', icon: 'fa-solid fa-map-pin' }]
+              : [],
+          };
+        });
+      },
+      afterSwitch: async (_activeTarget) => {
+        // Optional: return to the app's landing dashboard after every user switch or exit
+        await this.navigation.SwitchToAppByPath('crm', 'Overview');
+      },
+    };
+
+    return this.impersonation.RegisterAppAdapter(adapter);
+  }
+}
+```
+
+For the full security model, authorization setup, and audit queries, see [guides/USER_IMPERSONATION_GUIDE.md](../../../../guides/USER_IMPERSONATION_GUIDE.md).
+
 ### Shell Chrome Policy
 
 Instance Config decides the platform-wide chrome (`Shell.SearchBar.Enabled`, `Shell.Notifications.Enabled`, `Shell.AppSwitcher.*`, `Shell.AppNav.Enabled`, `Shell.ChatOverlay.Enabled`) and is the ceiling. A host that needs a narrower answer for some users — a white-label product hiding the search bar for organizations whose plan does not include browsing the knowledge base, say — registers a `BaseShellChromePolicy` subclass. The shell consults it every time it resolves its flags and re-resolves when the policy fires `Changed`. Booleans can only be narrowed: a `true` from the policy never re-enables something Instance Config turned off. The resolved set is readable on `ShellComponent.ChromeFlags`; explorer-app reads `chatOverlay` from there to gate the floating chat bubble.
@@ -169,6 +244,84 @@ export class PlanChromePolicy extends BaseShellChromePolicy {
 ```
 
 Booleans can only be narrowed (a `true` from the policy never re-enables what Instance Config turned off); `recordOpenStyle` is resolved at startup and is not the policy's to change; `appSwitcherStyle` may be replaced.
+
+`navBarApps` gates the header icon buttons for applications whose `TopNavLocation` places them in the header, separately from `appSwitcher` (the full app list). A host can hide the switcher and keep those buttons, for example a two-app product whose admins toggle between its member and admin views. It has no Instance Config key, since each application opts in through its own `TopNavLocation`, so turning `Shell.AppSwitcher.Enabled` off no longer hides these buttons. A policy whose answer leaves the field out keeps the buttons; one that sets it narrows it like any other flag. `ShellChromePolicyService` has the matching `showNavBarApps` for role rules and user preferences, separate from `showAppSwitcher`; restricted participants default to off for both, and a role rule that gives them the switcher must also set `showNavBarApps` to give them the buttons.
+
+### Application Shell Layout
+
+An application can supply its own shell chrome while it is active by overriding `BaseApplication.GetShellLayout()` (from `@memberjunction/ng-base-application`). Returning `null` (the default) keeps the stock Explorer header, mobile drawer, and workspace tab strip unchanged.
+
+`AppShellLayout` has three optional keys; any omitted key uses stock Explorer for that piece:
+
+- `TopRegion`: ClassFactory key of a `BaseAppShellRegion` subclass that replaces the stock header, its search popup, and the stock mobile navigation drawer.
+- `BottomRegion`: ClassFactory key of a `BaseAppShellRegion` subclass rendered after the main content region (for example, a mobile tab bar or a footer).
+- `TabStrip`: `'workspace'` (default) or `'hidden'`. `'hidden'` hides the workspace tab strip while keeping open tabs intact when the user switches to another application.
+
+```typescript
+import { Component } from '@angular/core';
+import { RegisterClass } from '@memberjunction/global';
+import { AppShellLayout, BaseApplication } from '@memberjunction/ng-base-application';
+import { BaseAppShellRegion } from '@memberjunction/ng-explorer-core';
+
+@RegisterClass(BaseAppShellRegion, 'PortalApp.Top')
+@Component({
+  standalone: true,
+  selector: 'portal-top-region',
+  template: `
+    <header class="portal-header">
+      <nav aria-label="Primary">
+        @for (item of Shell?.NavItems ?? []; track item.Label) {
+          <button
+            type="button"
+            [attr.aria-current]="item === Shell?.ActiveNavItem ? 'page' : null"
+            (click)="Shell?.NavigateToNavItem(item)">
+            {{ item.Label }}
+          </button>
+        }
+      </nav>
+      <button type="button" (click)="Shell?.SignOut()">Sign out</button>
+    </header>
+  `,
+})
+export class PortalTopRegion extends BaseAppShellRegion {}
+
+@RegisterClass(BaseApplication, 'PortalApplication')
+export class PortalApplication extends BaseApplication {
+  public override async GetShellLayout(): Promise<AppShellLayout | null> {
+    return {
+      TopRegion: 'PortalApp.Top',
+      TabStrip: 'hidden',
+    };
+  }
+}
+```
+
+#### Shell Context
+
+The shell passes an `AppShellContext` into each mounted region's `Shell` input and replaces the object whenever a value changes (`OnShellContextChanged()` fires on each new object):
+
+- Data: `ActiveApp`, `NavItems` (Status `'Active'` only), `ActiveNavItem`, `UserName`, `UserEmail`, `UserImageURL`, `ChromeFlags`, `CanShowAppSwitcher`, `CanShowNavBarApps`, `UnreadNotificationCount`.
+- Commands: `NavigateToNavItem(item, forceNewTab?)`, `SwitchToApp(appId)`, `OpenSearch()`, `OpenNotifications()`, `GetUserMenuElements()`, `InvokeUserMenuItem(itemId)`, `SignOut()`.
+
+Regions must honor `ChromeFlags`: do not render search or notifications when the corresponding flag is false, gate a full application list or switcher menu on `CanShowAppSwitcher`, and gate curated app-switch buttons on `CanShowNavBarApps`.
+
+#### Accessibility Contract
+
+- A `TopRegion` must render exactly one banner landmark (a top-level `<header>` not nested inside an `article`, `aside`, `main`, `nav`, or `section`).
+- A `BottomRegion` must not render a banner landmark; a bottom bar is normally `<nav aria-label="...">`.
+- Neither region may render a `main` landmark. The shell owns `<mj-tab-container id="mj-main-content" role="main">`, keeps the skip link as the first focusable element, and moves focus to `#mj-main-content` when chrome is swapped while focus is inside the outgoing header, drawer, or region. In dev mode, the shell logs landmark violations via `LogError`.
+
+#### Chrome Policy, Records, and Fallbacks
+
+- **Chrome policy vs. layout:** `BaseShellChromePolicy` decides which capabilities are available for a user; `GetShellLayout()` decides which component draws the chrome while an application is active.
+- **Open records:** Embed `<mj-records-hub-pill>` (exported from `@memberjunction/ng-explorer-core`) inside your region so open records stay reachable under the records-style record-open mode. The pill is standalone and hides itself when no record is open.
+- **Fallbacks:** If `GetShellLayout()` throws, the shell logs an error with the application name and renders the stock shell. If a `TopRegion` or `BottomRegion` key has no `BaseAppShellRegion` registration, the shell logs an error and falls back to stock for that slot.
+
+#### Known Limits
+
+- The floating chat overlay in `explorer-app` assumes a 60px header height. Turn `chatOverlay` off through `BaseShellChromePolicy` if your custom regions use a different layout.
+- With `Shell.RecordOpen.Style = classic`, opening a record files the tab under the Home application, so stock chrome returns while that record is active.
+- Side regions (left or right) are not supported in this version.
 
 ### Command Palette
 
@@ -202,7 +355,13 @@ Key exports include:
 | `StartupValidationService` | Service | Startup validation checks |
 | `SystemValidationBannerComponent` | Component | Validation issue banner |
 | `BaseUserMenu` | Class | Extensible user menu base class |
+| `MJUserImpersonationService` | Service | Authorization-gated user impersonation coordinator + `RegisterAppAdapter()` extension hook |
+| `UserImpersonationDialogComponent` | Component | Responsive searchable `"View As User..."` modal / bottom sheet (`<mj-user-impersonation-dialog>`) |
+| `UserImpersonationBannerComponent` | Component | Persistent active-impersonation banner with Switch / Exit controls (`<mj-user-impersonation-banner>`) |
+| `MJImpersonationAppAdapter`, `MJImpersonationCandidate`, `MJImpersonationQuickPreset` | Interfaces | App extension hook types for customizing the impersonation dialog and post-switch flow |
 | `BaseShellChromePolicy` | Class | Host hook narrowing the shell chrome per user/tenant (`ShellChromeFlags`, `ApplyShellChromePolicy`) |
+| `BaseAppShellRegion` | Class | Base class for application-supplied shell regions (`AppShellContext`, `ResolveAppShellLayout`) |
+| `RecordsHubPillComponent` | Component | Standalone pill (`<mj-records-hub-pill>`) for resuming open records from custom shell regions |
 | `UserMenuItem`, `UserMenuContext` | Interfaces | User menu type definitions |
 | `DashboardPreferencesDialogComponent` | Component | Dashboard preferences editor |
 | `SingleRecordComponent` | Component | Single record viewer/editor |

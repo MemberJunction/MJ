@@ -7,7 +7,7 @@ import { PermissionDialogComponent, PermissionDialogData } from './permission-di
 import type { MJEntityEntity, MJRoleEntity, MJEntityPermissionEntity } from '@memberjunction/core-entities';
 
 /**
- * DOM coverage for <mj-permission-dialog> — a standalone:false, ViewEncapsulation.None, default-CD
+ * DOM coverage for <mj-permission-dialog> — a standalone:false, default-CD
  * dialog (`extends BaseAngularComponent`). Renders only when `[visible]` is true. On becoming visible
  * it runs `loadPermissionData()` (SYNCHRONOUS — no provider call; it just correlates
  * `data.existingPermissions` against `data.roles` into `rolePermissions`, and computes `availableRoles`
@@ -104,5 +104,12 @@ describe('PermissionDialogComponent (DOM)', () => {
     const results = capture(fixture.componentInstance.result);
     cancelBtn(fixture).click();
     expect(results).toEqual([{ action: 'cancel' }]);
+  });
+
+  it('scopes dialog styles with emulated encapsulation', () => {
+    const fixture = render();
+    const dialogTitle = query(fixture, '.section-title') as HTMLElement;
+    const hasNgContentAttr = dialogTitle.getAttributeNames().some(a => a.startsWith('_ngcontent-'));
+    expect(hasNgContentAttr).toBe(true);
   });
 });

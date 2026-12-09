@@ -62,6 +62,7 @@ import { ChatTasksResource } from './lib/resource-wrappers/chat-tasks-resource.c
 import { ArtifactResource } from './lib/resource-wrappers/artifact-resource.component';
 import { NotificationsResource } from './lib/resource-wrappers/notifications-resource.component';
 import { OAuthCallbackComponent } from './lib/oauth/oauth-callback.component';
+import { LoadConnectedAccountOAuthConsentCommandHandler } from './lib/oauth/connected-account-oauth-consent-handler';
 import { ClaimRedeemComponent } from './lib/identity-claims/claim-redeem.component';
 import { OfficeConnectComponent } from './lib/office/office-connect.component';
 import { PublicArtifactGuestComponent } from './lib/public-guest/public-artifact-guest.component';
@@ -173,4 +174,8 @@ import { ConversationFeedbackResource } from './lib/conversation-feedback';
     StartupValidationService
   ],
 })
-export class ExplorerCoreModule {}
+export class ExplorerCoreModule {
+  constructor() {
+    LoadConnectedAccountOAuthConsentCommandHandler();
+  }
+}

@@ -176,6 +176,31 @@ const schemaOutputOverrideSchema = z.object({
 export type FileEmitConfig = z.infer<typeof fileEmitSchema>;
 export type SchemaOutputOverrideConfig = z.infer<typeof schemaOutputOverrideSchema>;
 
+const rlsEnforcementConfigSchema = z.object({
+  /**
+   * Rollout mode for database-level RLS enforcement DDL generation.
+   * Defaults to `'sensitive'` so all sensitive core entities (`SENSITIVE_RLS_ENTITY_NAMES`)
+   * are enforced natively at the database layer out of the box; set `'off'` explicitly as
+   * an opt-out escape hatch (`mj rls reconcile --mode off`).
+   */
+  mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
+  /** Optional per-entity override (`'on'` or `'off'`) keyed by entity name. */
+  entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
+  /** Must be explicitly true to allow database RLS on cold-boot bootstrap entities (`MJ: Users`, `MJ: User Roles`). */
+  allowBootstrapEntities: z.boolean().default(false),
+  /** Database role granted RLS bypass for CodeGen, migrations, and MetadataSync. */
+  bypassRoleName: z.string().default('mj_rls_bypass'),
+  /** Re-classify all RowLevelSecurityFilter records on each CodeGen run. Default true. */
+  classifyFilters: z.boolean().default(true),
+}).default({
+  mode: 'sensitive',
+  allowBootstrapEntities: false,
+  bypassRoleName: 'mj_rls_bypass',
+  classifyFilters: true,
+});
+
+export type RLSEnforcementConfig = z.infer<typeof rlsEnforcementConfigSchema>;
+
 /**
  * Configuration bundle for generating database schema JSON output
  */
@@ -617,8 +642,8 @@ export type NewEntityDefaults = z.infer<typeof newEntityDefaultsSchema>;
 /**
  * Main configuration object containing all CodeGen settings
  */
-export type ConfigInfo = z.infer<typeof configInfoSchema>;
-const configInfoSchema = z.object({
+export type ConfigInfo = z.infer<typeof ConfigInfoSchema>;
+export const ConfigInfoSchema = z.object({
   newUserSetup: newUserSetupSchema.nullish(),
   settings: settingInfoSchema.array().default([
     { name: 'mj_core_schema', value: '__mj' },
@@ -696,15 +721,48 @@ const configInfoSchema = z.object({
    * stale row is logged as a warning and kept. True: the stale rows are deleted (#2071).
    */
   cleanupStaleRelationships: z.boolean().default(false),
+  /**
+   * Global default for CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` and
+   * `__mj_UpdatedByUserID`) populated from database session context (`mj.user_id`).
+   * Defaults to `false` so existing installations emit zero diffs unless opted in globally
+   * or per-entity via `Entity.Configuration.TrackUserAuditColumns`. `MJ: Record Changes` is
+   * permanently excluded (already carries `UserID`).
+   *
+   * Opting a table in adds two `LEFT JOIN`s to `User` in its base view (`__mj_CreatedByUser` /
+   * `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` FKs (blocking deletion of a `User`
+   * referenced by audited rows; never cascades). Automatic FK indexes and reverse `MJ: Users`
+   * `EntityRelationship` rows are skipped for user-audit columns. Opting out (`true -> false`)
+   * drops the session-user `DEFAULT`, relaxes `NOT NULL` to `NULL`, and stops SP/trigger/runtime
+   * attribution while preserving existing columns and historical data.
+   */
+  trackUserAuditColumns: z.boolean().default(false),
+  /**
+   * Global default nullability for CodeGen-managed system user-audit columns
+   * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`).
+   * - `true` (default): columns are nullable (`NULL`); writes without `mj.user_id` safely store `NULL`.
+   * - `false`: columns are `NOT NULL`; writes without `mj.user_id` are hard-rejected by the DB.
+   *   NOTE: Global `userAuditColumnsNullable: false` is ignored for `mjCoreSchema` (e.g. `__mj`)
+   *   so CodeGen's own raw metadata writes and MJ release migrations are never broken; individual
+   *   entities (including core entities if desired) can still opt into `NOT NULL` per-entity via
+   *   `Entity.Configuration.UserAuditColumnsNullable: false`. On populated tables, adopt `NOT NULL`
+   *   in two steps: enable nullable, backfill existing rows with valid `User.ID`s, then set `false`.
+   */
+  userAuditColumnsNullable: z.boolean().default(true),
   excludeTables: excludeTableEntrySchema.array().default([
     { schema: '%', table: 'sys%' },
-    { schema: '%', table: 'flyway_schema_history' }
+    { schema: '%', table: 'flyway_schema_history' },
+    { schema: '%', table: 'UserEffectivePrincipal' }
   ]),
   /**
    * File-emit behaviour for entity subclasses and GraphQL resolvers.
    * Schema is the incremental unit — see `guides/CODEGEN_LARGE_SCHEMA_GUIDE.md`.
    */
   fileEmit: fileEmitSchema,
+  /**
+   * Database-level Row-Level Security enforcement classification and rollout settings.
+   * Ships switched off (`mode: 'off'`) by default.
+   */
+  rlsEnforcement: rlsEnforcementConfigSchema,
   /**
    * Route (or skip) generated artifacts for matching schemas to a directory
    * other than the default `output.*` entry. First match wins.
@@ -1074,6 +1132,8 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   graphqlPort: 4000,
   verboseOutput: false,
   metadataDirectory: './metadata',
+  trackUserAuditColumns: false,
+  userAuditColumnsNullable: true,
 
   settings: [
     { name: 'mj_core_schema', value: '__mj' },
@@ -1138,7 +1198,8 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   excludeSchemas: ['sys', 'staging', '__mj'],
   excludeTables: [
     { schema: '%', table: 'sys%' },
-    { schema: '%', table: 'flyway_schema_history' }
+    { schema: '%', table: 'flyway_schema_history' },
+    { schema: '%', table: 'UserEffectivePrincipal' }
   ],
   customSQLScripts: [],
   dbSchemaJSONOutput: {
@@ -1201,7 +1262,7 @@ const mergedConfig = configSearchResult?.config
   : DEFAULT_CODEGEN_CONFIG;
 
 /** Parse and validate the merged configuration */
-const configParsing = configInfoSchema.safeParse(mergedConfig);
+const configParsing = ConfigInfoSchema.safeParse(mergedConfig);
 // Don't log errors at module load - commands that need config will validate explicitly
 // if (!configParsing.success) {
 //   LogError('Error parsing config file', null, JSON.stringify(configParsing.error.issues, null, 2));
@@ -1239,7 +1300,7 @@ export function InitializeConfig(cwd: string): ConfigInfo {
     ? mergeConfigs(DEFAULT_CODEGEN_CONFIG, userConfigResult.config)
     : DEFAULT_CODEGEN_CONFIG;
 
-  const maybeConfig = configInfoSchema.safeParse(mergedConfig);
+  const maybeConfig = ConfigInfoSchema.safeParse(mergedConfig);
   if (!maybeConfig.success) {
     // Surface schema-validation failures so misconfiguration doesn't silently
     // fall through to an empty configInfo (which then crashes downstream with

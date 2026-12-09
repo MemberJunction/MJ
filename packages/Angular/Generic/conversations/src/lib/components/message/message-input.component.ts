@@ -1,8 +1,8 @@
-import { Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy, OnChanges, SimpleChanges, AfterViewInit } from '@angular/core';
+import { Component, Input, Output, EventEmitter, ViewChild, OnInit, OnDestroy, OnChanges, SimpleChanges, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
 import { ConnectedPosition } from '@angular/cdk/overlay';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfo, Metadata, LogStatusEx } from '@memberjunction/core';
-import { MJConversationDetailEntity, ConversationEngine, UserInfoEngine } from '@memberjunction/core-entities';
+import { MJConversationEntity, MJConversationDetailEntity, ConversationEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, AppContextSnapshot } from "@memberjunction/ai-core-plus";
 import { DialogService } from '../../services/dialog.service';
 import { ToastService } from '../../services/toast.service';
@@ -130,7 +130,37 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   @Input() StatusText: string | null = null;
   /** Elapsed time after the status text, kept out of the live region and dropped on narrow screens. */
   @Input() StatusElapsed: string | null = null;
-  @Input() Placeholder: string = 'Type a message... (Ctrl+Enter to send)';
+  private static readonly defaultPlaceholder = 'Type a message... (Ctrl+Enter to send)';
+  private _placeholder: string = MessageInputComponent.defaultPlaceholder;
+  private hasCustomPlaceholder: boolean = false;
+
+  @Input()
+  set Placeholder(value: string) {
+    const normalized = value ?? '';
+    this._placeholder = normalized;
+    this.hasCustomPlaceholder =
+      normalized.trim().length > 0 &&
+      normalized !== MessageInputComponent.defaultPlaceholder;
+  }
+  get Placeholder(): string {
+    return this._placeholder;
+  }
+
+  /**
+   * Placeholder rendered by `<mj-ai-composer>`: respects any explicit custom
+   * `Placeholder` input, and otherwise defaults cleanly to `Message <AgentName>…`
+   * when a target agent is known.
+   */
+  public get EffectivePlaceholder(): string {
+    if (this.hasCustomPlaceholder) {
+      return this._placeholder;
+    }
+    const agentName = this.CurrentRouteAgent?.Name?.trim();
+    if (agentName) {
+      return `Message ${agentName}…`;
+    }
+    return this._placeholder || MessageInputComponent.defaultPlaceholder;
+  }
 
   /** @deprecated Use {@link Placeholder}. */
   @Input() set placeholder(value: string) {
@@ -390,23 +420,65 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * The `MJ: AI Agent Configurations.ID` selected via the chat header's
-   * mode picker (Draft / Standard / High). Applied to **non-mention**
-   * routes — when the user types without `@mention`, this preset rides
-   * along on the next `invokeSubAgent` call so the server resolves the
-   * agent's Fast / Standard / High Power AI configuration accordingly.
+   * The `MJ: AI Agent Configurations.ID` selected via the composer's
+   * mode picker (Draft / Standard / High). Applied to non-mention
+   * routes AND to `@mention` turns that do not carry an explicit
+   * per-chip preset, provided the selected preset belongs to the
+   * target agent.
    *
-   * Mentioned-route turns still use the preset embedded in the mention
-   * (e.g. `@Form Builder /high`) because that's a per-message intent
-   * the user just expressed. Continuity-route turns (last responder
-   * agent) also honor this input as the fallback when the prior
-   * message itself doesn't carry an explicit configuration preset.
+   * Mentioned-route turns still prioritize a preset embedded directly
+   * in the mention chip (e.g. `@Form Builder /high`) because that is
+   * an explicit per-message intent. Continuity-route turns also honor
+   * this input when the preset belongs to the continued agent.
    *
    * Picker writes are forward-only: changing the mode does NOT re-route
    * messages already in flight or already in history. Affects "what
    * happens next."
    */
   @Input() AgentConfigurationPresetId: string | null = null;
+
+  /** Active conversation entity (bound for the composer-docked agent picker). */
+  @Input() Conversation: MJConversationEntity | null = null;
+
+  /** Whether to render the per-conversation agent picker in the composer bottom-left toolbar. */
+  @Input() ShowAgentPicker: boolean = false;
+
+  /** Whether to render the per-agent mode/preset picker in the composer bottom-left toolbar. */
+  @Input() ShowAgentModePicker: boolean = false;
+
+  /** Optional host-provided agent ID for the composer-docked mode picker (used when no explicit `@Agent` draft mention overrides it). */
+  @Input() ModePickerTargetAgentId: string | null = null;
+
+  /** Emitted when the user picks a new mode/configuration preset from the composer-docked mode picker. */
+  @Output() AgentModePresetChanged = new EventEmitter<string | null>();
+
+  /** Emitted after the composer-docked agent picker saves a new default agent on the conversation. */
+  @Output() ConversationAgentChanged = new EventEmitter<string | null>();
+
+  /** True when the composer bottom-left agent picker should render. */
+  public get ShowComposerAgentPicker(): boolean {
+    return Boolean(this.ShowAgentPicker && this.Conversation);
+  }
+
+  /**
+   * Agent ID targeted by the composer-docked mode picker.
+   * Priority:
+   * 1. Explicit `@Agent` mention chip in the current composer draft,
+   * 2. Host-provided {@link ModePickerTargetAgentId} (active conversation owner / pinned default / default agent),
+   * 3. Composer's {@link PickerTargetAgentId} continuity/default fallback,
+   * 4. `null`.
+   */
+  public get EffectiveModePickerTargetAgentId(): string | null {
+    return this.getActiveMentionedAgentId()
+      ?? this.ModePickerTargetAgentId
+      ?? this.PickerTargetAgentId
+      ?? null;
+  }
+
+  /** True when the composer bottom-left mode picker should render. */
+  public get ShowComposerModePicker(): boolean {
+    return Boolean(this.ShowAgentModePicker && this.EffectiveModePickerTargetAgentId && !this.ReadOnly);
+  }
 
   /** @deprecated Use {@link AgentConfigurationPresetId}. */
   @Input() set agentConfigurationPresetId(value: string | null) {
@@ -838,6 +910,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   public set MessageText(value: string) {
     this._messageText = value;
     this.mentionedAgentId = undefined;
+    this.cdr?.markForCheck();
   }
 
   /** @deprecated Use {@link MessageText}. */
@@ -912,6 +985,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   public OnComposerValueChanged(value: string): void {
     this.MessageText = value;
     this.DraftStateChanged.emit(this.GetSerializedDraft());
+    this.cdr?.markForCheck();
   }
 
   /** Current composer content in the lossless serialized form ('' when empty). */
@@ -953,6 +1027,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         const inserted = this.InputBox.InsertMention(suggestion, focus);
         LogStatusEx({ message: `[Omnibar→Chat] InsertAgentMention('${agentName}'): resolved to pill (id=${suggestion.id}) — insert ${inserted ? 'OK' : 'FAILED (editor view not ready)'}`, verboseOnly: true });
         if (inserted) {
+          this.mentionedAgentId = suggestion.id;
+          this.cdr?.markForCheck();
           if (focus) {
             this.scheduleFocusReassert(agentName);
           }
@@ -1083,6 +1159,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   private engine = ConversationEngine.Instance;
   // Shared AI mention/suggestion engine (BaseSingleton — same instance the composer plugins use)
   private mentionAutocomplete = MentionAutocompleteService.Instance;
+  private readonly cdr = inject(ChangeDetectorRef, { optional: true });
 
   constructor(
     private dialogService: DialogService,
@@ -1280,17 +1357,29 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
+   * Returns the agent ID of the first explicit `@Agent` mention chip in the composer draft,
+   * or `null` if none is present. Lazily recomputes from `InputBox.getMentionChipsData()`
+   * whenever {@link mentionedAgentId} has been invalidated (`undefined`).
+   */
+  private getActiveMentionedAgentId(): string | null {
+    if (this.mentionedAgentId === undefined) {
+      if (!this.InputBox) {
+        return null;
+      }
+      const chips = this.InputBox.getMentionChipsData() || [];
+      this.mentionedAgentId = chips.find(chip => chip.type === 'agent')?.id ?? null;
+    }
+    return this.mentionedAgentId;
+  }
+
+  /**
    * The agent the '/' skill picker should narrow to. Mirrors routing's priority: an explicit
    * `@agent` chip already in the draft wins (routeMessage's Priority 1), else the agent the message
    * would otherwise go to ({@link resolveCurrentAgentId}). Bound to `mj-ai-composer`'s
    * `TargetAgentId`; null = unknown, no narrowing.
    */
   public get PickerTargetAgentId(): string | null {
-    if (this.mentionedAgentId === undefined) {
-      const chips = this.InputBox?.getMentionChipsData() || [];
-      this.mentionedAgentId = chips.find(chip => chip.type === 'agent')?.id ?? null;
-    }
-    return this.mentionedAgentId ?? this.ResolveCurrentAgentId();
+    return this.getActiveMentionedAgentId() ?? this.ResolveCurrentAgentId();
   }
 
   /** @deprecated Use {@link PickerTargetAgentId}. */
@@ -1300,6 +1389,39 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
   private _cachedRouteAgentKey?: string;
   private _cachedRouteAgent: { ID: string; Name: string; IsConversationManager: boolean } | null = null;
+  private _inThreadAgentIdsKey = '';
+  private _inThreadAgentIds: string[] = [];
+
+  /**
+   * Distinct agent IDs participating in the current conversation thread (conversation's pinned
+   * `DefaultAgentID` plus any message `AgentID`s), memoized for Smart `@Mention` ranking.
+   */
+  public get InThreadAgentIDs(): readonly string[] {
+    const history = this.ConversationHistory ?? [];
+    const lastId = history.length > 0 ? (history[history.length - 1]?.ID ?? '') : '';
+    const key = `${history.length}|${lastId}|${this.ConversationDefaultAgentId ?? ''}`;
+    if (key === this._inThreadAgentIdsKey) {
+      return this._inThreadAgentIds;
+    }
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    if (this.ConversationDefaultAgentId) {
+      seen.add(this.ConversationDefaultAgentId.toLowerCase());
+      ids.push(this.ConversationDefaultAgentId);
+    }
+    for (const msg of history) {
+      if (msg.AgentID) {
+        const lower = msg.AgentID.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          ids.push(msg.AgentID);
+        }
+      }
+    }
+    this._inThreadAgentIdsKey = key;
+    this._inThreadAgentIds = ids;
+    return ids;
+  }
 
   /**
    * Agent that will receive the next turn based on an explicit `@agent` draft chip
@@ -1308,16 +1430,13 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * scan `ConversationHistory` on every change-detection cycle.
    */
   public get CurrentRouteAgent(): { ID: string; Name: string; IsConversationManager: boolean } | null {
-    if (this.mentionedAgentId === undefined) {
-      const chips = this.InputBox?.getMentionChipsData() || [];
-      this.mentionedAgentId = chips.find(chip => chip.type === 'agent')?.id ?? null;
-    }
+    const activeMentionedAgentId = this.getActiveMentionedAgentId();
     const history = this.ConversationHistory ?? [];
     const lastRow = history.length > 0 ? history[history.length - 1] : null;
     const manager = this.ConverationManagerAgent;
     const floorMs = this.AgentHistoryFrom ? new Date(this.AgentHistoryFrom).getTime() : '';
     const allowedKey = this.AllowedAgentIDs ? this.AllowedAgentIDs.join(',') : '';
-    const cacheKey = `${history.length}|${lastRow?.ID ?? ''}|${lastRow?.AgentID ?? ''}|${this.mentionedAgentId ?? ''}|${this.ConversationDefaultAgentId ?? ''}|${this.DefaultAgentId ?? ''}|${manager?.ID ?? ''}|${floorMs}|${allowedKey}`;
+    const cacheKey = `${history.length}|${lastRow?.ID ?? ''}|${lastRow?.AgentID ?? ''}|${activeMentionedAgentId ?? ''}|${this.ConversationDefaultAgentId ?? ''}|${this.DefaultAgentId ?? ''}|${manager?.ID ?? ''}|${floorMs}|${allowedKey}`;
     if (this._cachedRouteAgentKey === cacheKey) {
       return this._cachedRouteAgent ?? null;
     }
@@ -1326,10 +1445,10 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     let resolved: { ID: string; Name: string; IsConversationManager: boolean } | null = null;
     if (!targetId) {
       if (manager?.ID) {
-        resolved = { ID: manager.ID, Name: manager.Name || 'Sage', IsConversationManager: true };
+        resolved = { ID: manager.ID, Name: manager.Name || 'Assistant', IsConversationManager: true };
       }
     } else if (manager?.ID && UUIDsEqual(targetId, manager.ID)) {
-      resolved = { ID: manager.ID, Name: manager.Name || 'Sage', IsConversationManager: true };
+      resolved = { ID: manager.ID, Name: manager.Name || 'Assistant', IsConversationManager: true };
     } else {
       const found = AIEngineBase.Instance.ReadableAgents?.find(a => UUIDsEqual(a.ID, targetId));
       if (found) {
@@ -1355,7 +1474,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   public get CurrentRouteAgentName(): string {
-    return this.CurrentRouteAgent?.Name || this.ConverationManagerAgent?.Name || 'Sage';
+    return this.CurrentRouteAgent?.Name || this.ConverationManagerAgent?.Name || 'Assistant';
   }
 
   public get CurrentRouteAccentVar(): string {
@@ -1364,7 +1483,34 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
   public get ShowReturnToSage(): boolean {
     const route = this.CurrentRouteAgent;
-    return Boolean(!this.EmptyStateMode && route && !route.IsConversationManager && this.ConverationManagerAgent);
+    if (this.EmptyStateMode || !route || route.IsConversationManager || !this.ConverationManagerAgent) {
+      return false;
+    }
+    const pinnedDefaultId = this.ConversationDefaultAgentId ?? this.DefaultAgentId;
+    if (pinnedDefaultId && UUIDsEqual(route.ID, pinnedDefaultId)) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * True when the `• Replying to <Agent>` strip above the composer should render.
+   * Hidden whenever the active route matches the conversation's default/primary agent
+   * (avoiding redundant identity chrome); shown only when routing diverges via a
+   * mid-thread handoff, explicit `@mention` override, or active `ShowReturnToSage`.
+   */
+  public get ShowComposerRouteBanner(): boolean {
+    if (this.EmptyStateMode || !this.CurrentRouteAgent) {
+      return false;
+    }
+    const baselineDefaultId =
+      this.ConversationDefaultAgentId ??
+      this.DefaultAgentId ??
+      this.ConverationManagerAgent?.ID ??
+      null;
+    const divergesFromDefault =
+      baselineDefaultId != null && !UUIDsEqual(this.CurrentRouteAgent.ID, baselineDefaultId);
+    return divergesFromDefault || this.ShowReturnToSage;
   }
 
   /**
@@ -1376,7 +1522,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if (!manager) {
       return false;
     }
-    const name = manager.Name || 'Sage';
+    const name = manager.Name || 'Assistant';
     if (this.InputBox) {
       const inserted = this.InputBox.InsertMention(
         {
@@ -1391,6 +1537,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       );
       if (inserted) {
         this.mentionedAgentId = manager.ID;
+        this.cdr?.markForCheck();
         return true;
       }
     }
@@ -1398,6 +1545,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     const existing = this.MessageText ?? '';
     this.SetDraft(`${prefix}${existing}`, true);
     this.mentionedAgentId = manager.ID;
+    this.cdr?.markForCheck();
     return true;
   }
 
@@ -1455,7 +1603,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         return match.Name;
       }
     }
-    return this.ConverationManagerAgent?.Name ?? 'Sage';
+    return this.ConverationManagerAgent?.Name ?? 'Assistant';
   }
 
   /** True while the "Start a voice call with…" agent picker popover is open. */
@@ -2747,7 +2895,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     }
     if (!mention.configurationId) {
       const chipData = this.InputBox?.getMentionChipsData() || [];
-      const agentChip = chipData.find(chip => chip.id === mention.id && chip.type === 'agent');
+      const agentChip = chipData.find(chip => chip.type === 'agent' && UUIDsEqual(chip.id, mention.id));
       if (agentChip?.presetId) {
         mention.configurationId = agentChip.presetId;
       }
@@ -2815,7 +2963,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       await this.executeAgentContinuation(
         messageDetail,
         manager.ID,
-        manager.Name || 'Sage',
+        manager.Name || 'Assistant',
         messageDetail.ConversationID,
         branchId,
         null, // Sage doesn't use payload continuity
@@ -2850,7 +2998,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       history,
       managerId,
       {
-        conversationManagerName: this.ConverationManagerAgent?.Name ?? 'Sage',
+        conversationManagerName: this.ConverationManagerAgent?.Name ?? null,
         isWithinFloor: msg => this.isWithinHistoryFloor(msg),
       }
     );
@@ -2985,8 +3133,10 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       ApplicationId: this.ApplicationId,
       AppContext: this.AppContext,
       AgentHistoryFrom: this.AgentHistoryFrom,
-      // A mention carries its own preset (or none); every other route follows the header picker.
-      ConfigurationPresetId: turn.Route === 'Mention' ? (mention?.configurationId ?? null) : this.AgentConfigurationPresetId,
+      // An explicit mention chip preset wins; otherwise apply the mode picker preset if it belongs to the mentioned agent.
+      ConfigurationPresetId: turn.Route === 'Mention'
+        ? this.resolveMentionConfigurationPresetId(mention, turn.AgentId)
+        : this.AgentConfigurationPresetId,
       RequestedSkillIDs: [...this._pendingRequestedSkillIDs],
       PlanMode: this.PlanModeEnabled,
       TargetArtifactVersionId: targetArtifactVersionId,
@@ -3202,23 +3352,23 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     const conversationId = userMessage.ConversationID;
 
     try {
-      // Sage's reply shows as a local placeholder until the server creates the row and names it.
+      const managerName = this.ConverationManagerAgent?.Name || 'Assistant';
+      // The manager's reply shows as a local placeholder until the server creates the row and names it.
       conversationManagerMessage = await this.createReplyPlaceholder(conversationId, branchId, userMessage.ID, this.ConverationManagerAgent?.ID ?? null);
 
-      // Use Sage to evaluate and route
-      // Stage 1: Sage evaluates the message
+      // Use conversation manager to evaluate and route
       const result = await this.agentService.ProcessMessage(
         conversationId,
         userMessage,
         this.ConversationHistory,
         this.adoptReplyRow(conversationManagerMessage, {
-          agentName: 'Sage',
+          agentName: managerName,
           status: 'Evaluating message...',
           relatedMessageId: userMessage.ID,
           conversationId,
           conversationName: this.ConversationName
         }),
-        this.createProgressCallback(conversationManagerMessage, 'Sage'),
+        this.createProgressCallback(conversationManagerMessage, managerName),
         this.AppContext,
         this.PlanModeEnabled, // per-request Plan Mode toggle
         this._pendingRequestedSkillIDs, // user-requested skills (/skill mentions)
@@ -3238,16 +3388,16 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         await this.applyAgentFailureToDetail(
           conversationManagerMessage,
           userMessage,
-          this.ConverationManagerAgent?.Name || 'Sage',
+          managerName,
           result,
           'failed',
         );
-        console.warn('⚠️ Sage failed:', agentFailureMessage(result, 'Agent evaluation failed'));
+        console.warn(`⚠️ ${managerName} failed:`, agentFailureMessage(result, 'Agent evaluation failed'));
         return;
       }
 
-      // The server wrote Sage's reply; show it as the server left it before routing on.
-      await this.settleReply(conversationManagerMessage, '❌ Sage could not start.');
+      // The server wrote the manager's reply; show it as the server left it before routing on.
+      await this.settleReply(conversationManagerMessage, `❌ ${managerName} could not start.`);
       await this.routeConversationManagerResult(userMessage, result, conversationId, branchId, conversationManagerMessage);
     } catch (error) {
       console.error('❌ Error processing message through agents:', error);
@@ -3545,6 +3695,9 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         ? await this.loadPreviousPayloadForAgent(agent.ID, branchId)
         : { payload: null, artifactInfo: null };
 
+      // Resolve preset: explicit chip preset wins, else mode picker preset if it belongs to the mentioned agent.
+      const configurationPresetId = this.resolveMentionConfigurationPresetId(agentMention, agent?.ID ?? agentMention.id) ?? undefined;
+
       // Invoke the agent directly
       const result = await this.agentService.invokeSubAgent(
         agentName,
@@ -3557,7 +3710,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         this.createProgressCallback(agentResponseMessage, agentName),
         artifactInfo?.artifactId,
         artifactInfo?.versionId,
-        agentMention.configurationId, // Pass configuration preset ID
+        configurationPresetId, // Pass configuration preset ID
         this.AppContext, // Embedder-supplied app/form context
         this.PlanModeEnabled, // per-request Plan Mode toggle
         this._pendingRequestedSkillIDs, // user-requested skills (/skill mentions)
@@ -3627,7 +3780,22 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * Returns `this.AgentConfigurationPresetId` only when it belongs to `agentId` (`preset.AgentID === agentId`).
+   * Resolves the configuration preset ID for a `@Mention` turn:
+   * 1. Explicit inline preset carried on the mention/chip (`mention.configurationId`) always wins;
+   * 2. Otherwise falls back to the composer mode picker's `AgentConfigurationPresetId` when it
+   *    belongs to `agentId` (or its `BaseAgentID` inheritance chain);
+   * 3. Otherwise `null` so the server uses the mentioned agent's default configuration.
+   */
+  private resolveMentionConfigurationPresetId(mention: Mention | null, agentId: string): string | null {
+    if (mention?.configurationId) {
+      return mention.configurationId;
+    }
+    return this.headerPresetForAgent(agentId) ?? null;
+  }
+
+  /**
+   * Returns `this.AgentConfigurationPresetId` only when it belongs to `agentId`
+   * (directly or via its `BaseAgentID` inheritance chain).
    */
   private headerPresetForAgent(agentId: string): string | undefined {
     const candidateId = this.AgentConfigurationPresetId;
@@ -3635,8 +3803,10 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       return undefined;
     }
     const allForAgent = AIEngineBase.Instance.GetAgentConfigurationPresets(agentId, false);
+    const chain = AIEngineBase.Instance.GetAgentInheritanceChain?.(agentId) ?? [];
+    const validOwnerIds = new UUIDSet(chain.length > 0 ? chain.map(a => a.ID) : [agentId]);
     const matched = (allForAgent ?? []).find(
-      p => UUIDsEqual(p.ID, candidateId) && (!p.AgentID || UUIDsEqual(p.AgentID, agentId))
+      p => UUIDsEqual(p.ID, candidateId) && (!p.AgentID || validOwnerIds.Has(p.AgentID))
     );
     return matched?.ID ?? undefined;
   }

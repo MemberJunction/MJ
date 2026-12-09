@@ -80,6 +80,14 @@ graph TD
 
 ### Communication Dashboard
 - Monitor, logs, providers, runs, and template management for entity communications
+- **Compliance & Admin** (`CommunicationComplianceAdminResource`, `CommunicationsAdminDashboardComponent`): administration for [Communications V2](../../../../guides/COMMUNICATIONS_V2_GUIDE.md), in six tabs:
+  - **Gate Simulator**: run the compliance gate for a sender, recipient, preference and message class without sending
+  - **Senders & Permissions**: `MJ: Communication Senders` and who may send as each
+  - **Regimes & Jurisdictions**: enable or disable compliance regimes and review their rules and jurisdictions
+  - **Endpoints & Suppressions**: look up an address, see its status and suppressions, block it, or revoke a suppression
+  - **Policies & Principals**: suppression policies, and the entities registered as message recipients
+  - **Sending Domains & DNS**: register a domain with its provider, show the DNS records to publish, verify, revoke
+- Server-side actions use the `Communications.*` Remote Operations and require Owner privileges or the `Communications: Admin` authorization; the tabs read and edit the underlying entities under normal entity permissions.
 
 ### Testing Dashboard
 - Test execution, analytics, review, and explorer views for MJ's testing framework
@@ -126,11 +134,13 @@ Left-navigation tabs:
 - **Pipeline**: Real-time pipeline monitor — stage counts, KPI cards, live feed, and run controls with GraphQL progress subscription
 - **Sources**: CRUD for content sources, source-detail panel, schedule dialog, full classifier config (taxonomy mode, thresholds, budgets) inline, and a dry-run disposition preview
 - **Content Types**: Content type definitions with default embedding model / vector index
-- **Tag Library**: Browse the tag taxonomy with weight visualization and word cloud
-- **Taxonomy**: Tag governance — tree, duplicates, orphans, treemap, audit, plus per-tag **Governance / Synonyms / Scope** editors
-- **Suggestions Inbox**: Human-in-the-loop review queue for ambiguous classifications (approve / merge / reject)
-- **Tag Health**: Automated taxonomy-quality signals (merge candidates, low-usage, wide-node) with triage actions
 - **Run History**: Historical process-run logs with per-source detail
+
+Tag curation lives on the separate **Tags** surface (driver class `Tags`, `src/AI/components/tags/tags-resource.component.ts`), not in Classify:
+- **Overview**: The unique tags across all content sources
+- **Taxonomy**: Tag governance — tree, duplicates, orphans, treemap, audit, plus per-tag **Governance / Synonyms / Scope** editors
+- **Suggestions**: Human-in-the-loop review queue for ambiguous classifications (create as new / merge / reject, with bulk approve / reject)
+- **Health**: Summary cards for the last health run's signals (merge candidates, low usage, wide nodes); each opens Suggestions filtered to that reason
 
 Architecture: the former 5,147-line monolith was decomposed into 6 tab components (`tabs/`) + 4 dialog components (`dialogs/`) + a shared pure layer (`shared/`: types, formatters, dry-run disposition logic). Cacheable metadata is read from existing engines (`KnowledgeHubMetadataEngine`, `TagEngineBase`, `AIEngineBase`); high-volume rows use `RunView` (never cached).
 
@@ -184,7 +194,7 @@ Agent context and client tools (open page / search / refresh only — no mutatio
 - **Version History**: Labels, diffs, restore, and graph visualization
 - **Query Browser / Dashboard Browser**: Browse and manage queries and dashboards
 - **Lists**: List management with categories, operations, and Venn diagrams
-- **Home**: Default landing dashboard
+- **Home**: Default landing dashboard (`HomeDashboardComponent`) supporting both the classic overview and the unified **Layered Card Grid** experience via `@memberjunction/ng-dashboard-viewer` (`src/Home/home-layered-layout.ts`), Gate G11 validation with compiled Angular default parts (`HomeQuickAccessWidgetComponent`, `HomePinnedShortcutsWidgetComponent`, `HomeNotificationsSummaryWidgetComponent`), the Unified Part Gallery (`All`, `Data & Views`, App pills, `Custom`), unified Part Configuration (`<mj-dashboard-part-dialog>`) & Properties/Event Wires (`<mj-dashboard-properties-dialog>`), and `MJ: Dashboard User States` persistence with named versions & auto-snapshots. See [`src/Home/README.md`](src/Home/README.md).
 
 ## Installation
 
@@ -202,6 +212,7 @@ npm install @memberjunction/ng-dashboards
 | `@memberjunction/ng-dashboard-viewer` | Dashboard rendering |
 | `@memberjunction/ng-query-viewer` | Query execution and display |
 | `@memberjunction/ng-ui-components` | MJ UI components |
+| `@memberjunction/ui-primitives-core` | Standalone `@memberjunction/ui-primitives-core/angular` UI primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) |
 | `d3` | Data visualization |
 | `codemirror` | Code editing |
 
@@ -249,6 +260,39 @@ starts at the same baseline as the AI agent path.
 the server actions used by the cockpit's version-rail rows.
 
 See [/plans/interactive-forms/phase-2-runtime-loop.md](../../../../plans/interactive-forms/phase-2-runtime-loop.md) for the full architecture.
+
+## Unified Dashboard Editor, Core Home Card Grid & Part Gallery
+
+`DashboardEditorComponent` (`src/DashboardEditor/`) and `HomeDashboardComponent` (`src/Home/`) share MemberJunction's **1-Platform / 2-Canvas** dashboard experience across both **Card Grid** (Bento/Home/executive) and **Golden Layout** (tabbed/split power-user) canvases:
+
+- **One Unified Part Gallery (`src/shared/part-gallery-helpers.ts`)**: Clicking **`+ Add part`** on **either** Card Grid or Golden Layout opens the same App-categorized Part Gallery modal powered by `MJ: Components` (`DiscoverPluggableWidgets`) plus built-in Data & Views parts. Dynamic pills order cleanly as **`All` · `Data & Views` (`Entity View`, `Saved Query`, `AI Artifact`, `Web Page`) · App pills (`Home`, `Orders`, `Accounting`, ...) · `Custom`**, with the `Compiled | Runtime` type filter collapsed behind the `fa-sliders` Advanced toggle.
+  - Picking a **`Data & Views`** item smoothly routes into `<mj-dashboard-part-dialog Mode="add" [InitialPartTypeName]>` pre-selected to that part type, then adds the configured part to whichever canvas is active.
+  - Picking an **App / Custom** part adds it directly to the active canvas (automatically opening `<mj-dashboard-part-dialog>` if the part declares required properties without defaults).
+- **One Unified Part Configuration & Properties/Event Wires**: Both Card Grid (via the card customize bar's `fa-sliders` button and the Customize header/floating bar `Properties` button) and Golden Layout open the exact same `<mj-dashboard-part-dialog>` (with `PartInputsEditor`) and `<mj-dashboard-properties-dialog>`, updating live without page reload.
+- **3-Tier Layering & `MJ: Dashboard User States` Persistence (`dashboard-user-state-storage.ts`, `dashboard-layer-state.ts`)**: Card Grid dashboards resolve **Org Default → Highest-Priority Role → Personal Overlay** (`MJ: Dashboard User States`, never `localStorage`), storing per-user layout overrides, personal part config overrides, personal properties/wires, named versions, automatic pre-reset snapshots, and last-render thumbnails.
+- **Core Home Card Grid & Compiled Default Parts (`src/Home/`)**: Composes `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) with `HomePinnedShortcutsWidgetComponent`, `HomeQuickAccessWidgetComponent`, and `HomeNotificationsSummaryWidgetComponent` (registered in `MJ: Components` under `metadata/applications/.home-application.json`). See [Home README](src/Home/README.md).
+
+## Core Ops Primitives Adoption & Pluggable Widgets
+
+The seven Core Ops feature areas in `@memberjunction/ng-dashboards` compose standalone `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) with semantic `--mj-*` design tokens and publish three standalone compiled `BaseDashboardPart` widgets without modifying `public-api.ts` (re-exported via their respective feature modules):
+
+| Feature Area | Primitives Adopted | Compiled `BaseDashboardPart` Widget | Supported Surfaces |
+|---|---|---|---|
+| **Actions** ([README](src/Actions/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-row>`, `<mj-badge>` | `ActionsSummaryWidgetComponent` (`ACTIONS_SUMMARY_WIDGET_CLASS = 'ActionsSummaryWidget'`) | `home`, `dashboard`, `desktop-widget` |
+| **Data Explorer** ([README](src/DataExplorer/README.md)) | `<mj-surface>`, `<mj-card>`, `<mj-row>`, `<mj-badge>` | `DataExplorerEntitiesWidgetComponent` (`DATA_EXPLORER_ENTITIES_WIDGET_CLASS = 'DataExplorerEntitiesWidget'`) | `home`, `dashboard` |
+| **Scheduling** ([README](src/Scheduling/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-row>`, `<mj-badge>` | `SchedulingHealthWidgetComponent` (`SCHEDULING_HEALTH_WIDGET_CLASS = 'SchedulingHealthWidget'`) | `home`, `dashboard`, `tray` |
+| **Work Queue** ([README](src/WorkQueue/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-badge>` | — | Explorer app |
+| **Testing** ([README](src/Testing/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-badge>` | — | Explorer app |
+| **API Keys** ([README](src/APIKeys/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-badge>` | — | Explorer app |
+| **Credentials** ([README](src/Credentials/README.md)) | `<mj-surface>`, `<mj-stat-tile>`, `<mj-badge>` | — | Explorer app |
+
+Every widget exposes `static readonly WidgetDiscoveryMetadata` via `BuildWidgetDiscoveryFromCompiledClass(...)`, queries projected records with `RunView.FromMetadataProvider(...)` (`ResultType: 'simple'`), and includes tree-shake retention helpers (`LoadActionsSummaryWidget`, `LoadDataExplorerEntitiesWidget`, `LoadSchedulingHealthWidget`) exported by their feature modules.
+
+## AI, Admin, Diagnostics, Component Studio & Knowledge Hub Primitives (Wave S5 Slice 3)
+
+- **`AIAgentActivityWidgetComponent`** (`src/AI/components/widgets/`): standalone `BaseDashboardPart` (`SupportedSurfaces: ['home', 'dashboard', 'companion']`) exported and retained via `src/ai-dashboards.module.ts`, composing `<mj-surface>`, `<mj-stat-tile>`, `<mj-card>`, `<mj-metric>`, `<mj-badge>`, `<mj-row>`, and `<mj-icon>`.
+- **`SystemHealthWidgetComponent`** (`src/SystemDiagnostics/`): standalone `BaseDashboardPart` (`SupportedSurfaces: ['home', 'dashboard', 'tray']`) exported and retained via `src/core-dashboards.module.ts`, combining `BaseEngineRegistry`, `LocalCacheManager`, `TelemetryManager`, and `MJ: Error Logs` signals.
+- **Upgraded Dashboards**: `AI/` (Overview Hub, Analytics cards/KPIs, Models, Prompts, Agents), `Admin/` (`admin-container.component.html`), `SystemDiagnostics/`, `HealthObservatory/`, `ComponentStudio/` (`component-studio-dashboard`, `component-browser`), and `KnowledgeHub/` (`analytics`, `config`, `feature-pipelines`) compose `@memberjunction/ui-primitives-core/angular` elements with semantic `--mj-*` tokens. See [`src/AI/README.md`](src/AI/README.md) and [`src/SystemDiagnostics/README.md`](src/SystemDiagnostics/README.md).
 
 ## Build
 

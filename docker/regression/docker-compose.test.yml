@@ -54,7 +54,9 @@ services:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${TEST_SA_PASSWORD:-TestPassword123!}"
     ports:
-      - "11433:1433"
+      # Bind to loopback only — this is an SA-enabled test SQL Server, not something
+      # to expose on every interface of the host machine.
+      - "127.0.0.1:11433:1433"
     healthcheck:
       test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -Q "SELECT 1" -C -No
       interval: 10s
@@ -137,6 +139,9 @@ services:
         condition: service_completed_successfully
     environment:
       <<: *db-env
+      # Non-exempt runtime login provisioned by db-setup (NOT sa / db_owner / mj_rls_bypass)
+      # so native DB RLS enforcement (rlsEnforcement.mode = 'sensitive') is active in MJAPI.
+      DB_USERNAME: mj_api_svc
       AUTH0_DOMAIN: "${AUTH0_DOMAIN:-}"
       AUTH0_CLIENT_ID: "${AUTH0_CLIENTID:-${AUTH0_CLIENT_ID:-}}"
       AUTH0_CLIENT_SECRET: "${AUTH0_CLIENT_SECRET:-}"
@@ -195,6 +200,11 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       <<: *db-env
+      # Exempt CLI login provisioned by db-setup (db_owner + mj_rls_bypass) so test-runner
+      # metadata sync pushes pass CheckCLILoginRLSExemption under default-on native DB RLS.
+      DB_USERNAME: mj_rls_codegen
+      CODEGEN_DB_USERNAME: mj_rls_codegen
+      CODEGEN_DB_PASSWORD: "${TEST_SA_PASSWORD:-TestPassword123!}"
       AUTH0_DOMAIN: "${AUTH0_DOMAIN:-}"
       AUTH0_CLIENT_ID: "${AUTH0_CLIENTID:-${AUTH0_CLIENT_ID:-}}"
       AUTH0_CLIENT_SECRET: "${AUTH0_CLIENT_SECRET:-}"

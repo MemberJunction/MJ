@@ -1,9 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
-// Mock @memberjunction/global so @RegisterClass is a no-op decorator.
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: unknown) => target,
-}));
+// Mock @memberjunction/global so @RegisterClass is a no-op decorator while keeping BaseSingleton intact.
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        RegisterClass: () => (target: unknown) => target,
+    };
+});
 
 // Mock @memberjunction/ai — provide BaseModel/BaseRealtimeModel base classes only. The realtime
 // type aliases (RealtimeSessionParams, etc.) are compile-time interfaces and need no runtime mock.
@@ -1951,6 +1955,25 @@ describe('OpenAIRealtimeSession — reconnect hand-over', () => {
 
         expect(driver.Connections[1].Closed).toBe(true);
         expect(driver.Connections[1].Unhandled).toEqual([]);
+    });
+
+    it('tries again at once when a new connection closes before session.created, instead of waiting for the setup limit', async () => {
+        void session.TriggerReconnect('connection-lost');
+        driver.Connections[1].FireSocketClose();
+        await vi.advanceTimersByTimeAsync(REALTIME_CONNECTION_SETUP_TIMEOUT_MS / 2);
+
+        expect(driver.Connections.length).toBeGreaterThan(2);
+        expect(driver.Connections[1].Closed).toBe(true);
+        expect(driver.Connections[1].Unhandled).toEqual([]);
+    });
+
+    it('a new connection that closes after session.created is not discarded a second time by the wait for it', async () => {
+        const reconnect = session.TriggerReconnect('connection-lost');
+        driver.Connections[1].Fire({ type: 'session.created' } as RealtimeServerEvent);
+        expect(await reconnect).toBe(true);
+        driver.Connections[1].FireSocketClose();
+
+        expect(driver.Connections[1].Closed).toBe(false);
     });
 
     it('closes the new connection of an attempt the session closed during, with an error guard on it', async () => {

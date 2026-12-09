@@ -221,23 +221,24 @@ export class SyncPushPlugin extends BaseCLIPlugin {
       const targetDir = flags.dir ? path.resolve(baseDir, flags.dir) : baseDir;
       const validationResult = await validator.validateDirectory(targetDir);
 
-      if (!validationResult.isValid || validationResult.warnings.length > 0) {
-        this.Host.FailStep('Validation reported issues');
+      if (!validationResult.isValid) {
+        this.Host.FailStep('Validation failed');
         if (isText) this.Host.Log('\n' + formatter.formatValidationResult(validationResult, this.Host.Verbose));
 
-        if (!validationResult.isValid) {
-          if (nonInteractive) {
-            return this.fail(startTime, formatter.formatValidationResultAsCLIErrors(validationResult, 'push'));
-          }
-          const shouldContinue = await confirm({
-            message: 'Validation failed with errors. Do you want to continue anyway?',
-            default: false,
-          });
-          if (!shouldContinue) {
-            // Clean cancel (exit 0) — matches the original interactive behavior.
-            return this.cancelled(startTime, 'Push cancelled due to validation errors.');
-          }
+        if (nonInteractive) {
+          return this.fail(startTime, formatter.formatValidationResultAsCLIErrors(validationResult, 'push'));
         }
+        const shouldContinue = await confirm({
+          message: 'Validation failed with errors. Do you want to continue anyway?',
+          default: false,
+        });
+        if (!shouldContinue) {
+          // Clean cancel (exit 0) — matches the original interactive behavior.
+          return this.cancelled(startTime, 'Push cancelled due to validation errors.');
+        }
+      } else if (validationResult.warnings.length > 0) {
+        this.Host.SucceedStep(`Validation passed (${validationResult.warnings.length} warning(s))`);
+        if (isText) this.Host.Log('\n' + formatter.formatValidationResult(validationResult, this.Host.Verbose));
       } else {
         this.Host.SucceedStep('Validation passed');
       }
@@ -466,6 +467,10 @@ export class SyncPullPlugin extends BaseCLIPlugin {
     'target-dir': Flags.string({ description: 'Specific target directory (overrides auto-discovery)' }),
     incremental: Flags.boolean({ description: 'Only pull records updated since last successful pull', default: false }),
     since: Flags.string({ description: 'Only pull records updated after this ISO 8601 timestamp' }),
+    'include-overrides': Flags.boolean({
+      description: 'Export effective overridden database values instead of root StoredCoreValue for fields managed by Metadata Overrides',
+      default: false,
+    }),
   };
 
   static Usage: PluginUsage = {
@@ -479,6 +484,7 @@ export class SyncPullPlugin extends BaseCLIPlugin {
       { name: '--filter', type: 'string', description: 'Extra SQL filter for which records to pull' },
       { name: '--merge-strategy', type: 'merge|overwrite|skip', description: 'How to reconcile existing files' },
       { name: '--dry-run', type: 'boolean', description: 'Report what would be pulled without writing' },
+      { name: '--include-overrides', type: 'boolean', description: 'Export effective DB values instead of root StoredCoreValue for fields managed by Metadata Overrides' },
       { name: '--format', type: 'text|json|md', description: 'Output format (json for machine-readable result)' },
     ],
     examples: ['mj sync pull --entity="MJ: AI Prompts"', 'mj sync pull --entity="Actions" --format=json'],
@@ -538,19 +544,20 @@ export class SyncPullPlugin extends BaseCLIPlugin {
         this.Host.StartStep('Validating target directory');
         const validator = new ValidationService({ verbose: this.Host.Verbose, ValidateChildFoldersOnly: true });
         const validationResult = await validator.validateDirectory(targetDir);
-        if (!validationResult.isValid || validationResult.warnings.length > 0) {
-          this.Host.FailStep('Validation reported issues');
+        if (!validationResult.isValid) {
+          this.Host.FailStep('Validation failed');
           if (isText) this.Host.Log('\n' + formatter.formatValidationResult(validationResult, this.Host.Verbose));
-          if (!validationResult.isValid) {
-            if (nonInteractive) {
-              return { success: false, command: 'sync:pull', durationSeconds: (Date.now() - startTime) / 1000, errors: formatter.formatValidationResultAsCLIErrors(validationResult, 'pull') };
-            }
-            const shouldContinue = await confirm({ message: 'Validation failed with errors. Continue anyway?', default: false });
-            if (!shouldContinue) {
-              if (isText) this.Host.Log('\n⚠️  Pull cancelled due to validation errors.', 'warn');
-              return { success: true, command: 'sync:pull', durationSeconds: (Date.now() - startTime) / 1000, warnings: ['Pull cancelled due to validation errors.'] };
-            }
+          if (nonInteractive) {
+            return { success: false, command: 'sync:pull', durationSeconds: (Date.now() - startTime) / 1000, errors: formatter.formatValidationResultAsCLIErrors(validationResult, 'pull') };
           }
+          const shouldContinue = await confirm({ message: 'Validation failed with errors. Continue anyway?', default: false });
+          if (!shouldContinue) {
+            if (isText) this.Host.Log('\n⚠️  Pull cancelled due to validation errors.', 'warn');
+            return { success: true, command: 'sync:pull', durationSeconds: (Date.now() - startTime) / 1000, warnings: ['Pull cancelled due to validation errors.'] };
+          }
+        } else if (validationResult.warnings.length > 0) {
+          this.Host.SucceedStep(`Validation passed (${validationResult.warnings.length} warning(s))`);
+          if (isText) this.Host.Log('\n' + formatter.formatValidationResult(validationResult, this.Host.Verbose));
         } else {
           this.Host.SucceedStep('Validation passed');
         }
@@ -576,6 +583,7 @@ export class SyncPullPlugin extends BaseCLIPlugin {
       if (flags['create-new'] !== undefined) pullOptions.createNewFileIfNotFound = flags['create-new'];
       if (flags.incremental) pullOptions.incremental = flags.incremental;
       if (flags.since !== undefined) pullOptions.since = flags.since;
+      if (flags['include-overrides']) pullOptions.includeOverrides = true;
       if (isMergeStrategy(flags['merge-strategy'])) pullOptions.MergeStrategy = flags['merge-strategy'];
       const preserveFields = splitListFlag(flags['preserve-fields']);
       if (preserveFields) pullOptions.PreserveFields = preserveFields;
