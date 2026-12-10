@@ -33685,7 +33685,7 @@
             "VendorID": "@lookup:MJ: AI Vendors.Name=Z.AI",
             "Priority": 1,
             "Status": "Active",
-            "DriverClass": "ZAILLM",
+            "DriverClass": "ZhipuLLM",
             "APIName": "glm-5.4",
             "MaxInputTokens": 1000000,
             "MaxOutputTokens": 128000,
