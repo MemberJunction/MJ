@@ -141,3 +141,44 @@ export class ViewTypeEngine extends BaseEngine<ViewTypeEngine> {
     );
   }
 }
+
+/**
+ * Angular host registry facade backed by {@link ViewTypeEngine} and `@memberjunction/viewing-core`'s
+ * {@link ViewTypeRegistryCore}. Resolves active `MJ: View Types` metadata rows against registered
+ * Angular descriptors without duplicating availability logic.
+ */
+export class AngularViewTypeHostRegistry {
+  constructor(private readonly engine: ViewTypeEngine = ViewTypeEngine.Instance) {}
+
+  /** Resolves all available descriptors for `entity` using {@link ViewTypeRegistryCore}. */
+  public GetAvailableViewTypes(entity: EntityInfo, provider?: IMetadataProvider): IViewTypeDescriptor[] {
+    return ViewTypeRegistryCore.ResolveAvailableRows(
+      this.engine.ViewTypes,
+      entity,
+      (driverClass) => this.engine.GetDescriptor(driverClass),
+      provider
+    ).map(row => row.Descriptor);
+  }
+
+  /** Resolves all available `(ViewType, Descriptor)` rows for `entity`. */
+  public GetAvailableViewTypeRows(
+    entity: EntityInfo,
+    provider?: IMetadataProvider
+  ): Array<{ ViewType: MJViewTypeEntity; Descriptor: IViewTypeDescriptor }> {
+    return ViewTypeRegistryCore.ResolveAvailableRows(
+      this.engine.ViewTypes,
+      entity,
+      (driverClass) => this.engine.GetDescriptor(driverClass),
+      provider
+    );
+  }
+
+  /** Preloads optional async availability metadata via {@link ViewTypeRegistryCore}. */
+  public async EnsureAvailabilityData(provider?: IMetadataProvider): Promise<void> {
+    await ViewTypeRegistryCore.PrepareAvailabilityData(
+      this.engine.ViewTypes,
+      (driverClass) => this.engine.GetDescriptor(driverClass),
+      provider
+    );
+  }
+}

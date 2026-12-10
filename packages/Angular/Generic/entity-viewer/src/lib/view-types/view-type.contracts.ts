@@ -172,6 +172,13 @@ export interface IViewRenderer<TConfig = unknown> {
    * the host falls back to the view's saved columns.
    */
   GetExportColumns?(): ExportColumn[];
+
+  /**
+   * Optional: narrows the wire payload (`RunViewParams.Fields`) to the minimum set of columns
+   * required by this renderer and its current configuration. Returning `null` requests all entity
+   * fields (for dynamic ad-hoc renderers that allow users to pivot/chart across arbitrary fields).
+   */
+  GetRequiredFields?(entity: EntityInfo, config: TConfig): string[] | null;
 }
 
 /**

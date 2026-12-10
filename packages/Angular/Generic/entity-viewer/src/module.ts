@@ -17,6 +17,9 @@ import { GridBulkActionBarComponent } from './lib/entity-data-grid/grid-bulk-act
 import { GridBulkEditDialogComponent } from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
+import { MjKanbanModule } from '@memberjunction/ng-kanban';
+import { MJBarChartComponent, MJAreaChartComponent, MJDonutChartComponent } from '@memberjunction/ng-charts';
+import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
 
 import { EntityCardsComponent } from './lib/entity-cards/entity-cards.component';
 import { EntityViewerComponent } from './lib/entity-viewer/entity-viewer.component';
@@ -46,6 +49,13 @@ import { TimelineViewRendererComponent } from './lib/view-types/renderers/timeli
 import { MapViewRendererComponent } from './lib/view-types/renderers/map-view-renderer.component';
 import { CalendarViewRendererComponent } from './lib/view-types/renderers/calendar-view-renderer.component';
 import { CalendarViewPropSheetComponent } from './lib/view-types/renderers/calendar-view-prop-sheet.component';
+import { KanbanViewRendererComponent } from './lib/view-types/renderers/kanban-view-renderer.component';
+import { KanbanViewPropSheetComponent } from './lib/view-types/renderers/kanban-view-prop-sheet.component';
+import { ChartViewRendererComponent } from './lib/view-types/renderers/chart-view-renderer.component';
+import { ChartViewPropSheetComponent } from './lib/view-types/renderers/chart-view-prop-sheet.component';
+import { PivotViewRendererComponent } from './lib/view-types/renderers/pivot-view-renderer.component';
+import { PivotViewPropSheetComponent } from './lib/view-types/renderers/pivot-view-prop-sheet.component';
+import { ViewSharingPanelComponent } from './lib/view-config-panel/view-sharing-panel/view-sharing-panel.component';
 import { LoadViewTypeDescriptors } from './lib/view-types';
 import { EntityActionUXHostComponent, LoadEntityActionUX } from '@memberjunction/ng-entity-action-ux';
 
@@ -108,7 +118,14 @@ LoadEntityActionUX();
     TimelineViewRendererComponent,
     MapViewRendererComponent,
     CalendarViewRendererComponent,
-    CalendarViewPropSheetComponent
+    CalendarViewPropSheetComponent,
+    KanbanViewRendererComponent,
+    KanbanViewPropSheetComponent,
+    ChartViewRendererComponent,
+    ChartViewPropSheetComponent,
+    PivotViewRendererComponent,
+    PivotViewPropSheetComponent,
+    ViewSharingPanelComponent
   ],
   imports: [
     CommonModule,
@@ -137,6 +154,11 @@ LoadEntityActionUX();
     MJViewToggleComponent,
     FilterBuilderModule,
     CodeEditorModule,
+    MjKanbanModule,
+    MJBarChartComponent,
+    MJAreaChartComponent,
+    MJDonutChartComponent,
+    ResourcePermissionsModule,
     EntityActionUXHostComponent
   ],
   exports: [
@@ -164,7 +186,8 @@ LoadEntityActionUX();
     FilterBuilderDialogComponent,
     FilterPillBarComponent,
     AiFilterBarComponent,
-    ViewTypeSwitcherComponent
+    ViewTypeSwitcherComponent,
+    ViewSharingPanelComponent
   ]
 })
 export class EntityViewerModule { }

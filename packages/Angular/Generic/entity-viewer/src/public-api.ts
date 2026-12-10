@@ -30,6 +30,7 @@ export * from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialo
 
 // View Config Panel (sliding panel for view configuration)
 export * from './lib/view-config-panel/view-config-panel.component';
+export * from './lib/view-config-panel/view-sharing-panel/view-sharing-panel.component';
 export * from './lib/view-properties-editor/view-properties-editor.component';
 
 // Aggregate Panel (card-based aggregate display)
@@ -81,6 +82,15 @@ export * from './lib/view-types/renderers/timeline-view-renderer.component';
 export * from './lib/view-types/renderers/map-view-renderer.component';
 export * from './lib/view-types/renderers/calendar-view-renderer.component';
 export * from './lib/view-types/renderers/calendar-view-prop-sheet.component';
+export * from './lib/view-types/renderers/kanban-view-renderer.component';
+export * from './lib/view-types/renderers/kanban-view-prop-sheet.component';
+export * from './lib/view-types/renderers/chart-view-renderer.component';
+export * from './lib/view-types/renderers/chart-view-prop-sheet.component';
+export * from './lib/view-types/renderers/pivot-view-renderer.component';
+export * from './lib/view-types/renderers/pivot-view-prop-sheet.component';
+
+// Wire-level query planner helper
+export * from './lib/entity-viewer/viewer-query-planner.util';
 
 // Geo support exports
 export const ENTITY_VIEWER_GEO_VERSION = 1;
