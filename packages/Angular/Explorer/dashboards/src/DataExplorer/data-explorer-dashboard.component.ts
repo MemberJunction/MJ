@@ -6,7 +6,6 @@ import { takeUntil, debounceTime } from 'rxjs/operators';
 import {
   BaseDashboard,
   NavigationService,
-  HomeAppPinService,
   GetDeletedRecordFromEvent,
   RecordIdentityMatches,
   NormalizeRecordIdForMatch,
@@ -69,7 +68,6 @@ import {
   ResolveRecordDisplayName,
 } from './data-explorer-navigation.helper';
 import { DASHBOARDS_LIBRARY_NAV_ITEM, EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
-import { IsUserViewPinnedToHome, PinUserViewToHome } from './view-pin-and-dashboard.helper';
 
 /**
  * Default server-side page size used by the inner entity viewer when {@link viewerConfig}
@@ -107,8 +105,6 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   protected override destroy$ = new Subject<void>();
   private get metadata() { return this.ProviderToUse; }
   private appManager = inject(ApplicationManager);
-  private readonly homePins = inject(HomeAppPinService, { optional: true });
-  public ShowAddToDashboardDialog = false;
   private inputsInitialized = false;
   private _entityFilter: DataExplorerFilter | null = null;
 
@@ -1767,53 +1763,5 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
         RecordPKey: CompositeKey.FromURLSegment(entityInfo, String(nav.recordKey)),
       });
     }
-  }
-
-  /** True when the currently selected view is already pinned to Explorer Home. */
-  public get IsSelectedViewPinnedToHome(): boolean {
-    return IsUserViewPinnedToHome(this.homePins, this.SelectedViewEntity, this.SelectedEntity);
-  }
-
-  /** Pins the currently selected User View to Home (`{ Entity, viewId, recordId, resourceType: 'User Views' }`). */
-  public async PinSelectedViewToHome(): Promise<void> {
-    if (!this.SelectedViewEntity || !this.SelectedEntity) {
-      return;
-    }
-    const outcome = await PinUserViewToHome(this.homePins, this.SelectedViewEntity, this.SelectedEntity);
-    if (outcome === 'pinned') {
-      MJNotificationService.Instance?.CreateSimpleNotification(
-        `Pinned "${this.SelectedViewEntity.Name}" to Home`,
-        'success',
-        2500
-      );
-    } else if (outcome === 'already-pinned') {
-      MJNotificationService.Instance?.CreateSimpleNotification(
-        `"${this.SelectedViewEntity.Name}" is already pinned to Home`,
-        'info',
-        2500
-      );
-    } else {
-      MJNotificationService.Instance?.CreateSimpleNotification(
-        'Could not pin this view to Home.',
-        'warning',
-        3000
-      );
-    }
-    this.cdr.markForCheck();
-  }
-
-  /** Opens the Add-to-Dashboard dialog for the active User View. */
-  public OpenAddViewToDashboardDialog(): void {
-    if (!this.SelectedViewEntity?.ID || !this.SelectedEntity) {
-      return;
-    }
-    this.ShowAddToDashboardDialog = true;
-    this.cdr.markForCheck();
-  }
-
-  /** Closes the Add-to-Dashboard dialog. */
-  public OnAddViewToDashboardClosed(): void {
-    this.ShowAddToDashboardDialog = false;
-    this.cdr.markForCheck();
   }
 }

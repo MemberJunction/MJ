@@ -125,3 +125,33 @@
   color: var(--mj-brand-primary);
   font-size: 14px;
 }
+
+.workspace-autosave-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-card);
+  font-size: 12px;
+  color: var(--mj-text-secondary);
+}
+
+.workspace-autosave-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--mj-text-muted);
+  white-space: nowrap;
+}
+
+.workspace-autosave-status--saved {
+  color: var(--mj-status-success);
+}
+
+.workspace-autosave-status--error {
+  color: var(--mj-status-error);
+}

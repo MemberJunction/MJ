@@ -71,7 +71,7 @@ export class FilterPillBarComponent extends BaseAngularComponent implements OnCh
   }
 
   public get ShowBar(): boolean {
-    return Boolean(this.Entity);
+    return Boolean(this.Entity && (this.HasAnyActiveFilter || this.HasDraftChanges));
   }
 
   public ngOnChanges(changes: SimpleChanges): void {

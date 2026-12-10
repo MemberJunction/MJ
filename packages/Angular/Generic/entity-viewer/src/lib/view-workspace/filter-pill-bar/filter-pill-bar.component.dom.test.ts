@@ -108,7 +108,7 @@ describe('FilterPillBarComponent (DOM)', () => {
     expect(saveClicks).toHaveLength(1);
   });
 
-  it('renders AI Smart Filter and locked Custom SQL chips when enabled', () => {
+  it('renders AI Smart Filter and locked Custom SQL chips without a + Filter button, and collapses to 0px when empty', () => {
     const fixture = renderComponentFixture(FilterPillBarComponent, {
       imports: [EntityViewerModule],
       inputs: {
@@ -122,6 +122,14 @@ describe('FilterPillBarComponent (DOM)', () => {
 
     expect(query(fixture, '[data-pill-kind="ai-smart-filter"]')?.textContent).toContain('Active accounts in EMEA');
     expect(query(fixture, '[data-pill-kind="custom-sql"]')?.textContent).toContain('Custom SQL');
-    expect(query(fixture, '[data-filter-action="open-builder"]')?.textContent).toContain('Filter Rules');
+    // Redundant + Filter / + Filter Rules button is removed
+    expect(query(fixture, '[data-filter-action="open-builder"]')).toBeNull();
+
+    // Clearing all filters with no draft changes collapses the bar completely (0px height)
+    fixture.componentRef.setInput('SmartFilterEnabled', false);
+    fixture.componentRef.setInput('CustomWhereClause', false);
+    fixture.componentRef.setInput('HasDraftChanges', false);
+    fixture.detectChanges();
+    expect(query(fixture, '.filter-pill-bar')).toBeNull();
   });
 });

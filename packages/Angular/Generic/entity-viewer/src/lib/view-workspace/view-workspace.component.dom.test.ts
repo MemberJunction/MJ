@@ -239,6 +239,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
   });
 
   it('persists all Just Ask mutations (columns, sort, SmartFilterWhereClause, ViewTypeID, viewTypeConfigs) on Quick Save, ClearFilter, Save As New, View Studio Save, and Default Layout Save', async () => {
+    settingsStore.set('mj.view.autoSavePersonalViews', 'false');
     const CHART_VIEW_TYPE_ID = '22222222-2222-2222-2222-222222222222';
     const GRID_VIEW_TYPE_ID = '33333333-3333-3333-3333-333333333333';
 
@@ -575,7 +576,8 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(emitted).toEqual([null, savedView]);
   });
 
-  it('marks saved view modified on drill-down tab/splitter changes, saves DisplayState.viewTypeConfigs, and resets drilldown tabs on filter change while preserving split size', async () => {
+  it('marks saved view modified on drill-down tab/splitter changes when Auto-Save is OFF, saves DisplayState.viewTypeConfigs, and resets drilldown tabs on filter change while preserving split size', async () => {
+    settingsStore.set('mj.view.autoSavePersonalViews', 'false');
     const CHART_VIEW_TYPE_ID = '22222222-2222-4222-8222-222222222222';
     const entity = makeEntity();
     const provider = createFakeProvider();
@@ -730,6 +732,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
   });
 
   it('uses cumulative filter-only SmartFilterPrompt across multi-turn Just Ask refinement, preserves it across non-filter edits, and saves it cleanly', async () => {
+    settingsStore.set('mj.view.autoSavePersonalViews', 'false');
     const entity = makeEntity();
     const provider = createFakeProvider();
     const savedView = {
@@ -811,6 +814,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
   });
 
   it('persists empty drilldownTabs on saved-view Save after closing all chart drilldown tabs and reloads with 0 tabs', async () => {
+    settingsStore.set('mj.view.autoSavePersonalViews', 'false');
     const CHART_VIEW_TYPE_ID = 'c0000001-0000-4000-8000-000000000009';
     const entity = makeEntity();
     const provider = createFakeProvider();
@@ -959,6 +963,7 @@ describe('ViewWorkspaceComponent (DOM)', () => {
   });
 
   it('clears legacy drilldownCategory ("x.ai") without drilldownTabs array on saved-view Save and preserves 0 tabs', async () => {
+    settingsStore.set('mj.view.autoSavePersonalViews', 'false');
     const CHART_VIEW_TYPE_ID = 'c0000001-0000-4000-8000-000000000009';
     const entity = makeEntity();
     const provider = createFakeProvider();
@@ -1037,5 +1042,167 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(savedCfg?.['drilldownTabs']).toEqual([]);
     expect(savedCfg?.['activeDrilldownTabId']).toBeNull();
     expect(savedCfg?.['chartType']).toBe('pie');
+  });
+
+  it('auto-saves personal unshared saved views by default when closing a drilldown tab, persists Auto-save toggle preference, and places filter pill bar below Just Ask', async () => {
+    const CHART_VIEW_TYPE_ID = 'c0000001-0000-4000-8000-000000000009';
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const personalView = {
+      ID: 'DDDDDDDD-DDDD-4DDD-8DDD-DDDDDDDDDDDD',
+      EntityID: entity.ID,
+      Name: 'Personal Chart',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: CHART_VIEW_TYPE_ID,
+      DisplayState: null,
+      DisplayStateObject: {
+        defaultMode: 'grid' as const,
+        viewTypeConfigs: [
+          {
+            viewTypeId: CHART_VIEW_TYPE_ID,
+            config: {
+              categoryField: 'Status',
+              drilldownCategory: 'x.ai',
+              chartType: 'pie',
+            },
+          },
+        ],
+      },
+      Save: vi.fn(async () => true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+        SelectedView: personalView,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewer = comp['entityViewerRef']!;
+
+    // 1. Auto-save defaults ON for personal unshared saved view, and <mj-filter-pill-bar> sits BELOW <mj-ai-filter-bar>
+    expect(comp.AutoSavePersonalViews).toBe(true);
+    expect(comp.IsPersonalAutoSaveActive).toBe(true);
+    expect(query(f, '[data-testid="workspace-autosave-toggle"]')).not.toBeNull();
+    const aiBar = query(f, 'mj-ai-filter-bar')!;
+    const pillBar = query(f, 'mj-filter-pill-bar')!;
+    expect(Boolean(aiBar.compareDocumentPosition(pillBar) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(query(f, '[data-filter-action="open-builder"]')).toBeNull();
+
+    // 2. Closing a drilldown tab triggers immediate auto-save without requiring manual Save banner click
+    viewer['onDynamicConfigChanged'](CHART_VIEW_TYPE_ID, {
+      categoryField: 'Status',
+      drilldownCategory: null,
+      drilldownTabs: [],
+      activeDrilldownTabId: null,
+      drilldownSplitSize: 40,
+      chartType: 'pie',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    f.detectChanges(false);
+
+    expect(personalView.Save).toHaveBeenCalledTimes(1);
+    expect(comp.ShowManualDraftBanner).toBe(false);
+    expect(comp.PersonalAutoSaveStatus).toBe('saved');
+    const savedCfg = personalView.DisplayStateObject?.viewTypeConfigs?.find(
+      (c) => c.viewTypeId.toLowerCase() === CHART_VIEW_TYPE_ID.toLowerCase()
+    )?.config;
+    expect(savedCfg?.['drilldownCategory']).toBeNull();
+    expect(savedCfg?.['drilldownTabs']).toEqual([]);
+
+    // 3. Toggling Auto-save OFF persists preference and switches to explicit Save/Discard mode
+    comp.OnAutoSavePersonalViewsChanged(false);
+    f.detectChanges(false);
+    expect(settingsStore.get('mj.view.autoSavePersonalViews')).toBe('false');
+    expect(comp.IsPersonalAutoSaveActive).toBe(false);
+
+    viewer['onDynamicConfigChanged'](CHART_VIEW_TYPE_ID, {
+      categoryField: 'Status',
+      drilldownCategory: null,
+      drilldownTabs: [{ id: 'status=active', label: 'Status: Active', filterPredicates: [] }],
+      activeDrilldownTabId: 'status=active',
+      drilldownSplitSize: 40,
+      chartType: 'pie',
+    });
+    f.detectChanges(false);
+    expect(personalView.Save).toHaveBeenCalledTimes(1); // still 1 — no silent save when OFF
+    expect(comp.ShowManualDraftBanner).toBe(true);
+  });
+
+  it('never auto-saves shared views (IsShared=true) even when personal Auto-save preference is ON', () => {
+    const CHART_VIEW_TYPE_ID = 'c0000001-0000-4000-8000-000000000009';
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const sharedView = {
+      ID: 'EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE',
+      EntityID: entity.ID,
+      Name: 'Team Shared Chart',
+      Description: '',
+      IsShared: true,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: CHART_VIEW_TYPE_ID,
+      DisplayState: null,
+      DisplayStateObject: { defaultMode: 'grid' as const, viewTypeConfigs: [] },
+      Save: vi.fn(async () => true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+        SelectedView: sharedView,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewer = comp['entityViewerRef']!;
+
+    expect(comp.AutoSavePersonalViews).toBe(true);
+    expect(comp.IsPersonalUnsharedSavedView).toBe(false);
+    expect(comp.IsPersonalAutoSaveActive).toBe(false);
+    expect(query(f, '[data-testid="workspace-autosave-toggle"]')).toBeNull();
+
+    viewer['onDynamicConfigChanged'](CHART_VIEW_TYPE_ID, {
+      categoryField: 'Status',
+      drilldownCategory: null,
+      drilldownTabs: [],
+      activeDrilldownTabId: null,
+      chartType: 'pie',
+    });
+    f.detectChanges(false);
+
+    expect(sharedView.Save).not.toHaveBeenCalled();
+    expect(comp.ShowManualDraftBanner).toBe(true);
   });
 });

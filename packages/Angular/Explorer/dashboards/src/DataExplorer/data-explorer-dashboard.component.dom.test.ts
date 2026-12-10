@@ -35,7 +35,6 @@ import {
 } from '@memberjunction/ui-primitives-core/angular';
 import { RenderComponentFixture, UseFakeGlobalProvider, StubLoadingComponent, Click, HasClass, Query, QueryAll, Text } from '@memberjunction/ng-test-utils';
 import { EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
-import { AddViewToDashboardDialogComponent } from './components/add-view-to-dashboard-dialog.component';
 import type { OpenRecordEvent, SelectRecordEvent } from './components/navigation-panel/navigation-panel.component';
 import { DataExplorerDashboardComponent } from './data-explorer-dashboard.component';
 import { ExplorerStateService } from './services/explorer-state.service';
@@ -314,7 +313,6 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
         StubLoadingComponent,
         NavigationPanelStub,
         ViewWorkspaceStub,
-        AddViewToDashboardDialogComponent,
       ],
       declarations: [DataExplorerDashboardComponent],
       providers: [
@@ -670,5 +668,8 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     expect(Query(fixture, 'mj-view-workspace')).not.toBeNull();
     expect(fixture.componentInstance.SelectedEntity?.Name).toBe('MJ: AI Models');
     expect(fixture.componentInstance.SelectedViewEntity).toBe(abcView);
+    // Decluttered toolbar: Pin to Home and Add to Dashboard buttons are removed from Data Explorer
+    expect(Query(fixture, '[data-testid="dx-pin-view-home-btn"]')).toBeNull();
+    expect(Query(fixture, '[data-testid="dx-add-view-dashboard-btn"]')).toBeNull();
   });
 });
