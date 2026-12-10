@@ -54,3 +54,10 @@ export * from './lib/components/plugins/docx-artifact-viewer.component';
 export * from './lib/components/plugins/image-artifact-viewer.component';
 export * from './lib/components/plugins/video-artifact-viewer.component';
 export * from './lib/components/plugins/audio-artifact-viewer.component';
+export {
+  SanitizeHtmlForSandboxedFrame,
+  SanitizeSvgForSandboxedFrame,
+  BuildSandboxedHtmlDocument,
+  OpenHtmlInSandboxedWindow,
+  PrintHtmlInSandboxedIframe,
+} from './lib/utils/html-sandbox.util';
