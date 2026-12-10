@@ -15,6 +15,14 @@
         "ResourceType": "Custom",
         "DriverClass": "NotetakerStudioResource",
         "isDefault": true
+      },
+      {
+        "Label": "Recordings",
+        "Description": "Review and replay recorded realtime sessions with synchronized audio and transcripts",
+        "Icon": "fa-solid fa-circle-play",
+        "ResourceType": "Custom",
+        "DriverClass": "RealtimeRecordingsDashboard",
+        "isDefault": false
       }
     ]
   },

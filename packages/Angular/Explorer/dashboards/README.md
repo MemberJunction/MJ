@@ -4,7 +4,9 @@ Comprehensive Angular dashboard components for MemberJunction Explorer, providin
 
 ## Overview
 
-This package provides a rich collection of dashboard components registered as `BaseResourceComponent` subclasses. Each dashboard is loaded dynamically within the Explorer shell based on application navigation configuration. Dashboards follow MemberJunction's engine-class pattern for data access (no Angular services for data) and use getter/setter state management for reactivity.
+This package provides a rich collection of dashboard components registered as `BaseResourceComponent` subclasses. Each dashboard is loaded dynamically within the Explorer shell based on application navigation configuration. Dashboards resolve data with `RunView.FromMetadataProvider(...)` and `BaseEngine` singletons, persist user preferences via `UserInfoEngine.Instance` (`MJ: User Settings`), synchronize state cleanly to URL query parameters, expose `SetAgentContext` / `SetAgentClientTools` metadata, and follow semantic `--mj-*` CSS design tokens.
+
+- **Appearance Studio & Admin Consolidation**: Brand theming (`ThemeStudioResource`, `ThemeManagerResource`) and sign-in page design (`LoginStudioResource`) sit together under `Appearance Studio`, while `AdminIdentityAccessComponent` exposes Permissions (`User Access`, `Resource Access`, `Audit Log`) and Credentials sections directly under `Admin → Identity & Access`. `RubricDriftResourceComponent` resides under `Rubrics/`, and compliance admin resides under `Communication/compliance/`.
 
 ```mermaid
 graph TD

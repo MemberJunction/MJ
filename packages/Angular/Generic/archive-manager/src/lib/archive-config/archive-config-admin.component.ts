@@ -71,7 +71,7 @@ export interface StorageAccountOption {
 })
 export class ArchiveConfigAdminComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private static readonly PREFS_SETTING = 'mj.archiving.config.prefs.v1';
-  private static readonly DEFAULT_LIST_WIDTH_PX = 360;
+  private static readonly DEFAULT_LIST_WIDTH_PX = 360; // Default archive configuration sidebar width in px
 
   private cdr = inject(ChangeDetectorRef);
 

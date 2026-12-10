@@ -62,7 +62,7 @@ interface RecordedSession {
 })
 export class RealtimeRecordingsDashboardComponent extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
   private static readonly PREFS_SETTING = 'mj.realtimeRecordings.prefs.v1';
-  private static readonly DEFAULT_LIST_WIDTH_PX = 360;
+  private static readonly DEFAULT_LIST_WIDTH_PX = 360; // Default master recordings list pane width in px
 
   /** Resizable master list width in pixels (persisted via UserInfoEngine). */
   public ListWidth = RealtimeRecordingsDashboardComponent.DEFAULT_LIST_WIDTH_PX;

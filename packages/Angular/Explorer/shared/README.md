@@ -44,7 +44,8 @@ graph TD
 ## Features
 
 - **SharedService**: Application startup, metadata refresh, resource type registry, event broadcast, notification helpers, engine pre-warming (AIEngineBase, DashboardEngine, ArtifactMetadataEngine)
-- **NavigationService**: Centralized navigation with auto shift-key detection for "open in new tab" behavior, Home app integration, entity/record/dashboard/query/view/search tab creation
+- **NavigationService**: Centralized navigation with auto shift-key detection for "open in new tab" behavior, Home app integration, entity/record/dashboard/query/view/search tab creation, and `MOVED_NAV_ITEMS` / `ResolveRetiredApplication` redirect resolution across consolidated applications (supporting `FromApplicationRetired` and `ToQueryParams`)
+- **User Preference Helpers**: `ReadUserJsonSetting`, `WriteUserJsonSetting`, `WriteUserJsonSettingDebounced`, and `FlushPendingUserJsonSetting` persist dashboard and split-pane layout state through `UserInfoEngine.Instance` without browser storage
 - **BaseNavigationComponent**: Base class for all routable Explorer components
 - **BaseResourceComponent**: Base class for resource-bound components (dashboards, views, custom resources) with lifecycle events (LoadStarted, LoadComplete, ResourceRecordSaved)
 - **EventCodes**: Standardized event code constants for component communication

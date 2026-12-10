@@ -64,7 +64,7 @@ const SURFACE_ICON: Record<LoginSurface, string> = { Banner: 'fa-solid fa-image'
 })
 export class LoginStudioResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
   private static readonly PREFS_SETTING = 'mj.loginStudio.prefs.v1';
-  private static readonly DEFAULT_INSPECTOR_WIDTH_PX = 320;
+  private static readonly DEFAULT_INSPECTOR_WIDTH_PX = 320; // Default right inspector panel width in px
 
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly confirm = inject(MJConfirmService);
