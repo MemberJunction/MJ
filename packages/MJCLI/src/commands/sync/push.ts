@@ -17,12 +17,11 @@
 import { Flags } from '@oclif/core';
 import type { MJCLIResult, PluginUsage } from '@memberjunction/cli-core';
 import { SyncPushPlugin } from '@memberjunction/metadata-sync/plugins';
-import { GetDataProvider, GetSystemUser, PushAbortedError } from '@memberjunction/metadata-sync';
+import { GetDataProvider, GetSystemUser, LoadMJConfig, PushAbortedError } from '@memberjunction/metadata-sync';
 import { MetadataOverrideApplierService } from '@memberjunction/core-entities-server';
 import { AppendSharedCacheClear, ClearSharedCacheAfterWrite, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache.js';
 import type { SharedCacheClearReport } from '../../lib/shared-cache.js';
-import { GetValidatedConfig } from '../../config.js';
-import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard.js';
+import { CheckSyncPushLoginRLSExemption, RLSLoginExemptionError } from '../../lib/rls-login-guard.js';
 
 type SyncPushCacheFlags = { 'dry-run'?: boolean; 'skip-cache-clear'?: boolean };
 
@@ -43,20 +42,27 @@ export default class SyncPush extends SyncPushPlugin {
   };
 
   protected override async Execute(): Promise<MJCLIResult> {
-    // W2: Refuse pushing metadata against a database with active MJ RLS policies unless the login is exempt.
+    // W2 (#7509): Refuse pushing metadata against a database with active MJ RLS policies unless
+    // the login `mj sync push` actually connects with (`LoadMJConfig().dbUsername`) is exempt.
     const preFlags = this.GetFlags<SyncPushCacheFlags>();
     if (!preFlags['dry-run']) {
+      let rlsExemptionError: RLSLoginExemptionError | null = null;
       try {
-        const config = GetValidatedConfig();
-        const rlsExemption = await CheckCLILoginRLSExemption(config);
-        if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
-          throw new Error(rlsExemption.ErrorMessage ?? 'Metadata sync login is not exempt from active Row-Level Security policies.');
+        const syncConfig = LoadMJConfig();
+        if (syncConfig?.dbHost && syncConfig?.dbDatabase && syncConfig?.dbUsername) {
+          const rlsExemption = await CheckSyncPushLoginRLSExemption(syncConfig);
+          if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+            rlsExemptionError = new RLSLoginExemptionError(
+              rlsExemption.ErrorMessage ??
+                `Metadata sync login '${syncConfig.dbUsername}' is not exempt from active Row-Level Security policies.`
+            );
+          }
         }
-      } catch (guardErr) {
-        if (guardErr instanceof Error && guardErr.message.includes('Row-Level Security')) {
-          throw guardErr;
-        }
+      } catch {
         // Non-RLS config/connection errors are handled by SyncPushPlugin's own bootstrap.
+      }
+      if (rlsExemptionError) {
+        throw rlsExemptionError;
       }
     }
     let result: MJCLIResult;

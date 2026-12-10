@@ -257,13 +257,13 @@ describe('RowLevelSecurityFilterInfo.MarkupFilterText hardening', () => {
             ).toBe('(1=0)');
         });
 
-        it('fails closed for an unscoped IsMagicLinkAnonymous user on {{IsAnonymous}}', () => {
+        it('fails closed across all identity tokens for an unscoped IsMagicLinkAnonymous user', () => {
             const filter = buildFilter("OwnerID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'");
             const unscopedAnon = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
             unscopedAnon.IsMagicLinkAnonymous = true;
 
             const result = filter.MarkupFilterText(unscopedAnon, { unresolvedBehavior: 'match-nothing' });
-            expect(result).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND NULL <> '1'");
+            expect(result).toBe('OwnerID = NULL AND NULL <> \'1\'');
         });
     });
 });

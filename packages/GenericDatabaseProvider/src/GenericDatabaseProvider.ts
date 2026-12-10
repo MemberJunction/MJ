@@ -134,6 +134,7 @@ import {
     type RLSStampSQLParts,
     type RLSStatementClassification,
     type RLSTransactionLocalClient,
+    ComputeRunQueryRLSScopeKey,
     RLSSessionContext,
     RLSSessionStamp,
     MarkInternalRLSSessionStampSkip,
@@ -270,6 +271,15 @@ export interface RLSLiveEnforcementState {
     readonly GrantBypassHint?: string;
     /** Set when the database login lacks metadata visibility (e.g. SQL Server VIEW DEFINITION) to inspect policy catalogs. */
     readonly CatalogWarning?: string;
+    /**
+     * True when the database connection holds elevated DDL / ownership privileges outside
+     * `mj_rls_bypass` (e.g., SQL Server `IS_MEMBER('db_owner') = 1` or `IS_SRVROLEMEMBER('sysadmin') = 1`,
+     * or PostgreSQL `SUPERUSER`), which implicitly bypasses or can disable native RLS policies.
+     * Kept distinct from `LoginExempt` so CLI `mj_rls_bypass` checks are never fooled.
+     */
+    readonly HasElevatedDDLPrivilege?: boolean;
+    /** Human-readable explanation of which elevated DDL/owner role triggered {@link HasElevatedDDLPrivilege}. */
+    readonly ElevatedDDLPrivilegeReason?: string;
 }
 
 /**
@@ -314,6 +324,8 @@ export interface RLSEnforcementHealthReport {
     readonly Errors: readonly string[];
     readonly Warnings: readonly string[];
     readonly FixHint?: string;
+    readonly HasElevatedDDLPrivilege?: boolean;
+    readonly ElevatedDDLPrivilegeReason?: string;
 }
 
 /**
@@ -1440,6 +1452,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         let integrityViolations = new Map<string, string[]>();
         let loginName = 'unknown';
         let loginExempt = false;
+        let liveActivePolicyCount = 0;
+        let hasElevatedDDLPrivilege = false;
+        let elevatedDDLPrivilegeReason: string | undefined;
         let catalogInspectionLimited = false;
 
         // 1. Inspect live policies, embedded rule hashes, integrity flags, and login bypass status via provider hook.
@@ -1447,6 +1462,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             const liveState = await this.IntrospectLiveRLSEnforcementState(bypassRoleName);
             loginName = liveState.LoginName;
             loginExempt = liveState.LoginExempt;
+            liveActivePolicyCount = liveState.ActivePolicyCount;
+            hasElevatedDDLPrivilege = liveState.HasElevatedDDLPrivilege === true;
+            elevatedDDLPrivilegeReason = liveState.ElevatedDDLPrivilegeReason;
             policyHashes = liveState.PolicyHashes;
             viewHashes = liveState.ViewHashes;
             integrityViolations = liveState.IntegrityViolationsByTable ?? new Map<string, string[]>();
@@ -1571,10 +1589,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
         }
 
+        const effectiveActivePolicyCount = Math.max(liveActivePolicyCount, policyHashes.size);
         const fixHints: string[] = [];
         if (unexpectedPolicyTables.length > 0 && !this.EnableRLSSessionStamping) {
             errors.push(
                 `Database has ${unexpectedPolicyTables.length} active MJ RLS polic(ies) (${unexpectedPolicyTables.join(', ')}) ` +
+                `while rlsEnforcement.mode='${cfg.Mode}' has session stamping disabled — ordinary MJAPI reads will return 0 rows.`
+            );
+            fixHints.push(`Set rlsEnforcement.mode='sensitive' in mj.config.cjs OR drop policies with \`mj rls reconcile --mode off\`.`);
+        } else if (effectiveActivePolicyCount > 0 && !this.EnableRLSSessionStamping) {
+            errors.push(
+                `Database has ${effectiveActivePolicyCount} active MJ RLS polic(ies) ` +
                 `while rlsEnforcement.mode='${cfg.Mode}' has session stamping disabled — ordinary MJAPI reads will return 0 rows.`
             );
             fixHints.push(`Set rlsEnforcement.mode='sensitive' in mj.config.cjs OR drop policies with \`mj rls reconcile --mode off\`.`);
@@ -1583,6 +1608,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 `Database has ${unexpectedPolicyTables.length} active MJ RLS polic(ies) outside current config (${unexpectedPolicyTables.join(', ')}).`
             );
             fixHints.push(`Run \`mj rls reconcile --mode ${cfg.Mode}\` to reconcile DB policies with config.`);
+        }
+
+        if (hasElevatedDDLPrivilege && (expectedEnforcedEntities.length > 0 || effectiveActivePolicyCount > 0 || this.EnableRLSSessionStamping)) {
+            const privReason = elevatedDDLPrivilegeReason ?? 'elevated database owner / superuser privilege';
+            warnings.push(
+                `MJAPI database login '${loginName}' holds ${privReason}, which implicitly bypasses or can alter/disable native Row-Level Security policies.`
+            );
+            fixHints.push(
+                `Configure MJAPI to connect with a dedicated non-exempt, non-owner service login (never db_owner, sysadmin, or SUPERUSER).`
+            );
         }
 
         if (missingEntities.length > 0) {
@@ -1712,7 +1747,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const report: RLSEnforcementHealthReport = {
             Status: status,
             Mode: cfg.Mode,
-            ActivePolicyCount: policyHashes.size,
+            ActivePolicyCount: effectiveActivePolicyCount,
             MissingEntities: missingEntities,
             UnexpectedPolicyTables: unexpectedPolicyTables,
             DriftedEntities: [...driftedEntities].sort(),
@@ -1723,6 +1758,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             UnstampedProbeStatus: unstampedProbeStatus,
             Errors: errors,
             Warnings: warnings,
+            ...(hasElevatedDDLPrivilege ? { HasElevatedDDLPrivilege: true, ElevatedDDLPrivilegeReason: elevatedDDLPrivilegeReason } : {}),
             ...(fixHints.length > 0 ? { FixHint: fixHints.join(' ') } : {}),
         };
         this._lastRLSEnforcementHealthReport = report;
@@ -1834,7 +1870,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     /**
-     * Builds the dialect-specific SQL payload that stamps all 8 `mj.*` session keys for `stamp`.
+     * Builds the dialect-specific SQL payload that stamps all 11 `mj.*` session keys for `stamp`.
      * Concrete providers MUST override this method before enabling `EnableRLSSessionStamping`;
      * the default fails closed by throwing so a provider that forgets to override can never
      * silently execute unstamped SQL while the switch is on (B5).
@@ -1907,7 +1943,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**
      * Resolves the normalized {@link RLSSessionStamp} for an upcoming database execution,
      * falling back from explicit `contextUser` to the ambient request-scoped `AsyncLocalStorage`
-     * identity and otherwise returning a fail-closed empty stamp (clearing all 8 `mj.*` keys).
+     * identity and otherwise returning a fail-closed empty stamp (clearing all 11 `mj.*` keys).
      */
     protected resolveRLSSessionStamp(
         contextUser: UserInfo | null | undefined,
@@ -10890,7 +10926,16 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // What the server set shapes the result too, so one user's slot never answers another's.
                 ...this.serverSetFingerprintSegment(params, contextValues),
             };
-            fingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(query.ID, query.Name, fingerprintParams, this.InstanceConnectionString, query.CategoryPath);
+            const callerUser = contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? this.CurrentUser;
+            const callerScope = ComputeRunQueryRLSScopeKey(callerUser);
+            fingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
+                query.ID,
+                query.Name,
+                fingerprintParams,
+                this.InstanceConnectionString,
+                query.CategoryPath,
+                callerScope,
+            );
             definition = this.QueryDefinitionSignatureFor(query);
             // TTL-enforced, and a miss when the slot was written under another definition of the query.
             const cached = await LocalCacheManager.Instance.GetRunQueryResult(fingerprint, definition);
@@ -11080,13 +11125,74 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * no separate part of the key.
      */
     private queryResultCacheSlot(query: MJQueryEntityExtended, renderedSQL: string, needsColumnFiltering: boolean, contextUser?: UserInfo): QueryResultCacheSlot {
-        const user = contextUser || this.CurrentUser;
+        const user = contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? this.CurrentUser;
         const profile = needsColumnFiltering && user ? FieldSecuritySQLGate.CatalogDenialProfileKey(this.Entities, user) : '';
-        const key = `${query.ID}|${StatementMemo.KeyOf(renderedSQL, this.Dialect.Key)}|fs:${profile}`;
+        const rlsSegment = this.queryResultNeedsRLSScopeSegment(query, renderedSQL, user)
+            ? `|rls:${LocalCacheManager.Instance.HashSecuritySegment(ComputeRunQueryRLSScopeKey(user))}`
+            : '';
+        const key = `${query.ID}|${StatementMemo.KeyOf(renderedSQL, this.Dialect.Key)}|fs:${profile}${rlsSegment}`;
         return {
             Key: key,
             PageKey: (params: RunQueryParams) => `${key}|page:${QueryPagingEngine.ResolveStartRow(params.StartRow)}:${params.MaxRows ?? ''}`,
         };
+    }
+
+    /**
+     * Returns true when a database query result cache slot MUST be partitioned by the caller's
+     * row-level identity/RLS scope (`ComputeRunQueryRLSScopeKey`):
+     * - Native DB RLS session stamping is active on this provider (`EnableRLSSessionStamping === true`), OR
+     * - The caller carries session-narrowing claims (API key row filters, magic link, widget guest, tenant, support scope), OR
+     * - Any entity touched by the query carries row-level governance (sensitive RLS entity, PostRunView guard, RecordAccessModel != 'Catalog', or an RLS filter).
+     */
+    private queryResultNeedsRLSScopeSegment(
+        query: MJQueryEntityExtended,
+        renderedSQL: string,
+        user?: UserInfo,
+    ): boolean {
+        if (this.EnableRLSSessionStamping) {
+            return true;
+        }
+        if (
+            user &&
+            (Boolean(user.APIKeyRowFilters?.length) ||
+                user.IsMagicLinkAnonymous === true ||
+                Boolean(user.WidgetGuestContext) ||
+                Boolean(user.TenantContext) ||
+                Boolean(user.SupportAccessScope))
+        ) {
+            return true;
+        }
+        const isEntityRowScoped = (ent: EntityInfo | undefined): boolean => {
+            if (!ent) return false;
+            if (
+                SENSITIVE_RLS_ENTITY_NAMES.has(ent.Name) ||
+                IsPostRunViewProtectedEntity(ent.Name) ||
+                ent.RecordAccessModel === 'RecordGrant' ||
+                ent.RecordAccessModel === 'LegacyRowFilter'
+            ) {
+                return true;
+            }
+            return (ent.Permissions ?? []).some(
+                (p) =>
+                    Boolean(p.ReadRLSFilterID) ||
+                    Boolean(p.CreateRLSFilterID) ||
+                    Boolean(p.UpdateRLSFilterID) ||
+                    Boolean(p.DeleteRLSFilterID),
+            );
+        };
+        const entitiesById = IndexByUUID(this.Entities);
+        for (const qe of query.QueryEntities ?? []) {
+            const matched = qe.EntityID ? entitiesById.Get(qe.EntityID) : this.Entities.find((e) => e.Name === qe.Entity);
+            if (isEntityRowScoped(matched)) {
+                return true;
+            }
+        }
+        const relations = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey);
+        if (relations === null) {
+            // Unparsed relation list: isolate callers whenever any catalog entity has row scoping.
+            return this.Entities.some((e) => isEntityRowScoped(e));
+        }
+        return relations.some((ent) => isEntityRowScoped(ent));
     }
 
     /**

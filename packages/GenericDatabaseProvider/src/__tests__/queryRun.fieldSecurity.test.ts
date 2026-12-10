@@ -726,6 +726,33 @@ describe('a server-side result cache keeps one slot per rendered statement and f
         await provider.Run({ QueryID: 'q-1', StartRow: 10, MaxRows: 10 }, hr);
         expect(new Set(provider.KeysSeen).size).toBe(3);
     });
+
+    it('isolates server-side cache slots across distinct users when EnableRLSSessionStamping is enabled', async () => {
+        provider.EnableRLSSessionStamping = true;
+        provider.Rows = [{ ID: 'p-1', Name: 'Staff-A Only', DepartmentID: 'd-1' }];
+        const first = await provider.Run({ QueryID: 'q-1' }, staff);
+        expect(first.CacheHit).toBeFalsy();
+        provider.Rows = [{ ID: 'p-2', Name: 'Staff-B Only', DepartmentID: 'd-2' }];
+        const second = await provider.Run({ QueryID: 'q-1' }, otherStaff);
+        expect(second.CacheHit).toBeFalsy();
+        expect(second.Results).toEqual([{ ID: 'p-2', Name: 'Staff-B Only', DepartmentID: 'd-2' }]);
+        expect(provider.KeysSeen[0]).toContain('|rls:');
+        expect(provider.KeysSeen[1]).toContain('|rls:');
+        expect(provider.KeysSeen[0]).not.toBe(provider.KeysSeen[1]);
+    });
+
+    it('isolates server-side cache slots when a caller carries APIKeyRowFilters or WidgetGuestContext even if stamping is off', async () => {
+        const scopedA = user('A0000000-0000-0000-0000-0000000000B1', [STAFF_ROLE]);
+        scopedA.WidgetGuestContext = { WidgetID: 'W-1' };
+        const scopedB = user('A0000000-0000-0000-0000-0000000000B2', [STAFF_ROLE]);
+        scopedB.WidgetGuestContext = { WidgetID: 'W-2' };
+
+        await provider.Run({ QueryID: 'q-1' }, scopedA);
+        const second = await provider.Run({ QueryID: 'q-1' }, scopedB);
+        expect(second.CacheHit).toBeFalsy();
+        expect(provider.KeysSeen[0]).toContain('|rls:');
+        expect(provider.KeysSeen[0]).not.toBe(provider.KeysSeen[1]);
+    });
 });
 
 describe('ad-hoc SQL run in-process reads only what the caller may read unscoped', () => {

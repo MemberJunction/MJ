@@ -8,10 +8,13 @@
  * dialect (single source of truth).
  */
 import { FormatRLSLoginExemptionError } from '@memberjunction/generic-database-provider';
+import type { LoadMJConfig } from '@memberjunction/metadata-sync';
 import { PostgreSQLDataProvider } from '@memberjunction/postgresql-dataprovider';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
-import { OpenConnection, type DbConnectionParams } from '../baseline/connection';
-import type { MJConfig } from '../config';
+import { OpenConnection, type DbConnectionParams } from '../baseline/connection.js';
+import type { MJConfig } from '../config.js';
+
+type SyncMJConfig = NonNullable<ReturnType<typeof LoadMJConfig>>;
 
 export interface RLSLegacyLoginCheckResult {
   readonly HasActivePolicies: boolean;
@@ -22,24 +25,72 @@ export interface RLSLegacyLoginCheckResult {
   readonly ErrorMessage?: string;
 }
 
-export async function CheckCLILoginRLSExemption(
-  config: Pick<
-    MJConfig,
-    'dbPlatform' | 'dbHost' | 'dbPort' | 'dbDatabase' | 'codeGenLogin' | 'codeGenPassword' | 'dbEncrypt' | 'dbTrustServerCertificate' | 'coreSchema'
-  >,
+/**
+ * Normalized credential bag accepted by {@link CheckCredentialsRLSExemption}.
+ * Used both by `mj migrate` (`codeGenLogin` / `codeGenPassword`) and by `mj sync push`
+ * (`dbUsername` / `dbPassword`, which `@memberjunction/metadata-sync` connects with).
+ */
+export interface CLIRLSLoginCheckCredentials {
+  readonly DbPlatform?: 'sqlserver' | 'postgresql' | string;
+  readonly DbHost: string;
+  readonly DbPort?: number;
+  readonly DbDatabase: string;
+  readonly User: string;
+  readonly Password: string;
+  readonly DbEncrypt?: boolean;
+  readonly DbTrustServerCertificate?: boolean;
+  readonly CoreSchema?: string;
+}
+
+/**
+ * Dedicated error thrown when a CLI command refuses execution because active database RLS
+ * policies exist and the command's configured login lacks bypass exemption.
+ */
+export class RLSLoginExemptionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RLSLoginExemptionError';
+  }
+}
+
+/**
+ * Normalizes MetadataSync string booleans (`'Y' | 'N' | 'true' | 'false'`) or native booleans
+ * into the boolean flags expected by {@link OpenConnection}.
+ */
+export function ParseMetadataSyncBooleanFlag(value: string | boolean | undefined, defaultValue: boolean = false): boolean {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'y' || normalized === 'yes' || normalized === 'true' || normalized === '1') {
+      return true;
+    }
+    if (normalized === 'n' || normalized === 'no' || normalized === 'false' || normalized === '0') {
+      return false;
+    }
+  }
+  return defaultValue;
+}
+
+/**
+ * Checks whether the supplied database login is exempt from active MJ RLS policies.
+ */
+export async function CheckCredentialsRLSExemption(
+  creds: CLIRLSLoginCheckCredentials,
   bypassRoleName = 'mj_rls_bypass'
 ): Promise<RLSLegacyLoginCheckResult> {
-  const isPG = config.dbPlatform === 'postgresql';
+  const isPG = String(creds.DbPlatform ?? 'sqlserver').toLowerCase() === 'postgresql';
   const platform: 'sqlserver' | 'postgresql' = isPG ? 'postgresql' : 'sqlserver';
   const params: DbConnectionParams = {
     Dialect: isPG ? 'postgres' : 'mssql',
-    Host: config.dbHost,
-    port: config.dbPort,
-    Database: config.dbDatabase,
-    User: config.codeGenLogin,
-    Password: config.codeGenPassword,
-    encrypt: config.dbEncrypt,
-    trustServerCertificate: config.dbTrustServerCertificate,
+    Host: creds.DbHost,
+    port: creds.DbPort,
+    Database: creds.DbDatabase,
+    User: creds.User,
+    Password: creds.Password,
+    encrypt: creds.DbEncrypt,
+    trustServerCertificate: creds.DbTrustServerCertificate,
   };
 
   const conn = await OpenConnection(params);
@@ -52,7 +103,7 @@ export async function CheckCLILoginRLSExemption(
       : await SQLServerDataProvider.IntrospectLiveRLSEnforcementStateWithRunner(
           queryRunner,
           bypassRoleName,
-          config.coreSchema || '__mj'
+          creds.CoreSchema || '__mj'
         );
 
     const hasActivePolicies = state.ActivePolicyCount > 0;
@@ -77,4 +128,57 @@ export async function CheckCLILoginRLSExemption(
   } finally {
     await conn.close();
   }
+}
+
+/**
+ * Validates the `codeGenLogin` / `codeGenPassword` credentials used by `mj migrate`.
+ */
+export async function CheckCLILoginRLSExemption(
+  config: Pick<
+    MJConfig,
+    'dbPlatform' | 'dbHost' | 'dbPort' | 'dbDatabase' | 'codeGenLogin' | 'codeGenPassword' | 'dbEncrypt' | 'dbTrustServerCertificate' | 'coreSchema'
+  >,
+  bypassRoleName = 'mj_rls_bypass'
+): Promise<RLSLegacyLoginCheckResult> {
+  return CheckCredentialsRLSExemption(
+    {
+      DbPlatform: config.dbPlatform,
+      DbHost: config.dbHost,
+      DbPort: config.dbPort,
+      DbDatabase: config.dbDatabase,
+      User: config.codeGenLogin,
+      Password: config.codeGenPassword,
+      DbEncrypt: config.dbEncrypt,
+      DbTrustServerCertificate: config.dbTrustServerCertificate,
+      CoreSchema: config.coreSchema,
+    },
+    bypassRoleName
+  );
+}
+
+/**
+ * Validates the `dbUsername` / `dbPassword` credentials that `mj sync push`
+ * (`@memberjunction/metadata-sync`) actually connects with (#7509).
+ */
+export async function CheckSyncPushLoginRLSExemption(
+  syncConfig: Pick<
+    SyncMJConfig,
+    'dbPlatform' | 'dbHost' | 'dbPort' | 'dbDatabase' | 'dbUsername' | 'dbPassword' | 'dbEncrypt' | 'dbTrustServerCertificate' | 'mjCoreSchema'
+  >,
+  bypassRoleName = 'mj_rls_bypass'
+): Promise<RLSLegacyLoginCheckResult> {
+  return CheckCredentialsRLSExemption(
+    {
+      DbPlatform: syncConfig.dbPlatform,
+      DbHost: syncConfig.dbHost,
+      DbPort: syncConfig.dbPort,
+      DbDatabase: syncConfig.dbDatabase,
+      User: syncConfig.dbUsername,
+      Password: syncConfig.dbPassword,
+      DbEncrypt: ParseMetadataSyncBooleanFlag(syncConfig.dbEncrypt, true) || Boolean(syncConfig.dbHost?.includes('.database.windows.net')),
+      DbTrustServerCertificate: ParseMetadataSyncBooleanFlag(syncConfig.dbTrustServerCertificate, false),
+      CoreSchema: syncConfig.mjCoreSchema,
+    },
+    bypassRoleName
+  );
 }

@@ -212,15 +212,29 @@ Check if there are any pending metadata changes (new/updated records in `metadat
 #### If metadata has changed since the last release:
 
 1. **Verify MJ CLI is up to date — against the channel of the content you're preparing.** `npm view @memberjunction/cli dist-tags` shows all channels; `latest` is the newest *certified* build, not the newest build. Prefer the repo-local CLI (`pnpm mj`, the root script that runs `node packages/MJCLI/bin/run.js`), which rides the workspace version. Do NOT use `npx mj` in this repo: the root `@memberjunction/cli` devDependency was removed to keep turbo's `hashOfInternalDependencies` empty, so there is no workspace-root `node_modules/.bin/mj` and `npx` falls through to an **unrelated** registry package of that name. If you use a global `mj`, install it from the matching tag (`npm install -g @memberjunction/cli@edge` for Edge-era content) — a stale CLI produces stale sync/codegen output
-2. **Start a fresh database** — a new empty database on your existing dev SQL Server works fine (no separate instance needed). Example, with the standard MJ logins mapped in:
+2. **Start a fresh database** — a new empty database on your existing dev SQL Server works fine (no separate instance needed). Example, with the standard MJ logins mapped in (`MJ_CodeGen` gets `db_owner` + `mj_rls_bypass`; `MJ_Connect` NEVER gets `db_owner` or `mj_rls_bypass`, receiving least-privilege read/write/execute + `cdp_UI` + `VIEW DEFINITION ON SCHEMA::__mj` so native DB RLS remains active and startup health inspection succeeds):
    ```bash
    docker exec <your-sql-container> bash -c '
      /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C \
        -Q "CREATE DATABASE MJ_Release_vXXX; ALTER DATABASE MJ_Release_vXXX SET RECOVERY SIMPLE;" &&
      /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -d MJ_Release_vXXX \
-       -Q "CREATE USER MJ_CodeGen FOR LOGIN MJ_CodeGen; ALTER ROLE db_owner ADD MEMBER MJ_CodeGen;
-           CREATE USER MJ_Connect FOR LOGIN MJ_Connect; ALTER ROLE db_owner ADD MEMBER MJ_Connect;"'
+       -Q "IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'\''__mj'\'') EXEC(N'\''CREATE SCHEMA [__mj]'\'');
+           IF DATABASE_PRINCIPAL_ID(N'\''mj_rls_bypass'\'') IS NULL CREATE ROLE [mj_rls_bypass];
+           IF DATABASE_PRINCIPAL_ID(N'\''cdp_UI'\'') IS NULL CREATE ROLE [cdp_UI];
+           CREATE USER [MJ_CodeGen] FOR LOGIN [MJ_CodeGen];
+           ALTER ROLE [db_owner] ADD MEMBER [MJ_CodeGen];
+           ALTER ROLE [mj_rls_bypass] ADD MEMBER [MJ_CodeGen];
+           CREATE USER [MJ_Connect] FOR LOGIN [MJ_Connect];
+           ALTER ROLE [db_datareader] ADD MEMBER [MJ_Connect];
+           ALTER ROLE [db_datawriter] ADD MEMBER [MJ_Connect];
+           ALTER ROLE [cdp_UI] ADD MEMBER [MJ_Connect];
+           GRANT EXECUTE TO [MJ_Connect];
+           GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect];"'
    ```
+   > **RLS login hygiene & upgrade notes:**
+   > - **Never put `MJ_Connect` in `db_owner` or `mj_rls_bypass`:** SQL Server's `IS_MEMBER('db_owner') = 1` bypasses native Row-Level Security (`sp_rls_*`) and triggers `MJServer` startup failure under strict RLS checks (`HasElevatedDDLPrivilege`). On strict least-privilege deployments that replace `db_datareader`/`db_datawriter` with `cdp_UI` only, re-apply `VIEW DEFINITION ON SCHEMA::[__mj]` plus explicit `SELECT`/`EXECUTE` grants for `[__mj].[UserEffectivePrincipal]`, `[__mj].[spRefreshUserEffectivePrincipals]`, `[__mj].[fn_mj_rls_user_effective_principals]`, and system-only entities (`NotetakerRecordingShard`, `UserConnectedAccountToken`, `CommunicationSubscription`, `RecordAccessGrant` views & CRUD procedures) after `mj migrate`.
+   > - **`sa` / `dbo` limitation:** SQL Server does not permit adding the built-in `dbo` database user (`sa`) to user-defined roles (`ALTER ROLE [mj_rls_bypass] ADD MEMBER [dbo]` fails). Use dedicated logins (`MJ_CodeGen` for migrations/codegen/sync, `MJ_Connect` for runtime MJAPI).
+   > - **Opting out of native RLS cleanly:** To disable native DB RLS on a database that already has `sp_rls_*` / `pol_rls_*` policies, set `rlsEnforcement: { mode: 'off' }` in `mj.config.cjs` AND run `mj rls reconcile --mode off` with a bypass login before starting MJAPI (startup refuses to boot while policies are active and stamping is `'off'`).
 3. **Update local `.env`** to point to this fresh database (back up your `.env` first — `cp .env .env.release-backup` — and restore it when done)
 4. **Run migrations** to bring it to the latest version:
    ```bash

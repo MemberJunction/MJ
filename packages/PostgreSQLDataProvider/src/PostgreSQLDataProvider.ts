@@ -228,6 +228,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const loginRows = await queryRunner<{
             current_user_name?: string;
             is_exempt?: boolean;
+            is_superuser?: boolean;
             active_policy_count?: string | number;
         }>(
             `SELECT
@@ -239,10 +240,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                         AND pg_has_role(current_user, '${escapedRole}', 'MEMBER')
                     )
                 ) AS is_exempt,
+                COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user), FALSE) AS is_superuser,
                 (SELECT COUNT(*) FROM pg_catalog.pg_policy WHERE polname LIKE 'pol_rls_%') AS active_policy_count`
         );
         const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
         const loginExempt = Boolean(loginRows?.[0]?.is_exempt);
+        const isSuperuser = Boolean(loginRows?.[0]?.is_superuser);
         const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
 
         const polRows = await queryRunner<{
@@ -616,6 +619,8 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             ExistingIndexSignatures: indexSigs,
             IntegrityViolationsByTable: integrityViolations,
             GrantBypassHint: `Grant role '${bypassRoleName}' (e.g. GRANT "${bypassRoleName}" TO "${loginName}") or BYPASSRLS to your migration/CodeGen login.`,
+            HasElevatedDDLPrivilege: isSuperuser,
+            ...(isSuperuser ? { ElevatedDDLPrivilegeReason: 'PostgreSQL SUPERUSER role' } : {}),
         };
     }
 

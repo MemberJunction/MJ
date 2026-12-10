@@ -12,6 +12,7 @@ import { DatabasePlatform } from "./platformSQL";
 import { ParsePlatformVariants, PlatformVariantsJSON, ResolvePlatformVariant } from "./platformVariants";
 import { UUIDsEqual } from "@memberjunction/global";
 import { GetDialect } from "@memberjunction/sql-dialect";
+import { IsUnscopedAnonymousMagicLinkUser, ResolveRLSScopeResourceID } from "./rlsSessionIdentity";
 
 /**
  * Represents the tenant context for a given request in a multi-tenant deployment.
@@ -714,6 +715,13 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
             // `'{{Token}}'` / `N'{{Token}}'` tokens with an empty resolved value become SQL NULL
             // (never breaking out of embedded escaped quotes inside larger string literals).
             ret = this.replaceEmptyWholeLiteralTokensWithNull(ret, user, allowBracketIdentifiers);
+            if (this.isFailClosedUser(user)) {
+                // Fail-closed anonymous / blank-ID users produce EMPTY_RLS_SESSION_STAMP on DB RLS;
+                // never substitute User* (e.g. SHARED_ANONYMOUS_USER_ID), SupportScope*, or Acting*
+                // into any inline/unquoted position, and resolve scalar session tokens to ''.
+                ret = ret.replace(/\{\{(?:ScopeResourceID|ScopeResourceType|SupportScopeUserID|SupportScopeConversationID|IsAnonymous)\}\}/g, () => '');
+                return ret;
+            }
             const keys = Object.keys(user)
             for (let i = 0; i < keys.length; i++) {
                 const key = keys[i];
@@ -740,10 +748,11 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
                     }
                 }
             }
-            // Per-session magic-link resource scope. Whole-literal empty scopes already became
-            // SQL NULL above; any remaining inline occurrences inside larger literals become ''.
+            // Per-session magic-link resource scope (with AnonymousVisitorID fallback when
+            // IsMagicLinkAnonymous === true, matching BuildRLSSessionStamp). Whole-literal empty
+            // scopes already became SQL NULL above; any remaining inline occurrences become ''.
             const scope = user.MagicLinkScope;
-            const rawScopeID = scope?.ResourceID ?? '';
+            const rawScopeID = ResolveRLSScopeResourceID(user) ?? '';
             const rawScopeType = scope?.ResourceType ?? '';
             if (rawScopeID.length === 0) {
                 ret = ret.replace(/\{\{ScopeResourceID\}\}/g, () => '');
@@ -839,13 +848,36 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         return GetDialect(platform).Lexical.IdentifierQuotes.some(q => q.Open === '[');
     }
 
+    private isFailClosedUser(user: UserInfo): boolean {
+        return IsUnscopedAnonymousMagicLinkUser(user);
+    }
+
     /**
      * The value a scalar token resolves to for `user`, unescaped, or undefined when it does not
      * resolve (or is the list token, which stays literal). Same rules as {@link substituteTokens}.
      */
     private scalarTokenValue(token: string, user: UserInfo): string | undefined {
+        if (this.isFailClosedUser(user)) {
+            if (token === 'ActingOrganizationID' || token === 'ActingPersonID' || token === 'ActingScopeID') {
+                return undefined;
+            }
+            if (
+                token === 'ScopeResourceID' ||
+                token === 'ScopeResourceType' ||
+                token === 'SupportScopeUserID' ||
+                token === 'SupportScopeConversationID' ||
+                token === 'IsAnonymous'
+            ) {
+                return '';
+            }
+            if (token.startsWith('User')) {
+                const key = token.slice('User'.length);
+                return Object.keys(user).includes(key) ? '' : undefined;
+            }
+            return undefined;
+        }
         if (token === 'ScopeResourceID') {
-            return user.MagicLinkScope?.ResourceID ?? '';
+            return ResolveRLSScopeResourceID(user) ?? '';
         }
         if (token === 'ScopeResourceType') {
             return user.MagicLinkScope?.ResourceType ?? '';
@@ -862,15 +894,6 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         }
         if (token === 'IsAnonymous') {
             if (!user.ID || user.ID.trim().length === 0) {
-                return '';
-            }
-            // Align fail-closed with BuildRLSSessionStamp: an unscoped IsMagicLinkAnonymous
-            // caller without MagicLinkScope.ResourceID or AnonymousVisitorID stamps empty -> NULL.
-            const scopeResourceId =
-                user.MagicLinkScope?.ResourceID?.trim() ||
-                (user.IsMagicLinkAnonymous ? user.AnonymousVisitorID?.trim() : '') ||
-                '';
-            if (user.IsMagicLinkAnonymous && scopeResourceId.length === 0) {
                 return '';
             }
             return user.IsMagicLinkAnonymous || Boolean(user.WidgetGuestContext) ? '1' : '0';

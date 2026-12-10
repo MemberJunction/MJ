@@ -10,7 +10,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { GetReadOnlyDataSource, GetReadOnlyProvider } from '../util.js';
 import { GetDbType } from '../index.js';
 import { GetSystemUser } from '../auth/index.js';
-import sql from 'mssql';
+import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
  
 @InputType()
 export class GetDataInputType {
@@ -131,9 +131,11 @@ export class GetDataResolver {
                 throw new Error('Access token is not valid or has expired');
             }
 
-            // Use the read-only connection for executing queries
-            const readOnlyDataSource = GetReadOnlyDataSource(context.dataSources, {allowFallbackToReadWrite: false})
-            if (!readOnlyDataSource) {
+            // Prefer the Read-Only provider so execution travels through provider RLS session stamping
+            // and platform routing; fall back to ExecuteSQLWithPool over the explicit Read-Only pool.
+            const roProvider = context.providers ? GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false }) : null;
+            const readOnlyDataSource = roProvider ? null : GetReadOnlyDataSource(context.dataSources, { allowFallbackToReadWrite: false });
+            if (!roProvider && !readOnlyDataSource) {
                 throw new Error('Read-only data source not found');
             }
 
@@ -168,9 +170,10 @@ export class GetDataResolver {
                             return { result: null, error: validation.error || 'SQL validation failed' };
                         }
 
-                        const request = new sql.Request(readOnlyDataSource);
-                        const result = await request.query(sqlToRun);
-                        return { result: result.recordset, error: null };
+                        const rows = roProvider
+                            ? await roProvider.ExecuteSQL<Record<string, unknown>>(sqlToRun, undefined, { description: 'GetDataResolver.GetData' }, systemUser)
+                            : await SQLServerDataProvider.ExecuteSQLWithPool(readOnlyDataSource!, sqlToRun, undefined, systemUser);
+                        return { result: rows, error: null };
                     } catch (err) {
                         // Extract clean SQL error message
                         let errorMessage = err instanceof Error ? err.message : String(err);

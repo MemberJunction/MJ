@@ -34,6 +34,7 @@ import type {
 import { EntityLifecyclePolicyEngine, type IEntityLifecyclePolicy } from "./entityLifecyclePolicy"
 import { DocumentNumberingEngine, type IDocumentNumberPolicy } from "./documentNumberingEngine"
 import { CrossEntityPolicyEngine, type IDeclarativeParentStateLockPolicy } from "./crossEntityPolicyEngine"
+import { IsUnscopedAnonymousMagicLinkUser } from "./rlsSessionIdentity"
 
 /**
  * Runtime domain for {@link EntityFieldInfo.ExtendedType}. This array is the single source of
@@ -5903,8 +5904,43 @@ export class EntityInfo extends BaseInfo {
      * @param type 
      * @returns 
      */
+    private hasMatchingDenyPermission(user: UserInfo, type: EntityPermissionType): boolean {
+        const userRoleIds = getUserRoleIdSet(user);
+        if (userRoleIds.size === 0) {
+            return false;
+        }
+        for (let j: number = 0; j < this.Permissions.length; j++) {
+            const ep: EntityPermissionInfo = this.Permissions[j];
+            if (!ep.IsDeny) {
+                continue;
+            }
+            const normRoleId = ep.NormalizedRoleID;
+            if (!normRoleId || !userRoleIds.has(normRoleId)) {
+                continue;
+            }
+            switch (type) {
+                case EntityPermissionType.Create:
+                    if (ep.CanCreate) return true;
+                    break;
+                case EntityPermissionType.Read:
+                    if (ep.CanRead) return true;
+                    break;
+                case EntityPermissionType.Update:
+                    if (ep.CanUpdate) return true;
+                    break;
+                case EntityPermissionType.Delete:
+                    if (ep.CanDelete) return true;
+                    break;
+            }
+        }
+        return false;
+    }
+
     public UserExemptFromRowLevelSecurity(user: UserInfo, type: EntityPermissionType): boolean {
         const _ = user.UserRoles; // preserve throw-on-null behavior if user is null/undefined
+        if (IsUnscopedAnonymousMagicLinkUser(user) || this.hasMatchingDenyPermission(user, type)) {
+            return false;
+        }
         const userRoleIds = getUserRoleIdSet(user);
         if (userRoleIds.size === 0) {
             return false;
@@ -5960,6 +5996,9 @@ export class EntityInfo extends BaseInfo {
     public GetUserRowLevelSecurityInfo(user: UserInfo, type: EntityPermissionType): RowLevelSecurityFilterInfo[] {
         const _ = user.UserRoles; // preserve throw-on-null behavior if user is null/undefined
         const rlsList: RowLevelSecurityFilterInfo[] = [];
+        if (IsUnscopedAnonymousMagicLinkUser(user)) {
+            return rlsList;
+        }
         const userRoleIds = getUserRoleIdSet(user);
         if (userRoleIds.size === 0) {
             return rlsList;
@@ -6111,8 +6150,14 @@ export class EntityInfo extends BaseInfo {
         platform?: DatabasePlatform,
         options?: { readonly SkipRoleClause?: boolean }
     ): string {
+        if (IsUnscopedAnonymousMagicLinkUser(user)) {
+            return '(1=0)';
+        }
         const layers: string[] = [];
         if (!options?.SkipRoleClause) {
+            if (user && this.hasMatchingDenyPermission(user, type)) {
+                return '(1=0)';
+            }
             // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption itself.
             const roleClause = binder === null
                 ? this.GetUserRowLevelSecurityWhereClause(user, type, '', platform)

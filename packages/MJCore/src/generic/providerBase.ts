@@ -33,7 +33,7 @@ import { FindQueryContextTokens, QueryContextCacheValues } from "./queryTemplate
 import { CompositeFilterSQLCompiler } from "./filters/compositeFilterSQL";
 import { RequiresRuntimeFilterCompilation, UserViewRequiresRuntimeFilterCompilation, type RuntimeFilterUserViewLike } from "./filters/filter.types";
 import { WellKnownUserSource } from "./wellKnownUserSource";
-import { RLSSessionContext } from "./rlsSessionIdentity";
+import { ComputeRunQueryRLSScopeKey, RLSSessionContext } from "./rlsSessionIdentity";
 
 
 
@@ -3683,7 +3683,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (tokens.length > 0) {
             // A browser's server works out dates in the zone the browser sends; a server run uses its own TimeZone or UTC.
             const timeZone = params.TimeZone ?? (this.ProviderType === ProviderType.Network ? GetLocalTimeZone() : undefined);
-            const values = QueryContextCacheValues(tokens, { User: contextUser ?? this.CurrentUser, TimeZone: timeZone });
+            const effectiveUser = contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? this.CurrentUser;
+            const values = QueryContextCacheValues(tokens, { User: effectiveUser, TimeZone: timeZone });
             if (values === null) {
                 return null;
             }
@@ -3745,6 +3746,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 ...(queryAuth.fieldSecurityKey ? { __fieldSecurity: queryAuth.fieldSecurityKey } : {})
             };
             if (serverSegment !== null) {
+                const useCallerRLSScope =
+                    this.ProviderType !== ProviderType.Network ||
+                    this.TrustLocalCacheCompletely ||
+                    contextUser != null;
+                const callerUser = contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? (this.ProviderType !== ProviderType.Network ? this.CurrentUser : undefined);
+                const callerScope = useCallerRLSScope ? ComputeRunQueryRLSScopeKey(callerUser) : undefined;
                 queryFingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
                     // The RESOLVED identity when metadata resolves, so a request by ID, by name, or by
                     // both shares one slot (and a query's slots can be found by its ID). The caller's
@@ -3756,7 +3763,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     // path when metadata resolves; the caller-stated path otherwise (runtime-created
                     // queries) — either way, same-named queries in different categories get
                     // different slots.
-                    queryAuth.resolvable ? queryAuth.categoryPath : params.CategoryPath
+                    queryAuth.resolvable ? queryAuth.categoryPath : params.CategoryPath,
+                    callerScope
                 );
             }
             queryDefinition = queryAuth.definition;

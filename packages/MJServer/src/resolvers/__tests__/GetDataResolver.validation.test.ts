@@ -19,13 +19,11 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
 }));
 vi.mock('../../util.js', () => ({ GetReadOnlyDataSource: () => ({}), GetReadOnlyProvider: () => null }));
 vi.mock('../../auth/index.js', () => ({ GetSystemUser: async () => ({}) }));
-vi.mock('mssql', () => ({
-  default: {
-    Request: class {
-      async query(text: string): Promise<{ recordset: Array<Record<string, unknown>> }> {
-        executedSQL.push(text);
-        return { recordset: [] };
-      }
+vi.mock('@memberjunction/sqlserver-dataprovider', () => ({
+  SQLServerDataProvider: {
+    ExecuteSQLWithPool: async (_pool: unknown, text: string): Promise<Array<Record<string, unknown>>> => {
+      executedSQL.push(text);
+      return [];
     },
   },
 }));

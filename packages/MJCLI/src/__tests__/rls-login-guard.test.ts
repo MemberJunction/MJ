@@ -1,0 +1,206 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Config } from '@oclif/core';
+
+const mockOpenConnection = vi.fn();
+const mockLoadMJConfig = vi.fn();
+const mockGetValidatedConfig = vi.fn();
+const mockSuperExecute = vi.fn();
+
+vi.mock('../baseline/connection.js', () => ({
+  OpenConnection: (...args: unknown[]) => mockOpenConnection(...args),
+}));
+
+vi.mock('../config.js', () => ({
+  GetValidatedConfig: () => mockGetValidatedConfig(),
+}));
+
+vi.mock('@memberjunction/metadata-sync', () => ({
+  LoadMJConfig: () => mockLoadMJConfig(),
+  GetDataProvider: vi.fn(() => null),
+  GetSystemUser: vi.fn(),
+  PushAbortedError: class PushAbortedError extends Error {
+    public rolledBack = true;
+    public committedWrites: unknown[] = [];
+  },
+}));
+
+vi.mock('@memberjunction/metadata-sync/plugins', () => ({
+  SyncPushPlugin: class MockSyncPushPlugin {
+    static flags = {};
+    static Usage = { domain: 'sync', command: 'sync:push', summary: 'push', description: 'push', flags: [], examples: [] };
+    protected Host = { Log: vi.fn(), Format: 'text' };
+    protected GetFlags<T>(): T {
+      return {} as T;
+    }
+    protected async Execute() {
+      return mockSuperExecute();
+    }
+  },
+}));
+
+vi.mock('@memberjunction/core-entities-server', () => ({
+  MetadataOverrideApplierService: { Instance: { ApplyPendingOverrides: vi.fn() } },
+}));
+
+vi.mock('../lib/shared-cache.js', () => ({
+  AppendSharedCacheClear: vi.fn((res: unknown) => res),
+  ClearSharedCacheAfterWrite: vi.fn(async () => null),
+  SKIP_CACHE_CLEAR_ENV: 'MJ_SKIP_CACHE_CLEAR',
+}));
+
+import {
+  CheckCLILoginRLSExemption,
+  CheckSyncPushLoginRLSExemption,
+  ParseMetadataSyncBooleanFlag,
+  RLSLoginExemptionError,
+} from '../lib/rls-login-guard.js';
+import SyncPush from '../commands/sync/push.js';
+
+class TestableSyncPush extends SyncPush {
+  public async RunExecute() {
+    return this.Execute();
+  }
+}
+
+function createSQLServerMockConn(opts: {
+  loginName: string;
+  isExempt: boolean;
+  activePolicyCount: number;
+}) {
+  return {
+    query: vi.fn(async (sql: string) => {
+      if (sql.includes('current_user_name')) {
+        return [
+          {
+            current_user_name: opts.loginName,
+            is_exempt: opts.isExempt ? 1 : 0,
+            is_db_owner: 0,
+            is_sysadmin: 0,
+            can_view_def: 1,
+            active_policy_count: opts.activePolicyCount,
+          },
+        ];
+      }
+      return [];
+    }),
+    close: vi.fn(async () => undefined),
+  };
+}
+
+describe('rls-login-guard (#7509)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSuperExecute.mockResolvedValue({ success: true, data: { created: 0, updated: 0, deleted: 0 } });
+  });
+
+  it('normalizes MetadataSync boolean strings cleanly', () => {
+    expect(ParseMetadataSyncBooleanFlag('Y')).toBe(true);
+    expect(ParseMetadataSyncBooleanFlag('true')).toBe(true);
+    expect(ParseMetadataSyncBooleanFlag('N', true)).toBe(false);
+    expect(ParseMetadataSyncBooleanFlag(undefined, true)).toBe(true);
+  });
+
+  it('CheckCLILoginRLSExemption checks codeGenLogin for migrate', async () => {
+    const conn = createSQLServerMockConn({ loginName: 'MJ_CodeGen', isExempt: true, activePolicyCount: 10 });
+    mockOpenConnection.mockResolvedValueOnce(conn);
+
+    const res = await CheckCLILoginRLSExemption({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      codeGenLogin: 'MJ_CodeGen',
+      codeGenPassword: 'pw',
+      dbEncrypt: false,
+      dbTrustServerCertificate: true,
+      coreSchema: '__mj',
+    });
+
+    expect(mockOpenConnection).toHaveBeenCalledWith(
+      expect.objectContaining({ User: 'MJ_CodeGen', Password: 'pw', Dialect: 'mssql' })
+    );
+    expect(res.HasActivePolicies).toBe(true);
+    expect(res.IsLoginExempt).toBe(true);
+    expect(conn.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('CheckSyncPushLoginRLSExemption checks dbUsername rather than codeGenLogin (#7509)', async () => {
+    const conn = createSQLServerMockConn({ loginName: 'MJ_Connect', isExempt: false, activePolicyCount: 12 });
+    mockOpenConnection.mockResolvedValueOnce(conn);
+
+    const res = await CheckSyncPushLoginRLSExemption({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      dbUsername: 'MJ_Connect',
+      dbPassword: 'connect-pw',
+      dbEncrypt: 'N',
+      dbTrustServerCertificate: 'Y',
+      mjCoreSchema: '__mj',
+    });
+
+    expect(mockOpenConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        User: 'MJ_Connect',
+        Password: 'connect-pw',
+        encrypt: false,
+        trustServerCertificate: true,
+      })
+    );
+    expect(res.HasActivePolicies).toBe(true);
+    expect(res.IsLoginExempt).toBe(false);
+    expect(res.CurrentLoginName).toBe('MJ_Connect');
+    expect(res.ErrorMessage).toContain('MJ_Connect');
+  });
+
+  it('SyncPush refuses execution when dbUsername is non-exempt even if CODEGEN_DB_USERNAME is exempt or unset', async () => {
+    mockGetValidatedConfig.mockImplementation(() => {
+      throw new Error('codeGenLogin should NOT be read by sync push');
+    });
+    mockLoadMJConfig.mockReturnValue({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      dbUsername: 'MJ_Connect',
+      dbPassword: 'connect-pw',
+      dbEncrypt: 'N',
+      dbTrustServerCertificate: 'Y',
+      mjCoreSchema: '__mj',
+    });
+    const conn = createSQLServerMockConn({ loginName: 'MJ_Connect', isExempt: false, activePolicyCount: 5 });
+    mockOpenConnection.mockResolvedValueOnce(conn);
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    await expect(cmd.RunExecute()).rejects.toThrow(RLSLoginExemptionError);
+    expect(mockGetValidatedConfig).not.toHaveBeenCalled();
+    expect(mockSuperExecute).not.toHaveBeenCalled();
+  });
+
+  it('SyncPush proceeds when dbUsername holds mj_rls_bypass even if codeGenLogin is unset', async () => {
+    mockLoadMJConfig.mockReturnValue({
+      dbPlatform: 'postgresql',
+      dbHost: 'localhost',
+      dbPort: 5432,
+      dbDatabase: 'mj',
+      dbUsername: 'mj_codegen',
+      dbPassword: 'cg',
+      mjCoreSchema: '__mj',
+    });
+    mockOpenConnection.mockResolvedValueOnce({
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('current_user::text')) {
+          return [{ current_user_name: 'mj_codegen', is_exempt: true, active_policy_count: '8' }];
+        }
+        return [];
+      }),
+      close: vi.fn(async () => undefined),
+    });
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    const res = await cmd.RunExecute();
+    expect(res.success).toBe(true);
+    expect(mockSuperExecute).toHaveBeenCalledTimes(1);
+  });
+});
