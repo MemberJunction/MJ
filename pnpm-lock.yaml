@@ -17801,6 +17801,9 @@ importers:
       '@memberjunction/video-studio-core':
         specifier: 6.3.0-edge.3
         version: link:../../AI/VideoStudio/Core
+      '@memberjunction/viewing-core':
+        specifier: 6.3.0-edge.3
+        version: link:../../UI/viewing-core
       '@memberjunction/work-queue-core':
         specifier: 6.3.0-edge.3
         version: link:../../WorkQueue/core

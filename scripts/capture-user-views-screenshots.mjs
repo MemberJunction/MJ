@@ -56,10 +56,15 @@ export const CAPTURE_TARGETS = [
     route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
     waitForSelector: 'mj-entity-viewer',
     prepare: async (page) => {
-      const kanbanBtn = page.locator('[data-testid="view-type-KanbanViewType"], button[title*="Kanban" i]').first();
-      if (await kanbanBtn.count()) {
-        await kanbanBtn.click();
-        await page.waitForTimeout(1500);
+      const switcherBtn = page.locator('mj-view-type-switcher button').first();
+      if (await switcherBtn.count()) {
+        await switcherBtn.click();
+        await page.waitForTimeout(500);
+        const kanbanBtn = page.locator('mj-view-type-switcher button:has-text("Kanban"), [role="menuitem"]:has-text("Kanban")').first();
+        if (await kanbanBtn.count()) {
+          await kanbanBtn.click();
+          await page.waitForTimeout(1800);
+        }
       }
     },
   },
@@ -69,10 +74,15 @@ export const CAPTURE_TARGETS = [
     route: '/app/data-explorer?entity=MJ%3A%20AI%20Agents',
     waitForSelector: 'mj-view-workspace',
     prepare: async (page) => {
-      const configBtn = page.locator('[data-testid="configure-view-btn"], button:has-text("Configure")').first();
+      const configBtn = page.locator('button[title*="Configure view settings" i], [data-testid="configure-view-btn"], button:has-text("Configure")').first();
       if (await configBtn.count()) {
         await configBtn.click();
         await page.waitForTimeout(1200);
+        const sharingBtn = page.locator('mj-view-config-panel button:has-text("Sharing")').first();
+        if (await sharingBtn.isVisible().catch(() => false)) {
+          await sharingBtn.click();
+          await page.waitForTimeout(1200);
+        }
       }
     },
   },

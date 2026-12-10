@@ -3088,6 +3088,17 @@
           "primaryKey": {
             "ID": "9EEB89B9-60A5-44CE-9CED-BE4011AE7A0A"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT237 - User Views, Data Explorer and Viewing Core Platform Seams",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "93461BDD-9318-40BE-9A43-295D5D7E6EE8"
+          }
         }
       ]
     },

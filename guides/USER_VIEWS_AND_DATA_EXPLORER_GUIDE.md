@@ -74,6 +74,10 @@ Both the **Data Explorer** application (`DataExplorerDashboardComponent` in `@me
 - **Deep-Link Query-Param Round-Tripping**: Data Explorer synchronizes `entity`, `viewId`, `filter`, `abv` (alternate base view), and `record` query parameters in the URL via `BuildDeepLinkFromQueryParams` and `BuildQueryParamsFromExplorerState`, enabling browser back/forward navigation and shareable links. Consolidated Explorer application routes forward transparently through `MOVED_NAV_ITEMS` while preserving query parameters and fragments.
 - **Agent Awareness**: Both `DataExplorerDashboardComponent` and `UserViewResource` publish live state via `NavigationService.SetAgentContext` and expose interactive tools via `SetAgentClientTools`.
 
+![Data Explorer workspace with accessible split-pane navigation rail, density controls, and spreadsheet grid](images/user-views/workspace-grid.png)
+
+![Direct UserViewResource tab with Pin to Home, Add to Dashboard, Save as List, and active filter pills](images/user-views/user-view-resource.png)
+
 ---
 
 ## 2. Spreadsheet-Grade Grid & FLS/RLS Inline Editing
@@ -105,6 +109,10 @@ Structured `CompositeFilterDescriptor` trees (`FilterState`) — including neste
 
 - **FLS Pill Suppression**: Fields present in `entityInfo.GetDeniedReadFields(user)` are omitted from pill labels and descriptions so restricted metadata never leaks into the toolbar.
 - **Draft State Lifecycle (`WorkspaceDraftState`)**: Removing a pill (`FilterPillAdapter.RemovePill`) or editing rules in `<mj-filter-builder-dialog>` updates the workspace's draft filter without mutating the saved view until an authorized user (`UserCanEdit`) clicks **Save** or **Save as New** (or **Discard** to revert).
+
+![Filter Pill Bar showing removable structured filter chip, AI Smart Filter bar, and Alternate Base View switcher](images/user-views/filter-pills-and-ai.png)
+
+![Structured Filter Builder Dialog editing AND/OR conditions and live filter expressions](images/user-views/filter-builder-dialog.png)
 
 ### FLS-Safe Ephemeral AI Smart Filter Preview
 
@@ -150,6 +158,8 @@ Clicking a row opens an inline inspector drawer inside `<mj-view-workspace>` wit
   3. **History**: `<mj-record-changes [Embedded]="true">` from `@memberjunction/ng-record-changes`.
   4. **Tags**: `<mj-record-tags [Embedded]="true">` from `@memberjunction/ng-record-tags`.
 
+![Tabbed Record Inspector Drawer showing Summary, Comments, History, and Tags tabs alongside the live data grid](images/user-views/record-inspector-drawer.png)
+
 ---
 
 ## 5. Pluggable ViewTypes & Custom ViewType Authoring
@@ -170,6 +180,12 @@ Every view mode is declared in [`metadata/view-types/.view-types.json`](../metad
 | **Kanban** | `KanbanViewType` | `KanbanGroupingEngine` + `@memberjunction/ng-kanban` | Entity has groupable status/category/lookup field; card moves persist via FLS-checked `SaveInlineCellEdit` with automatic rollback on denial |
 | **Chart** | `ChartViewType` | `ChartSeriesEngine` + `@memberjunction/ng-charts` | Bar, line, area, pie, donut, scatter using semantic `--mj-viz-*` palette tokens and segment drilldown |
 | **Pivot** | `PivotViewType` | `PivotAggregatorEngine` | Two-dimensional cross-tabulation with subtotals, grand totals, FLS field omission notices, and cell drilldown |
+
+![Pluggable Kanban ViewType renderer with live field grouping and card counts](images/user-views/pluggable-view-types.png)
+
+![Pluggable Chart ViewType renderer using semantic visualization tokens](images/user-views/chart-view-type.png)
+
+![Pluggable Pivot ViewType renderer displaying two-dimensional cross-tabulation](images/user-views/pivot-view-type.png)
 
 ### Per-View-Type Persistence & Authoring Custom ViewTypes
 
@@ -198,6 +214,8 @@ A shared view enforces three independent security layers:
 - **User View Categories**: `<mj-view-selector>` groups views under `MJ: User View Categories`, and `<mj-view-config-panel>` lets authors assign or clear `CategoryID`.
 - **Pin to Home**: `PinUserViewToHome` / `IsUserViewPinnedToHome` (`view-pin-and-dashboard.helper.ts` in `@memberjunction/ng-dashboards`) pin active `MJ: User Views` records to Home (`ResourceType: 'User Views'`, `{ viewId }`).
 - **Add to Dashboard**: `AddViewToDashboardDialogComponent` (`<mj-add-view-to-dashboard-dialog>`) invokes `AddUserViewToDashboard` to insert a `'View'` dashboard part into base dashboard layouts or personal `MJ: Dashboard User States` overrides.
+
+![Unified View Studio Sharing tab with granular Resource Permissions, Share with UI Role, and User View Category selector](images/user-views/sharing-and-categories.png)
 
 ---
 

@@ -2421,6 +2421,28 @@
         "primaryKey": {
           "ID": "F156A001-7230-4C05-9A01-000000000156"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T162 - Data Explorer Filter Pills and Record Inspector Drawer",
+          "Sequence": 162,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "FBA78FCB-3EF1-42A8-A9D0-85398B2CDFF6"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T163 - Data Explorer Pluggable ViewTypes and Consolidated Library",
+          "Sequence": 163,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "0B7A83F0-573C-4D21-886E-B890DD517882"
+        }
       }
     ]
   },
