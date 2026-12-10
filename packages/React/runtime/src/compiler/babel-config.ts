@@ -29,6 +29,15 @@ export const TSX_BABEL_PRESET: BabelPresetConfig = [
 ];
 
 /**
+ * Babel TypeScript preset configured for pure-TS utility modules (`isTSX: false, allExtensions: true`).
+ * Strips TypeScript syntax cleanly without invoking any JSX/React transform.
+ */
+export const TS_BABEL_PRESET: BabelPresetConfig = [
+  'typescript',
+  { isTSX: false, allExtensions: true },
+];
+
+/**
  * Default Babel plugins for enhanced functionality
  */
 export const DEFAULT_PLUGINS: BabelPluginConfig[] = [
@@ -50,16 +59,27 @@ function isTypeScriptPresetEntry(entry: BabelPresetConfig): boolean {
   return Array.isArray(entry) && entry[0] === 'typescript';
 }
 
+function isReactPresetEntry(entry: BabelPresetConfig): boolean {
+  if (typeof entry === 'string') {
+    return entry === 'react';
+  }
+  return Array.isArray(entry) && entry[0] === 'react';
+}
+
 /**
  * Resolves the Babel presets for the given `ComponentLanguage`.
  * - For `'jsx'` or omitted language: returns `basePresets` unchanged (Gate G9 bit-for-bit parity).
- * - For `'tsx'`: ensures `TSX_BABEL_PRESET` (`['typescript', { isTSX: true, allExtensions: true }]`)
- *   is included after `'react'` (Babel runs presets right-to-left, so TypeScript is stripped before JSX).
+ * - For `'tsx'`: ensures `TSX_BABEL_PRESET` is included after `'react'`.
+ * - For `'ts'`: removes any `'react'` JSX preset and ensures `TS_BABEL_PRESET` (`isTSX: false`) is used.
  */
 export function ResolveBabelPresetsForLanguage(
   language?: ComponentLanguage,
   basePresets: readonly BabelPresetConfig[] = DEFAULT_PRESETS,
 ): BabelPresetConfig[] {
+  if (language === 'ts') {
+    const nonReactPresets = basePresets.filter((entry) => !isReactPresetEntry(entry) && !isTypeScriptPresetEntry(entry));
+    return [...nonReactPresets, TS_BABEL_PRESET];
+  }
   if (language !== 'tsx') {
     return [...basePresets];
   }
@@ -74,7 +94,13 @@ export function ResolveBabelPresetsForLanguage(
  * Resolves the virtual filename handed to Babel for the given `ComponentLanguage`.
  */
 export function ResolveBabelFilename(componentName: string, language?: ComponentLanguage): string {
-  return language === 'tsx' ? `${componentName}.tsx` : `${componentName}.jsx`;
+  if (language === 'tsx') {
+    return `${componentName}.tsx`;
+  }
+  if (language === 'ts') {
+    return `${componentName}.ts`;
+  }
+  return `${componentName}.jsx`;
 }
 
 /**
@@ -142,6 +168,10 @@ export function getBabelConfig(production: boolean = false) {
 export function ValidateBabelPresets(babel: BabelPresetRegistry | null | undefined, language?: ComponentLanguage): boolean {
   if (!babel || !babel.availablePresets) {
     return false;
+  }
+
+  if (language === 'ts') {
+    return 'typescript' in babel.availablePresets;
   }
 
   const hasReact = 'react' in babel.availablePresets;
