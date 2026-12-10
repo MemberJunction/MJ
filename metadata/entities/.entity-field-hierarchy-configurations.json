@@ -433,8 +433,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Collections&Name=ParentID"
           },
           "sync": {
-            "lastModified": "2026-08-20T22:30:52.358Z",
-            "checksum": "c9d7f02681366f41bfee4d9aea7fcd14c0e8d47223c47f20891c562673cfefa1"
+            "lastModified": "2026-12-10T03:02:58.781Z",
+            "checksum": "4390627b9777134373b330ffc59f4a14998d2e40e51530dc02c1d75f339b474f"
           }
         }
       ]
@@ -1078,6 +1078,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Employees&Name=SupervisorID"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.833Z",
+            "checksum": "7c3251bc935faa763d988bed6a158ba884bc8810e0a87078aea09cd0132d2a2a"
           }
         }
       ]

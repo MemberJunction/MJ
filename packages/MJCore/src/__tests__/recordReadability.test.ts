@@ -191,4 +191,14 @@ describe('RecordPassesReadHooks', () => {
 
         expect(await RecordPassesReadHooks(entityName, { Code: 'orig' }, makeUser())).toBe(false);
     });
+
+    it('falls back to identity check when provider.EntityByName returns a stub without PrimaryKeys', async () => {
+        const entityName = 'Partial Entity Stub';
+        const provider = {
+            EntityByName: () => ({ Name: entityName }),
+        } as unknown as IMetadataProvider;
+        const row = { ID: 'rec-1', Name: 'alpha' };
+
+        expect(await RecordPassesReadHooks(entityName, row, makeUser(), provider)).toBe(true);
+    });
 });

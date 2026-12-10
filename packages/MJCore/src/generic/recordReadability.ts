@@ -170,7 +170,7 @@ export async function RecordPassesReadHooks(
         return false;
     }
     const entity = provider?.EntityByName(entityName);
-    if (entity && entity.PrimaryKeys.length > 0) {
+    if (entity && Array.isArray(entity.PrimaryKeys) && entity.PrimaryKeys.length > 0) {
         return RecordKeyText(entity, CompositeKey.FromEntityRecord(entity, candidate))
             === RecordKeyText(entity, CompositeKey.FromEntityRecord(entity, row));
     }
