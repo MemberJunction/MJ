@@ -574,4 +574,96 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(comp.CurrentGridState?.sortSettings).toEqual([{ field: 'Name', dir: 'desc' }]);
     expect(emitted).toEqual([null, savedView]);
   });
+
+  it('marks saved view modified on drill-down tab/splitter changes, saves DisplayState.viewTypeConfigs, and resets drilldown tabs on filter change while preserving split size', async () => {
+    const CHART_VIEW_TYPE_ID = '22222222-2222-4222-8222-222222222222';
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+
+    const savedView = {
+      ID: '99999999-9999-4999-8999-999999999999',
+      EntityID: entity.ID,
+      Name: 'Status Chart View',
+      Description: '',
+      IsShared: false,
+      IsDefault: false,
+      UserCanEdit: true,
+      UserCanView: true,
+      WhereClause: '',
+      SmartFilterEnabled: false,
+      SmartFilterPrompt: '',
+      SmartFilterWhereClause: '',
+      CustomWhereClause: false,
+      FilterState: null,
+      GridState: null,
+      GridStateObject: null,
+      SortState: null,
+      SortStateObject: [],
+      ViewTypeID: CHART_VIEW_TYPE_ID,
+      DisplayState: null,
+      DisplayStateObject: { defaultMode: 'grid' as const, viewTypeConfigs: [] as Array<{ viewTypeId: string; config: Record<string, unknown> }> },
+      Save: vi.fn(async () => true),
+    } as unknown as MJUserViewEntityExtended;
+
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+        AutoSaveView: true,
+        SelectedView: savedView,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    const viewerRef = comp['entityViewerRef']!;
+    expect(viewerRef).toBeDefined();
+
+    // Simulate Chart renderer emitting drill-down tabs + splitter height via configChanged
+    const drilldownConfig = {
+      chartType: 'bar',
+      categoryField: 'Status',
+      drilldownTabs: [
+        {
+          id: 'status=active',
+          label: 'Status: Active',
+          filterPredicates: [{ Field: 'Status', FieldLabel: 'Status', Value: 'Active', IsBlank: false }],
+        },
+      ],
+      activeDrilldownTabId: 'status=active',
+      drilldownSplitSize: 56,
+    };
+    (viewerRef as unknown as { onDynamicConfigChanged: (id: string, cfg: Record<string, unknown>) => void }).onDynamicConfigChanged(
+      CHART_VIEW_TYPE_ID,
+      drilldownConfig
+    );
+    f.detectChanges(false);
+
+    // Saved view must be marked modified (and NOT silently auto-saved behind the user's back)
+    expect(comp.ViewModified).toBe(true);
+    expect(savedView.Save).not.toHaveBeenCalled();
+
+    // Clicking Quick Save persists the drilldown tabs + active tab + splitter size into DisplayState.viewTypeConfigs
+    await comp.OnQuickSaveFromPillBar();
+    expect(savedView.Save).toHaveBeenCalledTimes(1);
+    const savedConfigs = (savedView.DisplayStateObject as {
+      viewTypeConfigs?: Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+    }).viewTypeConfigs;
+    expect(savedConfigs).toEqual([{ viewTypeId: CHART_VIEW_TYPE_ID, config: drilldownConfig }]);
+
+    // Applying a filter change (via Just Ask / OverrideWhereClause) automatically closes open
+    // drilldown tabs in viewer config while preserving drilldownSplitSize (56)
+    comp.OnAiFilterPreviewGenerated({
+      Prompt: 'only Active contacts',
+      WhereClause: "Status = 'Active'",
+      HasWhereClauseChange: true,
+      UserExplanation: 'Filtered to Active.',
+    });
+    f.detectChanges(false);
+
+    const configsAfterFilter = viewerRef.GetActiveViewTypeConfigs();
+    const chartAfterFilter = configsAfterFilter.find((c) => c.viewTypeId === CHART_VIEW_TYPE_ID)?.config;
+    expect(chartAfterFilter?.['drilldownTabs']).toEqual([]);
+    expect(chartAfterFilter?.['activeDrilldownTabId']).toBeNull();
+    expect(chartAfterFilter?.['drilldownSplitSize']).toBe(56);
+  });
 });

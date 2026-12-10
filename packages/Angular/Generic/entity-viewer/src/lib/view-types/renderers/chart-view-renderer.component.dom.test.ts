@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { By } from '@angular/platform-browser';
 import { ComponentFixture } from '@angular/core/testing';
 import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { MJDropdownComponent } from '@memberjunction/ng-ui-components';
-import { Capture, Query, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import { MJDropdownComponent, MJSplitPaneComponent } from '@memberjunction/ng-ui-components';
+import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
 import { ChartViewConfig } from './chart-view-prop-sheet.component';
 import { ChartViewRendererComponent } from './chart-view-renderer.component';
@@ -54,6 +55,16 @@ function renderChart(
 }
 
 describe('ChartViewRendererComponent (DOM)', () => {
+  beforeEach(() => {
+    const store = new Map<string, string>();
+    const mockEngine = Object.create(UserInfoEngine.prototype) as UserInfoEngine;
+    mockEngine.GetSetting = (k: string) => store.get(k);
+    mockEngine.SetSettingDebounced = (k: string, v: string) => {
+      store.set(k, v);
+    };
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(mockEngine);
+  });
+
   it('renders <mj-bar-chart> with aggregated series and semantic --mj-viz-* palette tokens', () => {
     const fixture = renderChart();
     const comp = fixture.componentInstance;
@@ -124,5 +135,132 @@ describe('ChartViewRendererComponent (DOM)', () => {
     );
     expect(fixture.componentInstance.Projection.RestrictedByFls).toBe(true);
     expect(Query(fixture, 'mj-bar-chart')).toBeNull();
+  });
+
+  it('opens multiple drilldown tabs, deduplicates clicks, switches & closes tabs, and hides vertical split-pane when empty', () => {
+    const fixture = renderChart();
+    const comp = fixture.componentInstance;
+    const changes = Capture(comp.configChanged);
+
+    // Initially 0 tabs -> no vertical split pane rendered (chart takes 100% height)
+    expect(Query(fixture, 'mj-split-pane')).toBeNull();
+    expect(Query(fixture, '[data-testid="chart-drilldown-panel"]')).toBeNull();
+
+    // 1. Click 'Qualified' bar -> opens tab 1 inside vertical <mj-split-pane>
+    comp.OnCategoryPointClick({
+      CategoryIndex: 1,
+      SeriesIndex: 0,
+      Category: 'Qualified',
+      SeriesName: 'Amount',
+      Value: 2000,
+      Percent: null,
+    });
+    fixture.detectChanges();
+
+    const splitDe = fixture.debugElement.query(By.directive(MJSplitPaneComponent));
+    expect(splitDe).not.toBeNull();
+    expect((splitDe.componentInstance as MJSplitPaneComponent).Direction).toBe('vertical');
+    expect(QueryAll(fixture, '[data-testid="drilldown-tab"]')).toHaveLength(1);
+    expect(comp.DrilldownTabs[0].label).toBe('Stage: Qualified');
+    expect(comp.DrilldownRecords).toHaveLength(2);
+
+    // 2. Click 'Closed Won' bar -> opens tab 2 and focuses it
+    comp.OnCategoryPointClick({
+      CategoryIndex: 0,
+      SeriesIndex: 0,
+      Category: 'Closed Won',
+      SeriesName: 'Amount',
+      Value: 5000,
+      Percent: null,
+    });
+    fixture.detectChanges();
+
+    const tabsAfterTwo = QueryAll(fixture, '[data-testid="drilldown-tab"]');
+    expect(tabsAfterTwo).toHaveLength(2);
+    expect(tabsAfterTwo[0].textContent).toContain('Stage: Qualified');
+    expect(tabsAfterTwo[0].textContent).toContain('(2)');
+    expect(tabsAfterTwo[1].textContent).toContain('Stage: Closed Won');
+    expect(tabsAfterTwo[1].textContent).toContain('(1)');
+    expect(comp.ActiveDrilldownTabId).toBe(comp.DrilldownTabs[1].id);
+    expect(comp.DrilldownRecords).toHaveLength(1);
+
+    // 3. Re-click 'Qualified' -> focuses existing tab 1 instead of creating a duplicate
+    comp.OnCategoryPointClick({
+      CategoryIndex: 1,
+      SeriesIndex: 0,
+      Category: 'Qualified',
+      SeriesName: 'Amount',
+      Value: 2000,
+      Percent: null,
+    });
+    fixture.detectChanges();
+
+    expect(QueryAll(fixture, '[data-testid="drilldown-tab"]')).toHaveLength(2);
+    expect(comp.ActiveDrilldownTabId).toBe(comp.DrilldownTabs[0].id);
+    expect(comp.DrilldownRecords).toHaveLength(2);
+
+    // 4. Resize vertical splitter -> persists drilldownSplitSize via configChanged
+    (splitDe.componentInstance as MJSplitPaneComponent).ResizeEnd.emit(58);
+    fixture.detectChanges();
+    expect(comp.DrilldownSplitSize).toBe(58);
+    const lastConfig = changes[changes.length - 1] as ChartViewConfig;
+    expect(lastConfig.drilldownSplitSize).toBe(58);
+    expect(lastConfig.drilldownTabs).toHaveLength(2);
+
+    // 5. Close active tab 1 via its × button -> activates adjacent tab 2
+    const closeBtns = QueryAll(fixture, '[data-testid="drilldown-tab-close"]');
+    (closeBtns[0] as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect(QueryAll(fixture, '[data-testid="drilldown-tab"]')).toHaveLength(1);
+    expect(comp.ActiveDrilldownTabId).toBe(comp.DrilldownTabs[0].id);
+    expect(comp.DrilldownTabs[0].label).toBe('Stage: Closed Won');
+
+    // 6. Close remaining tab -> hides drilldown pane & vertical split pane cleanly
+    (Query(fixture, '[data-testid="drilldown-tab-close"]') as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect(Query(fixture, '[data-testid="chart-drilldown-panel"]')).toBeNull();
+    expect(Query(fixture, 'mj-split-pane')).toBeNull();
+    expect(comp.DrilldownSplitSize).toBe(58);
+  });
+
+  it('re-hydrates persisted drilldownTabs, activeDrilldownTabId, and drilldownSplitSize from config and resets tabs on ResetDrilldownTabs while keeping split size', () => {
+    const fixture = renderChart({
+      chartType: 'bar',
+      categoryField: 'Stage',
+      valueField: 'Amount',
+      op: 'sum',
+      drilldownTabs: [
+        {
+          id: 'stage=qualified',
+          label: 'Stage: Qualified',
+          filterPredicates: [{ Field: 'Stage', FieldLabel: 'Stage', Value: 'Qualified', IsBlank: false }],
+        },
+        {
+          id: 'stage=closed won',
+          label: 'Stage: Closed Won',
+          filterPredicates: [{ Field: 'Stage', FieldLabel: 'Stage', Value: 'Closed Won', IsBlank: false }],
+        },
+      ],
+      activeDrilldownTabId: 'stage=closed won',
+      drilldownSplitSize: 55,
+    });
+    const comp = fixture.componentInstance;
+
+    expect(comp.DrilldownTabs).toHaveLength(2);
+    expect(comp.ActiveDrilldownTabId).toBe('stage=closed won');
+    expect(comp.DrilldownRecords).toHaveLength(1);
+    expect(comp.DrilldownSplitSize).toBe(55);
+    expect(Query(fixture, 'mj-split-pane')).not.toBeNull();
+
+    // Filter change triggers ResetDrilldownTabs -> closes open tabs, keeps 55% split size
+    comp.ResetDrilldownTabs();
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(0);
+    expect(comp.ActiveDrilldownTabId).toBeNull();
+    expect(comp.DrilldownSplitSize).toBe(55);
+    expect(Query(fixture, 'mj-split-pane')).toBeNull();
   });
 });

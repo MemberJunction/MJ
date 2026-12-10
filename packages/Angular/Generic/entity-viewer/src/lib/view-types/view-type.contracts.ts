@@ -185,6 +185,12 @@ export interface IViewRenderer<TConfig = unknown> {
    * fields (for dynamic ad-hoc renderers that allow users to pivot/chart across arbitrary fields).
    */
   GetRequiredFields?(entity: EntityInfo, config: TConfig): string[] | null;
+
+  /**
+   * Optional: closes any open analytical drill-down tabs when the host's active filters change,
+   * while preserving user layout preferences such as the vertical splitter size.
+   */
+  ResetDrilldownTabs?(): void;
 }
 
 /**

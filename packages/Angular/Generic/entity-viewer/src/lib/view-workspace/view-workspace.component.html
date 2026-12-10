@@ -161,7 +161,7 @@
             [OverrideWhereClause]="OverrideWhereClauseForViewer"
             [SelectedRecordID]="selectedRecordId"
             [GridState]="currentGridState"
-            [AutoSaveView]="AutoSaveView"
+            [AutoSaveView]="AutoSaveView && !currentViewEntity"
             [Config]="innerViewerConfig"
             (FilterTextChange)="onFilterTextChanged($event)"
             (RecordSelected)="onRecordSelected($event)"
@@ -172,6 +172,8 @@
             (DrilldownToGridRequested)="OnDrilldownToGridRequested($event)"
             (CreateRecordRequested)="onCreateRecordRequested()"
             (ConfigureRequested)="onConfigureViewRequested()"
+            (AfterViewTypeChange)="OnAfterViewTypeChange()"
+            (AfterViewTypeConfigChange)="OnAfterViewTypeConfigChange($event)"
             (ActiveViewTypeResolved)="OnActiveViewTypeResolved()">
           </mj-entity-viewer>
         </div>

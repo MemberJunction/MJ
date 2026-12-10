@@ -48,7 +48,7 @@ import {
   SortState,
   SortDirection
 } from '../types';
-import { EntityViewerComponent } from '../entity-viewer/entity-viewer.component';
+import { EntityViewerComponent, ViewTypeConfigChangeEventArgs } from '../entity-viewer/entity-viewer.component';
 import { ViewRelatedRecordNavigation, ViewDrilldownFilterRequest } from '../view-types';
 import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from '../view-selector/view-selector.component';
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
@@ -894,6 +894,33 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       this.cdr.detectChanges();
     }
     this.ActiveViewTypeResolved.emit();
+  }
+
+  /**
+   * Marks the active saved view modified when the user switches view types in the toolbar so
+   * hitting Save persists the new `ViewTypeID` cleanly.
+   */
+  public OnAfterViewTypeChange(): void {
+    if (this.CurrentViewEntity && this.CurrentViewEntity.UserCanEdit !== false) {
+      this.ViewModified = true;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Syncs canonical grid state (when present) and marks the active saved view modified when a
+   * plug-in renderer mutates its configuration (e.g. Chart/Pivot drill-down tabs, splitter height,
+   * or property-sheet settings) so hitting Save persists them into `DisplayState.viewTypeConfigs`.
+   */
+  public OnAfterViewTypeConfigChange(event: ViewTypeConfigChangeEventArgs): void {
+    const gridState = event?.Config?.['gridState'] as ViewGridState | undefined;
+    if (gridState) {
+      this.CurrentGridState = gridState;
+    }
+    if (this.CurrentViewEntity && this.CurrentViewEntity.UserCanEdit !== false) {
+      this.ViewModified = true;
+      this.cdr.markForCheck();
+    }
   }
 
   /** @deprecated Use {@link ShowExportDialog}. */
@@ -3083,6 +3110,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.CurrentViewEntity.ViewTypeID) {
       this.entityViewerRef?.SelectViewTypeById(this.CurrentViewEntity.ViewTypeID);
     }
+    this.entityViewerRef?.RevertViewTypeConfigs();
     this.ViewModified = false;
     this.resetDraftState();
     await this.entityViewerRef?.LoadData();

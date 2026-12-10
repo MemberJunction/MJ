@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { By } from '@angular/platform-browser';
 import { ComponentFixture } from '@angular/core/testing';
 import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { MJDropdownComponent } from '@memberjunction/ng-ui-components';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import { MJDropdownComponent, MJSplitPaneComponent } from '@memberjunction/ng-ui-components';
 import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
 import { PivotViewConfig } from './pivot-view-prop-sheet.component';
@@ -59,6 +60,16 @@ function renderPivot(
 }
 
 describe('PivotViewRendererComponent (DOM)', () => {
+  beforeEach(() => {
+    const store = new Map<string, string>();
+    const mockEngine = Object.create(UserInfoEngine.prototype) as UserInfoEngine;
+    mockEngine.GetSetting = (k: string) => store.get(k);
+    mockEngine.SetSettingDebounced = (k: string, v: string) => {
+      store.set(k, v);
+    };
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(mockEngine);
+  });
+
   it('renders 2D matrix rows, column headers, row totals, and grand total', () => {
     const fixture = renderPivot();
     const table = Query(fixture, '[data-testid="pivot-matrix-table"]');
@@ -121,5 +132,96 @@ describe('PivotViewRendererComponent (DOM)', () => {
     );
     expect(fixture.componentInstance.Projection.OmittedFlsFields).toContain('Revenue');
     expect(Query(fixture, '.pivot-fls-notice')?.textContent).toContain('Revenue');
+  });
+
+  it('opens multiple drilldown tabs across cells & headers, deduplicates clicks, persists vertical split size, and resets tabs on ResetDrilldownTabs', () => {
+    const fixture = renderPivot();
+    const comp = fixture.componentInstance;
+    const changes = Capture(comp.configChanged);
+
+    // 0 tabs -> no vertical split pane
+    expect(Query(fixture, 'mj-split-pane')).toBeNull();
+
+    // 1. Click first cross-tab cell (East × Q1)
+    const cells = QueryAll(fixture, '.pivot-data-cell');
+    (cells[0] as HTMLElement).click();
+    fixture.detectChanges();
+
+    const splitDe = fixture.debugElement.query(By.directive(MJSplitPaneComponent));
+    expect(splitDe).not.toBeNull();
+    expect((splitDe.componentInstance as MJSplitPaneComponent).Direction).toBe('vertical');
+    expect(comp.DrilldownTabs).toHaveLength(1);
+    expect(comp.DrilldownTabs[0].label).toBe('Region: East × Quarter: Q1');
+    expect(comp.DrilldownRecords).toHaveLength(1);
+
+    // 2. Click a row header (West) -> opens second tab
+    const rowLabels = QueryAll(fixture, 'tbody .pivot-row-label');
+    (rowLabels[1] as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(2);
+    expect(comp.DrilldownTabs[1].label).toBe('Region: West');
+    expect(comp.ActiveDrilldownTabId).toBe(comp.DrilldownTabs[1].id);
+    expect(comp.DrilldownRecords).toHaveLength(2);
+
+    // 3. Re-click first live cell (East × Q1) inside the split pane -> focuses existing tab 0 without duplicating
+    const liveCells = QueryAll(fixture, '.pivot-data-cell');
+    (liveCells[0] as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(2);
+    expect(comp.ActiveDrilldownTabId).toBe(comp.DrilldownTabs[0].id);
+
+    // 4. Resize vertical splitter -> persists drilldownSplitSize
+    (splitDe.componentInstance as MJSplitPaneComponent).ResizeEnd.emit(60);
+    fixture.detectChanges();
+    expect(comp.DrilldownSplitSize).toBe(60);
+    expect((changes[changes.length - 1] as PivotViewConfig).drilldownSplitSize).toBe(60);
+
+    // 5. Close active tab 0 -> switches to tab 1 (Region: West)
+    const closeBtns = QueryAll(fixture, '[data-testid="drilldown-tab-close"]');
+    (closeBtns[0] as HTMLElement).click();
+    fixture.detectChanges();
+    expect(comp.DrilldownTabs).toHaveLength(1);
+    expect(comp.DrilldownTabs[0].label).toBe('Region: West');
+
+    // 6. ResetDrilldownTabs -> closes open tabs while keeping 60% split size
+    comp.ResetDrilldownTabs();
+    fixture.detectChanges();
+    expect(comp.DrilldownTabs).toHaveLength(0);
+    expect(comp.DrilldownSplitSize).toBe(60);
+    expect(Query(fixture, 'mj-split-pane')).toBeNull();
+  });
+
+  it('re-hydrates persisted drilldownTabs, activeDrilldownTabId, and drilldownSplitSize from saved PivotViewConfig', () => {
+    const fixture = renderPivot({
+      rowFields: ['Region'],
+      columnFields: ['Quarter'],
+      values: [{ field: 'Revenue', op: 'sum', label: 'Sum(Revenue)' }],
+      drilldownTabs: [
+        {
+          id: 'quarter=q1&region=east',
+          label: 'Region: East × Quarter: Q1',
+          filterPredicates: [
+            { Field: 'Region', FieldLabel: 'Region', Value: 'East', IsBlank: false },
+            { Field: 'Quarter', FieldLabel: 'Quarter', Value: 'Q1', IsBlank: false },
+          ],
+        },
+        {
+          id: 'region=west',
+          label: 'Region: West',
+          filterPredicates: [{ Field: 'Region', FieldLabel: 'Region', Value: 'West', IsBlank: false }],
+        },
+      ],
+      activeDrilldownTabId: 'region=west',
+      drilldownSplitSize: 50,
+    });
+    const comp = fixture.componentInstance;
+
+    expect(comp.DrilldownTabs).toHaveLength(2);
+    expect(comp.ActiveDrilldownTabId).toBe('region=west');
+    expect(comp.DrilldownRecords).toHaveLength(2);
+    expect(comp.DrilldownSplitSize).toBe(50);
+    expect(QueryAll(fixture, '[data-testid="drilldown-tab"]')).toHaveLength(2);
   });
 });

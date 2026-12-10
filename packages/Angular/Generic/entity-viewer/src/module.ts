@@ -55,6 +55,7 @@ import { ChartViewRendererComponent } from './lib/view-types/renderers/chart-vie
 import { ChartViewPropSheetComponent } from './lib/view-types/renderers/chart-view-prop-sheet.component';
 import { PivotViewRendererComponent } from './lib/view-types/renderers/pivot-view-renderer.component';
 import { PivotViewPropSheetComponent } from './lib/view-types/renderers/pivot-view-prop-sheet.component';
+import { DrilldownTabsPaneComponent } from './lib/view-types/renderers/drilldown-tabs-pane.component';
 import { ViewSharingPanelComponent } from './lib/view-config-panel/view-sharing-panel/view-sharing-panel.component';
 import { LoadViewTypeDescriptors } from './lib/view-types';
 import { EntityActionUXHostComponent, LoadEntityActionUX } from '@memberjunction/ng-entity-action-ux';
@@ -125,6 +126,7 @@ LoadEntityActionUX();
     ChartViewPropSheetComponent,
     PivotViewRendererComponent,
     PivotViewPropSheetComponent,
+    DrilldownTabsPaneComponent,
     ViewSharingPanelComponent
   ],
   imports: [
@@ -188,6 +190,7 @@ LoadEntityActionUX();
     FilterPillBarComponent,
     AiFilterBarComponent,
     ViewTypeSwitcherComponent,
+    DrilldownTabsPaneComponent,
     ViewSharingPanelComponent
   ]
 })

@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { EntityInfo, RunViewParams, UserInfo } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { ChartPointEvent, ChartSeries, ChartSliceEvent, DonutSlice } from '@memberjunction/ng-charts';
 import {
@@ -25,6 +25,22 @@ import {
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
 import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest } from '../view-type.contracts';
 import { ChartViewConfig } from './chart-view-prop-sheet.component';
+import {
+  BuildDrilldownTabId,
+  ClampDrilldownSplitSize,
+  CloseDrilldownTab,
+  DEFAULT_DRILLDOWN_SPLIT_SIZE,
+  DrilldownTabPredicate,
+  HydrateDrilldownTabs,
+  HydratedDrilldownTab,
+  MAX_DRILLDOWN_SPLIT_SIZE,
+  MIN_DRILLDOWN_SPLIT_SIZE,
+  NormalizePersistedDrilldownTabs,
+  OpenOrFocusDrilldownTab,
+  PersistedDrilldownState,
+  PersistedDrilldownTab,
+  ResolveActiveDrilldownTabId,
+} from './drilldown-tabs.helper';
 
 const CHART_VIZ_TOKENS = [
   'var(--mj-viz-1)',
@@ -52,7 +68,7 @@ export interface ChartScatterSvgPoint {
  * Chart view renderer (`ChartViewType`) implementing {@link IViewRenderer}.
  * Uses {@link ResolveSmartViewDefaults} for intelligent low-cardinality defaults,
  * aggregates records through {@link ChartSeriesEngine}, and opens an interactive
- * `<mj-entity-data-grid>` drill-down panel with persisted state and "Open as Grid Filter".
+ * multi-tab `<mj-drilldown-tabs-pane>` inside a resizable vertical `<mj-split-pane>`.
  */
 @Component({
   standalone: false,
@@ -98,6 +114,78 @@ export interface ChartScatterSvgPoint {
         </mj-chart-view-prop-sheet>
       }
 
+      <ng-template #chartCanvas>
+        @switch (EffectiveChartType) {
+          @case ('donut') {
+            <mj-donut-chart
+              [AriaLabel]="ChartTitle"
+              [Slices]="ThemedDonutSlices"
+              [InnerRadiusRatio]="0.68"
+              [ShowPercentLabels]="true"
+              CenterLabel="Total"
+              [CenterValue]="FormattedTotal"
+              (SliceClick)="OnDonutSliceClick($event)">
+            </mj-donut-chart>
+          }
+          @case ('pie') {
+            <mj-donut-chart
+              [AriaLabel]="ChartTitle"
+              [Slices]="ThemedDonutSlices"
+              [InnerRadiusRatio]="0"
+              [ShowPercentLabels]="true"
+              (SliceClick)="OnDonutSliceClick($event)">
+            </mj-donut-chart>
+          }
+          @case ('area') {
+            <mj-area-chart
+              [AriaLabel]="ChartTitle"
+              [Categories]="Projection.Categories"
+              [Series]="ThemedChartSeries"
+              [StackMode]="config.stacked ? 'stacked' : 'none'"
+              Curve="smooth"
+              (PointClick)="OnCategoryPointClick($event)">
+            </mj-area-chart>
+          }
+          @case ('line') {
+            <mj-area-chart
+              [AriaLabel]="ChartTitle"
+              [Categories]="Projection.Categories"
+              [Series]="ThemedChartSeries"
+              StackMode="none"
+              Curve="smooth"
+              [FillOpacity]="0.08"
+              (PointClick)="OnCategoryPointClick($event)">
+            </mj-area-chart>
+          }
+          @case ('scatter') {
+            <svg class="chart-scatter-svg" viewBox="0 0 600 320" role="img" [attr.aria-label]="ChartTitle">
+              @for (pt of ScatterSvgPoints; track $index) {
+                <circle
+                  class="chart-scatter-dot"
+                  [attr.cx]="40 + pt.XPercent * 520"
+                  [attr.cy]="280 - pt.YPercent * 240"
+                  r="6"
+                  [style.fill]="pt.Color"
+                  (click)="OnScatterPointClick(pt.Source)"
+                  (dblclick)="recordOpened.emit(pt.Source.Record)">
+                  <title>{{ pt.Tooltip }}</title>
+                </circle>
+              }
+            </svg>
+          }
+          @default {
+            <mj-bar-chart
+              [AriaLabel]="ChartTitle"
+              [Categories]="Projection.Categories"
+              [Series]="ThemedChartSeries"
+              [Orientation]="config.orientation ?? 'vertical'"
+              [Stacked]="config.stacked ?? false"
+              (SegmentClick)="OnCategoryPointClick($event)">
+            </mj-bar-chart>
+          }
+        }
+      </ng-template>
+
       @if (Projection.RestrictedByFls) {
         <div class="chart-empty-wrap">
           <mj-empty-state
@@ -112,132 +200,45 @@ export interface ChartScatterSvgPoint {
             Title="No chartable fields available"
             Message="Configure a category field in Chart settings." />
         </div>
-      } @else {
-        <div class="chart-canvas-wrap" [class.chart-canvas-wrap--with-drilldown]="DrilldownCategory !== null">
-          @switch (EffectiveChartType) {
-            @case ('donut') {
-              <mj-donut-chart
-                [AriaLabel]="ChartTitle"
-                [Slices]="ThemedDonutSlices"
-                [InnerRadiusRatio]="0.68"
-                [ShowPercentLabels]="true"
-                CenterLabel="Total"
-                [CenterValue]="FormattedTotal"
-                (SliceClick)="OnDonutSliceClick($event)">
-              </mj-donut-chart>
-            }
-            @case ('pie') {
-              <mj-donut-chart
-                [AriaLabel]="ChartTitle"
-                [Slices]="ThemedDonutSlices"
-                [InnerRadiusRatio]="0"
-                [ShowPercentLabels]="true"
-                (SliceClick)="OnDonutSliceClick($event)">
-              </mj-donut-chart>
-            }
-            @case ('area') {
-              <mj-area-chart
-                [AriaLabel]="ChartTitle"
-                [Categories]="Projection.Categories"
-                [Series]="ThemedChartSeries"
-                [StackMode]="config.stacked ? 'stacked' : 'none'"
-                Curve="smooth"
-                (PointClick)="OnCategoryPointClick($event)">
-              </mj-area-chart>
-            }
-            @case ('line') {
-              <mj-area-chart
-                [AriaLabel]="ChartTitle"
-                [Categories]="Projection.Categories"
-                [Series]="ThemedChartSeries"
-                StackMode="none"
-                Curve="smooth"
-                [FillOpacity]="0.08"
-                (PointClick)="OnCategoryPointClick($event)">
-              </mj-area-chart>
-            }
-            @case ('scatter') {
-              <svg class="chart-scatter-svg" viewBox="0 0 600 320" role="img" [attr.aria-label]="ChartTitle">
-                @for (pt of ScatterSvgPoints; track $index) {
-                  <circle
-                    class="chart-scatter-dot"
-                    [attr.cx]="40 + pt.XPercent * 520"
-                    [attr.cy]="280 - pt.YPercent * 240"
-                    r="6"
-                    [style.fill]="pt.Color"
-                    (click)="OnScatterPointClick(pt.Source)"
-                    (dblclick)="recordOpened.emit(pt.Source.Record)">
-                    <title>{{ pt.Tooltip }}</title>
-                  </circle>
-                }
-              </svg>
-            }
-            @default {
-              <mj-bar-chart
-                [AriaLabel]="ChartTitle"
-                [Categories]="Projection.Categories"
-                [Series]="ThemedChartSeries"
-                [Orientation]="config.orientation ?? 'vertical'"
-                [Stacked]="config.stacked ?? false"
-                (SegmentClick)="OnCategoryPointClick($event)">
-              </mj-bar-chart>
-            }
-          }
+      } @else if (HydratedDrilldownTabs.length > 0) {
+        <div class="chart-split-container">
+          <mj-split-pane
+            Direction="vertical"
+            Unit="percent"
+            PrimaryPane="second"
+            [PrimarySize]="DrilldownSplitSize"
+            [DefaultSize]="DefaultDrilldownSplitSize"
+            [MinSize]="MinDrilldownSplitSize"
+            [MaxSize]="MaxDrilldownSplitSize"
+            [Collapsible]="false"
+            AriaLabel="Resize chart drill-down pane"
+            (PrimarySizeChange)="OnDrilldownSplitSizeChange($event)"
+            (ResizeEnd)="OnDrilldownSplitResizeEnd($event)">
+            <div paneFirst class="chart-canvas-wrap chart-canvas-wrap--split">
+              <ng-container *ngTemplateOutlet="chartCanvas"></ng-container>
+            </div>
+            <div paneSecond class="chart-drilldown-split-pane">
+              <mj-drilldown-tabs-pane
+                [Provider]="Provider"
+                [Entity]="entity"
+                [Tabs]="HydratedDrilldownTabs"
+                [ActiveTabId]="ActiveDrilldownTabId"
+                [GridParams]="DrilldownGridParams"
+                TestIdPrefix="chart"
+                (TabSelected)="OnDrilldownTabSelected($event)"
+                (TabClosed)="OnDrilldownTabClosed($event)"
+                (CloseAllRequested)="ClearDrilldown(true)"
+                (OpenAsGridFilterRequested)="OnOpenDrilldownTabAsGridFilter($event)"
+                (RowClicked)="OnDrilldownRowClick($event)"
+                (RowDoubleClicked)="OnDrilldownRowDoubleClick($event)">
+              </mj-drilldown-tabs-pane>
+            </div>
+          </mj-split-pane>
         </div>
-
-        @if (DrilldownCategory !== null) {
-          <div class="chart-drilldown-panel" data-testid="chart-drilldown-panel">
-            <div class="chart-drilldown-breadcrumb">
-              <div class="chart-drilldown-chips">
-                <i class="fa-solid fa-filter chart-drilldown-icon" aria-hidden="true"></i>
-                <span class="chart-drilldown-chip">
-                  <span class="chart-drilldown-chip-field">{{ EffectiveCategoryFieldLabel }}:</span>
-                  <strong>{{ DrilldownCategory }}</strong>
-                </span>
-                <span class="chart-drilldown-count">{{ DrilldownRecords.length }} {{ DrilldownRecords.length === 1 ? 'record' : 'records' }}</span>
-              </div>
-              <div class="chart-drilldown-actions">
-                <button
-                  mjButton
-                  type="button"
-                  Variant="outline"
-                  Size="sm"
-                  data-testid="chart-drilldown-open-grid-btn"
-                  (click)="OnOpenDrilldownAsGridFilter()">
-                  <i class="fa-solid fa-table" aria-hidden="true"></i>
-                  <span>Open as Grid Filter</span>
-                </button>
-                <button
-                  mjButton
-                  type="button"
-                  Variant="icon"
-                  Size="sm"
-                  AriaLabel="Close drilldown"
-                  data-testid="chart-drilldown-close-btn"
-                  (click)="ClearDrilldown(true)">
-                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                </button>
-              </div>
-            </div>
-            <div class="chart-drilldown-grid-wrap">
-              @if (entity && DrilldownGridParams) {
-                <mj-entity-data-grid
-                  [Provider]="Provider"
-                  [Data]="DrilldownRecords"
-                  [Params]="DrilldownGridParams"
-                  [AllowLoad]="false"
-                  [AutoLoadEntityActions]="false"
-                  [ShowToolbar]="false"
-                  [ShowPager]="false"
-                  [SelectionMode]="'none'"
-                  [Height]="240"
-                  (AfterRowClick)="OnDrilldownRowClick($event)"
-                  (AfterRowDoubleClick)="OnDrilldownRowDoubleClick($event)">
-                </mj-entity-data-grid>
-              }
-            </div>
-          </div>
-        }
+      } @else {
+        <div class="chart-canvas-wrap">
+          <ng-container *ngTemplateOutlet="chartCanvas"></ng-container>
+        </div>
       }
     </div>
   `,
@@ -275,15 +276,28 @@ export interface ChartScatterSvgPoint {
       background: var(--mj-bg-surface-sunken);
       color: var(--mj-text-muted);
     }
+    .chart-split-container {
+      flex: 1 1 auto;
+      min-height: 0;
+      height: 100%;
+      overflow: hidden;
+    }
     .chart-canvas-wrap {
       flex: 1 1 auto;
       min-height: 0;
       overflow: auto;
       padding: 16px;
     }
-    .chart-canvas-wrap--with-drilldown {
-      flex: 1 1 52%;
-      min-height: 180px;
+    .chart-canvas-wrap--split {
+      height: 100%;
+      box-sizing: border-box;
+    }
+    .chart-drilldown-split-pane {
+      height: 100%;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
     }
     .chart-scatter-svg {
       width: 100%;
@@ -306,63 +320,16 @@ export interface ChartScatterSvgPoint {
       justify-content: center;
       padding: 24px;
     }
-    .chart-drilldown-panel {
-      flex: 0 0 auto;
-      display: flex;
-      flex-direction: column;
-      border-top: 2px solid var(--mj-brand-primary);
-      background: var(--mj-bg-surface);
-    }
-    .chart-drilldown-breadcrumb {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-      padding: 8px 12px;
-      background: var(--mj-bg-surface-card);
-      border-bottom: 1px solid var(--mj-border-default);
-    }
-    .chart-drilldown-chips,
-    .chart-drilldown-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .chart-drilldown-icon {
-      color: var(--mj-brand-primary);
-      font-size: 12px;
-    }
-    .chart-drilldown-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      padding: 3px 10px;
-      border-radius: 999px;
-      font-size: 12px;
-      background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
-      color: var(--mj-text-primary);
-      border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
-    }
-    .chart-drilldown-chip-field {
-      color: var(--mj-text-secondary);
-    }
-    .chart-drilldown-count {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--mj-text-muted);
-    }
-    .chart-drilldown-grid-wrap {
-      height: 240px;
-      min-height: 180px;
-      overflow: hidden;
-    }
   `],
 })
 export class ChartViewRendererComponent
   extends BaseAngularComponent
   implements IViewRenderer<ChartViewConfig>, OnInit {
   protected readonly Cdr = inject(ChangeDetectorRef);
+
+  public readonly DefaultDrilldownSplitSize = DEFAULT_DRILLDOWN_SPLIT_SIZE;
+  public readonly MinDrilldownSplitSize = MIN_DRILLDOWN_SPLIT_SIZE;
+  public readonly MaxDrilldownSplitSize = MAX_DRILLDOWN_SPLIT_SIZE;
 
   private _entity: EntityInfo | null = null;
   private _records: IViewRenderer['records'] = [];
@@ -371,6 +338,11 @@ export class ChartViewRendererComponent
   private _requestedLoadAllForEntityId: string | null = null;
   private _smartCategoryField: string | null = null;
   private _drilldownGridParams: RunViewParams | null = null;
+  private drilldownTabs: PersistedDrilldownTab[] = [];
+  private hasExplicitDrilldownConfig = false;
+
+  /** ID of the persisted `MJ: User Views` record backing the active view, or `null` for Default/unsaved views. */
+  @Input() SavedViewID: string | null = null;
 
   @Input()
   set entity(value: EntityInfo | null) {
@@ -380,7 +352,7 @@ export class ChartViewRendererComponent
       this._requestedLoadAllForEntityId = null;
       this._drilldownGridParams = value ? { EntityName: value.Name } : null;
       this.refreshSmartDefaults();
-      this.ClearDrilldown(false);
+      this.clearDrilldownInMemory(false);
       this.restorePersistedDrilldown();
     }
     this.rebuildProjection();
@@ -396,9 +368,7 @@ export class ChartViewRendererComponent
   set records(value: IViewRenderer['records']) {
     this._records = Array.isArray(value) ? [...value] : [];
     this.rebuildProjection();
-    if (this.DrilldownCategory !== null) {
-      this.refreshDrilldownRecords(this.DrilldownCategory);
-    }
+    this.rehydrateDrilldownTabs();
   }
   get records(): IViewRenderer['records'] {
     return this._records;
@@ -410,10 +380,7 @@ export class ChartViewRendererComponent
   @Input()
   set config(value: ChartViewConfig) {
     this._config = value ?? {};
-    if (this._config.drilldownCategory && this.DrilldownCategory === null) {
-      this.DrilldownCategory = this._config.drilldownCategory;
-      this.refreshDrilldownRecords(this.DrilldownCategory);
-    }
+    this.applyDrilldownFromConfig(this._config);
     this.rebuildProjection();
   }
   get config(): ChartViewConfig {
@@ -461,11 +428,29 @@ export class ChartViewRendererComponent
   /** True when the inline Chart property sheet is expanded. */
   public ShowSettings = false;
 
-  /** Selected category label for interactive drilldown. */
-  public DrilldownCategory: string | null = null;
+  /** Open hydrated drill-down tabs rendered inside `<mj-drilldown-tabs-pane>`. */
+  public HydratedDrilldownTabs: HydratedDrilldownTab[] = [];
 
-  /** Matching source records for {@link DrilldownCategory}. */
-  public DrilldownRecords: IViewRenderer['records'] = [];
+  /** Currently focused drill-down tab ID. */
+  public ActiveDrilldownTabId: string | null = null;
+
+  /** Current bottom pane percentage for the vertical `<mj-split-pane>`. */
+  public DrilldownSplitSize: number = DEFAULT_DRILLDOWN_SPLIT_SIZE;
+
+  /** Serializable open drill-down tabs (for testing and inspection). */
+  get DrilldownTabs(): PersistedDrilldownTab[] {
+    return this.drilldownTabs;
+  }
+
+  /** Active tab's label (kept for backward compatibility with single-tab callers/tests). */
+  get DrilldownCategory(): string | null {
+    return this.activeHydratedTab?.Tab.label ?? null;
+  }
+
+  /** Active tab's matching records (kept for backward compatibility with single-tab callers/tests). */
+  get DrilldownRecords(): IViewRenderer['records'] {
+    return this.activeHydratedTab?.Records ?? [];
+  }
 
   get DrilldownGridParams(): RunViewParams | null {
     return this._drilldownGridParams;
@@ -518,30 +503,56 @@ export class ChartViewRendererComponent
     return Number.isInteger(sum) ? sum.toLocaleString() : sum.toLocaleString(undefined, { maximumFractionDigits: 2 });
   }
 
-  /** Handles property-sheet edits and propagates config upstream. */
+  /** Handles property-sheet edits and propagates config upstream (resetting stale drill-down tabs while preserving split size). */
   public OnPropSheetConfigChange(updated: ChartViewConfig): void {
-    this._config = { ...updated, drilldownCategory: null };
+    this.clearDrilldownInMemory(false);
+    this._config = {
+      ...updated,
+      drilldownCategory: null,
+      drilldownTabs: [],
+      activeDrilldownTabId: null,
+      drilldownSplitSize: this.DrilldownSplitSize,
+    };
+    this.persistDefaultDrilldownState();
     this.configChanged.emit(this._config);
-    this.ClearDrilldown(true);
     this.rebuildProjection();
   }
 
   /** Handles click on bar/area/line chart segments. */
   public OnCategoryPointClick(event: ChartPointEvent): void {
-    this.selectDrilldownCategory(event.Category);
+    this.openOrFocusCategoryTab(event.Category);
   }
 
   /** Handles click on donut/pie slice. */
   public OnDonutSliceClick(event: ChartSliceEvent): void {
-    this.selectDrilldownCategory(event.Label);
+    this.openOrFocusCategoryTab(event.Label);
   }
 
   /** Handles click on scatter point. */
   public OnScatterPointClick(point: ChartScatterPoint): void {
-    this.DrilldownCategory = `${point.Series}: (${point.X}, ${point.Y})`;
-    this.DrilldownRecords = [point.Record];
+    const pkFields = this._entity?.PrimaryKeys ?? [];
+    const predicates: DrilldownTabPredicate[] = [];
+    for (const pk of pkFields) {
+      const pkVal = point.Record[pk.Name];
+      if (pkVal != null) {
+        predicates.push({
+          Field: pk.Name,
+          FieldLabel: pk.DisplayNameOrName,
+          Value: String(pkVal),
+          IsBlank: false,
+        });
+      }
+    }
+    if (pkFields.length > 0 && predicates.length === pkFields.length) {
+      this.openOrFocusTab({
+        id: BuildDrilldownTabId(predicates),
+        label: `${point.Series}: (${point.X}, ${point.Y})`,
+        filterPredicates: predicates,
+      });
+    } else {
+      this.openOrFocusCategoryTab(point.Series);
+    }
     this.recordSelected.emit(point.Record);
-    this.Cdr.markForCheck();
   }
 
   /** Clicking a row in the drill-down grid opens it in the Record Inspector Drawer. */
@@ -558,34 +569,88 @@ export class ChartViewRendererComponent
     }
   }
 
-  /** Switches the workspace to Grid mode filtered to the active drill-down category. */
-  public OnOpenDrilldownAsGridFilter(): void {
-    if (this.DrilldownCategory === null || !this.EffectiveCategoryField) {
+  /** Activates an open drill-down tab and persists the active tab ID. */
+  public OnDrilldownTabSelected(tabId: string): void {
+    if (tabId === this.ActiveDrilldownTabId || !this.drilldownTabs.some((t) => t.id === tabId)) {
       return;
     }
-    const isBlank = this.DrilldownCategory === '(Blank)';
+    this.ActiveDrilldownTabId = tabId;
+    this.commitDrilldownConfigChange();
+    this.Cdr.markForCheck();
+  }
+
+  /** Closes a single drill-down tab, focuses an adjacent tab (or hides pane when empty), and persists. */
+  public OnDrilldownTabClosed(tabId: string): void {
+    const result = CloseDrilldownTab(this.drilldownTabs, this.ActiveDrilldownTabId, tabId);
+    this.drilldownTabs = result.Tabs;
+    this.ActiveDrilldownTabId = result.ActiveTabId;
+    this.rehydrateDrilldownTabs();
+    this.commitDrilldownConfigChange();
+    this.Cdr.markForCheck();
+  }
+
+  /** Updates live split size as the vertical gutter is dragged. */
+  public OnDrilldownSplitSizeChange(size: number): void {
+    this.DrilldownSplitSize = ClampDrilldownSplitSize(size);
+    this.Cdr.markForCheck();
+  }
+
+  /** Persists the vertical splitter size once drag/keyboard resize completes. */
+  public OnDrilldownSplitResizeEnd(size: number): void {
+    const clamped = ClampDrilldownSplitSize(size);
+    this.DrilldownSplitSize = clamped;
+    this.commitDrilldownConfigChange();
+    this.Cdr.markForCheck();
+  }
+
+  /** Switches the workspace to Grid mode filtered to the given drill-down tab's predicates. */
+  public OnOpenDrilldownTabAsGridFilter(tab: PersistedDrilldownTab): void {
+    if (!tab || tab.filterPredicates.length === 0) {
+      return;
+    }
     this.DrilldownToGridRequested.emit({
-      Filters: [
-        {
-          Field: this.EffectiveCategoryField,
-          Value: isBlank ? null : this.DrilldownCategory,
-          IsBlank: isBlank,
-        },
-      ],
-      Label: `${this.EffectiveCategoryFieldLabel}: ${this.DrilldownCategory}`,
+      Filters: tab.filterPredicates.map((p) => ({
+        Field: p.Field,
+        Value: p.IsBlank ? null : p.Value,
+        IsBlank: Boolean(p.IsBlank),
+      })),
+      Label: tab.label,
     });
   }
 
-  /** Closes the active drilldown panel. */
+  /** Backward-compatible entry point opening the active tab as a Grid filter. */
+  public OnOpenDrilldownAsGridFilter(): void {
+    const active = this.activeHydratedTab;
+    if (active) {
+      this.OnOpenDrilldownTabAsGridFilter(active.Tab);
+    }
+  }
+
+  /** Closes all open drill-down tabs while preserving the user's vertical split size preference. */
   public ClearDrilldown(persist = false): void {
-    this.DrilldownCategory = null;
-    this.DrilldownRecords = [];
+    this.clearDrilldownInMemory(false);
     if (persist) {
-      this.persistDrilldownState(null);
-      if (this._config.drilldownCategory) {
-        this._config = { ...this._config, drilldownCategory: null };
-        this.configChanged.emit(this._config);
-      }
+      this.commitDrilldownConfigChange();
+    }
+    this.Cdr.markForCheck();
+  }
+
+  /**
+   * Implements {@link IViewRenderer.ResetDrilldownTabs}: closes open drill-down tabs when the
+   * view's active filters change so stale slices aren't left hanging, while preserving `DrilldownSplitSize`.
+   */
+  public ResetDrilldownTabs(): void {
+    const hadTabs = this.drilldownTabs.length > 0 || Boolean(this._config.drilldownCategory);
+    this.clearDrilldownInMemory(false);
+    this._config = {
+      ...this._config,
+      drilldownCategory: null,
+      drilldownTabs: [],
+      activeDrilldownTabId: null,
+      drilldownSplitSize: this.DrilldownSplitSize,
+    };
+    if (hadTabs) {
+      this.persistDefaultDrilldownState();
     }
     this.Cdr.markForCheck();
   }
@@ -611,27 +676,119 @@ export class ChartViewRendererComponent
     return 'Record';
   }
 
-  private selectDrilldownCategory(categoryLabel: string): void {
-    this.DrilldownCategory = categoryLabel;
-    this.refreshDrilldownRecords(categoryLabel);
-    this.persistDrilldownState(categoryLabel);
-    this._config = { ...this._config, drilldownCategory: categoryLabel };
-    this.configChanged.emit(this._config);
-    if (this.DrilldownRecords.length > 0) {
-      this.recordSelected.emit(this.DrilldownRecords[0]);
+  private get activeHydratedTab(): HydratedDrilldownTab | null {
+    if (this.HydratedDrilldownTabs.length === 0) {
+      return null;
+    }
+    if (this.ActiveDrilldownTabId) {
+      const match = this.HydratedDrilldownTabs.find((entry) => entry.Tab.id === this.ActiveDrilldownTabId);
+      if (match) {
+        return match;
+      }
+    }
+    return this.HydratedDrilldownTabs[0];
+  }
+
+  private openOrFocusCategoryTab(categoryLabel: string): void {
+    const fieldName = this.EffectiveCategoryField;
+    if (!fieldName) {
+      return;
+    }
+    const isBlank = categoryLabel === '(Blank)';
+    const fieldLabel = this.EffectiveCategoryFieldLabel;
+    const predicates: DrilldownTabPredicate[] = [
+      {
+        Field: fieldName,
+        FieldLabel: fieldLabel,
+        Value: isBlank ? null : categoryLabel,
+        IsBlank: isBlank,
+      },
+    ];
+    this.openOrFocusTab({
+      id: BuildDrilldownTabId(predicates),
+      label: `${fieldLabel}: ${categoryLabel}`,
+      filterPredicates: predicates,
+    });
+  }
+
+  private openOrFocusTab(candidate: PersistedDrilldownTab): void {
+    const result = OpenOrFocusDrilldownTab(this.drilldownTabs, candidate);
+    this.drilldownTabs = result.Tabs;
+    this.ActiveDrilldownTabId = result.ActiveTabId;
+    this.rehydrateDrilldownTabs();
+    this.commitDrilldownConfigChange();
+
+    const active = this.activeHydratedTab;
+    if (active && active.Records.length > 0) {
+      this.recordSelected.emit(active.Records[0]);
     }
     this.Cdr.markForCheck();
   }
 
-  private refreshDrilldownRecords(categoryLabel: string): void {
-    const fieldName = this.EffectiveCategoryField;
-    this.DrilldownRecords = fieldName
-      ? this._records.filter((rec) => {
-          const raw = rec[fieldName];
-          const formatted = raw == null || String(raw).trim() === '' ? '(Blank)' : String(raw).trim();
-          return formatted === categoryLabel;
-        })
-      : [];
+  private commitDrilldownConfigChange(): void {
+    this._config = {
+      ...this._config,
+      drilldownCategory: null,
+      drilldownTabs: this.drilldownTabs.map((t) => ({
+        id: t.id,
+        label: t.label,
+        filterPredicates: t.filterPredicates.map((p) => ({ ...p })),
+      })),
+      activeDrilldownTabId: this.ActiveDrilldownTabId,
+      drilldownSplitSize: this.DrilldownSplitSize,
+    };
+    this.persistDefaultDrilldownState();
+    this.configChanged.emit(this._config);
+  }
+
+  private applyDrilldownFromConfig(cfg: ChartViewConfig): void {
+    if (cfg.drilldownSplitSize != null) {
+      this.DrilldownSplitSize = ClampDrilldownSplitSize(cfg.drilldownSplitSize);
+    }
+
+    if (Array.isArray(cfg.drilldownTabs)) {
+      this.hasExplicitDrilldownConfig = true;
+      this.drilldownTabs = NormalizePersistedDrilldownTabs(cfg.drilldownTabs);
+      this.ActiveDrilldownTabId = ResolveActiveDrilldownTabId(this.drilldownTabs, cfg.activeDrilldownTabId);
+      this.rehydrateDrilldownTabs();
+      return;
+    }
+
+    // Legacy single-tab migration (`drilldownCategory`)
+    if (cfg.drilldownCategory && this.EffectiveCategoryField) {
+      this.hasExplicitDrilldownConfig = true;
+      const isBlank = cfg.drilldownCategory === '(Blank)';
+      const predicates: DrilldownTabPredicate[] = [
+        {
+          Field: this.EffectiveCategoryField,
+          FieldLabel: this.EffectiveCategoryFieldLabel,
+          Value: isBlank ? null : cfg.drilldownCategory,
+          IsBlank: isBlank,
+        },
+      ];
+      const migrated: PersistedDrilldownTab = {
+        id: BuildDrilldownTabId(predicates),
+        label: `${this.EffectiveCategoryFieldLabel}: ${cfg.drilldownCategory}`,
+        filterPredicates: predicates,
+      };
+      this.drilldownTabs = [migrated];
+      this.ActiveDrilldownTabId = migrated.id;
+      this.rehydrateDrilldownTabs();
+    }
+  }
+
+  private clearDrilldownInMemory(resetSplitSize: boolean): void {
+    this.drilldownTabs = [];
+    this.ActiveDrilldownTabId = null;
+    this.HydratedDrilldownTabs = [];
+    if (resetSplitSize) {
+      this.DrilldownSplitSize = DEFAULT_DRILLDOWN_SPLIT_SIZE;
+    }
+  }
+
+  private rehydrateDrilldownTabs(): void {
+    this.HydratedDrilldownTabs = HydrateDrilldownTabs(this.drilldownTabs, this._records);
+    this.ActiveDrilldownTabId = ResolveActiveDrilldownTabId(this.drilldownTabs, this.ActiveDrilldownTabId);
   }
 
   private refreshSmartDefaults(): void {
@@ -643,32 +800,67 @@ export class ChartViewRendererComponent
     this._smartCategoryField = defaults.ChartCategoryField;
   }
 
-  private persistDrilldownState(categoryLabel: string | null): void {
-    if (!this._entity?.ID) {
+  private persistDefaultDrilldownState(): void {
+    // Only write the per-entity fallback setting for unsaved/default views — saved views persist via DisplayState.viewTypeConfigs.
+    if (this.SavedViewID || !this._entity?.ID) {
       return;
     }
     try {
       const key = `${CHART_DRILLDOWN_SETTING_PREFIX}${this._entity.ID}`;
-      UserInfoEngine.Instance.SetSettingDebounced(key, categoryLabel ?? '');
+      const payload: PersistedDrilldownState = {
+        drilldownTabs: this.drilldownTabs,
+        activeDrilldownTabId: this.ActiveDrilldownTabId,
+        drilldownSplitSize: this.DrilldownSplitSize,
+      };
+      UserInfoEngine.Instance.SetSettingDebounced(key, JSON.stringify(payload));
     } catch {
       // Safe fallback in unit tests without UserInfoEngine
     }
   }
 
   private restorePersistedDrilldown(): void {
-    if (this._config.drilldownCategory) {
-      this.DrilldownCategory = this._config.drilldownCategory;
-      this.refreshDrilldownRecords(this.DrilldownCategory);
+    if (this.hasExplicitDrilldownConfig || Array.isArray(this._config.drilldownTabs) || this._config.drilldownCategory) {
+      this.applyDrilldownFromConfig(this._config);
       return;
     }
-    if (!this._entity?.ID) {
+    if (this.SavedViewID || !this._entity?.ID) {
       return;
     }
     try {
-      const saved = UserInfoEngine.Instance.GetSetting(`${CHART_DRILLDOWN_SETTING_PREFIX}${this._entity.ID}`);
-      if (saved && saved.trim().length > 0) {
-        this.DrilldownCategory = saved.trim();
-        this.refreshDrilldownRecords(this.DrilldownCategory);
+      const raw = UserInfoEngine.Instance.GetSetting(`${CHART_DRILLDOWN_SETTING_PREFIX}${this._entity.ID}`);
+      if (!raw || raw.trim().length === 0) {
+        return;
+      }
+      const trimmed = raw.trim();
+      if (trimmed.startsWith('{')) {
+        const parsed = SafeJSONParse<PersistedDrilldownState>(trimmed, false);
+        if (parsed) {
+          if (parsed.drilldownSplitSize != null) {
+            this.DrilldownSplitSize = ClampDrilldownSplitSize(parsed.drilldownSplitSize);
+          }
+          this.drilldownTabs = NormalizePersistedDrilldownTabs(parsed.drilldownTabs);
+          this.ActiveDrilldownTabId = ResolveActiveDrilldownTabId(this.drilldownTabs, parsed.activeDrilldownTabId);
+          this.rehydrateDrilldownTabs();
+        }
+      } else if (this.EffectiveCategoryField) {
+        // Legacy plain-string category setting migration
+        const isBlank = trimmed === '(Blank)';
+        const predicates: DrilldownTabPredicate[] = [
+          {
+            Field: this.EffectiveCategoryField,
+            FieldLabel: this.EffectiveCategoryFieldLabel,
+            Value: isBlank ? null : trimmed,
+            IsBlank: isBlank,
+          },
+        ];
+        const tab: PersistedDrilldownTab = {
+          id: BuildDrilldownTabId(predicates),
+          label: `${this.EffectiveCategoryFieldLabel}: ${trimmed}`,
+          filterPredicates: predicates,
+        };
+        this.drilldownTabs = [tab];
+        this.ActiveDrilldownTabId = tab.id;
+        this.rehydrateDrilldownTabs();
       }
     } catch {
       // Safe fallback in unit tests

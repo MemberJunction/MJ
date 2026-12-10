@@ -3,6 +3,7 @@ import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { PivotAggregateOp, PivotValueConfig, ResolveSmartViewDefaults } from '@memberjunction/viewing-core';
 import { IViewPropSheet } from '../view-type.contracts';
+import { PersistedDrilldownTab } from './drilldown-tabs.helper';
 
 /**
  * Serializable value metric entry stored inside {@link PivotViewConfig}.
@@ -34,8 +35,14 @@ export interface PivotViewConfig {
   blankLabel?: string;
   /** Whether to render column and grand total footer rows (default `true`). */
   showGrandTotals?: boolean;
-  /** Active persisted drilldown selection (for refresh restoration). */
+  /** Legacy single-tab persisted drilldown selection (migrated into `drilldownTabs`). */
   drilldown?: PivotDrilldownSelection | null;
+  /** Serializable open multi-tab drill-down slices (no raw record arrays). */
+  drilldownTabs?: PersistedDrilldownTab[];
+  /** Currently focused drill-down tab ID. */
+  activeDrilldownTabId?: string | null;
+  /** Vertical `<mj-split-pane>` drill-down bottom pane percentage (20–75). */
+  drilldownSplitSize?: number;
 }
 
 /** Option item bound to `<mj-dropdown>` inside the Pivot property sheet. */

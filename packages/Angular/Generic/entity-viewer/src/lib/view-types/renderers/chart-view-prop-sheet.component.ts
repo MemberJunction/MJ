@@ -9,6 +9,7 @@ import {
   ResolveSmartViewDefaults,
 } from '@memberjunction/viewing-core';
 import { IViewPropSheet } from '../view-type.contracts';
+import { PersistedDrilldownTab } from './drilldown-tabs.helper';
 
 /**
  * Serializable configuration persisted for a Chart view type (`ChartViewType`).
@@ -36,8 +37,14 @@ export interface ChartViewConfig {
   stacked?: boolean;
   /** Bar orientation (`'vertical' | 'horizontal'`). */
   orientation?: 'vertical' | 'horizontal';
-  /** Active persisted drilldown category label (for refresh restoration). */
+  /** Legacy single-tab persisted drilldown category label (migrated into `drilldownTabs`). */
   drilldownCategory?: string | null;
+  /** Serializable open multi-tab drill-down slices (no raw record arrays). */
+  drilldownTabs?: PersistedDrilldownTab[];
+  /** Currently focused drill-down tab ID. */
+  activeDrilldownTabId?: string | null;
+  /** Vertical `<mj-split-pane>` drill-down bottom pane percentage (20–75). */
+  drilldownSplitSize?: number;
 }
 
 /** Option item bound to `<mj-dropdown>` inside the Chart property sheet. */

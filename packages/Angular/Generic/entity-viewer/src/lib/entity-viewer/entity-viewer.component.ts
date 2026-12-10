@@ -371,10 +371,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return;
     }
     this._overrideFilterState = value;
-    if (this._initialized && !this._records) {
-      this.resetPaginationState(false);
-      this.refreshCanonicalGridStateRenderer();
-      this.deferReload();
+    if (this._initialized) {
+      if (!this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
+      if (!this._records) {
+        this.resetPaginationState(false);
+        this.refreshCanonicalGridStateRenderer();
+        this.deferReload();
+      }
     }
   }
   private _overrideFilterState: CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null | undefined = undefined;
@@ -391,13 +396,19 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return;
     }
     this._overrideWhereClause = value;
-    if (this._initialized && !this._records) {
-      this.resetPaginationState(false);
-      this.refreshCanonicalGridStateRenderer();
-      this.deferReload();
+    if (this._initialized) {
+      if (!this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
+      if (!this._records) {
+        this.resetPaginationState(false);
+        this.refreshCanonicalGridStateRenderer();
+        this.deferReload();
+      }
     }
   }
   private _overrideWhereClause: string | undefined = undefined;
+  private _suppressFilterDrilldownReset: boolean = false;
 
   /**
    * External filter text - allows parent to control filter
@@ -416,6 +427,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     this.DebouncedFilterText = newFilter;
 
     if (this._initialized) {
+      if (newFilter !== oldFilter && !this._suppressFilterDrilldownReset) {
+        this.resetDrilldownTabsOnFilterChange();
+      }
       // If server-side filtering and filter changed, reload from page 1
       // Keep existing records visible during refresh for better UX
       if (this.EffectiveConfig.serverSideFiltering && newFilter !== oldFilter && !this._records) {
@@ -482,6 +496,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // A changed view (including default↔saved and saved↔different) is a new data context: throw out
     // the cached plug-in instances + per-view-type config so they rebuild/re-seed from the new view.
     if (viewChanged) {
+      this._suppressFilterDrilldownReset = true;
+      Promise.resolve().then(() => {
+        this._suppressFilterDrilldownReset = false;
+      });
       this.viewTypeConfigById.clear();
       this.clearDynamicRendererCache();
     }
@@ -2134,6 +2152,60 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
+   * Discards unsaved in-memory per-view-type configs (such as Chart/Pivot drill-down tabs or splitter
+   * changes) and re-seeds them from the persisted `ViewEntity` or default-view setting.
+   */
+  public RevertViewTypeConfigs(): void {
+    this.viewTypeConfigById.clear();
+    this.seedViewTypeConfigsIfEmpty();
+    this.pushDynamicRendererInputs();
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Closes open analytical drill-down tabs on every mounted/cached renderer when active filters
+   * change, while strictly preserving `drilldownSplitSize` preferences.
+   */
+  public ResetActiveDrilldownTabs(): void {
+    this.resetDrilldownTabsOnFilterChange();
+  }
+
+  private resetDrilldownTabsOnFilterChange(): void {
+    let updatedDefaultConfigs = false;
+    for (const [viewTypeId, cfg] of this.viewTypeConfigById.entries()) {
+      const hasTabs =
+        (Array.isArray(cfg['drilldownTabs']) && cfg['drilldownTabs'].length > 0) ||
+        cfg['activeDrilldownTabId'] != null ||
+        cfg['drilldownCategory'] != null ||
+        cfg['drilldown'] != null;
+      if (hasTabs) {
+        const nextCfg: Record<string, unknown> = {
+          ...cfg,
+          drilldownTabs: [],
+          activeDrilldownTabId: null,
+        };
+        if ('drilldownCategory' in nextCfg) {
+          nextCfg['drilldownCategory'] = null;
+        }
+        if ('drilldown' in nextCfg) {
+          nextCfg['drilldown'] = null;
+        }
+        // Preserve `drilldownSplitSize` untouched.
+        this.viewTypeConfigById.set(viewTypeId, nextCfg);
+        updatedDefaultConfigs = true;
+      }
+    }
+
+    for (const entry of this.dynamicRendererCache.values()) {
+      entry.ref.instance.ResetDrilldownTabs?.();
+    }
+
+    if (updatedDefaultConfigs && this.AutoSaveView && this.persistenceTarget() === 'user-settings') {
+      this.saveDefaultViewSetting();
+    }
+  }
+
+  /**
    * The `MJ: View Types` row ID of the currently-active view type, or null before the registry
    * resolves. Lets external chrome (the workspace toolbar switcher) reflect the viewer's active
    * type without reaching into the viewer's internal {@link ViewModeOption}s.
@@ -2252,7 +2324,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (target === 'record') {
       const ve = this._viewEntity!;
       const displayState = ve.DisplayStateObject ?? { defaultMode: 'grid' };
-      const configs = (displayState.viewTypeConfigs ?? []).filter(c => c.viewTypeId !== viewTypeId);
+      const existing = Array.isArray(displayState.viewTypeConfigs) ? displayState.viewTypeConfigs : [];
+      const configs = existing.filter(c => !UUIDsEqual(c.viewTypeId, viewTypeId));
       configs.push({ viewTypeId, config: this.viewTypeConfigById.get(viewTypeId) ?? {} });
       displayState.viewTypeConfigs = configs;
       ve.DisplayStateObject = displayState;
