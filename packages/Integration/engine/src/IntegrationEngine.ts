@@ -42,7 +42,7 @@ import { WithRetry } from '@memberjunction/network-utils';
 import { DecideKeylessRefusal, DescribeKeylessRefusal, MissingKeyFieldNames, type KeyFieldLike } from './KeylessRecordGuard.js';
 import { WithTimeout, OperationTimeoutError, DEFAULT_OPERATION_TIMEOUTS } from './BaseIntegrationConnector.js';
 import { ConnectorFactory } from './ConnectorFactory.js';
-import { ConnectorRunRecorder } from './ConnectorRunRecorder.js';
+import { ConnectorRunRecorder, HTTPStatusFromError, type ConnectorObjectOutcome } from './ConnectorRunRecorder.js';
 import { BaseRESTIntegrationConnector } from './BaseRESTIntegrationConnector.js';
 import { FieldMappingEngine } from './FieldMappingEngine.js';
 import { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';
@@ -1729,6 +1729,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
                 };
             }
             await this.finalizeSyncProgress(progress, 'failed', errMsg);
+            this.recordRunFailure(config, run, err);
             await this.failRun(run, err, contextUser, onNotification);
             throw err;
         }
@@ -2891,6 +2892,13 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         return pullResult;
     }
 
+    /** Records the cause of a run failure and puts the run summary on the run row before it is saved. */
+    private recordRunFailure(config: RunConfiguration, run: MJCompanyIntegrationRunEntity, err: unknown): void {
+        if (!config.recorder) return;
+        config.recorder.RecordRunFailure(ClassifyError(err).Code, HTTPStatusFromError(err));
+        run.AnalyticsJSON = JSON.stringify(config.recorder.BuildSummary());
+    }
+
     /** Makes the recorder of a run and connects it to the HTTP calls of a REST connector. */
     private startRunRecorder(config: RunConfiguration): void {
         config.recorder = new ConnectorRunRecorder();
@@ -2899,7 +2907,10 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         }
     }
 
-    /** Runs the sync of one object in one direction and reports its result to the run recorder. */
+    /**
+     * Runs the sync of one object in one direction and reports its result to the run recorder.
+     * An object whose sync throws is reported as one errored, incomplete object, and the error is thrown again.
+     */
     private async recordObjectOutcome(
         config: RunConfiguration,
         entityMap: ICompanyIntegrationEntityMap,
@@ -2907,23 +2918,48 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
         syncObject: () => Promise<SyncResult>
     ): Promise<SyncResult> {
         const startedAt = Date.now();
-        const result = await syncObject();
+        const identity = this.objectOutcomeIdentity(config, entityMap, direction);
+        try {
+            const result = await syncObject();
+            config.recorder?.RecordObjectOutcome({
+                ...identity,
+                DurationMs: Date.now() - startedAt,
+                RecordsCreated: result.RecordsCreated,
+                RecordsUpdated: result.RecordsUpdated,
+                RecordsDeleted: result.RecordsDeleted,
+                RecordsSkipped: result.RecordsSkipped,
+                RecordsErrored: result.RecordsErrored,
+                Incomplete: (result.IncompleteObjects?.length ?? 0) > 0,
+                ErrorCodes: result.Errors.map(e => e.ErrorCode),
+                FailureHTTPStatus: HTTPStatusFromError(result.Errors[0]?.ErrorMessage),
+            });
+            return result;
+        } catch (err) {
+            config.recorder?.RecordObjectOutcome({
+                ...identity,
+                DurationMs: Date.now() - startedAt,
+                RecordsCreated: 0, RecordsUpdated: 0, RecordsDeleted: 0, RecordsSkipped: 0, RecordsErrored: 1,
+                Incomplete: true,
+                ErrorCodes: [ClassifyError(err).Code],
+                FailureHTTPStatus: HTTPStatusFromError(err),
+            });
+            throw err;
+        }
+    }
+
+    /** The fields that name an object and how it was synced, for the run recorder. */
+    private objectOutcomeIdentity(
+        config: RunConfiguration,
+        entityMap: ICompanyIntegrationEntityMap,
+        direction: 'Pull' | 'Push'
+    ): Pick<ConnectorObjectOutcome, 'ObjectName' | 'ObjectID' | 'Mode' | 'Direction'> {
         const objectName = entityMap.ExternalObjectName ?? entityMap.ID;
-        config.recorder?.RecordObjectOutcome({
+        return {
             ObjectName: objectName,
             ObjectID: this.GetIntegrationObject(config.companyIntegration.IntegrationID, objectName)?.ID ?? null,
             Mode: config.fullSync ? 'Full' : 'Incremental',
             Direction: direction,
-            DurationMs: Date.now() - startedAt,
-            RecordsCreated: result.RecordsCreated,
-            RecordsUpdated: result.RecordsUpdated,
-            RecordsDeleted: result.RecordsDeleted,
-            RecordsSkipped: result.RecordsSkipped,
-            RecordsErrored: result.RecordsErrored,
-            Incomplete: (result.IncompleteObjects?.length ?? 0) > 0,
-            ErrorCodes: result.Errors.map(e => e.ErrorCode),
-        });
-        return result;
+        };
     }
 
 
@@ -7292,6 +7328,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
     ): Promise<void> {
         run.EndedAt = new Date();
         run.TotalRecords = result.RecordsProcessed;
+        run.AnalyticsJSON = result.Analytics ? JSON.stringify(result.Analytics) : null;
         // A cancelled run is neither a success nor a failure, and 'Cancelled' is now a first-class
         // value in the Status list — so record it as itself. Previously this had to be 'Failed' with
         // an explanatory ErrorLog, which meant every health/cadence consumer counted deliberate

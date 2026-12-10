@@ -34583,6 +34583,9 @@ export class MJCompanyIntegrationRun_ {
     @Field({nullable: true, description: "JSON progress snapshot written (throttled, at most once per batch) by the owning engine. Readers query this row instead of an in-process map, so progress is visible from any process. Only the owner writes it."}) 
     ProgressJSON?: string;
         
+    @Field({nullable: true, description: "JSON summary of what the connector did during this run: HTTP call counts and response times, the result of each object, the cause of a failure, and the differences between the declared metadata and what the source returned. Written one time by the integration engine when the run ends. Holds no URL, no record ID, no query text and no record data."}) 
+    AnalyticsJSON?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     Integration?: string;
@@ -34656,6 +34659,9 @@ export class CreateMJCompanyIntegrationRunInput {
     @Field({ nullable: true })
     ProgressJSON: string | null;
 
+    @Field({ nullable: true })
+    AnalyticsJSON: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -34716,6 +34722,9 @@ export class UpdateMJCompanyIntegrationRunInput {
 
     @Field({ nullable: true })
     ProgressJSON?: string | null;
+
+    @Field({ nullable: true })
+    AnalyticsJSON?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

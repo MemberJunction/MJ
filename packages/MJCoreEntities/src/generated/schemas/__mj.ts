@@ -18064,6 +18064,12 @@ export const MJCompanyIntegrationRunSchema = z.object({
         * * Display Name: Progress JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON progress snapshot written (throttled, at most once per batch) by the owning engine. Readers query this row instead of an in-process map, so progress is visible from any process. Only the owner writes it.`),
+    AnalyticsJSON: z.any().nullable().describe(`
+        * * Field Name: AnalyticsJSON
+        * * Display Name: Analytics JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics
+        * * Description: JSON summary of what the connector did during this run: HTTP call counts and response times, the result of each object, the cause of a failure, and the differences between the declared metadata and what the source returned. Written one time by the integration engine when the run ends. Holds no URL, no record ID, no query text and no record data.`),
     Integration: z.string().describe(`
         * * Field Name: Integration
         * * Display Name: Integration

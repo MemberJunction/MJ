@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
     ClassifyFailureCause,
     ConnectorRunRecorder,
+    HTTPStatusFromError,
     type ConnectorObjectOutcome,
 } from '../ConnectorRunRecorder.js';
 
@@ -60,6 +61,22 @@ describe('ClassifyFailureCause', () => {
         expect(ClassifyFailureCause('UNKNOWN_ERROR')).toBe('unknown');
         expect(ClassifyFailureCause('VALIDATION_ERROR')).toBe('unknown');
         expect(ClassifyFailureCause('MATCH_RESOLUTION_ERROR')).toBe('unknown');
+    });
+});
+
+describe('HTTPStatusFromError', () => {
+    it('reads the status from the message that the REST base connector throws', () => {
+        expect(HTTPStatusFromError(new Error('HTTP 401 from https://api.test/contacts: {}'))).toBe(401);
+    });
+
+    it('reads a numeric status or statusCode property of the error', () => {
+        expect(HTTPStatusFromError(Object.assign(new Error('denied'), { status: 403 }))).toBe(403);
+        expect(HTTPStatusFromError(Object.assign(new Error('busy'), { statusCode: 503 }))).toBe(503);
+    });
+
+    it('returns undefined when the error has no HTTP status', () => {
+        expect(HTTPStatusFromError(new Error('socket hang up'))).toBeUndefined();
+        expect(HTTPStatusFromError('plain text')).toBeUndefined();
     });
 });
 
@@ -127,6 +144,19 @@ describe('ConnectorRunRecorder', () => {
 
         recorder.RecordRunFailure('CONNECTOR_ERROR', 401);
         expect(recorder.BuildSummary().FailureCause).toBe('credential');
+    });
+
+    it('uses the HTTP status of the error that stopped an object for its cause', () => {
+        const recorder = new ConnectorRunRecorder();
+        recorder.RecordObjectOutcome(objectOutcome({
+            RecordsErrored: 1,
+            ErrorCodes: ['CONNECTOR_ERROR'],
+            FailureHTTPStatus: 401,
+        }));
+
+        const object = recorder.BuildSummary().Objects[0];
+        expect(object.FailureCause).toBe('credential');
+        expect('FailureHTTPStatus' in object).toBe(false);
     });
 
     it('records drift for an object as counts and declared field IDs', () => {

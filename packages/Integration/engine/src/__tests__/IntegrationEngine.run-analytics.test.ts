@@ -50,6 +50,7 @@ function createMockEntity(overrides: Record<string, unknown> = {}) {
         set RecordID(v: string) { data['RecordID'] = v; },
         set Action(v: string) { data['Action'] = v; },
         set IsSuccess(v: boolean) { data['IsSuccess'] = v; },
+        set AnalyticsJSON(v: string | null) { data['AnalyticsJSON'] = v; },
         set ExternalSystemRecordID(v: string) { data['ExternalSystemRecordID'] = v; },
         set EntityRecordID(v: string) { data['EntityRecordID'] = v; },
         _data: data,
@@ -256,6 +257,7 @@ async function withEntityBehaviour<T>(
     const origGetEntity = MockMetadataClass.prototype.GetEntityObject;
     MockMetadataClass.prototype.GetEntityObject = vi.fn().mockImplementation(async (entityName: string) => {
         const entity = createMockEntity({});
+        mockEntityInstances.set(entityName, entity);
         if (entityName === 'Contacts') {
             if (opts.nameMaxLength !== undefined) {
                 (entity as unknown as { Fields: unknown }).Fields = [
@@ -336,5 +338,72 @@ describe('IntegrationEngine — connector run summary', () => {
             engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false }));
 
         expect(result.Analytics?.Objects[0].Incomplete).toBe(true);
+    });
+
+    it('reports an object whose fetch threw, with the cause from the HTTP status of the error', async () => {
+        const connector = singlePageConnector([]);
+        (connector.FetchChanges as ReturnType<typeof vi.fn>).mockRejectedValue(
+            new Error('HTTP 401 from https://api.test/contacts: {"error":"invalid_token"}'));
+        wireRun();
+
+        const result = await withEntityBehaviour({}, connector, () =>
+            engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false }));
+
+        expect(result.Analytics?.Objects).toHaveLength(1);
+        expect(result.Analytics?.Objects[0]).toMatchObject({
+            ObjectName: 'contacts',
+            Incomplete: true,
+            ErrorClasses: { CONNECTOR_ERROR: 1 },
+            FailureCause: 'credential',
+        });
+        expect(result.Analytics?.FailureCause).toBe('credential');
+    });
+
+    it('reports an object whose sync threw as one errored, incomplete object', async () => {
+        const connector = singlePageConnector([rec('ext-1', 'A')]);
+        wireRun();
+        const routeRunView = mockRunViewFn.getMockImplementation()!;
+        mockRunViewFn.mockImplementation(async (params: Record<string, unknown>) =>
+            params['EntityName'] === 'MJ: Company Integration Field Maps'
+                ? { Success: false, Results: [], ErrorMessage: 'connection reset' }
+                : routeRunView(params));
+
+        const result = await withEntityBehaviour({}, connector, () =>
+            engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false }));
+
+        expect(result.Analytics?.Objects).toHaveLength(1);
+        expect(result.Analytics?.Objects[0]).toMatchObject({
+            ObjectName: 'contacts',
+            RecordsErrored: 1,
+            Incomplete: true,
+        });
+        expect(result.Analytics?.Objects[0].FailureCause).not.toBeNull();
+    });
+
+    it('stores the run summary in the AnalyticsJSON column of the run row', async () => {
+        const connector = singlePageConnector([rec('ext-1', 'A')]);
+        wireRun();
+
+        const result = await withEntityBehaviour({}, connector, () =>
+            engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false }));
+
+        const run = mockEntityInstances.get('MJ: Company Integration Runs');
+        expect(JSON.parse(run?._data['AnalyticsJSON'] as string)).toEqual(result.Analytics);
+    });
+
+    it('stores the summary with the run failure cause when the run fails', async () => {
+        const connector = singlePageConnector([]);
+        (connector as unknown as { RunPipeline: () => Promise<never> }).RunPipeline = async () => {
+            throw new Error('HTTP 503 from https://api.test/pipeline: unavailable');
+        };
+        wireRun();
+
+        await expect(withEntityBehaviour({}, connector, () =>
+            engine.RunSync('ci-1', contextUser, 'Manual', undefined, undefined, { FullSync: false })))
+            .rejects.toThrow('HTTP 503');
+
+        const run = mockEntityInstances.get('MJ: Company Integration Runs');
+        expect(run?._data['Status']).toBe('Failed');
+        expect(JSON.parse(run?._data['AnalyticsJSON'] as string).FailureCause).toBe('vendor');
     });
 });

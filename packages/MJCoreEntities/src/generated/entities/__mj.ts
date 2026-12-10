@@ -55151,6 +55151,72 @@ export class MJCompanyIntegrationRunDetailEntity extends BaseEntity<MJCompanyInt
 
 
 /**
+ * What the connector did during one sync run (`CompanyIntegrationRun.AnalyticsJSON`).
+ *
+ * Written one time by the integration engine when the run ends. It holds counts, durations, error
+ * codes and metadata IDs. It holds no URL, no record ID, no query text and no record data.
+ */
+export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalytics {
+    Http: MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsHttp;
+    /** One entry for each object and direction that the run synced. */
+    Objects: MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsObject[];
+    /** Cause of the run failure, or of the first object error. Null when nothing failed. */
+    FailureCause: MJCompanyIntegrationRunEntity_ConnectorRunFailureCause | null;
+    Drift: MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsDrift[];
+    /** Names of source objects that the connector does not declare. */
+    UndeclaredObjectNames: string[];
+    UndeclaredObjectCount: number;
+}
+
+/** Who is responsible for a failure. Only `connector` counts against the connector. */
+export type MJCompanyIntegrationRunEntity_ConnectorRunFailureCause = 'credential' | 'vendor' | 'configuration' | 'platform' | 'connector' | 'unknown';
+
+/** The HTTP calls of the run to the vendor API. */
+export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsHttp {
+    Calls: number;
+    /** Number of calls for each HTTP status code. Status 0 is a call that got no response. */
+    StatusCodes: Record<string, number>;
+    Retries: number;
+    RateLimitHits: number;
+    RetryAfterSeen: number;
+    AuthFailures: number;
+    ResponseTimeP50Ms: number | null;
+    ResponseTimeP95Ms: number | null;
+}
+
+/** The result of one object in one direction. */
+export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsObject {
+    /** Name of the object in the source system. */
+    ObjectName: string;
+    /** ID of the `MJ: Integration Objects` record, or null when the connector does not declare the object. */
+    ObjectID: string | null;
+    Mode: 'Full' | 'Incremental';
+    Direction: 'Pull' | 'Push';
+    DurationMs: number;
+    RecordsCreated: number;
+    RecordsUpdated: number;
+    RecordsDeleted: number;
+    RecordsSkipped: number;
+    RecordsErrored: number;
+    /** True when the object stopped before all its records were read. */
+    Incomplete: boolean;
+    /** Number of errors for each sync error code. */
+    ErrorClasses: Record<string, number>;
+    /** Cause of the first error, or null when the object had no error. */
+    FailureCause: MJCompanyIntegrationRunEntity_ConnectorRunFailureCause | null;
+}
+
+/** Differences between the declared metadata of an object and what the source returned. */
+export interface MJCompanyIntegrationRunEntity_IConnectorRunAnalyticsDrift {
+    ObjectID: string;
+    /** Names of source fields that the connector does not declare. */
+    UndeclaredFieldNames: string[];
+    UndeclaredFieldCount: number;
+    /** IDs of declared `MJ: Integration Object Fields` that the source did not return. */
+    MissingDeclaredFieldIDs: string[];
+}
+
+/**
  * MJ: Company Integration Runs - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: CompanyIntegrationRun
@@ -55427,6 +55493,35 @@ export class MJCompanyIntegrationRunEntity extends BaseEntity<MJCompanyIntegrati
     }
     set ProgressJSON(value: string | null) {
         this.Set('ProgressJSON', value);
+    }
+
+    /**
+    * * Field Name: AnalyticsJSON
+    * * Display Name: Analytics JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics
+    * * Description: JSON summary of what the connector did during this run: HTTP call counts and response times, the result of each object, the cause of a failure, and the differences between the declared metadata and what the source returned. Written one time by the integration engine when the run ends. Holds no URL, no record ID, no query text and no record data.
+    */
+    get AnalyticsJSON(): string | null {
+        return this.Get('AnalyticsJSON');
+    }
+    set AnalyticsJSON(value: string | null) {
+        this.Set('AnalyticsJSON', value);
+    }
+
+    /**
+    * Typed accessor for AnalyticsJSON — a live view of the parsed JSON as MJCompanyIntegrationRunEntity_IConnectorRunAnalytics.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying AnalyticsJSON field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get AnalyticsJSONObject(): MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null {
+        return this.GetJSONFieldObject<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics>('AnalyticsJSON');
+    }
+    set AnalyticsJSONObject(value: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null) {
+        this.SetJSONFieldObject<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics>('AnalyticsJSON', value);
     }
 
     /**

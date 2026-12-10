@@ -32,6 +32,26 @@ export function ClassifyFailureCause(code: SyncErrorCode, httpStatus?: number): 
     return fromStatus ?? CAUSE_BY_ERROR_CODE[code] ?? 'unknown';
 }
 
+const HTTP_STATUS_IN_TEXT = /\bHTTP\s+(\d{3})\b/i;
+
+function numericProperty(value: unknown, key: string): number | undefined {
+    if (typeof value !== 'object' || value === null || !(key in value)) return undefined;
+    const property = (value as Record<string, unknown>)[key];
+    return typeof property === 'number' ? property : undefined;
+}
+
+/**
+ * Gives the HTTP status of an error, when the error has one: a numeric `status` or `statusCode`
+ * property, or `HTTP <status>` in the message, as the REST base connector writes it.
+ */
+export function HTTPStatusFromError(error: unknown): number | undefined {
+    const fromProperty = numericProperty(error, 'status') ?? numericProperty(error, 'statusCode');
+    if (fromProperty !== undefined) return fromProperty;
+    const text = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+    const match = HTTP_STATUS_IN_TEXT.exec(text);
+    return match ? Number(match[1]) : undefined;
+}
+
 /** One HTTP call to the vendor API. */
 export interface ConnectorHTTPCall {
     Status: number;
@@ -60,10 +80,12 @@ export interface ConnectorObjectOutcome {
     Incomplete: boolean;
     /** One code for each error, in the order the errors occurred. */
     ErrorCodes: SyncErrorCode[];
+    /** HTTP status of the first error, when known. Used for the cause and not kept in the summary. */
+    FailureHTTPStatus?: number;
 }
 
 /** One object in the run summary. */
-export interface ConnectorObjectSummary extends Omit<ConnectorObjectOutcome, 'ErrorCodes'> {
+export interface ConnectorObjectSummary extends Omit<ConnectorObjectOutcome, 'ErrorCodes' | 'FailureHTTPStatus'> {
     /** Number of errors for each error code. */
     ErrorClasses: Partial<Record<SyncErrorCode, number>>;
     /** Cause of the first error, or null when the object had no error. */
@@ -145,11 +167,11 @@ export class ConnectorRunRecorder {
     }
 
     public RecordObjectOutcome(outcome: ConnectorObjectOutcome): void {
-        const { ErrorCodes, ...rest } = outcome;
+        const { ErrorCodes, FailureHTTPStatus, ...rest } = outcome;
         this.objects.push({
             ...rest,
             ErrorClasses: countByCode(ErrorCodes),
-            FailureCause: ErrorCodes.length > 0 ? ClassifyFailureCause(ErrorCodes[0]) : null,
+            FailureCause: ErrorCodes.length > 0 ? ClassifyFailureCause(ErrorCodes[0], FailureHTTPStatus) : null,
         });
     }
 
