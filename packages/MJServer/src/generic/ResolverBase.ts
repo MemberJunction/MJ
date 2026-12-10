@@ -142,6 +142,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: artifact version attributes',
   'mj: collections',
   'mj: collection permissions',
+  'mj: dashboard permissions',
   'mj: collection artifacts',
   'mj: artifact working states',
   'mj: artifact guest share links',
