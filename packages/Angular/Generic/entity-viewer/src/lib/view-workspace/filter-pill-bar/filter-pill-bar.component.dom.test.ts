@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { EntityInfo, type CompositeFilterDescriptor } from '@memberjunction/core';
+import { EntityInfo, type CompositeFilterDescriptor, type RunViewParams } from '@memberjunction/core';
 import { renderComponentFixture, createFakeProvider, query, queryAll, click, capture } from '@memberjunction/ng-test-utils';
 import type { ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
 import { EntityViewerModule } from '../../../module';
@@ -25,10 +25,13 @@ describe('FilterPillBarComponent (DOM)', () => {
   });
 
   it('renders pills for simple + PR #7481 list nodes, resolves list names via RunView, and emits FilterChange when removed', async () => {
+    const recordedParams: RunViewParams[] = [];
     const fakeProvider = createFakeProvider({
-      runViewResults: [{ ID: LIST_ID, Name: 'Enterprise Champions' }],
+      runViewResults: (params) => {
+        recordedParams.push(params);
+        return [{ ID: LIST_ID, Name: 'Enterprise Champions' }];
+      },
     });
-    const runViewMock = vi.spyOn(fakeProvider, 'RunView');
 
     const filter: ExtendedCompositeFilterDescriptor = {
       logic: 'and',
@@ -57,7 +60,7 @@ describe('FilterPillBarComponent (DOM)', () => {
     expect(pills).toHaveLength(2);
     expect(pills[0].textContent).toContain('Status');
     expect(pills[1].textContent).toContain('Enterprise Champions');
-    expect(runViewMock).toHaveBeenCalledTimes(1);
+    expect(recordedParams).toHaveLength(1);
 
     const changes = capture<CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null>(
       component.FilterChange

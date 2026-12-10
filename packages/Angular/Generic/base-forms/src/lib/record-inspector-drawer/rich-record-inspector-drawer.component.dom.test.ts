@@ -149,7 +149,7 @@ function makeFakeProvider(entity: EntityInfo, hydratedMap: Map<string, FakeHydra
   });
   (provider as { CurrentUser: UserInfo }).CurrentUser = user;
   provider.GetEntityObject = async <T extends BaseEntity>(_entityName: string): Promise<T> => {
-    const first = Array.from(hydratedMap.values())[0];
+    const first: BaseEntity = Array.from(hydratedMap.values())[0];
     return first as T;
   };
   return provider;

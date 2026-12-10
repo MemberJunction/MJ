@@ -151,11 +151,10 @@ describe('WorkspaceDraftState & ViewerQueryPlanner integration in ng-entity-view
     const fakeProvider = createFakeProvider({
       entities: [ACCOUNTS],
       entityByName: () => ACCOUNTS,
-      runViewResults: [],
-    });
-    fakeProvider.RunView = vi.fn().mockImplementation(async (p: RunViewParams) => {
-      recordedCalls.push(p);
-      return { Success: true, Results: [], AggregateResults: [], RowCount: 0, TotalRowCount: 0 };
+      runViewResults: (p: RunViewParams) => {
+        recordedCalls.push(p);
+        return [];
+      },
     });
     grid.Provider = fakeProvider;
 
@@ -169,7 +168,7 @@ describe('WorkspaceDraftState & ViewerQueryPlanner integration in ng-entity-view
     grid.Params = { EntityName: ACCOUNTS.Name, Filter: draftFilter, ViewEntity: view };
     await Promise.resolve();
     grid.AggregatesConfig = {
-      expressions: [{ id: 'agg-1', expression: 'COUNT(*)', displayType: 'card', enabled: true }],
+      expressions: [{ id: 'agg-1', label: 'Total', expression: 'COUNT(*)', displayType: 'card', enabled: true }],
     };
 
     await grid.RefreshAggregates();
