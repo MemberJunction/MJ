@@ -82,6 +82,7 @@ export {
   StripDeniedFieldsFromUserViewInfo,
   type PureViewingUtilities,
   type ViewingHostTransport,
+  type ViewingUserViewSource,
 } from './utilities';
 
 export {

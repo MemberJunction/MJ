@@ -48,6 +48,7 @@
     "@memberjunction/global": "6.3.0-edge.3",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.3",
     "@memberjunction/interactive-component-types": "6.3.0-edge.3",
+    "@memberjunction/viewing-core": "6.3.0-edge.3",
     "@memberjunction/ng-notifications": "6.3.0-edge.3",
     "@memberjunction/react-runtime": "6.3.0-edge.3",
     "@babel/standalone": "^7.29.1",
