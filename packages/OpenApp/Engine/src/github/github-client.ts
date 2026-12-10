@@ -869,8 +869,11 @@ function ToTarballBuffer(data: unknown): Buffer {
     throw new Error('Unexpected tarball response data type from GitHub API');
 }
 
+/** Maximum decompressed tar stream size (4 GB) to bound decompression work against corrupt or hostile archives. */
 const MAX_TAR_STREAM_BYTES = 4 * 1024 * 1024 * 1024;
+/** Maximum total bytes written across extracted `.sql` files (512 MB) to bound disk usage during migration downloads. */
 const MAX_EXTRACTED_SQL_BYTES = 512 * 1024 * 1024;
+/** Maximum PAX or GNU long-path metadata block size (1 MB) to avoid unbounded header buffering. */
 const MAX_TAR_METADATA_BYTES = 1024 * 1024;
 
 /**
@@ -926,7 +929,7 @@ class TarSqlStreamExtractor {
 
                 if (this.headerFilled === 512) {
                     this.headerFilled = 0;
-                    this.ProcessHeader();
+                    this.processHeader();
                 }
                 continue;
             }
@@ -939,8 +942,8 @@ class TarSqlStreamExtractor {
                 cursor += take;
 
                 if (this.dataRemaining === 0) {
-                    this.ApplyMetadata();
-                    this.TransitionAfterData();
+                    this.applyMetadata();
+                    this.transitionAfterData();
                 }
                 continue;
             }
@@ -956,7 +959,7 @@ class TarSqlStreamExtractor {
                     this.activeFd = undefined;
                     this.extractedFiles.push(this.activeRelativePath!);
                     this.activeRelativePath = undefined;
-                    this.TransitionAfterData();
+                    this.transitionAfterData();
                 }
                 continue;
             }
@@ -999,7 +1002,7 @@ class TarSqlStreamExtractor {
         }
     }
 
-    private TransitionAfterData(): void {
+    private transitionAfterData(): void {
         if (this.paddingRemaining > 0) {
             this.mode = 'skip';
         } else {
@@ -1007,7 +1010,7 @@ class TarSqlStreamExtractor {
         }
     }
 
-    private ApplyMetadata(): void {
+    private applyMetadata(): void {
         if (this.metaKind === 'x') {
             const parsedPax = ParsePaxHeader(this.metaBuf!);
             if (parsedPax.Path !== undefined) this.paxPathOverride = parsedPax.Path;
@@ -1020,7 +1023,7 @@ class TarSqlStreamExtractor {
         this.metaOffset = 0;
     }
 
-    private ProcessHeader(): void {
+    private processHeader(): void {
         if (IsZeroBlock(this.headerBuf)) {
             this.mode = 'done';
             return;
@@ -1045,8 +1048,8 @@ class TarSqlStreamExtractor {
             this.dataRemaining = entrySize;
             this.paddingRemaining = padding;
             if (entrySize === 0) {
-                this.ApplyMetadata();
-                this.TransitionAfterData();
+                this.applyMetadata();
+                this.transitionAfterData();
             } else {
                 this.mode = 'metadata';
             }
@@ -1054,7 +1057,7 @@ class TarSqlStreamExtractor {
         }
 
         if (typeFlag === 'g' || typeFlag === 'K') {
-            this.StartSkip(entrySize, padding);
+            this.startSkip(entrySize, padding);
             return;
         }
 
@@ -1064,24 +1067,24 @@ class TarSqlStreamExtractor {
         this.gnuLongPathOverride = undefined;
 
         if (typeFlag !== '0') {
-            this.StartSkip(entrySize, padding);
+            this.startSkip(entrySize, padding);
             return;
         }
 
         const firstSlash = rawEntryPath.indexOf('/');
         if (firstSlash < 0) {
-            this.StartSkip(entrySize, padding);
+            this.startSkip(entrySize, padding);
             return;
         }
         const repoRelativePath = rawEntryPath.slice(firstSlash + 1);
         if (!repoRelativePath.startsWith(this.rootPrefix) || !repoRelativePath.endsWith('.sql')) {
-            this.StartSkip(entrySize, padding);
+            this.startSkip(entrySize, padding);
             return;
         }
 
         const relativePath = TrimLeadingSlashes(repoRelativePath.slice(this.rootPrefix.length));
         if (!relativePath) {
-            this.StartSkip(entrySize, padding);
+            this.startSkip(entrySize, padding);
             return;
         }
         if (relativePath.includes('\\')) {
@@ -1115,7 +1118,7 @@ class TarSqlStreamExtractor {
         if (entrySize === 0) {
             writeFileSync(target, Buffer.alloc(0));
             this.extractedFiles.push(segments.join('/'));
-            this.StartSkip(0, padding);
+            this.startSkip(0, padding);
             return;
         }
 
@@ -1126,7 +1129,7 @@ class TarSqlStreamExtractor {
         this.mode = 'extract';
     }
 
-    private StartSkip(dataBytes: number, paddingBytes: number): void {
+    private startSkip(dataBytes: number, paddingBytes: number): void {
         this.dataRemaining = dataBytes;
         this.paddingRemaining = paddingBytes;
         this.mode = (dataBytes > 0 || paddingBytes > 0) ? 'skip' : 'header';
