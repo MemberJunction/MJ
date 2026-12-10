@@ -108,7 +108,7 @@ export function ResolveRecordDisplayName(
 /** Parses URL framework query params into a normalized `DataExplorerDeepLink` or `null`. */
 export function BuildDeepLinkFromQueryParams(params: Record<string, string>): DataExplorerDeepLink | null {
   const entity = params['entity'] || null;
-  const record = params['record'] || null;
+  const record = params['record'] || params['recordId'] || null;
   const filterParam = params['filter'] || null;
   const viewId = params['viewId'] || null;
   const abv = params['abv'] || null;
@@ -145,6 +145,30 @@ export function BuildQueryParamsFromExplorerState(params: {
   };
 }
 
+/** Builds a key-stub record object from a URL `record` / `recordId` segment so the inspector drawer can hydrate even if the row is off page 1. */
+export function BuildStubRecordFromKeySegment(
+  entity: EntityInfo,
+  recordKey: string
+): Record<string, unknown> | null {
+  const trimmed = recordKey.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const ck = CompositeKey.FromURLSegment(entity, trimmed);
+  if (ck.KeyValuePairs.length > 0) {
+    const stub: Record<string, unknown> = {};
+    for (const kv of ck.KeyValuePairs) {
+      stub[kv.FieldName] = kv.Value;
+    }
+    return stub;
+  }
+  if (entity.PrimaryKeys.length === 1) {
+    const pkField = entity.FirstPrimaryKey.Name; // first-pk-ok: guarded by entity.PrimaryKeys.length === 1
+    return { [pkField]: trimmed };
+  }
+  return null;
+}
+
 /** Checks whether `recordKey` matches `record` under `entity` using composite key comparison. */
 export function MatchesExplorerRecordKey(
   record: Record<string, unknown>,
@@ -152,7 +176,11 @@ export function MatchesExplorerRecordKey(
   recordKey: string
 ): boolean {
   const key: CompositeKey = buildCompositeKey(record, entity);
-  return key.ToConcatenatedString() === recordKey || key.ToCompactURLSegment() === recordKey;
+  const normalizedTarget = recordKey.trim().toLowerCase();
+  return (
+    key.ToConcatenatedString().toLowerCase() === normalizedTarget ||
+    key.ToCompactURLSegment().toLowerCase() === normalizedTarget
+  );
 }
 
 /** Checks whether `viewId` equals `selectedViewId` using UUID-normalized equality. */
@@ -306,6 +334,9 @@ export async function ApplyUrlStateToDashboard(
   } else if (urlState.record) {
     if (entityChanged) {
       host.PendingRecordSelection = urlState.record;
+      // Preserve the record key in ExplorerState immediately so ngOnInit's
+      // pushCurrentStateToUrl() never strips `record=` from the URL before data loads.
+      host.StateService.selectRecord(urlState.record, host.State.selectedRecordName || undefined);
     } else if (host.SelectedEntity) {
       const currentEntity = host.SelectedEntity;
       const matched = host.LoadedRecords.find((r) => MatchesExplorerRecordKey(r, currentEntity, urlState.record!));
@@ -317,6 +348,13 @@ export async function ApplyUrlStateToDashboard(
           ResolveRecordDisplayName(matched, currentEntity)
         );
       } else {
+        const stub = BuildStubRecordFromKeySegment(currentEntity, urlState.record);
+        if (stub) {
+          host.SelectedRecord = stub;
+          host.DetailPanelEntity = currentEntity;
+        } else {
+          host.PendingRecordSelection = urlState.record;
+        }
         host.StateService.selectRecord(urlState.record, host.State.selectedRecordName || undefined);
       }
     }

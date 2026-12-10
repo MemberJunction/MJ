@@ -5,7 +5,9 @@ import { RegisterClass, MJGlobal, MJEventType , UUIDsEqual } from '@memberjuncti
 import { CompositeKey, Metadata, EntityInfo, BaseEntity, BaseEntityEvent, LogError } from '@memberjunction/core';
 import { FormResolverService } from '@memberjunction/ng-base-forms';
 import {
+    DataLoadedEvent,
     RecordOpenedEvent,
+    RecordSelectedEvent,
     ViewGridState,
     EntityViewerComponent,
     ViewWorkspaceComponent,
@@ -245,6 +247,10 @@ export class UserViewResource extends BaseResourceComponent {
     private formResolver = inject(FormResolverService);
     private readonly homePins = inject(HomeAppPinService, { optional: true });
     public ShowAddToDashboardDialog = false;
+    public SelectedRecord: Record<string, unknown> | null = null;
+    public SelectedRecordId: string | null = null;
+    public DetailPanelOpen = false;
+    private pendingRecordIdFromUrl: string | null = null;
     private get metadata() { return this.ProviderToUse; }
     constructor(
         private cdr: ChangeDetectorRef,
@@ -257,6 +263,7 @@ export class UserViewResource extends BaseResourceComponent {
         super.ngOnInit();
         this.registerAgentClientTools();
         this.publishAgentContext();
+        this.hydratePendingRecordFromQueryParams(this.GetQueryParams());
 
         // Refresh when rows of this view's entity change: a local save/delete, or a server-side
         // write announced as remote-invalidate (a clone, or another server). Debounced, so a burst
@@ -545,18 +552,112 @@ export class UserViewResource extends BaseResourceComponent {
       this.cdr.detectChanges();
     }
 
+    /** Handles record selection inside `<mj-view-workspace>` and syncs the URL `recordId` query param. */
+    public OnWorkspaceRecordSelected(event: RecordSelectedEvent): void {
+      if (!this.EntityInfo) {
+        return;
+      }
+      this.SelectedRecord = event.record;
+      this.SelectedRecordId = event.compositeKey.ToCompactURLSegment();
+      this.DetailPanelOpen = true;
+      this.pendingRecordIdFromUrl = null;
+      this.UpdateQueryParams({ recordId: this.SelectedRecordId });
+      this.cdr.detectChanges();
+    }
+
+    /** Closes the detail drawer and clears `recordId` from the URL when the user dismisses it. */
+    public OnWorkspaceDetailPanelOpenChange(isOpen: boolean): void {
+      this.DetailPanelOpen = isOpen;
+      if (!isOpen) {
+        this.SelectedRecord = null;
+        this.SelectedRecordId = null;
+        this.pendingRecordIdFromUrl = null;
+        this.UpdateQueryParams({ recordId: null, record: null });
+      }
+      this.cdr.detectChanges();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+      this.hydratePendingRecordFromQueryParams(params);
+      if (this.pendingRecordIdFromUrl && this.EntityInfo) {
+        this.applyPendingRecordFromUrl([]);
+      } else if (!params['recordId'] && !params['record'] && this.DetailPanelOpen) {
+        this.DetailPanelOpen = false;
+        this.SelectedRecord = null;
+        this.SelectedRecordId = null;
+        this.cdr.detectChanges();
+      }
+    }
+
+    private hydratePendingRecordFromQueryParams(params: Record<string, string>): void {
+      const fromBrowser = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const rawRecordId =
+        params['recordId'] ||
+        params['record'] ||
+        fromBrowser?.get('recordId') ||
+        fromBrowser?.get('record') ||
+        null;
+      if (rawRecordId && rawRecordId.trim().length > 0) {
+        this.pendingRecordIdFromUrl = rawRecordId.trim();
+        this.SelectedRecordId = this.pendingRecordIdFromUrl;
+      }
+    }
+
+    private applyPendingRecordFromUrl(records: Record<string, unknown>[]): void {
+      if (!this.pendingRecordIdFromUrl || !this.EntityInfo) {
+        return;
+      }
+      const targetId = this.pendingRecordIdFromUrl;
+      const targetLower = targetId.toLowerCase();
+      const entity = this.EntityInfo;
+      const matched = records.find((r) => {
+        const ck = CompositeKey.FromEntityRecord(entity, r);
+        return (
+          ck.ToCompactURLSegment().toLowerCase() === targetLower ||
+          ck.ToConcatenatedString().toLowerCase() === targetLower
+        );
+      });
+      if (matched) {
+        this.SelectedRecord = matched;
+        this.SelectedRecordId = CompositeKey.FromEntityRecord(entity, matched).ToCompactURLSegment();
+        this.DetailPanelOpen = true;
+        this.pendingRecordIdFromUrl = null;
+        this.cdr.detectChanges();
+        return;
+      }
+      const ck = CompositeKey.FromURLSegment(entity, targetId);
+      const stub: Record<string, unknown> = {};
+      if (ck.KeyValuePairs.length > 0) {
+        for (const kv of ck.KeyValuePairs) {
+          stub[kv.FieldName] = kv.Value;
+        }
+      } else if (entity.PrimaryKeys.length === 1) {
+        stub[entity.FirstPrimaryKey.Name] = targetId; // first-pk-ok: guarded by entity.PrimaryKeys.length === 1
+      }
+      if (Object.keys(stub).length > 0) {
+        this.SelectedRecord = stub;
+        this.SelectedRecordId = targetId;
+        this.DetailPanelOpen = true;
+        this.pendingRecordIdFromUrl = null;
+        this.cdr.detectChanges();
+      }
+    }
+
     /**
      * Handle data loaded event from entity-viewer
      */
-    public OnDataLoaded(): void {
+    public OnDataLoaded(event?: DataLoadedEvent): void {
         this.NotifyLoadComplete();
         this.refreshFallbackExportVisibility();
+        if (this.pendingRecordIdFromUrl && this.EntityInfo) {
+            this.applyPendingRecordFromUrl(event?.records ?? []);
+        }
         this.publishAgentContext();
     }
 
     /** @deprecated Use {@link OnDataLoaded}. */
-    public onDataLoaded(): void {
-      return this.OnDataLoaded();
+    public onDataLoaded(event?: DataLoadedEvent): void {
+      return this.OnDataLoaded(event);
     }
 
     /** The active view type changed — recompute whether the fallback Export button is needed. */

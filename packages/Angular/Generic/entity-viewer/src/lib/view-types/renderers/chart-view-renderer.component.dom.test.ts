@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CommonModule } from '@angular/common';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture } from '@angular/core/testing';
 import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { MJAreaChartComponent, MJBarChartComponent, MJDonutChartComponent } from '@memberjunction/ng-charts';
-import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJDropdownComponent } from '@memberjunction/ng-ui-components';
 import { Capture, Query, RenderComponentFixture } from '@memberjunction/ng-test-utils';
-import { ChartViewPropSheetComponent, ChartViewConfig } from './chart-view-prop-sheet.component';
+import { EntityViewerModule } from '../../../module';
+import { ChartViewConfig } from './chart-view-prop-sheet.component';
 import { ChartViewRendererComponent } from './chart-view-renderer.component';
 
 function buildDealsEntity(categoryReadable = true): EntityInfo {
@@ -41,15 +41,7 @@ function renderChart(
   provider?: IMetadataProvider
 ): ComponentFixture<ChartViewRendererComponent> {
   return RenderComponentFixture(ChartViewRendererComponent, {
-    imports: [
-      CommonModule,
-      MJBarChartComponent,
-      MJAreaChartComponent,
-      MJDonutChartComponent,
-      MJButtonDirective,
-      MJEmptyStateComponent,
-    ],
-    declarations: [ChartViewRendererComponent, ChartViewPropSheetComponent],
+    imports: [EntityViewerModule],
     setup: (instance, ref) => {
       if (provider) {
         ref.setInput('Provider', provider);
@@ -83,9 +75,11 @@ describe('ChartViewRendererComponent (DOM)', () => {
     fixture.componentInstance.ToggleSettings();
     fixture.detectChanges();
 
-    const select = Query(fixture, '[data-testid="chart-type-select"]') as HTMLSelectElement;
-    select.value = 'donut';
-    select.dispatchEvent(new Event('change'));
+    const typeDropdownDe = fixture.debugElement.query(By.css('[data-testid="chart-type-select"]'));
+    expect(typeDropdownDe).not.toBeNull();
+    const typeDropdown = typeDropdownDe.componentInstance as MJDropdownComponent;
+    expect(typeDropdown.Filterable).toBe(true);
+    typeDropdown.ValueChange.emit('donut');
     fixture.detectChanges();
 
     expect(changes).toHaveLength(1);
@@ -94,9 +88,10 @@ describe('ChartViewRendererComponent (DOM)', () => {
     expect(fixture.componentInstance.ThemedDonutSlices[0].Color).toBe('var(--mj-viz-1)');
   });
 
-  it('opens drilldown panel and emits recordSelected when clicking a bar segment', () => {
+  it('opens drilldown panel powered by mj-entity-data-grid and emits DrilldownToGridRequested', () => {
     const fixture = renderChart();
     const selected = Capture(fixture.componentInstance.recordSelected);
+    const openGrid = Capture(fixture.componentInstance.DrilldownToGridRequested);
 
     fixture.componentInstance.OnCategoryPointClick({
       CategoryIndex: 1,
@@ -109,8 +104,13 @@ describe('ChartViewRendererComponent (DOM)', () => {
     fixture.detectChanges();
 
     expect(Query(fixture, '[data-testid="chart-drilldown-panel"]')).not.toBeNull();
+    expect(Query(fixture, '[data-testid="chart-drilldown-panel"] mj-entity-data-grid')).not.toBeNull();
     expect(fixture.componentInstance.DrilldownRecords).toHaveLength(2);
     expect(selected).toHaveLength(1);
+
+    (Query(fixture, '[data-testid="chart-drilldown-open-grid-btn"]') as HTMLElement).click();
+    expect(openGrid).toHaveLength(1);
+    expect(openGrid[0].Filters).toEqual([{ Field: 'Stage', Value: 'Qualified', IsBlank: false }]);
   });
 
   it('displays FLS shield empty state when category field is read-denied', () => {

@@ -6,6 +6,7 @@ import {
   ChartCategorySort,
   ChartDateBucket,
   ChartType,
+  ResolveSmartViewDefaults,
 } from '@memberjunction/viewing-core';
 import { IViewPropSheet } from '../view-type.contracts';
 
@@ -35,14 +36,44 @@ export interface ChartViewConfig {
   stacked?: boolean;
   /** Bar orientation (`'vertical' | 'horizontal'`). */
   orientation?: 'vertical' | 'horizontal';
+  /** Active persisted drilldown category label (for refresh restoration). */
+  drilldownCategory?: string | null;
 }
 
-const NUMERIC_TYPES = new Set([
-  'int', 'bigint', 'smallint', 'tinyint', 'decimal', 'numeric', 'float', 'real', 'money', 'smallmoney', 'integer', 'double precision',
-]);
+/** Option item bound to `<mj-dropdown>` inside the Chart property sheet. */
+export interface ChartDropdownOption {
+  Value: string;
+  Label: string;
+}
+
+const CHART_TYPE_OPTIONS: readonly ChartDropdownOption[] = [
+  { Value: 'bar', Label: 'Bar' },
+  { Value: 'line', Label: 'Line' },
+  { Value: 'area', Label: 'Area' },
+  { Value: 'donut', Label: 'Donut' },
+  { Value: 'pie', Label: 'Pie' },
+  { Value: 'scatter', Label: 'Scatter' },
+];
+
+const CHART_OP_OPTIONS: readonly ChartDropdownOption[] = [
+  { Value: 'count', Label: 'Count' },
+  { Value: 'sum', Label: 'Sum' },
+  { Value: 'avg', Label: 'Average' },
+  { Value: 'min', Label: 'Minimum' },
+  { Value: 'max', Label: 'Maximum' },
+];
+
+const CHART_DATE_BUCKET_OPTIONS: readonly ChartDropdownOption[] = [
+  { Value: 'day', Label: 'Day' },
+  { Value: 'week', Label: 'Week' },
+  { Value: 'month', Label: 'Month' },
+  { Value: 'quarter', Label: 'Quarter' },
+  { Value: 'year', Label: 'Year' },
+];
 
 /**
  * Property sheet for {@link ChartViewType} implementing {@link IViewPropSheet}.
+ * Uses searchable `<mj-dropdown [Filterable]="true">` pickers sorted by {@link ResolveSmartViewDefaults}.
  */
 @Component({
   standalone: false,
@@ -50,99 +81,96 @@ const NUMERIC_TYPES = new Set([
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="chart-prop-sheet">
-      <label class="chart-prop-row">
-        <span>Chart type</span>
-        <select
-          class="mj-input"
+      <div class="chart-prop-row">
+        <span class="chart-prop-label">Chart type</span>
+        <mj-dropdown
+          AriaLabel="Chart type"
           data-testid="chart-type-select"
-          [value]="EffectiveChartType"
-          (change)="Patch({ chartType: ReadChartType($event) })">
-          <option value="bar">Bar</option>
-          <option value="line">Line</option>
-          <option value="area">Area</option>
-          <option value="donut">Donut</option>
-          <option value="pie">Pie</option>
-          <option value="scatter">Scatter</option>
-        </select>
-      </label>
+          [Data]="ChartTypeOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="EffectiveChartType"
+          (ValueChange)="OnChartTypeChange($event)">
+        </mj-dropdown>
+      </div>
 
-      <label class="chart-prop-row">
-        <span>Category / X field</span>
-        <select
-          class="mj-input"
+      <div class="chart-prop-row">
+        <span class="chart-prop-label">Category / X field</span>
+        <mj-dropdown
+          AriaLabel="Category field"
           data-testid="chart-category-field-select"
-          [value]="EffectiveCategoryField"
-          (change)="Patch({ categoryField: ReadSelectValue($event) })">
-          @for (field of CategoryFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === EffectiveCategoryField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="CategoryFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="EffectiveCategoryField"
+          (ValueChange)="OnCategoryFieldChange($event)">
+        </mj-dropdown>
+      </div>
 
-      <label class="chart-prop-row">
-        <span>Aggregation</span>
-        <select
-          class="mj-input"
+      <div class="chart-prop-row">
+        <span class="chart-prop-label">Aggregation</span>
+        <mj-dropdown
+          AriaLabel="Aggregation"
           data-testid="chart-op-select"
-          [value]="EffectiveOp"
-          (change)="Patch({ op: ReadOp($event) })">
-          <option value="count">Count</option>
-          <option value="sum">Sum</option>
-          <option value="avg">Average</option>
-          <option value="min">Minimum</option>
-          <option value="max">Maximum</option>
-        </select>
-      </label>
+          [Data]="ChartOpOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="EffectiveOp"
+          (ValueChange)="OnOpChange($event)">
+        </mj-dropdown>
+      </div>
 
-      <label class="chart-prop-row">
-        <span>Value / Y field</span>
-        <select
-          class="mj-input"
+      <div class="chart-prop-row">
+        <span class="chart-prop-label">Value / Y field</span>
+        <mj-dropdown
+          AriaLabel="Value field"
           data-testid="chart-value-field-select"
-          [value]="EffectiveValueField"
-          (change)="Patch({ valueField: ReadOptionalValue($event) })">
-          <option value="">(record count)</option>
-          @for (field of NumericFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === EffectiveValueField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="ValueFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="EffectiveValueField"
+          (ValueChange)="OnValueFieldChange($event)">
+        </mj-dropdown>
+      </div>
 
-      <label class="chart-prop-row">
-        <span>Series breakdown</span>
-        <select
-          class="mj-input"
+      <div class="chart-prop-row">
+        <span class="chart-prop-label">Series breakdown</span>
+        <mj-dropdown
+          AriaLabel="Series breakdown"
           data-testid="chart-series-field-select"
-          [value]="config.seriesField ?? ''"
-          (change)="Patch({ seriesField: ReadOptionalValue($event) })">
-          <option value="">(single series)</option>
-          @for (field of CategoryFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === config.seriesField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="SeriesFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="config.seriesField ?? ''"
+          (ValueChange)="OnSeriesFieldChange($event)">
+        </mj-dropdown>
+      </div>
 
       @if (IsCategoryDateField) {
-        <label class="chart-prop-row">
-          <span>Date bucket</span>
-          <select
-            class="mj-input"
+        <div class="chart-prop-row">
+          <span class="chart-prop-label">Date bucket</span>
+          <mj-dropdown
+            AriaLabel="Date bucket"
             data-testid="chart-date-bucket-select"
-            [value]="config.dateBucket ?? 'month'"
-            (change)="Patch({ dateBucket: ReadDateBucket($event) })">
-            <option value="day">Day</option>
-            <option value="week">Week</option>
-            <option value="month">Month</option>
-            <option value="quarter">Quarter</option>
-            <option value="year">Year</option>
-          </select>
-        </label>
+            [Data]="DateBucketOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [Filterable]="true"
+            [ngModel]="config.dateBucket ?? 'month'"
+            (ValueChange)="OnDateBucketChange($event)">
+          </mj-dropdown>
+        </div>
       }
     </div>
   `,
@@ -159,15 +187,19 @@ const NUMERIC_TYPES = new Set([
       display: flex;
       flex-direction: column;
       gap: 4px;
+      min-width: 180px;
+    }
+    .chart-prop-label {
       font-size: 12px;
       font-weight: 500;
       color: var(--mj-text-secondary);
-      min-width: 150px;
     }
   `],
 })
 export class ChartViewPropSheetComponent extends BaseAngularComponent implements IViewPropSheet<ChartViewConfig> {
   private _entity: EntityInfo | null = null;
+  private _smartDefaultCategory: string | null = null;
+  private _smartDefaultMeasure: string | null = null;
 
   @Input()
   set entity(value: EntityInfo | null) {
@@ -181,20 +213,33 @@ export class ChartViewPropSheetComponent extends BaseAngularComponent implements
   @Input() config: ChartViewConfig = {};
   @Output() configChange = new EventEmitter<ChartViewConfig>();
 
-  /** Eligible category / dimension fields on the active entity. */
+  public readonly ChartTypeOptions = CHART_TYPE_OPTIONS;
+  public readonly ChartOpOptions = CHART_OP_OPTIONS;
+  public readonly DateBucketOptions = CHART_DATE_BUCKET_OPTIONS;
+
+  /** Eligible category / dimension fields on the active entity, ranked by smart suitability. */
   public CategoryFields: EntityFieldInfo[] = [];
 
-  /** Eligible numeric measure fields on the active entity. */
+  /** Eligible numeric measure fields on the active entity, ranked by smart suitability. */
   public NumericFields: EntityFieldInfo[] = [];
+
+  /** Filterable dropdown options for Category / X field (recommended fields sorted first). */
+  public CategoryFieldOptions: ChartDropdownOption[] = [];
+
+  /** Filterable dropdown options for Value / Y field. */
+  public ValueFieldOptions: ChartDropdownOption[] = [];
+
+  /** Filterable dropdown options for Series breakdown field. */
+  public SeriesFieldOptions: ChartDropdownOption[] = [];
 
   /** Active chart type (defaults to `'bar'`). */
   get EffectiveChartType(): ChartType {
     return this.config?.chartType ?? 'bar';
   }
 
-  /** Active category field name. */
+  /** Active category field name (config override → smart default → first ranked field). */
   get EffectiveCategoryField(): string {
-    return this.config?.categoryField ?? this.CategoryFields[0]?.Name ?? '';
+    return this.config?.categoryField ?? this._smartDefaultCategory ?? this.CategoryFields[0]?.Name ?? '';
   }
 
   /** Active aggregation operation (defaults to `'count'`). */
@@ -207,7 +252,7 @@ export class ChartViewPropSheetComponent extends BaseAngularComponent implements
     if (this.config?.valueField !== undefined) {
       return this.config.valueField;
     }
-    return this.EffectiveOp === 'count' ? '' : (this.NumericFields[0]?.Name ?? '');
+    return this.EffectiveOp === 'count' ? '' : (this._smartDefaultMeasure ?? this.NumericFields[0]?.Name ?? '');
   }
 
   /** True when the effective category field is temporal. */
@@ -225,46 +270,65 @@ export class ChartViewPropSheetComponent extends BaseAngularComponent implements
     this.configChange.emit(this.config);
   }
 
-  /** Reads `<select>` value safely. */
-  public ReadSelectValue(event: Event): string {
-    return (event.target as HTMLSelectElement | null)?.value ?? '';
+  public OnChartTypeChange(val: unknown): void {
+    this.Patch({ chartType: (typeof val === 'string' && val ? val : 'bar') as ChartType });
   }
 
-  /** Reads optional `<select>` value (`undefined` when blank). */
-  public ReadOptionalValue(event: Event): string | undefined {
-    const val = this.ReadSelectValue(event);
-    return val ? val : undefined;
+  public OnCategoryFieldChange(val: unknown): void {
+    this.Patch({ categoryField: typeof val === 'string' ? val : '' });
   }
 
-  /** Parses chart type selection safely. */
-  public ReadChartType(event: Event): ChartType {
-    return (this.ReadSelectValue(event) || 'bar') as ChartType;
+  public OnOpChange(val: unknown): void {
+    this.Patch({ op: (typeof val === 'string' && val ? val : 'count') as ChartAggregateOp });
   }
 
-  /** Parses aggregate operator selection safely. */
-  public ReadOp(event: Event): ChartAggregateOp {
-    return (this.ReadSelectValue(event) || 'count') as ChartAggregateOp;
+  public OnValueFieldChange(val: unknown): void {
+    const str = typeof val === 'string' ? val : '';
+    this.Patch({ valueField: str || undefined });
   }
 
-  /** Parses date bucket selection safely. */
-  public ReadDateBucket(event: Event): ChartDateBucket {
-    return (this.ReadSelectValue(event) || 'month') as ChartDateBucket;
+  public OnSeriesFieldChange(val: unknown): void {
+    const str = typeof val === 'string' ? val : '';
+    this.Patch({ seriesField: str || undefined });
+  }
+
+  public OnDateBucketChange(val: unknown): void {
+    this.Patch({ dateBucket: (typeof val === 'string' && val ? val : 'month') as ChartDateBucket });
   }
 
   private refreshFields(): void {
     if (!this._entity) {
       this.CategoryFields = [];
       this.NumericFields = [];
+      this.CategoryFieldOptions = [];
+      this.ValueFieldOptions = [{ Value: '', Label: '(record count)' }];
+      this.SeriesFieldOptions = [{ Value: '', Label: '(single series)' }];
+      this._smartDefaultCategory = null;
+      this._smartDefaultMeasure = null;
       return;
     }
     const user: UserInfo | undefined = this.ProviderToUse?.CurrentUser;
-    const denied = user
-      ? new Set(Array.from(this._entity.GetDeniedReadFields(user)).map((n) => n.toLowerCase()))
-      : new Set<string>();
-    const readable = this._entity.Fields.filter(
-      (f) => !f.Name.startsWith('__mj_') && !denied.has(f.Name.toLowerCase())
-    );
-    this.CategoryFields = readable.filter((f) => !f.IsPrimaryKey);
-    this.NumericFields = readable.filter((f) => NUMERIC_TYPES.has((f.Type ?? '').toLowerCase()));
+    const defaults = ResolveSmartViewDefaults(this._entity, user);
+    this._smartDefaultCategory = defaults.ChartCategoryField;
+    this._smartDefaultMeasure = defaults.ChartMeasureField;
+
+    this.CategoryFields = defaults.RankedCategoricalFields.map((c) => c.Field);
+    this.NumericFields = defaults.RankedMeasureFields.map((m) => m.Field);
+
+    this.CategoryFieldOptions = defaults.RankedCategoricalFields.map((c) => ({
+      Value: c.Field.Name,
+      Label: c.IsRecommended ? `★ ${c.Field.DisplayNameOrName}` : c.Field.DisplayNameOrName,
+    }));
+    this.ValueFieldOptions = [
+      { Value: '', Label: '(record count)' },
+      ...defaults.RankedMeasureFields.map((m) => ({
+        Value: m.Field.Name,
+        Label: m.IsRecommended ? `★ ${m.Field.DisplayNameOrName}` : m.Field.DisplayNameOrName,
+      })),
+    ];
+    this.SeriesFieldOptions = [
+      { Value: '', Label: '(single series)' },
+      ...this.CategoryFieldOptions,
+    ];
   }
 }

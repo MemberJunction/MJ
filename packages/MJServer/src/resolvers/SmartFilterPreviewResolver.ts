@@ -12,6 +12,7 @@ import { ResolverBase } from '../generic/ResolverBase.js';
 import { GetReadOnlyProvider } from '../util.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 import { configInfo } from '../config.js';
+import { ParseJustAskViewMutations } from './justAskViewMutations.js';
 
 /**
  * Maximum length accepted for a natural-language Smart Filter preview prompt
@@ -36,6 +37,18 @@ export class SmartFilterPreviewResult {
 
     @Field(() => String, { nullable: true })
     ErrorMessage?: string;
+
+    @Field(() => String, { nullable: true })
+    OrderBy?: string;
+
+    @Field(() => [String], { nullable: true })
+    Columns?: string[];
+
+    @Field(() => String, { nullable: true })
+    ViewTypeName?: string;
+
+    @Field(() => String, { nullable: true })
+    GroupByField?: string;
 }
 
 /**
@@ -136,24 +149,39 @@ export class SmartFilterPreviewResolver extends ResolverBase {
             canonicalAbvName = pinnedAbv.Name;
         }
 
-        const tempView = await this.CreateTempUserView(provider, user);
-        tempView.ContextCurrentUser = user;
-        tempView.EntityID = entityInfo.ID;
-        if (canonicalAbvName) {
-            tempView.AlternateBaseView = canonicalAbvName;
+        const mutationPlan = ParseJustAskViewMutations(normalizedPrompt, entityInfo, user);
+
+        let generatedWhere = '';
+        let filterExplanation = '';
+        if (mutationPlan.HasFilterIntent) {
+            const tempView = await this.CreateTempUserView(provider, user);
+            tempView.ContextCurrentUser = user;
+            tempView.EntityID = entityInfo.ID;
+            if (canonicalAbvName) {
+                tempView.AlternateBaseView = canonicalAbvName;
+            }
+
+            const generated = await tempView.GenerateSmartFilterWhereClause(
+                mutationPlan.FilterPrompt || normalizedPrompt,
+                entityInfo
+            );
+            generatedWhere = generated.whereClause?.trim() ?? '';
+            filterExplanation = generated.userExplanation?.trim() ?? '';
+
+            if (generatedWhere.length > 0) {
+                this.screenGeneratedWhereClause(generatedWhere, entityInfo, provider, user);
+            }
         }
 
-        const generated = await tempView.GenerateSmartFilterWhereClause(normalizedPrompt, entityInfo);
-        const generatedWhere = generated.whereClause?.trim() ?? '';
-
-        if (generatedWhere.length > 0) {
-            this.screenGeneratedWhereClause(generatedWhere, entityInfo, provider, user);
-        }
-
+        const explanationParts = [filterExplanation, mutationPlan.MutationSummary].filter((p) => p.length > 0);
         return {
             Success: true,
             WhereClause: generatedWhere,
-            UserExplanation: generated.userExplanation ?? '',
+            UserExplanation: explanationParts.join(' '),
+            ...(mutationPlan.OrderBy ? { OrderBy: mutationPlan.OrderBy } : {}),
+            ...(mutationPlan.Columns ? { Columns: mutationPlan.Columns } : {}),
+            ...(mutationPlan.ViewTypeName ? { ViewTypeName: mutationPlan.ViewTypeName } : {}),
+            ...(mutationPlan.GroupByField ? { GroupByField: mutationPlan.GroupByField } : {}),
         };
     }
 

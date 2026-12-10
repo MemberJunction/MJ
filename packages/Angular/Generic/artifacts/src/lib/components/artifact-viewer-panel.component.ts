@@ -2919,6 +2919,19 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     this.OpenEntityRecord.emit(event);
   }
 
+  /**
+   * Handle opening a referenced `MJ: Queries` record from the unified SQL composition viewer.
+   */
+  public OnOpenQueryRecordFromSql(event: { queryId: string; queryName: string }): void {
+    if (!event?.queryId) {
+      return;
+    }
+    this.OpenEntityRecord.emit({
+      entityName: 'MJ: Queries',
+      compositeKey: CompositeKey.FromID(event.queryId),
+    });
+  }
+
   /** True once the graph engine reports a graph that projects document relations. */
   public HasRelationGraphs = false;
 

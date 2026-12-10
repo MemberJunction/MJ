@@ -4,14 +4,14 @@
  * Placement rules themselves are covered in `__tests__/calendar-placement.test.ts`.
  */
 import { describe, expect, it } from 'vitest';
-import { CommonModule } from '@angular/common';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture } from '@angular/core/testing';
 import { EntityInfo } from '@memberjunction/core';
-import { MJButtonDirective, MJEmptyStateComponent, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
+import { MJDropdownComponent } from '@memberjunction/ng-ui-components';
 import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { ViewDataRequest } from '../view-type.contracts';
 import { CalendarViewConfig } from '@memberjunction/viewing-core';
-import { CalendarViewPropSheetComponent } from './calendar-view-prop-sheet.component';
+import { EntityViewerModule } from '../../../module';
 import { CalendarViewRendererComponent } from './calendar-view-renderer.component';
 
 function meetings(withDates = true): EntityInfo {
@@ -39,8 +39,7 @@ const OFFSITE = { ID: 'm2', Title: 'Offsite', StartsAt: new Date(2026, 10, 17, 9
 
 function render(config: CalendarViewConfig, entity = meetings(), requests: ViewDataRequest[] = []): ComponentFixture<CalendarViewRendererComponent> {
   return RenderComponentFixture(CalendarViewRendererComponent, {
-    imports: [CommonModule, MJButtonDirective, MJViewToggleComponent, MJEmptyStateComponent],
-    declarations: [CalendarViewRendererComponent, CalendarViewPropSheetComponent],
+    imports: [EntityViewerModule],
     setup: (instance, ref) => {
       instance.dataRequest.subscribe((r) => requests.push(r));
       instance.Anchor = new Date(2026, 10, 18); // a Wednesday; set before the inputs lay the calendar out
@@ -107,9 +106,11 @@ describe('CalendarViewRendererComponent (DOM)', () => {
     const changes = Capture(fixture.componentInstance.configChanged);
     (Query(fixture, 'button[title="Calendar settings"]') as HTMLElement).click();
     fixture.detectChanges();
-    const endSelect = QueryAll(fixture, 'mj-calendar-view-prop-sheet select')[1] as HTMLSelectElement;
-    endSelect.value = 'EndsAt';
-    endSelect.dispatchEvent(new Event('change'));
+    const dropdowns = fixture.debugElement.queryAll(By.directive(MJDropdownComponent));
+    expect(dropdowns.length).toBeGreaterThanOrEqual(2);
+    const endDropdown = dropdowns[1].componentInstance as MJDropdownComponent;
+    expect(endDropdown.Filterable).toBe(true);
+    endDropdown.ValueChange.emit('EndsAt');
     fixture.detectChanges();
     expect(changes).toEqual([{ mode: 'week', endFieldName: 'EndsAt' }]);
     expect(columnLabels(fixture)[3]).toEqual(['Offsite']);

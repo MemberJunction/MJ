@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CommonModule } from '@angular/common';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture } from '@angular/core/testing';
 import { BaseEntity, BaseEntityResult, EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { MjKanbanModule } from '@memberjunction/ng-kanban';
-import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJDropdownComponent } from '@memberjunction/ng-ui-components';
 import { Capture, CreateFakeProvider, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { ViewingRecord } from '@memberjunction/viewing-core';
-import { KanbanViewPropSheetComponent, KanbanViewConfig } from './kanban-view-prop-sheet.component';
+import { EntityViewerModule } from '../../../module';
+import { KanbanViewConfig } from './kanban-view-prop-sheet.component';
 import { KanbanViewRendererComponent } from './kanban-view-renderer.component';
 
 class FakeTaskEntity extends BaseEntity {
@@ -113,8 +113,7 @@ function renderKanban(
   provider?: IMetadataProvider
 ): ComponentFixture<KanbanViewRendererComponent> {
   return RenderComponentFixture(KanbanViewRendererComponent, {
-    imports: [CommonModule, MjKanbanModule, MJButtonDirective, MJEmptyStateComponent],
-    declarations: [KanbanViewRendererComponent, KanbanViewPropSheetComponent],
+    imports: [EntityViewerModule],
     setup: (instance, ref) => {
       if (provider) {
         ref.setInput('Provider', provider);
@@ -250,9 +249,11 @@ describe('KanbanViewRendererComponent (DOM)', () => {
     fixture.componentInstance.ToggleSettings();
     fixture.detectChanges();
 
-    const select = Query(fixture, '[data-testid="kanban-group-field-select"]') as HTMLSelectElement;
-    select.value = 'Priority';
-    select.dispatchEvent(new Event('change'));
+    const groupDropdownDe = fixture.debugElement.query(By.css('[data-testid="kanban-group-field-select"]'));
+    expect(groupDropdownDe).not.toBeNull();
+    const groupDropdown = groupDropdownDe.componentInstance as MJDropdownComponent;
+    expect(groupDropdown.Filterable).toBe(true);
+    groupDropdown.ValueChange.emit('Priority');
     fixture.detectChanges();
 
     expect(changes).toHaveLength(1);

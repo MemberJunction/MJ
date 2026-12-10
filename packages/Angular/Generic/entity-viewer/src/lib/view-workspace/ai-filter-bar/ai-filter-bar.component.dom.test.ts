@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EntityInfo, type IMetadataProvider } from '@memberjunction/core';
-import { renderComponentFixture, createFakeProvider, query, click, capture } from '@memberjunction/ng-test-utils';
+import { UserInfoEngine } from '@memberjunction/core-entities';
+import { renderComponentFixture, createFakeProvider, query, queryAll, click, capture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
 import { AiFilterBarComponent, type AiFilterPreviewGeneratedEvent } from './ai-filter-bar.component';
 
@@ -103,5 +104,75 @@ describe('AiFilterBarComponent (DOM)', () => {
 
     expect(component.PromptText).toBe('');
     expect(cleared).toHaveLength(1);
+  });
+
+  it('emits GeneratingChange + view mutations and persists per-entity prompt history in UserInfoEngine', async () => {
+    const settingsStore = new Map<string, string>();
+    const getSettingSpy = vi
+      .spyOn(UserInfoEngine.Instance, 'GetSetting')
+      .mockImplementation((key: string) => settingsStore.get(key));
+    const setSettingSpy = vi
+      .spyOn(UserInfoEngine.Instance, 'SetSettingDebounced')
+      .mockImplementation((key: string, val: string) => {
+        settingsStore.set(key, val);
+      });
+
+    try {
+      const fakeProvider: IMetadataProvider & { PreviewSmartFilter: ReturnType<typeof vi.fn> } = Object.assign(
+        createFakeProvider(),
+        {
+          PreviewSmartFilter: vi.fn().mockResolvedValue({
+            Success: true,
+            WhereClause: '',
+            UserExplanation: 'Switched view to Kanban; grouped by Stage.',
+            ViewTypeName: 'Kanban',
+            GroupByField: 'Stage',
+            OrderBy: 'Amount DESC',
+            Columns: ['Name', 'Stage', 'Amount'],
+          }),
+        }
+      );
+
+      const fixture = renderComponentFixture(AiFilterBarComponent, {
+        imports: [EntityViewerModule],
+        inputs: {
+          Provider: fakeProvider,
+          Entity: makeEntity(),
+        },
+      });
+      const component = fixture.componentInstance;
+
+      const generatingStates = capture<boolean>(component.GeneratingChange);
+      const emitted = capture<AiFilterPreviewGeneratedEvent>(component.PreviewGenerated);
+
+      component.PromptText = 'group as a kanban by Stage';
+      await component.OnSubmitPrompt();
+      fixture.detectChanges();
+
+      expect(generatingStates).toEqual([true, false]);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0].ViewTypeName).toBe('Kanban');
+      expect(emitted[0].GroupByField).toBe('Stage');
+      expect(emitted[0].OrderBy).toBe('Amount DESC');
+      expect(emitted[0].Columns).toEqual(['Name', 'Stage', 'Amount']);
+      expect(setSettingSpy).toHaveBeenCalledTimes(1);
+
+      // Focus / open history popover and verify persisted prompt appears and can be deleted
+      component.PromptText = '';
+      component.OnInputFocus();
+      fixture.detectChanges();
+
+      expect(query(fixture, '[data-ai-history-popover]')).not.toBeNull();
+      const historyItems = queryAll(fixture, '[data-ai-history-item]');
+      expect(historyItems).toHaveLength(1);
+      expect(historyItems[0].textContent).toContain('group as a kanban by Stage');
+
+      click(fixture, '[data-ai-history-delete]');
+      fixture.detectChanges();
+      expect(component.PromptHistory).toHaveLength(0);
+    } finally {
+      getSettingSpy.mockRestore();
+      setSettingSpy.mockRestore();
+    }
   });
 });

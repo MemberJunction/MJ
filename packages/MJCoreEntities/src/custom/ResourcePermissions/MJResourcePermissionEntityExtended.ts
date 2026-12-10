@@ -87,6 +87,13 @@ function buildResourceShareExtraConfiguration(
             ...base,
         };
     }
+    if (normalized === 'user views' || normalized === 'user view' || normalized === 'views') {
+        return {
+            type: 'user-view',
+            viewId: resourceRecordId,
+            ...base,
+        };
+    }
     return base;
 }
 

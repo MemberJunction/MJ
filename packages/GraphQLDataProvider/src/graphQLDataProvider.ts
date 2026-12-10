@@ -202,6 +202,10 @@ export interface SmartFilterPreviewResult {
     WhereClause: string;
     UserExplanation: string;
     ErrorMessage?: string;
+    OrderBy?: string;
+    Columns?: string[];
+    ViewTypeName?: string;
+    GroupByField?: string;
 }
 
 /**
@@ -2576,6 +2580,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 WhereClause
                 UserExplanation
                 ErrorMessage
+                OrderBy
+                Columns
+                ViewTypeName
+                GroupByField
             }
         }`;
 
@@ -2600,6 +2608,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 WhereClause: result.WhereClause ?? '',
                 UserExplanation: result.UserExplanation ?? '',
                 ...(result.ErrorMessage ? { ErrorMessage: result.ErrorMessage } : {}),
+                ...(result.OrderBy ? { OrderBy: result.OrderBy } : {}),
+                ...(Array.isArray(result.Columns) && result.Columns.length > 0 ? { Columns: result.Columns } : {}),
+                ...(result.ViewTypeName ? { ViewTypeName: result.ViewTypeName } : {}),
+                ...(result.GroupByField ? { GroupByField: result.GroupByField } : {}),
             };
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);

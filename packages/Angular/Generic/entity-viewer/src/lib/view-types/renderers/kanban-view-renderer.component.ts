@@ -24,6 +24,7 @@ import {
   KANBAN_UNASSIGNED_KEY,
   KanbanBoardProjection,
   KanbanGroupingEngine,
+  ResolveSmartViewDefaults,
   SaveInlineCellEdit,
 } from '@memberjunction/viewing-core';
 import { IViewRenderer, ViewDataRequest } from '../view-type.contracts';
@@ -312,10 +313,14 @@ export class KanbanViewRendererComponent
     this.maybeRequestLoadAll();
   }
 
-  /** Effective grouping field name resolved from config or entity metadata. */
+  /** Effective grouping field name resolved from config or smart entity defaults. */
   get EffectiveGroupByField(): string {
     if (this._config.groupByField) {
       return this._config.groupByField;
+    }
+    const smart = ResolveSmartViewDefaults(this._entity, this.currentUser);
+    if (smart.KanbanGroupByField) {
+      return smart.KanbanGroupByField;
     }
     const groupable = KanbanGroupingEngine.ResolveGroupableFields(this._entity, this.currentUser);
     return groupable[0]?.Name ?? '';

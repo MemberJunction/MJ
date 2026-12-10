@@ -2600,6 +2600,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       // Rebuild AG Grid column definitions to reflect the new view's settings
       this.buildAgColumnDefs();
 
+      // Synchronize _sortState from [GridState] or [Params.OrderBy] now that _entityInfo is known
+      this.syncSortStateFromInputs();
+      if (this.gridApi && !this.gridApi.isDestroyed()) {
+        this.applySortStateToGrid();
+      }
+
       // If the parent already supplied external [Data] BEFORE [Params] resolved the entity,
       // the earlier processData() ran with a null _entityInfo and produced rows with no field
       // values (empty cells). This happens when the grid is dynamic-mounted by the view-type
@@ -2870,30 +2876,13 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this.gridApi.refreshHeader();
       }
 
-      // Apply sort if present - support multi-column sort
-      // Validate sort fields against current entity to prevent stale sort from a previous entity
-      if (this._gridState.sortSettings?.length && this.gridApi && !this.gridApi.isDestroyed()) {
-        const validSorts = this.filterToSortableFields(this._gridState.sortSettings, s => s.field);
-        this._sortState = validSorts.map((sortSetting, index) => ({
-          field: sortSetting.field,
-          direction: sortSetting.dir,
-          index: index
-        }));
-        // Apply directly — suppressSortEvents is already true for the whole operation
-        if (this.gridApi && !this.gridApi.isDestroyed()) {
-          const currentColumnState = this.gridApi.getColumnState();
-          if (currentColumnState) {
-            const columnState = currentColumnState.map(col => {
-              const sort = this._sortState.find(s => s.field === col.colId);
-              return {
-                ...col,
-                sort: sort ? sort.direction : null,
-                sortIndex: sort ? sort.index : null
-              };
-            });
-            this.gridApi.applyColumnState({ state: columnState });
-          }
-        }
+      // Synchronize _sortState regardless of whether gridApi is ready yet (on browser refresh,
+      // [GridState] arrives before OnGridReady, so _sortState must be populated before OnGridReady runs).
+      this.syncSortStateFromInputs();
+
+      // Apply sort if gridApi is already initialized (both non-empty and cleared states)
+      if (this.gridApi && !this.gridApi.isDestroyed()) {
+        this.applySortStateToGrid();
       }
 
       // Apply aggregates from GridState if present and fetch their values. Skipped for a state
@@ -5110,8 +5099,71 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     };
   }
 
+  private normalizeSortDirection(dir: string | number | null | undefined): 'asc' | 'desc' {
+    if (typeof dir === 'number') {
+      return dir === 2 ? 'desc' : 'asc';
+    }
+    return String(dir ?? 'asc').trim().toLowerCase() === 'desc' ? 'desc' : 'asc';
+  }
+
+  private parseOrderByToSortState(orderBy: string): DataGridSortState[] {
+    if (!orderBy || !orderBy.trim()) {
+      return [];
+    }
+    const parsed: Array<{ field: string; direction: 'asc' | 'desc' }> = [];
+    for (const part of orderBy.split(',')) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const tokens = cleaned.split(/\s+/);
+      const rawField = tokens[0]?.replace(/^[\["`]|[\]"`]$/g, '') ?? '';
+      if (!rawField) continue;
+      const dir = this.normalizeSortDirection(tokens[1] ?? 'asc');
+      parsed.push({ field: rawField, direction: dir });
+    }
+    const valid = this.filterToSortableFields(parsed, s => s.field);
+    return valid.map((s, index) => {
+      const canonical = this._entityInfo?.Fields.find(f => f.Name.toLowerCase() === s.field.toLowerCase())?.Name ?? s.field;
+      return { field: canonical, direction: s.direction, index };
+    });
+  }
+
+  private syncSortStateFromInputs(): void {
+    if (!this._entityInfo) {
+      return;
+    }
+    if (this._gridState?.sortSettings !== undefined) {
+      if (this._gridState.sortSettings.length > 0) {
+        const validSorts = this.filterToSortableFields(this._gridState.sortSettings, s => s.field);
+        this._sortState = validSorts.map((sortSetting, index) => {
+          const canonical = this._entityInfo?.Fields.find(
+            f => f.Name.toLowerCase() === sortSetting.field.toLowerCase()
+          )?.Name ?? sortSetting.field;
+          return {
+            field: canonical,
+            direction: this.normalizeSortDirection(sortSetting.dir),
+            index
+          };
+        });
+        return;
+      }
+      // Explicitly empty sortSettings clears prior sort unless Params.OrderBy overrides
+      const orderByRaw = typeof this._params?.OrderBy === 'string'
+        ? this._params.OrderBy
+        : this._params?.OrderBy?.default ?? '';
+      this._sortState = orderByRaw.trim() ? this.parseOrderByToSortState(orderByRaw) : [];
+      return;
+    }
+
+    const orderByRaw = typeof this._params?.OrderBy === 'string'
+      ? this._params.OrderBy
+      : this._params?.OrderBy?.default ?? '';
+    if (orderByRaw.trim().length > 0) {
+      this._sortState = this.parseOrderByToSortState(orderByRaw);
+    }
+  }
+
   private applySortStateToGrid(): void {
-    if (!this.gridApi || this.gridApi.isDestroyed() || this._sortState.length === 0) {
+    if (!this.gridApi || this.gridApi.isDestroyed()) {
       return;
     }
 
@@ -5124,15 +5176,22 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // AG Grid fires sortChanged ASYNCHRONOUSLY (via setTimeout) after applyColumnState,
     // so we must keep the flag true across the async boundary and clear it with setTimeout(0).
     this.suppressSortEvents = true;
+    const isMultiSort = this._sortState.length > 1;
     const columnState = currentColumnState.map(col => {
-      const sort = this._sortState.find(s => s.field === col.colId);
+      const colIdLower = col.colId.toLowerCase();
+      const sort = this._sortState.find(s => s.field.toLowerCase() === colIdLower);
       return {
         ...col,
-        sort: sort ? sort.direction : null,
-        sortIndex: sort ? sort.index : null
+        sort: sort ? this.normalizeSortDirection(sort.direction) : null,
+        // Match AG Grid's native header-click behavior: single-column sort uses sortIndex: null
+        // (no "1" badge), multi-column sort uses numeric sortIndex (0, 1, ...).
+        sortIndex: sort && isMultiSort ? sort.index : null
       };
     });
-    this.gridApi.applyColumnState({ state: columnState });
+    this.gridApi.applyColumnState({
+      state: columnState,
+      defaultState: { sort: null, sortIndex: null }
+    });
     // Clear after AG Grid's async event queue drains
     setTimeout(() => { this.suppressSortEvents = false; }, 0);
   }

@@ -195,7 +195,18 @@ Choose the right persistence target based on what the user needs:
 1. **Check existing views first** with **`List User Views`** (`EntityName`, `SearchText`) before creating a duplicate view.
 2. **NEVER use raw `Create Record` or `Update Record` on `MJ: User Views`.** Always use **`Create User View`** or **`Update User View`**, which enforce field-level security (`GetDeniedReadFields`), row-level ownership (`UI: Own Rows by UserID`), and mandatory pre-save dry-run validation.
 3. **Never ask for raw SQL `WhereClause` unless the user is an Owner-type admin explicitly requesting custom SQL.** Prefer structured `FilterStateJson` (`{ "logic": "and", "filters": [...] }`), `SortBy`, `Columns`, `ViewTypeName`, and `DisplayStateJson` (or `SmartFilterEnabled: true` with `SmartFilterPrompt`).
-4. **Surface the created/updated view immediately:** include the returned **`OpenResourceCommand`** in `actionableCommands` and share the **`DeepLinkUrl`** (`/app/data-explorer?entity=...&viewId=...`) or **`DirectViewUrl`** (`/resource/view/...`) in your response so the user can open it in one click.
+4. **Surface the created/updated view immediately AND render it live in Chat:**
+   - Emit a standard **`Data`** artifact (NO new artifact type!) whose JSON content points to the live view so it renders interactively right inside Chat:
+     ```json
+     {
+       "source": "view",
+       "title": "<View Name>",
+       "userViewId": "<ViewID returned by Create/Update User View>",
+       "userViewEntityName": "<EntityName>",
+       "userViewType": "<ViewTypeName>"
+     }
+     ```
+   - Also include the returned **`OpenResourceCommand`** in `actionableCommands` and share the **`DeepLinkUrl`** (`/app/data-explorer?entity=...&viewId=...`) or **`DirectViewUrl`** (`/resource/view/...`) in your response so the user can open it full-screen in Data Explorer in one click.
 5. **Read-only policy ceiling:** if `Create User View` or `Update User View` returns `ResultCode: "POLICY_DENIED"` with a **`DraftViewSpec`** output, do not retry blindly — inform the user that the current session is read-only and present the sanitized draft configuration from `DraftViewSpec` so they can apply or save it manually.
 
 #### Saving a Query (`MJ: Queries`)

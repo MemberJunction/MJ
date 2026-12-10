@@ -226,4 +226,55 @@ describe('CreateRichNotification', () => {
     expect(container).not.toBeNull();
     expect(container?.style.top).toBe('72px');
   });
+
+  it('collapses mixed-case UUID agent-completion keys into strictly one toast and wires click-to-chat navigation', () => {
+    const service = createService();
+    const onNav = vi.fn();
+    service.OnPushNotificationClick = onNav;
+
+    const upperId = 'ABCDEF12-3456-4789-ABCD-EF1234567890';
+    const lowerId = upperId.toLowerCase();
+
+    // Server push arrives first (uppercase SQL Server GUID, deferred)
+    service.CreateRichNotification({
+      title: 'Query Builder finished',
+      message: 'Results ready',
+      dedupeKey: `agent-completion:${upperId}`,
+      dedupeWindowMs: 8000,
+      deferMs: 2500,
+      context: { conversationId: upperId },
+    });
+    expect(toasts()).toHaveLength(0);
+
+    // Client completion arrives with lowercase GUID and no explicit onClick
+    vi.advanceTimersByTime(100);
+    show(service, {
+      title: 'Query Builder finished',
+      message: 'in Revenue Analysis',
+      dedupeKey: `agent-completion:${lowerId}`,
+      dedupeWindowMs: 8000,
+      context: { conversationId: lowerId, messageId: 'msg-42' },
+    });
+    expect(toasts()).toHaveLength(1);
+
+    // A second sub-agent push in the same turn with uppercase GUID must NOT spawn a 2nd toast
+    vi.advanceTimersByTime(500);
+    service.CreateRichNotification({
+      title: 'Sage finished',
+      message: 'in Revenue Analysis',
+      dedupeKey: `agent-completion:${upperId}`,
+      dedupeWindowMs: 8000,
+      context: { conversationId: upperId },
+    });
+    vi.advanceTimersByTime(3000);
+    expect(toasts()).toHaveLength(1);
+
+    // Clicking the toast navigates back to that exact conversation via OnPushNotificationClick
+    toasts()[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onNav).toHaveBeenCalledTimes(1);
+    expect(onNav).toHaveBeenCalledWith({
+      conversationId: lowerId,
+      messageId: 'msg-42',
+    });
+  });
 });

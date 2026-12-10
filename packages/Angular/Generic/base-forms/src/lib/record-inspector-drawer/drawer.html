@@ -178,19 +178,40 @@
               </div>
             }
 
-            <div class="inspector-fields-list">
-              @for (field of SummaryFields; track field.Name) {
-                <div class="inspector-field-item">
-                  <mj-form-field
-                    [Provider]="EffectiveProvider"
-                    [Record]="HydratedEntity"
-                    [EditMode]="IsEditing"
-                    [FieldName]="field.Name"
-                    [FormContext]="FormContextState"
-                    (Navigate)="OnFormFieldNavigate($event)"
-                    (ValueChange)="OnFieldValueChanged()">
-                  </mj-form-field>
-                </div>
+            <div class="inspector-sections-list">
+              @for (section of SummarySections; track section.Key) {
+                <section class="inspector-field-section" [attr.data-inspector-section]="section.Key">
+                  <button
+                    type="button"
+                    class="inspector-section-header"
+                    [attr.aria-expanded]="section.IsExpanded"
+                    (click)="ToggleSummarySection(section.Key)">
+                    <i
+                      class="fa-solid inspector-section-chevron"
+                      [class.fa-chevron-down]="section.IsExpanded"
+                      [class.fa-chevron-right]="!section.IsExpanded"
+                      aria-hidden="true"></i>
+                    <span class="inspector-section-title">{{ section.Title }}</span>
+                    <span class="inspector-section-count">{{ section.Fields.length }}</span>
+                  </button>
+                  @if (section.IsExpanded) {
+                    <div class="inspector-fields-list">
+                      @for (field of section.Fields; track field.Name) {
+                        <div class="inspector-field-item">
+                          <mj-form-field
+                            [Provider]="EffectiveProvider"
+                            [Record]="HydratedEntity"
+                            [EditMode]="IsEditing"
+                            [FieldName]="field.Name"
+                            [FormContext]="FormContextState"
+                            (Navigate)="OnFormFieldNavigate($event)"
+                            (ValueChange)="OnFieldValueChanged()">
+                          </mj-form-field>
+                        </div>
+                      }
+                    </div>
+                  }
+                </section>
               }
             </div>
           </div>
@@ -234,4 +255,16 @@
       }
     }
   </div>
+
+  <!-- Anchored field comment popover: kept outside the tab switch so clicking any field's
+       comment trigger on the Summary tab (read-only OR Quick Edit) always opens cleanly. -->
+  @if (CommentsCoordinator?.ActivePopoverTarget && HydratedEntity && HydratedEntity.IsSaved) {
+    <mj-record-comments
+      [Provider]="EffectiveProvider"
+      [Record]="HydratedEntity"
+      Mode="popover"
+      (CommentCountChange)="OpenCommentCount = $event"
+      (Navigate)="OnFormFieldNavigate($event)">
+    </mj-record-comments>
+  }
 </div>

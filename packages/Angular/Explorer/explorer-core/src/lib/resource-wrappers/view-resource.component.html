@@ -29,6 +29,11 @@
             [AutoSaveView]="true"
             [ShowSaveAsListButton]="!!viewEntity?.ID"
             [ShowNewInStandardFormButton]="ShowNewInStandardForm"
+            [SelectedRecord]="SelectedRecord"
+            [SelectedRecordId]="SelectedRecordId"
+            [DetailPanelOpen]="DetailPanelOpen"
+            (DetailPanelOpenChange)="OnWorkspaceDetailPanelOpenChange($event)"
+            (RecordSelected)="OnWorkspaceRecordSelected($event)"
             (OpenRecordRequested)="OnWorkspaceOpenRecordRequested($event)"
             (CreateNewRecordRequested)="onCreateNewRecord()"
             (CreateNewRecordInStandardFormRequested)="OnCreateNewRecordInStandardForm()"
@@ -39,7 +44,7 @@
             (OpenViewInTabRequested)="OnOpenViewInTabRequested($event)"
             (ViewSelected)="OnWorkspaceViewSelected($event)"
             (ActiveViewTypeResolved)="OnViewTypeChanged()"
-            (DataLoaded)="onDataLoaded()">
+            (DataLoaded)="onDataLoaded($event)">
             <div workspaceActions class="view-resource-extra-actions">
                 <button
                     mjButton

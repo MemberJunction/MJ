@@ -1,6 +1,53 @@
 <div class="data-artifact-viewer" [ngClass]="cssClass">
   @if (spec) {
-    @if (HasData || IsLoading || ResolvedTables.length > 0) {
+    @if (IsUserViewArtifact) {
+      <!-- Inline Live MJ: User View Mode (reuses existing Data artifact type) -->
+      <div class="data-toolbar" data-user-view-artifact-toolbar="true">
+        <div class="data-title">
+          <i class="fa-solid fa-table-cells-large"></i>
+          <span>{{ spec.title || InlineViewEntity?.Name || InlineViewEntityInfo?.DisplayNameOrName || "Live View" }}</span>
+          <span class="live-badge">Live View</span>
+          @if (InlineViewRowCount != null) {
+            <span class="row-count">{{ InlineViewRowCount | number }} rows</span>
+          }
+        </div>
+        <div class="data-actions">
+          <button class="btn-icon" title="Refresh view" (click)="OnRefresh()" [disabled]="IsLoading">
+            <i class="fa-solid fa-sync-alt" [class.fa-spin]="IsLoading"></i> Refresh
+          </button>
+          <button
+            class="btn-icon btn-open"
+            title="Open this view in Data Explorer"
+            data-open-in-data-explorer="true"
+            (click)="OnOpenInDataExplorer()">
+            <i class="fa-solid fa-arrow-up-right-from-square"></i> Open in Data Explorer
+          </button>
+        </div>
+      </div>
+
+      <div class="grid-container" data-user-view-artifact-body="true">
+        @if (IsLoading) {
+          <mj-loading text="Loading live view..."></mj-loading>
+        } @else if (HasError) {
+          <mj-empty-state
+            Variant="error"
+            Icon="fa-solid fa-triangle-exclamation"
+            Title="Couldn't load view"
+            [Message]="ErrorMessage"
+            Size="compact" />
+        } @else if (InlineViewEntityInfo) {
+          <mj-entity-viewer
+            [Provider]="Provider"
+            [Entity]="InlineViewEntityInfo"
+            [ViewEntity]="InlineViewEntity"
+            [OverrideWhereClause]="InlineViewOverrideWhereClause"
+            [AutoSaveView]="false"
+            (RecordOpened)="OnInlineViewRecordOpened($event)"
+            (DataLoaded)="OnInlineViewDataLoaded($event)">
+          </mj-entity-viewer>
+        }
+      </div>
+    } @else if (HasData || IsLoading || ResolvedTables.length > 0) {
       <!-- Toolbar -->
       <div class="data-toolbar">
         <div class="data-title">

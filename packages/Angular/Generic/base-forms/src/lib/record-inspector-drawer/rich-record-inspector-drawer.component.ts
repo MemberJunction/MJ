@@ -7,6 +7,7 @@ import {
   Input,
   OnChanges,
   OnDestroy,
+  OnInit,
   inject,
 } from '@angular/core';
 import {
@@ -24,6 +25,7 @@ import {
   RECORD_DRAWER_DRIVER_KEY,
 } from '@memberjunction/ng-entity-viewer';
 import { BuildCompositeKey, BuildPkString } from '@memberjunction/viewing-core';
+import { Subscription } from 'rxjs';
 import { FormRecordCommentsCoordinatorService as CommentSvc } from '../comments/form-record-comments-coordinator.service';
 import type { FormContext } from '../types/form-types';
 import type { FormNavigationEvent } from '../types/navigation-events';
@@ -31,8 +33,25 @@ import type { FormNavigationEvent } from '../types/navigation-events';
 /** Identifier union for the 4 inspector drawer tabs. */
 export type RecordInspectorTab = 'summary' | 'comments' | 'history' | 'tags';
 
-/** Maximum summary fields rendered concurrently in Quick Edit to preserve scannable drawer rhythm. */
-export const INSPECTOR_MAX_SUMMARY_FIELDS = 12;
+/** Maximum summary fields rendered concurrently in flat fallback mode (kept for backward compatibility). */
+export const INSPECTOR_MAX_SUMMARY_FIELDS = 12; // legacy export retained for backward compatibility
+
+/** Default number of top form sections expanded initially inside the Quick Edit / Summary tab. */
+const DEFAULT_EXPANDED_SECTION_COUNT = 2; // expand primary sections by default while keeping secondary sections collapsible
+
+/**
+ * Form-section group of readable entity fields rendered in the inspector drawer Summary / Quick Edit tab.
+ */
+export interface InspectorFieldSection {
+  /** Stable lowercase tracking key for the section. */
+  Key: string;
+  /** Human-readable section heading derived from `EntityFieldInfo.Category` (or `'General'`). */
+  Title: string;
+  /** Readable fields belonging to this section, ordered by NameField priority and `Sequence`. */
+  Fields: EntityFieldInfo[];
+  /** Whether the collapsible section is currently expanded. */
+  IsExpanded: boolean;
+}
 
 /**
  * Rich, zero-cycle tabbed record inspector drawer registered for
@@ -40,17 +59,20 @@ export const INSPECTOR_MAX_SUMMARY_FIELDS = 12;
  *
  * Hydrates records cleanly via `BaseEntity.InnerLoad(BuildCompositeKey(...))`,
  * renders 4 accessible tabs (`role="tablist"`):
- *  1. Summary & Quick Edit (`<mj-form-field>` with FLS & permission gating)
+ *  1. Summary & Quick Edit (Form-Section-grouped `<mj-form-field>` with FLS & permission gating)
  *  2. Comments & Field Suggestions (`<mj-record-comments Mode="inline">` — no backdrop)
  *  3. History (`<mj-record-changes [Embedded]="true">` — no nested slide-panel)
  *  4. Tags (`<mj-record-tags [Embedded]="true">` — no nested slide-panel)
+ *
+ * Mounts `<mj-record-comments Mode="popover">` at drawer root so clicking any field's
+ * comment trigger works reliably in BOTH read-only and Quick Edit modes on the Summary tab.
  *
  * Supports Prev/Next row stepping and `j`/`k` keyboard navigation while syncing
  * Quick Edit saves and accepted Field Suggestions back to the host grid via `RecordMutated`.
  */
 @RegisterClass(BaseRecordDrawerDriver, RECORD_DRAWER_DRIVER_KEY)
 @Component({standalone:false,selector:'mj-rich-record-inspector-drawer',templateUrl:'./drawer.html',styleUrl:'./drawer.css',changeDetection:CD.OnPush,providers:[CommentSvc]})
-export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver implements OnChanges, DoCheck, OnDestroy {
+export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver implements OnInit, OnChanges, DoCheck, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
   public readonly CommentsCoordinator = inject(CommentSvc, { optional: true });
 
@@ -58,11 +80,27 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
   private _lastRecordPk: string = '';
   private _loadSequence = 0;
   private _entitySaveSub: { unsubscribe(): void } | null = null;
+  private _commentsSub: Subscription | null = null;
+  private readonly _sectionExpandedOverrides = new Map<string, boolean>();
 
   @Input() public override Provider: IMetadataProvider | null = null;
   @Input() public override Entity: EntityInfo | null = null;
   @Input() public override Record: BaseRecordDrawerDriver['Record'] = null;
   @Input() public override Records: BaseRecordDrawerDriver['Records'] = [];
+
+  public ngOnInit(): void {
+    if (this.CommentsCoordinator) {
+      this._commentsSub = this.CommentsCoordinator.Changed$.subscribe(() => {
+        this.OpenCommentCount = this.CommentsCoordinator?.Rollup.TotalOpenCount ?? 0;
+        if (this.CommentsCoordinator?.IsDrawerOpen) {
+          this.CommentsCoordinator.SetDrawerOpen(false);
+          this.ActiveTab = 'comments';
+        }
+        this.cdr.markForCheck();
+      });
+    }
+    this.syncRecordContextIfChanged();
+  }
 
   public ngOnChanges(): void {
     this.syncRecordContextIfChanged();
@@ -76,11 +114,16 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
     const nextEntityId = this.Entity?.ID ?? null;
     const nextPk = this.Entity && this.Record ? BuildPkString(this.Record, this.Entity) : '';
     if (nextEntityId !== this._lastEntityId || nextPk !== this._lastRecordPk) {
+      const entityChanged = nextEntityId !== this._lastEntityId;
       this._lastEntityId = nextEntityId;
       this._lastRecordPk = nextPk;
+      if (entityChanged) {
+        this._sectionExpandedOverrides.clear();
+      }
       this.IsEditing = false;
       this.SaveErrorMessage = null;
-      this.SummaryFields = this.computeSummaryFields();
+      this.SummarySections = this.computeSummarySections();
+      this.SummaryFields = this.SummarySections.flatMap((s) => s.Fields);
       void this.hydrateRecord();
       this.cdr.markForCheck();
     }
@@ -96,6 +139,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
   public OpenCommentCount: number = 0;
   public TagCount: number = 0;
   public SummaryFields: EntityFieldInfo[] = [];
+  public SummarySections: InspectorFieldSection[] = [];
 
   public readonly FormContextState: FormContext = {
     showEmptyFields: true,
@@ -310,6 +354,18 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
 
   public ngOnDestroy(): void {
     this.clearSaveSubscription();
+    this._commentsSub?.unsubscribe();
+    this._commentsSub = null;
+  }
+
+  public ToggleSummarySection(sectionKey: string): void {
+    const target = this.SummarySections.find((s) => s.Key === sectionKey);
+    if (!target) {
+      return;
+    }
+    target.IsExpanded = !target.IsExpanded;
+    this._sectionExpandedOverrides.set(sectionKey, target.IsExpanded);
+    this.cdr.markForCheck();
   }
 
   private async hydrateRecord(): Promise<void> {
@@ -319,6 +375,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
       this.clearSaveSubscription();
       this.HydratedEntity = null;
       this.LoadErrorMessage = null;
+      this.OpenCommentCount = 0;
       this.IsLoading = false;
       this.cdr.markForCheck();
       return;
@@ -353,7 +410,8 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
 
       this.clearSaveSubscription();
       this.HydratedEntity = entityObject;
-      this.SummaryFields = this.computeSummaryFields();
+      this.SummarySections = this.computeSummarySections();
+      this.SummaryFields = this.SummarySections.flatMap((s) => s.Fields);
       this._entitySaveSub = entityObject.RegisterEventHandler((evt: BaseEntityEvent) => {
         if (evt?.type === 'save' && this.HydratedEntity === entityObject) {
           this.RecordMutated.emit({ Record: entityObject.GetAll() });
@@ -363,6 +421,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
 
       if (this.CommentsCoordinator) {
         this.CommentsCoordinator.BindRecord(entityObject, provider);
+        void this.CommentsCoordinator.LoadForRecord(entityObject, provider);
       }
     } catch (error) {
       if (seq !== this._loadSequence) {
@@ -383,7 +442,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
     this._entitySaveSub = null;
   }
 
-  private computeSummaryFields(): EntityFieldInfo[] {
+  private computeSummarySections(): InspectorFieldSection[] {
     const entity = this.Entity;
     if (!entity) {
       return [];
@@ -400,16 +459,54 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
         !denied.has(f.Name.trim().toLowerCase())
     );
 
-    const prioritized = [...eligible].sort((a, b) => {
-      const scoreA = (a.IsNameField ? 0 : 1) + (a.DefaultInView ? 0 : 2);
-      const scoreB = (b.IsNameField ? 0 : 1) + (b.DefaultInView ? 0 : 2);
-      if (scoreA !== scoreB) {
-        return scoreA - scoreB;
+    const bucketMap = new Map<string, { title: string; fields: EntityFieldInfo[]; minSeq: number; hasNameField: boolean }>();
+    for (const field of eligible) {
+      const rawCategory = (field.Category ?? '').trim();
+      const title = rawCategory.length > 0 ? rawCategory : 'General';
+      const key = title.toLowerCase();
+      let bucket = bucketMap.get(key);
+      if (!bucket) {
+        bucket = { title, fields: [], minSeq: Number.POSITIVE_INFINITY, hasNameField: false };
+        bucketMap.set(key, bucket);
       }
-      return (a.Sequence ?? 0) - (b.Sequence ?? 0);
+      bucket.fields.push(field);
+      const seq = field.Sequence ?? 0;
+      if (seq < bucket.minSeq) {
+        bucket.minSeq = seq;
+      }
+      if (field.IsNameField) {
+        bucket.hasNameField = true;
+      }
+    }
+
+    const sortedBuckets = Array.from(bucketMap.entries()).sort((a, b) => {
+      if (a[1].hasNameField !== b[1].hasNameField) {
+        return a[1].hasNameField ? -1 : 1;
+      }
+      if (a[1].minSeq !== b[1].minSeq) {
+        return a[1].minSeq - b[1].minSeq;
+      }
+      return a[1].title.localeCompare(b[1].title);
     });
 
-    return prioritized.slice(0, INSPECTOR_MAX_SUMMARY_FIELDS);
+    return sortedBuckets.map(([key, bucket], idx) => {
+      const sortedFields = [...bucket.fields].sort((a, b) => {
+        if (a.IsNameField !== b.IsNameField) {
+          return a.IsNameField ? -1 : 1;
+        }
+        if (a.DefaultInView !== b.DefaultInView) {
+          return a.DefaultInView ? -1 : 1;
+        }
+        return (a.Sequence ?? 0) - (b.Sequence ?? 0);
+      });
+      const defaultExpanded = idx < DEFAULT_EXPANDED_SECTION_COUNT;
+      return {
+        Key: key,
+        Title: bucket.title,
+        Fields: sortedFields,
+        IsExpanded: this._sectionExpandedOverrides.get(key) ?? defaultExpanded,
+      };
+    });
   }
 }
 

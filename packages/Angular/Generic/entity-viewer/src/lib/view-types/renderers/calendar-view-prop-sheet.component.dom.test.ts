@@ -26,15 +26,14 @@ describe('CalendarViewPropSheetComponent (DOM)', () => {
         c.config = { startFieldName: 'StartDate', mode: 'month' };
       },
     });
-    const selects = queryAll(fixture, 'select.mj-input');
-    expect(selects.length).toBe(3);
+    const dropdowns = queryAll(fixture, 'mj-dropdown');
+    expect(dropdowns.length).toBe(3);
 
     const emitted = capture(fixture.componentInstance.configChange);
     fixture.componentInstance.Patch({ mode: 'week' });
 
     expect(emitted).toEqual([{ startFieldName: 'StartDate', mode: 'week' }]);
-    const options = queryAll(fixture, 'option').map((el) => el.textContent?.trim());
-    expect(options).toContain('Start Date');
+    expect(fixture.componentInstance.StartDateOptions.map((o) => o.Label)).toContain('Start Date');
     expect(query(fixture, '.calendar-prop-sheet')).not.toBeNull();
   });
 });

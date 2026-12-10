@@ -1,7 +1,7 @@
 import { Component, EventEmitter, Input, Output, ViewEncapsulation } from '@angular/core';
 import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { PivotAggregateOp, PivotValueConfig } from '@memberjunction/viewing-core';
+import { PivotAggregateOp, PivotValueConfig, ResolveSmartViewDefaults } from '@memberjunction/viewing-core';
 import { IViewPropSheet } from '../view-type.contracts';
 
 /**
@@ -11,6 +11,13 @@ export interface PivotViewValueSpec {
   field: string;
   op: PivotAggregateOp;
   label?: string;
+}
+
+/** Persisted drilldown selection for Pivot view refresh restoration. */
+export interface PivotDrilldownSelection {
+  RowLabels?: string[];
+  ColumnLabels?: string[];
+  ColKey?: string;
 }
 
 /**
@@ -27,14 +34,28 @@ export interface PivotViewConfig {
   blankLabel?: string;
   /** Whether to render column and grand total footer rows (default `true`). */
   showGrandTotals?: boolean;
+  /** Active persisted drilldown selection (for refresh restoration). */
+  drilldown?: PivotDrilldownSelection | null;
 }
 
-const NUMERIC_SQL_TYPES = new Set([
-  'int', 'bigint', 'smallint', 'tinyint', 'decimal', 'numeric', 'float', 'real', 'money', 'smallmoney', 'integer', 'double precision',
-]);
+/** Option item bound to `<mj-dropdown>` inside the Pivot property sheet. */
+export interface PivotDropdownOption {
+  Value: string;
+  Label: string;
+}
+
+const PIVOT_OP_OPTIONS: readonly PivotDropdownOption[] = [
+  { Value: 'count', Label: 'Count' },
+  { Value: 'count_distinct', Label: 'Count Distinct' },
+  { Value: 'sum', Label: 'Sum' },
+  { Value: 'avg', Label: 'Average' },
+  { Value: 'min', Label: 'Minimum' },
+  { Value: 'max', Label: 'Maximum' },
+];
 
 /**
  * Configuration property sheet for {@link PivotViewType} implementing {@link IViewPropSheet}.
+ * Uses searchable `<mj-dropdown [Filterable]="true">` pickers sorted by {@link ResolveSmartViewDefaults}.
  */
 @Component({
   standalone: false,
@@ -42,69 +63,65 @@ const NUMERIC_SQL_TYPES = new Set([
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="pivot-prop-sheet">
-      <label class="pivot-prop-row">
-        <span>Row dimension</span>
-        <select
-          class="mj-input"
+      <div class="pivot-prop-row">
+        <span class="pivot-prop-label">Row dimension</span>
+        <mj-dropdown
+          AriaLabel="Row dimension"
           data-testid="pivot-row-field-select"
-          [value]="PrimaryRowField"
-          (change)="UpdateSingleRowField(ReadSelectValue($event))">
-          <option value="">(single total row)</option>
-          @for (field of DimensionFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === PrimaryRowField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="RowDimensionOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="PrimaryRowField"
+          (ValueChange)="UpdateSingleRowField(AsString($event))">
+        </mj-dropdown>
+      </div>
 
-      <label class="pivot-prop-row">
-        <span>Column dimension</span>
-        <select
-          class="mj-input"
+      <div class="pivot-prop-row">
+        <span class="pivot-prop-label">Column dimension</span>
+        <mj-dropdown
+          AriaLabel="Column dimension"
           data-testid="pivot-column-field-select"
-          [value]="PrimaryColumnField"
-          (change)="UpdateSingleColumnField(ReadSelectValue($event))">
-          <option value="">(total column only)</option>
-          @for (field of DimensionFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === PrimaryColumnField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="ColumnDimensionOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="PrimaryColumnField"
+          (ValueChange)="UpdateSingleColumnField(AsString($event))">
+        </mj-dropdown>
+      </div>
 
-      <label class="pivot-prop-row">
-        <span>Aggregation</span>
-        <select
-          class="mj-input"
+      <div class="pivot-prop-row">
+        <span class="pivot-prop-label">Aggregation</span>
+        <mj-dropdown
+          AriaLabel="Aggregation"
           data-testid="pivot-op-select"
-          [value]="PrimaryMetric.op"
-          (change)="UpdatePrimaryMetricOp(ReadSelectValue($event))">
-          <option value="count">Count</option>
-          <option value="count_distinct">Count Distinct</option>
-          <option value="sum">Sum</option>
-          <option value="avg">Average</option>
-          <option value="min">Minimum</option>
-          <option value="max">Maximum</option>
-        </select>
-      </label>
+          [Data]="PivotOpOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="PrimaryMetric.op"
+          (ValueChange)="UpdatePrimaryMetricOp(AsString($event))">
+        </mj-dropdown>
+      </div>
 
-      <label class="pivot-prop-row">
-        <span>Measure field</span>
-        <select
-          class="mj-input"
+      <div class="pivot-prop-row">
+        <span class="pivot-prop-label">Measure field</span>
+        <mj-dropdown
+          AriaLabel="Measure field"
           data-testid="pivot-value-field-select"
-          [value]="PrimaryMetric.field"
-          (change)="UpdatePrimaryMetricField(ReadSelectValue($event))">
-          <option value="*">All Records (*)</option>
-          @for (field of MeasureFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === PrimaryMetric.field">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="MeasureFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="PrimaryMetric.field"
+          (ValueChange)="UpdatePrimaryMetricField(AsString($event))">
+        </mj-dropdown>
+      </div>
     </div>
   `,
   styles: [`
@@ -120,15 +137,19 @@ const NUMERIC_SQL_TYPES = new Set([
       display: flex;
       flex-direction: column;
       gap: 4px;
+      min-width: 180px;
+    }
+    .pivot-prop-label {
       font-size: 12px;
       font-weight: 500;
       color: var(--mj-text-secondary);
-      min-width: 160px;
     }
   `],
 })
 export class PivotViewPropSheetComponent extends BaseAngularComponent implements IViewPropSheet<PivotViewConfig> {
   private _entity: EntityInfo | null = null;
+  private _smartRowField: string | null = null;
+  private _smartColField: string | null = null;
 
   @Input()
   set entity(value: EntityInfo | null) {
@@ -142,26 +163,32 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
   @Input() config: PivotViewConfig = {};
   @Output() configChange = new EventEmitter<PivotViewConfig>();
 
-  /** Available grouping/dimension fields on the entity. */
+  public readonly PivotOpOptions = PIVOT_OP_OPTIONS;
+
+  /** Available grouping/dimension fields on the entity, ranked by smart suitability. */
   public DimensionFields: EntityFieldInfo[] = [];
 
-  /** Available measure fields (numeric + identifier fields). */
+  /** Available measure fields (numeric + fallback). */
   public MeasureFields: EntityFieldInfo[] = [];
 
-  /** First configured row field name, or default dimension field when unconfigured. */
+  public RowDimensionOptions: PivotDropdownOption[] = [];
+  public ColumnDimensionOptions: PivotDropdownOption[] = [];
+  public MeasureFieldOptions: PivotDropdownOption[] = [];
+
+  /** First configured row field name, or smart default dimension field when unconfigured. */
   get PrimaryRowField(): string {
     if (this.config?.rowFields !== undefined) {
       return this.config.rowFields[0] ?? '';
     }
-    return this.DimensionFields[0]?.Name ?? '';
+    return this._smartRowField ?? this.DimensionFields[0]?.Name ?? '';
   }
 
-  /** First configured column field name, or secondary dimension field when unconfigured. */
+  /** First configured column field name, or smart secondary dimension field when unconfigured. */
   get PrimaryColumnField(): string {
     if (this.config?.columnFields !== undefined) {
       return this.config.columnFields[0] ?? '';
     }
-    return this.DimensionFields[1]?.Name ?? '';
+    return this._smartColField ?? this.DimensionFields[1]?.Name ?? '';
   }
 
   /** First configured metric definition, defaulting to count(`*`). */
@@ -193,7 +220,7 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
 
   /** Updates the aggregation operator on the primary metric. */
   public UpdatePrimaryMetricOp(opRaw: string): void {
-    const op = opRaw as PivotAggregateOp;
+    const op = (opRaw || 'count') as PivotAggregateOp;
     const current = this.PrimaryMetric;
     const field = op === 'count' && !current.field ? '*' : current.field;
     this.patch({
@@ -210,10 +237,8 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
     });
   }
 
-  /** Reads a `<select>` value cleanly. */
-  public ReadSelectValue(event: Event): string {
-    const target = event.target as HTMLSelectElement | null;
-    return target?.value ?? '';
+  public AsString(val: unknown): string {
+    return typeof val === 'string' ? val : '';
   }
 
   private patch(change: Partial<PivotViewConfig>): void {
@@ -232,17 +257,36 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
     if (!this._entity) {
       this.DimensionFields = [];
       this.MeasureFields = [];
+      this.RowDimensionOptions = [{ Value: '', Label: '(single total row)' }];
+      this.ColumnDimensionOptions = [{ Value: '', Label: '(total column only)' }];
+      this.MeasureFieldOptions = [{ Value: '*', Label: 'All Records (*)' }];
+      this._smartRowField = null;
+      this._smartColField = null;
       return;
     }
     const user: UserInfo | undefined = this.ProviderToUse?.CurrentUser;
-    const denied = user
-      ? new Set(Array.from(this._entity.GetDeniedReadFields(user)).map((n) => n.toLowerCase()))
-      : new Set<string>();
-    const visibleFields = this._entity.Fields.filter(
-      (f) => !f.Name.startsWith('__mj_') && !denied.has(f.Name.toLowerCase())
-    );
-    this.DimensionFields = visibleFields.filter((f) => !f.IsPrimaryKey);
-    const numeric = visibleFields.filter((f) => NUMERIC_SQL_TYPES.has((f.Type ?? '').toLowerCase()));
-    this.MeasureFields = numeric.length > 0 ? numeric : visibleFields;
+    const defaults = ResolveSmartViewDefaults(this._entity, user);
+    this._smartRowField = defaults.PivotRowField;
+    this._smartColField = defaults.PivotColumnField;
+
+    this.DimensionFields = defaults.RankedCategoricalFields.map((c) => c.Field);
+    const rankedNumeric = defaults.RankedMeasureFields.map((m) => m.Field);
+    this.MeasureFields = rankedNumeric.length > 0 ? rankedNumeric : this.DimensionFields;
+
+    const dimOptions: PivotDropdownOption[] = defaults.RankedCategoricalFields.map((c) => ({
+      Value: c.Field.Name,
+      Label: c.IsRecommended ? `★ ${c.Field.DisplayNameOrName}` : c.Field.DisplayNameOrName,
+    }));
+    this.RowDimensionOptions = [{ Value: '', Label: '(single total row)' }, ...dimOptions];
+    this.ColumnDimensionOptions = [{ Value: '', Label: '(total column only)' }, ...dimOptions];
+    this.MeasureFieldOptions = [
+      { Value: '*', Label: 'All Records (*)' },
+      ...(defaults.RankedMeasureFields.length > 0
+        ? defaults.RankedMeasureFields.map((m) => ({
+            Value: m.Field.Name,
+            Label: m.IsRecommended ? `★ ${m.Field.DisplayNameOrName}` : m.Field.DisplayNameOrName,
+          }))
+        : dimOptions),
+    ];
   }
 }

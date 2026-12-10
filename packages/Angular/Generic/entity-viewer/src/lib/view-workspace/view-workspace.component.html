@@ -69,22 +69,21 @@
     }
 
     @if (UsableAlternateBaseViews.length > 0) {
-      <label class="workspace-abv-pill" title="Select base view data source">
+      <div class="workspace-abv-pill" title="Select base view data source">
         <i class="fa-solid fa-database" aria-hidden="true"></i>
-        <select
-          class="workspace-abv-select"
-          aria-label="Alternate base view"
+        <mj-dropdown
+          class="workspace-abv-dropdown"
+          AriaLabel="Alternate base view"
           data-testid="workspace-abv-switcher"
-          [value]="EffectiveAlternateBaseView ?? ''"
-          (change)="OnAlternateBaseViewSelectChanged($event)">
-          <option value="">Default View Source</option>
-          @for (abv of UsableAlternateBaseViews; track abv.Name) {
-            <option [value]="abv.Name" [selected]="abv.Name === EffectiveAlternateBaseView">
-              {{ abv.EffectiveDisplayName || abv.Name }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="AlternateBaseViewDropdownOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="EffectiveAlternateBaseView ?? ''"
+          (ValueChange)="OnAlternateBaseViewDropdownChanged($event)">
+        </mj-dropdown>
+      </div>
     }
 
     <!-- View-type switcher lifted into the top toolbar (same row as the selector). The inner
@@ -119,19 +118,20 @@
     (DiscardChanges)="OnDiscardDraftChanges()">
   </mj-filter-pill-bar>
 
-  <!-- Ephemeral AI natural-language filter bar -->
+  <!-- Ephemeral AI "Just Ask" view bar (filter, sort, columns, view type) -->
   <mj-ai-filter-bar
     [Provider]="Provider"
     [Entity]="Entity"
     [AlternateBaseView]="EffectiveAlternateBaseView"
     [ActivePrompt]="DraftSmartFilterPreview?.Prompt ?? ''"
     [ActiveExplanation]="DraftSmartFilterPreview?.UserExplanation ?? ''"
+    (GeneratingChange)="OnJustAskGeneratingChanged($event)"
     (PreviewGenerated)="OnAiFilterPreviewGenerated($event)"
     (PreviewCleared)="OnAiFilterPreviewCleared()">
   </mj-ai-filter-bar>
 
   <!-- Data renderer + integrated record detail drawer inside split-pane -->
-  <div class="workspace-body">
+  <div class="workspace-body" [class.workspace-body-updating]="IsJustAskUpdating">
     @if (Entity) {
       <mj-split-pane
         Direction="horizontal"
@@ -165,6 +165,7 @@
             (DataLoaded)="onDataLoaded($event)"
             (FilteredCountChanged)="onFilteredCountChanged($event)"
             (OpenRelatedRecordRequested)="onOpenRelatedRecordRequested($event)"
+            (DrilldownToGridRequested)="OnDrilldownToGridRequested($event)"
             (CreateRecordRequested)="onCreateRecordRequested()"
             (ConfigureRequested)="onConfigureViewRequested()"
             (ActiveViewTypeResolved)="OnActiveViewTypeResolved()">
@@ -186,6 +187,19 @@
           }
         </div>
       </mj-split-pane>
+    }
+
+    @if (IsJustAskUpdating) {
+      <div
+        class="workspace-updating-overlay"
+        role="status"
+        aria-live="polite"
+        data-workspace-updating-overlay="true">
+        <div class="workspace-updating-pill">
+          <i class="fa-solid fa-wand-magic-sparkles fa-spin workspace-updating-spinner" aria-hidden="true"></i>
+          <span>Updating view...</span>
+        </div>
+      </div>
     }
   </div>
 

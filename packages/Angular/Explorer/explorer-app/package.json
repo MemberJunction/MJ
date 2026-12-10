@@ -40,6 +40,7 @@
     "@memberjunction/ai-core-plus": "6.3.0-edge.3",
     "@memberjunction/core": "6.3.0-edge.3",
     "@memberjunction/core-entities": "6.3.0-edge.3",
+    "@memberjunction/global": "6.3.0-edge.3",
     "@memberjunction/ng-agent-client": "6.3.0-edge.3",
     "@memberjunction/ng-auth-services": "6.3.0-edge.3",
     "@memberjunction/ng-base-application": "6.3.0-edge.3",

@@ -29,6 +29,11 @@ class ViewWorkspaceStubComponent {
   @Input() AutoSaveView = false;
   @Input() ShowSaveAsListButton = false;
   @Input() ShowNewInStandardFormButton = false;
+  @Input() SelectedRecord: unknown;
+  @Input() SelectedRecordId: unknown;
+  @Input() DetailPanelOpen = false;
+  @Output() DetailPanelOpenChange = new EventEmitter<boolean>();
+  @Output() RecordSelected = new EventEmitter<unknown>();
   @Output() OpenRecordRequested = new EventEmitter<unknown>();
   @Output() CreateNewRecordRequested = new EventEmitter<unknown>();
   @Output() CreateNewRecordInStandardFormRequested = new EventEmitter<unknown>();

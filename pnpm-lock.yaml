@@ -5541,6 +5541,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.3
         version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.3
+        version: link:../../../MJGlobal
       '@memberjunction/ng-agent-client':
         specifier: 6.3.0-edge.3
         version: link:../../Generic/agent-client
@@ -6820,6 +6823,9 @@ importers:
       '@memberjunction/ng-composer':
         specifier: 6.3.0-edge.3
         version: link:../composer
+      '@memberjunction/ng-entity-viewer':
+        specifier: 6.3.0-edge.3
+        version: link:../entity-viewer
       '@memberjunction/ng-export-service':
         specifier: 6.3.0-edge.3
         version: link:../export-service

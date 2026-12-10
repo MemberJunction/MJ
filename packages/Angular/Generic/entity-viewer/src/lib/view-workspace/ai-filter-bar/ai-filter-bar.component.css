@@ -19,10 +19,18 @@
   flex-shrink: 0;
 }
 
-.ai-filter-input {
+.ai-filter-input-wrap {
+  position: relative;
   flex: 1 1 auto;
   min-width: 0;
-  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+}
+
+.ai-filter-input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 32px 5px 10px;
   font-size: 13px;
   color: var(--mj-text-primary);
   background: var(--mj-bg-surface-sunken);
@@ -34,6 +42,109 @@
   outline: none;
   border-color: var(--mj-border-focus);
   background: var(--mj-bg-surface-card);
+}
+
+.ai-history-trigger {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.ai-history-trigger:hover,
+.ai-history-trigger.active {
+  color: var(--mj-brand-primary);
+  background: var(--mj-bg-surface-hover);
+}
+
+.ai-history-popover {
+  position: fixed;
+  z-index: 10020;
+  max-height: 320px;
+  overflow-y: auto;
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 8px;
+  box-shadow: var(--mj-shadow-lg);
+  padding: 4px 0;
+}
+
+.ai-history-section-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mj-text-muted);
+}
+
+.ai-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  font-size: 13px;
+  color: var(--mj-text-primary);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.ai-history-item:hover,
+.ai-history-item.active {
+  background: var(--mj-bg-surface-hover);
+}
+
+.ai-history-item-icon {
+  font-size: 11px;
+  color: var(--mj-text-muted);
+  flex-shrink: 0;
+}
+
+.ai-history-suggestion .ai-history-item-icon {
+  color: var(--mj-brand-primary);
+}
+
+.ai-history-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-history-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 11px;
+}
+
+.ai-history-delete-btn:hover {
+  color: var(--mj-status-error);
+  background: var(--mj-status-error-bg);
 }
 
 .ai-filter-explanation {

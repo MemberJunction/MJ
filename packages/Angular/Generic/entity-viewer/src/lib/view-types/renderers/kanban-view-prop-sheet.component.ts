@@ -1,7 +1,7 @@
 import { Component, EventEmitter, Input, Output, ViewEncapsulation } from '@angular/core';
 import { EntityFieldInfo, EntityInfo, UserInfo } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { KanbanGroupingEngine } from '@memberjunction/viewing-core';
+import { KanbanGroupingEngine, ResolveSmartViewDefaults } from '@memberjunction/viewing-core';
 import { IViewPropSheet } from '../view-type.contracts';
 
 /**
@@ -27,10 +27,15 @@ export interface KanbanViewConfig {
   wipLimits?: Record<string, number>;
 }
 
+/** Option item bound to `<mj-dropdown>` inside the Kanban property sheet. */
+export interface KanbanDropdownOption {
+  Value: string;
+  Label: string;
+}
+
 /**
  * Configuration property sheet for {@link KanbanViewType} implementing {@link IViewPropSheet}.
- * Uses {@link KanbanGroupingEngine.ResolveGroupableFields} so available grouping fields stay aligned
- * with the host entity's metadata and field-level security.
+ * Uses searchable `<mj-dropdown [Filterable]="true">` pickers backed by {@link ResolveSmartViewDefaults}.
  */
 @Component({
   standalone: false,
@@ -38,83 +43,80 @@ export interface KanbanViewConfig {
   encapsulation: ViewEncapsulation.None,
   template: `
     <div class="kanban-prop-sheet">
-      <label class="kanban-prop-row">
-        <span>Group columns by</span>
-        <select
-          class="mj-input"
+      <div class="kanban-prop-row">
+        <span class="kanban-prop-label">Group columns by</span>
+        <mj-dropdown
+          AriaLabel="Group columns by"
           data-testid="kanban-group-field-select"
-          [value]="EffectiveGroupByField"
-          (change)="Patch({ groupByField: ReadSelectValue($event) })">
-          @for (field of GroupableFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === EffectiveGroupByField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="GroupableFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="EffectiveGroupByField"
+          (ValueChange)="Patch({ groupByField: AsString($event) })">
+        </mj-dropdown>
+      </div>
 
-      <label class="kanban-prop-row">
-        <span>Card title field</span>
-        <select
-          class="mj-input"
+      <div class="kanban-prop-row">
+        <span class="kanban-prop-label">Card title field</span>
+        <mj-dropdown
+          AriaLabel="Card title field"
           data-testid="kanban-title-field-select"
-          [value]="EffectiveTitleField"
-          (change)="Patch({ titleField: ReadSelectValue($event) })">
-          @for (field of DisplayFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === EffectiveTitleField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="TitleFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="EffectiveTitleField"
+          (ValueChange)="Patch({ titleField: AsString($event) })">
+        </mj-dropdown>
+      </div>
 
-      <label class="kanban-prop-row">
-        <span>Card subtitle field</span>
-        <select
-          class="mj-input"
+      <div class="kanban-prop-row">
+        <span class="kanban-prop-label">Card subtitle field</span>
+        <mj-dropdown
+          AriaLabel="Card subtitle field"
           data-testid="kanban-subtitle-field-select"
-          [value]="config.subtitleField ?? ''"
-          (change)="Patch({ subtitleField: ReadOptionalSelectValue($event) })">
-          <option value="">(none)</option>
-          @for (field of DisplayFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === config.subtitleField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="OptionalDisplayFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="config.subtitleField ?? ''"
+          (ValueChange)="Patch({ subtitleField: AsOptionalString($event) })">
+        </mj-dropdown>
+      </div>
 
-      <label class="kanban-prop-row">
-        <span>Card badge field</span>
-        <select
-          class="mj-input"
+      <div class="kanban-prop-row">
+        <span class="kanban-prop-label">Card badge field</span>
+        <mj-dropdown
+          AriaLabel="Card badge field"
           data-testid="kanban-badge-field-select"
-          [value]="config.badgeField ?? ''"
-          (change)="Patch({ badgeField: ReadOptionalSelectValue($event) })">
-          <option value="">(none)</option>
-          @for (field of DisplayFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === config.badgeField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="OptionalDisplayFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="config.badgeField ?? ''"
+          (ValueChange)="Patch({ badgeField: AsOptionalString($event) })">
+        </mj-dropdown>
+      </div>
 
-      <label class="kanban-prop-row">
-        <span>Sort cards by</span>
-        <select
-          class="mj-input"
+      <div class="kanban-prop-row">
+        <span class="kanban-prop-label">Sort cards by</span>
+        <mj-dropdown
+          AriaLabel="Sort cards by"
           data-testid="kanban-sort-field-select"
-          [value]="config.sortByField ?? ''"
-          (change)="Patch({ sortByField: ReadOptionalSelectValue($event) })">
-          <option value="">(default order)</option>
-          @for (field of DisplayFields; track field.Name) {
-            <option [value]="field.Name" [selected]="field.Name === config.sortByField">
-              {{ field.DisplayNameOrName }}
-            </option>
-          }
-        </select>
-      </label>
+          [Data]="SortFieldOptions"
+          TextField="Label"
+          ValueField="Value"
+          [ValuePrimitive]="true"
+          [Filterable]="true"
+          [ngModel]="config.sortByField ?? ''"
+          (ValueChange)="Patch({ sortByField: AsOptionalString($event) })">
+        </mj-dropdown>
+      </div>
 
       <label class="kanban-prop-toggle">
         <input
@@ -140,10 +142,12 @@ export interface KanbanViewConfig {
       display: flex;
       flex-direction: column;
       gap: 4px;
+      min-width: 180px;
+    }
+    .kanban-prop-label {
       font-size: 12px;
       font-weight: 500;
       color: var(--mj-text-secondary);
-      min-width: 160px;
     }
     .kanban-prop-toggle {
       display: inline-flex;
@@ -158,6 +162,7 @@ export interface KanbanViewConfig {
 })
 export class KanbanViewPropSheetComponent extends BaseAngularComponent implements IViewPropSheet<KanbanViewConfig> {
   private _entity: EntityInfo | null = null;
+  private _smartGroupByField: string | null = null;
 
   /** Host entity metadata whose fields populate the property sheet dropdowns. */
   @Input()
@@ -181,9 +186,14 @@ export class KanbanViewPropSheetComponent extends BaseAngularComponent implement
   /** Readable fields available for card title/subtitle/badge/sort selectors. */
   public DisplayFields: EntityFieldInfo[] = [];
 
-  /** Effective group-by field name (configured or first resolved groupable field). */
+  public GroupableFieldOptions: KanbanDropdownOption[] = [];
+  public TitleFieldOptions: KanbanDropdownOption[] = [];
+  public OptionalDisplayFieldOptions: KanbanDropdownOption[] = [];
+  public SortFieldOptions: KanbanDropdownOption[] = [];
+
+  /** Effective group-by field name (configured or smart default or first resolved groupable field). */
   get EffectiveGroupByField(): string {
-    return this.config?.groupByField ?? this.GroupableFields[0]?.Name ?? '';
+    return this.config?.groupByField ?? this._smartGroupByField ?? this.GroupableFields[0]?.Name ?? '';
   }
 
   /** Effective card title field name (configured, `entity.NameField`, or first visible field). */
@@ -202,16 +212,13 @@ export class KanbanViewPropSheetComponent extends BaseAngularComponent implement
     this.configChange.emit(this.config);
   }
 
-  /** Reads the selected value from an HTML `<select>` change event safely without `any`. */
-  public ReadSelectValue(event: Event): string {
-    const target = event.target as HTMLSelectElement | null;
-    return target?.value ?? '';
+  public AsString(val: unknown): string {
+    return typeof val === 'string' ? val : '';
   }
 
-  /** Reads an optional `<select>` value, returning `undefined` when blank. */
-  public ReadOptionalSelectValue(event: Event): string | undefined {
-    const val = this.ReadSelectValue(event);
-    return val ? val : undefined;
+  public AsOptionalString(val: unknown): string | undefined {
+    const str = typeof val === 'string' ? val : '';
+    return str || undefined;
   }
 
   /** Reads a checkbox state safely from a DOM change event. */
@@ -224,12 +231,41 @@ export class KanbanViewPropSheetComponent extends BaseAngularComponent implement
     if (!this._entity) {
       this.GroupableFields = [];
       this.DisplayFields = [];
+      this.GroupableFieldOptions = [];
+      this.TitleFieldOptions = [];
+      this.OptionalDisplayFieldOptions = [{ Value: '', Label: '(none)' }];
+      this.SortFieldOptions = [{ Value: '', Label: '(default order)' }];
+      this._smartGroupByField = null;
       return;
     }
     const user: UserInfo | undefined = this.ProviderToUse?.CurrentUser;
-    this.GroupableFields = KanbanGroupingEngine.ResolveGroupableFields(this._entity, user);
+    const defaults = ResolveSmartViewDefaults(this._entity, user);
+    this._smartGroupByField = defaults.KanbanGroupByField;
+
+    const kanbanCandidates = KanbanGroupingEngine.ResolveGroupableFields(this._entity, user);
+    const rankedNames = new Map(defaults.RankedCategoricalFields.map((c, idx) => [c.Field.Name.toLowerCase(), { idx, rec: c.IsRecommended }]));
+    this.GroupableFields = [...kanbanCandidates].sort((a, b) => {
+      const ra = rankedNames.get(a.Name.toLowerCase())?.idx ?? Number.MAX_SAFE_INTEGER;
+      const rb = rankedNames.get(b.Name.toLowerCase())?.idx ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+
+    const denied = user && this._entity.FieldLevelSecurityApplies
+      ? new Set(Array.from(this._entity.GetDeniedReadFields(user)).map((n) => n.toLowerCase()))
+      : new Set<string>();
     this.DisplayFields = this._entity.Fields.filter(
-      (f) => !f.Name.startsWith('__mj_') && !f.IsPrimaryKey
+      (f) => !f.Name.startsWith('__mj_') && !f.IsPrimaryKey && !denied.has(f.Name.toLowerCase())
     );
+
+    this.GroupableFieldOptions = this.GroupableFields.map((f) => ({
+      Value: f.Name,
+      Label: rankedNames.get(f.Name.toLowerCase())?.rec ? `★ ${f.DisplayNameOrName}` : f.DisplayNameOrName,
+    }));
+    this.TitleFieldOptions = this.DisplayFields.map((f) => ({
+      Value: f.Name,
+      Label: f.DisplayNameOrName,
+    }));
+    this.OptionalDisplayFieldOptions = [{ Value: '', Label: '(none)' }, ...this.TitleFieldOptions];
+    this.SortFieldOptions = [{ Value: '', Label: '(default order)' }, ...this.TitleFieldOptions];
   }
 }

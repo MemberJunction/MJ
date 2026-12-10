@@ -17,6 +17,7 @@ import { map, shareReplay } from 'rxjs/operators';
 /** What a rich toast knows about the thing it announces — handed to {@link MJNotificationService.CompletionImageUrlResolver}. */
 export interface MJNotificationContext {
   conversationId?: string | null;
+  messageId?: string | null;
   agentId?: string | null;
   agentName?: string | null;
 }
@@ -301,14 +302,20 @@ export class MJNotificationService {
 
     if (conversationId && resourceType !== 'userroutine') {
       // An interactive agent finished in a conversation. The client that ran it announces the
-      // same completion from message-input; the shared key + deferMs folds the two into one.
+      // same completion from message-input; the normalized shared key + deferMs folds both
+      // (plus any sub-agent completion push in the same turn) into strictly one toast.
+      const AGENT_COMPLETION_DEFER_MS = 1500; // Gives client completion toast time to supersede generic server push
+      const AGENT_COMPLETION_DEDUPE_WINDOW_MS = 8000; // Collapses rapid Sage + sub-agent completion pushes in one turn
+      const messageId = this.readStringField(statusObj, 'messageId')
+        ?? this.readStringField(resourceConfig, 'messageId');
       this.CreateRichNotification({
         title: title || 'Finished',
         message: detail,
         hideAfter: 5000,
-        dedupeKey: `agent-completion:${conversationId}`,
-        deferMs: 1500,
-        context: { conversationId },
+        dedupeKey: `agent-completion:${NormalizeUUID(conversationId)}`,
+        dedupeWindowMs: AGENT_COMPLETION_DEDUPE_WINDOW_MS,
+        deferMs: AGENT_COMPLETION_DEFER_MS,
+        context: { conversationId, ...(messageId ? { messageId } : {}) },
         onClick
       });
       return;
@@ -563,13 +570,14 @@ export class MJNotificationService {
    * See {@link MJRichNotificationOptions} for de-duplication.
    */
   public CreateRichNotification(options: MJRichNotificationOptions): void {
-    const key = options.dedupeKey;
+    const normalizedOptions = this.normalizeRichNotificationOptions(options);
+    const key = normalizedOptions.dedupeKey;
     if (key) {
       const live = this.liveRichToasts.get(key);
       if (live) {
-        if (live.element.isConnected && Date.now() - live.shownAt < (options.dedupeWindowMs ?? 3000)) {
+        if (live.element.isConnected && Date.now() - live.shownAt < (normalizedOptions.dedupeWindowMs ?? 3000)) {
           // Already announced — keep what the reader is looking at, just a little longer.
-          live.extend(options.hideAfter);
+          live.extend(normalizedOptions.hideAfter);
           return;
         }
         this.liveRichToasts.delete(key);
@@ -580,19 +588,57 @@ export class MJNotificationService {
         clearTimeout(pending);
         this.pendingRichToasts.delete(key);
       }
-      if (options.deferMs) {
+      if (normalizedOptions.deferMs) {
         // Deferred (or deferred again): the wait starts over with the latest wording.
         this.pendingRichToasts.set(key, setTimeout(() => {
           this.pendingRichToasts.delete(key);
-          this.showRichToast(options);
-        }, options.deferMs));
+          this.showRichToast(normalizedOptions);
+        }, normalizedOptions.deferMs));
         return;
       }
-    } else if (options.deferMs) {
-      setTimeout(() => this.showRichToast(options), options.deferMs);
+    } else if (normalizedOptions.deferMs) {
+      setTimeout(() => this.showRichToast(normalizedOptions), normalizedOptions.deferMs);
       return;
     }
-    this.showRichToast(options);
+    this.showRichToast(normalizedOptions);
+  }
+
+  /**
+   * Normalizes UUID suffixes in `dedupeKey` (so uppercase SQL Server GUIDs and lowercase
+   * client GUIDs always share one slot) and wires a default click-to-conversation handler
+   * whenever `context.conversationId` is present without an explicit `onClick`.
+   */
+  private normalizeRichNotificationOptions(options: MJRichNotificationOptions): MJRichNotificationOptions {
+    let dedupeKey = options.dedupeKey;
+    if (dedupeKey) {
+      const colonIndex = dedupeKey.indexOf(':');
+      if (colonIndex > 0 && colonIndex < dedupeKey.length - 1) {
+        const prefix = dedupeKey.slice(0, colonIndex + 1);
+        const suffix = dedupeKey.slice(colonIndex + 1);
+        dedupeKey = `${prefix}${NormalizeUUID(suffix)}`;
+      }
+    }
+
+    let onClick = options.onClick;
+    if (!onClick && options.context?.conversationId && this.OnPushNotificationClick) {
+      const conversationId = options.context.conversationId;
+      const messageId = options.context.messageId ?? undefined;
+      onClick = () => {
+        this.OnPushNotificationClick?.({
+          conversationId,
+          ...(messageId ? { messageId } : {}),
+        });
+      };
+    }
+
+    if (dedupeKey === options.dedupeKey && onClick === options.onClick) {
+      return options;
+    }
+    return {
+      ...options,
+      dedupeKey,
+      onClick,
+    };
   }
 
   private showRichToast(options: MJRichNotificationOptions): void {

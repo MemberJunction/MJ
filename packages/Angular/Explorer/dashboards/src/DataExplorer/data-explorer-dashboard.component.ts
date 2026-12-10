@@ -59,10 +59,12 @@ import {
   ApplyUrlStateToDashboard,
   BuildDeepLinkFromQueryParams,
   BuildQueryParamsFromExplorerState,
+  BuildStubRecordFromKeySegment,
   DataExplorerUrlStateHost,
   FilterExplorerEntities,
   FormatEntityIconClass,
   LoadApplicationEntityIDs,
+  MatchesExplorerRecordKey,
   ResolveRecordDisplayName,
 } from './data-explorer-navigation.helper';
 import { DASHBOARDS_LIBRARY_NAV_ITEM, EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
@@ -1145,7 +1147,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     // Store loaded records for back/forward navigation lookup
     this.loadedRecords = event.records;
 
-    // Handle pending record selection from deep link
+    // Handle pending record selection from deep link or browser refresh
     if (this.pendingRecordSelection && this.SelectedEntity) {
       const recordId = this.pendingRecordSelection;
       this.pendingRecordSelection = null; // Clear it so we don't keep trying
@@ -1156,13 +1158,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
         return;
       }
 
-      // Try to find the record by primary key or concatenated string
+      // Try to find the record by primary key or concatenated string (case-insensitive UUID match)
       const entity = this.SelectedEntity;
-      const record = event.records.find(r => {
-        // Match either the concatenated "F|v" form or the compact segment (raw value for a single-column key)
-        const key = buildCompositeKey(r, entity);
-        return key.ToConcatenatedString() === recordId || key.ToCompactURLSegment() === recordId;
-      });
+      const record = event.records.find(r => MatchesExplorerRecordKey(r, entity, recordId));
 
       if (record) {
         this.SelectedRecord = record;
@@ -1170,19 +1168,32 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
         const recordName = this.getRecordDisplayName(record);
         this.StateService.selectRecord(buildPkString(record, entity), recordName);
       } else {
-        console.warn(`[DataExplorer] Deep link record not found: ${recordId}`);
+        // Record may be on a later page or outside the current page slice — open the inspector
+        // drawer with a key stub so RichRecordInspectorDrawerComponent hydrates it via InnerLoad.
+        const stub = BuildStubRecordFromKeySegment(entity, recordId);
+        if (stub) {
+          this.SelectedRecord = stub;
+          this.DetailPanelEntity = entity;
+          this.StateService.selectRecord(recordId, this.State.selectedRecordName || undefined);
+        } else {
+          console.warn(`[DataExplorer] Deep link record not found: ${recordId}`);
+        }
       }
     }
     // Restore selected record if we have a persisted selectedRecordId
     else if (this.State.selectedRecordId && this.State.detailPanelOpen && !this.SelectedRecord && this.SelectedEntity
       && !this.wasDeletedInSession(this.SelectedEntity, this.State.selectedRecordId)) {
       const entity = this.SelectedEntity;
-      const record = event.records.find(r =>
-        buildPkString(r, entity) === this.State.selectedRecordId
-      );
+      const record = event.records.find(r => MatchesExplorerRecordKey(r, entity, this.State.selectedRecordId!));
       if (record) {
         this.SelectedRecord = record;
         this.DetailPanelEntity = this.SelectedEntity;
+      } else {
+        const stub = BuildStubRecordFromKeySegment(entity, this.State.selectedRecordId);
+        if (stub) {
+          this.SelectedRecord = stub;
+          this.DetailPanelEntity = entity;
+        }
       }
     }
 
@@ -1512,7 +1523,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     const queryParams = BuildQueryParamsFromExplorerState({
       selectedEntityName: this.State.selectedEntityName,
       selectedViewId: this.State.selectedViewId,
-      selectedRecordId: this.State.selectedRecordId,
+      selectedRecordId: this.State.selectedRecordId || this.pendingRecordSelection,
       selectedAlternateBaseView: this.SelectedAlternateBaseView,
     });
     this.UpdateQueryParams(queryParams);

@@ -49,7 +49,7 @@ import {
   SortDirection
 } from '../types';
 import { EntityViewerComponent } from '../entity-viewer/entity-viewer.component';
-import { ViewRelatedRecordNavigation } from '../view-types';
+import { ViewRelatedRecordNavigation, ViewDrilldownFilterRequest } from '../view-types';
 import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from '../view-selector/view-selector.component';
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
 import { SharedViewAction } from '../shared-view-warning-dialog/shared-view-warning-dialog.component';
@@ -298,11 +298,35 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Enables the integrated right-side record detail drawer inside `<mj-split-pane>`. */
   @Input() EnableDetailDrawer: boolean = true;
 
+  private _detailPanelOpen: boolean = false;
+  private _selectedRecord: Record<string, unknown> | null = null;
+
   /** Controls open/collapsed state of the integrated right-side record detail drawer. */
-  @Input() DetailPanelOpen: boolean = false;
+  @Input()
+  get DetailPanelOpen(): boolean {
+    return this._detailPanelOpen;
+  }
+  set DetailPanelOpen(value: boolean) {
+    const next = Boolean(value);
+    if (next === this._detailPanelOpen) {
+      return;
+    }
+    this._detailPanelOpen = next;
+    this.syncDrawerDriver();
+  }
 
   /** Currently inspected record payload displayed in the record drawer. */
-  @Input() SelectedRecord: Record<string, unknown> | null = null;
+  @Input()
+  get SelectedRecord(): Record<string, unknown> | null {
+    return this._selectedRecord;
+  }
+  set SelectedRecord(value: Record<string, unknown> | null) {
+    if (value === this._selectedRecord) {
+      return;
+    }
+    this._selectedRecord = value;
+    this.syncDrawerDriver();
+  }
 
   /** Current grid density mode reflected in toolbar pills and `<mj-entity-data-grid>` `[RowHeight]`. */
   @Input() Density: GridDensityMode = 'comfortable';
@@ -993,6 +1017,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   }
 
   ngOnDestroy(): void {
+    this.clearJustAskUpdatingState();
     this.destroyCustomDrawerDriver();
     void FlushDataExplorerLayoutPrefs();
   }
@@ -1131,6 +1156,23 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return (this.Entity?.AlternateBaseViews ?? []).filter(v => v.IsUsable);
   }
 
+  /** Dropdown items for the Alternate Base View searchable `<mj-dropdown>`. */
+  public get AlternateBaseViewDropdownOptions(): Array<{ Value: string; Label: string }> {
+    return [
+      { Value: '', Label: 'Default View Source' },
+      ...this.UsableAlternateBaseViews.map(abv => ({
+        Value: abv.Name,
+        Label: abv.EffectiveDisplayName || abv.Name,
+      })),
+    ];
+  }
+
+  /** Handles changes on the workspace toolbar Alternate Base View searchable dropdown. */
+  public OnAlternateBaseViewDropdownChanged(value: unknown): void {
+    const str = typeof value === 'string' ? value : '';
+    this.OnAlternateBaseViewSelected(str ? str : null);
+  }
+
   /** Handles changes on the workspace toolbar Alternate Base View switcher pill. */
   public OnAlternateBaseViewSelectChanged(event: Event): void {
     const value = (event.target as HTMLSelectElement | null)?.value ?? '';
@@ -1156,6 +1198,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Track loaded records so the config panel has sample data, and re-emit the full event. */
   public OnDataLoaded(event: DataLoadedEvent): void {
     this.LoadedRecords = event.records;
+    if (this.waitingForJustAskReload) {
+      this.clearJustAskUpdatingState();
+    }
     this.OnActiveViewTypeResolved();
     this.DataLoaded.emit(event);
   }
@@ -1648,7 +1693,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   }
 
   public get OverrideWhereClauseForViewer(): string | undefined {
-    if (this.DraftSmartFilterPreview) {
+    if (this.DraftSmartFilterPreview && this.DraftSmartFilterPreview.WhereClause.trim().length > 0) {
       return this.DraftSmartFilterPreview.WhereClause;
     }
     if (this.DraftState?.HasFilterChanges) {
@@ -1694,17 +1739,186 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cdr.detectChanges();
   }
 
+  /** True while a Just Ask AI request is executing or waiting for the updated view to render. */
+  public IsJustAskUpdating: boolean = false;
+  private isJustAskGenerating: boolean = false;
+  private waitingForJustAskReload: boolean = false;
+  private justAskOverlayFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  public OnJustAskGeneratingChanged(generating: boolean): void {
+    this.isJustAskGenerating = generating;
+    if (generating) {
+      this.IsJustAskUpdating = true;
+      this.scheduleJustAskOverlayFallback();
+    } else if (!this.waitingForJustAskReload) {
+      this.clearJustAskUpdatingState();
+    }
+    this.cdr.detectChanges();
+  }
+
+  public OnDrilldownToGridRequested(request: ViewDrilldownFilterRequest): void {
+    if (!request || !Array.isArray(request.Filters) || request.Filters.length === 0) {
+      return;
+    }
+    const composite: CompositeFilterDescriptor = {
+      logic: 'and',
+      filters: request.Filters.map((f) => ({
+        field: f.Field,
+        operator: f.IsBlank || f.Value === null || f.Value === undefined ? 'isnull' : 'eq',
+        value: f.IsBlank ? null : f.Value,
+      })),
+    };
+    this.OnFilterPillChanged(composite);
+    this.entityViewerRef?.SelectViewTypeByName('Grid');
+    this.cdr.detectChanges();
+  }
+
   public OnAiFilterPreviewGenerated(preview: AiFilterPreviewGeneratedEvent): void {
     this.DraftSmartFilterPreview = preview;
     this.SupersededCustomOrSmartFilter = false;
     this.ViewModified = true;
+
+    const needsDataReload = Boolean(preview.WhereClause?.trim() || preview.OrderBy?.trim());
+    if (needsDataReload) {
+      this.waitingForJustAskReload = true;
+      this.IsJustAskUpdating = true;
+      this.scheduleJustAskOverlayFallback();
+    } else {
+      this.clearJustAskUpdatingState();
+    }
+
+    if (preview.OrderBy || (preview.Columns && preview.Columns.length > 0)) {
+      this.applyJustAskGridState(preview.OrderBy, preview.Columns);
+    }
+
+    if (preview.ViewTypeName || preview.GroupByField) {
+      const targetViewType = preview.ViewTypeName || (preview.GroupByField ? 'Kanban' : undefined);
+      const configPatch = this.buildJustAskViewTypeConfigPatch(targetViewType, preview.GroupByField);
+      if (targetViewType) {
+        this.entityViewerRef?.SelectViewTypeByName(targetViewType, configPatch);
+      }
+    }
+
     this.cdr.detectChanges();
   }
 
   public OnAiFilterPreviewCleared(): void {
     this.DraftSmartFilterPreview = null;
+    this.clearJustAskUpdatingState();
     this.ViewModified = this.HasAnyDraftChanges;
     this.cdr.detectChanges();
+  }
+
+  private applyJustAskGridState(orderBy?: string, columns?: string[]): void {
+    const existing: ViewGridState = this.CurrentGridState ? { ...this.CurrentGridState } : {};
+    const updated: ViewGridState = { ...existing };
+
+    if (orderBy?.trim()) {
+      const parsedSort = this.parseJustAskOrderBy(orderBy);
+      if (parsedSort.length > 0) {
+        updated.sortSettings = parsedSort;
+      }
+    }
+
+    if (columns && columns.length > 0 && this._entity) {
+      const requestedLower = new Map<string, number>();
+      columns.forEach((col, index) => requestedLower.set(col.toLowerCase(), index));
+      const existingByName = new Map<string, MJUserViewEntity_IGridColumnSetting>();
+      for (const col of existing.columnSettings ?? []) {
+        if (col.Name) {
+          existingByName.set(col.Name.toLowerCase(), col);
+        }
+      }
+
+      const nextCols: MJUserViewEntity_IGridColumnSetting[] = [];
+      columns.forEach((colName, idx) => {
+        const entityField = this._entity!.Fields.find((f) => f.Name.toLowerCase() === colName.toLowerCase());
+        const canonicalName = entityField?.Name ?? colName;
+        const prev = existingByName.get(canonicalName.toLowerCase());
+        nextCols.push({
+          ID: prev?.ID ?? entityField?.ID,
+          Name: canonicalName,
+          DisplayName: prev?.DisplayName ?? entityField?.DisplayNameOrName ?? canonicalName,
+          hidden: false,
+          orderIndex: idx,
+          ...(prev?.width ? { width: prev.width } : {}),
+        });
+      });
+
+      // Keep remaining fields hidden so the user can still re-enable them in the column chooser
+      let hiddenIndex = nextCols.length;
+      for (const field of this._entity.Fields) {
+        if (!requestedLower.has(field.Name.toLowerCase())) {
+          const prev = existingByName.get(field.Name.toLowerCase());
+          nextCols.push({
+            ID: prev?.ID ?? field.ID,
+            Name: field.Name,
+            DisplayName: prev?.DisplayName ?? field.DisplayNameOrName,
+            hidden: true,
+            orderIndex: hiddenIndex++,
+            ...(prev?.width ? { width: prev.width } : {}),
+          });
+        }
+      }
+      updated.columnSettings = nextCols;
+    }
+
+    this.CurrentGridState = updated;
+  }
+
+  private parseJustAskOrderBy(orderBy: string): MJUserViewEntity_IGridSortSetting[] {
+    const items: MJUserViewEntity_IGridSortSetting[] = [];
+    for (const part of orderBy.split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const match = trimmed.match(/^\[?([A-Za-z0-9_]+)\]?(?:\s+(ASC|DESC))?$/i);
+      if (match) {
+        items.push({
+          field: match[1],
+          dir: (match[2]?.toLowerCase() === 'desc' ? 'desc' : 'asc'),
+        });
+      }
+    }
+    return items;
+  }
+
+  private buildJustAskViewTypeConfigPatch(
+    viewTypeName?: string,
+    groupByField?: string
+  ): Record<string, unknown> | undefined {
+    if (!groupByField) {
+      return undefined;
+    }
+    const lower = (viewTypeName ?? '').toLowerCase();
+    if (lower.includes('pivot')) {
+      return { rowField: groupByField };
+    }
+    return { groupByField };
+  }
+
+  private scheduleJustAskOverlayFallback(): void {
+    if (this.justAskOverlayFallbackTimer) {
+      clearTimeout(this.justAskOverlayFallbackTimer);
+    }
+    // Safety cap (12s) so the translucent view-updating overlay never hangs if a reload is skipped
+    const JUST_ASK_OVERLAY_FALLBACK_MS = 12000;
+    this.justAskOverlayFallbackTimer = setTimeout(() => {
+      if (!this.isJustAskGenerating) {
+        this.clearJustAskUpdatingState();
+        this.cdr.detectChanges();
+      }
+    }, JUST_ASK_OVERLAY_FALLBACK_MS);
+  }
+
+  private clearJustAskUpdatingState(): void {
+    this.waitingForJustAskReload = false;
+    this.IsJustAskUpdating = this.isJustAskGenerating;
+    if (this.justAskOverlayFallbackTimer) {
+      clearTimeout(this.justAskOverlayFallbackTimer);
+      this.justAskOverlayFallbackTimer = null;
+    }
   }
 
   public async OnQuickSaveFromPillBar(): Promise<void> {

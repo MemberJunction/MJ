@@ -1,0 +1,65 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T164 - Data Explorer View Sharing Notifications Just Ask and Drilldown",
+    "Description": "Verifies User View sharing notification delivery, Just Ask view mutations with prompt history popover and loading overlay, Chart and Pivot smart defaults with interactive grid drill-down, section-grouped Record Inspector Drawer with field comments, and URL recordId refresh restoration.",
+    "InputDefinition": "{\n  \"goal\": \"Open Data Explorer on MJ: AI Agents. Open the View Type switcher dropdown and confirm it renders cleanly above the grid toolbar without clipping. Switch to Chart and Pivot views, verify smart low-cardinality default grouping (not Name), click a chart bar or pivot cell to open the interactive grid drill-down panel, and click Open as Grid Filter. Use the Just Ask bar to switch to Kanban grouped by Status and verify the prompt history popover records the prompt. Click a record to open the section-grouped Record Inspector Drawer, verify field comment icons work in read-only and edit modes, reload the page with recordId in the URL to confirm drawer restoration, and open View Studio Sharing to share a view and confirm share notification dispatch.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer?entity=MJ%3A%20AI%20Agents\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/data-explorer\\\\?entity=MJ%3A%20AI%20Agents\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"View Type switcher dropdown renders cleanly above the grid toolbar with zero clipping\",\n    \"Chart and Pivot views default to meaningful low-cardinality categorical fields and clicking a bar or cell opens the interactive grid drill-down panel\",\n    \"Just Ask bar modifies the view and persists the prompt in the custom prompt history popover\",\n    \"Record Inspector Drawer displays collapsible form sections, field comments work in read-only and quick-edit modes, and refreshing with recordId re-opens the drawer\",\n    \"Sharing a User View succeeds cleanly and triggers MJ: User Notifications delivery for the recipient\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 35
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200/app/data-explorer\\?entity=MJ%3A%20AI%20Agents"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,data-explorer,user-views,sharing,notifications,just-ask,drilldown",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "16F72BD0-54B7-4215-8880-B64FF1AB46CB"
+  },
+  "sync": {
+    "lastModified": "2026-12-10T15:05:02.219Z",
+    "checksum": "1a8d31c6dc68a06f298049e0163e20ca77b06f5ca3110c5bdee2f40f70b7d486"
+  }
+}

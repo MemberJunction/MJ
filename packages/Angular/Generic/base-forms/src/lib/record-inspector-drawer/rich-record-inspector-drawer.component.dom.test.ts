@@ -316,4 +316,81 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
     click(fixture, '[data-inspector-action="prev"]');
     expect(opened).toEqual([rec2, rec1]);
   });
+
+  it('groups Summary fields into collapsible Form sections and mounts the field comment popover on Summary in both read-only and edit modes', async () => {
+    const entity = new EntityInfo({
+      ID: ENTITY_ID,
+      Name: 'Contacts',
+      DisplayName: 'Contacts',
+      TrackRecordChanges: false,
+      AllowUpdateAPI: true,
+      EnableFieldLevelSecurity: false,
+      Permissions: [
+        { EntityID: ENTITY_ID, RoleID: STAFF_ROLE_ID, CanCreate: false, CanRead: true, CanUpdate: true, CanDelete: false },
+      ],
+      Fields: [
+        { ID: 'cf-1', EntityID: ENTITY_ID, Sequence: 1, Name: 'ID', DisplayName: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Category: 'System' },
+        { ID: 'cf-2', EntityID: ENTITY_ID, Sequence: 2, Name: 'FullName', DisplayName: 'Full Name', Type: 'nvarchar', IsNameField: true, DefaultInView: true, AllowUpdateAPI: true, Category: 'Identity' },
+        { ID: 'cf-3', EntityID: ENTITY_ID, Sequence: 3, Name: 'Email', DisplayName: 'Email', Type: 'nvarchar', DefaultInView: true, AllowUpdateAPI: true, Category: 'Contact Info' },
+      ],
+    });
+    const rec1 = { ID: 'C-1', FullName: 'Alice Ng', Email: 'alice@example.com' };
+    const hydrated1 = makeFakeHydratedEntity(entity, rec1);
+    const provider = makeFakeProvider(entity, new Map([['C-1', hydrated1]]));
+
+    const fixture = renderComponentFixture(RichRecordInspectorDrawerComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJButtonDirective,
+        RecordChangesModule,
+        RecordTagsModule,
+        SharedGenericModule,
+      ],
+      declarations: [
+        RichRecordInspectorDrawerComponent,
+        MjFormFieldComponent,
+        MjFieldOverrideBadgeComponent,
+        MjRecordLinkDirective,
+        MjRecordCommentsComponent,
+        MjCommentCardDriverHostComponent,
+        FieldSuggestionCardComponent,
+      ],
+      providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: () => {} } }],
+      inputs: {
+        Provider: provider,
+        Entity: entity,
+        Record: rec1,
+        Records: [rec1],
+      },
+    });
+    const component = fixture.componentInstance;
+
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // Form-section grouping puts Identity (with NameField) first
+    expect(component.SummarySections.map((s) => s.Title)).toEqual(['Identity', 'System', 'Contact Info']);
+    expect(queryAll(fixture, '.inspector-field-section')).toHaveLength(3);
+
+    // Collapsing a section hides its fields
+    component.ToggleSummarySection('identity');
+    fixture.detectChanges();
+    expect(component.SummarySections[0].IsExpanded).toBe(false);
+
+    // Opening a field comment popover while on Summary tab (read-only mode) mounts <mj-record-comments Mode="popover">
+    component.CommentsCoordinator?.OpenPopoverForTarget({
+      AnchorType: 'Field',
+      AnchorKey: 'FullName',
+      Label: 'Full Name',
+    });
+    fixture.detectChanges();
+    expect(query(fixture, 'mj-record-comments')).not.toBeNull();
+
+    // Also works while in Quick Edit mode
+    component.OnToggleEdit();
+    fixture.detectChanges();
+    expect(component.IsEditing).toBe(true);
+    expect(query(fixture, 'mj-record-comments')).not.toBeNull();
+  });
 });

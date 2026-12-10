@@ -150,6 +150,12 @@ export interface IViewRenderer<TConfig = unknown> {
   configureRequested?: EventEmitter<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
   /**
+   * Optional: emitted when an analytical renderer (Chart / Pivot) asks the workspace to
+   * switch to Grid mode filtered to the clicked bucket/cell slice.
+   */
+  DrilldownToGridRequested?: EventEmitter<ViewDrilldownFilterRequest>;
+
+  /**
    * Optional IMPERATIVE export entry point. A renderer that owns a self-contained export
    * affordance (e.g. the grid's export dialog) may expose this so an external driver — the
    * host's programmatic API, ultimately the AI agent — can trigger an export of the current
@@ -195,6 +201,16 @@ export interface ViewDataRequest {
   pageSize?: number;
   /** When true, the host loads the full result set (up to its safety cap) instead of paginating. */
   loadAll?: boolean;
+}
+
+/**
+ * Payload emitted when a Chart or Pivot drill-down requests switching to a filtered Grid view.
+ */
+export interface ViewDrilldownFilterRequest {
+  /** Field/value pairs describing the drilled-down slice. */
+  Filters: Array<{ Field: string; Value: string | null; IsBlank?: boolean }>;
+  /** Human-readable breadcrumb label for the slice. */
+  Label: string;
 }
 
 /**

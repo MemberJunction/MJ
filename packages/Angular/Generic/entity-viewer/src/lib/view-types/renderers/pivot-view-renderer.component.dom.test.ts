@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CommonModule } from '@angular/common';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture } from '@angular/core/testing';
 import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import { MJDropdownComponent } from '@memberjunction/ng-ui-components';
 import { Capture, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
-import { PivotViewPropSheetComponent, PivotViewConfig } from './pivot-view-prop-sheet.component';
+import { EntityViewerModule } from '../../../module';
+import { PivotViewConfig } from './pivot-view-prop-sheet.component';
 import { PivotViewRendererComponent } from './pivot-view-renderer.component';
 
 function buildSalesEntity(hideSecretField = false): EntityInfo {
@@ -45,8 +46,7 @@ function renderPivot(
   provider?: IMetadataProvider
 ): ComponentFixture<PivotViewRendererComponent> {
   return RenderComponentFixture(PivotViewRendererComponent, {
-    imports: [CommonModule, MJButtonDirective, MJEmptyStateComponent],
-    declarations: [PivotViewRendererComponent, PivotViewPropSheetComponent],
+    imports: [EntityViewerModule],
     setup: (instance, ref) => {
       if (provider) {
         ref.setInput('Provider', provider);
@@ -71,16 +71,22 @@ describe('PivotViewRendererComponent (DOM)', () => {
     expect(grandTotalText).toBe('750');
   });
 
-  it('opens drilldown panel when clicking a cross-tab cell', () => {
+  it('opens drilldown panel powered by mj-entity-data-grid when clicking a cross-tab cell', () => {
     const fixture = renderPivot();
     const selected = Capture(fixture.componentInstance.recordSelected);
+    const openGrid = Capture(fixture.componentInstance.DrilldownToGridRequested);
     const cells = QueryAll(fixture, '.pivot-data-cell');
     expect(cells.length).toBeGreaterThan(0);
     (cells[0] as HTMLElement).click();
     fixture.detectChanges();
 
     expect(Query(fixture, '[data-testid="pivot-drilldown-panel"]')).not.toBeNull();
+    expect(Query(fixture, '[data-testid="pivot-drilldown-panel"] mj-entity-data-grid')).not.toBeNull();
     expect(selected.length).toBeGreaterThan(0);
+
+    (Query(fixture, '[data-testid="pivot-drilldown-open-grid-btn"]') as HTMLElement).click();
+    expect(openGrid).toHaveLength(1);
+    expect(openGrid[0].Filters.length).toBeGreaterThan(0);
   });
 
   it('updates config from prop sheet row/op controls', () => {
@@ -89,9 +95,11 @@ describe('PivotViewRendererComponent (DOM)', () => {
     fixture.componentInstance.ToggleSettings();
     fixture.detectChanges();
 
-    const opSelect = Query(fixture, '[data-testid="pivot-op-select"]') as HTMLSelectElement;
-    opSelect.value = 'avg';
-    opSelect.dispatchEvent(new Event('change'));
+    const opDropdownDe = fixture.debugElement.query(By.css('[data-testid="pivot-op-select"]'));
+    expect(opDropdownDe).not.toBeNull();
+    const opDropdown = opDropdownDe.componentInstance as MJDropdownComponent;
+    expect(opDropdown.Filterable).toBe(true);
+    opDropdown.ValueChange.emit('avg');
     fixture.detectChanges();
 
     expect(changes).toHaveLength(1);

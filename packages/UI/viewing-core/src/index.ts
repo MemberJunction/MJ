@@ -26,6 +26,7 @@ export * from './utils/pill-color.util.js';
 export * from './utils/field-formatter.core.js';
 export * from './utils/column-layout.core.js';
 export * from './utils/card-template.engine.js';
+export * from './utils/smart-view-defaults.js';
 
 // Projection Engines (Calendar, Kanban, Pivot, Chart)
 export * from './projections/calendar-placement.js';

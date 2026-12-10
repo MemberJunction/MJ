@@ -21,7 +21,7 @@ import {
   PaginationState,
   ViewGridState
 } from '../types';
-import { IViewTypeDescriptor, IViewRenderer, ViewTypeEngine, ViewDataRequest, ViewRelatedRecordNavigation } from '../view-types';
+import { IViewTypeDescriptor, IViewRenderer, ViewTypeEngine, ViewDataRequest, ViewRelatedRecordNavigation, ViewDrilldownFilterRequest } from '../view-types';
 import { BuildViewPropertyChips, ViewPropertyChip } from './view-property-chips';
 import {
   CreateViewerQueryCursorState,
@@ -678,6 +678,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * forwards it untouched.
    */
   @Output() OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
 
   /**
    * NAVIGATION request bubbled up from a plug-in renderer to create a new record of the current
@@ -2044,10 +2045,48 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (!viewTypeId) {
       return;
     }
-    const option = this.AvailableViewTypes.find(o => o.viewTypeId === viewTypeId);
+    const option = this.AvailableViewTypes.find(o => UUIDsEqual(o.viewTypeId, viewTypeId));
     if (option && option.key !== this.ActiveViewTypeKey) {
       this.applyViewTypeSelection(option, true);
     }
+  }
+
+  /**
+   * Selects a view type by driver class or user-facing label (case-insensitive, e.g., `'Grid'`,
+   * `'GridViewType'`, `'Kanban'`, `'Chart'`, `'Pivot'`, `'Cards'`, `'Calendar'`, `'Timeline'`),
+   * optionally merging a configuration patch (such as `groupByField` or `rowField`) before activating.
+   */
+  public SelectViewTypeByName(nameOrDriverClass: string | null | undefined, configPatch?: Record<string, unknown>): boolean {
+    const normalized = nameOrDriverClass?.trim().toLowerCase();
+    if (!normalized) {
+      return false;
+    }
+    const option = this.AvailableViewTypes.find(o => {
+      const key = o.key.toLowerCase();
+      const label = o.label.toLowerCase();
+      const shortKey = key.replace(/viewtype$/, '');
+      return (
+        key === normalized ||
+        label === normalized ||
+        shortKey === normalized ||
+        label.includes(normalized) ||
+        shortKey.includes(normalized)
+      );
+    });
+    if (!option) {
+      return false;
+    }
+    if (configPatch && Object.keys(configPatch).length > 0) {
+      const existing = this.viewTypeConfigById.get(option.viewTypeId) ?? {};
+      this.viewTypeConfigById.set(option.viewTypeId, { ...existing, ...configPatch });
+    }
+    if (option.key !== this.ActiveViewTypeKey) {
+      this.applyViewTypeSelection(option, true);
+    } else if (configPatch && Object.keys(configPatch).length > 0) {
+      this.pushDynamicRendererInputs();
+      this.cdr.markForCheck();
+    }
+    return true;
   }
 
   /**
@@ -2343,6 +2382,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     inst.openRelatedRecordRequested
       ?.pipe(takeUntil(this.destroy$))
       .subscribe((nav: ViewRelatedRecordNavigation) => this.OpenRelatedRecordRequested.emit(nav));
+    inst.DrilldownToGridRequested
+      ?.pipe(takeUntil(this.destroy$))
+      .subscribe((req: ViewDrilldownFilterRequest) => this.DrilldownToGridRequested.emit(req));
     inst.createRecordRequested
       ?.pipe(takeUntil(this.destroy$))
       .subscribe(() => this.CreateRecordRequested.emit());

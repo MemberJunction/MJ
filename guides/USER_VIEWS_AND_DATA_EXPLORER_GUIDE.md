@@ -114,9 +114,13 @@ Structured `CompositeFilterDescriptor` trees (`FilterState`) — including neste
 
 ![Structured Filter Builder Dialog editing AND/OR conditions and live filter expressions](images/user-views/filter-builder-dialog.png)
 
-### FLS-Safe Ephemeral AI Smart Filter Preview
+### FLS-Safe "Just Ask" View AI Bar & Prompt History
 
-`<mj-ai-filter-bar>` lets any authorized reader query an entity in natural language without creating or mutating a saved `MJ: User Views` record:
+`<mj-ai-filter-bar>` ("Just Ask — filter, sort, columns, or view type...") lets any authorized reader query and reshape an entity view in natural language without creating or mutating a saved `MJ: User Views` record:
+
+- **Beyond Filtering**: In addition to SQL `WhereClause` generation, `SmartFilterPreviewResolver` (`ParseJustAskViewMutations`) extracts FLS-validated view mutations — **sorting** (`OrderBy`, e.g. `"sorted by newest"`), **visible/ordered columns** (`Columns`, e.g. `"with columns Name, Status, Type"`), and **view-type / grouping switches** (`ViewTypeName` & `GroupByField`, e.g. `"group as a kanban by Status"`, `"chart by Category"`). Pure view-mutation requests resolve deterministically without waiting for an LLM `WHERE` round-trip, while combined requests run both safely.
+- **Per-Entity `UserInfoEngine` Prompt History**: The last 20 submitted prompts per entity are persisted in `UserInfoEngine` (`mj.view.justAsk.history.<entityId>`, never `localStorage`) and surfaced in a custom floating **Prompt History Popover** with type-to-filter, keyboard navigation (`ArrowDown`/`ArrowUp`/`Enter`/`Escape`), individual delete (`×`), and entity-aware starter suggestions.
+- **Translucent View-Updating Overlay**: While a Just Ask request is executing and re-rendering the active view canvas, `<mj-view-workspace>` subtly dims and blurs `.workspace-body` behind a centered `"Updating view..."` pill indicator.
 
 ```mermaid
 sequenceDiagram
@@ -153,7 +157,7 @@ Clicking a row opens an inline inspector drawer inside `<mj-view-workspace>` wit
 - **Zero-Cycle `BaseRecordDrawerDriver` Seam**: `@memberjunction/ng-entity-viewer` defines `BaseRecordDrawerDriver` (`RECORD_DRAWER_DRIVER_KEY`) and resolves it via `MJGlobal.Instance.ClassFactory` (falling back to `<mj-entity-record-detail-panel>` if no rich driver is loaded).
 - **`RichRecordInspectorDrawerComponent` (`@memberjunction/ng-base-forms`)**: Registers `@RegisterClass(BaseRecordDrawerDriver, RECORD_DRAWER_DRIVER_KEY)` (retained from tree-shaking via `LoadRichRecordInspectorDrawer()`), hydrates the selected row via `BaseEntity.InnerLoad(BuildCompositeKey(...))`, supports `j`/`k` and **Prev**/**Next** row stepping, and emits `RecordMutated` when inline saves or accepted suggestions occur.
 - **Four Zero-Nested-Overlay Tabs (`role="tablist"`)**:
-  1. **Summary & Quick Edit**: FLS- and permission-gated `<mj-form-field>` controls for rapid editing.
+  1. **Summary & Quick Edit**: Collapsible Form-Section-aligned field groups derived from `EntityFieldInfo.Category` and `Sequence` (Name-field section first), with FLS- and permission-gated `<mj-form-field>` controls and an always-mounted `<mj-record-comments Mode="popover">` host so inline field comments work in both read-only and Quick Edit modes. URL query-parameter restoration (`record` / `recordId`) automatically re-opens the drawer on browser refresh.
   2. **Comments & Field Suggestions**: `<mj-record-comments Mode="inline">` wired to `FormRecordCommentsCoordinatorService`.
   3. **History**: `<mj-record-changes [Embedded]="true">` from `@memberjunction/ng-record-changes`.
   4. **Tags**: `<mj-record-tags [Embedded]="true">` from `@memberjunction/ng-record-tags`.
@@ -177,9 +181,20 @@ Every view mode is declared in [`metadata/view-types/.view-types.json`](../metad
 | **Calendar** | `CalendarViewType` | `CalendarPlacement` | Entity has a date/datetime field |
 | **Cluster** | `ClusterViewType` | `@memberjunction/ng-clustering` | Entity has active vectorized `MJ: Entity Documents` |
 | **Tag Cloud** | `TagCloudViewType` | Tag/text frequency aggregation | Entity has taggable/text dimensions |
-| **Kanban** | `KanbanViewType` | `KanbanGroupingEngine` + `@memberjunction/ng-kanban` | Entity has groupable status/category/lookup field; card moves persist via FLS-checked `SaveInlineCellEdit` with automatic rollback on denial |
-| **Chart** | `ChartViewType` | `ChartSeriesEngine` + `@memberjunction/ng-charts` | Bar, line, area, pie, donut, scatter using semantic `--mj-viz-*` palette tokens and segment drilldown |
-| **Pivot** | `PivotViewType` | `PivotAggregatorEngine` | Two-dimensional cross-tabulation with subtotals, grand totals, FLS field omission notices, and cell drilldown |
+| **Kanban** | `KanbanViewType` | `KanbanGroupingEngine` + `@memberjunction/ng-kanban` | Smart default grouping via `ResolveSmartViewDefaults` + searchable `<mj-dropdown [Filterable]="true">` prop sheet; card moves persist via FLS-checked `SaveInlineCellEdit` with automatic rollback on denial |
+| **Chart** | `ChartViewType` | `ChartSeriesEngine` + `@memberjunction/ng-charts` | Smart default low-cardinality category/measure ranking (`ResolveSmartViewDefaults`), bar/line/area/pie/donut/scatter using semantic `--mj-viz-*` tokens, and interactive `<mj-entity-data-grid>` drill-down with **"Open as Grid Filter"** and persisted drill-down state |
+| **Pivot** | `PivotViewType` | `PivotAggregatorEngine` | Smart default row/column/measure ranking, two-dimensional cross-tabulation with subtotals/grand totals, FLS field omission notices, and cell/row/column header `<mj-entity-data-grid>` drill-down with **"Open as Grid Filter"** and persisted state |
+
+### Smart Default Columns & Optional Entity `Configuration` Hints
+
+`@memberjunction/viewing-core` exports `ResolveSmartViewDefaults` (used by Chart, Pivot, and Kanban renderers and to sort recommended fields first inside every searchable `<mj-dropdown [Filterable]="true">` property sheet):
+
+1. **Optional Entity `Configuration` JSON Hints** (zero schema changes): Entities may optionally declare a `viewing` block in `EntityInfo.Configuration` JSON (`defaultChartGroupBy`, `defaultChartSeries`, `defaultChartMeasure`, `defaultPivotRowField`, `defaultPivotColumnField`, `defaultPivotMeasure`, `defaultKanbanGroupBy`, `recommendedGroupByFields`).
+2. **Smart Heuristic Fallback**: When no hint is configured, categorical candidates are ranked strictly in order — `ValueListType !== 'None'` enums → FK display fields → booleans → date fields — while explicitly penalizing primary keys, unique identifiers, `IsNameField`, GUIDs, `Description`, and max-length text columns. Numeric measures rank non-ID/non-sequence numeric columns (defaulting to `Count` when none exist). All candidates are filtered against `GetDeniedReadFields(user)`.
+
+### Interactive Chart & Pivot Drill-Down
+
+Clicking any Chart bar/slice/point or any Pivot data cell, row header, row total, column header, or column total opens a drill-down panel powered by `<mj-entity-data-grid>` filtered to that exact slice/cell, complete with breadcrumb chips, row count, row-click Record Inspector Drawer selection, and an **"Open as Grid Filter"** action that applies the structured filter pills and switches the workspace to Grid mode. Active drill-down state persists cleanly in view config and per-entity `UserInfoEngine` settings.
 
 ![Pluggable Kanban ViewType renderer with live field grouping and card counts](images/user-views/pluggable-view-types.png)
 
@@ -211,6 +226,7 @@ A shared view enforces three independent security layers:
 
 ### Categories, Pin to Home & Add to Dashboard
 
+- **User View Sharing Notifications (`MJ: User Notifications`)**: Granting a `User Views` share via `MJ: Resource Permissions` automatically dispatches through the unified `CreateShareNotification` pipeline (`MJResourcePermissionEntityExtended` + `@memberjunction/notifications` `shareNotificationHandler`), creating an in-app `MJ: User Notifications` row (`type: 'user-view'`, `viewId`) and linking directly to `/resource/view/:viewId`.
 - **User View Categories**: `<mj-view-selector>` groups views under `MJ: User View Categories`, and `<mj-view-config-panel>` lets authors assign or clear `CategoryID`.
 - **Pin to Home**: `PinUserViewToHome` / `IsUserViewPinnedToHome` (`view-pin-and-dashboard.helper.ts` in `@memberjunction/ng-dashboards`) pin active `MJ: User Views` records to Home (`ResourceType: 'User Views'`, `{ viewId }`).
 - **Add to Dashboard**: `AddViewToDashboardDialogComponent` (`<mj-add-view-to-dashboard-dialog>`) invokes `AddUserViewToDashboard` to insert a `'View'` dashboard part into base dashboard layouts or personal `MJ: Dashboard User States` overrides.
@@ -275,7 +291,7 @@ Inside `<mj-react-component>` (`[SandboxMode]="'in-realm'"` or `'iframe-opaque'`
 5. Executes a mandatory dry-run `RunView` (`MaxRows: 1`) against the compiled filter, sort, and alternate base view before persisting (`ResultCode: 'INVALID_FILTER'` on failure).
 6. Under read-only agent policies (`ToolPolicy: 'read-only'`), refuses `.Save()` with `ResultCode: 'POLICY_DENIED'` and emits a sanitized `DraftViewSpec` so the user or UI can preview or save manually.
 
-Query Builder agents pair these actions with `UserViewViewer` in conversational `ComponentSpec` artifacts, and surface `OpenResourceCommand` + `DeepLinkUrl` so users can open created views directly in Data Explorer.
+Query Builder agents pair these actions with standard **`Data`** artifacts carrying `{ "source": "view", "userViewId": "<ViewID>", "userViewEntityName": "<EntityName>" }` (rendered live inline by `DataArtifactViewerComponent` via `<mj-entity-viewer>` with an **"Open in Data Explorer"** button — no new artifact type required), alongside `OpenResourceCommand` + `DeepLinkUrl`. For composite SQL queries containing `{{query:"..."}}` references (including parameterized calls), the unified `<mj-query-sql-viewer>` (`@memberjunction/ng-query-viewer`) provides clickable inline nested inspection and one-click navigation to `MJ: Queries` across Data/Query Artifact SQL tabs, Query Info Panels, Query Browser, and Query Forms.
 
 ### Live Data Explorer Agent Context & Client Tools
 

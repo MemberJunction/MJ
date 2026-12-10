@@ -9,6 +9,7 @@ import { ActionParam } from '@memberjunction/actions-base';
 import {
     FieldSecuritySQLGate,
     RunView,
+    UserInfo,
     type CompositeFilterDescriptor,
 } from '@memberjunction/core';
 import {
@@ -19,9 +20,12 @@ import {
 import {
     MJApplicationEntityType,
     MJComponentEntityType,
+    MJResourcePermissionEntity,
+    MJUserNotificationEntity,
     MJUserSettingEntity,
     MJUserViewEntityExtended,
     MJViewTypeEntityType,
+    ResourcePermissionEngine,
     UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -271,6 +275,8 @@ async function checkUvp4UserViewCoreActions(ctx: IntegrationCheckContext): Promi
 
     const uniqueName = `IT237 User View ${Date.now()}`;
     let createdViewId: string | null = null;
+    let createdSharePermId: string | null = null;
+    let shareRecipientUserId: string | null = null;
 
     try {
         // 1. Create User View with structured FilterStateJson (dry-run + save)
@@ -360,7 +366,111 @@ async function checkUvp4UserViewCoreActions(ctx: IntegrationCheckContext): Promi
         });
         Assert(!invalidRes.Success, 'UVP4: Create User View with unknown field must fail closed');
         AssertEqual(invalidRes.Result?.ResultCode, 'INVALID_FILTER', 'UVP4: Invalid filter must return INVALID_FILTER');
+
+        // 5. Sharing the User View as a Person user creates an MJ: User Notifications row for the recipient user
+        //    (Note: Owner/System-type grantors have origin='System' which MJ's scoped config intentionally quiets.)
+        const rv = RunView.FromMetadataProvider(ctx.Provider);
+        const personUsersRes = await rv.RunView<{ ID: string; Name: string; Email: string; Type: string }>(
+            {
+                EntityName: 'MJ: Users',
+                ExtraFilter: "Type = 'User' AND IsActive = 1",
+                OrderBy: 'Name ASC',
+                MaxRows: 2,
+                ResultType: 'simple',
+            },
+            ctx.User,
+        );
+        Assert(personUsersRes.Success, `UVP4: Query for person users failed: ${personUsersRes.ErrorMessage}`);
+        if (personUsersRes.Results.length >= 2 && createdViewId) {
+            const grantorRow = personUsersRes.Results[0];
+            const grantorUserId = grantorRow.ID;
+            shareRecipientUserId = personUsersRes.Results[1].ID;
+
+            // Transfer view ownership to the Person grantor and act as that grantor so
+            // MJResourcePermissionEntityServer enforces owner authorization AND dispatches a Person-origin notification
+            const viewToShare = await ctx.Provider.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', ctx.User);
+            Assert(await viewToShare.Load(createdViewId), 'UVP4: Failed to load created view for share test');
+            viewToShare.UserID = grantorUserId;
+            Assert(await viewToShare.Save(), `UVP4: Failed to assign grantor UserID on view: ${viewToShare.LatestResult?.Message ?? ''}`);
+
+            const grantorUser = new UserInfo(ctx.Provider, {
+                ID: grantorRow.ID,
+                Name: grantorRow.Name,
+                Email: grantorRow.Email,
+                Type: 'User',
+                IsActive: true,
+                UserRoles: ctx.User.UserRoles,
+            });
+
+            const permEngine = ResourcePermissionEngine.GetProviderInstance<ResourcePermissionEngine>(
+                ctx.Provider,
+                ResourcePermissionEngine,
+            ) as ResourcePermissionEngine;
+            await permEngine.Config(false, ctx.User, ctx.Provider);
+            const userViewsRtId = permEngine.ResourceTypeIdByName('User Views');
+            Assert(Boolean(userViewsRtId), 'UVP4: Resource type "User Views" must be registered');
+
+            const permEntity = await ctx.Provider.GetEntityObject<MJResourcePermissionEntity>('MJ: Resource Permissions', grantorUser);
+            permEntity.NewRecord();
+            permEntity.ResourceTypeID = userViewsRtId!;
+            permEntity.ResourceRecordID = createdViewId;
+            permEntity.Type = 'User';
+            permEntity.UserID = shareRecipientUserId;
+            permEntity.PermissionLevel = 'View';
+            permEntity.Status = 'Approved';
+            permEntity.SharedByUserID = grantorUserId;
+            const permSaved = await permEntity.Save();
+            Assert(permSaved, `UVP4: Saving User View share permission failed: ${permEntity.LatestResult?.Message ?? ''}`);
+            createdSharePermId = permEntity.ID;
+
+            // Share notification dispatch runs fire-and-forget; poll briefly (up to 3s) for the created notification row
+            const SHARE_NOTIFY_POLL_ATTEMPTS = 15;
+            const SHARE_NOTIFY_POLL_DELAY_MS = 200;
+            let matchedNotifications: Array<{ ID: string; ResourceRecordID: string | null; Title: string }> = [];
+            for (let attempt = 0; attempt < SHARE_NOTIFY_POLL_ATTEMPTS; attempt++) {
+                const notifRes = await rv.RunView<{ ID: string; ResourceRecordID: string | null; Title: string }>(
+                    {
+                        EntityName: 'MJ: User Notifications',
+                        ExtraFilter: `UserID = '${shareRecipientUserId}' AND ResourceRecordID = '${createdViewId}'`,
+                        ResultType: 'simple',
+                    },
+                    ctx.User,
+                );
+                if (notifRes.Success && notifRes.Results.length > 0) {
+                    matchedNotifications = notifRes.Results;
+                    break;
+                }
+                await new Promise((resolve) => setTimeout(resolve, SHARE_NOTIFY_POLL_DELAY_MS));
+            }
+            Assert(
+                matchedNotifications.length > 0,
+                `UVP4: Sharing User View ${createdViewId} with user ${shareRecipientUserId} must create an MJ: User Notifications row`,
+            );
+        }
     } finally {
+        if (shareRecipientUserId && createdViewId) {
+            const rvCleanup = RunView.FromMetadataProvider(ctx.Provider);
+            const notifCleanupRes = await rvCleanup.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: User Notifications',
+                    ExtraFilter: `UserID = '${shareRecipientUserId}' AND ResourceRecordID = '${createdViewId}'`,
+                    ResultType: 'simple',
+                },
+                ctx.User,
+            );
+            for (const row of notifCleanupRes.Results ?? []) {
+                const notifEntity = await ctx.Provider.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', ctx.User);
+                if (await notifEntity.Load(row.ID)) {
+                    await notifEntity.Delete();
+                }
+            }
+        }
+        if (createdSharePermId) {
+            const permCleanup = await ctx.Provider.GetEntityObject<MJResourcePermissionEntity>('MJ: Resource Permissions', ctx.User);
+            if (await permCleanup.Load(createdSharePermId)) {
+                await permCleanup.Delete();
+            }
+        }
         if (createdViewId) {
             const viewEntity = await ctx.Provider.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', ctx.User);
             if (await viewEntity.Load(createdViewId)) {

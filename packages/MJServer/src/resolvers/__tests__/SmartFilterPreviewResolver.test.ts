@@ -461,4 +461,61 @@ describe('SmartFilterPreviewResolver', () => {
             ).rejects.toThrow();
         }
     });
+
+    it('parses Just Ask view mutations (view type, group-by, sort, columns) and enforces FLS on every referenced field', async () => {
+        const { entities } = makeEntityCatalog();
+        const provider = makeProvider(entities, new SQLServerDialect());
+        const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
+        const hr = makeUser(HR_ROLE_ID, 'hr@example.com');
+
+        // Pure view-mutation request resolves deterministically without needing an LLM WHERE clause
+        const resolver = new TestableSmartFilterPreviewResolver({
+            whereClause: '',
+            userExplanation: '',
+        });
+        const internRes = await resolver.PreviewSmartFilterInternal(
+            'Employees',
+            'group as a kanban by FullName sorted by FullName desc with columns FullName, Notes',
+            undefined,
+            makeUserPayload(intern),
+            provider
+        );
+        expect(internRes.Success).toBe(true);
+        expect(internRes.ViewTypeName).toBe('Kanban');
+        expect(internRes.GroupByField).toBe('FullName');
+        expect(internRes.OrderBy).toBe('FullName DESC');
+        expect(internRes.Columns).toEqual(['FullName', 'Notes']);
+
+        // Intern targeting FLS-denied Salary column in sort or columns MUST fail closed
+        await expect(
+            resolver.PreviewSmartFilterInternal(
+                'Employees',
+                'sorted by Salary desc',
+                undefined,
+                makeUserPayload(intern),
+                provider
+            )
+        ).rejects.toThrow(/Field-level security denied/);
+
+        await expect(
+            resolver.PreviewSmartFilterInternal(
+                'Employees',
+                'show columns FullName, Salary',
+                undefined,
+                makeUserPayload(intern),
+                provider
+            )
+        ).rejects.toThrow(/Field-level security denied/);
+
+        // HR user IS permitted to sort by Salary
+        const hrRes = await resolver.PreviewSmartFilterInternal(
+            'Employees',
+            'sorted by Salary desc',
+            undefined,
+            makeUserPayload(hr),
+            provider
+        );
+        expect(hrRes.Success).toBe(true);
+        expect(hrRes.OrderBy).toBe('Salary DESC');
+    });
 });
