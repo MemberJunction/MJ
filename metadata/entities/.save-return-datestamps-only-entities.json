@@ -282,6 +282,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: User Notifications"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:00.117Z",
+      "checksum": "e5ab619e1939317f957dbeb93244e68814a628b8da588bc44d53730d574fe74d"
     }
   }
 ]
