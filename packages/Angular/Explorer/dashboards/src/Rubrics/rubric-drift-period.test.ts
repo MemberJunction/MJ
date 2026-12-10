@@ -8,7 +8,7 @@ import { DriftPeriodRows } from './rubric-drift-series';
 describe('drift period means', () => {
     it('names the agent, rubric, and criterion and alerts on the drop', () => {
         const directory = dirname(fileURLToPath(import.meta.url));
-        const sql = readFileSync(join(directory, '../../../../../../../metadata/queries/SQL/rubric-drift-period-means.sql'), 'utf8');
+        const sql = readFileSync(join(directory, '../../../../../../metadata/queries/SQL/rubric-drift-period-means.sql'), 'utf8');
         expect(sql).toContain("evaluation.[Status] = 'Submitted'");
         expect(sql).toContain("evaluation.[EvaluatorType] <> 'Self'");
         expect(sql).toContain('GROUP BY agent.[Name], rubric.[Name], criterion.[Key]');

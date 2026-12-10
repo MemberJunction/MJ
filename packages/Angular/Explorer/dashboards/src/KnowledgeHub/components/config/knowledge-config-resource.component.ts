@@ -608,7 +608,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
 
     /** Fetch the raw SearchExecutionLog rows. Returns null on RunView failure (already logged). */
     private async fetchSearchExecutionRows(): Promise<AnalyticsRow[] | null> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
         const result = await rv.RunView<AnalyticsRow>({
             EntityName: 'MJ: Search Execution Logs',
             Fields: ['ID', 'SearchScopeID', 'Status', 'ResultCount', 'TotalDurationMs', 'RerankerName', 'RerankerCostCents', 'FailureReason'],
@@ -780,7 +780,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         users: Array<{ ID: string; Name: string; Email: string }>;
         roles: Array<{ ID: string; Name: string }>;
     } | null> {
-        const rv = new RunView();
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
         const result = await rv.RunViews([
             { EntityName: 'MJ: Search Scope Permissions', Fields: ['ID', 'SearchScopeID', 'UserID', 'RoleID', 'PermissionLevel'], OrderBy: '__mj_CreatedAt DESC', MaxRows: 5000, ResultType: 'simple', BypassCache: true },
             { EntityName: 'MJ: Search Scopes', Fields: ['ID', 'Name'], ResultType: 'simple', BypassCache: true },
@@ -841,7 +841,7 @@ export class KnowledgeConfigResourceComponent extends BaseResourceComponent impl
         this.IsLoadingScopes = true;
         this.cdr.detectChanges();
         try {
-            const rv = new RunView();
+            const rv = RunView.FromMetadataProvider(this.ProviderToUse);
             const result = await rv.RunView<MJSearchScopeEntity>({
                 EntityName: 'MJ: Search Scopes',
                 OrderBy: 'IsGlobal DESC, IsDefault DESC, Name ASC',

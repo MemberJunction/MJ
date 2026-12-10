@@ -70,7 +70,7 @@ export class PermissionsAuditLogResourceComponent extends BaseResourceComponent 
         if (prefs.UserFilter) this.UserFilter = prefs.UserFilter;
         this.applyQueryParams(this.GetQueryParams());
         try {
-            this.Users = await LoadPermissionsUsers();
+            this.Users = await LoadPermissionsUsers(this.ProviderToUse);
         } catch (e) {
             this.ErrorMessage = `Error loading users: ${e instanceof Error ? e.message : String(e)}`;
         }

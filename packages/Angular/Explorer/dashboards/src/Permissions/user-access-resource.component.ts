@@ -259,7 +259,7 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
         this.IsLoadingUsers = true;
         this.ErrorMessage = null;
         try {
-            this.Users = await LoadPermissionsUsers();
+            this.Users = await LoadPermissionsUsers(this.ProviderToUse);
             const md = this.ProviderToUse;
             const requestedId = this.SelectedUserId;
             const matchedRequested = requestedId ? this.Users.find((u) => UUIDsEqual(u.ID, requestedId)) : undefined;
@@ -296,7 +296,7 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
         this.cdr.detectChanges();
 
         try {
-            const user = await ResolvePermissionsUser(this.SelectedUserId!, this.Users);
+            const user = await ResolvePermissionsUser(this.SelectedUserId!, this.Users, this.ProviderToUse);
             if (!user) {
                 this.ErrorMessage = 'Could not load roles for the selected user.';
                 this.DomainGroups = [];
