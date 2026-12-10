@@ -1,4 +1,4 @@
-import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, RunView, UserInfo, ValidationResult } from '@memberjunction/core';
 import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { DashboardEngine } from '../../engines/dashboards';
@@ -8,11 +8,13 @@ import {
     AssertCallerMayDeleteShare,
     AssertCallerMaySaveShare,
     BuildActionsSummary,
+    CheckAuthorizedShareValues,
     CheckShareManagePermission,
     DispatchShareNotificationAfterSave,
     FailShareSave,
     GetStoredShareFieldString,
     HasImmutableShareFieldChanged,
+    RecordAuthorizedShareValues,
     ShareRights,
     UnionShareRights,
 } from './BaseShareEntityExtended';
@@ -33,12 +35,29 @@ import {
  */
 @RegisterClass(BaseEntity, 'MJ: Dashboard Permissions')
 export class MJDashboardPermissionEntityExtended extends MJDashboardPermissionEntity {
+    /** Re-check share fields after transaction-variable substitution (see CheckAuthorizedShareValues). */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        CheckAuthorizedShareValues(this, result);
+        return result;
+    }
+
     override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Update || type === EntityPermissionType.Delete) {
             const user = this.ActiveUser;
             const storedGrantorId = GetStoredShareFieldString(this, 'SharedByUserID');
             if (user && CheckShareManagePermission(user, storedGrantorId, (userId) => this.isDashboardOwner(userId))) {
                 return true;
+            }
+            if (type === EntityPermissionType.Delete && user) {
+                const storedTargetUserId = GetStoredShareFieldString(this, 'UserID');
+                if (storedTargetUserId && IsValidUUID(storedTargetUserId) && UUIDsEqual(storedTargetUserId, user.ID)) {
+                    return true;
+                }
             }
         }
         return super.CheckPermissions(type, throwError);
@@ -55,6 +74,7 @@ export class MJDashboardPermissionEntityExtended extends MJDashboardPermissionEn
                 : 'Only the dashboard owner or someone with Share permission on this dashboard can update this share without escalating privileges.'
         );
         if (!allowed) return false;
+        RecordAuthorizedShareValues(this, ['DashboardID', 'UserID', 'SharedByUserID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare']);
 
         const saved = await super.Save(options);
         if (saved) {

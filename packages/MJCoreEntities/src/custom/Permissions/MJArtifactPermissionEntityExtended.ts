@@ -1,4 +1,4 @@
-import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityDeleteOptions, EntityPermissionType, EntitySaveOptions, RunView, UserInfo, ValidationResult } from '@memberjunction/core';
 import { EscapeSQLString, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { MJArtifactPermissionEntity } from '../../generated/entity_subclasses';
@@ -7,11 +7,13 @@ import {
     AssertCallerMayDeleteShare,
     AssertCallerMaySaveShare,
     BuildActionsSummary,
+    CheckAuthorizedShareValues,
     CheckShareManagePermission,
     DispatchShareNotificationAfterSave,
     FailShareSave,
     GetStoredShareFieldString,
     HasImmutableShareFieldChanged,
+    RecordAuthorizedShareValues,
     ShareRights,
     UnionShareRights,
 } from './BaseShareEntityExtended';
@@ -22,6 +24,17 @@ import {
  */
 @RegisterClass(BaseEntity, 'MJ: Artifact Permissions')
 export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEntity {
+    /** Re-check share fields after transaction-variable substitution (see CheckAuthorizedShareValues). */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        CheckAuthorizedShareValues(this, result);
+        return result;
+    }
+
     override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Update || type === EntityPermissionType.Delete) {
             const user = this.ActiveUser;
@@ -48,6 +61,7 @@ export class MJArtifactPermissionEntityExtended extends MJArtifactPermissionEnti
                 : 'Only the artifact owner or someone with Share permission on this artifact can update this share without escalating privileges.'
         );
         if (!allowed) return false;
+        RecordAuthorizedShareValues(this, ['ArtifactID', 'UserID', 'SharedByUserID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare']);
 
         const saved = await super.Save(options);
         if (saved) {

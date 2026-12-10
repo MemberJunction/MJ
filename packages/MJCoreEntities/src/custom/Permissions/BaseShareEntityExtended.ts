@@ -1,4 +1,4 @@
-import { BaseEntity, BaseEntityResult, EntityPermissionType, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntityPermissionType, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, LogError, UserInfo, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { GetGlobalObjectStore, UUIDsEqual } from '@memberjunction/global';
 
 import { CreateShareNotification, ShareNotificationInput } from './shareNotification';
@@ -371,6 +371,45 @@ function failSave(
         entity.ResultHistory.push(new BaseEntityResult(false, reason, action));
     }
     return false;
+}
+
+/** Share fields whose values Save() authorized, per entity object (server side only). */
+const authorizedShareValues = new WeakMap<BaseEntity, Map<string, string>>();
+
+function shareFieldText(entity: BaseEntity, fieldName: string): string {
+    const raw = entity.GetFieldByName(fieldName)?.Value;
+    return raw === null || raw === undefined ? '' : String(raw).trim().toLowerCase();
+}
+
+/**
+ * Records the share field values that Save() just authorized. Call only after the
+ * authorization gate passed on the server.
+ */
+export function RecordAuthorizedShareValues(entity: BaseEntity, fieldNames: string[]): void {
+    const snapshot = new Map<string, string>();
+    for (const name of fieldNames) snapshot.set(name, shareFieldText(entity, name));
+    authorizedShareValues.set(entity, snapshot);
+}
+
+/**
+ * For share entities that opt into `EnforceSyncValidateOnTransactionVariable`: inside a
+ * transaction group, refuses the save if any authorized field changed after Save()
+ * authorized it (a transaction variable substituted it). Adds the error to `result`.
+ */
+export function CheckAuthorizedShareValues(entity: BaseEntity, result: ValidationResult): void {
+    if (!entity.TransactionGroup) return;
+    const snapshot = authorizedShareValues.get(entity);
+    if (!snapshot) return;
+    for (const [name, authorized] of snapshot) {
+        if (shareFieldText(entity, name) === authorized) continue;
+        result.Success = false;
+        result.Errors.push(new ValidationErrorInfo(
+            name,
+            `${name} cannot be set from a transaction variable on a share row.`,
+            entity.GetFieldByName(name)?.Value,
+            ValidationErrorType.Failure
+        ));
+    }
 }
 
 /** Re-export for ergonomic `import { EntityPermissionType } from '...'` in subclasses. */
