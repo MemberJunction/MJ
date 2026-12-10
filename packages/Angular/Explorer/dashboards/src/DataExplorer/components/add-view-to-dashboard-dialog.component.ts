@@ -46,6 +46,10 @@ import {
   templateUrl: './add-view-to-dashboard-dialog.component.html',
   styleUrls: ['./add-view-to-dashboard-dialog.component.css'],
 })
+/**
+ * Modal picker allowing a user to add the active saved `MJ: User Views` record
+ * as a `'View'` part on any accessible dashboard (`AddPartToBaseLayout` / `AddCardGridUserPart`).
+ */
 export class AddViewToDashboardDialogComponent extends BaseAngularComponent implements OnChanges {
   private readonly cdr = inject(ChangeDetectorRef);
 
