@@ -37,14 +37,14 @@ import { OpenHtmlInSandboxedWindow } from '../../utils/html-sandbox.util';
       <div class="display-content">
         @if (displayHtml && htmlBlobUrl) {
           <!-- Sandboxed iframe for rich HTML using blob URL.
-               SECURITY: never add allow-same-origin here — a blob: URL inherits the app origin,
+               SECURITY: never add allow-same-origin, allow-popups or allow-popups-to-escape-sandbox here — a blob: URL inherits the app origin,
                so allow-same-origin + allow-scripts on LLM-produced HTML is in-origin XSS
                (script in the artifact could read the app's storage/cookies and DOM).
                Same pattern as whiteboard-srcdoc.pipe.ts. -->
           <iframe
             #htmlFrame
             [src]="htmlBlobUrl"
-            sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox allow-modals"
+            sandbox="allow-scripts"
             class="html-iframe"
             (load)="onIframeLoad()">
           </iframe>
