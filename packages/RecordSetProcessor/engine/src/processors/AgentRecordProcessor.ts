@@ -22,7 +22,7 @@ export class AgentRecordProcessor implements IRecordProcessor {
      * @param agentID - ID of the Agent to run (must be top-level + `ExposeAsAction`).
      * @param inputMapping - Optional mapping config resolved against `{ record, recordId, entityId }`
      *   to build the agent's `data`. When omitted, the whole record is passed as `data`.
-     * @param defaultData - Optional process-level default keys (for example `PrimaryScopeEntityID` and
+     * @param defaultData - Optional process-level default keys (for example `PrimaryScopeEntityName` and
      *   `PrimaryScopeRecordID`) merged underneath mapped/default per-record `data`. Explicit keys from
      *   `inputMapping` override `defaultData`.
      */

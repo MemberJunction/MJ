@@ -31,12 +31,10 @@ import { FieldRulesProcessor } from './processors/FieldRulesProcessor';
 import { WriteBackProcessor } from './processors/WriteBackProcessor';
 import { OutputMappingConfig, RunProvenance } from './writeBack';
 
-/** Rate-limit settings parsed from `MJ: Record Processes.Configuration.rateLimit`. */
+/** Rate-limit settings parsed from `MJ: Record Processes.Configuration.runtime.rateLimit`. */
 export interface RecordProcessRateLimitConfig {
     /** Maximum batches/requests per minute forwarded to `RecordSetProcessor.RateLimit.RequestsPerMinute`. */
-    requestsPerMinute?: number;
-    /** Maximum tokens per minute forwarded to `RecordSetProcessor.RateLimit.TokensPerMinute`. */
-    tokensPerMinute?: number;
+    requestsPerMinute: number;
 }
 
 /**
@@ -84,7 +82,7 @@ export interface RecordProcessSpendCeilingConfig {
 
 /**
  * Optional process-level default primary scope parsed from `MJ: Record Processes.Configuration.runtime.scope`.
- * For `WorkType = 'Agent'`, stamps `PrimaryScopeEntityID` and `PrimaryScopeRecordID` onto the agent's
+ * For `WorkType = 'Agent'`, stamps `PrimaryScopeEntityName` and `PrimaryScopeRecordID` onto the agent's
  * input `data` (via `TrustReservedRunData: true`) unless overridden by `InputMapping`.
  */
 export interface RecordProcessScopeConfig {
@@ -107,7 +105,7 @@ export interface RecordProcessRuntimeConfig {
 
 /** Resolved, validated runtime execution controls derived from {@link RecordProcessRuntimeConfig}. */
 interface ResolvedRuntimeConfig {
-    RateLimit?: { RequestsPerMinute?: number; TokensPerMinute?: number };
+    RateLimit?: { RequestsPerMinute: number };
     SpendCeiling?: {
         MaxUsdPerDay: number;
         Window: 'utc-day';
@@ -300,40 +298,36 @@ export class RecordProcessExecutor {
     private parseRateLimitConfig(
         rp: MJRecordProcessEntity,
         raw: unknown,
-    ): { RequestsPerMinute?: number; TokensPerMinute?: number } {
+    ): { RequestsPerMinute: number } {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-            throw new Error(`Record Process '${rp.Name}': Configuration.rateLimit must be an object`);
+            throw new Error(`Record Process '${rp.Name}': Configuration.runtime.rateLimit must be an object`);
         }
         const rl = raw as Record<string, unknown>;
-        const result: { RequestsPerMinute?: number; TokensPerMinute?: number } = {};
-        if (rl.requestsPerMinute !== undefined) {
-            if (typeof rl.requestsPerMinute !== 'number' || !Number.isFinite(rl.requestsPerMinute) || rl.requestsPerMinute <= 0) {
-                throw new Error(`Record Process '${rp.Name}': Configuration.rateLimit.requestsPerMinute must be a positive number`);
-            }
-            result.RequestsPerMinute = rl.requestsPerMinute;
-        }
         if (rl.tokensPerMinute !== undefined) {
-            if (typeof rl.tokensPerMinute !== 'number' || !Number.isFinite(rl.tokensPerMinute) || rl.tokensPerMinute <= 0) {
-                throw new Error(`Record Process '${rp.Name}': Configuration.rateLimit.tokensPerMinute must be a positive number`);
-            }
-            result.TokensPerMinute = rl.tokensPerMinute;
+            throw new Error(
+                `Record Process '${rp.Name}': Configuration.runtime.rateLimit.tokensPerMinute is not supported because RecordSetProcessor does not report token usage to the rate limiter`,
+            );
         }
-        if (result.RequestsPerMinute === undefined && result.TokensPerMinute === undefined) {
-            throw new Error(`Record Process '${rp.Name}': Configuration.rateLimit must specify requestsPerMinute or tokensPerMinute`);
+        if (typeof rl.requestsPerMinute !== 'number' || !Number.isFinite(rl.requestsPerMinute) || rl.requestsPerMinute <= 0) {
+            throw new Error(`Record Process '${rp.Name}': Configuration.runtime.rateLimit.requestsPerMinute must be a positive number`);
         }
-        return result;
+        return { RequestsPerMinute: rl.requestsPerMinute };
     }
 
-    private resolveScopeEntityId(
+    private resolveScopeEntity(
         rp: MJRecordProcessEntity,
         provider: IMetadataProvider,
         fieldPath: string,
         entityId: unknown,
         entityName: unknown,
-    ): string {
+    ): { ID: string; Name: string } {
         const trimmedId = typeof entityId === 'string' ? entityId.trim() : '';
         if (trimmedId) {
-            return trimmedId;
+            const entity = provider.EntityByID(trimmedId);
+            if (!entity) {
+                throw new Error(`Record Process '${rp.Name}': ${fieldPath} entity ID '${trimmedId}' not found in metadata`);
+            }
+            return { ID: entity.ID, Name: entity.Name };
         }
         const trimmedName = typeof entityName === 'string' ? entityName.trim() : '';
         if (trimmedName) {
@@ -341,7 +335,7 @@ export class RecordProcessExecutor {
             if (!entity) {
                 throw new Error(`Record Process '${rp.Name}': ${fieldPath} entity '${trimmedName}' not found in metadata`);
             }
-            return entity.ID;
+            return { ID: entity.ID, Name: entity.Name };
         }
         throw new Error(`Record Process '${rp.Name}': ${fieldPath} requires entityId or entityName`);
     }
@@ -352,16 +346,16 @@ export class RecordProcessExecutor {
         raw: unknown,
     ): Record<string, unknown> {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-            throw new Error(`Record Process '${rp.Name}': Configuration.scope must be an object`);
+            throw new Error(`Record Process '${rp.Name}': Configuration.runtime.scope must be an object`);
         }
         const sc = raw as Record<string, unknown>;
-        const entityId = this.resolveScopeEntityId(rp, provider, 'Configuration.scope', sc.entityId, sc.entityName);
+        const entity = this.resolveScopeEntity(rp, provider, 'Configuration.runtime.scope', sc.entityId, sc.entityName);
         const recordId = typeof sc.recordId === 'string' ? sc.recordId.trim() : '';
         if (!recordId) {
-            throw new Error(`Record Process '${rp.Name}': Configuration.scope requires a non-empty recordId`);
+            throw new Error(`Record Process '${rp.Name}': Configuration.runtime.scope requires a non-empty recordId`);
         }
         return {
-            PrimaryScopeEntityID: entityId,
+            PrimaryScopeEntityName: entity.Name,
             PrimaryScopeRecordID: recordId,
         };
     }
@@ -372,36 +366,36 @@ export class RecordProcessExecutor {
         raw: unknown,
     ): NonNullable<ResolvedRuntimeConfig['SpendCeiling']> {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-            throw new Error(`Record Process '${rp.Name}': Configuration.spendCeiling must be an object`);
+            throw new Error(`Record Process '${rp.Name}': Configuration.runtime.spendCeiling must be an object`);
         }
         const sc = raw as Record<string, unknown>;
         if (typeof sc.maxUsdPerDay !== 'number' || !Number.isFinite(sc.maxUsdPerDay) || sc.maxUsdPerDay <= 0) {
-            throw new Error(`Record Process '${rp.Name}': Configuration.spendCeiling.maxUsdPerDay must be a finite number > 0`);
+            throw new Error(`Record Process '${rp.Name}': Configuration.runtime.spendCeiling.maxUsdPerDay must be a finite number > 0`);
         }
         if (sc.window !== 'utc-day') {
-            throw new Error(`Record Process '${rp.Name}': Configuration.spendCeiling.window must be 'utc-day'`);
+            throw new Error(`Record Process '${rp.Name}': Configuration.runtime.spendCeiling.window must be 'utc-day'`);
         }
         if (!sc.scope || typeof sc.scope !== 'object' || Array.isArray(sc.scope)) {
-            throw new Error(`Record Process '${rp.Name}': Configuration.spendCeiling.scope is required and must be an object`);
+            throw new Error(`Record Process '${rp.Name}': Configuration.runtime.spendCeiling.scope is required and must be an object`);
         }
         const scope = sc.scope as Record<string, unknown>;
         if (scope.kind === 'primary-scope') {
-            const entityId = this.resolveScopeEntityId(rp, provider, 'Configuration.spendCeiling.scope', scope.entityId, scope.entityName);
+            const entity = this.resolveScopeEntity(rp, provider, 'Configuration.runtime.spendCeiling.scope', scope.entityId, scope.entityName);
             const recordId = typeof scope.recordId === 'string' ? scope.recordId.trim() : '';
             if (!recordId) {
-                throw new Error(`Record Process '${rp.Name}': Configuration.spendCeiling.scope (primary-scope) requires a non-empty recordId`);
+                throw new Error(`Record Process '${rp.Name}': Configuration.runtime.spendCeiling.scope (primary-scope) requires a non-empty recordId`);
             }
             return {
                 MaxUsdPerDay: sc.maxUsdPerDay,
                 Window: 'utc-day',
-                Scope: { Kind: 'primary-scope', EntityID: entityId, RecordID: recordId },
+                Scope: { Kind: 'primary-scope', EntityID: entity.ID, RecordID: recordId },
             };
         }
         if (scope.kind === 'agent') {
             const explicitAgentId = typeof scope.agentId === 'string' ? scope.agentId.trim() : '';
             const resolvedAgentId = explicitAgentId || rp.AgentID?.trim() || '';
             if (!resolvedAgentId) {
-                throw new Error(`Record Process '${rp.Name}': Configuration.spendCeiling.scope (agent) requires agentId or RecordProcess.AgentID`);
+                throw new Error(`Record Process '${rp.Name}': Configuration.runtime.spendCeiling.scope (agent) requires agentId or RecordProcess.AgentID`);
             }
             return {
                 MaxUsdPerDay: sc.maxUsdPerDay,
@@ -409,14 +403,16 @@ export class RecordProcessExecutor {
                 Scope: { Kind: 'agent', AgentID: resolvedAgentId },
             };
         }
-        throw new Error(`Record Process '${rp.Name}': Configuration.spendCeiling.scope.kind must be 'primary-scope' or 'agent'`);
+        throw new Error(`Record Process '${rp.Name}': Configuration.runtime.spendCeiling.scope.kind must be 'primary-scope' or 'agent'`);
     }
 
     /**
      * Builds the fail-closed spend-ceiling gate invoked before and after each batch.
      *
-     * Queries `MJ: AI Agent Runs` under System user authority (never the caller's RLS scope) so runs
-     * owned by other users in the same spend scope cannot be hidden and cause the ceiling to fail open.
+     * Sums `TotalCostRollup` directly in the database via `RunViewParams.Aggregates` (`ResultType: 'count_only'`)
+     * under System user authority (never the caller's RLS scope) so:
+     * - entity `UserViewMaxRows` caps (e.g., 1,000 rows) can never truncate the spend sum at volume, and
+     * - runs owned by other users in the same spend scope cannot be hidden and cause the ceiling to fail open.
      * Always catches its own errors and returns `{ Continue: false, Reason }` so neither `OnBeforeBatch`
      * nor `OnAfterBatch` can continue past a failed check.
      */
@@ -448,13 +444,12 @@ export class RecordProcessExecutor {
                         : `AgentID = '${EscapeSQLString(ceiling.Scope.AgentID)}'`;
 
                 const rv = RunView.FromMetadataProvider(provider);
-                const res = await rv.RunView<{ TotalCostRollup?: number | null }>(
+                const res = await rv.RunView(
                     {
                         EntityName: 'MJ: AI Agent Runs',
                         ExtraFilter: `ParentRunID IS NULL AND StartedAt >= '${EscapeSQLString(utcDayStartIso)}' AND ${scopeClause}`,
-                        Fields: ['TotalCostRollup'],
-                        SkipTotalRowCount: true,
-                        ResultType: 'simple',
+                        Aggregates: [{ expression: 'SUM(TotalCostRollup)', alias: 'TotalUsd' }],
+                        ResultType: 'count_only',
                     },
                     systemUser,
                 );
@@ -465,12 +460,23 @@ export class RecordProcessExecutor {
                     return { Continue: false, Reason: reason };
                 }
 
-                let totalUsd = 0;
-                for (const row of res.Results ?? []) {
-                    const cost = Number(row.TotalCostRollup ?? 0);
-                    if (Number.isFinite(cost) && cost > 0) {
-                        totalUsd += cost;
-                    }
+                const agg = res.AggregateResults?.[0];
+                if (!agg) {
+                    const reason = 'Spend ceiling check failed: database did not return SUM(TotalCostRollup) aggregate result';
+                    LogError(`RecordProcessExecutor: ${reason}`);
+                    return { Continue: false, Reason: reason };
+                }
+                if (agg.error) {
+                    const reason = `Spend ceiling check failed: ${agg.error}`;
+                    LogError(`RecordProcessExecutor: ${reason}`);
+                    return { Continue: false, Reason: reason };
+                }
+
+                const totalUsd = agg.value == null ? 0 : Number(agg.value);
+                if (!Number.isFinite(totalUsd)) {
+                    const reason = `Spend ceiling check failed: non-numeric spend aggregate '${String(agg.value)}'`;
+                    LogError(`RecordProcessExecutor: ${reason}`);
+                    return { Continue: false, Reason: reason };
                 }
 
                 if (totalUsd >= ceiling.MaxUsdPerDay) {

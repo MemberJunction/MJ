@@ -8,6 +8,10 @@ import {
     type RunViewResult,
 } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AgentRunner } from '@memberjunction/ai-agents';
+import { AgentRunScopeAndAudienceHelper } from '@memberjunction/ai-agents/dist/helpers/actions/AgentRunScopeAndAudienceHelper.js';
+import type { MJAIAgentEntityExtended, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import type { MJRecordProcessEntity } from '@memberjunction/core-entities';
 import {
     ArraySource,
@@ -106,16 +110,35 @@ const TARGET_ENTITY_ID = '44444444-4444-4444-8444-444444444444';
 const AGENT_ID = '55555555-5555-4555-8555-555555555555';
 
 function makeFakeProvider(
-    runViewHandler: (params: RunViewParams, contextUser?: UserInfo) => Promise<RunViewResult<{ TotalCostRollup?: number | null }>>,
+    runViewHandler: (params: RunViewParams, contextUser?: UserInfo) => Promise<RunViewResult<Record<string, unknown>>>,
 ): IMetadataProvider {
     const provider = {
         EntityByName: (name: string) => (name === 'Workspaces' ? { ID: SCOPE_ENTITY_ID, Name: 'Workspaces' } : undefined),
-        EntityByID: (id: string) =>
-            id === TARGET_ENTITY_ID ? { ID: TARGET_ENTITY_ID, Name: 'Accounts' } : undefined,
+        EntityByID: (id: string) => {
+            if (id === TARGET_ENTITY_ID) return { ID: TARGET_ENTITY_ID, Name: 'Accounts' };
+            if (id === SCOPE_ENTITY_ID) return { ID: SCOPE_ENTITY_ID, Name: 'Workspaces' };
+            return undefined;
+        },
         RunView: runViewHandler,
         RunViews: vi.fn(),
     };
     return provider as unknown as IMetadataProvider;
+}
+
+function makeSpendAggregateResult(
+    value: number | string | null,
+    error?: string,
+): RunViewResult<Record<string, unknown>> {
+    return {
+        Success: true,
+        Results: [],
+        UserViewObject: undefined,
+        RowCount: 0,
+        TotalRowCount: 0,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+        AggregateResults: [{ expression: 'SUM(TotalCostRollup)', alias: 'TotalUsd', value, error }],
+    };
 }
 
 function makeRecordProcess(overrides: Partial<MJRecordProcessEntity> = {}): MJRecordProcessEntity {
@@ -215,7 +238,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         vi.useRealTimers();
     });
 
-    it('pauses before batch 1 when UTC-day spend already meets ceiling and queries with ParentRunID IS NULL under System user (seeing other users runs)', async () => {
+    it('pauses before batch 1 when UTC-day spend already meets ceiling using uncapped DB-side SUM aggregate under System user', async () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-12-09T18:30:00.000Z'));
         restoreWellKnown = registerSystemUserSource(SYSTEM_USER);
@@ -225,20 +248,13 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
 
         const observedCalls: Array<{ params: RunViewParams; user?: UserInfo }> = [];
         // Simulates runs created by a different user that are only visible when queried as SYSTEM_USER.
+        // Also returns string numeric value (PostgreSQL NUMERIC SUM shape) to prove cross-dialect parsing.
         const provider = makeFakeProvider(async (params, user) => {
             observedCalls.push({ params, user });
             if (user?.ID !== SYSTEM_USER.ID) {
-                return { Success: true, Results: [], UserViewObject: undefined, RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: '' };
+                return makeSpendAggregateResult(null);
             }
-            return {
-                Success: true,
-                Results: [{ TotalCostRollup: 6.25 }, { TotalCostRollup: 4.0 }],
-                UserViewObject: undefined,
-                RowCount: 2,
-                TotalRowCount: 2,
-                ExecutionTime: 1,
-                ErrorMessage: '',
-            };
+            return makeSpendAggregateResult('10.25');
         });
 
         const rp = makeRecordProcess({
@@ -267,10 +283,73 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         expect(observedCalls).toHaveLength(1);
         expect(observedCalls[0].user?.ID).toBe(SYSTEM_USER.ID);
         expect(observedCalls[0].params.EntityName).toBe('MJ: AI Agent Runs');
+        expect(observedCalls[0].params.ResultType).toBe('count_only');
+        expect(observedCalls[0].params.Aggregates).toEqual([
+            { expression: 'SUM(TotalCostRollup)', alias: 'TotalUsd' },
+        ]);
         expect(observedCalls[0].params.ExtraFilter).toContain('ParentRunID IS NULL');
         expect(observedCalls[0].params.ExtraFilter).toContain("StartedAt >= '2026-12-09T00:00:00.000Z'");
         expect(observedCalls[0].params.ExtraFilter).toContain(`PrimaryScopeEntityID = '${SCOPE_ENTITY_ID}'`);
         expect(observedCalls[0].params.ExtraFilter).toContain(`PrimaryScopeRecordID = '${SCOPE_RECORD_ID}'`);
+    });
+
+    it('enforces exact >= boundary ($10.00 pauses, $9.99 and null=$0.00 continue) and filters agent scope by AgentID', async () => {
+        restoreWellKnown = registerSystemUserSource(SYSTEM_USER);
+        const processor = new CountingProcessor();
+        RecordProcessorRegistry.Instance.Register('CustomSpendTest', () => processor);
+
+        const observedFilters: string[] = [];
+        let currentSum: number | null = 9.99;
+        const provider = makeFakeProvider(async (params) => {
+            observedFilters.push(params.ExtraFilter ?? '');
+            return makeSpendAggregateResult(currentSum);
+        });
+
+        const rp = makeRecordProcess({
+            Configuration: JSON.stringify({
+                runtime: {
+                    spendCeiling: {
+                        maxUsdPerDay: 10,
+                        window: 'utc-day',
+                        scope: { kind: 'agent' },
+                    },
+                },
+            }),
+        });
+
+        // 1. $9.99 < $10.00 -> allowed
+        const underRes = await new RecordProcessExecutor().Run(rp, {
+            ContextUser: CALLER_USER,
+            Provider: provider,
+            Tracker: new NoOpTracker(),
+            Scope: { Kind: 'records', RecordIDs: ['r1'] },
+        });
+        expect(underRes.Status).toBe('Completed');
+        expect(underRes.Processed).toBe(1);
+        expect(observedFilters[0]).toContain(`AgentID = '${AGENT_ID}'`);
+
+        // 2. NULL (0 rows today) -> $0.00 -> allowed
+        currentSum = null;
+        const nullRes = await new RecordProcessExecutor().Run(rp, {
+            ContextUser: CALLER_USER,
+            Provider: provider,
+            Tracker: new NoOpTracker(),
+            Scope: { Kind: 'records', RecordIDs: ['r2'] },
+        });
+        expect(nullRes.Status).toBe('Completed');
+        expect(nullRes.Processed).toBe(1);
+
+        // 3. Exact equality $10.00 === $10.00 -> paused before batch 1
+        currentSum = 10.0;
+        const exactRes = await new RecordProcessExecutor().Run(rp, {
+            ContextUser: CALLER_USER,
+            Provider: provider,
+            Tracker: new NoOpTracker(),
+            Scope: { Kind: 'records', RecordIDs: ['r3'] },
+        });
+        expect(exactRes.Status).toBe('Paused');
+        expect(exactRes.Processed).toBe(0);
+        expect(exactRes.ErrorMessage).toContain('Daily spend ceiling reached ($10.00 / $10.00 UTC day)');
     });
 
     it('pauses mid-run via OnAfterBatch once batch 1 crosses the daily spend ceiling (batch 2 never runs)', async () => {
@@ -282,15 +361,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         });
         RecordProcessorRegistry.Instance.Register('CustomSpendTest', () => processor);
 
-        const provider = makeFakeProvider(async () => ({
-            Success: true,
-            Results: [{ TotalCostRollup: spendSoFar }],
-            UserViewObject: undefined,
-            RowCount: 1,
-            TotalRowCount: 1,
-            ExecutionTime: 1,
-            ErrorMessage: '',
-        }));
+        const provider = makeFakeProvider(async () => makeSpendAggregateResult(spendSoFar));
 
         const rp = makeRecordProcess({
             BatchSize: 2,
@@ -323,15 +394,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         const processor = new CountingProcessor();
         RecordProcessorRegistry.Instance.Register('CustomSpendTest', () => processor);
 
-        const provider = makeFakeProvider(async () => ({
-            Success: true,
-            Results: [{ TotalCostRollup: 15.0 }],
-            UserViewObject: undefined,
-            RowCount: 1,
-            TotalRowCount: 1,
-            ExecutionTime: 1,
-            ErrorMessage: '',
-        }));
+        const provider = makeFakeProvider(async () => makeSpendAggregateResult(15.0));
 
         const rp = makeRecordProcess({
             Configuration: JSON.stringify({
@@ -358,7 +421,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         expect(processor.ProcessedIDs).toEqual([]);
     });
 
-    it('fails closed when RunView returns Success: false, when RunView throws, or when System user is unavailable', async () => {
+    it('fails closed when RunView fails, throws, omits AggregateResults, returns an aggregate error, or System user is unavailable', async () => {
         const processor = new CountingProcessor();
         RecordProcessorRegistry.Instance.Register('CustomSpendTest', () => processor);
 
@@ -376,15 +439,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
 
         // 1. System user unavailable
         restoreWellKnown = registerSystemUserSource(null);
-        const providerOk = makeFakeProvider(async () => ({
-            Success: true,
-            Results: [],
-            UserViewObject: undefined,
-            RowCount: 0,
-            TotalRowCount: 0,
-            ExecutionTime: 1,
-            ErrorMessage: '',
-        }));
+        const providerOk = makeFakeProvider(async () => makeSpendAggregateResult(0));
         const noSystemRes = await new RecordProcessExecutor().Run(rp, {
             ContextUser: CALLER_USER,
             Provider: providerOk,
@@ -417,20 +472,44 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         expect(failedRes.Processed).toBe(0);
         expect(failedRes.ErrorMessage).toContain('SQL timeout');
 
-        // 3. RunView throws an exception (both pre-batch and mid-run)
+        // 3. AggregateResults omitted
+        const providerNoAgg = makeFakeProvider(async () => ({
+            Success: true,
+            Results: [],
+            UserViewObject: undefined,
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        }));
+        const noAggRes = await new RecordProcessExecutor().Run(rp, {
+            ContextUser: CALLER_USER,
+            Provider: providerNoAgg,
+            Tracker: new NoOpTracker(),
+            Scope: { Kind: 'records', RecordIDs: ['r1'] },
+        });
+        expect(noAggRes.Status).toBe('Paused');
+        expect(noAggRes.Processed).toBe(0);
+        expect(noAggRes.ErrorMessage).toContain('aggregate result');
+
+        // 4. Aggregate returns error
+        const providerAggErr = makeFakeProvider(async () => makeSpendAggregateResult(null, 'Aggregate blocked'));
+        const aggErrRes = await new RecordProcessExecutor().Run(rp, {
+            ContextUser: CALLER_USER,
+            Provider: providerAggErr,
+            Tracker: new NoOpTracker(),
+            Scope: { Kind: 'records', RecordIDs: ['r1'] },
+        });
+        expect(aggErrRes.Status).toBe('Paused');
+        expect(aggErrRes.Processed).toBe(0);
+        expect(aggErrRes.ErrorMessage).toContain('Aggregate blocked');
+
+        // 5. RunView throws an exception mid-run
         let callCount = 0;
         const providerThrowsMidRun = makeFakeProvider(async () => {
             callCount++;
             if (callCount === 1) {
-                return {
-                    Success: true,
-                    Results: [{ TotalCostRollup: 1.0 }],
-                    UserViewObject: undefined,
-                    RowCount: 1,
-                    TotalRowCount: 1,
-                    ExecutionTime: 1,
-                    ErrorMessage: '',
-                };
+                return makeSpendAggregateResult(1.0);
             }
             throw new Error('transient connection reset');
         });
@@ -445,16 +524,8 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         expect(thrownRes.ErrorMessage).toContain('transient connection reset');
     });
 
-    it('rejects malformed Configuration.runtime JSON and invalid spendCeiling/rateLimit/scope configs fail-closed', async () => {
-        const provider = makeFakeProvider(async () => ({
-            Success: true,
-            Results: [],
-            UserViewObject: undefined,
-            RowCount: 0,
-            TotalRowCount: 0,
-            ExecutionTime: 1,
-            ErrorMessage: '',
-        }));
+    it('rejects malformed Configuration.runtime JSON, unsupported tokensPerMinute, and invalid spendCeiling/rateLimit/scope configs fail-closed', async () => {
+        const provider = makeFakeProvider(async () => makeSpendAggregateResult(0));
         const executor = new RecordProcessExecutor();
         const runWithConfig = (cfg: string) =>
             executor.Run(makeRecordProcess({ Configuration: cfg }), {
@@ -479,7 +550,16 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
             runWithConfig(JSON.stringify({ runtime: { rateLimit: { requestsPerMinute: -5 } } })),
         ).rejects.toThrow(/requestsPerMinute/);
         await expect(
+            runWithConfig(JSON.stringify({ runtime: { rateLimit: { tokensPerMinute: 60000 } } })),
+        ).rejects.toThrow(/tokensPerMinute is not supported/i);
+        await expect(
+            runWithConfig(JSON.stringify({ runtime: { rateLimit: { requestsPerMinute: 30, tokensPerMinute: 60000 } } })),
+        ).rejects.toThrow(/tokensPerMinute is not supported/i);
+        await expect(
             runWithConfig(JSON.stringify({ runtime: { scope: { entityName: 'NonExistent', recordId: 'r1' } } })),
+        ).rejects.toThrow(/not found in metadata/);
+        await expect(
+            runWithConfig(JSON.stringify({ runtime: { scope: { entityId: '00000000-0000-0000-0000-000000000000', recordId: 'r1' } } })),
         ).rejects.toThrow(/not found in metadata/);
     });
 
@@ -543,7 +623,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
 
         await new RecordProcessExecutor().Run(
             makeRecordProcess({
-                Configuration: JSON.stringify({ runtime: { rateLimit: { requestsPerMinute: 30, tokensPerMinute: 60000 } } }),
+                Configuration: JSON.stringify({ runtime: { rateLimit: { requestsPerMinute: 30 } } }),
             }),
             {
                 ContextUser: CALLER_USER,
@@ -554,7 +634,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         );
         expect(processSpy).toHaveBeenCalledWith(
             expect.objectContaining({
-                RateLimit: { RequestsPerMinute: 30, TokensPerMinute: 60000 },
+                RateLimit: { RequestsPerMinute: 30 },
                 OnBeforeBatch: undefined,
                 OnAfterBatch: undefined,
             }),
@@ -576,9 +656,9 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
         );
     });
 
-    it('merges Configuration.scope defaults into AgentRecordProcessor data without clobbering explicit InputMapping overrides', () => {
+    it('merges Configuration.runtime.scope defaults into AgentRecordProcessor data without clobbering explicit InputMapping overrides', () => {
         const defaultData = {
-            PrimaryScopeEntityID: SCOPE_ENTITY_ID,
+            PrimaryScopeEntityName: 'Workspaces',
             PrimaryScopeRecordID: SCOPE_RECORD_ID,
         };
         const record: RecordRef = {
@@ -589,7 +669,7 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
 
         const mergedWithoutMapping = AgentRecordProcessor.BuildData(undefined, record, defaultData);
         expect(mergedWithoutMapping).toMatchObject({
-            PrimaryScopeEntityID: SCOPE_ENTITY_ID,
+            PrimaryScopeEntityName: 'Workspaces',
             PrimaryScopeRecordID: SCOPE_RECORD_ID,
             recordId: 'rec-1',
         });
@@ -600,10 +680,58 @@ describe('RecordProcessExecutor runtime configuration (spendCeiling, rateLimit, 
             defaultData,
         );
         expect(mergedWithOverride).toEqual({
-            PrimaryScopeEntityID: SCOPE_ENTITY_ID,
+            PrimaryScopeEntityName: 'Workspaces',
             PrimaryScopeRecordID: 'override-999',
             SubjectName: 'Example Corp',
         });
+    });
+
+    it('carries Configuration.runtime.scope (by entityId or entityName) through AgentRecordProcessor into AgentRunScopeAndAudienceHelper so PrimaryScopeEntityID and PrimaryScopeRecordID land on the agent run', async () => {
+        const fakeAgent = { ID: AGENT_ID, Name: 'Test Scope Agent' } as unknown as MJAIAgentEntityExtended;
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue();
+        vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([fakeAgent]);
+
+        const capturedParams: ExecuteAgentParams[] = [];
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockImplementation(async (params: ExecuteAgentParams) => {
+            capturedParams.push(params);
+            return { success: true, payload: { ok: true }, agentRun: { ID: 'run-scope-1' } } as Awaited<ReturnType<AgentRunner['RunAgent']>>;
+        });
+
+        const provider = makeFakeProvider(async () => makeSpendAggregateResult(0));
+        const helper = new AgentRunScopeAndAudienceHelper();
+
+        for (const scopeCfg of [
+            { entityId: SCOPE_ENTITY_ID, recordId: SCOPE_RECORD_ID },
+            { entityName: 'Workspaces', recordId: SCOPE_RECORD_ID },
+        ]) {
+            capturedParams.length = 0;
+            const rp = makeRecordProcess({
+                WorkType: 'Agent',
+                AgentID: AGENT_ID,
+                Configuration: JSON.stringify({ runtime: { scope: scopeCfg } }),
+            });
+
+            const res = await new RecordProcessExecutor().Run(rp, {
+                ContextUser: CALLER_USER,
+                Provider: provider,
+                Tracker: new NoOpTracker(),
+                Scope: { Kind: 'records', RecordIDs: ['rec-1'] },
+            });
+            expect(res.Status).toBe('Completed');
+            expect(capturedParams).toHaveLength(1);
+            expect(capturedParams[0].TrustReservedRunData).toBe(true);
+
+            // Feed the real ExecuteAgentParams emitted by AgentRecordProcessor into the real agent scope reader + writer
+            const agentRunRow: { PrimaryScopeEntityID?: string; PrimaryScopeRecordID?: string } = {};
+            const ctx = { ProviderToUse: provider, AgentRun: agentRunRow } as unknown as Parameters<AgentRunScopeAndAudienceHelper['ValidatedRunScope']>[0];
+            const validated = helper.ValidatedRunScope(ctx, capturedParams[0]);
+            helper.WriteRunScope(ctx, capturedParams[0], validated);
+
+            expect(validated.PrimaryScopeEntityName).toBe('Workspaces');
+            expect(validated.PrimaryScopeRecordID).toBe(SCOPE_RECORD_ID);
+            expect(agentRunRow.PrimaryScopeEntityID).toBe(SCOPE_ENTITY_ID);
+            expect(agentRunRow.PrimaryScopeRecordID).toBe(SCOPE_RECORD_ID);
+        }
     });
 
     it('forwards AIAgentRunID into RunProvenance ($run.AIAgentRunID) in WriteBackProcessor', async () => {
