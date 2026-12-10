@@ -1,6 +1,6 @@
 # Data Explorer Dashboard & Entities Widget
 
-Angular dashboard components and pluggable Home/Dashboard launcher widget for MemberJunction Data Explorer (`@memberjunction/ng-dashboards`). See [`guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](../../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md) for the full cross-stack architecture.
+Angular dashboard components and pluggable Home/Dashboard launcher widget for MemberJunction Data Explorer (`@memberjunction/ng-dashboards`). See [`guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](../../../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md) for the full cross-stack architecture.
 
 ## Components & Primitives Adoption
 
