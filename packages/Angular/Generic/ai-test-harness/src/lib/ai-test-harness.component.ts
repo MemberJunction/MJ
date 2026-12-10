@@ -3689,13 +3689,9 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
             return text;
         });
         
-        // Unordered lists
-        html = html.replace(/^[*-+] (.+)$/gm, '<li>$1</li>');
-        html = html.replace(/((?:<li>.*<\/li>\s*)+)/g, '<ul class="markdown-list">$1</ul>');
-        
-        // Numbered lists
-        html = html.replace(/^\d+\. (.+)$/gm, '<li>$1</li>');
-        html = html.replace(/((?:<li>.*<\/li>\s*)+)/g, '<ol class="markdown-list">$1</ol>');
+        // Unordered and ordered lists (linear-time line scan avoids polynomial regex backtracking)
+        html = this.wrapMarkdownListLines(html, /^[-*+] (.+)$/, 'ul');
+        html = this.wrapMarkdownListLines(html, /^\d+\. (.+)$/, 'ol');
         
         // Paragraphs and line breaks - improved handling
         html = html.replace(/\n\s*\n/g, '</p><p class="markdown-paragraph">');
@@ -3706,6 +3702,31 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         html = html.replace(/<p class="markdown-paragraph"><\/p>/g, '');
         
         return this.sanitizer.bypassSecurityTrustHtml(`<div class="markdown-content">${html}</div>`);
+    }
+
+    private wrapMarkdownListLines(input: string, lineRegex: RegExp, listTag: 'ul' | 'ol'): string {
+        const lines = input.split('\n');
+        const out: string[] = [];
+        let listBuffer: string[] = [];
+
+        const flushList = (): void => {
+            if (listBuffer.length > 0) {
+                out.push(`<${listTag} class="markdown-list">${listBuffer.join('')}</${listTag}>`);
+                listBuffer = [];
+            }
+        };
+
+        for (const line of lines) {
+            const match = lineRegex.exec(line);
+            if (match) {
+                listBuffer.push(`<li>${match[1]}</li>`);
+            } else {
+                flushList();
+                out.push(line);
+            }
+        }
+        flushList();
+        return out.join('\n');
     }
 
     /** @deprecated Use {@link RenderMarkdown}. */
