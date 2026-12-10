@@ -26,7 +26,7 @@ describe('ViewPropertiesEditorComponent (DOM)', () => {
       },
     });
     expect(queryAll(fixture, '.vpe-card').length).toBe(1);
-    const input = query<HTMLInputElement>(fixture, '#vpe-name-0');
+    const input = query(fixture, '#vpe-name-0');
     expect(input).not.toBeNull();
 
     const emitted = capture(fixture.componentInstance.PropertiesChange);

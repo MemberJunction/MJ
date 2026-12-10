@@ -8,8 +8,8 @@ describe('EntityRecordDetailPanelComponent (DOM)', () => {
     const fixture = renderComponentFixture(EntityRecordDetailPanelComponent, {
       imports: [EntityViewerModule],
       setup: (c) => {
-        c.Entity = null;
-        c.Record = null;
+        c.entity = null;
+        c.record = null;
       },
     });
     const closed = capture(fixture.componentInstance.close);
