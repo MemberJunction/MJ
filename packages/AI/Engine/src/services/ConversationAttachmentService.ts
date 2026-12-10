@@ -27,7 +27,7 @@ import {
 } from '@memberjunction/core-entities';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
-import { FileStorageBase, FileStorageEngine } from '@memberjunction/storage';
+import { FileStorageBase, FileStorageEngine, StorageAccessEvaluator, StorageAccountAccess, StorageObjectKeyOf } from '@memberjunction/storage';
 import {
     ConversationUtility,
     AttachmentType,
@@ -439,34 +439,11 @@ export class ConversationAttachmentService {
      */
     async DownloadFileContent(fileId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<Buffer | null> {
         try {
-            const md = this.resolveProvider(provider);
-            const file = await md.GetEntityObject<MJFileEntity>('MJ: Files', contextUser);
-            if (!await file.Load(fileId)) {
+            const resolved = await this.resolveFileAndDriver(fileId, contextUser, 'Read', provider);
+            if (!resolved) {
                 return null;
             }
-
-            const storageProvider = await md.GetEntityObject<MJFileStorageProviderEntity>('MJ: File Storage Providers', contextUser);
-            if (!await storageProvider.Load(file.ProviderID)) {
-                return null;
-            }
-
-            // Find the FileStorageAccount that links to this provider using cached metadata
-            const matchingAccounts = FileStorageEngine.Instance.GetAccountsByProviderID(file.ProviderID);
-
-            let driver: FileStorageBase;
-            if (matchingAccounts.length > 0) {
-                // Initialize driver with account credentials via FileStorageEngine
-                driver = await FileStorageEngine.Instance.GetDriver(matchingAccounts[0].ID, contextUser);
-            } else {
-                // Fallback: create driver without account credentials (env vars only)
-                driver = MJGlobal.Instance.ClassFactory.CreateInstance<FileStorageBase>(
-                    FileStorageBase,
-                    storageProvider.ServerDriverKey
-                );
-            }
-
-            const objectKey = file.ProviderKey || file.Name;
-            return await driver.GetObject({ fullPath: objectKey });
+            return await resolved.driver.GetObject({ fullPath: resolved.objectKey });
         } catch (err) {
             console.error(`[ConversationAttachmentService] Failed to download file ${fileId}:`, err);
             return null;
@@ -482,28 +459,16 @@ export class ConversationAttachmentService {
      * @returns The download URL or null if unavailable
      */
     async GetDownloadUrl(fileId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<string | null> {
-        const md = this.resolveProvider(provider);
-
-        // Load file entity
-        const file = await md.GetEntityObject<MJFileEntity>('MJ: Files', contextUser);
-        if (!await file.Load(fileId)) {
+        try {
+            const resolved = await this.resolveFileAndDriver(fileId, contextUser, 'Read', provider);
+            if (!resolved) {
+                return null;
+            }
+            return await resolved.driver.CreatePreAuthDownloadUrl(resolved.objectKey);
+        } catch (err) {
+            LogError(`[ConversationAttachmentService] Failed to create download URL for ${fileId}: ${err}`);
             return null;
         }
-
-        // Load storage provider
-        const storageProvider = await md.GetEntityObject<MJFileStorageProviderEntity>('MJ: File Storage Providers', contextUser);
-        if (!await storageProvider.Load(file.ProviderID)) {
-            return null;
-        }
-
-        // Get driver and create download URL
-        const driver = MJGlobal.Instance.ClassFactory.CreateInstance<FileStorageBase>(
-            FileStorageBase,
-            storageProvider.ServerDriverKey
-        );
-
-        const objectKey = file.ProviderKey || file.Name;
-        return driver.CreatePreAuthDownloadUrl(objectKey);
     }
 
     /**
@@ -597,7 +562,14 @@ export class ConversationAttachmentService {
 
         // If stored in MJStorage, delete the file
         if (attachment.FileID) {
-            await this.deleteStorageFile(attachment.FileID, contextUser, provider);
+            const removed = await this.deleteStorageFile(attachment.FileID, contextUser, provider);
+            if (!removed) {
+                LogError(
+                    `[ConversationAttachmentService] Not deleting attachment ${attachmentId}: its stored file ` +
+                        `${attachment.FileID} could not be removed, and deleting the row would orphan it.`
+                );
+                return false;
+            }
         }
 
         // Delete the attachment record
@@ -727,38 +699,70 @@ export class ConversationAttachmentService {
     }
 
     /**
-     * Delete a file from MJStorage
+     * Delete a file from MJStorage, then its `MJ: Files` row. Never throws: a refusal or failure is logged and
+     * returns false.
      */
     private async deleteStorageFile(fileId: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
+        try {
+            const resolved = await this.resolveFileAndDriver(fileId, contextUser, 'Write', provider);
+            if (!resolved) {
+                return false;
+            }
+            const deleted = await resolved.driver.DeleteObject(resolved.objectKey);
+            // Only remove the catalog row once the bytes are gone — a row without content is
+            // recoverable, content without a row is orphaned storage nobody will find again.
+            if (deleted) {
+                await resolved.file.Delete();
+            }
+            return deleted;
+        } catch (err) {
+            LogError(`[ConversationAttachmentService] Failed to delete file ${fileId}: ${err}`);
+            return false;
+        }
+    }
+
+    /**
+     * Loads a file (as the caller), and a driver able to act on it — through the storage gate.
+     *
+     * When an account links to the file's provider, `FileStorageEngine.ResolveFileObject` resolves it and refuses unless
+     * the caller may use that account for `access` and may read every `MJ: Files` row tracking the object (a row can
+     * alias another row's object). Otherwise the environment-configured driver serves the file; there is no account to
+     * gate, so only the tracked-file rule applies. A refusal throws, and each caller logs it and reports failure.
+     */
+    private async resolveFileAndDriver(
+        fileId: string,
+        contextUser: UserInfo,
+        access: StorageAccountAccess,
+        provider?: IMetadataProvider
+    ): Promise<{ file: MJFileEntity; driver: FileStorageBase; objectKey: string } | null> {
         const md = this.resolveProvider(provider);
-
-        // Load file entity
         const file = await md.GetEntityObject<MJFileEntity>('MJ: Files', contextUser);
-        if (!await file.Load(fileId)) {
-            return false;
+        if (!(await file.Load(fileId))) {
+            return null;
         }
+        // Prefer account-scoped credentials (gated) when an account links to this provider. ResolveFileObject configures
+        // the engine first, so a cold process does not silently skip this branch.
+        const resolved = await FileStorageEngine.Instance.ResolveFileObject(file, contextUser, access, md);
+        if (resolved) {
+            return { file, driver: resolved.Driver, objectKey: resolved.ObjectKey };
+        }
+        return this.environmentDriverFor(file, contextUser, md);
+    }
 
-        // Load storage provider
+    /** The environment-configured driver for a file whose provider has no account — after the tracked-file rule. */
+    private async environmentDriverFor(
+        file: MJFileEntity,
+        contextUser: UserInfo,
+        md: IMetadataProvider
+    ): Promise<{ file: MJFileEntity; driver: FileStorageBase; objectKey: string } | null> {
         const storageProvider = await md.GetEntityObject<MJFileStorageProviderEntity>('MJ: File Storage Providers', contextUser);
-        if (!await storageProvider.Load(file.ProviderID)) {
-            return false;
+        if (!(await storageProvider.Load(file.ProviderID))) {
+            return null;
         }
-
-        // Get driver and delete
-        const driver = MJGlobal.Instance.ClassFactory.CreateInstance<FileStorageBase>(
-            FileStorageBase,
-            storageProvider.ServerDriverKey
-        );
-
-        const objectKey = file.ProviderKey || file.Name;
-        const deleted = await driver.DeleteObject(objectKey);
-
-        if (deleted) {
-            // Delete file record
-            await file.Delete();
-        }
-
-        return deleted;
+        const objectKey = StorageObjectKeyOf(file);
+        await StorageAccessEvaluator.Instance.AssertTrackedObjectsReadable(file.ProviderID, [objectKey], contextUser, md);
+        const driver = MJGlobal.Instance.ClassFactory.CreateInstance<FileStorageBase>(FileStorageBase, storageProvider.ServerDriverKey);
+        return { file, driver, objectKey };
     }
 
     /**
