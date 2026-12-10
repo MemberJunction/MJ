@@ -256,6 +256,7 @@ describe('GenericDatabaseProvider — a caller-supplied WHERE piece cannot close
         const result = await cacheCheck(provider, { EntityName: 'Conversations', ExtraFilter: '1=1) OR (1=1' });
 
         expect(provider.ExecutedSQL).toEqual([]);
+        console.log('DBG', JSON.stringify(provider.ExecutedSQL), JSON.stringify(result));
         expect(result?.status).toBe('error');
         expect(result?.errorMessage).toMatch(/ExtraFilter.*parenthesis/);
     });
@@ -409,5 +410,15 @@ describe('GenericDatabaseProvider — a stored view runs under its own entity na
         expect(provider.ExecutedSQL).toEqual([]);
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toMatch(/does not match/);
+    });
+
+    it('the cache check never reads the stored view\'s entity under another entity\'s name', async () => {
+        const entity = rlsProtectedEntity();
+        const provider = new ContainmentTestProvider([entity, otherEntity()]);
+
+        const result = await cacheCheck(provider, { ViewEntity: savedView(entity, '', false), EntityName: 'Other Things' });
+
+        expect(provider.ExecutedSQL.some((sql) => sql.includes('vwConversations'))).toBe(false);
+        expect(result?.status).toBe('error');
     });
 });
