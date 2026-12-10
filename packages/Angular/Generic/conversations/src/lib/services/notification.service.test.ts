@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotificationService } from './notification.service';
 
 interface MockBroadcastEvent {
-  data: unknown;
+  data: object;
 }
 
 class MockBroadcastChannel {
@@ -18,7 +18,7 @@ class MockBroadcastChannel {
     MockBroadcastChannel.Channels.push(this);
   }
 
-  public postMessage(data: unknown): void {
+  public postMessage(data: object): void {
     for (const peer of MockBroadcastChannel.Channels) {
       if (peer !== this && peer.name === this.name && !peer.Closed && peer.onmessage) {
         peer.onmessage({ data });
@@ -87,7 +87,7 @@ describe('NotificationService (zero localStorage + UserInfoEngine + BroadcastCha
     expect(service.GetConversationNotification('conv-1')?.unreadMessageCount).toBe(3);
     expect(service.IsConversationMuted('conv-muted')).toBe(true);
 
-    service.TrackNewMessages('conv-2', 2);
+    service.TrackNewMessages('conv-2', 2, new Date());
     expect(setDebouncedSpy).toHaveBeenCalledWith(
       'mj.conversations.notifications.v1',
       expect.stringContaining('"conv-2"')
@@ -114,7 +114,7 @@ describe('NotificationService (zero localStorage + UserInfoEngine + BroadcastCha
     expect(MockBroadcastChannel.Channels).toHaveLength(2);
     expect(MockBroadcastChannel.Channels[0].name).toBe('mj-conversation-notifications');
 
-    tab1.TrackNewMessages('conv-sync', 4);
+    tab1.TrackNewMessages('conv-sync', 4, new Date());
     expect(tab2.GetConversationNotification('conv-sync')?.unreadMessageCount).toBe(4);
 
     tab1.ngOnDestroy();
@@ -134,7 +134,7 @@ describe('NotificationService (zero localStorage + UserInfoEngine + BroadcastCha
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     const service = new NotificationService(createFakeNgZone());
-    expect(() => service.TrackNewMessages('conv-ssr', 1)).not.toThrow();
+    expect(() => service.TrackNewMessages('conv-ssr', 1, new Date())).not.toThrow();
     expect(service.GetConversationNotification('conv-ssr')?.unreadMessageCount).toBe(1);
     service.ngOnDestroy();
     expect(errSpy).toHaveBeenCalled();
