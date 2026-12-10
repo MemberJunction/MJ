@@ -48,6 +48,22 @@ describe('artifact viewers print in a sandboxed frame', () => {
     expect(frame!.srcdoc).not.toContain('onload');
   });
 
+  it('image viewer prints a raster image as an <img> in a sandboxed frame, not a popup', () => {
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+    const viewer = bare(ImageArtifactViewerComponent, {
+      ImageUrl: 'https://storage.example/q3.png',
+      artifactVersion: { FileName: 'q3.png', MimeType: 'image/png', ContentMode: 'File' },
+    });
+
+    viewer.OnPrint();
+
+    expect(openSpy).not.toHaveBeenCalled();
+    const frame = printFrame();
+    expect(frame).not.toBeNull();
+    expect(frame!.getAttribute('sandbox')).not.toContain('allow-same-origin');
+    expect(frame!.srcdoc).toContain('<img src="https://storage.example/q3.png"');
+  });
+
   it('Word viewer prints sanitized HTML in a sandboxed frame, never in a new window', () => {
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
     const viewer = bare(DocxArtifactViewerComponent, {

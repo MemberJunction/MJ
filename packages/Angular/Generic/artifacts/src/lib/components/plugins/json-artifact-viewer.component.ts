@@ -412,7 +412,7 @@ export class JsonArtifactViewerComponent extends BaseArtifactViewerPluginCompone
 
   OpenInNewWindow(): void {
     if (this.DisplayHtml) {
-      OpenHtmlInSandboxedWindow(this.DisplayHtml, 'Artifact Preview');
+      OpenHtmlInSandboxedWindow(this.DisplayHtml, this.getDisplayTitle() || 'Artifact Preview');
     }
   }
 
