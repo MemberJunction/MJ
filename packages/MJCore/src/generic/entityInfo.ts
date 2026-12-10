@@ -5904,41 +5904,9 @@ export class EntityInfo extends BaseInfo {
      * @param type 
      * @returns 
      */
-    private hasMatchingDenyPermission(user: UserInfo, type: EntityPermissionType): boolean {
-        const userRoleIds = getUserRoleIdSet(user);
-        if (userRoleIds.size === 0) {
-            return false;
-        }
-        for (let j: number = 0; j < this.Permissions.length; j++) {
-            const ep: EntityPermissionInfo = this.Permissions[j];
-            if (!ep.IsDeny) {
-                continue;
-            }
-            const normRoleId = ep.NormalizedRoleID;
-            if (!normRoleId || !userRoleIds.has(normRoleId)) {
-                continue;
-            }
-            switch (type) {
-                case EntityPermissionType.Create:
-                    if (ep.CanCreate) return true;
-                    break;
-                case EntityPermissionType.Read:
-                    if (ep.CanRead) return true;
-                    break;
-                case EntityPermissionType.Update:
-                    if (ep.CanUpdate) return true;
-                    break;
-                case EntityPermissionType.Delete:
-                    if (ep.CanDelete) return true;
-                    break;
-            }
-        }
-        return false;
-    }
-
     public UserExemptFromRowLevelSecurity(user: UserInfo, type: EntityPermissionType): boolean {
         const _ = user.UserRoles; // preserve throw-on-null behavior if user is null/undefined
-        if (IsUnscopedAnonymousMagicLinkUser(user) || this.hasMatchingDenyPermission(user, type)) {
+        if (this.hasMatchingDenyPermission(user, type)) {
             return false;
         }
         const userRoleIds = getUserRoleIdSet(user);
@@ -5975,6 +5943,41 @@ export class EntityInfo extends BaseInfo {
         }
         return false; // if we get here, the user is NOT exempt from RLS for this Permission Type
     }
+
+    /**
+     * Returns true if the user holds an explicit Deny permission row targeting `type`.
+     */
+    private hasMatchingDenyPermission(user: UserInfo, type: EntityPermissionType): boolean {
+        const userRoleIds = getUserRoleIdSet(user);
+        if (userRoleIds.size === 0) {
+            return false;
+        }
+        for (let j: number = 0; j < this.Permissions.length; j++) {
+            const ep: EntityPermissionInfo = this.Permissions[j];
+            if (!ep.IsDeny) {
+                continue;
+            }
+            const normRoleId = ep.NormalizedRoleID;
+            if (!normRoleId || !userRoleIds.has(normRoleId)) {
+                continue;
+            }
+            switch (type) {
+                case EntityPermissionType.Create:
+                    if (ep.CanCreate) return true;
+                    break;
+                case EntityPermissionType.Read:
+                    if (ep.CanRead) return true;
+                    break;
+                case EntityPermissionType.Update:
+                    if (ep.CanUpdate) return true;
+                    break;
+                case EntityPermissionType.Delete:
+                    if (ep.CanDelete) return true;
+                    break;
+            }
+        }
+        return false;
+    }
     
     /**
      * Returns RLS security info attributes for a given user and permission type.
@@ -5996,9 +5999,6 @@ export class EntityInfo extends BaseInfo {
     public GetUserRowLevelSecurityInfo(user: UserInfo, type: EntityPermissionType): RowLevelSecurityFilterInfo[] {
         const _ = user.UserRoles; // preserve throw-on-null behavior if user is null/undefined
         const rlsList: RowLevelSecurityFilterInfo[] = [];
-        if (IsUnscopedAnonymousMagicLinkUser(user)) {
-            return rlsList;
-        }
         const userRoleIds = getUserRoleIdSet(user);
         if (userRoleIds.size === 0) {
             return rlsList;
@@ -6090,6 +6090,11 @@ export class EntityInfo extends BaseInfo {
         if (!userRLS || userRLS.length === 0) {
             return '';
         }
+        if (IsUnscopedAnonymousMagicLinkUser(user)) {
+            // An unscoped anonymous magic-link user subject to a row filter on this entity fails
+            // closed cleanly rather than risking partial evaluation against SHARED_ANONYMOUS_USER_ID.
+            return '(1=0)';
+        }
         const resolvedPlatform = this.resolveRLSPlatform(platform);
         const options: MarkupFilterOptions | undefined = resolvedPlatform ? { platform: resolvedPlatform } : undefined;
         // The user is NOT exempt, so every filter that applies is OR'd together. Each filter is
@@ -6133,7 +6138,7 @@ export class EntityInfo extends BaseInfo {
         returnPrefix: string,
         binder?: RowFilterParameterBinder,
         platform?: DatabasePlatform,
-        options?: { readonly SkipRoleClause?: boolean }
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
     ): string {
         const sql = this.effectiveRowFilterClause(user, type, binder ?? null, platform, options);
         if (sql.length === 0) {
@@ -6148,9 +6153,9 @@ export class EntityInfo extends BaseInfo {
         type: EntityPermissionType,
         binder: RowFilterParameterBinder | null,
         platform?: DatabasePlatform,
-        options?: { readonly SkipRoleClause?: boolean }
+        options?: { readonly SkipRoleClause?: boolean; readonly HasNativePolicy?: boolean }
     ): string {
-        if (IsUnscopedAnonymousMagicLinkUser(user)) {
+        if (options?.HasNativePolicy && IsUnscopedAnonymousMagicLinkUser(user)) {
             return '(1=0)';
         }
         const layers: string[] = [];
@@ -6158,10 +6163,15 @@ export class EntityInfo extends BaseInfo {
             if (user && this.hasMatchingDenyPermission(user, type)) {
                 return '(1=0)';
             }
-            // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption itself.
+            // The literal form goes through GetUserRowLevelSecurityWhereClause, which applies the exemption
+            // itself (and respects test spies); roleRowFilterClause fails closed to (1=0) when an unscoped
+            // anonymous magic-link caller has an applicable row filter on this entity.
             const roleClause = binder === null
                 ? this.GetUserRowLevelSecurityWhereClause(user, type, '', platform)
                 : (this.UserExemptFromRowLevelSecurity(user, type) ? '' : this.roleRowFilterClause(user, type, binder, platform));
+            if (roleClause === '(1=0)') {
+                return '(1=0)';
+            }
             if (roleClause && roleClause.length > 0) {
                 layers.push(`(${roleClause})`);
             }

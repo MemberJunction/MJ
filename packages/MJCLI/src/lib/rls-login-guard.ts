@@ -8,7 +8,7 @@
  * dialect (single source of truth).
  */
 import { FormatRLSLoginExemptionError } from '@memberjunction/generic-database-provider';
-import type { LoadMJConfig } from '@memberjunction/metadata-sync';
+import { BuildMetadataSyncSqlServerPoolConfig, type LoadMJConfig } from '@memberjunction/metadata-sync';
 import { PostgreSQLDataProvider } from '@memberjunction/postgresql-dataprovider';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import { OpenConnection, type DbConnectionParams } from '../baseline/connection.js';
@@ -39,6 +39,7 @@ export interface CLIRLSLoginCheckCredentials {
   readonly Password: string;
   readonly DbEncrypt?: boolean;
   readonly DbTrustServerCertificate?: boolean;
+  readonly DbInstanceName?: string;
   readonly CoreSchema?: string;
 }
 
@@ -51,26 +52,6 @@ export class RLSLoginExemptionError extends Error {
     super(message);
     this.name = 'RLSLoginExemptionError';
   }
-}
-
-/**
- * Normalizes MetadataSync string booleans (`'Y' | 'N' | 'true' | 'false'`) or native booleans
- * into the boolean flags expected by {@link OpenConnection}.
- */
-export function ParseMetadataSyncBooleanFlag(value: string | boolean | undefined, defaultValue: boolean = false): boolean {
-  if (typeof value === 'boolean') {
-    return value;
-  }
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase();
-    if (normalized === 'y' || normalized === 'yes' || normalized === 'true' || normalized === '1') {
-      return true;
-    }
-    if (normalized === 'n' || normalized === 'no' || normalized === 'false' || normalized === '0') {
-      return false;
-    }
-  }
-  return defaultValue;
 }
 
 /**
@@ -91,6 +72,7 @@ export async function CheckCredentialsRLSExemption(
     Password: creds.Password,
     encrypt: creds.DbEncrypt,
     trustServerCertificate: creds.DbTrustServerCertificate,
+    ...(creds.DbInstanceName ? { instanceName: creds.DbInstanceName } : {}),
   };
 
   const conn = await OpenConnection(params);
@@ -157,40 +139,45 @@ export async function CheckCLILoginRLSExemption(
 }
 
 /**
- * Returns true when a database host targets Azure SQL (`database.windows.net` or a subdomain),
- * rejecting untrusted substring matches like `evil.database.windows.net.attacker.com`.
- */
-export function IsAzureSqlHost(host: string | undefined): boolean {
-  if (!host) {
-    return false;
-  }
-  const trimmed = host.trim().toLowerCase().replace(/^\[/, '');
-  // Strip optional `:port` or trailing `]` / `.` without matching substrings beyond the host label.
-  const withoutPort = trimmed.replace(/\]?(?::\d+)?$/, '').replace(/\.$/, '');
-  return withoutPort === 'database.windows.net' || withoutPort.endsWith('.database.windows.net');
-}
-
-/**
  * Validates the `dbUsername` / `dbPassword` credentials that `mj sync push`
- * (`@memberjunction/metadata-sync`) actually connects with (#7509).
+ * (`@memberjunction/metadata-sync`) actually connects with (#7509), using MetadataSync's
+ * exact SQL Server pool/TLS/instance configuration builder (`BuildMetadataSyncSqlServerPoolConfig`).
  */
 export async function CheckSyncPushLoginRLSExemption(
   syncConfig: Pick<
     SyncMJConfig,
-    'dbPlatform' | 'dbHost' | 'dbPort' | 'dbDatabase' | 'dbUsername' | 'dbPassword' | 'dbEncrypt' | 'dbTrustServerCertificate' | 'mjCoreSchema'
+    'dbPlatform' | 'dbHost' | 'dbPort' | 'dbDatabase' | 'dbUsername' | 'dbPassword' | 'dbEncrypt' | 'dbTrustServerCertificate' | 'dbInstanceName' | 'mjCoreSchema'
   >,
   bypassRoleName = 'mj_rls_bypass'
 ): Promise<RLSLegacyLoginCheckResult> {
+  const isPG = String(syncConfig.dbPlatform ?? 'sqlserver').toLowerCase() === 'postgresql';
+  if (isPG) {
+    return CheckCredentialsRLSExemption(
+      {
+        DbPlatform: 'postgresql',
+        DbHost: syncConfig.dbHost,
+        DbPort: syncConfig.dbPort,
+        DbDatabase: syncConfig.dbDatabase,
+        User: syncConfig.dbUsername,
+        Password: syncConfig.dbPassword,
+        CoreSchema: syncConfig.mjCoreSchema,
+      },
+      bypassRoleName
+    );
+  }
+
+  const mssqlConfig = BuildMetadataSyncSqlServerPoolConfig(syncConfig);
   return CheckCredentialsRLSExemption(
     {
-      DbPlatform: syncConfig.dbPlatform,
-      DbHost: syncConfig.dbHost,
-      DbPort: syncConfig.dbPort,
-      DbDatabase: syncConfig.dbDatabase,
-      User: syncConfig.dbUsername,
-      Password: syncConfig.dbPassword,
-      DbEncrypt: ParseMetadataSyncBooleanFlag(syncConfig.dbEncrypt, true) || IsAzureSqlHost(syncConfig.dbHost),
-      DbTrustServerCertificate: ParseMetadataSyncBooleanFlag(syncConfig.dbTrustServerCertificate, false),
+      DbPlatform: 'sqlserver',
+      DbHost: mssqlConfig.server,
+      DbPort: mssqlConfig.port,
+      DbDatabase: mssqlConfig.database ?? syncConfig.dbDatabase,
+      User: mssqlConfig.user ?? syncConfig.dbUsername,
+      Password: mssqlConfig.password ?? syncConfig.dbPassword,
+      DbEncrypt: mssqlConfig.options?.encrypt,
+      DbTrustServerCertificate: mssqlConfig.options?.trustServerCertificate,
+      DbInstanceName: mssqlConfig.options?.instanceName,
       CoreSchema: syncConfig.mjCoreSchema,
     },
     bypassRoleName

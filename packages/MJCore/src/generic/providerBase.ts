@@ -3683,7 +3683,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (tokens.length > 0) {
             // A browser's server works out dates in the zone the browser sends; a server run uses its own TimeZone or UTC.
             const timeZone = params.TimeZone ?? (this.ProviderType === ProviderType.Network ? GetLocalTimeZone() : undefined);
-            const effectiveUser = contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? this.CurrentUser;
+            const effectiveUser =
+                this.ProviderType === ProviderType.Network && !this.TrustLocalCacheCompletely
+                    ? (contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? this.CurrentUser)
+                    : contextUser;
             const values = QueryContextCacheValues(tokens, { User: effectiveUser, TimeZone: timeZone });
             if (values === null) {
                 return null;
@@ -3691,6 +3694,147 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             segment.__context = values;
         }
         return segment;
+    }
+
+    /** Returns true when `user` carries request-specific session-narrowing claims requiring isolated cache slots. */
+    protected isCallerNarrowedForRLSCache(user: UserInfo | undefined): boolean {
+        return Boolean(
+            user &&
+            (user.APIKeyRowFilters?.length ||
+                user.IsMagicLinkAnonymous === true ||
+                user.WidgetGuestContext ||
+                user.TenantContext ||
+                user.SupportAccessScope)
+        );
+    }
+
+    /** Returns true when `entity` participates in row-level governance and therefore requires per-caller cache slots. */
+    protected entityHasRowLevelSecurity(entity: EntityInfo | undefined): boolean {
+        if (!entity) {
+            return false;
+        }
+        if (
+            IsPostRunViewProtectedEntity(entity.Name) ||
+            entity.RecordAccessModel === 'RecordGrant' ||
+            entity.RecordAccessModel === 'LegacyRowFilter'
+        ) {
+            return true;
+        }
+        return (entity.Permissions ?? []).some(
+            (p) =>
+                !p.IsDeny &&
+                (Boolean(p.ReadRLSFilterID) ||
+                    Boolean(p.CreateRLSFilterID) ||
+                    Boolean(p.UpdateRLSFilterID) ||
+                    Boolean(p.DeleteRLSFilterID))
+        );
+    }
+
+    private queryInfoFamilyNeedsRLSScope(queryId: string): boolean {
+        const entities = this.Entities ?? [];
+        const entitiesById = IndexByUUID(entities);
+        const queriesById = IndexByUUID(this.Queries);
+        const queryEntitiesByQueryId = new Map<string, QueryEntityInfo[]>();
+        for (const qe of this.QueryEntities) {
+            if (!qe.QueryID) continue;
+            const key = NormalizeUUID(qe.QueryID);
+            let list = queryEntitiesByQueryId.get(key);
+            if (!list) {
+                list = [];
+                queryEntitiesByQueryId.set(key, list);
+            }
+            list.push(qe);
+        }
+        const sqlsByQueryId = new Map<string, string[]>();
+        for (const s of this.QuerySQLs) {
+            if (!s.QueryID || !s.SQL) continue;
+            const key = NormalizeUUID(s.QueryID);
+            let list = sqlsByQueryId.get(key);
+            if (!list) {
+                list = [];
+                sqlsByQueryId.set(key, list);
+            }
+            list.push(s.SQL);
+        }
+        const depsByQueryId = new Map<string, string[]>();
+        for (const dep of this.QueryDependencies) {
+            if (!dep.QueryID || !dep.DependsOnQueryID) continue;
+            const key = NormalizeUUID(dep.QueryID);
+            let list = depsByQueryId.get(key);
+            if (!list) {
+                list = [];
+                depsByQueryId.set(key, list);
+            }
+            list.push(dep.DependsOnQueryID);
+        }
+
+        const visited = new Set<string>();
+        const pending = [queryId];
+        while (pending.length > 0) {
+            const currentId = pending.pop()!;
+            const normId = NormalizeUUID(currentId);
+            if (visited.has(normId)) {
+                continue;
+            }
+            visited.add(normId);
+
+            const qInfo = queriesById.Get(currentId);
+            if (!qInfo) {
+                return true;
+            }
+            for (const qe of queryEntitiesByQueryId.get(normId) ?? []) {
+                const matched = qe.EntityID
+                    ? entitiesById.Get(qe.EntityID)
+                    : entities.find((e) => e.Name === qe.Entity);
+                if (this.entityHasRowLevelSecurity(matched)) {
+                    return true;
+                }
+            }
+            const sqlTexts = [qInfo.SQL, ...(sqlsByQueryId.get(normId) ?? [])];
+            for (const sqlText of sqlTexts) {
+                if (!sqlText || sqlText.trim().length === 0) {
+                    continue;
+                }
+                const relations = FieldSecuritySQLGate.RelationEntities(sqlText, entities, this.PlatformKey);
+                if (relations === null) {
+                    if (entities.some((e) => this.entityHasRowLevelSecurity(e)) || entities.length === 0) {
+                        return true;
+                    }
+                } else if (relations.some((ent) => this.entityHasRowLevelSecurity(ent))) {
+                    return true;
+                }
+            }
+            for (const depId of depsByQueryId.get(normId) ?? []) {
+                pending.push(depId);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Canonical predicate deciding whether a `RunQuery` cache fingerprint requires caller/RLS
+     * scope partitioning. Subclasses (such as `GenericDatabaseProvider`) override to share the
+     * exact same rollout/SQL/entity check used for external and server-side query result caches.
+     */
+    protected QueryRequiresCallerRLSCacheScope(
+        _params: RunQueryParams,
+        auth: QueryCacheAuthorization,
+        callerUser: UserInfo | undefined,
+        hasExplicitContextUser: boolean
+    ): boolean {
+        if (this.ProviderType === ProviderType.Network && !this.TrustLocalCacheCompletely && !hasExplicitContextUser) {
+            return false;
+        }
+        if (this.isCallerNarrowedForRLSCache(callerUser)) {
+            return true;
+        }
+        if (!auth.resolvable) {
+            return true;
+        }
+        if (!this.LoadsQueryMetadata || !auth.queryId) {
+            return true;
+        }
+        return this.queryInfoFamilyNeedsRLSScope(auth.queryId);
     }
 
     public async RunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
@@ -3727,17 +3871,24 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             && LocalCacheManager.Instance.IsInitialized;
         let queryFingerprint: string | undefined;
         let queryDefinition: QueryDefinitionSignature | undefined;
+        const serverSideExecution = this.ProviderType !== ProviderType.Network || this.TrustLocalCacheCompletely;
+        const executionUser = serverSideExecution
+            ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? undefined)
+            : (contextUser != null
+                ? (RLSSessionContext.Instance.ResolveExecutionUser(contextUser, false)?.User ?? undefined)
+                : undefined);
+        const contextEvaluationUser = serverSideExecution ? executionUser : (executionUser ?? contextUser);
         if (queryCacheEngaged) {
             // Resolve + authorize ONCE, BEFORE fingerprinting (B45/B46 seam). The resolved
             // category feeds the fingerprint below, and the same result drives the permission
             // gate on a hit — so the slot key and the authorization decision can never disagree
             // about WHICH query they are talking about.
-            const queryAuth = this.ResolveQueryCacheAuthorization(params, contextUser);
+            const queryAuth = this.ResolveQueryCacheAuthorization(params, executionUser);
             // MaxRows/StartRow shape the result set — they MUST distinguish cache slots,
             // so fold them into the parameters portion of the fingerprint.
             // Server-set values (ServerParameters, the Context.* values the query reads) shape the
             // result too, so one user's slot never answers another user or another day.
-            const serverSegment = this.queryCacheServerSegment(params, contextUser, queryAuth);
+            const serverSegment = this.queryCacheServerSegment(params, contextEvaluationUser, queryAuth);
             const fingerprintParams: Record<string, unknown> = {
                 ...(params.Parameters ?? {}),
                 __maxRows: params.MaxRows ?? -1,
@@ -3746,12 +3897,13 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                 ...(queryAuth.fieldSecurityKey ? { __fieldSecurity: queryAuth.fieldSecurityKey } : {})
             };
             if (serverSegment !== null) {
-                const useCallerRLSScope =
-                    this.ProviderType !== ProviderType.Network ||
-                    this.TrustLocalCacheCompletely ||
-                    contextUser != null;
-                const callerUser = contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? (this.ProviderType !== ProviderType.Network ? this.CurrentUser : undefined);
-                const callerScope = useCallerRLSScope ? ComputeRunQueryRLSScopeKey(callerUser) : undefined;
+                const useCallerRLSScope = this.QueryRequiresCallerRLSCacheScope(
+                    params,
+                    queryAuth,
+                    executionUser,
+                    contextUser != null
+                );
+                const callerScope = useCallerRLSScope ? ComputeRunQueryRLSScopeKey(executionUser) : undefined;
                 queryFingerprint = LocalCacheManager.Instance.GenerateRunQueryFingerprint(
                     // The RESOLVED identity when metadata resolves, so a request by ID, by name, or by
                     // both shares one slot (and a query's slots can be found by its ID). The caller's
@@ -3805,7 +3957,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                     // provider cache ⇒ ALSO fall through (never serve rows we cannot authorize);
                     // that costs one query run, not correctness.
                     if (cached && serveFromSlot) {
-                        if (contextUser) {
+                        if (executionUser) {
                             if (queryAuth.resolvable) {
                                 // Metadata can answer — enforce it. `authorized` comes from the
                                 // provider's STRONGEST available check (B45): the base enforces
@@ -3817,8 +3969,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                                 if (queryAuth.authorized) {
                                     return serveFromSlot();
                                 }
-                                LogStatusEx({ message: `RunQuery cache: user '${contextUser.Email}' lacks run permission on '${queryAuth.queryName ?? params.QueryName ?? params.QueryID}' — falling through to authorized execution.`, verboseOnly: true });
-                            } else if (cached.warmedForUserID && UUIDsEqual(cached.warmedForUserID, contextUser.ID)) {
+                                LogStatusEx({ message: `RunQuery cache: user '${executionUser.Email}' lacks run permission on '${queryAuth.queryName ?? params.QueryName ?? params.QueryID}' — falling through to authorized execution.`, verboseOnly: true });
+                            } else if (cached.warmedForUserID && UUIDsEqual(cached.warmedForUserID, executionUser.ID)) {
                                 // Metadata CANNOT answer — runtime-created queries never appear in the
                                 // provider's Queries cache (it does not refresh in-process; verified:
                                 // a saved Query stays invisible, 21 -> 21). But a slot only exists
@@ -3868,7 +4020,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
                             LocalCacheManager.Instance.SetRunQueryResult(
                                 queryFingerprint, params.QueryName ?? '', freshRows,
                                 check.maxUpdatedAt ?? '', check.rowCount, check.queryId, params.CacheLocalTTL,
-                                contextUser?.ID,
+                                executionUser?.ID ?? contextUser?.ID,
                                 check.definitionHash ? { QueryID: check.queryId, Hash: check.definitionHash } : undefined
                             ).catch(e => LogError(`RunQuery cache rewrite failed: ${e}`));
                             return {
@@ -3927,7 +4079,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             LocalCacheManager.Instance.SetRunQueryResult(
                 queryFingerprint, result.QueryName, result.Results,
                 '', result.TotalRowCount, result.QueryID, params.CacheLocalTTL,
-                contextUser?.ID, queryDefinition
+                executionUser?.ID ?? contextUser?.ID, queryDefinition
             ).catch(e => LogError(`RunQuery cache write failed: ${e}`));
         }
 

@@ -797,6 +797,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   };
 }
 
+  RegisterPoolQueryExecutor((p, q, params) => SQLServerDataProvider.ExecuteSQLWithPool(p, q, params));
+
   if (dbType === 'postgresql') {
     // ─── PostgreSQL Path ───────────────────────────────────────────
     startupLog.BeginPhase('Connecting to database');
@@ -913,7 +915,6 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     validateAuthProvidersRegistered();
     validateProvisioningPrincipals();
 
-    RegisterPoolQueryExecutor((p, q, params) => SQLServerDataProvider.ExecuteSQLWithPool(p, q, params));
     // Monkey-patch SQLServerDataProvider.ExecuteSQLWithPool to support PostgreSQL
     // Generated resolvers call this static method with bracket-quoted SQL.
     // When the pool is our PG-compat wrapper, translate and execute via pg.Pool.
@@ -1123,7 +1124,6 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       startupLog.LogIf('verbose', 'Read-only Connection Pool has been initialized.');
     }
 
-    RegisterPoolQueryExecutor((p, q, params) => SQLServerDataProvider.ExecuteSQLWithPool(p, q, params));
     // cacheRefreshInterval is configured in ms; checkRefreshIntervalSeconds declares seconds — see providerConfigUnits.ts
     const config = new SQLServerProviderConfigData(pool, mj_core_schema, MetadataCacheRefreshIntervalSeconds(cacheRefreshInterval));
     config.LocalStorageProvider = effectiveStorageProvider;

@@ -14,15 +14,19 @@ vi.mock('../config.js', () => ({
   GetValidatedConfig: () => mockGetValidatedConfig(),
 }));
 
-vi.mock('@memberjunction/metadata-sync', () => ({
-  LoadMJConfig: () => mockLoadMJConfig(),
-  GetDataProvider: vi.fn(() => null),
-  GetSystemUser: vi.fn(),
-  PushAbortedError: class PushAbortedError extends Error {
-    public rolledBack = true;
-    public committedWrites: unknown[] = [];
-  },
-}));
+vi.mock('@memberjunction/metadata-sync', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/metadata-sync')>();
+  return {
+    ...actual,
+    LoadMJConfig: () => mockLoadMJConfig(),
+    GetDataProvider: vi.fn(() => null),
+    GetSystemUser: vi.fn(),
+    PushAbortedError: class PushAbortedError extends Error {
+      public rolledBack = true;
+      public committedWrites: unknown[] = [];
+    },
+  };
+});
 
 vi.mock('@memberjunction/metadata-sync/plugins', () => ({
   SyncPushPlugin: class MockSyncPushPlugin {
@@ -38,9 +42,13 @@ vi.mock('@memberjunction/metadata-sync/plugins', () => ({
   },
 }));
 
-vi.mock('@memberjunction/core-entities-server', () => ({
-  MetadataOverrideApplierService: { Instance: { ApplyPendingOverrides: vi.fn() } },
-}));
+vi.mock('@memberjunction/core-entities-server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/core-entities-server')>();
+  return {
+    ...actual,
+    MetadataOverrideApplierService: { Instance: { ApplyPendingOverrides: vi.fn() } },
+  };
+});
 
 vi.mock('../lib/shared-cache.js', () => ({
   AppendSharedCacheClear: vi.fn((res: unknown) => res),
@@ -48,11 +56,10 @@ vi.mock('../lib/shared-cache.js', () => ({
   SKIP_CACHE_CLEAR_ENV: 'MJ_SKIP_CACHE_CLEAR',
 }));
 
+import { IsAzureSqlHostName } from '@memberjunction/metadata-sync';
 import {
   CheckCLILoginRLSExemption,
   CheckSyncPushLoginRLSExemption,
-  IsAzureSqlHost,
-  ParseMetadataSyncBooleanFlag,
   RLSLoginExemptionError,
 } from '../lib/rls-login-guard.js';
 import SyncPush from '../commands/sync/push.js';
@@ -94,11 +101,47 @@ describe('rls-login-guard (#7509)', () => {
     mockSuperExecute.mockResolvedValue({ success: true, data: { created: 0, updated: 0, deleted: 0 } });
   });
 
-  it('normalizes MetadataSync boolean strings cleanly', () => {
-    expect(ParseMetadataSyncBooleanFlag('Y')).toBe(true);
-    expect(ParseMetadataSyncBooleanFlag('true')).toBe(true);
-    expect(ParseMetadataSyncBooleanFlag('N', true)).toBe(false);
-    expect(ParseMetadataSyncBooleanFlag(undefined, true)).toBe(true);
+  it('uses MetadataSync TLS defaults (encrypt off when unset, trustServerCertificate off unless Y) and forwards dbInstanceName', async () => {
+    const conn = createSQLServerMockConn({ loginName: 'MJ_Connect', isExempt: true, activePolicyCount: 0 });
+    mockOpenConnection.mockResolvedValueOnce(conn);
+
+    await CheckSyncPushLoginRLSExemption({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      dbUsername: 'MJ_Connect',
+      dbPassword: 'pw',
+      dbInstanceName: 'SQLEXPRESS',
+      mjCoreSchema: '__mj',
+    });
+
+    expect(mockOpenConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        Host: 'localhost',
+        User: 'MJ_Connect',
+        encrypt: false,
+        trustServerCertificate: false,
+        instanceName: 'SQLEXPRESS',
+      })
+    );
+  });
+
+  it('SyncPush fails loudly when the RLS login preflight cannot connect instead of skipping #7509', async () => {
+    mockLoadMJConfig.mockReturnValue({
+      dbPlatform: 'sqlserver',
+      dbHost: 'localhost',
+      dbPort: 1433,
+      dbDatabase: 'MJ',
+      dbUsername: 'MJ_Connect',
+      dbPassword: 'connect-pw',
+      mjCoreSchema: '__mj',
+    });
+    mockOpenConnection.mockRejectedValueOnce(new Error('TLS handshake failed'));
+
+    const cmd = new TestableSyncPush([], new Config({ root: process.cwd() }));
+    await expect(cmd.RunExecute()).rejects.toThrow(/RLS login preflight failed.*MJ_Connect/);
+    expect(mockSuperExecute).not.toHaveBeenCalled();
   });
 
   it('CheckCLILoginRLSExemption checks codeGenLogin for migrate', async () => {
@@ -179,13 +222,13 @@ describe('rls-login-guard (#7509)', () => {
     expect(mockSuperExecute).not.toHaveBeenCalled();
   });
 
-  it('IsAzureSqlHost uses exact hostname suffix matching instead of substring search', () => {
-    expect(IsAzureSqlHost('myserver.database.windows.net')).toBe(true);
-    expect(IsAzureSqlHost('MYSERVER.DATABASE.WINDOWS.NET:1433')).toBe(true);
-    expect(IsAzureSqlHost('database.windows.net')).toBe(true);
-    expect(IsAzureSqlHost('evil.database.windows.net.attacker.com')).toBe(false);
-    expect(IsAzureSqlHost('not-database.windows.net.local')).toBe(false);
-    expect(IsAzureSqlHost(undefined)).toBe(false);
+  it('IsAzureSqlHostName uses exact hostname suffix matching instead of substring search', () => {
+    expect(IsAzureSqlHostName('myserver.database.windows.net')).toBe(true);
+    expect(IsAzureSqlHostName('MYSERVER.DATABASE.WINDOWS.NET:1433')).toBe(true);
+    expect(IsAzureSqlHostName('database.windows.net')).toBe(true);
+    expect(IsAzureSqlHostName('evil.database.windows.net.attacker.com')).toBe(false);
+    expect(IsAzureSqlHostName('not-database.windows.net.local')).toBe(false);
+    expect(IsAzureSqlHostName(undefined)).toBe(false);
   });
 
   it('SyncPush runs against a database without bypass only when dbUsername holds bypass role', async () => {

@@ -543,6 +543,16 @@ export interface ResolveRLSStampOptions {
 }
 
 /**
+ * Canonical caller identity resolved from explicit `contextUser` and optional ambient request state.
+ * Shared across SQL session stamping (`ResolveStampForExecution`) and `RunQuery` cache keying so both
+ * always agree on whether the execution is attributed to a user or fails closed as `'unstamped'`.
+ */
+export interface ResolvedRLSExecutionUser {
+    readonly User: UserInfo;
+    readonly Source: Extract<RLSSessionStampSource, 'explicit' | 'ambient-request'>;
+}
+
+/**
  * Process-global coordinator for request-scoped RLS identity fallback and per-statement
  * session-stamp resolution.
  *
@@ -590,6 +600,28 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
     }
 
     /**
+     * Resolves the effective caller identity using the exact rule enforced at SQL execution time:
+     * 1. `explicitUser` when present with a non-blank `ID` (`Source: 'explicit'`)
+     * 2. Ambient `AsyncLocalStorage` request user when enabled and carrying a non-blank `ID` (`Source: 'ambient-request'`)
+     * 3. `null` (unstamped — never falls back to a provider's privileged `CurrentUser`)
+     */
+    public ResolveExecutionUser(
+        explicitUser: UserInfo | null | undefined,
+        allowAmbientFallback = true
+    ): ResolvedRLSExecutionUser | null {
+        if (explicitUser && nonEmptyTrimmed(explicitUser.ID)) {
+            return { User: explicitUser, Source: 'explicit' };
+        }
+        if (allowAmbientFallback) {
+            const ambient = this._tracker.GetAmbientUser();
+            if (ambient && nonEmptyTrimmed(ambient.ID)) {
+                return { User: ambient, Source: 'ambient-request' };
+            }
+        }
+        return null;
+    }
+
+    /**
      * Resolves the {@link RLSSessionStamp} to apply to a SQL statement.
      * Never silently escalates to a system user — callers running background/system work
      * must bind or pass the system user explicitly.
@@ -598,14 +630,9 @@ export class RLSSessionContext extends BaseSingleton<RLSSessionContext> {
         explicitUser: UserInfo | null | undefined,
         options?: ResolveRLSStampOptions
     ): RLSSessionStamp {
-        if (explicitUser && nonEmptyTrimmed(explicitUser.ID)) {
-            return BuildRLSSessionStamp(explicitUser, 'explicit');
-        }
-        if (options?.allowAmbientFallback !== false) {
-            const ambient = this._tracker.GetAmbientUser();
-            if (ambient && nonEmptyTrimmed(ambient.ID)) {
-                return BuildRLSSessionStamp(ambient, 'ambient-request');
-            }
+        const resolved = this.ResolveExecutionUser(explicitUser, options?.allowAmbientFallback ?? true);
+        if (resolved) {
+            return BuildRLSSessionStamp(resolved.User, resolved.Source);
         }
         const label = options?.callerLabel?.trim() || 'unnamed-sql-statement';
         options?.onUnstamped?.(label);

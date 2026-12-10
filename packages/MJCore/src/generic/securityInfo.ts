@@ -658,18 +658,24 @@ export class RowLevelSecurityFilterInfo extends BaseInfo {
         const ret = this.substituteTokens(rawFilterText, user, allowBracketIdentifiers);
         const unresolvedMatch = ret.match(/\{\{(?:User\w+|Acting\w+|ScopeResource\w+|SupportScope\w+|IsAnonymous)\}\}/);
         if (unresolvedMatch) {
-            // Session-scoped {{Acting*}} tokens and {{IsAnonymous}} cannot stay literal when
-            // unresolved (e.g. `'{{IsAnonymous}}' <> '1'` evaluates TRUE if left in place);
-            // fail closed to (1=0) rather than emitting raw tokens into SQL.
+            const failClosedUnresolved =
+                user != null &&
+                this.isFailClosedUser(user) &&
+                unresolvedMatch[0].startsWith('{{User');
+            // Session-scoped {{Acting*}}, {{IsAnonymous}}, and fail-closed {{User*}} tokens cannot stay
+            // literal when unresolved (e.g. `'{{IsAnonymous}}' <> '1'` or inline/unquoted
+            // `Email LIKE '%{{UserEmail}}%' OR OwnerID = {{UserID}}`); fail closed to (1=0).
             if (
                 options?.unresolvedBehavior === 'match-nothing' ||
                 (options?.unresolvedBehavior !== 'legacy' &&
-                    (unresolvedMatch[0].startsWith('{{Acting') || unresolvedMatch[0] === '{{IsAnonymous}}'))
+                    (unresolvedMatch[0].startsWith('{{Acting') ||
+                        unresolvedMatch[0] === '{{IsAnonymous}}' ||
+                        failClosedUnresolved))
             ) {
                 // Fail closed AND diagnosably: '' substitution is only safe for equality shapes
                 // (Col <> '' or LIKE '%%' match everything), so an unresolved token collapses
                 // the ENTIRE filter to a predicate that matches nothing regardless of operators.
-                if (options?.unresolvedBehavior === 'match-nothing') {
+                if (options?.unresolvedBehavior === 'match-nothing' || failClosedUnresolved) {
                     LogError('Row filter has unresolved token after markup — resolving filter to (1=0): ' + unresolvedMatch[0] + ' in filter: ' + rawFilterText);
                 }
                 return '(1=0)';

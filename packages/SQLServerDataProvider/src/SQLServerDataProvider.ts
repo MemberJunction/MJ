@@ -139,7 +139,7 @@ import { DuplicateRecordDetector } from '@memberjunction/ai-vector-dupe';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 
-import { EscapeSQLString, GetGlobalObjectStore, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
 
@@ -530,14 +530,15 @@ async function executeSQLCore(
       return executeSQLCore(query, parameters, context, options, true);
     }
 
-    // If a stamped pooled batch failed or timed out after setting SESSION_CONTEXT, wipe all 11
-    // mj.* keys on the exact pinned connection (or mark it errored so tarn/tedious evicts it).
-    if (wasStamped && !isTransaction && heldPoolConn) {
+    // Evict any pinned non-transactional connection that timed out, was cancelled, or broke
+    // so an in-flight cancel (SentClientRequest) can never leak to a future borrower; and when
+    // the batch stamped SESSION_CONTEXT before failing, wipe all 11 mj.* keys before release.
+    if (!isTransaction && heldPoolConn) {
       const timedOutOrCancelled =
         error?.message === 'Query timeout exceeded' || error?.code === 'ECANCEL';
       if (timedOutOrCancelled || heldPoolConn.closed || heldPoolConn.hasError) {
         heldPoolConn.hasError = true;
-      } else {
+      } else if (wasStamped) {
         try {
           await clearPooledConnectionRLSSessionContext(
             connectionSource as sql.ConnectionPool,
@@ -3801,6 +3802,29 @@ export class SQLServerDataProvider
    * @param parameters - Optional parameters for the query
    * @returns Promise<any[]> - Array of results (empty array if no results)
    */
+  public static async ExecuteSQLWithPool(pool: sql.ConnectionPool, query: string, parameters?: any, contextUser?: UserInfo): Promise<any[]> {
+    try {
+      const context = SQLServerDataProvider.createStaticPoolExecutionContext(pool, null, 'ExecuteSQLWithPool');
+
+      // Create options
+      const options: InternalSQLOptions = {
+        description: 'ExecuteSQLWithPool',
+        ignoreLogging: false,
+        isMutation: false,
+        contextUser: contextUser
+      };
+
+      // Use the static execution method
+      const result = await SQLServerDataProvider._internalExecuteSQLStatic(query, parameters, context, options);
+
+      // Always return array for consistency
+      return result.recordset || [];
+    } catch (e) {
+      // Error already logged by _internalExecuteSQLStatic
+      throw e;
+    }
+  }
+
   /**
    * Builds a {@link SQLExecutionContext} for static pool/transaction helpers, inheriting native
    * RLS session stamping configuration from `Metadata.Provider` when active so callers never
@@ -3829,29 +3853,6 @@ export class SQLServerDataProvider
         ? (sqlText, user, opts, inTx) => activeSqlProvider.PrepareSameBatchRLSStamp(sqlText, user, opts, inTx)
         : undefined,
     };
-  }
-
-  public static async ExecuteSQLWithPool(pool: sql.ConnectionPool, query: string, parameters?: any, contextUser?: UserInfo): Promise<any[]> {
-    try {
-      const context = SQLServerDataProvider.createStaticPoolExecutionContext(pool, null, 'ExecuteSQLWithPool');
-      
-      // Create options
-      const options: InternalSQLOptions = {
-        description: 'ExecuteSQLWithPool',
-        ignoreLogging: false,
-        isMutation: false,
-        contextUser: contextUser
-      };
-      
-      // Use the static execution method
-      const result = await SQLServerDataProvider._internalExecuteSQLStatic(query, parameters, context, options);
-
-      // Always return array for consistency
-      return result.recordset || [];
-    } catch (e) {
-      // Error already logged by _internalExecuteSQLStatic
-      throw e;
-    }
   }
 
   /**
@@ -4683,12 +4684,3 @@ IF ${varName} IS NOT NULL
     return this;
   }
 }
-
-// Publish dynamic pool-query hook so @memberjunction/server's ExtendConnectionPoolWithQuery
-// delegates to SQLServerDataProvider.ExecuteSQLWithPool (preserving monkey-patches and RLS
-// stamping) without forcing util.ts to import @memberjunction/sqlserver-dataprovider eagerly.
-GetGlobalObjectStore()['___MJ_SQLSERVER_EXECUTE_WITH_POOL___'] = (
-  pool: sql.ConnectionPool,
-  query: string,
-  parameters?: unknown[]
-): Promise<unknown[]> => SQLServerDataProvider.ExecuteSQLWithPool(pool, query, parameters);

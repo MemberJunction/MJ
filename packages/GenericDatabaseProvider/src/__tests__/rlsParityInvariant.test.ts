@@ -574,4 +574,64 @@ describe('BuildRLSSessionStamp vs ComputeRunViewRLSWhereClause 100% parity invar
         expect(nativeRows).toEqual(expectedRows);
         expect(nativeRows).toEqual(appRows);
     });
+
+    it('keeps unfiltered lookup entities accessible to unscoped anonymous magic-link users while failing closed on native-enforced tables', () => {
+        const lookupEntityId = '10000000-0000-4000-8000-000000000099';
+        const lookupEntity = new EntityInfo({
+            ID: lookupEntityId,
+            Name: 'Product Categories',
+            SchemaName: '__mj',
+            BaseTable: 'ProductCategory',
+            BaseView: 'vwProductCategories',
+            Permissions: [
+                new EntityPermissionInfo({
+                    EntityID: lookupEntityId,
+                    RoleID: ROLE_ANON_WIDGET_ID,
+                    Role: 'GuestRole',
+                    Type: 'Allow',
+                    CanRead: true,
+                    CanCreate: true,
+                    ReadRLSFilterID: null,
+                    CreateRLSFilterID: null,
+                }),
+            ],
+        });
+
+        const parityProvider = new ParityProbeProvider();
+        parityProvider.SeedMetadata([entity, lookupEntity], [ownerFilter, scopeFilter]);
+        Object.defineProperty(lookupEntity, 'OwningProvider', { value: parityProvider, configurable: true });
+        for (const p of lookupEntity.Permissions) {
+            Object.defineProperty(p, 'OwningProvider', { value: parityProvider, configurable: true });
+        }
+
+        const unscopedAnon = new UserInfo(null, {
+            ID: SHARED_ANONYMOUS_USER_ID,
+            Email: 'anon@example.com',
+            IsMagicLinkAnonymous: true,
+            UserRoles: [{ RoleID: ROLE_ANON_WIDGET_ID, Role: 'GuestRole' }],
+        });
+
+        // Unprotected lookup entity (no RLS filters and no native policy): exempt and unrestricted for reads and creates
+        // even when Mode is 'all' (the DB does not attach native RLS policies to tables with no filters/sensitive status)
+        parityProvider.ConfigureRLSEnforcementRollout({ Mode: 'all' });
+        expect(lookupEntity.UserExemptFromRowLevelSecurity(unscopedAnon, EntityPermissionType.Read)).toBe(true);
+        expect(parityProvider.ProbeRunViewRLSWhereClause('Product Categories', unscopedAnon)).toBe('');
+        expect(lookupEntity.GetEffectiveRowFilterWhereClause(unscopedAnon, EntityPermissionType.Create, '')).toBe('');
+
+        // Protected entity with RLS filter on GuestRole: fails closed as (1=0)
+        expect(parityProvider.ProbeRunViewRLSWhereClause('MJ: Conversations', unscopedAnon)).toBe('(1=0)');
+
+        // Unscoped anon holding an ExemptAdmin role on a native-enforced sensitive entity MUST also fail closed
+        // under native enforcement (Mode: 'sensitive') matching EMPTY_RLS_SESSION_STAMP on DB
+        parityProvider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        const unscopedAdmin = new UserInfo(null, {
+            ID: SHARED_ANONYMOUS_USER_ID,
+            Email: 'anon-admin@example.com',
+            IsMagicLinkAnonymous: true,
+            UserRoles: [{ RoleID: ROLE_EXEMPT_ADMIN_ID, Role: 'ExemptAdmin' }],
+        });
+        expect(parityProvider.ProbeRunViewRLSWhereClause('MJ: Conversations', unscopedAdmin)).toBe('(1=0)');
+        expect(evaluateAppLayerRows(parityProvider, entity, unscopedAdmin)).toEqual([]);
+        expect(evaluateNativeDBRows(nativePredicateSQL, unscopedAdmin)).toEqual([]);
+    });
 });

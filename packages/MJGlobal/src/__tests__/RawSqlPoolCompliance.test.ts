@@ -52,10 +52,26 @@ const ALLOWLIST_PATH_PREFIXES: readonly string[] = [
 ];
 
 const MSSQL_IMPORT_PATTERN = /(?:from\s+['"]mssql['"]|require\(\s*['"]mssql['"]\s*\))/;
+const NAMED_MSSQL_REQUEST_IMPORT_PATTERN =
+    /(?:import\s+(?:type\s+)?(?:\w+\s*,\s*)?\{[^}]*\bRequest(?:\s+as\s+(\w+))?[^}]*\}\s+from\s+['"]mssql['"]|(?:const|let|var)\s+\{[^}]*\bRequest(?:\s*:\s*(\w+))?[^}]*\}\s*=\s*require\(\s*['"]mssql['"]\s*\))/;
 const RAW_MSSQL_REQUEST_PATTERN = /\bnew\s+(?:sql|mssql)\.Request\s*\(/;
 const POOL_REQUEST_METHOD_PATTERN = /\.(?:request)\s*\(/;
+const POOL_QUERY_METHOD_PATTERN =
+    /\b(?!(?:thePgPool|pgPool|pgClient|roPgPool|pgReadOnlyPool|testClient|codegenTestClient|extendedPool|queryRunner)\b)(?:\w*[pP]ool\w*|dataSource|readOnlyDataSource|readWriteDataSource|conn|connection)\s*\.\s*query\s*(?:\(|`)/;
 const NON_SQL_REQUEST_RECEIVER_PATTERN = /\b(?:this|client|_client|http|https|route|transport|nativeLocks|DatasetStamp|apollo|req)\s*\.\s*request\s*\(/;
 const ALLOW_COMMENT_PATTERN = /\/\/\s*raw-pool-ok:\s*\S/;
+
+function extractDirectMssqlRequestConstructorNames(content: string): string[] {
+    const names = new Set<string>();
+    const match = NAMED_MSSQL_REQUEST_IMPORT_PATTERN.exec(content);
+    if (match) {
+        const localName = (match[1] ?? match[2] ?? 'Request').trim();
+        if (localName.length > 0) {
+            names.add(localName);
+        }
+    }
+    return [...names];
+}
 
 interface Violation {
     file: string;
@@ -84,6 +100,10 @@ function walkTsFiles(dir: string, out: string[]): void {
     }
 }
 
+function stripQuotedStringLiterals(line: string): string {
+    return line.replace(/'(?:\\.|''|[^'\\])*'|"(?:\\.|[^"\\])*"/g, "''");
+}
+
 function isCommentOnlyLine(line: string): boolean {
     const trimmed = line.trim();
     return (
@@ -109,15 +129,22 @@ describe('Raw SQL Server pool.request() / new sql.Request() compliance (#7528 §
             if (!MSSQL_IMPORT_PATTERN.test(content) && !RAW_MSSQL_REQUEST_PATTERN.test(content)) {
                 continue;
             }
+            const directRequestNames = extractDirectMssqlRequestConstructorNames(content);
+            const directRequestPatterns = directRequestNames.map(
+                (name) => new RegExp(`\\bnew\\s+${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`)
+            );
             const lines = content.split(/\r?\n/);
             for (let i = 0; i < lines.length; i++) {
                 const line = lines[i];
                 if (isCommentOnlyLine(line)) {
                     continue;
                 }
-                const matchesRawRequest = RAW_MSSQL_REQUEST_PATTERN.test(line);
+                const codeLine = stripQuotedStringLiterals(line);
+                const matchesRawRequest =
+                    RAW_MSSQL_REQUEST_PATTERN.test(codeLine) || directRequestPatterns.some((re) => re.test(codeLine));
                 const matchesPoolMethod =
-                    POOL_REQUEST_METHOD_PATTERN.test(line) && !NON_SQL_REQUEST_RECEIVER_PATTERN.test(line);
+                    (POOL_REQUEST_METHOD_PATTERN.test(codeLine) && !NON_SQL_REQUEST_RECEIVER_PATTERN.test(codeLine)) ||
+                    POOL_QUERY_METHOD_PATTERN.test(codeLine);
                 if (!matchesRawRequest && !matchesPoolMethod) {
                     continue;
                 }

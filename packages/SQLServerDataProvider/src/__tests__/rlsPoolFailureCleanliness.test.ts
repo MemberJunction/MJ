@@ -249,4 +249,23 @@ describe('SQL Server pooled connection cleanliness after failed stamped batch (#
             Metadata.Provider = prevProvider; // global-provider-ok: restoring previous Metadata.Provider after test
         }
     });
+
+    it('evicts a pinned non-transactional connection on timeout even when the query was NOT stamped (wasStamped = false)', async () => {
+        const provider = new SQLServerDataProvider();
+        const pool = new sql.ConnectionPool({ server: 'localhost', database: 'mj' });
+        (provider as unknown as { _pool: unknown })._pool = pool;
+        // Native RLS stamping disabled, but user-audit entities exist -> ShouldStampUserAuditOnWrites is true
+        // so non-transactional reads still pin heldPoolConn with wasStamped = false.
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'off' });
+        Object.defineProperty(provider, 'HasAnyUserAuditEntities', { get: () => true, configurable: true });
+
+        poolTestState.timeoutNextQuery = true;
+        await expect(
+            provider.ExecuteSQL('SELECT 1;', undefined, { description: 'unstamped-pinned-timeout', timeoutMs: 25 })
+        ).rejects.toThrow(/Query timeout exceeded/);
+
+        expect(poolTestState.evictedConns).toHaveLength(1);
+        expect(poolTestState.evictedConns[0].hasError).toBe(true);
+        expect(poolTestState.poolFree).toHaveLength(0);
+    });
 });

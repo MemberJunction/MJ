@@ -10,8 +10,10 @@ import {
     DeleteSQLResult,
     EntityInfo,
     FieldPermissionAccess,
+    FieldSecuritySQLGate,
     Metadata,
     QueryCacheAuthorization,
+    RLSSessionContext,
     RunQueryParams,
     RunQueryResult,
     RunQueryWithCacheCheckParams,
@@ -727,8 +729,8 @@ describe('a server-side result cache keeps one slot per rendered statement and f
         expect(new Set(provider.KeysSeen).size).toBe(3);
     });
 
-    it('isolates server-side cache slots across distinct users when EnableRLSSessionStamping is enabled', async () => {
-        provider.EnableRLSSessionStamping = true;
+    it('isolates server-side cache slots across distinct users when RLS enforcement covers the query entity', async () => {
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'all' });
         provider.Rows = [{ ID: 'p-1', Name: 'Staff-A Only', DepartmentID: 'd-1' }];
         const first = await provider.Run({ QueryID: 'q-1' }, staff);
         expect(first.CacheHit).toBeFalsy();
@@ -739,6 +741,57 @@ describe('a server-side result cache keeps one slot per rendered statement and f
         expect(provider.KeysSeen[0]).toContain('|rls:');
         expect(provider.KeysSeen[1]).toContain('|rls:');
         expect(provider.KeysSeen[0]).not.toBe(provider.KeysSeen[1]);
+    });
+
+    it('shares non-row-scoped config query cache slots under default mode sensitive (#7528 regression fix)', async () => {
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        provider.SeedQueries([makeQuery({ ID: 'q-cfg', SQL: 'SELECT ID, OwnerID FROM vwProjects' })]);
+        provider.Rows = [{ ID: 'proj-1', OwnerID: 'u-1' }];
+
+        const first = await provider.Run({ QueryID: 'q-cfg' }, staff);
+        expect(first.CacheHit).toBeFalsy();
+        const second = await provider.Run({ QueryID: 'q-cfg' }, otherStaff);
+        expect(second.CacheHit).toBe(true);
+        expect(provider.KeysSeen[0]).not.toContain('|rls:');
+        expect(provider.KeysSeen[0]).toBe(provider.KeysSeen[1]);
+    });
+
+    it('matches ResolveStampForExecution caller resolution for queryResultCacheSlot (omitted caller vs privileged CurrentUser, blank ID vs ambient)', async () => {
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'all' });
+        const sysUser = user(SystemUserID, [HR_ROLE]);
+        Object.defineProperty(provider, 'CurrentUser', { get: () => sysUser, configurable: true });
+        provider.SeedQueries([makeQuery({ ID: 'q-sys', SQL: 'SELECT ID, Name FROM vwPeople' })]);
+
+        // Unstamped run (no contextUser, no ambient user) must key to 'unstamped', never CurrentUser
+        await provider.Run({ QueryID: 'q-sys' }, undefined as unknown as UserInfo);
+        await provider.Run({ QueryID: 'q-sys' }, sysUser);
+        expect(provider.KeysSeen[0]).not.toBe(provider.KeysSeen[1]);
+
+        // Blank-ID contextUser while ambient user is staff must key to staff (matching SQL stamp)
+        await RLSSessionContext.Instance.RunWithUser(staff, () =>
+            provider.Run({ QueryID: 'q-sys' }, user('   ', [STAFF_ROLE]))
+        );
+        const thirdKey = provider.KeysSeen[2];
+        await provider.Run({ QueryID: 'q-sys' }, staff);
+        expect(thirdKey).toBe(provider.KeysSeen[3]);
+    });
+
+    it('skips queryResultCacheSlot key derivation completely on stock providers without custom cache hooks', async () => {
+        const stockProvider = new QueryFlsProvider();
+        stockProvider.SeedEntities([peopleEntity(), payrollEntity(), projectsEntity()]);
+        stockProvider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        stockProvider.SeedQueries([makeQuery({ ID: 'q-stock', SQL: 'SELECT ID, OwnerID FROM vwProjects' })]);
+
+        const relationSpy = vi.spyOn(FieldSecuritySQLGate, 'RelationEntities');
+        // Stock QueryFlsProvider inherits checkQueryCache/checkPagedQueryCache/cacheQueryResults returning null;
+        // authorization parses once in checkRenderedQuery / authorization gate and never again for cacheSlot.
+        await stockProvider.Run({ QueryID: 'q-stock' }, hr);
+        const callCountWithNoHooks = relationSpy.mock.calls.length;
+
+        relationSpy.mockClear();
+        provider.SeedQueries([makeQuery({ ID: 'q-slot', SQL: 'SELECT ID, OwnerID FROM vwProjects' })]);
+        await provider.Run({ QueryID: 'q-slot' }, hr);
+        expect(callCountWithNoHooks).toBeLessThan(relationSpy.mock.calls.length);
     });
 
     it('isolates server-side cache slots when a caller carries APIKeyRowFilters or WidgetGuestContext even if stamping is off', async () => {

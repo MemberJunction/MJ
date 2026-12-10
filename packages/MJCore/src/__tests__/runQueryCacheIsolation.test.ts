@@ -3,8 +3,11 @@
  * and LocalCacheManager.GenerateRunQueryFingerprint (#7528 §8).
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import { ProviderBase, QueryCacheAuthorization } from '../generic/providerBase';
+import { EntityInfo } from '../generic/entityInfo';
+import { QueryEntityInfo, QueryInfo } from '../generic/queryInfo';
 import {
     RunViewResult,
     ProviderType,
@@ -23,8 +26,30 @@ import { UserInfo, RecordDependency } from '../generic/securityInfo';
 import { RecordMergeRequest, RecordMergeResult } from '../generic/entityInfo';
 import { TransactionGroupBase } from '../generic/transactionGroup';
 import { LocalCacheManager } from '../generic/localCacheManager';
-import { ComputeRunQueryRLSScopeKey, RLSSessionContext, SHARED_ANONYMOUS_USER_ID } from '../generic/rlsSessionIdentity';
+import {
+    ComputeRunQueryRLSScopeKey,
+    IRLSRequestIdentityTracker,
+    RLSSessionContext,
+    SHARED_ANONYMOUS_USER_ID,
+} from '../generic/rlsSessionIdentity';
 import { MockCacheStorageProvider } from './mocks/MockCacheStorageProvider';
+
+class NodeAsyncTestIdentityTracker implements IRLSRequestIdentityTracker {
+    public readonly IsAsyncSafe = true;
+    private readonly _als = new AsyncLocalStorage<UserInfo | null>();
+
+    public RunWithUser<T>(user: UserInfo | null, fn: () => T): T {
+        return this._als.run(user, fn);
+    }
+
+    public RunWithoutUser<T>(fn: () => T): T {
+        return this._als.run(null, fn);
+    }
+
+    public GetAmbientUser(): UserInfo | null {
+        return this._als.getStore() ?? null;
+    }
+}
 
 const QUERY_ID = 'BBBBBBBB-0000-0000-0000-000000000001';
 const QUERY_NAME = 'PrivateConversationSummary';
@@ -80,7 +105,7 @@ class ServerIsolationTestProvider extends ProviderBase {
     }
 
     protected async InternalRunQuery(params: RunQueryParams, contextUser?: UserInfo): Promise<RunQueryResult> {
-        const effective = contextUser ?? RLSSessionContext.Instance.GetAmbientUser() ?? null;
+        const effective = RLSSessionContext.Instance.ResolveExecutionUser(contextUser)?.User ?? null;
         this.Executions.push({ userId: effective?.ID ?? null });
         return {
             Success: true,
@@ -182,12 +207,15 @@ describe('RunQuery CacheLocal / Redis caller isolation (#7528 §8)', () => {
 
     beforeEach(async () => {
         delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+        delete GetGlobalObjectStore()['___SINGLETON__RLSSessionContext'];
+        RLSSessionContext.Instance.SetTracker(new NodeAsyncTestIdentityTracker());
         storage = new MockCacheStorageProvider();
         await LocalCacheManager.Instance.Initialize(storage);
     });
 
     afterEach(() => {
         delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+        delete GetGlobalObjectStore()['___SINGLETON__RLSSessionContext'];
     });
 
     it('never collides GenerateRunQueryFingerprint across users, roles, widget guests, magic-link scopes, or acting contexts', () => {
@@ -281,5 +309,98 @@ describe('RunQuery CacheLocal / Redis caller isolation (#7528 §8)', () => {
         });
         const bobFiltered = await serverNode1.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, bobWithApiFilter);
         expect(bobFiltered.CacheHit).not.toBe(true);
+    });
+
+    it('matches ResolveStampForExecution caller resolution on Case 1 (omitted caller vs privileged CurrentUser) and Case 2 (blank ID + ambient user)', async () => {
+        const systemUser = makeUser('ECAFCCAC-69B1-48ED-9C12-B570F4F5C762', 'system@memberjunction.org', [ROLE_USER]);
+        const alice = makeUser(ALICE_ID, 'alice@example.com', [ROLE_USER]);
+        const bob = makeUser(BOB_ID, 'bob@example.com', [ROLE_USER]);
+        const provider = new ServerIsolationTestProvider('shared-cluster-db', systemUser);
+
+        // Case 1: System user warms CacheLocal explicitly, then an unstamped call omits contextUser
+        // with no ambient user. Even though provider.CurrentUser === systemUser, the unstamped call
+        // MUST resolve to 'unstamped' (matching ResolveStampForExecution) and MUST NOT hit system's slot!
+        const sysRun = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, systemUser);
+        await flushCacheWrites();
+        expect(sysRun.Results).toEqual([{ OwnerID: systemUser.ID, Secret: 'secret-for-system@memberjunction.org' }]);
+
+        const unstampedRun = await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true });
+        await flushCacheWrites();
+        expect(unstampedRun.CacheHit).not.toBe(true);
+        expect(unstampedRun.Results).toEqual([{ OwnerID: 'unstamped', Secret: 'secret-for-none' }]);
+
+        // Case 2: Blank-ID contextUser while ambient user is Bob -> SQL stamps Bob, so cache key MUST resolve Bob (never 'unstamped')!
+        await provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, bob);
+        await flushCacheWrites();
+        const blankIdUser = makeUser('   ', 'blank@example.com', [ROLE_USER]);
+        const blankWhileBobAmbient = await RLSSessionContext.Instance.RunWithUser(bob, () =>
+            provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, blankIdUser)
+        );
+        expect(blankWhileBobAmbient.CacheHit).toBe(true);
+        expect(blankWhileBobAmbient.Results).toEqual([{ OwnerID: BOB_ID, Secret: 'secret-for-bob@example.com' }]);
+
+        // Confirm Alice cannot hit Bob's ambient-populated slot either
+        const blankWhileAliceAmbient = await RLSSessionContext.Instance.RunWithUser(alice, () =>
+            provider.RunQuery({ QueryID: QUERY_ID, CacheLocal: true }, blankIdUser)
+        );
+        expect(blankWhileAliceAmbient.CacheHit).not.toBe(true);
+        expect(blankWhileAliceAmbient.Results).toEqual([{ OwnerID: ALICE_ID, Secret: 'secret-for-alice@example.com' }]);
+    });
+
+    it('shares non-row-scoped config query CacheLocal slots across callers while isolating row-scoped queries', async () => {
+        const CONFIG_QUERY_ID = 'CCCCCCCC-0000-0000-0000-000000000001';
+        const CONFIG_ENTITY_ID = 'DDDDDDDD-0000-0000-0000-000000000001';
+        const configEntity = new EntityInfo({
+            ID: CONFIG_ENTITY_ID,
+            Name: 'App Configs',
+            BaseTable: 'AppConfig',
+            BaseView: 'vwAppConfigs',
+            Permissions: [{ EntityID: CONFIG_ENTITY_ID, RoleID: ROLE_USER, Type: 'Allow', CanRead: true }],
+        });
+        const configQuery = new QueryInfo({
+            ID: CONFIG_QUERY_ID,
+            Name: 'ConfigLookup',
+            CategoryPath: '/Config',
+            SQL: 'SELECT ConfigKey, ConfigValue FROM vwAppConfigs',
+            Status: 'Approved',
+        });
+
+        class ConfigCatalogProvider extends ServerIsolationTestProvider {
+            public override get LoadsQueryMetadata(): boolean {
+                return true;
+            }
+            public override get Entities(): EntityInfo[] {
+                return [configEntity];
+            }
+            public override get Queries(): QueryInfo[] {
+                return [configQuery];
+            }
+            public override get QueryEntities(): QueryEntityInfo[] {
+                return [new QueryEntityInfo({ QueryID: CONFIG_QUERY_ID, EntityID: CONFIG_ENTITY_ID, Entity: 'App Configs' })];
+            }
+            protected override ResolveQueryCacheAuthorization(params: RunQueryParams, user?: UserInfo): QueryCacheAuthorization {
+                if (params.QueryID === CONFIG_QUERY_ID) {
+                    return {
+                        resolvable: true,
+                        authorized: !user || user.UserRoles.length > 0,
+                        categoryPath: '/Config',
+                        queryName: 'ConfigLookup',
+                        queryId: CONFIG_QUERY_ID,
+                    };
+                }
+                return super.ResolveQueryCacheAuthorization(params, user);
+            }
+        }
+
+        const provider = new ConfigCatalogProvider('prod-db');
+        const alice = makeUser(ALICE_ID, 'alice@example.com', [ROLE_USER]);
+        const bob = makeUser(BOB_ID, 'bob@example.com', [ROLE_USER]);
+
+        await provider.RunQuery({ QueryID: CONFIG_QUERY_ID, CacheLocal: true }, alice);
+        await flushCacheWrites();
+        const bobHit = await provider.RunQuery({ QueryID: CONFIG_QUERY_ID, CacheLocal: true }, bob);
+        expect(bobHit.CacheHit).toBe(true);
+        expect(bobHit.CacheKey).not.toContain('|rls:');
+        expect(provider.Executions).toHaveLength(1);
     });
 });

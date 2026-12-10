@@ -163,4 +163,22 @@ describe('ArtifactMetadataEngine — server vs client cache isolation (#7528 §7
         expect(state.runViewCalls).toHaveLength(1);
         expect(state.loadVersionCalls).toHaveLength(0);
     });
+
+    it('returns cached versions when an explicit Network provider is passed even if ProviderToUse is Database', async () => {
+        state.providerType = 'Database';
+        const engine = createFreshEngine();
+        const clientOverride = makeMockProvider('Network');
+
+        const first = await engine.LoadVersionsForArtifact(ARTIFACT_ID, USER_A, clientOverride);
+        expect(first).toHaveLength(1);
+        expect(first[0].Content).toBe('Alice Confidential Artifact');
+        expect(state.runViewCalls).toHaveLength(1);
+
+        // Cache hit using the explicit Network provider must NOT check this.ProviderToUse ('Database') and return []
+        const second = await engine.LoadVersionsForArtifact(ARTIFACT_ID, USER_B, clientOverride);
+        expect(second).toHaveLength(1);
+        expect(second[0].Content).toBe('Alice Confidential Artifact');
+        expect(state.runViewCalls).toHaveLength(1);
+        expect(engine.GetCachedVersionsForArtifact(ARTIFACT_ID, clientOverride)).toHaveLength(1);
+    });
 });

@@ -119,8 +119,8 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
      * Returns undefined on a cache miss — call {@link LoadVersionsForArtifact}
      * first, or fall back to a direct entity load.
      */
-    public FindCachedArtifactByID(id: string): MJArtifactEntity | undefined {
-        if (!id || !this.canUseSessionMemoCache()) return undefined;
+    public FindCachedArtifactByID(id: string, provider?: IMetadataProvider): MJArtifactEntity | undefined {
+        if (!id || !this.canUseSessionMemoCache(provider)) return undefined;
         return this._artifactCache.get(id.trim().toLowerCase());
     }
 
@@ -129,8 +129,8 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
      * session. Returns undefined on a cache miss — call {@link GetVersionContent}
      * or {@link LoadVersionsForArtifact} first, or fall back to a direct load.
      */
-    public FindCachedArtifactVersionByID(id: string): MJArtifactVersionEntity | undefined {
-        if (!id || !this.canUseSessionMemoCache()) return undefined;
+    public FindCachedArtifactVersionByID(id: string, provider?: IMetadataProvider): MJArtifactVersionEntity | undefined {
+        if (!id || !this.canUseSessionMemoCache(provider)) return undefined;
         return this._versionCache.get(id.trim().toLowerCase());
     }
 
@@ -140,8 +140,8 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
      * {@link LoadVersionsForArtifact} has not been called for this artifact —
      * this is a synchronous cache read, not a loader.
      */
-    public GetCachedVersionsForArtifact(artifactId: string): MJArtifactVersionEntity[] {
-        if (!artifactId || !this.canUseSessionMemoCache()) return [];
+    public GetCachedVersionsForArtifact(artifactId: string, provider?: IMetadataProvider): MJArtifactVersionEntity[] {
+        if (!artifactId || !this.canUseSessionMemoCache(provider)) return [];
         const cached = this._versionsByArtifact.get(artifactId.trim().toLowerCase());
         return cached ? [...cached] : [];
     }
@@ -168,7 +168,7 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
         const canMemoize = this.canUseSessionMemoCache(provider);
         const key = artifactId.trim().toLowerCase();
         if (canMemoize && !forceRefresh && this._versionsByArtifact.has(key)) {
-            return this.GetCachedVersionsForArtifact(artifactId);
+            return [...(this._versionsByArtifact.get(key) ?? [])];
         }
 
         const rvProvider = (provider as unknown as IRunViewProvider) ?? this.RunViewProviderToUse;
@@ -183,7 +183,7 @@ export class ArtifactMetadataEngine extends BaseEngine<ArtifactMetadataEngine> {
 
         if (!result.Success) {
             LogStatus(`WARN ArtifactMetadataEngine.LoadVersionsForArtifact: failed to load versions for artifact ${artifactId}: ${result.ErrorMessage}`);
-            return canMemoize ? this.GetCachedVersionsForArtifact(artifactId) : [];
+            return canMemoize ? [...(this._versionsByArtifact.get(key) ?? [])] : [];
         }
 
         const versions = result.Results || [];

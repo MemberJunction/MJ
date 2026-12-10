@@ -46,23 +46,31 @@ export default class SyncPush extends SyncPushPlugin {
     // the login `mj sync push` actually connects with (`LoadMJConfig().dbUsername`) is exempt.
     const preFlags = this.GetFlags<SyncPushCacheFlags>();
     if (!preFlags['dry-run']) {
-      let rlsExemptionError: RLSLoginExemptionError | null = null;
+      let syncConfig: ReturnType<typeof LoadMJConfig> = null;
       try {
-        const syncConfig = LoadMJConfig();
-        if (syncConfig?.dbHost && syncConfig?.dbDatabase && syncConfig?.dbUsername) {
-          const rlsExemption = await CheckSyncPushLoginRLSExemption(syncConfig);
-          if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
-            rlsExemptionError = new RLSLoginExemptionError(
-              rlsExemption.ErrorMessage ??
-                `Metadata sync login '${syncConfig.dbUsername}' is not exempt from active Row-Level Security policies.`
-            );
-          }
-        }
-      } catch {
-        // Non-RLS config/connection errors are handled by SyncPushPlugin's own bootstrap.
+        syncConfig = LoadMJConfig();
+      } catch (configError: unknown) {
+        this.Host.Log(
+          `Warning: RLS login preflight could not load MetadataSync configuration (${configError instanceof Error ? configError.message : String(configError)}).`,
+          'warn'
+        );
       }
-      if (rlsExemptionError) {
-        throw rlsExemptionError;
+      if (syncConfig?.dbHost && syncConfig?.dbDatabase && syncConfig?.dbUsername) {
+        let rlsExemption: Awaited<ReturnType<typeof CheckSyncPushLoginRLSExemption>>;
+        try {
+          rlsExemption = await CheckSyncPushLoginRLSExemption(syncConfig);
+        } catch (connError: unknown) {
+          throw new Error(
+            `RLS login preflight failed to verify login '${syncConfig.dbUsername}' on ${syncConfig.dbHost}/${syncConfig.dbDatabase}: ${connError instanceof Error ? connError.message : String(connError)}`,
+            { cause: connError }
+          );
+        }
+        if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+          throw new RLSLoginExemptionError(
+            rlsExemption.ErrorMessage ??
+              `Metadata sync login '${syncConfig.dbUsername}' is not exempt from active Row-Level Security policies.`
+          );
+        }
       }
     }
     let result: MJCLIResult;

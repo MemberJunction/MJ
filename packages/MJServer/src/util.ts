@@ -248,7 +248,6 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
 
   export type PoolQueryExecutor = (pool: sql.ConnectionPool, query: string, parameters?: unknown[]) => Promise<unknown[]>;
   const POOL_QUERY_EXECUTOR_STORE_KEY = '___MJ_SQLSERVER_EXECUTE_WITH_POOL___';
-  let registeredPoolQueryExecutor: PoolQueryExecutor | undefined;
 
   /**
    * Registers the SQL pool query executor used by {@link ExtendConnectionPoolWithQuery} so
@@ -256,7 +255,6 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
    * session stamping) without requiring `util.ts` to eagerly import `@memberjunction/sqlserver-dataprovider`.
    */
   export function RegisterPoolQueryExecutor(executor: PoolQueryExecutor): void {
-    registeredPoolQueryExecutor = executor;
     GetGlobalObjectStore()[POOL_QUERY_EXECUTOR_STORE_KEY] = executor;
   }
 
@@ -267,12 +265,10 @@ export async function sendPostRequest(url: string, payload: any, useCompression:
   export function ExtendConnectionPoolWithQuery(pool: sql.ConnectionPool): sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> } {
     const extendedPool = pool as sql.ConnectionPool & { query: (sql: string, params?: any) => Promise<any[]> };
     extendedPool.query = async (sqlQuery: string, parameters?: any): Promise<any[]> => {
-      const executor =
-        registeredPoolQueryExecutor ??
-        (GetGlobalObjectStore()[POOL_QUERY_EXECUTOR_STORE_KEY] as PoolQueryExecutor | undefined);
+      const executor = GetGlobalObjectStore()[POOL_QUERY_EXECUTOR_STORE_KEY] as PoolQueryExecutor | undefined;
       if (!executor) {
         throw new Error(
-          'ExtendConnectionPoolWithQuery requires SQLServerDataProvider or RegisterPoolQueryExecutor to be initialized before calling pool.query().'
+          'ExtendConnectionPoolWithQuery requires RegisterPoolQueryExecutor to be initialized before calling pool.query().'
         );
       }
       return executor(pool, sqlQuery, Array.isArray(parameters) ? parameters : undefined);

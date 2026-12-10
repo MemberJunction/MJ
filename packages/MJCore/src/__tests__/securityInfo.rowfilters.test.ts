@@ -265,5 +265,19 @@ describe('RowLevelSecurityFilterInfo.MarkupFilterText hardening', () => {
             const result = filter.MarkupFilterText(unscopedAnon, { unresolvedBehavior: 'match-nothing' });
             expect(result).toBe('OwnerID = NULL AND NULL <> \'1\'');
         });
+
+        it('collapses non-whole-literal {{User*}} tokens for unscoped anonymous users to (1=0) under default unresolvedBehavior', () => {
+            const filter = buildFilter("Email LIKE '%{{UserEmail}}%' OR OwnerID = {{UserID}}");
+            const unscopedAnon = new UserInfo(null, {
+                ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+                Email: 'anon@example.com',
+            });
+            unscopedAnon.IsMagicLinkAnonymous = true;
+
+            expect(filter.MarkupFilterText(unscopedAnon)).toBe('(1=0)');
+            const boundParams: unknown[] = [];
+            expect(filter.MarkupFilterParameterized(unscopedAnon, (v) => `@p${boundParams.push(v)}`)).toBe('(1=0)');
+            expect(boundParams).toHaveLength(0);
+        });
     });
 });
