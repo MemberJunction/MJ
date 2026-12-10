@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { DATA_EXPLORER_WORLD, countSeededDataExplorerWorldRecords } from '../world/data-explorer-user-views-world.mjs';
-import { EntityInfo, EntityUserPermissionInfo, FieldPermissionAccess, UserInfo } from '../../MJCore/dist/index.js';
+import { EntityInfo, EntityUserPermissionInfo, FieldPermissionAccess, FieldSecuritySQLGate, UserInfo } from '../../MJCore/dist/index.js';
+import { ScanSQLForScreening } from '../../MJGlobal/dist/index.js';
+import { CollectListFilterIds, FilterPillAdapter } from '../../UI/viewing-core/dist/index.js';
 
 const require = createRequire(import.meta.url);
 
@@ -332,6 +334,41 @@ export async function runDataExplorerUserViewsCheck(dbOverride = null) {
         assert.equal(updatedRows.length, 2);
         assert.ok(updatedRows.every((r) => r.Description === 'Bulk updated via DX integration check'));
         recordAssertion('bulk-update-roundtrip-verified');
+
+        // 7. Functional + Security Check: Smart Filter preview FLS SQL screening & Filter Pill list resolution
+        const dialectKey = p === 'postgresql' ? 'postgresql' : 'sqlserver';
+        for (const probe of DATA_EXPLORER_WORLD.smartFilterPreviewProbes) {
+            const scan = ScanSQLForScreening(probe.clause, dialectKey);
+            const hasSemicolonOrComment = !scan.Classified || scan.CommentCount > 0 || /;/.test(scan.Code);
+            const flsViolation = FieldSecuritySQLGate.FindViolation(probe.clause, {
+                User: analystUser,
+                Dialect: dialectKey,
+                Catalog: [companiesEntity],
+                TargetEntity: companiesEntity,
+            });
+            const passed = !hasSemicolonOrComment && !flsViolation;
+            assert.equal(
+                passed,
+                probe.shouldPassForAnalyst,
+                `SmartFilterPreview probe "${probe.name}" expected pass=${probe.shouldPassForAnalyst}, got pass=${passed}`
+            );
+        }
+        recordAssertion('smart-filter-preview-fls-screening-verified');
+
+        // 8. Functional Check: Extended AST list-ID extraction + FLS pill filtering
+        const firstViewFilter = JSON.parse(DATA_EXPLORER_WORLD.userViews[0].FilterState);
+        const extractedListIds = CollectListFilterIds(firstViewFilter);
+        assert.deepEqual(extractedListIds, [DATA_EXPLORER_WORLD.lists[0].ID]);
+
+        const listMap = new Map(DATA_EXPLORER_WORLD.lists.map((l) => [l.ID, l.Name]));
+        const pills = FilterPillAdapter.ToPills(firstViewFilter, {
+            EntityInfo: companiesEntity,
+            User: analystUser,
+            ResolveListName: (id) => listMap.get(id),
+        });
+        assert.equal(pills.length, 2);
+        assert.ok(pills.some((pill) => pill.Kind === 'list' && pill.Label.includes('Tier-1 Priority Accounts')));
+        recordAssertion('filter-pill-list-resolution-verified');
 
         return {
             check: 'data-explorer-user-views',
