@@ -17,7 +17,7 @@ vi.mock('@memberjunction/core', () => ({
     UserInfo: class {},
     WellKnownUserSource: {
         Instance: {
-            GetSystemUser: vi.fn().mockResolvedValue(null)
+            GetSystemUser: vi.fn().mockResolvedValue({ ID: 'system-user-id', Name: 'System' })
         }
     }
 }));

@@ -118,11 +118,11 @@ export function ProjectRecordChangePayloadJSON(raw: unknown, deniedLowercase: Se
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 
-function needsEncryptedMask(value: unknown): boolean {
+function needsEncryptedMask(value: unknown, allowCiphertext: boolean): boolean {
     if (value === null || value === undefined || value === '' || value === ENCRYPTED_SENTINEL) {
         return false;
     }
-    if (typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER)) {
+    if (allowCiphertext && typeof value === 'string' && value.startsWith(ENCRYPTION_MARKER)) {
         return false;
     }
     return true;
@@ -152,16 +152,30 @@ interface JSONPayloadMaskResult extends RecordChangePayloadProjection {
     MaskedEncryptedValue: boolean;
 }
 
+interface EncryptedFieldPolicy {
+    readonly AllLower: ReadonlySet<string>;
+    readonly CiphertextAllowedLower: ReadonlySet<string>;
+}
+
+const EMPTY_ENCRYPTED_POLICY: EncryptedFieldPolicy = {
+    AllLower: EMPTY_STRING_SET,
+    CiphertextAllowedLower: EMPTY_STRING_SET,
+};
+
 /**
  * Projects a Record Change JSON payload column by dropping FLS-denied fields and masking
- * non-null, non-sentinel values of encrypted fields to {@link ENCRYPTED_SENTINEL}.
+ * encrypted fields to {@link ENCRYPTED_SENTINEL}. Stored ciphertext (`$ENC$`) is preserved
+ * only for encrypted fields whose live API read allows ciphertext or decryption
+ * (`SendEncryptedValue` or `AllowDecryptInAPI`).
  */
 function projectJSONPayloadWithEncryption(
     raw: unknown,
     deniedLowercase: ReadonlySet<string>,
-    encryptedLowercase: ReadonlySet<string>,
+    encryptedPolicy: EncryptedFieldPolicy,
     isChangesJSON: boolean
 ): JSONPayloadMaskResult {
+    const encryptedLowercase = encryptedPolicy.AllLower;
+    const ciphertextAllowedLowercase = encryptedPolicy.CiphertextAllowedLower;
     if (raw === null || raw === undefined) {
         return { Withhold: false, Value: raw, Changed: false, MaskedEncryptedValue: false };
     }
@@ -199,14 +213,16 @@ function projectJSONPayloadWithEncryption(
         const isEncrypted = encryptedLowercase.size > 0
             && (encryptedLowercase.has(keyLower) || isMatchingChangeEntry(val, encryptedLowercase));
         if (isEncrypted) {
+            const allowCiphertext = ciphertextAllowedLowercase.size > 0
+                && (ciphertextAllowedLowercase.has(keyLower) || isMatchingChangeEntry(val, ciphertextAllowedLowercase));
             if (isChangesJSON && typeof val === 'object' && val !== null && !Array.isArray(val)) {
                 const entry = val as Record<string, unknown>;
                 let nextEntry: Record<string, unknown> | null = null;
-                if ('oldValue' in entry && needsEncryptedMask(entry['oldValue'])) {
+                if ('oldValue' in entry && needsEncryptedMask(entry['oldValue'], allowCiphertext)) {
                     nextEntry ??= { ...entry };
                     nextEntry['oldValue'] = ENCRYPTED_SENTINEL;
                 }
-                if ('newValue' in entry && needsEncryptedMask(entry['newValue'])) {
+                if ('newValue' in entry && needsEncryptedMask(entry['newValue'], allowCiphertext)) {
                     nextEntry ??= { ...entry };
                     nextEntry['newValue'] = ENCRYPTED_SENTINEL;
                 }
@@ -217,7 +233,7 @@ function projectJSONPayloadWithEncryption(
                 } else {
                     kept[key] = val;
                 }
-            } else if (needsEncryptedMask(val)) {
+            } else if (needsEncryptedMask(val, allowCiphertext)) {
                 kept[key] = ENCRYPTED_SENTINEL;
                 changed = true;
                 maskedEncryptedValue = true;
@@ -297,7 +313,7 @@ type RecordChangePayloadKeys = {
 export class RecordChangeFieldSecurityProjector {
     private readonly entityByIDCache = new Map<string, EntityInfo | null>();
     private readonly deniedByEntityID = new Map<string, Set<string>>();
-    private readonly encryptedByEntityID = new Map<string, Set<string>>();
+    private readonly encryptedByEntityID = new Map<string, EncryptedFieldPolicy>();
     private carriesDenials: boolean | null = null;
     private encryptedEntitiesExist: boolean | null = null;
     private payloadKeys: RecordChangePayloadKeys | null | undefined = undefined;
@@ -410,8 +426,8 @@ export class RecordChangeFieldSecurityProjector {
         }
 
         const denied = hasFLSDenials ? this.deniedFieldsForEntity(rawEntityID, entity) : EMPTY_STRING_SET;
-        const encrypted = this.encryptedFieldsForEntity(rawEntityID, entity);
-        if (denied.size === 0 && encrypted.size === 0) {
+        const encryptedPolicy = this.encryptedFieldsForEntity(rawEntityID, entity);
+        if (denied.size === 0 && encryptedPolicy.AllLower.size === 0) {
             return row;
         }
 
@@ -431,7 +447,7 @@ export class RecordChangeFieldSecurityProjector {
             if (isChangesJSON) {
                 hasChangesJSONColumn = true;
             }
-            const result = projectJSONPayloadWithEncryption(source[key], denied, encrypted, isChangesJSON);
+            const result = projectJSONPayloadWithEncryption(source[key], denied, encryptedPolicy, isChangesJSON);
             if (isChangesJSON && (result.MaskedEncryptedValue || result.Withhold)) {
                 maskedEncryptedChange = true;
             }
@@ -444,7 +460,7 @@ export class RecordChangeFieldSecurityProjector {
             }
         }
 
-        if (denied.size === 0 && encrypted.size > 0 && keys.Prose) {
+        if (denied.size === 0 && encryptedPolicy.AllLower.size > 0 && keys.Prose) {
             const shouldWithholdProse = maskedEncryptedChange
                 || (!hasChangesJSONColumn && !isSafeStaticChangeDescription(source[keys.Prose]));
             if (shouldWithholdProse) {
@@ -487,26 +503,39 @@ export class RecordChangeFieldSecurityProjector {
         return denied;
     }
 
-    private encryptedFieldsForEntity(rawEntityID: string, entity: EntityInfo): Set<string> {
+    private encryptedFieldsForEntity(rawEntityID: string, entity: EntityInfo): EncryptedFieldPolicy {
         const cached = this.encryptedByEntityID.get(rawEntityID);
         if (cached !== undefined) {
             return cached;
         }
-        const encrypted = new Set<string>();
+        const allLower = new Set<string>();
+        const ciphertextAllowedLower = new Set<string>();
         for (const e of [entity, ...(entity.ParentChain ?? [])]) {
             const fields = e.EncryptedFields ?? e.Fields?.filter((f) => f.Encrypt) ?? [];
             for (const f of fields) {
                 if (!f.Encrypt) {
                     continue;
                 }
-                encrypted.add(f.Name.trim().toLowerCase());
+                const allowCiphertext = Boolean(f.SendEncryptedValue || f.AllowDecryptInAPI);
+                const nameLower = f.Name.trim().toLowerCase();
+                allLower.add(nameLower);
+                if (allowCiphertext) {
+                    ciphertextAllowedLower.add(nameLower);
+                }
                 if (f.CodeName) {
-                    encrypted.add(f.CodeName.trim().toLowerCase());
+                    const codeLower = f.CodeName.trim().toLowerCase();
+                    allLower.add(codeLower);
+                    if (allowCiphertext) {
+                        ciphertextAllowedLower.add(codeLower);
+                    }
                 }
             }
         }
-        this.encryptedByEntityID.set(rawEntityID, encrypted);
-        return encrypted;
+        const policy: EncryptedFieldPolicy = allLower.size === 0
+            ? EMPTY_ENCRYPTED_POLICY
+            : { AllLower: allLower, CiphertextAllowedLower: ciphertextAllowedLower };
+        this.encryptedByEntityID.set(rawEntityID, policy);
+        return policy;
     }
 
     /**

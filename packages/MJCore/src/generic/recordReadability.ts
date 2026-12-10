@@ -169,13 +169,13 @@ export async function RecordPassesReadHooks(
     if (!candidate || typeof candidate !== 'object') {
         return false;
     }
+    if (candidate === row) {
+        return true;
+    }
     const entity = provider?.EntityByName(entityName);
     if (entity && Array.isArray(entity.PrimaryKeys) && entity.PrimaryKeys.length > 0) {
         return RecordKeyText(entity, CompositeKey.FromEntityRecord(entity, candidate))
             === RecordKeyText(entity, CompositeKey.FromEntityRecord(entity, row));
-    }
-    if (candidate === row) {
-        return true;
     }
     if ('ID' in row && row.ID !== null && row.ID !== undefined) {
         return 'ID' in candidate

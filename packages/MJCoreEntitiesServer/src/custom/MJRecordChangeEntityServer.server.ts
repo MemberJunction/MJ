@@ -223,6 +223,41 @@ function isStrictChangesJSONScrub(
     return scrubbedCount > 0;
 }
 
+const SCRUB_DESCRIPTION_VALUE_MAX_LENGTH = 200;
+
+function trimScrubDescriptionValue(value: unknown): string {
+    const str = String(value);
+    return str.length > SCRUB_DESCRIPTION_VALUE_MAX_LENGTH
+        ? `${str.substring(0, SCRUB_DESCRIPTION_VALUE_MAX_LENGTH)}...`
+        : str;
+}
+
+function buildExpectedScrubChangesDescription(changesRaw: unknown): string | null {
+    const parsed = parsePlainJSONObject(changesRaw);
+    if (!parsed) {
+        return null;
+    }
+    const lines: string[] = [];
+    for (const key of Object.keys(parsed)) {
+        const entry = parsed[key];
+        if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+            continue;
+        }
+        const change = entry as { field?: unknown; oldValue?: unknown; newValue?: unknown };
+        const label = typeof change.field === 'string' ? change.field : key;
+        const oldVal = change.oldValue;
+        const newVal = change.newValue;
+        if (oldVal && newVal) {
+            lines.push(`${label} changed from ${trimScrubDescriptionValue(oldVal)} to ${trimScrubDescriptionValue(newVal)}`);
+        } else if (newVal) {
+            lines.push(`${label} set to ${trimScrubDescriptionValue(newVal)}`);
+        } else if (oldVal) {
+            lines.push(`${label} cleared from ${trimScrubDescriptionValue(oldVal)}`);
+        }
+    }
+    return lines.join('\n') || ENCRYPTED_SENTINEL;
+}
+
 function isStrictFullRecordJSONScrub(
     oldRaw: unknown,
     newRaw: unknown,
@@ -403,8 +438,14 @@ export class MJRecordChangeEntityServer extends MJRecordChangeEntity {
         if (fullField && !isStrictFullRecordJSONScrub(fullField.OldValue, fullField.Value, encryptedLower)) {
             return false;
         }
-        if (descField && typeof descField.Value !== 'string') {
-            return false;
+        if (descField) {
+            if (typeof descField.Value !== 'string' || !changesField) {
+                return false;
+            }
+            const expectedDescription = buildExpectedScrubChangesDescription(changesField.Value);
+            if (expectedDescription === null || descField.Value !== expectedDescription) {
+                return false;
+            }
         }
         return true;
     }

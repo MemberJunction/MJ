@@ -296,7 +296,17 @@ export class EnableFieldEncryptionAction {
             }
 
             // Step 5: Scrub pre-existing plaintext values for this field from MJ: Record Changes
-            const scrubUser = await this.resolveRecordChangesScrubUser(provider, contextUser);
+            const scrubUser = await this.resolveRecordChangesScrubUser(provider);
+            if (!scrubUser) {
+                const error = `Cannot scrub MJ: Record Changes for ${entityName}.${fieldName}: no system user is available.`;
+                LogError(error);
+                return {
+                    success: false,
+                    recordsEncrypted,
+                    recordsSkipped,
+                    error
+                };
+            }
             const scrubResult = await this.scrubRecordChangesForField(
                 rv,
                 entityInfo.ID,
@@ -358,21 +368,16 @@ export class EnableFieldEncryptionAction {
     }
 
     /**
-     * Resolves the system user for privileged Record Changes scrubbing, falling back to `contextUser`
-     * when no system user is registered in the current process.
+     * Resolves the system user required for privileged Record Changes scrubbing.
      */
     private async resolveRecordChangesScrubUser(
-        provider: IMetadataProvider | undefined,
-        contextUser: UserInfo | undefined
-    ): Promise<UserInfo | undefined> {
+        provider: IMetadataProvider | undefined
+    ): Promise<UserInfo | null> {
         const lookupProvider = provider ?? Metadata.Provider;
-        if (lookupProvider) {
-            const systemUser = await WellKnownUserSource.Instance.GetSystemUser(lookupProvider);
-            if (systemUser) {
-                return systemUser;
-            }
+        if (!lookupProvider) {
+            return null;
         }
-        return contextUser;
+        return (await WellKnownUserSource.Instance.GetSystemUser(lookupProvider)) ?? null;
     }
 
     /**

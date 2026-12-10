@@ -842,6 +842,68 @@ describe('ListSharing', () => {
       expect(existingPermission._state.Status).toBe('Approved');
       expect(invitation._state.Status).toBe('Accepted');
     });
+
+    it('keeps a higher existing Approved permission level instead of downgrading when accepting a lower-role invitation', async () => {
+      const ownerId = '10000000-0000-4000-8000-000000000010';
+      const invitee: MockUser = {
+        ID: '10000000-0000-4000-8000-000000000020',
+        Name: 'Invitee User',
+        Email: 'invitee@example.com',
+        Type: 'User',
+        UserRoles: [],
+      };
+      const auditLog = makeMockAuditLog();
+      const existingPermission = makeMockPermission({
+        ID: 'perm-existing-edit',
+        ResourceTypeID: TEST_LIST_RESOURCE_TYPE_ID,
+        ResourceRecordID: 'list-1',
+        Type: 'User',
+        UserID: invitee.ID,
+        PermissionLevel: 'Edit',
+        Status: 'Approved',
+      });
+      const invitation = makeMockInvitation({
+        ID: 'inv-lower-1',
+        ListID: 'list-1',
+        Email: 'invitee@example.com',
+        Role: 'Viewer',
+        Status: 'Pending',
+        CreatedByUserID: ownerId,
+        ExpiresAt: new Date(Date.now() + 60_000),
+      });
+
+      mockGetEntityObject.mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Audit Logs') return auditLog;
+        throw new Error(`unexpected ${entityName}`);
+      });
+      mockRunViewImpl.mockImplementation(async (params: MockRunViewParams) => {
+        if (params.EntityName === 'MJ: List Invitations') {
+          return { Success: true, Results: [invitation], RowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Users') {
+          return {
+            Success: true,
+            Results: [{ ID: ownerId, Name: 'List Owner', Email: 'owner@example.com', Type: 'User' }],
+            RowCount: 1,
+          };
+        }
+        if (params.EntityName === 'MJ: User Roles') {
+          return { Success: true, Results: [{ UserID: ownerId, RoleID: 'role-ui', Role: 'UI' }], RowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Resource Permissions') {
+          return { Success: true, Results: [existingPermission], RowCount: 1 };
+        }
+        return { Success: true, Results: [], RowCount: 0 };
+      });
+
+      const sharing = new ListSharing(invitee as never);
+      const result = await sharing.AcceptInvitation('lower-role-token');
+
+      expect(result.Success).toBe(true);
+      expect(existingPermission._state.PermissionLevel).toBe('Edit');
+      expect(existingPermission._state.Status).toBe('Approved');
+      expect(invitation._state.Status).toBe('Accepted');
+    });
   });
 
   describe('RevokeInvitation', () => {

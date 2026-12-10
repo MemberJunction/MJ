@@ -105,6 +105,12 @@ export class ListSharing {
    * Grants or updates a list share using the specified acting user context for
    * loading and saving the underlying `MJ: Resource Permissions` record.
    */
+  private static readonly PERMISSION_LEVEL_RANK: Record<string, number> = {
+    View: 1,
+    Edit: 2,
+    Owner: 3,
+  };
+
   private async shareAs(
     args: {
       ListID: string;
@@ -112,7 +118,7 @@ export class ListSharing {
       PermissionLevel: SharePermissionLevel;
     },
     actingUser: UserInfo,
-    options: { emitShareNotification: boolean },
+    options: { emitShareNotification: boolean; neverDowngrade?: boolean },
   ): Promise<ShareResult> {
     try {
       const md = this.metadata();
@@ -130,7 +136,15 @@ export class ListSharing {
         else perm.RoleID = args.Target.roleId;
         perm.SharedByUserID = actingUser.ID;
       }
-      perm.PermissionLevel = args.PermissionLevel;
+      const existingRank = existing?.Status === 'Approved' && existing.PermissionLevel
+        ? (ListSharing.PERMISSION_LEVEL_RANK[existing.PermissionLevel] ?? 0)
+        : 0;
+      const requestedRank = ListSharing.PERMISSION_LEVEL_RANK[args.PermissionLevel] ?? 0;
+      const effectiveLevel: SharePermissionLevel =
+        options.neverDowngrade && existingRank > requestedRank
+          ? (existing!.PermissionLevel as SharePermissionLevel)
+          : args.PermissionLevel;
+      perm.PermissionLevel = effectiveLevel;
       perm.Status = 'Approved';
 
       const ok = await perm.Save();
@@ -318,7 +332,7 @@ export class ListSharing {
           PermissionLevel: inv.Role === 'Editor' ? 'Edit' : 'View',
         },
         grantorUser,
-        { emitShareNotification: false },
+        { emitShareNotification: false, neverDowngrade: true },
       );
       if (!share.Success) {
         return { Success: false, ResultCode: share.ResultCode, Message: share.Message };

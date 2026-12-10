@@ -13,7 +13,7 @@
   {
     "fields": {
       "Name": "UI: Own AI Agent Run Medias",
-      "Description": "Limits MJ: AI Agent Run Medias to the media of agent runs the current user owns. The media has no user column, so the filter goes through AgentRunID, the same shape as UI: Own AI Agent Run Steps. Attached to the UI role's read and update permissions on the entity.",
+      "Description": "Limits MJ: AI Agent Run Medias to the media of agent runs the current user owns. The media has no user column, so the filter goes through AgentRunID, the same shape as UI: Own AI Agent Run Steps. Attached to the UI role's read, create, and update permissions on the entity.",
       "FilterText": "[AgentRunID] IN (SELECT [ar].[ID] FROM [__mj].[AIAgentRun] [ar] WHERE [ar].[UserID] = '{{UserID}}')",
       "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"AgentRunID\\\" IN (SELECT ar.\\\"ID\\\" FROM \\\"__mj\\\".\\\"AIAgentRun\\\" ar WHERE ar.\\\"UserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },

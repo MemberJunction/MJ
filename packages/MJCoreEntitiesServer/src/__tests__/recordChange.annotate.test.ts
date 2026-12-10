@@ -408,7 +408,7 @@ describe('MJRecordChangeEntityServer — system-user encrypted field scrubbing',
     });
 
     it('refuses the system user when a non-encrypted field in ChangesJSON or FullRecordJSON is modified', () => {
-        const change = makeScrubRecord(SYSTEM_USER, [
+        const changeInChangesJSON = makeScrubRecord(SYSTEM_USER, [
             {
                 Name: 'ChangesJSON',
                 Dirty: true,
@@ -422,9 +422,19 @@ describe('MJRecordChangeEntityServer — system-user encrypted field scrubbing',
                 }),
             },
         ]);
+        const changeInFullRecordJSON = makeScrubRecord(SYSTEM_USER, [
+            {
+                Name: 'FullRecordJSON',
+                Dirty: true,
+                OldValue: JSON.stringify({ ID: 'int-1', Name: 'Beta', AccessToken: 'new-plain' }),
+                Value: JSON.stringify({ ID: 'int-1', Name: 'Tampered', AccessToken: ENCRYPTED_SENTINEL }),
+            },
+        ]);
 
-        expect(change.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
-        expect(() => change.CheckPermissions(EntityPermissionType.Update, true)).toThrow(/cannot be modified/i);
+        expect(changeInChangesJSON.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+        expect(() => changeInChangesJSON.CheckPermissions(EntityPermissionType.Update, true)).toThrow(/cannot be modified/i);
+        expect(changeInFullRecordJSON.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+        expect(() => changeInFullRecordJSON.CheckPermissions(EntityPermissionType.Update, true)).toThrow(/cannot be modified/i);
     });
 
     it('refuses the system user when an encrypted field is replaced with a non-sentinel value', () => {
@@ -514,5 +524,34 @@ describe('MJRecordChangeEntityServer — system-user encrypted field scrubbing',
         expect(overwriteCiphertext.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
         expect(overwriteNull.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
         expect(nonEncryptedEntity.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+    });
+
+    it('refuses the system user when ChangesDescription is null, arbitrary text, or still contains unscrubbed plaintext', () => {
+        const oldChanges = JSON.stringify({
+            Name: { field: 'Name', oldValue: 'Alpha', newValue: 'Beta' },
+            AccessToken: { field: 'AccessToken', oldValue: 'old-plain', newValue: 'new-plain' },
+        });
+        const newChanges = JSON.stringify({
+            Name: { field: 'Name', oldValue: 'Alpha', newValue: 'Beta' },
+            AccessToken: { field: 'AccessToken', oldValue: ENCRYPTED_SENTINEL, newValue: ENCRYPTED_SENTINEL },
+        });
+        const oldDesc = 'Name changed from Alpha to Beta\nAccessToken changed from old-plain to new-plain';
+
+        const nullDescription = makeScrubRecord(SYSTEM_USER, [
+            { Name: 'ChangesJSON', Dirty: true, OldValue: oldChanges, Value: newChanges },
+            { Name: 'ChangesDescription', Dirty: true, OldValue: oldDesc, Value: null },
+        ]);
+        const arbitraryDescription = makeScrubRecord(SYSTEM_USER, [
+            { Name: 'ChangesJSON', Dirty: true, OldValue: oldChanges, Value: newChanges },
+            { Name: 'ChangesDescription', Dirty: true, OldValue: oldDesc, Value: 'Completely unrelated text' },
+        ]);
+        const unscrubbedDescription = makeScrubRecord(SYSTEM_USER, [
+            { Name: 'ChangesJSON', Dirty: true, OldValue: oldChanges, Value: newChanges },
+            { Name: 'ChangesDescription', Dirty: true, OldValue: oldDesc, Value: oldDesc },
+        ]);
+
+        expect(nullDescription.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+        expect(arbitraryDescription.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
+        expect(unscrubbedDescription.CheckPermissions(EntityPermissionType.Update, false)).toBe(false);
     });
 });

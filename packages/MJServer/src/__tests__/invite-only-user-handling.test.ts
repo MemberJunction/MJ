@@ -145,6 +145,7 @@ import {
   ReadTokenEmailVerifiedStatus,
   ResolveEffectiveNewUserRoles,
 } from '../auth/inviteOnlyPolicy.js';
+import { EvaluateServerExternalEmailVerification } from '../auth/serverEmailVerification.js';
 import {
   InviteOnlyAuthenticationError,
   IsInviteOnlyAuthenticationError,
@@ -629,6 +630,40 @@ describe('MJ-5 Invite-Only External User Config (userHandling)', () => {
       } finally {
         Metadata.Provider = prevProvider;
       }
+    });
+
+    it('EvaluateServerExternalEmailVerification defaults UserHandling to configInfo.userHandling', () => {
+      Object.assign(configInfo.userHandling, {
+        inviteOnly: false,
+        requireVerifiedEmail: false,
+        verifiedEmailOptionalProviders: [],
+      });
+      expect(
+        EvaluateServerExternalEmailVerification({
+          Payload: { sub: 'u-1', email: 'user@external.org' },
+          Issuer: 'https://idp.example',
+        }),
+      ).toEqual({ Allowed: true });
+
+      Object.assign(configInfo.userHandling, {
+        inviteOnly: false,
+        requireVerifiedEmail: true,
+        verifiedEmailOptionalProviders: [],
+      });
+      const refused = EvaluateServerExternalEmailVerification({
+        Payload: { sub: 'u-1', email: 'user@external.org' },
+        Issuer: 'https://idp.example',
+      });
+      expect(refused.Allowed).toBe(false);
+      if (!refused.Allowed) {
+        expect(refused.Reason).toMatch(/^Sign-in refused:/);
+      }
+
+      const verified = EvaluateServerExternalEmailVerification({
+        Payload: { sub: 'u-1', email: 'user@external.org', email_verified: true },
+        Issuer: 'https://idp.example',
+      });
+      expect(verified).toEqual({ Allowed: true });
     });
   });
 });

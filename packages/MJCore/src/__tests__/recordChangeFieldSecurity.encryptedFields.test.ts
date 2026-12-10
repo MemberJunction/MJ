@@ -128,12 +128,40 @@ function integrationsEntity(enableFLS = false): EntityInfo {
                 AllowsNull: true,
                 Encrypt: true,
                 EncryptionKeyID: 'key-1',
+                SendEncryptedValue: false,
+                AllowDecryptInAPI: false,
                 EntityFieldPermissions: tokenPerms,
+            },
+            {
+                ID: 'i-f-ciphertext-token',
+                EntityID: INTEGRATIONS_ENTITY_ID,
+                Sequence: 4,
+                Name: 'CiphertextToken',
+                Entity: 'Integrations',
+                Type: 'nvarchar',
+                AllowsNull: true,
+                Encrypt: true,
+                EncryptionKeyID: 'key-1',
+                SendEncryptedValue: true,
+                AllowDecryptInAPI: false,
+            },
+            {
+                ID: 'i-f-api-secret',
+                EntityID: INTEGRATIONS_ENTITY_ID,
+                Sequence: 5,
+                Name: 'ApiReadableSecret',
+                Entity: 'Integrations',
+                Type: 'nvarchar',
+                AllowsNull: true,
+                Encrypt: true,
+                EncryptionKeyID: 'key-1',
+                SendEncryptedValue: false,
+                AllowDecryptInAPI: true,
             },
             {
                 ID: 'i-f-notes',
                 EntityID: INTEGRATIONS_ENTITY_ID,
-                Sequence: 4,
+                Sequence: 6,
                 Name: 'InternalNotes',
                 Entity: 'Integrations',
                 Type: 'nvarchar',
@@ -313,16 +341,20 @@ describe('RecordChangeFieldSecurityProjector read-time encrypted field masking',
         expect(projected[0].ChangesDescription).toBe(`AccessToken changed from ${ENCRYPTED_SENTINEL} to ${ENCRYPTED_SENTINEL}`);
     });
 
-    it('preserves already-encrypted ciphertext in delete snapshots untouched while still masking plaintext values', () => {
+    it('masks ciphertext on encrypted fields with both SendEncryptedValue and AllowDecryptInAPI off, while preserving ciphertext when either flag is on', () => {
         const provider = new CountingProvider([integrationsEntity(false), recordChangesEntity()]);
         const projector = new RecordChangeFieldSecurityProjector(provider, makeUser());
         const ciphertext = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$ivdata$cipherdata$tagdata`;
 
-        const deleteSnapshotRow = Object.freeze({
-            ID: 'rc-del-1',
+        // 1. Field with both SendEncryptedValue=false and AllowDecryptInAPI=false:
+        //    ciphertext MUST be masked to ENCRYPTED_SENTINEL in both FullRecordJSON and ChangesJSON.
+        const restrictedCiphertextRow = Object.freeze({
+            ID: 'rc-del-restricted',
             EntityID: INTEGRATIONS_ENTITY_ID,
             Type: 'Delete',
-            ChangesJSON: '',
+            ChangesJSON: JSON.stringify({
+                AccessToken: { field: 'AccessToken', oldValue: ciphertext, newValue: null },
+            }),
             ChangesDescription: 'Record Deleted',
             FullRecordJSON: JSON.stringify({
                 ID: 'int-1',
@@ -331,37 +363,71 @@ describe('RecordChangeFieldSecurityProjector read-time encrypted field masking',
             }),
         });
 
-        const deleteOnlyBatch = [deleteSnapshotRow];
-        const projectedDeleteOnly = projector.ProjectRows(deleteOnlyBatch);
-        expect(projectedDeleteOnly).toBe(deleteOnlyBatch);
-        expect(projectedDeleteOnly[0]).toBe(deleteSnapshotRow);
-        expect(JSON.parse(projectedDeleteOnly[0].FullRecordJSON as string).AccessToken).toBe(ciphertext);
-        expect(projector.ProjectRow(deleteSnapshotRow)).toBe(deleteSnapshotRow);
+        const [projectedRestricted] = projector.ProjectRows([restrictedCiphertextRow]);
+        expect(JSON.parse(projectedRestricted.FullRecordJSON as string).AccessToken).toBe(ENCRYPTED_SENTINEL);
+        expect(JSON.parse(projectedRestricted.ChangesJSON as string).AccessToken).toEqual({
+            field: 'AccessToken',
+            oldValue: ENCRYPTED_SENTINEL,
+            newValue: null,
+        });
+        expect(JSON.stringify(projectedRestricted)).not.toContain(ciphertext);
 
-        const plaintextRow = {
-            ID: 'rc-upd-1',
+        // 2. Fields with SendEncryptedValue=true or AllowDecryptInAPI=true:
+        //    delete-snapshot ciphertext survives untouched, while plaintext is still masked.
+        const readableCiphertextRow = Object.freeze({
+            ID: 'rc-del-readable',
             EntityID: INTEGRATIONS_ENTITY_ID,
-            Type: 'Update',
-            ChangesJSON: JSON.stringify({
-                AccessToken: { field: 'AccessToken', oldValue: 'plain-old', newValue: 'plain-new' },
-            }),
-            ChangesDescription: 'AccessToken changed from plain-old to plain-new',
+            Type: 'Delete',
+            ChangesJSON: '',
+            ChangesDescription: 'Record Deleted',
             FullRecordJSON: JSON.stringify({
                 ID: 'int-2',
                 Name: 'Beta',
-                AccessToken: 'plain-new',
+                CiphertextToken: ciphertext,
+                ApiReadableSecret: ciphertext,
+            }),
+        });
+
+        const readableBatch = [readableCiphertextRow];
+        const projectedReadableOnly = projector.ProjectRows(readableBatch);
+        expect(projectedReadableOnly).toBe(readableBatch);
+        expect(projectedReadableOnly[0]).toBe(readableCiphertextRow);
+        expect(JSON.parse(projectedReadableOnly[0].FullRecordJSON as string)).toEqual({
+            ID: 'int-2',
+            Name: 'Beta',
+            CiphertextToken: ciphertext,
+            ApiReadableSecret: ciphertext,
+        });
+        expect(projector.ProjectRow(readableCiphertextRow)).toBe(readableCiphertextRow);
+
+        const plaintextOnReadableFlagsRow = {
+            ID: 'rc-upd-plain',
+            EntityID: INTEGRATIONS_ENTITY_ID,
+            Type: 'Update',
+            ChangesJSON: JSON.stringify({
+                CiphertextToken: { field: 'CiphertextToken', oldValue: 'plain-old', newValue: 'plain-new' },
+                ApiReadableSecret: { field: 'ApiReadableSecret', oldValue: null, newValue: 'plain-api' },
+            }),
+            ChangesDescription: 'CiphertextToken changed from plain-old to plain-new',
+            FullRecordJSON: JSON.stringify({
+                ID: 'int-3',
+                Name: 'Gamma',
+                CiphertextToken: 'plain-new',
+                ApiReadableSecret: 'plain-api',
             }),
         };
 
-        const [projectedDelete, projectedPlain] = projector.ProjectRows([deleteSnapshotRow, plaintextRow]);
-        expect(projectedDelete).toBe(deleteSnapshotRow);
-        expect(JSON.parse(projectedDelete.FullRecordJSON as string).AccessToken).toBe(ciphertext);
-        expect(JSON.parse(projectedPlain.ChangesJSON as string).AccessToken).toEqual({
-            field: 'AccessToken',
-            oldValue: ENCRYPTED_SENTINEL,
-            newValue: ENCRYPTED_SENTINEL,
+        const [projectedPlain] = projector.ProjectRows([plaintextOnReadableFlagsRow]);
+        expect(JSON.parse(projectedPlain.ChangesJSON as string)).toEqual({
+            CiphertextToken: { field: 'CiphertextToken', oldValue: ENCRYPTED_SENTINEL, newValue: ENCRYPTED_SENTINEL },
+            ApiReadableSecret: { field: 'ApiReadableSecret', oldValue: null, newValue: ENCRYPTED_SENTINEL },
         });
-        expect(JSON.parse(projectedPlain.FullRecordJSON as string).AccessToken).toBe(ENCRYPTED_SENTINEL);
+        expect(JSON.parse(projectedPlain.FullRecordJSON as string)).toEqual({
+            ID: 'int-3',
+            Name: 'Gamma',
+            CiphertextToken: ENCRYPTED_SENTINEL,
+            ApiReadableSecret: ENCRYPTED_SENTINEL,
+        });
         expect('ChangesDescription' in projectedPlain).toBe(false);
     });
 

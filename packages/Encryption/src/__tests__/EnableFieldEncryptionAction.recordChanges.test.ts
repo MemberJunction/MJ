@@ -363,10 +363,10 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
         expect(JSON.parse(rcBatch2Row1.FullRecordJSON).AccessToken).toBe(ENCRYPTED_SENTINEL);
     });
 
-    it('falls back to ContextUser when no system user is registered', async () => {
+    it('fails immediately with a clear error when no system user is available for Record Changes scrubbing', async () => {
         mockGetSystemUserFn.mockResolvedValue(null);
-        let recordChangesContextUser: unknown = undefined;
-        mockRunViewFn.mockImplementation(async (params: { EntityName: string }, contextUser?: unknown) => {
+        let recordChangesQueried = false;
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
             if (params.EntityName === 'MJ: Entity Fields') {
                 return {
                     Success: true,
@@ -374,7 +374,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
                 };
             }
             if (params.EntityName === 'MJ: Record Changes') {
-                recordChangesContextUser = contextUser;
+                recordChangesQueried = true;
                 return { Success: true, Results: [] };
             }
             return { Success: true, Results: [] };
@@ -385,8 +385,10 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
             ContextUser: CALLER_USER,
         } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
 
-        expect(result.Success).toBe(true);
-        expect(recordChangesContextUser).toBe(CALLER_USER);
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('ENCRYPTION_FAILED');
+        expect(result.Message).toMatch(/system user/i);
+        expect(recordChangesQueried).toBe(false);
     });
 
     it('returns Success: false with error details when scrubbing a Record Change row fails to save', async () => {
