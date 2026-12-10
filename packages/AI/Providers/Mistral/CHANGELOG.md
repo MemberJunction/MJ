@@ -1,5 +1,17 @@
 # Change Log - @memberjunction/ai-mistral
 
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- 68eebaa: Extract text and structured `ThinkChunk` reasoning from `@mistralai/mistralai` `ContentChunk[]` arrays in both non-streaming and streaming responses instead of calling `.join()` on chunk objects (which stringified objects to `"[object Object]"`).
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes
