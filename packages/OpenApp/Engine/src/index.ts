@@ -67,6 +67,7 @@ export {
     DownloadMigrations,
     DownloadMigrationsAtRef,
     ExtractSqlFilesFromTarGz,
+    ExtractSqlFilesFromTarGzStream,
     GetLatestVersion,
     DescribeUnresolvedVersion,
     ParseGitHubUrl,
