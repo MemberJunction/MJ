@@ -19,7 +19,7 @@ import { RecordChangesModule } from '@memberjunction/ng-record-changes';
 import { RecordTagsModule } from '@memberjunction/ng-record-tags';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { renderComponentFixture, query, queryAll, click, capture } from '@memberjunction/ng-test-utils';
+import { renderComponentFixture, createFakeProvider, query, queryAll, click, capture } from '@memberjunction/ng-test-utils';
 import { MjFormFieldComponent } from '../field/form-field.component';
 import { MjFieldOverrideBadgeComponent } from '../metadata-overrides/field-override-badge.component';
 import { MjRecordLinkDirective } from '../links/record-link.directive';
@@ -103,71 +103,56 @@ function makeEntity(): EntityInfo {
   });
 }
 
-function makeFakeHydratedEntity(entity: EntityInfo, data: Record<string, unknown>): BaseEntity {
-  const state = { ...data };
-  const handlers: Array<(e: { type: string }) => void> = [];
-  const entityObj = {
-    EntityInfo: entity,
-    IsSaved: true,
-    PrimaryKey: {
-      ToConcatenatedString: () => String(state['ID'] ?? ''),
-      ToString: () => String(state['ID'] ?? ''),
-      Values: () => String(state['ID'] ?? ''),
-      KeyValuePairs: [{ FieldName: 'ID', Value: state['ID'] }],
-    },
-    InnerLoad: vi.fn().mockResolvedValue(true),
-    Save: vi.fn().mockImplementation(async () => {
-      for (const h of handlers) {
-        h({ type: 'save' });
-      }
-      return true;
-    }),
-    Get: (field: string) => state[field],
-    Set: (field: string, value: unknown) => {
-      state[field] = value;
-    },
-    GetAll: () => ({ ...state }),
-    RegisterEventHandler: (fn: (e: { type: string }) => void) => {
-      handlers.push(fn);
-      return { unsubscribe: () => {} };
-    },
-    LatestResult: { CompleteMessage: '' },
-    Fields: entity.Fields.map((f) => ({
-      EntityFieldInfo: f,
-      Name: f.Name,
-      CodeName: f.CodeName,
-      Value: state[f.Name],
-      ReadOnly: !f.AllowUpdateAPI,
-    })),
-    GetFieldByName: (name: string) => ({
-      EntityFieldInfo: entity.Fields.find((f) => f.Name === name),
-      Name: name,
-      Value: state[name],
-      ReadOnly: false,
-    }),
-  };
-  return entityObj as unknown as BaseEntity;
+type ContactFieldValue = string | number | boolean | Date | null | undefined;
+type ContactRow = Record<string, ContactFieldValue>;
+
+class FakeHydratedContactEntity extends BaseEntity {
+  public readonly InnerLoadSpy = vi.fn().mockResolvedValue(true);
+
+  constructor(entity: EntityInfo, data: ContactRow) {
+    super(entity);
+    this.Hydrate(data);
+  }
+
+  public override get IsSaved(): boolean {
+    return true;
+  }
+
+  public override async InnerLoad(
+    compositeKey: CompositeKey,
+    _entityRelationshipsToLoad: string[] = []
+  ): Promise<boolean> {
+    return this.InnerLoadSpy(compositeKey);
+  }
+
+  public override async Save(): Promise<boolean> {
+    this.RaiseEvent('save', null, 'update', []);
+    return true;
+  }
 }
 
-function makeFakeProvider(entity: EntityInfo, hydratedMap: Map<string, BaseEntity>): IMetadataProvider {
-  const user = new UserInfo(null as unknown as IMetadataProvider, {
+function makeFakeHydratedEntity(entity: EntityInfo, data: ContactRow): FakeHydratedContactEntity {
+  return new FakeHydratedContactEntity(entity, data);
+}
+
+function makeFakeProvider(entity: EntityInfo, hydratedMap: Map<string, FakeHydratedContactEntity>): IMetadataProvider {
+  const user = new UserInfo(undefined, {
     ID: 'staff-1',
     Email: 'staff@example.com',
     Type: 'User',
     UserRoles: [{ UserID: 'staff-1', RoleID: STAFF_ROLE_ID }],
   });
 
-  return {
-    CurrentUser: user,
-    Entities: [entity],
-    EntityByName: () => entity,
-    GetEntityObject: vi.fn().mockImplementation(async () => {
-      const first = Array.from(hydratedMap.values())[0];
-      return first;
-    }),
-    RunView: vi.fn().mockResolvedValue({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0 }),
-    RunViews: vi.fn().mockResolvedValue([]),
-  } as unknown as IMetadataProvider;
+  const provider = createFakeProvider({
+    entities: [entity],
+    entityByName: () => entity,
+  });
+  (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+  provider.GetEntityObject = async <T extends BaseEntity>(_entityName: string): Promise<T> => {
+    const first = Array.from(hydratedMap.values())[0];
+    return first as T;
+  };
+  return provider;
 }
 
 async function flushMicrotasks(): Promise<void> {
@@ -197,7 +182,7 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
     const rec2 = { ID: 'C-2', FullName: 'Bob Patel', Email: 'bob@example.com', CompensationBand: 'L5' };
 
     const hydrated1 = makeFakeHydratedEntity(entity, rec1);
-    const map = new Map<string, BaseEntity>([['C-1', hydrated1]]);
+    const map = new Map<string, FakeHydratedContactEntity>([['C-1', hydrated1]]);
     const provider = makeFakeProvider(entity, map);
 
     const fixture = renderComponentFixture(RichRecordInspectorDrawerComponent, {
@@ -231,7 +216,7 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
     await flushMicrotasks();
     fixture.detectChanges();
 
-    expect((hydrated1 as unknown as { InnerLoad: ReturnType<typeof vi.fn> }).InnerLoad).toHaveBeenCalledWith(
+    expect(hydrated1.InnerLoadSpy).toHaveBeenCalledWith(
       expect.any(CompositeKey)
     );
     expect(component.RecordTitle).toBe('Alice Ng');
@@ -244,7 +229,7 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
     expect(query(fixture, '[data-inspector-panel="summary"]')).not.toBeNull();
 
     // Quick Edit toggle -> Save emits RecordMutated
-    const mutatedEvents = capture<{ Record: Record<string, unknown> }>(component.RecordMutated);
+    const mutatedEvents = capture(component.RecordMutated);
     click(fixture, '[data-inspector-action="edit"]');
     fixture.detectChanges();
     expect(component.IsEditing).toBe(true);
@@ -312,7 +297,7 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
     await flushMicrotasks();
     fixture.detectChanges();
 
-    const opened = capture<Record<string, unknown>>(component.OpenRecord);
+    const opened = capture(component.OpenRecord);
 
     // Pressing 'j' steps to rec2
     component.OnHostKeydown(new KeyboardEvent('keydown', { key: 'j' }));

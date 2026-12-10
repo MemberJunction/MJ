@@ -16,7 +16,16 @@ const EXECUTIVE_NOTES_ID = 'B5555555-5555-5555-5555-555555555555';
 const LISTS_ID = 'B6666666-6666-6666-6666-666666666666';
 const LIST_DETAILS_ID = 'B7777777-7777-7777-7777-777777777777';
 
-function allowFieldRoles(fieldId: string, roles: string[] = ALL_ROLES): Record<string, unknown>[] {
+interface FieldPermissionInit {
+    ID: string;
+    EntityFieldID: string;
+    RoleID: string;
+    ReadAccess: FieldPermissionAccess;
+    UpdateAccess: FieldPermissionAccess;
+    CreateAccess: FieldPermissionAccess;
+}
+
+function allowFieldRoles(fieldId: string, roles: string[] = ALL_ROLES): FieldPermissionInit[] {
     return roles.map((roleId, idx) => ({
         ID: `${fieldId}-perm-${idx}`,
         EntityFieldID: fieldId,
@@ -28,7 +37,7 @@ function allowFieldRoles(fieldId: string, roles: string[] = ALL_ROLES): Record<s
 }
 
 function makeUser(roleId: string, email: string): UserInfo {
-    return new UserInfo(null as unknown as IMetadataProvider, {
+    return new UserInfo(undefined, {
         ID: `user-${roleId}`,
         Email: email,
         Type: 'User',

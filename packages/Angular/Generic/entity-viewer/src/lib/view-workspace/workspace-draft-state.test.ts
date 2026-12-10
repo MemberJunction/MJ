@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { ChangeDetectorRef, ElementRef, NgZone } from '@angular/core';
-import { EntityInfo, type CompositeFilterDescriptor, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
-import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { ChangeDetectorRef, ElementRef, NgZone } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { EntityInfo, type CompositeFilterDescriptor, type RunViewParams } from '@memberjunction/core';
+import { MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { createFakeProvider } from '@memberjunction/ng-test-utils';
 import { ViewerQueryPlanner, WorkspaceDraftState } from '@memberjunction/viewing-core';
 import { EntityViewerComponent } from '../entity-viewer/entity-viewer.component';
 import { EntityDataGridComponent } from '../entity-data-grid/entity-data-grid.component';
@@ -19,38 +21,67 @@ const ACCOUNTS = new EntityInfo({
   ],
 });
 
+const USER_VIEWS = new EntityInfo({
+  ID: 'U1111111-1111-1111-1111-111111111111',
+  Name: 'MJ: User Views',
+  BaseTable: 'UserView',
+  BaseView: 'vwUserViews',
+  Fields: [
+    { ID: 'uv-id', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+    { ID: 'uv-name', Name: 'Name', Type: 'nvarchar' },
+    { ID: 'uv-eid', Name: 'EntityID', Type: 'uniqueidentifier' },
+    { ID: 'uv-where', Name: 'WhereClause', Type: 'nvarchar' },
+    { ID: 'uv-filter', Name: 'FilterState', Type: 'nvarchar' },
+    { ID: 'uv-custom', Name: 'CustomWhereClause', Type: 'bit' },
+    { ID: 'uv-smart', Name: 'SmartFilterEnabled', Type: 'bit' },
+    { ID: 'uv-order', Name: 'OrderByClause', Type: 'nvarchar' },
+  ],
+});
+
+class StubChangeDetectorRef extends ChangeDetectorRef {
+  public markForCheck(): void {}
+  public detach(): void {}
+  public detectChanges(): void {}
+  public checkNoChanges(): void {}
+  public reattach(): void {}
+}
+
+class TestUserViewEntity extends MJUserViewEntityExtended {
+  public override get ViewEntityInfo(): EntityInfo {
+    return ACCOUNTS;
+  }
+}
+
 function makeSavedView(overrides?: Partial<MJUserViewEntityExtended>): MJUserViewEntityExtended {
   const filterJson = overrides?.FilterState ?? JSON.stringify({
     logic: 'and',
     filters: [{ field: 'Status', operator: 'eq', value: 'Active' }],
   });
-  return {
+  const view = new TestUserViewEntity(USER_VIEWS);
+  view.Hydrate({
     ID: 'V1111111-1111-1111-1111-111111111111',
     Name: 'Active Accounts',
     EntityID: ACCOUNTS.ID,
     WhereClause: "Status = 'Active'",
     FilterState: filterJson,
-    FilterStateObject: filterJson ? JSON.parse(filterJson) : null,
     CustomWhereClause: false,
     SmartFilterEnabled: false,
     OrderByClause: '',
-    PropertiesObject: null,
-    ...overrides,
-  } as unknown as MJUserViewEntityExtended;
+  });
+  if (overrides) {
+    Object.assign(view, overrides);
+  }
+  return view;
 }
 
 function makeViewerWithView(view: MJUserViewEntityExtended): EntityViewerComponent {
-  const cdr = { detectChanges: () => {}, markForCheck: () => {} } as unknown as ChangeDetectorRef;
-  const ngZone = { run: (fn: () => void) => fn(), runOutsideAngular: (fn: () => void) => fn() } as unknown as NgZone;
-  const elementRef = { nativeElement: { querySelector: () => null } } as unknown as ElementRef<HTMLElement>;
+  const cdr = new StubChangeDetectorRef();
+  const ngZone = TestBed.inject(NgZone);
+  const elementRef = new ElementRef<HTMLElement>(document.createElement('div'));
   const viewer = new EntityViewerComponent(cdr, ngZone, elementRef);
-  viewer.Provider = { CurrentUser: null } as unknown as IMetadataProvider;
-  const internals = viewer as unknown as {
-    _entity: EntityInfo | null;
-    _viewEntity: MJUserViewEntityExtended | null;
-  };
-  internals._entity = ACCOUNTS;
-  internals._viewEntity = view;
+  viewer.Provider = createFakeProvider({ entities: [ACCOUNTS], entityByName: () => ACCOUNTS });
+  viewer.Entity = ACCOUNTS;
+  viewer.ViewEntity = view;
   return viewer;
 }
 
@@ -111,35 +142,33 @@ describe('WorkspaceDraftState & ViewerQueryPlanner integration in ng-entity-view
 
   it('propagates draft Filter via ViewerQueryPlanner.BuildAggregateParams in EntityDataGridComponent.RefreshAggregates without falling back to stale WhereClause', async () => {
     const view = makeSavedView();
-    const cdr = { detectChanges: () => {}, markForCheck: () => {} } as unknown as ChangeDetectorRef;
-    const elementRef = { nativeElement: { querySelector: () => null } } as unknown as ElementRef;
-    const ngZone = { run: (fn: () => void) => fn(), runOutsideAngular: (fn: () => void) => fn() } as unknown as NgZone;
+    const cdr = new StubChangeDetectorRef();
+    const elementRef = new ElementRef<HTMLElement>(document.createElement('div'));
+    const ngZone = TestBed.inject(NgZone);
     const grid = new EntityDataGridComponent(cdr, elementRef, {} as never, ngZone);
 
     const recordedCalls: RunViewParams[] = [];
-    grid.Provider = {
-      CurrentUser: null,
-      RunView: vi.fn().mockImplementation(async (p: RunViewParams) => {
-        recordedCalls.push(p);
-        return { Success: true, Results: [], AggregateResults: [], RowCount: 0, TotalRowCount: 0 };
-      }),
-    } as unknown as IMetadataProvider;
+    const fakeProvider = createFakeProvider({
+      entities: [ACCOUNTS],
+      entityByName: () => ACCOUNTS,
+      runViewResults: [],
+    });
+    fakeProvider.RunView = vi.fn().mockImplementation(async (p: RunViewParams) => {
+      recordedCalls.push(p);
+      return { Success: true, Results: [], AggregateResults: [], RowCount: 0, TotalRowCount: 0 };
+    });
+    grid.Provider = fakeProvider;
 
     const draftFilter: CompositeFilterDescriptor = {
       logic: 'and',
       filters: [{ field: 'Name', operator: 'contains', value: 'Bio' }],
     };
 
-    const gridInternals = grid as unknown as {
-      _entityInfo: EntityInfo | null;
-      _viewEntity: MJUserViewEntityExtended | null;
-      _params: RunViewParams | undefined;
-      _aggregatesConfig: { expressions: Array<{ id: string; expression: string; displayType: string; enabled: boolean }> } | null;
-    };
-    gridInternals._entityInfo = ACCOUNTS;
-    gridInternals._viewEntity = view;
-    gridInternals._params = { EntityName: ACCOUNTS.Name, Filter: draftFilter };
-    gridInternals._aggregatesConfig = {
+    grid.AllowLoad = false;
+    grid.AutoRefreshOnParamsChange = false;
+    grid.Params = { EntityName: ACCOUNTS.Name, Filter: draftFilter, ViewEntity: view };
+    await Promise.resolve();
+    grid.AggregatesConfig = {
       expressions: [{ id: 'agg-1', expression: 'COUNT(*)', displayType: 'card', enabled: true }],
     };
 

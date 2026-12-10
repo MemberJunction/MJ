@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, type IMetadataProvider } from '@memberjunction/core';
 import { renderComponentFixture, createFakeProvider, query, click, capture } from '@memberjunction/ng-test-utils';
 import { EntityViewerModule } from '../../../module';
 import { AiFilterBarComponent, type AiFilterPreviewGeneratedEvent } from './ai-filter-bar.component';
@@ -19,15 +19,15 @@ describe('AiFilterBarComponent (DOM)', () => {
       WhereClause: "Stage = 'Closed Won'",
       UserExplanation: 'Filters to closed-won opportunities.',
     });
-    const fakeProvider = {
-      ...createFakeProvider(),
-      PreviewSmartFilter: previewSpy,
-    };
+    const fakeProvider: IMetadataProvider & { PreviewSmartFilter: ReturnType<typeof vi.fn> } = Object.assign(
+      createFakeProvider(),
+      { PreviewSmartFilter: previewSpy }
+    );
 
     const fixture = renderComponentFixture(AiFilterBarComponent, {
       imports: [EntityViewerModule],
       inputs: {
-        Provider: fakeProvider as unknown as ReturnType<typeof createFakeProvider>,
+        Provider: fakeProvider,
         Entity: makeEntity(),
         AlternateBaseView: 'Open Pipeline',
       },
@@ -54,20 +54,22 @@ describe('AiFilterBarComponent (DOM)', () => {
   });
 
   it('displays server error banner cleanly when PreviewSmartFilter returns Success=false', async () => {
-    const fakeProvider = {
-      ...createFakeProvider(),
-      PreviewSmartFilter: vi.fn().mockResolvedValue({
-        Success: false,
-        WhereClause: '',
-        UserExplanation: '',
-        ErrorMessage: 'Restricted column omitted by field-level security.',
-      }),
-    };
+    const fakeProvider: IMetadataProvider & { PreviewSmartFilter: ReturnType<typeof vi.fn> } = Object.assign(
+      createFakeProvider(),
+      {
+        PreviewSmartFilter: vi.fn().mockResolvedValue({
+          Success: false,
+          WhereClause: '',
+          UserExplanation: '',
+          ErrorMessage: 'Restricted column omitted by field-level security.',
+        }),
+      }
+    );
 
     const fixture = renderComponentFixture(AiFilterBarComponent, {
       imports: [EntityViewerModule],
       inputs: {
-        Provider: fakeProvider as unknown as ReturnType<typeof createFakeProvider>,
+        Provider: fakeProvider,
         Entity: makeEntity(),
       },
     });

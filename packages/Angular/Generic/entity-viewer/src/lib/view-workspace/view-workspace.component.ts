@@ -1753,14 +1753,14 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       return null;
     }
     try {
-      const parsed = JSON.parse(raw) as unknown;
-      return parsed && typeof parsed === 'object' ? (parsed as ExtendedCompositeFilterDescriptor) : null;
+      const parsed: ExtendedCompositeFilterDescriptor | null = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
     } catch {
       return null;
     }
   }
 
-  private onDrawerRecordMutated(updatedRecord: Record<string, unknown>): void {
+  private onDrawerRecordMutated(updatedRecord: ViewWorkspaceComponent['LoadedRecords'][number]): void {
     if (!this._entity || !updatedRecord) {
       return;
     }

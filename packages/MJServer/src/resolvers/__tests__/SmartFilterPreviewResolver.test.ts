@@ -5,7 +5,10 @@ import {
     EntityInfo,
     FieldPermissionAccess,
     UserInfo,
-    type IMetadataProvider,
+    type DeleteSQLResult,
+    type QueryExecutionSpec,
+    type RunQueryResult,
+    type SaveSQLResult,
 } from '@memberjunction/core';
 import { MJUserViewEntityServer } from '@memberjunction/core-entities-server';
 import { PostgreSQLDialect, SQLServerDialect, type SQLDialect } from '@memberjunction/sql-dialect';
@@ -31,7 +34,16 @@ const USER_VIEWS_ID = 'D1111111-1111-1111-1111-111111111111';
 const EMPLOYEES_ID = 'D2222222-2222-2222-2222-222222222222';
 const PAYROLL_ID = 'D3333333-3333-3333-3333-333333333333';
 
-function allowFieldRoles(fieldId: string, roles: string[] = ALL_ROLES): Record<string, unknown>[] {
+interface FieldPermissionInit {
+    ID: string;
+    EntityFieldID: string;
+    RoleID: string;
+    ReadAccess: FieldPermissionAccess;
+    UpdateAccess: FieldPermissionAccess;
+    CreateAccess: FieldPermissionAccess;
+}
+
+function allowFieldRoles(fieldId: string, roles: string[] = ALL_ROLES): FieldPermissionInit[] {
     return roles.map((roleId, idx) => ({
         ID: `${fieldId}-perm-${idx}`,
         EntityFieldID: fieldId,
@@ -43,12 +55,20 @@ function allowFieldRoles(fieldId: string, roles: string[] = ALL_ROLES): Record<s
 }
 
 function makeUser(roleId: string, email: string): UserInfo {
-    return new UserInfo(null as unknown as IMetadataProvider, {
+    return new UserInfo(undefined, {
         ID: `user-${roleId}`,
         Email: email,
         Type: 'User',
         UserRoles: [{ UserID: `user-${roleId}`, RoleID: roleId }],
     });
+}
+
+function makeUserPayload(user: UserInfo): UserPayload {
+    return {
+        email: user.Email,
+        userRecord: user,
+        sessionId: `test-session-${user.ID}`,
+    };
 }
 
 function makeEntityCatalog(): {
@@ -144,18 +164,72 @@ function makeEntityCatalog(): {
     };
 }
 
+class TestPreviewDatabaseProvider extends DatabaseProviderBase {
+    private readonly _entities: EntityInfo[];
+    private readonly _dialect: SQLDialect;
+
+    constructor(entities: EntityInfo[], dialect: SQLDialect) {
+        super();
+        this._entities = entities;
+        this._dialect = dialect;
+    }
+
+    public override get Entities(): EntityInfo[] {
+        return this._entities;
+    }
+
+    public override get Dialect(): SQLDialect {
+        return this._dialect;
+    }
+
+    public override get PlatformKey(): 'sqlserver' | 'postgresql' {
+        return this._dialect.PlatformKey === 'postgresql' ? 'postgresql' : 'sqlserver';
+    }
+
+    public override get ConfigData(): DatabaseProviderBase['ConfigData'] {
+        return {
+            MJCoreSchemaName: '__mj',
+            CheckRefreshIntervalSeconds: 0,
+            IncludeViewFieldsInMetadata: false,
+            IgnoreExistingMetadata: false,
+            ConnectionPoolSize: 1,
+        };
+    }
+
+    public override TransformExternalSQLClause(clause: string): string {
+        return clause;
+    }
+
+    public async ExecuteSQL<T>(): Promise<Array<T>> { return []; }
+    public async BeginTransaction(): Promise<void> {}
+    public async CommitTransaction(): Promise<void> {}
+    public async RollbackTransaction(): Promise<void> {}
+    protected async InternalExecuteQueryFromSpec(_spec: QueryExecutionSpec): Promise<RunQueryResult> {
+        return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+    }
+    public QuoteIdentifier(name: string): string { return this._dialect.QuoteIdentifier(name); }
+    public QuoteSchemaAndView(schemaName: string, objectName: string): string {
+        return this._dialect.QuoteSchema(schemaName, objectName);
+    }
+    protected BuildChildDiscoverySQL(): string { return ''; }
+    protected BuildHardLinkDependencySQL(): string { return ''; }
+    protected BuildSoftLinkDependencySQL(): string { return ''; }
+    protected async GenerateSaveSQL(): Promise<SaveSQLResult> { return { fullSQL: '' }; }
+    protected GenerateDeleteSQL(): DeleteSQLResult { return { fullSQL: '' }; }
+    protected get UUIDFunctionPattern(): RegExp { return /^newid\(\)$/i; }
+    protected get DBDefaultFunctionPattern(): RegExp { return /^getdate\(\)$/i; }
+    protected CheckRecordRLS(): { allowed: boolean } { return { allowed: true }; }
+    protected CheckCreateRLS(): { allowed: boolean } { return { allowed: true }; }
+    protected CheckUpdateRLSPostImage(): { allowed: boolean } { return { allowed: true }; }
+    protected BuildRecordChangeSQL(): null { return null; }
+    protected BuildSiblingRecordChangeSQL(): string { return ''; }
+}
+
 function makeProvider(
     entities: EntityInfo[],
     dialect: SQLDialect = new SQLServerDialect()
 ): DatabaseProviderBase {
-    return {
-        Entities: entities,
-        Dialect: dialect,
-        PlatformKey: dialect.PlatformKey,
-        ConfigData: { MJCoreSchemaName: '__mj' },
-        EntityByName: (name: string) => entities.find(e => e.Name === name) as EntityInfo,
-        TransformExternalSQLClause: (clause: string) => clause,
-    } as unknown as DatabaseProviderBase;
+    return new TestPreviewDatabaseProvider(entities, dialect);
 }
 
 class TestablePreviewUserView extends MJUserViewEntityServer {
@@ -229,7 +303,7 @@ describe('SmartFilterPreviewResolver', () => {
         const { entities } = makeEntityCatalog();
         const provider = makeProvider(entities);
         const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
-        const userPayload = { email: intern.Email, userRecord: intern } as unknown as UserPayload;
+        const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
             whereClause: "FullName = 'Alice'",
@@ -245,7 +319,7 @@ describe('SmartFilterPreviewResolver', () => {
         const { entities } = makeEntityCatalog();
         const provider = makeProvider(entities);
         const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
-        const userPayload = { email: intern.Email, userRecord: intern } as unknown as UserPayload;
+        const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
             whereClause: 'NetAmount > 0',
@@ -261,7 +335,7 @@ describe('SmartFilterPreviewResolver', () => {
         const { entities } = makeEntityCatalog();
         const provider = makeProvider(entities);
         const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
-        const userPayload = { email: intern.Email, userRecord: intern } as unknown as UserPayload;
+        const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
             whereClause: "FullName = 'Alice'",
@@ -277,7 +351,7 @@ describe('SmartFilterPreviewResolver', () => {
         const { entities } = makeEntityCatalog();
         const provider = makeProvider(entities);
         const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
-        const userPayload = { email: intern.Email, userRecord: intern } as unknown as UserPayload;
+        const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
             whereClause: "FullName LIKE '%Alice%'",
@@ -310,7 +384,7 @@ describe('SmartFilterPreviewResolver', () => {
         const { entities } = makeEntityCatalog();
         const provider = makeProvider(entities);
         const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
-        const userPayload = { email: intern.Email, userRecord: intern } as unknown as UserPayload;
+        const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
             whereClause: "Notes LIKE '%Salary discussion%'",
@@ -333,7 +407,7 @@ describe('SmartFilterPreviewResolver', () => {
         const { entities } = makeEntityCatalog();
         const provider = makeProvider(entities);
         const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
-        const userPayload = { email: intern.Email, userRecord: intern } as unknown as UserPayload;
+        const userPayload = makeUserPayload(intern);
 
         const resolver = new TestableSmartFilterPreviewResolver({
             whereClause: 'Salary > 100000',
@@ -357,7 +431,7 @@ describe('SmartFilterPreviewResolver', () => {
     it('fails closed on SQL injection (stacked statements, comments, unauthorized base table reference) on both SQL Server and PostgreSQL', async () => {
         const { entities } = makeEntityCatalog();
         const intern = makeUser(INTERN_ROLE_ID, 'intern@example.com');
-        const userPayload = { email: intern.Email, userRecord: intern } as unknown as UserPayload;
+        const userPayload = makeUserPayload(intern);
 
         for (const dialect of [new SQLServerDialect(), new PostgreSQLDialect()]) {
             const provider = makeProvider(entities, dialect);

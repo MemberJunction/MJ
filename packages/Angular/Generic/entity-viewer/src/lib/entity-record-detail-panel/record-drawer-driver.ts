@@ -26,7 +26,7 @@ export abstract class BaseRecordDrawerDriver {
   public Record: Record<string, unknown> | null = null;
 
   /** Loaded records from the current grid/viewer enabling Next/Previous keyboard stepping. */
-  public Records: Record<string, unknown>[] = [];
+  public Records: Array<NonNullable<BaseRecordDrawerDriver['Record']>> = [];
 
   /** Request to close the drawer. */
   public readonly Close = new EventEmitter<void>();
@@ -44,5 +44,5 @@ export abstract class BaseRecordDrawerDriver {
   public readonly OpenForeignKeyRecord = new EventEmitter<OpenForeignKeyRecordEvent>();
 
   /** Emitted after quick-edit save or field-suggestion acceptance so the host grid stays synchronized. */
-  public readonly RecordMutated = new EventEmitter<{ Record: Record<string, unknown> }>();
+  public readonly RecordMutated = new EventEmitter<{ Record: NonNullable<BaseRecordDrawerDriver['Record']> }>();
 }

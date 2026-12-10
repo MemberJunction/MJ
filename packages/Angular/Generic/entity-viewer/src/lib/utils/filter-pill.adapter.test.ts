@@ -98,7 +98,7 @@ describe('FilterPillAdapter integration via @memberjunction/viewing-core', () =>
 
   it('omits FLS-denied field pills for restricted users and removes individual pills immutably by path', () => {
     const entity = makeEmployeesEntity();
-    const intern = new UserInfo(null as unknown as IMetadataProvider, {
+    const intern = new UserInfo(undefined, {
       ID: 'user-intern',
       Email: 'intern@example.com',
       Type: 'User',

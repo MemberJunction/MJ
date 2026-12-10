@@ -1530,8 +1530,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return null;
     }
     try {
-      const parsed = JSON.parse(raw) as unknown;
-      return parsed && typeof parsed === 'object' ? (parsed as ExtendedCompositeFilterDescriptor) : null;
+      const parsed: ExtendedCompositeFilterDescriptor | null = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
     } catch {
       return null;
     }

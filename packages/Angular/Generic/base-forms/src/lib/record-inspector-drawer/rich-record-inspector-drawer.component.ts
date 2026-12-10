@@ -61,8 +61,8 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
 
   @Input() public override Provider: IMetadataProvider | null = null;
   @Input() public override Entity: EntityInfo | null = null;
-  @Input() public override Record: Record<string, unknown> | null = null;
-  @Input() public override Records: Record<string, unknown>[] = [];
+  @Input() public override Record: BaseRecordDrawerDriver['Record'] = null;
+  @Input() public override Records: BaseRecordDrawerDriver['Records'] = [];
 
   public ngOnChanges(): void {
     this.syncRecordContextIfChanged();
@@ -113,7 +113,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
     }
     const nameField = this.Entity.NameField;
     if (this.HydratedEntity && nameField) {
-      const val = this.HydratedEntity.Get(nameField.Name);
+      const val = this.HydratedEntity.GetFieldByName(nameField.Name)?.Value;
       if (val != null && String(val).trim().length > 0) {
         return String(val);
       }
@@ -281,7 +281,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
 
   public OnFormFieldNavigate(event: FormNavigationEvent): void {
     if (event.Kind === 'record') {
-      const recordObj: Record<string, unknown> = {};
+      const recordObj: NonNullable<BaseRecordDrawerDriver['Record']> = {};
       for (const kv of event.PrimaryKey.KeyValuePairs) {
         recordObj[kv.FieldName] = kv.Value;
       }
@@ -291,7 +291,7 @@ export class RichRecordInspectorDrawerComponent extends BaseRecordDrawerDriver i
 
   public OnRelatedRecordNavigate(event: { EntityName: string; RecordID: string }): void {
     const targetEntity = this.EffectiveProvider.EntityByName(event.EntityName);
-    const recordObj: Record<string, unknown> = {};
+    const recordObj: NonNullable<BaseRecordDrawerDriver['Record']> = {};
     if (targetEntity) {
       const ck = CompositeKey.FromURLSegment(targetEntity, event.RecordID);
       if (ck.KeyValuePairs.length > 0) {

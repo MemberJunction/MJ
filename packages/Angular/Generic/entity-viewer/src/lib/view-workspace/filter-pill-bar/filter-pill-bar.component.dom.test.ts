@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { EntityInfo, RunView, type CompositeFilterDescriptor } from '@memberjunction/core';
+import { EntityInfo, type CompositeFilterDescriptor } from '@memberjunction/core';
 import { renderComponentFixture, createFakeProvider, query, queryAll, click, capture } from '@memberjunction/ng-test-utils';
 import type { ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
 import { EntityViewerModule } from '../../../module';
@@ -25,13 +25,10 @@ describe('FilterPillBarComponent (DOM)', () => {
   });
 
   it('renders pills for simple + PR #7481 list nodes, resolves list names via RunView, and emits FilterChange when removed', async () => {
-    const runViewMock = vi.fn().mockResolvedValue({
-      Success: true,
-      Results: [{ ID: LIST_ID, Name: 'Enterprise Champions' }],
+    const fakeProvider = createFakeProvider({
+      runViewResults: [{ ID: LIST_ID, Name: 'Enterprise Champions' }],
     });
-    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-      RunView: runViewMock,
-    } as unknown as RunView);
+    const runViewMock = vi.spyOn(fakeProvider, 'RunView');
 
     const filter: ExtendedCompositeFilterDescriptor = {
       logic: 'and',
@@ -44,7 +41,7 @@ describe('FilterPillBarComponent (DOM)', () => {
     const fixture = renderComponentFixture(FilterPillBarComponent, {
       imports: [EntityViewerModule],
       inputs: {
-        Provider: createFakeProvider(),
+        Provider: fakeProvider,
         Entity: makeEntity(),
         FilterState: filter,
       },
@@ -53,6 +50,7 @@ describe('FilterPillBarComponent (DOM)', () => {
 
     await Promise.resolve();
     await Promise.resolve();
+    await new Promise<void>((r) => setTimeout(r, 0));
     fixture.detectChanges();
 
     const pills = queryAll(fixture, '.filter-pill');
