@@ -1,5 +1,5 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
-import { RegisterClass } from "@memberjunction/global";
+import { IsValidUUID, RegisterClass } from "@memberjunction/global";
 import { CreateRecordAction } from "../crud/create-record.action";
 import { BaseAction } from '@memberjunction/actions';
 import { RunView } from "@memberjunction/core";
@@ -47,6 +47,14 @@ export class CreateUserAction extends CreateRecordAction {
 
             // Validate employee ID if provided
             if (employeeID) {
+                if (!IsValidUUID(employeeID)) {
+                    return {
+                        Success: false,
+                        ResultCode: 'INVALID_PARAMETER',
+                        Message: 'EmployeeID must be a UUID'
+                    };
+                }
+
                 const rv = new RunView();
                 const employeeCheck = await rv.RunView({
                     EntityName: 'MJ: Employees',

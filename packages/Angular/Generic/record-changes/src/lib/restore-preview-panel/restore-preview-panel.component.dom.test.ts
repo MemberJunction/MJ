@@ -3,6 +3,7 @@ import { ComponentFixture } from '@angular/core/testing';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { EntityFieldTSType } from '@memberjunction/core';
+import { ENCRYPTED_SENTINEL, ENCRYPTION_MARKER } from '@memberjunction/global';
 import { MjSlidePanelComponent, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, queryAll, text, click, capture } from '@memberjunction/ng-test-utils';
 import { RestorePreviewPanelComponent, RestoreCommitEvent, BeforeRestoreCommitEvent } from './restore-preview-panel.component';
@@ -33,6 +34,7 @@ interface FakeField {
   TSType: string;
   ReadOnly: boolean;
   IsPrimaryKey: boolean;
+  Encrypt?: boolean;
 }
 interface FakeLiveField {
   Name: string;
@@ -46,6 +48,7 @@ function field(name: string, opts: Partial<FakeField> = {}): FakeField {
     TSType: opts.TSType ?? EntityFieldTSType.String,
     ReadOnly: opts.ReadOnly ?? false,
     IsPrimaryKey: opts.IsPrimaryKey ?? false,
+    Encrypt: opts.Encrypt ?? false,
   };
 }
 
@@ -347,5 +350,62 @@ describe('RestorePreviewPanelComponent (DOM) — date fields', () => {
       { ID: 'rec-1', ApprovedAt: new Date('2026-10-01T14:00:30.000Z') },
     );
     expect(rows.get('ApprovedAt')?.changed).toBe(false);
+  });
+});
+
+describe('RestorePreviewPanelComponent — masked encrypted fields', () => {
+  const ENCRYPTED_FIELDS: FakeField[] = [
+    field('ID', { IsPrimaryKey: true }),
+    field('Name'),
+    field('AccessToken', { DisplayNameOrName: 'Access Token', Encrypt: true }),
+    field('RestorableCipher', { DisplayNameOrName: 'Restorable Cipher', Encrypt: true }),
+  ];
+
+  function renderEncrypted(mode: 'live' | 'undelete', snapshot: Record<string, unknown>, live?: Record<string, unknown>) {
+    const liveObj = {
+      EntityInfo: { Fields: ENCRYPTED_FIELDS },
+      Fields: ENCRYPTED_FIELDS.map((f) => ({ Name: f.Name, Value: live ? live[f.Name] : undefined })),
+    };
+    return render({
+      Visible: true,
+      Mode: mode,
+      RecordChange: recordChange(snapshot),
+      LiveRecord: liveObj,
+    });
+  }
+
+  it('marks sentinel-masked encrypted fields as non-restorable, shows a warning banner, and omits them from RestoreConfirmed', () => {
+    const ciphertext = `${ENCRYPTION_MARKER}key-1$AES-256-GCM$iv$ct$tag`;
+    const fixture = renderEncrypted('undelete', {
+      ID: 'rec-1',
+      Name: 'Integration A',
+      AccessToken: ENCRYPTED_SENTINEL,
+      RestorableCipher: ciphertext,
+    });
+    const comp = fixture.componentInstance;
+
+    expect(comp.EncryptedMaskedCount).toBe(1);
+    const tokenRow = comp.Rows.find((r) => r.FieldName === 'AccessToken');
+    const cipherRow = comp.Rows.find((r) => r.FieldName === 'RestorableCipher');
+    expect(tokenRow?.IsEncryptedMasked).toBe(true);
+    expect(tokenRow?.Selected).toBe(false);
+    expect(cipherRow?.IsEncryptedMasked).toBe(false);
+    expect(cipherRow?.Selected).toBe(true);
+
+    // Clicking ToggleRow or SelectAll must never select the masked encrypted field
+    comp.ToggleRow(tokenRow!);
+    comp.SelectAll();
+    expect(tokenRow?.Selected).toBe(false);
+
+    // Warning banner tells the user encrypted fields cannot be restored from this snapshot
+    const banners = queryAll(fixture, '.rpp-banner-warning').map((el) => el.textContent?.trim() ?? '');
+    expect(banners.some((b) => b.includes('1 encrypted field') && b.includes('cannot be restored'))).toBe(true);
+
+    const emitted = capture<RestoreCommitEvent>(comp.RestoreConfirmed);
+    comp.ConfirmRestore();
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].FieldValues.map((fv) => fv.FieldName)).toEqual(['Name', 'RestorableCipher']);
+    expect(emitted[0].FieldValues.find((fv) => fv.FieldName === 'RestorableCipher')?.Value).toBe(ciphertext);
+    fixture.destroy();
   });
 });

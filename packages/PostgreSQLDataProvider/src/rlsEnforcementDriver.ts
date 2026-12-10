@@ -21,6 +21,19 @@ import {
 } from '@memberjunction/generic-database-provider';
 
 /**
+ * Planner cost declared on every generated `fn_rls_*_check` helper (`COST` in `CREATE FUNCTION`).
+ *
+ * Without it PostgreSQL assumes the default of 100 for a PL/pgSQL function, far below what a
+ * helper that falls through to RecordAccessGrant / UserEffectivePrincipal lookups really costs.
+ * On small tables the planner then prefers sequential scans that call the helper on every row,
+ * even for a primary-key lookup: a view that reads its own table several times (such as
+ * `vwConversations`, with its self-joins and hierarchy lookup) then pays for every other user's
+ * row on a single-row read. Declaring the real cost makes index scans win, so the helper runs
+ * only on the rows the query actually reaches.
+ */
+export const RLS_HELPER_FUNCTION_COST = 1000;
+
+/**
  * ACL substrate tables and security_invoker views revoked from PUBLIC / cdp_* roles so
  * direct DB connections cannot enumerate grants or closures. Any PostgreSQL RLS policy
  * referencing them MUST evaluate through a SECURITY DEFINER helper owned by `bypassRole`.
@@ -286,6 +299,8 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                 //    polymorphic RecordGrant predicates).
                 // 2. Role branches, cheap scalar owner checks, and nullable column guards short-circuit
                 //    imperatively BEFORE PostgreSQL ever evaluates downstream subquery InitPlans.
+                // 3. The declared COST (RLS_HELPER_FUNCTION_COST) keeps the planner from choosing
+                //    sequential scans that call the helper on every row of a small table.
                 const plpgsqlBody = buildPGPlpgsqlHelperBody(entity, rules, opRule, outerColMap);
                 const paramTypes = helperCols.map(col => resolvePGColumnType(entity, col, options)).join(', ');
                 statements.push(
@@ -294,6 +309,7 @@ export class PostgreSQLRLSEnforcementDriver implements IRowLevelSecurityEnforcem
                         `RETURNS boolean`,
                         `LANGUAGE plpgsql`,
                         `STABLE`,
+                        `COST ${RLS_HELPER_FUNCTION_COST}`,
                         `SECURITY DEFINER`,
                         `SET search_path = pg_catalog, ${schemaQ}, pg_temp`,
                         `AS $mj_rls_fn$`,
