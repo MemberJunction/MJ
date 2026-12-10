@@ -194,11 +194,19 @@ export class DataExplorerResourceComponent extends BaseResourceComponent impleme
         // over potentially stale workspace state from a prior session.
         const workspaceParams = (config['queryParams'] as Record<string, string>) || {};
         const browserParams = new URLSearchParams(window.location.search);
-        const merged = { ...workspaceParams };
+        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
+        const merged = new Map<string, string>();
+        for (const [key, value] of Object.entries(workspaceParams)) {
+            if (!forbiddenKeys.has(key)) {
+                merged.set(key, value);
+            }
+        }
         browserParams.forEach((value, key) => {
-            merged[key] = value;
+            if (!forbiddenKeys.has(key)) {
+                merged.set(key, value);
+            }
         });
-        this.InitialQueryParams = merged;
+        this.InitialQueryParams = Object.fromEntries(merged);
 
         this.cdr.detectChanges();
 

@@ -556,7 +556,7 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
       UserCanView: true,
     } as unknown as MJUserViewEntityExtended;
 
-    let releaseDelayedConfig: (() => void) | null = null;
+    let releaseDelayedConfig: () => void = () => undefined;
     let delayNextConfig = false;
     const customViewEngine = {
       Config: vi.fn(async () => {
@@ -605,7 +605,7 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     // User clicks Default while staleRestore is awaiting UserViewEngine.Config
     explorerState.selectView.mockClear();
     fixture.componentInstance.OnWorkspaceViewSelected(null);
-    releaseDelayedConfig?.();
+    releaseDelayedConfig();
     await staleRestore;
     await settle();
 
@@ -630,7 +630,7 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
       UserCanView: true,
     } as unknown as MJUserViewEntityExtended;
 
-    let releaseViewConfig: (() => void) | null = null;
+    let releaseViewConfig: () => void = () => undefined;
     const customViewEngine = {
       Config: vi.fn(async () => {
         await new Promise<void>((resolve) => {
@@ -658,7 +658,7 @@ describe('DataExplorerDashboardComponent: Dashboards moved banner (DOM)', () => 
     expect(Query(fixture, 'mj-view-workspace')).toBeNull();
 
     // Release UserViewEngine -> bootstrap completes and mounts mj-view-workspace directly with abcView
-    releaseViewConfig?.();
+    releaseViewConfig();
     await settle();
     fixture.detectChanges();
 

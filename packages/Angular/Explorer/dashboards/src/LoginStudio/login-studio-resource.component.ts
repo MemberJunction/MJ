@@ -423,7 +423,15 @@ export class LoginStudioResourceComponent extends BaseResourceComponent implemen
       case 'Block':
         return this.editSelected((b) => { Object.assign(b, { [e.Field]: e.Value }); }, e.Field);
       case 'Link':
-        return this.editSelected((b) => { if (b.Type === 'links' && b.Links[e.Index]) b.Links[e.Index][e.Field] = e.Value; }, `link${e.Index}:${e.Field}`);
+        return this.editSelected((b) => {
+          if (b.Type === 'links' && b.Links[e.Index]) {
+            if (e.Field === 'Label') {
+              b.Links[e.Index].Label = e.Value;
+            } else if (e.Field === 'Href') {
+              b.Links[e.Index].Href = e.Value;
+            }
+          }
+        }, `link${e.Index}:${e.Field}`);
       case 'AddLink':
         return this.editSelected((b) => { if (b.Type === 'links' && b.Links.length < LOGIN_LIMITS.Links) b.Links.push({ Label: '', Href: 'https://' }); });
       case 'RemoveLink':

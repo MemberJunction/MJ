@@ -1,5 +1,18 @@
 import { MJQueryEntityExtended } from '@memberjunction/core-entities';
 
+function stripOuterSlashes(value: string): string {
+    const trimmed = value.trim();
+    let start = 0;
+    let end = trimmed.length;
+    while (start < end && trimmed.charCodeAt(start) === 47) {
+        start++;
+    }
+    while (end > start && trimmed.charCodeAt(end - 1) === 47) {
+        end--;
+    }
+    return trimmed.slice(start, end);
+}
+
 /**
  * Normalizes a composition reference string by stripping any trailing parameter list
  * (e.g. `"Common/Common: Party Lookup Organizations(Term=a)"` -> `"Common/Common: Party Lookup Organizations"`).
@@ -11,7 +24,7 @@ export function NormalizeCompositionPath(rawPath: string): string {
     }
     const parenIdx = trimmed.indexOf('(');
     const withoutParams = parenIdx >= 0 ? trimmed.substring(0, parenIdx) : trimmed;
-    return withoutParams.trim().replace(/^\/+|\/+$/g, '');
+    return stripOuterSlashes(withoutParams);
 }
 
 /**
@@ -48,7 +61,7 @@ export function ResolveQueryByCompositionPath(
             if (q.Name.trim().toLowerCase() !== queryNameLower) {
                 return false;
             }
-            const catPath = (q.CategoryPath || q.Category || '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+            const catPath = stripOuterSlashes(q.CategoryPath || q.Category || '').toLowerCase();
             return catPath === expectedCategoryLower;
         });
         if (exactMatch) {
@@ -59,7 +72,7 @@ export function ResolveQueryByCompositionPath(
             if (q.Name.trim().toLowerCase() !== queryNameLower) {
                 return false;
             }
-            const catPath = (q.CategoryPath || q.Category || '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
+            const catPath = stripOuterSlashes(q.CategoryPath || q.Category || '').toLowerCase();
             return catPath.endsWith(`/${expectedCategoryLower}`) || catPath === expectedCategoryLower;
         });
         if (suffixMatch) {
