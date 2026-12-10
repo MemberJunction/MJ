@@ -3,7 +3,7 @@
     "_comments": [
       "Sets JSONType metadata on CompanyIntegrationRun.AnalyticsJSON so CodeGen emits a",
       "typed AnalyticsJSONObject accessor with IConnectorRunAnalytics.",
-      "The column is added by migration V202612091300__v6.3.x__CompanyIntegrationRun_AnalyticsJSON.sql."
+      "The column is added by migration V202612101250__v6.3.x__CompanyIntegrationRun_AnalyticsJSON.sql."
     ],
     "fields": {
       "Name": "MJ: Company Integration Runs"

@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612091300__v6.3.x__CompanyIntegrationRun_AnalyticsJSON.sql
+-- MemberJunction PostgreSQL Migration — V202612101250__v6.3.x__CompanyIntegrationRun_AnalyticsJSON.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
