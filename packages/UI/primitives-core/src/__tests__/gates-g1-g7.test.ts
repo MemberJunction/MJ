@@ -13,6 +13,7 @@ import {
 } from '../catalog/index.js';
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const sourceTokensScssPath = resolve(pkgRoot, '..', '..', 'Angular', 'Generic', 'shared', 'src', 'lib', '_tokens.scss');
 
 describe('Gates G1, G2, G4, G5, G7 across all 7 Wave 1 primitives', () => {
   const schemaJson = JSON.parse(readFileSync(resolve(pkgRoot, 'schemas', 'components.schema.json'), 'utf8')) as object;
@@ -20,6 +21,7 @@ describe('Gates G1, G2, G4, G5, G7 across all 7 Wave 1 primitives', () => {
   const aiDeclText = readFileSync(resolve(pkgRoot, 'catalog', 'ai-declarations.d.ts'), 'utf8');
   const tokensJsonText = readFileSync(resolve(pkgRoot, 'catalog', 'tokens.json'), 'utf8');
   const coreTokensTsText = readFileSync(resolve(pkgRoot, 'src', 'core', 'tokens.ts'), 'utf8');
+  const sourceTokensScss = readFileSync(sourceTokensScssPath, 'utf8');
   const tokensCss = readFileSync(resolve(pkgRoot, 'styles', 'tokens.css'), 'utf8');
   const primitivesCss = readFileSync(resolve(pkgRoot, 'styles', 'primitives.css'), 'utf8');
   const catalogJson = JSON.parse(catalogText) as ComponentCatalogDocument;
@@ -39,6 +41,7 @@ describe('Gates G1, G2, G4, G5, G7 across all 7 Wave 1 primitives', () => {
     const g2 = RunGateG2RegenerateDiff({
       CommittedCatalogJson: catalogText,
       CommittedAiDeclarations: aiDeclText,
+      SourceTokensScss: sourceTokensScss,
       TokensCss: tokensCss,
       CommittedTokensJson: tokensJsonText,
       CommittedCoreTokensTs: coreTokensTsText,
@@ -53,16 +56,17 @@ describe('Gates G1, G2, G4, G5, G7 across all 7 Wave 1 primitives', () => {
     }
   });
 
-  it('detects drift in tokens.json / src/core/tokens.ts (G2) and missing primitive CSS rules (G5)', () => {
+  it('detects drift in styles/tokens.css, tokens.json, and src/core/tokens.ts (G2) and missing primitive CSS rules (G5)', () => {
     const g2Drift = RunGateG2RegenerateDiff({
       CommittedCatalogJson: catalogText,
       CommittedAiDeclarations: aiDeclText,
+      SourceTokensScss: `${sourceTokensScss}\n/* drift */\n`,
       TokensCss: tokensCss,
       CommittedTokensJson: '{}',
       CommittedCoreTokensTs: 'export const STALE = true;',
     });
     expect(g2Drift.Passed).toBe(false);
-    expect(g2Drift.Violations).toHaveLength(2);
+    expect(g2Drift.Violations).toHaveLength(3);
 
     const g5MissingCard = RunGateG5CssParser({
       TokensCss: tokensCss,

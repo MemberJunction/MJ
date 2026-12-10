@@ -25,7 +25,7 @@ import {
     type RLSEntityDDLPlan,
     type RLSEntityEnforcementRules,
 } from '@memberjunction/generic-database-provider';
-import { PostgreSQLRLSEnforcementDriver } from '../rlsEnforcementDriver.js';
+import { PostgreSQLRLSEnforcementDriver, RLS_HELPER_FUNCTION_COST } from '../rlsEnforcementDriver.js';
 
 const HOT_SENSITIVE_ENTITY_NAMES: readonly string[] = [
     'MJ: Conversations',
@@ -497,6 +497,11 @@ describe('PostgreSQL RLS structural performance regression guards (production me
                 const header = ddl.slice(declIdx, bodyMarkerIdx);
                 if (!header.includes('LANGUAGE plpgsql') || !header.includes('STABLE') || !header.includes('SECURITY DEFINER')) {
                     failures.push(`${helper.Name}: helper must be LANGUAGE plpgsql STABLE SECURITY DEFINER`);
+                }
+                // Helper must declare its real planner cost, or the planner calls it on every row
+                // of a sequential scan instead of using an index (vwConversations by-ID regression).
+                if (!header.includes(`COST ${RLS_HELPER_FUNCTION_COST}`)) {
+                    failures.push(`${helper.Name}: helper must declare COST ${RLS_HELPER_FUNCTION_COST}`);
                 }
 
                 // Policy invoking this helper MUST check bypass role BEFORE calling the helper

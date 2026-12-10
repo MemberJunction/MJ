@@ -23,6 +23,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     class StubUserViewEntity {
         public IsSaved = false;
         public WhereClause: string | null = null;
+        public FilterState: string | null = null;
         public OrderByClause = '';
         public CustomWhereClause: boolean | number = false;
         public ContextCurrentUser: { ID: string; Type: string } | null = null;
@@ -183,5 +184,27 @@ describe('MJUserViewEntityServer — stored clauses pass the clause screen at sa
         const result = view({ saved: true, where: `ID IN (SELECT ContactID FROM crm.ContactAudit)`, dirty: ['Name'] }).Validate();
 
         expect(result.Success).toBe(true);
+    });
+
+    it('matches BASE by ignoring malformed legacy FilterState JSON while validating runtime-compiled FilterState hops (P5/S1)', () => {
+        const malformed = view({ saved: true, where: `Status = 'Active'`, dirty: ['FilterState'] });
+        (malformed as unknown as { FilterState: string }).FilterState = '{not valid json';
+        expect(malformed.Validate().Success).toBe(true);
+
+        const badRelated = view({ saved: false, where: '1 = 0', dirty: ['FilterState'] });
+        (badRelated as unknown as { ViewEntityInfo: EntityInfo }).ViewEntityInfo = CONTACTS;
+        (badRelated as unknown as { FilterState: string }).FilterState = JSON.stringify({
+            logic: 'and',
+            filters: [
+                {
+                    related: { kind: 'reverse', relatedEntity: 'Nonexistent Entity', joinField: 'ContactID' },
+                    quantifier: 'any',
+                    where: { logic: 'and', filters: [] },
+                },
+            ],
+        });
+        const badRes = badRelated.Validate();
+        expect(badRes.Success).toBe(false);
+        expect(messages(badRes)).toMatch(/Nonexistent Entity|Unknown related entity/i);
     });
 });
