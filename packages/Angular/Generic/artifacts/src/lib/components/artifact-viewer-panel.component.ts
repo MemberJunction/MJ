@@ -1,7 +1,7 @@
 import { Component, Input, Output, EventEmitter, OnInit, OnChanges, OnDestroy, SimpleChanges, ViewChild, ViewContainerRef, ComponentRef, Type, ChangeDetectorRef } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
-import { UserInfo, Metadata, RunView, RunViewParams, LogError, CompositeKey, DataSnapshot } from '@memberjunction/core';
+import { UserInfo, Metadata, RunView, RunViewParams, RunViewResult, LogError, CompositeKey, DataSnapshot } from '@memberjunction/core';
 import { ParseJSONRecursive, ParseJSONOptions , UUIDsEqual, EscapeSQLString } from '@memberjunction/global';
 import { MJArtifactEntity, MJArtifactVersionEntity, MJArtifactVersionAttributeEntity, MJArtifactTypeEntity, MJCollectionEntity, MJCollectionArtifactEntity, ArtifactMetadataEngine, MJConversationEntity, MJConversationDetailArtifactEntity, MJConversationDetailEntity, MJArtifactUseEntity, ConversationEngine, type ConversationScope } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -782,25 +782,43 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
     return this.ViewContext === 'collection' ? null : this.Scope;
   }
 
-  /** Batch query [0]: metadata of the versions the viewer lists, newest first. */
-  private buildVersionListQuery(artifactId: string, scope: ConversationScope | null): RunViewParams {
-    if (scope) {
-      return {
-        EntityName: 'MJ: Artifact Versions',
-        ExtraFilter: ConversationEngine.ArtifactVersionScopeFilter(scope, artifactId),
-        OrderBy: 'VersionNumber DESC',
-        Fields: VERSION_LIST_FIELDS,
-        ResultType: 'simple'
-      };
-    }
-    // conversation-scope: collection and direct open show every version
+  /** Batch query [0]: metadata of every version of the artifact, newest first. A scope narrows the list afterwards ({@link versionsOnScopePath}). */
+  private buildVersionListQuery(artifactId: string): RunViewParams {
     return {
       EntityName: 'MJ: Artifact Versions',
-      ExtraFilter: `ArtifactID='${artifactId}'`,
+      ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
       OrderBy: 'VersionNumber DESC',
       Fields: VERSION_LIST_FIELDS,
       ResultType: 'simple'
     };
+  }
+
+  /**
+   * The versions on a scope's path: those linked from a message on the path, and those with no
+   * conversation link at all ({@link ConversationEngine.FilterArtifactVersionsByScope}). Reads the
+   * links of the versions by ID, never with a subquery on a base view. None when a read failed.
+   */
+  private async versionsOnScopePath(
+    versions: ArtifactVersionListRow[],
+    scopedDetailsResult: RunViewResult<{ ID: string }> | undefined
+  ): Promise<ArtifactVersionListRow[]> {
+    const filter = buildVersionIdFilter(versionIdsOf(versions));
+    if (!scopedDetailsResult?.Success || !filter) {
+      return [];
+    }
+    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+    const linksResult = await rv.RunView<ConversationLinkRow>({
+      EntityName: 'MJ: Conversation Detail Artifacts',
+      ExtraFilter: filter,
+      Fields: ['ConversationDetailID', 'ArtifactVersionID'],
+      IgnoreMaxRows: true,
+      ResultType: 'simple'
+    }, this.CurrentUser);
+    if (!linksResult.Success) {
+      return [];
+    }
+    const detailIds = new Set((scopedDetailsResult.Results ?? []).map(r => String(r.ID).toLowerCase()));
+    return ConversationEngine.FilterArtifactVersionsByScope(versions, linksResult.Results ?? [], detailIds);
   }
 
   /** The collection rows of the given versions, or null when there are no versions to ask about. */
@@ -916,33 +934,41 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       }
 
       // Version metadata first (lightweight — no Content field; loaded on-demand for the selected
-      // version). With a scope the list holds only the versions on the path, so the IDs of every
-      // version of the artifact ride along in the same batch: collections and links cover them all.
+      // version). Every version of the artifact is read, so collections and links cover them all;
+      // with a scope, the IDs of the messages on the path ride along in the same batch and the
+      // list is narrowed to the versions on the path.
       const scope = this.activeScope;
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const versionQueries: RunViewParams[] = [this.buildVersionListQuery(artifactId, scope)];
+      const versionQueries: RunViewParams[] = [this.buildVersionListQuery(artifactId)];
       if (scope) {
-        versionQueries.push({ EntityName: 'MJ: Artifact Versions', ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`, Fields: ['ID'], ResultType: 'simple' });
+        versionQueries.push(ConversationEngine.BuildScopedDetailIdsQuery(scope));
       }
-      const [versionsResult, everyVersionResult] = await rv.RunViews<ArtifactVersionListRow>(versionQueries, this.CurrentUser);
+      const [everyVersionResult, scopedDetailsResult] = await rv.RunViews<ArtifactVersionListRow>(versionQueries, this.CurrentUser);
       if (!isCurrentLoad()) {
         return;
       }
 
-      if (!versionsResult.Success || !versionsResult.Results || versionsResult.Results.length === 0) {
-        this.error = scope && versionsResult.Success
-          ? 'No version of this artifact is on the current path.'
-          : 'No artifact version found';
+      if (!everyVersionResult.Success || !everyVersionResult.Results || everyVersionResult.Results.length === 0) {
+        this.error = 'No artifact version found';
+        return;
+      }
+      const everyVersion = everyVersionResult.Results;
+      const visibleVersions = scope ? await this.versionsOnScopePath(everyVersion, scopedDetailsResult) : everyVersion;
+      if (!isCurrentLoad()) {
+        return;
+      }
+      if (visibleVersions.length === 0) {
+        this.error = 'No version of this artifact is on the current path.';
         return;
       }
 
       this.Artifact = artifactEntity;
-      this.AllVersions = versionsResult.Results as MJArtifactVersionEntity[];
-      this.artifactVersionIds = versionIdsOf(everyVersionResult?.Success && everyVersionResult.Results ? everyVersionResult.Results : versionsResult.Results);
+      this.AllVersions = visibleVersions as MJArtifactVersionEntity[];
+      this.artifactVersionIds = versionIdsOf(everyVersion);
       this.applyVersionScope(scope);
 
       // The requested version, or the latest (first in DESC order)
-      const versionToLoad = this.pickVersionToShow(versionsResult.Results, targetVersionNumber, scope);
+      const versionToLoad = this.pickVersionToShow(visibleVersions, targetVersionNumber, scope);
       this.SelectedVersionNumber = versionToLoad.VersionNumber || 1;
 
       // PERF: Resolve the artifact type, load the selected version's content, and batch-load the

@@ -6,6 +6,7 @@ import {
     Metadata,
     PostRunViewHook,
     RegisterDataHook,
+    RegisterPostRunViewProtectedEntity,
     RunView,
     RunViewParams,
     RunViewResult,
@@ -16,6 +17,7 @@ import { EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
 import {
     AnchoredConversationCandidate,
     FilterAnchoredConversationsForUser,
+    ViewInfo,
     type MJConversationEntity
 } from '@memberjunction/core-entities';
 
@@ -36,18 +38,45 @@ interface ConversationDetailRowProjection {
     ConversationID?: string | null;
 }
 
+/** The entities this hook filters, by their metadata names. */
+export const ANCHORED_CONVERSATION_POST_RUN_VIEW_PROTECTED_ENTITIES: readonly string[] = [
+    'MJ: Conversations',
+    'MJ: Conversation Details'
+];
+
 /**
- * Resolves the entity name targeted by `params` without additional I/O.
+ * The entity name `params` names: `EntityName`, else the `ViewEntity`'s entity, else the entity of
+ * the stored view named by `ViewID` / `ViewName`. Empty when there is none.
  */
-function resolveTargetEntityName(params: RunViewParams): string {
+async function resolveRawTargetEntityName(params: RunViewParams, contextUser: UserInfo): Promise<string> {
     if (typeof params.EntityName === 'string' && params.EntityName.trim().length > 0) {
         return params.EntityName.trim();
     }
-    const viewEntityName = params.ViewEntity?.Get('Entity');
-    if (typeof viewEntityName === 'string' && viewEntityName.trim().length > 0) {
-        return viewEntityName.trim();
+    let view = params.ViewEntity;
+    if (!view && params.ViewID) {
+        view = await ViewInfo.GetViewEntity(params.ViewID, contextUser);
+    } else if (!view && params.ViewName) {
+        view = await ViewInfo.GetViewEntityByName(params.ViewName, contextUser);
     }
-    return '';
+    const viewEntityName = view?.Get('Entity');
+    return typeof viewEntityName === 'string' ? viewEntityName.trim() : '';
+}
+
+/**
+ * The metadata name of the entity `params` targets, so a differently cased name, or a run that
+ * names only a stored view, is matched like the canonical name. Throws when a named view cannot
+ * be resolved.
+ */
+async function resolveTargetEntityName(
+    params: RunViewParams,
+    provider: IMetadataProvider,
+    contextUser: UserInfo
+): Promise<string> {
+    const raw = await resolveRawTargetEntityName(params, contextUser);
+    if (!raw) {
+        return '';
+    }
+    return provider.EntityByName?.(raw)?.Name ?? raw;
 }
 
 function resolveProviderForUser(contextUser: UserInfo): IMetadataProvider | null {
@@ -107,17 +136,24 @@ export const AnchoredConversationPostRunViewHook: PostRunViewHook = async (
         return results;
     }
 
-    const entityName = resolveTargetEntityName(params);
-    if (entityName !== 'MJ: Conversations' && entityName !== 'MJ: Conversation Details') {
-        return results;
-    }
-
     const provider = resolveProviderForUser(contextUser);
     if (!provider || provider.ProviderType !== 'Database') {
         return results;
     }
 
     if (WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+        return results;
+    }
+
+    let entityName: string;
+    try {
+        entityName = await resolveTargetEntityName(params, provider, contextUser);
+    } catch (error) {
+        // Rows came back for a view this hook cannot place: return none rather than unfiltered rows.
+        LogError(`AnchoredConversationPostRunViewHook could not resolve the target entity: ${error instanceof Error ? error.message : String(error)}`);
+        return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+    }
+    if (entityName !== 'MJ: Conversations' && entityName !== 'MJ: Conversation Details') {
         return results;
     }
 
@@ -442,6 +478,9 @@ export function EnsureAnchoredConversationReadHookRegistered(): void {
     const existing = GetDataHooks<PostRunViewHook>('PostRunView');
     if (!existing.includes(AnchoredConversationPostRunViewHook)) {
         RegisterDataHook('PostRunView', AnchoredConversationPostRunViewHook);
+    }
+    for (const entityName of ANCHORED_CONVERSATION_POST_RUN_VIEW_PROTECTED_ENTITIES) {
+        RegisterPostRunViewProtectedEntity(entityName);
     }
 }
 
