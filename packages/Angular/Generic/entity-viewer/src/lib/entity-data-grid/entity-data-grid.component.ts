@@ -40,7 +40,7 @@ import {
   SaveInlineCellEdit,
   ViewerQueryPlanner,
 } from '@memberjunction/viewing-core';
-import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent } from '@memberjunction/core';
+import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
 import { EntityActionEngineBase } from '@memberjunction/actions-base';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
@@ -2963,14 +2963,21 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
 
-      // Build the ExtraFilter from params or view entity; do not fall back to stale WhereClause
-      // when params explicitly carry a dynamic Filter override or drop ViewID.
+      // Build the ExtraFilter / RunView target from params or view entity; do not fall back to
+      // stale WhereClause when params carry a dynamic Filter override, drop ViewID, or when the
+      // view uses runtime-compiled structured filters (which store a fail-closed `1 = 0` placeholder).
       const hasDraftFilter = Boolean(this._params?.Filter);
       const hasDynamicParams = this._params != null && !this._params.ViewID;
+      const useViewEntityForAggregates =
+        !this._params?.ExtraFilter &&
+        !hasDraftFilter &&
+        !hasDynamicParams &&
+        Boolean(this._viewEntity) &&
+        this.viewRequiresRuntimeFilterCompilation(this._viewEntity);
       let extraFilter: string | undefined;
       if (this._params?.ExtraFilter) {
         extraFilter = typeof this._params.ExtraFilter === 'string' ? this._params.ExtraFilter : this._params.ExtraFilter.default;
-      } else if (!hasDraftFilter && !hasDynamicParams && this._viewEntity?.WhereClause) {
+      } else if (!hasDraftFilter && !hasDynamicParams && !useViewEntityForAggregates && this._viewEntity?.WhereClause) {
         extraFilter = this._viewEntity.WhereClause;
       }
 
@@ -2991,7 +2998,13 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         HasDraftChanges: hasDraftFilter || hasDynamicParams,
         Aggregates: aggregateExpressions,
       });
-      if (this._params?.ViewID && !aggregateParams.ViewID) {
+      if (useViewEntityForAggregates && this._viewEntity && !aggregateParams.ViewID) {
+        if (this._viewEntity.ID) {
+          aggregateParams.ViewID = this._viewEntity.ID;
+        }
+        aggregateParams.ViewEntity = this._viewEntity;
+        delete aggregateParams.ExtraFilter;
+      } else if (this._params?.ViewID && !aggregateParams.ViewID) {
         aggregateParams.ViewID = this._params.ViewID;
       }
 
@@ -3019,6 +3032,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   /** @deprecated Use {@link RefreshAggregates}. */
   public async refreshAggregates(): Promise<void> {
     return this.RefreshAggregates();
+  }
+
+  private viewRequiresRuntimeFilterCompilation(view: MJUserViewEntityExtended | null | undefined): boolean {
+    return UserViewRequiresRuntimeFilterCompilation(view);
   }
 
   private onFilterTextChanged(): void {

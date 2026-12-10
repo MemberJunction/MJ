@@ -180,7 +180,29 @@ Product prices store this JSON in `ProductPrice.Applicability`. The resolver bui
 
 ---
 
-## 7. Files
+## 7. Related-entity hops, rolling dates, and list membership
+
+`CompositeFilterDescriptor.filters` accepts three additional node/value forms alongside leaf field rules and nested groups:
+
+| Construct | Shape | SQL Compilation | In-Memory Evaluation |
+|---|---|---|---|
+| **Related-entity hop** (`RelatedFilterDescriptor`) | `{ related: { kind: 'reverse' \| 'forward' \| 'polymorphic', ... }, quantifier: 'any' \| 'none', where: CompositeFilterDescriptor }` | Correlated `EXISTS` / `NOT EXISTS` (nested up to depth 4 by default, hard cap 8) on SQL Server & PostgreSQL with per-hop `CanRead`, FLS, and RLS | Evaluates against pre-loaded `context[RelatedFilterContextKey(node.related)]`; throws fail-closed if absent |
+| **List membership** (`ListFilterDescriptor`) | `{ list: { listId }, quantifier: 'any' \| 'none' }` | `EXISTS` / `NOT EXISTS` joining `vwListDetails` and `vwLists` on `EntityID`, matching both bare and `ID\|<uuid>` encodings, with mandatory pre-compile list validation for **both** `any` and `none` | Evaluates against `options.listMemberships[listId]`; throws fail-closed if absent |
+| **Rolling relative date** (`RelativeDateValue`) | `{ relative: 'last' \| 'next', amount: 1..3650, unit: 'days' }` | Resolved in TypeScript from one clock instant (`now`) in `RunViewParams.TimeZone` (matching `Context.Today`; UTC when unset) and bound as a `Date` parameter (zero SQL date functions) | Resolved from `options.now` and optional `options.timeZone` (UTC when absent) on the exact same calendar-day boundary |
+
+### Runtime-compiled User Views
+
+When a saved `MJ: User Views` record has a `FilterState` containing any of these constructs (`RequiresRuntimeFilterCompilation(parsed) === true`), static literal SQL cannot represent it safely:
+
+- `MJUserViewEntityExtended.GenerateWhereClauseFromFilterState` persists the fail-closed placeholder `'1 = 0'` (`RUNTIME_COMPILED_VIEW_WHERE_CLAUSE`) in `WhereClause`.
+- `GenericDatabaseProvider` compiles `FilterState` at query execution time with bound parameters, per-hop security, fail-closed list validation, and `AlternateBaseView` outer-relation correlation (including inside `{%UserView "<id>"%}` template references).
+- `ComputeUserViewFingerprintAsync` conditionally hashes `FilterState` for runtime-compiled views so `ListOperations.RefreshFromSource` detects `FilterState` edits (`SOURCE_CHANGED`) without altering fingerprints for static views.
+- SmartCache and `BaseEngine` immediate-mutation bypass these queries because related-table writes, list-member changes, or day rollovers do not update the root entity's `__mj_UpdatedAt`.
+
+
+---
+
+## 8. Files
 
 | Piece | Package |
 |---|---|

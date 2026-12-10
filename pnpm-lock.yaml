@@ -4304,6 +4304,9 @@ importers:
       '@memberjunction/lists-base':
         specifier: 6.3.0-edge.3
         version: link:../../Lists/base
+      '@memberjunction/meeting-providers':
+        specifier: 6.3.0-edge.3
+        version: link:../../MeetingProviders
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.3
         version: link:../../NetworkUtils
@@ -8495,9 +8498,6 @@ importers:
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.3
         version: link:../notifications
-      '@memberjunction/ng-shared':
-        specifier: 6.3.0-edge.3
-        version: link:../../Explorer/shared
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.3
         version: link:../shared
@@ -14827,6 +14827,37 @@ importers:
         specifier: ^3.1.1
         version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
+  packages/MeetingProviders:
+    dependencies:
+      '@memberjunction/ai-bridge-server':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/RealtimeBridge/Server
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.3
+        version: link:../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.3
+        version: link:../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.3
+        version: link:../Credentials/Engine
+      '@memberjunction/generic-database-provider':
+        specifier: 6.3.0-edge.3
+        version: link:../GenericDatabaseProvider
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.3
+        version: link:../MJGlobal
+      '@memberjunction/storage':
+        specifier: 6.3.0-edge.3
+        version: link:../MJStorage
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
   packages/MessagingAdapters:
     dependencies:
       '@memberjunction/ai':
@@ -14838,6 +14869,9 @@ importers:
       '@memberjunction/ai-core-plus':
         specifier: 6.3.0-edge.3
         version: link:../AI/CorePlus
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.3
+        version: link:../AI/BaseAIEngine
       '@memberjunction/communication-engine':
         specifier: 6.3.0-edge.3
         version: link:../Communication/engine
@@ -16688,6 +16722,9 @@ importers:
       '@memberjunction/integration-engine':
         specifier: 6.3.0-edge.3
         version: link:../Integration/engine
+      '@memberjunction/meeting-providers':
+        specifier: 6.3.0-edge.3
+        version: link:../MeetingProviders
       '@memberjunction/messaging-adapters':
         specifier: 6.3.0-edge.3
         version: link:../MessagingAdapters
@@ -17007,6 +17044,9 @@ importers:
       '@memberjunction/integration-engine':
         specifier: 6.3.0-edge.3
         version: link:../Integration/engine
+      '@memberjunction/meeting-providers':
+        specifier: 6.3.0-edge.3
+        version: link:../MeetingProviders
       '@memberjunction/predictive-studio':
         specifier: 6.3.0-edge.3
         version: link:../AI/PredictiveStudio/Engine
@@ -17662,6 +17702,9 @@ importers:
       '@memberjunction/livekit-room-server':
         specifier: 6.3.0-edge.3
         version: link:../../LiveKitRoomServer
+      '@memberjunction/messaging-adapters':
+        specifier: 6.3.0-edge.3
+        version: link:../../MessagingAdapters
       '@memberjunction/metadata-sync':
         specifier: 6.3.0-edge.3
         version: link:../../MetadataSync

@@ -33,10 +33,11 @@ export type RelatedFilterTarget =
       kind: 'reverse'; // case-violation-ok-legacy-back-compat: PR #7481 JSON AST wire contract
       relatedEntity: string; // case-violation-ok-legacy-back-compat: PR #7481 JSON AST wire contract
       joinField: string; // case-violation-ok-legacy-back-compat: PR #7481 JSON AST wire contract
+      entityKeyField?: string; // case-violation-ok-legacy-back-compat: PR #7481 JSON AST wire contract
     }
   | {
       kind: 'forward'; // case-violation-ok-legacy-back-compat: PR #7481 JSON AST wire contract
-      relatedEntity: string; // case-violation-ok-legacy-back-compat: PR #7481 JSON AST wire contract
+      relatedEntity?: string; // case-violation-ok-legacy-back-compat: PR #7481 JSON AST wire contract
       field: string; // case-violation-ok-legacy-back-compat: PR #7481 JSON AST wire contract
     }
   | {
@@ -168,17 +169,15 @@ export function IsRelatedFilterDescriptor(node: ViewingFieldValue): node is Rela
     return false;
   }
   const rel = candidate.related as Partial<RelatedFilterTarget>;
-  if (typeof rel.relatedEntity !== 'string' || rel.relatedEntity.trim().length === 0) {
-    return false;
-  }
+  const hasRelatedEntity = typeof rel.relatedEntity === 'string' && rel.relatedEntity.trim().length > 0;
   if (rel.kind === 'reverse') {
-    return 'joinField' in rel && typeof rel.joinField === 'string';
+    return hasRelatedEntity && 'joinField' in rel && typeof rel.joinField === 'string';
   }
   if (rel.kind === 'forward') {
-    return 'field' in rel && typeof rel.field === 'string';
+    return 'field' in rel && typeof rel.field === 'string' && rel.field.trim().length > 0;
   }
   if (rel.kind === 'polymorphic') {
-    return 'recordIdField' in rel && typeof rel.recordIdField === 'string';
+    return hasRelatedEntity && 'recordIdField' in rel && typeof rel.recordIdField === 'string';
   }
   return false;
 }
@@ -419,7 +418,9 @@ export class FilterPillAdapter {
 
     if (IsRelatedFilterDescriptor(node)) {
       const prefix = node.quantifier === 'none' ? 'No' : 'Has';
-      const relEntity = node.related.relatedEntity;
+      const relEntity =
+        node.related.relatedEntity?.trim() ||
+        (node.related.kind === 'forward' ? node.related.field : 'Related');
       const whereSummary = node.where
         ? this.summarizeNestedWhere(node.where, options)
         : '';

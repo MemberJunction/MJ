@@ -104,6 +104,7 @@
     "@memberjunction/generic-database-provider": "6.3.0-edge.3",
     "@memberjunction/geo-core": "6.3.0-edge.3",
     "@memberjunction/integration-engine": "6.3.0-edge.3",
+    "@memberjunction/meeting-providers": "6.3.0-edge.3",
     "@memberjunction/predictive-studio": "6.3.0-edge.3",
     "@memberjunction/queue": "6.3.0-edge.3",
     "@memberjunction/react-linter": "6.3.0-edge.3",

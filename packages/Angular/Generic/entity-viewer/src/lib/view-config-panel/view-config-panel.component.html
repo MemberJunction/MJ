@@ -559,9 +559,13 @@
               <div class="inline-filter-builder-wrap">
                 <mj-filter-builder
                   [fields]="FilterFields"
+                  [RelatedOptions]="FilterRelatedOptions"
+                  [ListOptions]="FilterListOptions"
+                  [AllowListFilters]="CanAllowListFilters"
                   [filter]="FilterState"
                   [disabled]="!CanEdit"
                   [showSummary]="true"
+                  (RequestListOptions)="OnRequestListOptions()"
                   (filterChange)="OnFilterChange($event)">
                 </mj-filter-builder>
               </div>
