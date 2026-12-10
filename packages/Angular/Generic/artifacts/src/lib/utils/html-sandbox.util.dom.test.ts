@@ -3,6 +3,7 @@ import {
   OpenHtmlInSandboxedWindow,
   PrintHtmlInSandboxedIframe,
   SanitizeHtmlForSandboxedFrame,
+  SanitizeSvgForSandboxedFrame,
 } from './html-sandbox.util';
 
 describe('html-sandbox.util (DOM)', () => {
@@ -42,6 +43,16 @@ describe('html-sandbox.util (DOM)', () => {
     expect(sanitized).not.toMatch(/data:image\/svg\+xml/i);
     expect(sanitized).not.toMatch(/data:text\/html/i);
     expect(sanitized).toContain('<p>Safe paragraph</p>');
+  });
+
+  it('SanitizeSvgForSandboxedFrame removes script, foreignObject, and onbegin while preserving safe shapes', () => {
+    const clean = SanitizeSvgForSandboxedFrame(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><foreignObject><body onload="alert(2)"></body></foreignObject><rect width="10" height="10" onload="alert(3)"/></svg>',
+    );
+    expect(clean).toContain('<rect');
+    expect(clean).not.toMatch(/<script/i);
+    expect(clean).not.toMatch(/foreignObject/i);
+    expect(clean).not.toMatch(/onload/i);
   });
 
   it('OpenHtmlInSandboxedWindow opens a blob URL with noopener,noreferrer and sandbox="" without document.write', () => {

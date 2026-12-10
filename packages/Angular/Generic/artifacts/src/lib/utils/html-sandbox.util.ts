@@ -118,6 +118,24 @@ export function SanitizeHtmlForSandboxedFrame(
   });
 }
 
+/**
+ * Sanitizes inline SVG markup using DOMPurify (stripping `<script>`, `on*`, `<foreignObject>`,
+ * animation tags, and active URIs) for safe embedding inside a sandboxed print iframe.
+ */
+export function SanitizeSvgForSandboxedFrame(rawSvg: string): string {
+  if (!rawSvg) {
+    return '';
+  }
+  const purifier = getConfiguredPurifier();
+  if (!purifier) {
+    return '';
+  }
+  return purifier.sanitize(rawSvg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    FORBID_TAGS: BASE_FORBIDDEN_TAGS,
+  });
+}
+
 function generateRandomToken(): string {
   const bytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {

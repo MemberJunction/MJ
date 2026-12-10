@@ -3,6 +3,7 @@ import { DataSnapshot } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseArtifactViewerPluginComponent } from '../base-artifact-viewer.component';
 import { ArtifactFileService } from '../../services/artifact-file.service';
+import { EscapeHtml, PrintHtmlInSandboxedIframe, SanitizeSvgForSandboxedFrame } from '../../utils/html-sandbox.util';
 import { IArtifactPreviewComponent } from '../../interfaces/artifact-viewer-plugin.interface';
 import { ImageArtifactPreviewComponent } from '../previews/image-artifact-preview.component';
 
@@ -414,16 +415,79 @@ export class ImageArtifactViewerComponent extends BaseArtifactViewerPluginCompon
     }
 
     /**
-     * Open the image in a new browser tab so the user can use the browser's
-     * native print dialog. We deliberately don't manage a print pipeline
-     * ourselves — same approach as `PdfArtifactViewerComponent.onPrint()`.
+     * Print the image inside a sandboxed iframe. Inline SVG is sanitized before rendering;
+     * raster and file-backed images render inside an `<img>` tag in that frame.
      */
     public onPrint(): void {
         if (!this.imageUrl) {
             return;
         }
-        const sourceUrl = this.ensureDownloadableUrl();
-        window.open(sourceUrl, '_blank');
+        const title = this.artifactVersion?.FileName || 'Print Image';
+        const mime = (this.artifactVersion?.MimeType || '').toLowerCase();
+        const isInlineSvg =
+            this.artifactVersion?.ContentMode !== 'File' &&
+            (mime.includes('svg') || this.imageUrl.toLowerCase().startsWith('data:image/svg+xml'));
+
+        if (isInlineSvg) {
+            const rawSvg = this.extractSvgMarkupFromImageUrl(this.imageUrl);
+            const sanitizedSvg = rawSvg ? SanitizeSvgForSandboxedFrame(rawSvg) : '';
+            if (!sanitizedSvg) {
+                return;
+            }
+            PrintHtmlInSandboxedIframe(sanitizedSvg, {
+                Title: title,
+                TrustedPrintCss:
+                    'body { margin: 0; display: flex; justify-content: center; align-items: center; min-height: 100vh; } svg { max-width: 100%; max-height: 100vh; height: auto; }',
+            });
+            return;
+        }
+
+        const sourceUrl = this.getPrintableRasterSourceUrl(this.imageUrl) ?? this.ensureDownloadableUrl();
+        const imgHtml = `<div class="print-image-wrap"><img src="${EscapeHtml(sourceUrl)}" alt="${EscapeHtml(title)}" /></div>`;
+        PrintHtmlInSandboxedIframe(imgHtml, {
+            Title: title,
+            TrustedPrintCss:
+                'body { margin: 0; display: flex; justify-content: center; align-items: center; min-height: 100vh; } .print-image-wrap img { max-width: 100%; max-height: 100vh; object-fit: contain; }',
+        });
+    }
+
+    private getPrintableRasterSourceUrl(rawUrl: string): string | null {
+        const trimmed = rawUrl.trim();
+        if (/^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+            return trimmed;
+        }
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+                return parsed.toString();
+            }
+        } catch {
+            // Fall through to ensureDownloadableUrl
+        }
+        return null;
+    }
+
+    private extractSvgMarkupFromImageUrl(imageUrl: string): string {
+        if (!imageUrl) {
+            return '';
+        }
+        if (imageUrl.trimStart().startsWith('<')) {
+            return imageUrl;
+        }
+        const commaIndex = imageUrl.indexOf(',');
+        if (commaIndex < 0) {
+            return '';
+        }
+        const header = imageUrl.slice(0, commaIndex).toLowerCase();
+        const payload = imageUrl.slice(commaIndex + 1);
+        try {
+            if (header.includes(';base64')) {
+                return atob(payload);
+            }
+            return decodeURIComponent(payload);
+        } catch {
+            return '';
+        }
     }
 
     /**
