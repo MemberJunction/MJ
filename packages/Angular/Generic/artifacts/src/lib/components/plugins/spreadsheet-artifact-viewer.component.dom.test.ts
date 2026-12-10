@@ -1262,4 +1262,421 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     expect(f.componentInstance.Workbook.Worksheets[0].Cells['A1']?.RawValue).toBe(beforeSheet1);
     expect(f.componentInstance.Workbook.Worksheets[1].Cells['A1']?.RawValue).toBeUndefined();
   });
+
+  describe('Formula Bar Enter Focus/Blur & Excel-Style Formula Cell/Range Pointing', () => {
+    it('commits once on formula bar Enter (no blur double-commit), blurs input, advances active cell (Enter/Shift+Enter/Ctrl+Enter), and focuses grid', () => {
+      const f = createEditableWorkbookFixture('FormulaBarEnterTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'B1', { Value: 10 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'B2', { Value: 20 }, true);
+      });
+      const setCellSpy = vi.spyOn(SpreadsheetEngine.Instance, 'SetCell');
+
+      // Select B3, focus formula bar, type 30, press Enter -> commits once, blurs formula bar, moves down to B4, focuses grid
+      f.componentInstance.SelectCell(3, 2);
+      f.detectChanges();
+      const formulaInput = query(f, '[data-testid="sheet-formula-input"]') as HTMLInputElement;
+      const gridContainer = query(f, '[data-testid="sheets-grid-container"]') as HTMLElement;
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '30';
+      formulaInput.value = '30';
+      f.detectChanges();
+
+      setCellSpy.mockClear();
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(setCellSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.ActiveSheet.Cells['B3']?.RawValue).toBe(30);
+      expect(f.componentInstance.ActiveCellAddress).toBe('B4');
+      expect(f.componentInstance.IsFormulaBarFocused).toBe(false);
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Shift+Enter moves UP one row (B4 -> B3) and returns focus to grid
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '40';
+      formulaInput.value = '40';
+      f.detectChanges();
+
+      setCellSpy.mockClear();
+      formulaInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+
+      expect(setCellSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.ActiveSheet.Cells['B4']?.RawValue).toBe(40);
+      expect(f.componentInstance.ActiveCellAddress).toBe('B3');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Ctrl+Enter / Cmd+Enter stays on the SAME cell (B3 -> B3) and returns focus to grid
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '35';
+      formulaInput.value = '35';
+      f.detectChanges();
+
+      setCellSpy.mockClear();
+      formulaInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+
+      expect(setCellSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.ActiveSheet.Cells['B3']?.RawValue).toBe(35);
+      expect(f.componentInstance.ActiveCellAddress).toBe('B3');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Escape in formula bar restores original value and focuses grid without mutating cell
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '999';
+      formulaInput.value = '999';
+      f.detectChanges();
+
+      setCellSpy.mockClear();
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(setCellSpy).not.toHaveBeenCalled();
+      expect(f.componentInstance.ActiveSheet.Cells['B3']?.RawValue).toBe(35);
+      expect(f.componentInstance.FormulaBarInput).toBe('35');
+      expect(document.activeElement).toBe(gridContainer);
+    });
+
+    it('supports inline editor formula drag pointing B2->D4 with visual highlight, auto-closes ) on Enter, and evaluates SUM', () => {
+      const f = createEditableWorkbookFixture('InlineFormulaPointingTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        // Populate B2:D4 with 1..9 (sum = 45)
+        let n = 1;
+        for (let r = 2; r <= 4; r++) {
+          for (let c = 2; c <= 4; c++) {
+            const addr = `${String.fromCharCode(64 + c)}${r}`;
+            SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, addr, { Value: n++ }, r === 4 && c === 4);
+          }
+        }
+      });
+
+      const gridContainer = query(f, '[data-testid="sheets-grid-container"]') as HTMLElement;
+      f.componentInstance.BeginInlineCellEdit(5, 2); // B5
+      f.detectChanges();
+
+      const inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      expect(inlineInput).not.toBeNull();
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '=SUM(';
+      f.componentInstance.OnInlineEditValueChange('=SUM(');
+      inlineInput.value = '=SUM(';
+      inlineInput.setSelectionRange(5, 5);
+      f.detectChanges();
+
+      const cellB2 = query(f, '[data-testid="sheet-cell-B2"]') as HTMLElement;
+      const cellD4 = query(f, '[data-testid="sheet-cell-D4"]') as HTMLElement;
+      const downEvt = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
+      cellB2.dispatchEvent(downEvt);
+      expect(downEvt.defaultPrevented).toBe(true);
+      expect(f.componentInstance.InlineEditingAddress).toBe('B5');
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM(B2');
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(B2');
+
+      // Drag over to D4 via mouseenter -> live updates range and dashed highlight
+      cellD4.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      f.detectChanges();
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM(B2:D4');
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(B2:D4');
+      expect(cellB2.classList.contains('formula-pointed')).toBe(true);
+      expect(cellB2.classList.contains('formula-pointed-top')).toBe(true);
+      expect(cellB2.classList.contains('formula-pointed-left')).toBe(true);
+      expect(cellD4.classList.contains('formula-pointed')).toBe(true);
+      expect(cellD4.classList.contains('formula-pointed-bottom')).toBe(true);
+      expect(cellD4.classList.contains('formula-pointed-right')).toBe(true);
+
+      // Mouseup ends drag while keeping focus in inline editor at end of inserted token
+      cellD4.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.InlineEditingAddress).toBe('B5');
+      expect(document.activeElement).toBe(inlineInput);
+      expect(inlineInput.selectionStart).toBe(10);
+
+      // Press Enter without typing ')' -> auto-closes to =SUM(B2:D4), evaluates 45, clears highlight, advances to B6, focuses grid
+      inlineInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.InlineEditingAddress).toBeNull();
+      expect(f.componentInstance.ActiveSheet.Cells['B5']?.Formula).toBe('=SUM(B2:D4)');
+      expect(f.componentInstance.ActiveSheet.Cells['B5']?.ComputedValue).toBe(45);
+      expect(f.componentInstance.FormulaPointedRange).toBeNull();
+      expect(f.componentInstance.ActiveCellAddress).toBe('B6');
+      expect(document.activeElement).toBe(gridContainer);
+    });
+
+    it('supports formula bar pointing with upward/leftward normalization, multi-arg ranges, and re-click replacement', () => {
+      const f = createEditableWorkbookFixture('FormulaBarPointingTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'A1', { Value: 5 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'A2', { Value: 10 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'A3', { Value: 15 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C1', { Value: 2 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C2', { Value: 4 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C3', { Value: 6 }, true);
+      });
+
+      f.componentInstance.SelectCell(5, 1); // A5
+      f.detectChanges();
+      const formulaInput = query(f, '[data-testid="sheet-formula-input"]') as HTMLInputElement;
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '=SUM(';
+      f.componentInstance.OnFormulaBarInputChange('=SUM(');
+      formulaInput.value = '=SUM(';
+      formulaInput.setSelectionRange(5, 5);
+      f.detectChanges();
+
+      // Drag upward/leftward from A3 -> A1 => normalizes to A1:A3
+      const cellA3 = query(f, '[data-testid="sheet-cell-A3"]') as HTMLElement;
+      const cellA1 = query(f, '[data-testid="sheet-cell-A1"]') as HTMLElement;
+      cellA3.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      cellA1.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      cellA1.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      cellA1.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(A1:A3');
+      expect(document.activeElement).toBe(formulaInput);
+
+      // Re-click D4 without typing a delimiter -> replaces A1:A3 cleanly (no duplicates), then re-drag D4->B2 -> B2:D4
+      const cellD4 = query(f, '[data-testid="sheet-cell-D4"]') as HTMLElement;
+      const cellB2 = query(f, '[data-testid="sheet-cell-B2"]') as HTMLElement;
+      cellD4.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      cellB2.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      cellB2.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(B2:D4');
+
+      // Re-select A1:A3, type ", ", then drag C1:C3 -> multi-arg formula =SUM(A1:A3, C1:C3
+      cellA3.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      cellA1.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      cellA1.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(A1:A3');
+
+      f.componentInstance.FormulaBarInput = '=SUM(A1:A3, ';
+      f.componentInstance.OnFormulaBarInputChange('=SUM(A1:A3, ');
+      formulaInput.value = '=SUM(A1:A3, ';
+      formulaInput.setSelectionRange(12, 12);
+      f.detectChanges();
+
+      const cellC1 = query(f, '[data-testid="sheet-cell-C1"]') as HTMLElement;
+      const cellC3 = query(f, '[data-testid="sheet-cell-C3"]') as HTMLElement;
+      cellC1.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      cellC3.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      cellC3.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(A1:A3, C1:C3');
+
+      // Press Enter -> auto-closes and evaluates 5+10+15 + 2+4+6 = 42
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.Cells['A5']?.Formula).toBe('=SUM(A1:A3, C1:C3)');
+      expect(f.componentInstance.ActiveSheet.Cells['A5']?.ComputedValue).toBe(42);
+      expect(f.componentInstance.ActiveCellAddress).toBe('A6');
+    });
+
+    it('cycles relative/absolute references with F4 on both single cells and ranges in formula bar and inline editor', () => {
+      const f = createEditableWorkbookFixture('FormulaF4CycleTest');
+      f.componentInstance.SelectCell(1, 3); // C1
+      f.detectChanges();
+
+      const formulaInput = query(f, '[data-testid="sheet-formula-input"]') as HTMLInputElement;
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '=A1';
+      formulaInput.value = '=A1';
+      formulaInput.setSelectionRange(3, 3);
+      f.detectChanges();
+
+      const sendF4 = (el: HTMLInputElement) =>
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'F4', bubbles: true, cancelable: true }));
+
+      sendF4(formulaInput);
+      expect(f.componentInstance.FormulaBarInput).toBe('=$A$1');
+      sendF4(formulaInput);
+      expect(f.componentInstance.FormulaBarInput).toBe('=A$1');
+      sendF4(formulaInput);
+      expect(f.componentInstance.FormulaBarInput).toBe('=$A1');
+      sendF4(formulaInput);
+      expect(f.componentInstance.FormulaBarInput).toBe('=A1');
+
+      // Inline cell editor F4 on a picked range
+      f.componentInstance.CancelFormulaBarEdit();
+      f.componentInstance.BeginInlineCellEdit(2, 3); // C2
+      f.detectChanges();
+      const inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '=SUM(B2:D4';
+      f.componentInstance.OnInlineEditValueChange('=SUM(B2:D4');
+      inlineInput.value = '=SUM(B2:D4';
+      inlineInput.setSelectionRange(10, 10);
+      f.detectChanges();
+
+      sendF4(inlineInput);
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM($B$2:$D$4');
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM($B$2:$D$4');
+      sendF4(inlineInput);
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM(B$2:D$4');
+      sendF4(inlineInput);
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM($B2:$D4');
+      sendF4(inlineInput);
+      expect(f.componentInstance.InlineEditValue).toBe('=SUM(B2:D4');
+    });
+
+    it('supports cross-sheet tab switching during formula pointing and commits back to Sheet 1 target cell (and restores on Escape)', () => {
+      const f = createEditableWorkbookFixture('CrossSheetPointingTest', (wb) => {
+        const s1 = wb.Worksheets[0];
+        s1.Name = 'Sheet 1';
+        const s2 = SpreadsheetEngine.Instance.AddWorksheet(wb, 'Sheet 2');
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'A1', { Value: 10 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'B1', { Value: 20 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'A2', { Value: 30 }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'B2', { Value: 40 }, true);
+      });
+
+      const sheet1 = f.componentInstance.Workbook.Worksheets[0];
+      const sheet2 = f.componentInstance.Workbook.Worksheets[1];
+      const gridContainer = query(f, '[data-testid="sheets-grid-container"]') as HTMLElement;
+
+      // Start inline edit on Sheet 1, E1 with "=SUM("
+      f.componentInstance.BeginInlineCellEdit(1, 5); // E1
+      f.detectChanges();
+      const inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '=SUM(';
+      f.componentInstance.OnInlineEditValueChange('=SUM(');
+      inlineInput.value = '=SUM(';
+      inlineInput.setSelectionRange(5, 5);
+      f.detectChanges();
+
+      // Click Sheet 2 tab -> stays in formula editing mode without prematurely committing Sheet 1!
+      const sheet2Tab = query(f, `[data-testid="sheet-tab-${sheet2.SheetID}"]`) as HTMLElement;
+      const tabDownEvt = new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true });
+      sheet2Tab.dispatchEvent(tabDownEvt);
+      expect(tabDownEvt.defaultPrevented).toBe(true);
+      sheet2Tab.click();
+      f.detectChanges();
+
+      expect(f.componentInstance.ActiveSheet.SheetID).toBe(sheet2.SheetID);
+      expect(sheet1.Cells['E1']).toBeUndefined();
+      expect(f.componentInstance.FormulaBarInput).toBe('=SUM(');
+      expect(f.componentInstance.FormulaEditOriginSheetID).toBe(sheet1.SheetID);
+      expect(f.componentInstance.FormulaEditOriginAddress).toBe('E1');
+
+      // Drag A1 -> B2 on Sheet 2 -> inserts 'Sheet 2'!A1:B2
+      const s2CellA1 = query(f, '[data-testid="sheet-cell-A1"]') as HTMLElement;
+      const s2CellB2 = query(f, '[data-testid="sheet-cell-B2"]') as HTMLElement;
+      s2CellA1.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      s2CellB2.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      s2CellB2.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.FormulaBarInput).toBe("=SUM('Sheet 2'!A1:B2");
+      expect(s2CellA1.classList.contains('formula-pointed')).toBe(true);
+      expect(s2CellB2.classList.contains('formula-pointed')).toBe(true);
+
+      // Press Enter in formula bar -> commits back to Sheet 1 E1, evaluates 100, switches back to Sheet 1, moves down to E2, focuses grid
+      const formulaInput = query(f, '[data-testid="sheet-formula-input"]') as HTMLInputElement;
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      f.detectChanges();
+
+      expect(f.componentInstance.ActiveSheet.SheetID).toBe(sheet1.SheetID);
+      expect(sheet1.Cells['E1']?.Formula).toBe("=SUM('Sheet 2'!A1:B2)");
+      expect(sheet1.Cells['E1']?.ComputedValue).toBe(100);
+      expect(f.componentInstance.ActiveCellAddress).toBe('E2');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Also verify Escape cancels cross-sheet pointing and returns cleanly to Sheet 1 without mutating E2
+      formulaInput.focus();
+      formulaInput.dispatchEvent(new FocusEvent('focus'));
+      f.componentInstance.FormulaBarInput = '=SUM(';
+      f.componentInstance.OnFormulaBarInputChange('=SUM(');
+      formulaInput.value = '=SUM(';
+      formulaInput.setSelectionRange(5, 5);
+      f.detectChanges();
+
+      sheet2Tab.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true, cancelable: true }));
+      sheet2Tab.click();
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.SheetID).toBe(sheet2.SheetID);
+
+      formulaInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.SheetID).toBe(sheet1.SheetID);
+      expect(f.componentInstance.ActiveCellAddress).toBe('E2');
+      expect(sheet1.Cells['E2']).toBeUndefined();
+      expect(document.activeElement).toBe(gridContainer);
+    });
+
+    it('returns focus cleanly to grid on inline editor Shift+Enter, Ctrl+Enter, Tab, and Escape', () => {
+      const f = createEditableWorkbookFixture('InlineEditorKeyNavTest');
+      const gridContainer = query(f, '[data-testid="sheets-grid-container"]') as HTMLElement;
+
+      // Shift+Enter on B3 commits and moves up to B2, focusing grid
+      f.componentInstance.BeginInlineCellEdit(3, 2);
+      f.detectChanges();
+      let inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '111';
+      inlineInput.value = '111';
+      inlineInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.Cells['B3']?.RawValue).toBe(111);
+      expect(f.componentInstance.ActiveCellAddress).toBe('B2');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Tab on B2 commits and moves right to C2, focusing grid
+      f.componentInstance.BeginInlineCellEdit(2, 2);
+      f.detectChanges();
+      inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '222';
+      inlineInput.value = '222';
+      inlineInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.Cells['B2']?.RawValue).toBe(222);
+      expect(f.componentInstance.ActiveCellAddress).toBe('C2');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Ctrl+Enter on C2 commits and stays on C2, focusing grid
+      f.componentInstance.BeginInlineCellEdit(2, 3);
+      f.detectChanges();
+      inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '333';
+      inlineInput.value = '333';
+      inlineInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      f.detectChanges();
+      expect(f.componentInstance.ActiveSheet.Cells['C2']?.RawValue).toBe(333);
+      expect(f.componentInstance.ActiveCellAddress).toBe('C2');
+      expect(document.activeElement).toBe(gridContainer);
+
+      // Escape on C2 discards draft, preserves 333, and focuses grid
+      f.componentInstance.BeginInlineCellEdit(2, 3);
+      f.detectChanges();
+      inlineInput = query(f, '[data-testid="sheet-inline-cell-input"]') as HTMLInputElement;
+      inlineInput.focus();
+      f.componentInstance.InlineEditValue = '999';
+      inlineInput.value = '999';
+      inlineInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      f.detectChanges();
+      expect(f.componentInstance.InlineEditingAddress).toBeNull();
+      expect(f.componentInstance.ActiveSheet.Cells['C2']?.RawValue).toBe(333);
+      expect(f.componentInstance.FormulaBarInput).toBe('333');
+      expect(document.activeElement).toBe(gridContainer);
+    });
+  });
 });
