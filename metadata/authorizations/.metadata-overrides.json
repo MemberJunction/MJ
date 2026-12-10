@@ -9,6 +9,10 @@
     },
     "primaryKey": {
       "ID": "ACCA20B6-4DE7-48BB-B222-79B543CB06D9"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:33.119Z",
+      "checksum": "15cf713b0539fd789afd6e0c2a2bd2bf0139db52cba79c246df7b87ebadb0859"
     }
   }
 ]
