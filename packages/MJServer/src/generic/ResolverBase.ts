@@ -59,6 +59,7 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: data context items',
   'mj: conversations',
   'mj: ai agent sessions',
+  'mj: dashboard permissions',
 ]);
 
 export class ResolverBase {

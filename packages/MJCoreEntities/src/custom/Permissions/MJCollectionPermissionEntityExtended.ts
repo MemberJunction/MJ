@@ -1,4 +1,4 @@
-import { BaseEntity, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
+import { BaseEntity, EntityPermissionType, EntitySaveOptions, IMetadataProvider, RunView, UserInfo, ValidationResult } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
 import { MJCollectionPermissionEntity } from '../../generated/entity_subclasses';
@@ -12,6 +12,8 @@ import {
     IsWithinShareRights,
     OWNER_SHARE_RIGHTS,
     ShareRights,
+    CheckAuthorizedShareValues,
+    RecordAuthorizedShareValues,
 } from './BaseShareEntityExtended';
 
 /**
@@ -25,6 +27,17 @@ import {
  */
 @RegisterClass(BaseEntity, 'MJ: Collection Permissions')
 export class MJCollectionPermissionEntityExtended extends MJCollectionPermissionEntity {
+    /** Re-check share fields after transaction-variable substitution (see CheckAuthorizedShareValues). */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        CheckAuthorizedShareValues(this, result);
+        return result;
+    }
+
     override CheckPermissions(type: EntityPermissionType, throwError: boolean): boolean {
         if (type === EntityPermissionType.Update || type === EntityPermissionType.Delete) {
             const user = this.ActiveUser;
@@ -39,6 +52,7 @@ export class MJCollectionPermissionEntityExtended extends MJCollectionPermission
         const isNewShare = !this.IsSaved;
         const allowed = await AssertCallerMaySaveShare(this, isNewShare, (user) => this.shareSaveDenialReason(user, isNewShare));
         if (!allowed) return false;
+        RecordAuthorizedShareValues(this, ['CollectionID', 'UserID', 'SharedByUserID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare']);
 
         const saved = await super.Save(options);
         if (saved) {
