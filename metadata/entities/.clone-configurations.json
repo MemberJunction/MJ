@@ -2220,8 +2220,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Record Changes"
     },
     "sync": {
-      "lastModified": "2026-10-20T23:17:42.696Z",
-      "checksum": "dea935777abc067d02386232b5e65d3f80f96c5ffbb679853cd21d3a0b6a8f22"
+      "lastModified": "2026-12-10T03:02:58.090Z",
+      "checksum": "e550ef69d86bd2a874f4ea196cdffcc045623f95917476de4514030baf326e0c"
     }
   },
   {
@@ -2512,8 +2512,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Conversations"
     },
     "sync": {
-      "lastModified": "2026-10-12T18:09:08.509Z",
-      "checksum": "47467696d8d5772ffb0f0071e292c04ca62bef8d65db1740d09213febbe35521"
+      "lastModified": "2026-12-10T03:02:58.126Z",
+      "checksum": "25ca17f1f93fd80a1890013c80391593926141ab84de43ac497179d5f948c7cd"
     }
   },
   {
@@ -2537,8 +2537,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Conversation Details"
     },
     "sync": {
-      "lastModified": "2026-10-12T18:09:08.512Z",
-      "checksum": "af351190496c619a56b728df676238b859e81b61ca8ca7e6104f70a7e404089f"
+      "lastModified": "2026-12-10T03:02:58.141Z",
+      "checksum": "e27d50ae7e4f61a7f9b6429d67d5e663e9e55abe11e15bfc760a0a7e853a241e"
     }
   }
 ]
