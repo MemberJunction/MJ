@@ -138,5 +138,53 @@
       "lastModified": "2026-06-09T06:32:37.233Z",
       "checksum": "cedf27a5c36cacbaeccc6a82d70486b145f9dc637e561bc848aac20451a57033"
     }
+  },
+  {
+    "fields": {
+      "Name": "Kanban",
+      "DisplayName": "Kanban",
+      "Description": "Organizes entity records into workflow columns grouped by a status, category, or owner field with drag-and-drop card updates.",
+      "DriverClass": "KanbanViewType",
+      "PropertySheetDriverClass": "KanbanViewPropSheet",
+      "Icon": "fa-solid fa-columns",
+      "Sequence": 70,
+      "IsActive": 1,
+      "SupportsConfiguration": 1
+    },
+    "primaryKey": {
+      "ID": "aa701f93-ea42-4368-bddf-e7a7a40da793"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Chart",
+      "DisplayName": "Chart",
+      "Description": "Aggregates entity records into bar, line, area, pie, donut, or scatter visualizations using semantic palette tokens and interactive drilldown.",
+      "DriverClass": "ChartViewType",
+      "PropertySheetDriverClass": "ChartViewPropSheet",
+      "Icon": "fa-solid fa-chart-column",
+      "Sequence": 80,
+      "IsActive": 1,
+      "SupportsConfiguration": 1
+    },
+    "primaryKey": {
+      "ID": "01f114f2-fabf-4873-b278-93cd1c6c45fb"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Pivot",
+      "DisplayName": "Pivot",
+      "Description": "Computes two-dimensional cross-tabulations over entity records with row groups, column headers, summary metrics, and grand totals.",
+      "DriverClass": "PivotViewType",
+      "PropertySheetDriverClass": "PivotViewPropSheet",
+      "Icon": "fa-solid fa-table-cells",
+      "Sequence": 90,
+      "IsActive": 1,
+      "SupportsConfiguration": 1
+    },
+    "primaryKey": {
+      "ID": "0aa349ef-cfa3-4525-ab22-65c99db3d674"
+    }
   }
 ]

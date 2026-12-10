@@ -8285,6 +8285,9 @@ importers:
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.3
         version: link:../base-types
+      '@memberjunction/ng-charts':
+        specifier: 6.3.0-edge.3
+        version: link:../charts
       '@memberjunction/ng-code-editor':
         specifier: 6.3.0-edge.3
         version: link:../code-editor
@@ -8297,6 +8300,9 @@ importers:
       '@memberjunction/ng-filter-builder':
         specifier: 6.3.0-edge.3
         version: link:../filter-builder
+      '@memberjunction/ng-kanban':
+        specifier: 6.3.0-edge.3
+        version: link:../kanban
       '@memberjunction/ng-list-management':
         specifier: 6.3.0-edge.3
         version: link:../list-management
@@ -8315,6 +8321,9 @@ importers:
       '@memberjunction/ng-record-merge':
         specifier: 6.3.0-edge.3
         version: link:../record-merge
+      '@memberjunction/ng-resource-permissions':
+        specifier: 6.3.0-edge.3
+        version: link:../resource-permissions
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.3
         version: link:../shared

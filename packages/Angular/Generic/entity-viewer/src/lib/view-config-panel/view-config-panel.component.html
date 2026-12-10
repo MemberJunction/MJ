@@ -197,6 +197,20 @@
               <i [class]="IsDefault ? 'fa-solid fa-star' : 'fa-regular fa-star'"></i>
               <span>{{ IsDefault ? 'Default View' : 'Set as Default' }}</span>
             </button>
+
+            @if (ViewCategories.length > 0) {
+              <select
+                class="mj-input studio-category-select"
+                aria-label="View category"
+                [value]="CategoryID ?? ''"
+                [disabled]="!CanEdit"
+                (change)="OnCategoryChanged($any($event.target).value)">
+                <option value="">Uncategorized</option>
+                @for (cat of ViewCategories; track cat.ID) {
+                  <option [value]="cat.ID" [selected]="cat.ID === CategoryID">{{ cat.Name }}</option>
+                }
+              </select>
+            }
           </div>
         </div>
 
@@ -290,6 +304,22 @@
         </button>
 
         @if (ViewEntity || DefaultSaveAsNew || IsCreatingNamedView) {
+          <button
+            type="button"
+            role="tab"
+            class="rail-nav-btn"
+            [class.active]="ActiveTab === 'sharing'"
+            [attr.aria-selected]="ActiveTab === 'sharing'"
+            (click)="SetActiveTab('sharing')">
+            <span class="rail-btn-left">
+              <i class="fa-solid fa-share-nodes"></i>
+              <span>Sharing</span>
+            </span>
+            @if (IsShared || PendingStagedGrants.length > 0) {
+              <span class="rail-badge active-dot">•</span>
+            }
+          </button>
+
           <button
             type="button"
             role="tab"
@@ -2102,6 +2132,27 @@
               <span>Properties</span>
             </div>
             <mj-view-properties-editor [Entity]="Entity" [(Properties)]="Properties" [Disabled]="!CanEdit"></mj-view-properties-editor>
+          </div>
+        </div>
+      }
+
+      <!-- Sharing Tab -->
+      @if (ActiveTab === 'sharing') {
+        <div class="tab-content">
+          <div class="config-section">
+            <div class="section-header">
+              <i class="fa-solid fa-share-nodes"></i>
+              <span>Permissions &amp; Visibility</span>
+            </div>
+            <mj-view-sharing-panel
+              #sharingPanelRef
+              [Provider]="Provider"
+              [ViewEntity]="ViewEntity"
+              [IsShared]="IsShared"
+              [CanEdit]="CanEdit"
+              (IsSharedChange)="OnSharingIsSharedChanged($event)"
+              (StagedGrantsChange)="OnStagedGrantsChanged($event)">
+            </mj-view-sharing-panel>
           </div>
         </div>
       }

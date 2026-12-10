@@ -68,6 +68,31 @@
                         <span>{{ isExporting ? 'Exporting...' : 'Export' }}</span>
                     </button>
                 }
+                @if (viewEntity?.ID) {
+                    <button
+                        mjButton
+                        type="button"
+                        Variant="outline"
+                        Size="sm"
+                        data-testid="view-resource-pin-home-btn"
+                        [disabled]="IsPinnedToHome"
+                        (click)="PinToHome()"
+                        title="Pin this view to Explorer Home">
+                        <i [class]="IsPinnedToHome ? 'fa-solid fa-thumbtack' : 'fa-solid fa-house'" aria-hidden="true"></i>
+                        <span>{{ IsPinnedToHome ? 'Pinned' : 'Pin to Home' }}</span>
+                    </button>
+                    <button
+                        mjButton
+                        type="button"
+                        Variant="outline"
+                        Size="sm"
+                        data-testid="view-resource-add-dashboard-btn"
+                        (click)="OpenAddToDashboardDialog()"
+                        title="Add this view as a panel on a dashboard">
+                        <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+                        <span>Add to Dashboard</span>
+                    </button>
+                }
             </div>
         </mj-view-workspace>
 
@@ -81,5 +106,15 @@
             (Save)="onSaveAsListSubmit($event)"
             (Cancel)="onSaveAsListCancelled()">
         </mj-save-view-as-list-dialog>
+
+        @if (ShowAddToDashboardDialog && viewEntity?.ID) {
+            <mj-add-view-to-dashboard-dialog
+                [Provider]="ProviderToUse"
+                [Visible]="ShowAddToDashboardDialog"
+                [ViewEntity]="viewEntity"
+                [Entity]="entityInfo"
+                (Closed)="OnAddViewToDashboardClosed()">
+            </mj-add-view-to-dashboard-dialog>
+        }
     }
 </div>

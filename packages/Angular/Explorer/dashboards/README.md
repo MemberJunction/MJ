@@ -75,8 +75,9 @@ graph TD
 
 ### Data Explorer
 - **Navigation Panel**: Tree-based entity browser
-- **View Selector**: Switch between entity views with filtering
-- **Filter Dialog**: Dynamic filter construction
+- **View Workspace & Pluggable View Types**: Delegates saved view management, `MJ: User View Categories` grouping, `<mj-view-sharing-panel>` resource permissions, Alternate Base View switching, and pluggable renderers (Grid, Cards, Timeline, Map, Calendar, Kanban, Chart, Pivot) to `<mj-view-workspace>`
+- **Pin to Home & Add to Dashboard**: Pins saved views to Home (`PinUserViewToHome`) and inserts `'View'` parts onto accessible dashboards (`AddViewToDashboardDialogComponent` / `AddUserViewToDashboard`)
+- **Filter Dialog**: Dynamic filter construction and AI Smart Filter previews
 
 ### Communication Dashboard
 - Monitor, logs, providers, runs, and template management for entity communications

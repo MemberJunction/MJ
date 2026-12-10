@@ -60,6 +60,23 @@ export class MyModule { }
 
 ### Composite Viewer
 
+The composite viewer (`<mj-entity-viewer>`) and view workspace (`<mj-view-workspace>`) dynamically mount registered view types from `MJ: View Types` via `AngularViewTypeHostRegistry` and `ViewTypeEngine`:
+
+- **Grid (`GridViewType`)** — AG Grid-backed tabular viewer with `GetRequiredFields` wire payload narrowing via `ComputeFieldsList`.
+- **Cards (`CardsViewType`)** — Responsive card grid with configurable card sizes and custom templates.
+- **Timeline (`TimelineViewType`)** & **Calendar (`CalendarViewType`)** — Chronological event streams and day/week/month calendars.
+- **Map (`MapViewType`)** — Interactive geospatial marker and choropleth explorer.
+- **Kanban (`KanbanViewType`)** — Drag-and-drop workflow columns backed by `KanbanGroupingEngine` and `@memberjunction/ng-kanban`, persisting column transitions through FLS-checked `SaveInlineCellEdit` with automatic rollback on permission or save denial.
+- **Chart (`ChartViewType`)** — Interactive bar, line, area, pie, donut, and scatter charts backed by `ChartSeriesEngine` and `@memberjunction/ng-charts` with semantic `--mj-viz-*` palette tokens and segment click drilldown.
+- **Pivot (`PivotViewType`)** — Cross-tabulation matrix backed by `PivotAggregatorEngine` with row/column subtotals, grand totals, FLS field omission notices, and cell click drilldown.
+
+### Sharing, Categories & Query Planning
+
+- **Granular Resource Sharing (`mj-view-sharing-panel`)**: Safely guards `<mj-resource-permissions>` until a User View record has been persisted, stages pre-save grants in memory (`ApplyStagedGrants`), offers one-click `'UI'` Role sharing, and synchronizes `IsShared = true` whenever approved permission grants exist.
+- **User View Categories**: `ViewSelectorComponent` groups saved views by `MJ: User View Categories`, and `ViewConfigPanelComponent` / `ViewWorkspaceComponent` persist `CategoryID` alongside view state.
+- **Alternate Base Views**: `ViewWorkspaceComponent` surfaces an inline base-view source switcher when `Entity.AlternateBaseViews.filter(v => v.IsUsable)` contains registered alternate base views.
+- **Wire Query Planning (`viewer-query-planner.util.ts`)**: `EntityViewerComponent` plans loads through `@memberjunction/viewing-core`'s `ViewerQueryPlanner`, emitting columnar payloads (`WireFormat: 'columnar'`), renderer-narrowed `Fields` (`IViewRenderer.GetRequiredFields`), strictly gated single-PK `AfterKey` keyset seeks (falling back cleanly to `StartRow` offsets for non-PK sorts and composite PKs), and count-fingerprint memoization (`SkipTotalRowCount: true`) to avoid redundant `count_only` queries during sequential paging.
+
 ```html
 <mj-entity-viewer
   [entity]="selectedEntity"
@@ -518,6 +535,9 @@ import {
 | `@memberjunction/ng-timeline` | Timeline view component |
 | `@memberjunction/ng-filter-builder` | Filter builder component |
 | `@memberjunction/ng-export-service` | Export service and dialog |
+| `@memberjunction/ng-charts` | Interactive SVG chart primitives (Bar, Area/Line, Donut/Pie) |
+| `@memberjunction/ng-kanban` | Generic drag-and-drop Kanban board component |
+| `@memberjunction/ng-resource-permissions` | Role and user resource permission editor |
 | `@memberjunction/ng-record-changes` | Reusable restore preview panel for the Recycle Bin |
 | `@memberjunction/ng-ui-components` | Provides `mj-slide-panel` for the Recycle Bin slide-in |
 

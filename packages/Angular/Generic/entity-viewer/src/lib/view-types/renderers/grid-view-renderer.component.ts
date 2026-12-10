@@ -16,7 +16,7 @@ import { ViewGridState } from '../../types';
 import { GridSelectionMode, GridToolbarConfig, ForeignKeyClickEvent } from '../../entity-data-grid/models/grid-types';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs, AfterSortEventArgs } from '../../entity-data-grid/events/grid-events';
 import { GridStateChangedEvent } from '../../types';
-import { BuildPkString, BuildCompositeKey } from '@memberjunction/viewing-core';
+import { BuildPkString, BuildCompositeKey, ComputeFieldsList } from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../../entity-data-grid/entity-data-grid.component';
 
 /**
@@ -423,6 +423,38 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   /** The hosted grid's on-screen columns ({@link IViewRenderer.GetExportColumns}); empty before it mounts. */
   GetExportColumns(): ExportColumn[] {
     return this.grid?.GetExportColumns() ?? [];
+  }
+
+  /**
+   * Narrows the grid wire payload (`RunViewParams.Fields`) to the minimum set of fields
+   * computed via `@memberjunction/viewing-core`'s {@link ComputeFieldsList} plus active sort fields.
+   */
+  GetRequiredFields(entity: EntityInfo, config: GridViewConfig): string[] | null {
+    if (!entity) {
+      return null;
+    }
+    const baseFields = ComputeFieldsList(entity, config?.gridState ?? null, null);
+    const fieldSet = new Set<string>(baseFields);
+    for (const pk of entity.PrimaryKeys ?? []) {
+      fieldSet.add(pk.Name);
+    }
+    if (entity.NameField?.Name) {
+      fieldSet.add(entity.NameField.Name);
+    }
+    for (const sort of config?.gridState?.sortSettings ?? []) {
+      const sortName = sort.field?.trim();
+      if (!sortName) {
+        continue;
+      }
+      const exactField = entity.Fields.find(f => f.Name.toLowerCase() === sortName.toLowerCase());
+      if (exactField) {
+        fieldSet.add(exactField.Name);
+      }
+    }
+    if (entity.Fields.some(f => f.Name === '__mj_UpdatedAt')) {
+      fieldSet.add('__mj_UpdatedAt');
+    }
+    return Array.from(fieldSet);
   }
 
   // ================================================================

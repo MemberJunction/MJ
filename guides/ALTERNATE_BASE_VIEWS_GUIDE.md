@@ -257,6 +257,8 @@ When a record on `MJ: Users` is saved or updated, `BaseEngine` automatically cla
 
 Saved User Views (`MJ: User Views`) can pin an alternate base view inside `DisplayState` JSON (`ViewDisplayState.alternateBaseView`). When a user opens or executes that User View (in `MJExplorer`, `RunView`, `Lists`, or `DataContext`), MJ automatically executes the view against the pinned alternate base view unless overridden by an explicit `RunViewParams.AlternateBaseView`. The `Create User View` and `Update User View` actions (`@memberjunction/core-actions`) also validate any pinned `DisplayState.alternateBaseView` via `EntityInfo.GetAlternateBaseView(...)` (`IsUsable`) and probe it during their mandatory dry-run `RunView` before saving.
 
+In the UI (`@memberjunction/ng-entity-viewer`), `ViewWorkspaceComponent` (`<mj-view-workspace>`) automatically surfaces an inline base-view selector pill whenever `Entity.AlternateBaseViews.filter(v => v.IsUsable)` contains registered alternate views. Selecting a view routes `PlanEntityViewerQuery` (`ViewerQueryPlanner`) to include `AlternateBaseView` on both data and total-count `RunViewParams`, resets keyset pagination cursors cleanly, and persists the chosen name into `DisplayState.alternateBaseView` when the User View is saved.
+
 ---
 
 ## Security & Caching Semantics

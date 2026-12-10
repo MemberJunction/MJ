@@ -1,7 +1,7 @@
 # Entity Viewer — View-Type Plug-in Architecture
 
 `mj-entity-viewer` renders a set of entity records and lets the user switch between **view types** —
-Grid, Cards, Timeline, Map, **Cluster**, and anything a third party contributes. View types are a
+Grid, Cards, Timeline, Map, Calendar, **Kanban**, **Chart**, **Pivot**, **Cluster**, and anything a third party contributes. View types are a
 **plug-in system**: a view type is a class registered with MemberJunction's `ClassFactory` plus a row
 in the `MJ: View Types` metadata table. The host discovers them at runtime, asks each whether it's
 available for the current entity, renders a switcher, and mounts the selected one.
@@ -16,10 +16,10 @@ the host**.
 | Piece | Where | Responsibility |
 |---|---|---|
 | **`IViewTypeDescriptor`** | `view-types/view-type.contracts.ts` | Metadata (name/icon) + availability predicate + the components to mount. |
-| **`IViewRenderer`** | `view-types/view-type.contracts.ts` | The contract a renderer component honors so the host can feed it data + listen for events uniformly. |
+| **`IViewRenderer`** | `view-types/view-type.contracts.ts` | The contract a renderer component honors so the host can feed it data + listen for events uniformly (including optional `GetRequiredFields`). |
 | **`IViewPropSheet`** | `view-types/view-type.contracts.ts` | The contract a configuration prop-sheet honors. |
 | **`BaseViewTypeDescriptor`** | `view-types/view-type.contracts.ts` | Abstract base; subclasses carry `@RegisterClass(BaseViewTypeDescriptor, '<DriverClass>')`. |
-| **`ViewTypeEngine`** | `view-types/view-type.engine.ts` | Loads `MJ: View Types` rows, resolves descriptors via the ClassFactory, returns the ones available for an entity. |
+| **`ViewTypeEngine` / `AngularViewTypeHostRegistry`** | `view-types/view-type.engine.ts` | Loads `MJ: View Types` rows, resolves descriptors via `ViewTypeRegistryCore` and ClassFactory, returns the ones available for an entity. |
 | **`MJ: View Types`** | metadata (`metadata/view-types/.view-types.json`) | One row per view type: `Name`, `DisplayName`, `DriverClass`, `PropertySheetDriverClass`, `Icon`, `Sequence`, `IsActive`. |
 | **The host** | `entity-viewer/entity-viewer.component.*` | Renders the switcher, mounts the active renderer, persists the selection. |
 

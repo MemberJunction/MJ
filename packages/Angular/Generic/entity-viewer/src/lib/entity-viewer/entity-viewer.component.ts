@@ -23,6 +23,15 @@ import {
 } from '../types';
 import { IViewTypeDescriptor, IViewRenderer, ViewTypeEngine, ViewDataRequest, ViewRelatedRecordNavigation } from '../view-types';
 import { BuildViewPropertyChips, ViewPropertyChip } from './view-property-chips';
+import {
+  CreateViewerQueryCursorState,
+  PlanEntityViewerQuery,
+  RecordEntityViewerLoadOutcome,
+  ResetViewerQueryCursorState,
+  ResolveRendererRequiredFields,
+  ComputeFieldsSignature,
+  type ViewerQueryCursorState,
+} from './viewer-query-planner.util';
 
 /**
  * A single entry in the view-type switcher, built from the {@link ViewTypeEngine} registry
@@ -820,6 +829,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   public IsLoading: boolean = false;
   public LoadingMessage: string = 'Loading...';
   public InternalRecords: Record<string, unknown>[] = [];
+  private readonly queryCursorState: ViewerQueryCursorState = CreateViewerQueryCursorState();
   public TotalRecordCount: number = 0;
   public FilteredRecordCount: number = 0;
 
@@ -1331,6 +1341,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       this.TotalRecordCount = 0;
       this.FilteredRecordCount = 0;
     }
+    ResetViewerQueryCursorState(this.queryCursorState, clearRecords);
     this.isInitialLoad = true;
   }
 
@@ -1587,46 +1598,60 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           .join(', ');
       }
 
-      // When a plug-in renderer has asked the container to load the full set (via a generic
-      // ViewDataRequest with loadAll:true), load all records up to the safety cap and skip
-      // pagination. Otherwise use standard page-based pagination. This is fully view-type-agnostic
-      // — the container never inspects which plug-in is mounted.
-      const maxRows = this._loadAllRecords ? EntityViewerComponent.LOAD_ALL_MAX_RECORDS : config.pageSize;
-      const startRow = this._loadAllRecords ? 0 : this.Pagination.currentPage * config.pageSize;
-
-      // The view's WhereClause is the "business filter" (or, for a view with properties, the view
-      // itself run by ID) - UserSearchString is additive
-      const target = this.BuildViewTargetParams(entity);
       const userSearchString = config.serverSideFiltering && !this.ViewEntity?.SmartFilterEnabled
         ? this.DebouncedFilterText || undefined
         : undefined;
 
-      // Page of rows + a count_only query (IgnoreMaxRows so UserViewMaxRows=1000 cannot
-      // cap the total). One RunViews round trip. TotalRowCount on the paged call is the
-      // page length whenever the server skipped COUNT.
-      const [result, countResult] = await rv.RunViews<Record<string, unknown>>([
-        {
-          ...target,
-          ResultType: 'simple',
-          MaxRows: maxRows,
-          StartRow: startRow,
-          OrderBy: orderBy,
-          UserSearchString: userSearchString,
-        },
-        {
-          ...target,
-          ResultType: 'count_only',
-          UserSearchString: userSearchString,
-          IgnoreMaxRows: true,
-        },
-      ]);
+      const view = this._viewEntity;
+      const isPathB = Boolean(view && (this.ViewHasProperties || view.CustomWhereClause || view.SmartFilterEnabled));
+      const draftFiltersEmpty =
+        this._overrideFilterState !== undefined &&
+        !(this._overrideFilterState?.filters && this._overrideFilterState.filters.length > 0);
+      const hasDraftChanges =
+        this._overrideFilterState !== undefined || this._overrideWhereClause !== undefined;
+      const effectiveViewEntity = draftFiltersEmpty && !isPathB ? null : view;
+      const resolvedGridState = this.resolveCanonicalGridState(
+        this.ActiveDynamicOption ? (this.viewTypeConfigById.get(this.ActiveDynamicOption.viewTypeId) ?? {}) : {}
+      );
+      const activeRendererConfig = this.ActiveDynamicOption
+        ? this.effectiveRendererConfig(this.ActiveDynamicOption)
+        : undefined;
+
+      const planned = PlanEntityViewerQuery({
+        EntityInfo: entity,
+        User: this.ProviderToUse?.CurrentUser ?? null,
+        ViewEntity: effectiveViewEntity,
+        Properties: this._properties,
+        AlternateBaseView: this.EffectiveAlternateBaseView || null,
+        GridState: resolvedGridState,
+        ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
+        ActiveViewTypeConfig: activeRendererConfig,
+        ActiveViewTypeKey: this.ActiveViewTypeKey || null,
+        DraftFilter: draftFiltersEmpty ? null : this._overrideFilterState,
+        ExtraFilter: this._overrideWhereClause,
+        HasDraftChanges: hasDraftChanges,
+        UserSearchString: userSearchString,
+        OrderBy: orderBy,
+        PageIndex: this.Pagination.currentPage,
+        PageSize: config.pageSize,
+        LoadAll: this._loadAllRecords,
+        LoadAllMaxRows: EntityViewerComponent.LOAD_ALL_MAX_RECORDS,
+        State: this.queryCursorState,
+      });
+
+      const batchParams = planned.CountParams
+        ? [planned.DataParams, planned.CountParams]
+        : [planned.DataParams];
+      const runViewResults = await rv.RunViews<EntityViewerComponent['InternalRecords'][number]>(batchParams);
+      const result = runViewResults[0];
+      const countResult = runViewResults.length > 1 ? runViewResults[1] : undefined;
 
       // Check if this load is still the current one (detect stale responses)
       if (loadId !== this._loadSequence) {
         return;
       }
 
-      this.ViewRunError = !result.Success && target.ViewID ? result.ErrorMessage || 'The view could not be run.' : null;
+      this.ViewRunError = !result.Success && planned.DataParams.ViewID ? result.ErrorMessage || 'The view could not be run.' : null;
       if (result.Success) {
 
         // Always replace records (page-based navigation, not accumulation)
@@ -1634,7 +1659,18 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
         const total = countResult?.Success && countResult.TotalRowCount != null
           ? countResult.TotalRowCount
-          : result.TotalRowCount ?? 0;
+          : planned.Plan.ReusedCachedCount && this.queryCursorState.CachedTotalRowCount != null
+            ? this.queryCursorState.CachedTotalRowCount
+            : result.TotalRowCount ?? 0;
+        RecordEntityViewerLoadOutcome(this.queryCursorState, {
+          EntityInfo: entity,
+          Planned: planned,
+          OrderBy: orderBy,
+          PageIndex: this.Pagination.currentPage,
+          LoadAll: this._loadAllRecords,
+          Records: this.InternalRecords,
+          TotalRowCount: total,
+        });
         this.TotalRecordCount = total;
         this.FilteredRecordCount = this.InternalRecords.length;
 
@@ -2041,16 +2077,31 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       }
     }
 
+    const prevFieldsSig = this.queryCursorState.LastFieldsSignature;
     const typeChanged = this.ActiveViewTypeKey !== option.key;
     this.ActiveViewTypeKey = option.key;
     this.ActiveDynamicOption = option;
     this.selectDynamicRenderer(option);
 
-    // On a real type switch, drop any prior load-all mode and reload page-based data so the newly
-    // mounted plug-in starts from the standard paginated set. A plug-in needing everything (e.g. a
-    // map) re-asks via dataRequest on its own init. Skip the reload for the initial reconciliation
-    // (no prior type) — the regular entity/view data-load path already handles the first load.
-    if (typeChanged && previousViewTypeId !== null && this._loadAllRecords && !this._records) {
+    const entity = this.EffectiveEntity;
+    const nextFieldsSig = entity
+      ? ComputeFieldsSignature(
+          ResolveRendererRequiredFields({
+            EntityInfo: entity,
+            GridState: this.resolveCanonicalGridState(this.effectiveRendererConfig(option)),
+            ViewEntity: this._viewEntity,
+            ActiveRenderer: this.dynamicRendererRef?.instance ?? null,
+            ActiveViewTypeConfig: this.effectiveRendererConfig(option),
+            ActiveViewTypeKey: option.key,
+          })
+        )
+      : null;
+
+    const fieldsChanged = Boolean(prevFieldsSig && nextFieldsSig && prevFieldsSig !== nextFieldsSig);
+
+    // On a real type switch, drop any prior load-all mode and reload when loadAll was active
+    // OR when the newly selected renderer requires a different set of fields than already loaded.
+    if (typeChanged && previousViewTypeId !== null && !this._records && (this._loadAllRecords || fieldsChanged)) {
       this._loadAllRecords = false;
       this.resetPaginationState(false);
       this.LoadData();

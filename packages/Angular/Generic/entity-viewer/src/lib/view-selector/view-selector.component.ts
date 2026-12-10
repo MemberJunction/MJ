@@ -1,5 +1,5 @@
 import { Component, Input, Output, EventEmitter, OnChanges, SimpleChanges, ChangeDetectorRef, OnDestroy, ViewEncapsulation } from '@angular/core';
-import { EntityInfo } from '@memberjunction/core';
+import { EntityInfo, RunView } from '@memberjunction/core';
 import { MJUserViewEntityExtended, UserViewEngine, ViewInfo } from '@memberjunction/core-entities';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
@@ -16,7 +16,16 @@ export interface ViewListItem {
   isShared: boolean;
   isDefault: boolean;
   userCanEdit: boolean;
+  categoryId: string | null;
+  categoryName: string | null;
   entity: MJUserViewEntityExtended;
+}
+
+/** Category group wrapper for organizing saved views in the selector dropdown. */
+export interface ViewCategoryGroup {
+  categoryId: string | null;
+  categoryName: string;
+  views: ViewListItem[];
 }
 
 /**
@@ -140,6 +149,7 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
   public IsDropdownOpen: boolean = false;
   public MyViews: ViewListItem[] = [];
   public SharedViews: ViewListItem[] = [];
+  public CategoryMap = new Map<string, string>();
   public SelectedView: MJUserViewEntityExtended | null = null;
   public SearchText: string = '';
 
@@ -193,7 +203,10 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
     try {
       // Load once; subsequent calls are cheap no-ops. We never force a refresh here — the
       // reactive subscription below keeps the lists fresh once data has changed.
-      await UserViewEngine.Instance.Config(false);
+      await Promise.all([
+        UserViewEngine.Instance.Config(false),
+        this.loadCategories()
+      ]);
     } catch (error) {
       console.error('Failed to load views:', error);
     } finally {
@@ -260,6 +273,8 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
    * Map a view entity to a list item
    */
   private mapViewToListItem(view: MJUserViewEntityExtended, isOwned: boolean): ViewListItem {
+    const categoryId = view.CategoryID || null;
+    const categoryName = categoryId ? (this.CategoryMap.get(categoryId.toLowerCase()) ?? null) : null;
     return {
       id: view.ID,
       name: view.Name,
@@ -267,8 +282,38 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
       isShared: view.IsShared,
       isDefault: view.IsDefault,
       userCanEdit: view.UserCanEdit,
+      categoryId,
+      categoryName,
       entity: view
     };
+  }
+
+  private async loadCategories(): Promise<void> {
+    if (!this.Entity) {
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(this.metadata);
+      const userId = this.metadata.CurrentUser?.ID;
+      const filters = [`(EntityID IS NULL OR EntityID = '${this.Entity.ID}')`];
+      if (userId) {
+        filters.push(`(UserID IS NULL OR UserID = '${userId}')`);
+      }
+      const res = await rv.RunView<{ ID: string; Name: string }>({
+        EntityName: 'MJ: User View Categories',
+        ExtraFilter: filters.join(' AND '),
+        OrderBy: 'Name ASC',
+        ResultType: 'simple'
+      });
+      if (res.Success) {
+        this.CategoryMap.clear();
+        for (const cat of res.Results) {
+          this.CategoryMap.set(cat.ID.toLowerCase(), cat.Name);
+        }
+      }
+    } catch {
+      // Category lookup is optional; views still display uncategorized
+    }
   }
 
   /**
@@ -490,6 +535,40 @@ export class ViewSelectorComponent extends BaseAngularComponent implements OnCha
       v.name.toLowerCase().includes(term) ||
       (v.entity.Description || '').toLowerCase().includes(term)
     );
+  }
+
+  /** My views organized into named User View Category groups when categories are present. */
+  get GroupedMyViews(): ViewCategoryGroup[] {
+    return this.groupByCategory(this.FilteredMyViews);
+  }
+
+  /** Shared views organized into named User View Category groups when categories are present. */
+  get GroupedSharedViews(): ViewCategoryGroup[] {
+    return this.groupByCategory(this.FilteredSharedViews);
+  }
+
+  /** True when at least one visible view carries a resolved category label. */
+  get HasCategorizedViews(): boolean {
+    return [...this.MyViews, ...this.SharedViews].some(v => v.categoryId !== null);
+  }
+
+  private groupByCategory(items: ViewListItem[]): ViewCategoryGroup[] {
+    const groups = new Map<string, ViewCategoryGroup>();
+    for (const item of items) {
+      const key = item.categoryId?.toLowerCase() ?? '__uncategorized__';
+      const label = item.categoryName ?? 'General';
+      let bucket = groups.get(key);
+      if (!bucket) {
+        bucket = { categoryId: item.categoryId, categoryName: label, views: [] };
+        groups.set(key, bucket);
+      }
+      bucket.views.push(item);
+    }
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.categoryId === null && b.categoryId !== null) return 1;
+      if (a.categoryId !== null && b.categoryId === null) return -1;
+      return a.categoryName.localeCompare(b.categoryName);
+    });
   }
 
   /**

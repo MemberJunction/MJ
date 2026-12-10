@@ -146,10 +146,43 @@ export const DATA_EXPLORER_WORLD = {
             }),
         },
     ],
+    userViewCategories: [
+        {
+            ID: '77000003-7201-4001-8001-000000000001',
+            Name: 'Executive Briefings (DX Seed)',
+            Description: 'Shared executive analytics and KPI portfolio views.',
+            UserID: '33000003-7201-4001-8001-000000000001',
+        },
+        {
+            ID: '77000003-7201-4001-8001-000000000002',
+            Name: 'Pipeline Operations (DX Seed)',
+            Description: 'Operational triage Kanban and Chart workspace views.',
+            UserID: '33000003-7201-4001-8001-000000000003',
+        },
+    ],
+    resourcePermissions: [
+        {
+            ID: '88000003-7201-4001-8001-000000000001',
+            ResourceRecordID: '55000003-7201-4001-8001-000000000001',
+            Type: 'Role',
+            RoleID: '22000003-7201-4001-8001-000000000002',
+            PermissionLevel: 'View',
+            Status: 'Approved',
+        },
+        {
+            ID: '88000003-7201-4001-8001-000000000002',
+            ResourceRecordID: '55000003-7201-4001-8001-000000000003',
+            Type: 'User',
+            UserID: '33000003-7201-4001-8001-000000000002',
+            PermissionLevel: 'Edit',
+            Status: 'Approved',
+        },
+    ],
     userViews: [
         {
             ID: '55000003-7201-4001-8001-000000000001',
             UserID: '33000003-7201-4001-8001-000000000001',
+            CategoryID: '77000003-7201-4001-8001-000000000001',
             Name: 'Active Strategic Partners (DX Seed)',
             Description: 'Primary Data Explorer grid view ordered by company name.',
             IsShared: true,
@@ -188,6 +221,7 @@ export const DATA_EXPLORER_WORLD = {
         {
             ID: '55000003-7201-4001-8001-000000000003',
             UserID: '33000003-7201-4001-8001-000000000003',
+            CategoryID: '77000003-7201-4001-8001-000000000002',
             Name: 'Executive Review Queue (DX Seed)',
             Description: 'Shared view for lead review and multi-row bulk status updates.',
             IsShared: true,
@@ -248,6 +282,8 @@ export function countSeededDataExplorerWorldRecords() {
         DATA_EXPLORER_WORLD.users.length +
         DATA_EXPLORER_WORLD.users.length + // UserRole assignments
         DATA_EXPLORER_WORLD.userSettings.length +
+        DATA_EXPLORER_WORLD.userViewCategories.length +
+        DATA_EXPLORER_WORLD.resourcePermissions.length +
         DATA_EXPLORER_WORLD.userViews.length +
         DATA_EXPLORER_WORLD.lists.length
     );

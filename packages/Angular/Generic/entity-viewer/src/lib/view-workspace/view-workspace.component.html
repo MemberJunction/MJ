@@ -67,6 +67,25 @@
       </div>
     }
 
+    @if (UsableAlternateBaseViews.length > 0) {
+      <label class="workspace-abv-pill" title="Select base view data source">
+        <i class="fa-solid fa-database" aria-hidden="true"></i>
+        <select
+          class="workspace-abv-select"
+          aria-label="Alternate base view"
+          data-testid="workspace-abv-switcher"
+          [value]="EffectiveAlternateBaseView ?? ''"
+          (change)="OnAlternateBaseViewSelectChanged($event)">
+          <option value="">Default View Source</option>
+          @for (abv of UsableAlternateBaseViews; track abv.Name) {
+            <option [value]="abv.Name" [selected]="abv.Name === EffectiveAlternateBaseView">
+              {{ abv.EffectiveDisplayName || abv.Name }}
+            </option>
+          }
+        </select>
+      </label>
+    }
+
     <!-- View-type switcher lifted into the top toolbar (same row as the selector). The inner
          entity-viewer's own header switcher is suppressed via innerViewerConfig so it appears
          exactly once. Switching routes to the viewer via SelectViewTypeById. -->

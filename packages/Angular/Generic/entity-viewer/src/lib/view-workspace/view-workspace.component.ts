@@ -12,11 +12,13 @@ import {
   ViewContainerRef
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntityFieldInfo, EntityInfo, LogError, ToPlainJSON, CompositeKey } from '@memberjunction/core';
+import { EntityAlternateBaseViewInfo, EntityFieldInfo, EntityInfo, LogError, RunView, ToPlainJSON, CompositeKey } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
 import {
+  MJResourcePermissionEntity,
   MJUserViewEntityExtended,
+  ResourcePermissionEngine,
   UserInfoEngine,
   ViewGridState,
   MJUserViewEntity_IGridState,
@@ -32,6 +34,7 @@ import { ExportColumn } from '@memberjunction/export-engine';
 import { BuildPkString, ExportColumnTypeForSQLType, WorkspaceDraftState, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { AiFilterPreviewGeneratedEvent } from './ai-filter-bar/ai-filter-bar.component';
+import type { StagedViewPermissionGrant } from '../view-config-panel/view-sharing-panel/view-sharing-panel.component';
 
 import {
   RecordSelectedEvent,
@@ -1104,9 +1107,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cdr.detectChanges();
   }
 
-  /**
-   * Handle an Alternate Base View selection from the selector dropdown.
-   */
+  /** Handle an Alternate Base View selection from the selector dropdown or toolbar switcher pill. */
   public OnAlternateBaseViewSelected(abvName: string | null): void {
     this.entityViewerRef?.EnsurePendingChangesSaved();
     this._alternateBaseView = abvName || null;
@@ -1123,6 +1124,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.DraftState = this.ensureDraftState()?.WithAlternateBaseView(this._alternateBaseView) ?? null;
     this.AlternateBaseViewChange.emit(this._alternateBaseView);
     this.cdr.detectChanges();
+  }
+
+  /** Active entity's usable Alternate Base Views (`Entity.AlternateBaseViews.filter(v => v.IsUsable)`). */
+  public get UsableAlternateBaseViews(): EntityAlternateBaseViewInfo[] {
+    return (this.Entity?.AlternateBaseViews ?? []).filter(v => v.IsUsable);
+  }
+
+  /** Handles changes on the workspace toolbar Alternate Base View switcher pill. */
+  public OnAlternateBaseViewSelectChanged(event: Event): void {
+    const value = (event.target as HTMLSelectElement | null)?.value ?? '';
+    this.OnAlternateBaseViewSelected(value ? value : null);
   }
 
   /** @deprecated Use {@link OnViewSelected}. */
@@ -1838,8 +1850,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     newView.Description = event.Description;
     newView.EntityID = this._entity!.ID;
     newView.UserID = provider.CurrentUser.ID;
-    newView.IsShared = event.IsShared;
+    newView.IsShared = event.IsShared || (event.StagedPermissionGrants?.length ?? 0) > 0;
     newView.IsDefault = event.IsDefault ?? false;
+    if (event.CategoryID !== undefined) {
+      newView.CategoryID = event.CategoryID;
+    }
 
     const gridState = this.buildGridState(event);
     if (gridState) {
@@ -1914,6 +1929,10 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       await this.clearOtherDefaultViewsForEntity(newView.ID);
     }
 
+    if (event.StagedPermissionGrants && event.StagedPermissionGrants.length > 0) {
+      await this.persistStagedPermissionGrants(newView.ID, event.StagedPermissionGrants);
+    }
+
     this.CurrentViewEntity = newView;
     this.SelectedViewId = newView.ID;
     this._alternateBaseView = null;
@@ -1933,6 +1952,54 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
   }
 
+  /** Persists permission grants staged in memory before a newly created view had an ID. */
+  private async persistStagedPermissionGrants(
+    viewId: string,
+    grants: StagedViewPermissionGrant[]
+  ): Promise<void> {
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    if (!provider || !user || grants.length === 0) {
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const engine = ResourcePermissionEngine.GetProviderInstance(provider, ResourcePermissionEngine) as ResourcePermissionEngine;
+      await engine.Config(false, user, provider);
+      let resourceTypeId = engine.ResourceTypes?.find(
+        rt => rt.Name?.trim().toLowerCase() === 'user views'
+      )?.ID;
+      if (!resourceTypeId) {
+        const res = await rv.RunView<{ ID: string }>({
+          EntityName: 'MJ: Resource Types',
+          ExtraFilter: `Name = 'User Views'`,
+          ResultType: 'simple'
+        });
+        resourceTypeId = res.Results[0]?.ID;
+      }
+      if (!resourceTypeId) {
+        return;
+      }
+      for (const grant of grants) {
+        const perm = await provider.GetEntityObject<MJResourcePermissionEntity>(
+          'MJ: Resource Permissions',
+          user
+        );
+        perm.ResourceTypeID = resourceTypeId;
+        perm.ResourceRecordID = viewId;
+        perm.Type = grant.Type;
+        perm.RoleID = grant.Type === 'Role' ? (grant.RoleID ?? null) : null;
+        perm.UserID = grant.Type === 'User' ? (grant.UserID ?? null) : null;
+        perm.PermissionLevel = grant.PermissionLevel;
+        perm.Status = 'Approved';
+        await perm.Save();
+      }
+      await engine.RefreshAllItems();
+    } catch (error) {
+      LogError(`[ViewWorkspace] Failed to persist staged permission grants: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   /**
    * Update and persist the currently-selected view from the save event. Fires the cancelable
    * {@link BeforeViewSave} before saving and {@link AfterViewSave} after success.
@@ -1944,6 +2011,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     view.IsShared = event.IsShared;
     if (event.IsDefault !== undefined) {
       view.IsDefault = event.IsDefault;
+    }
+    if (event.CategoryID !== undefined) {
+      view.CategoryID = event.CategoryID;
     }
 
     const gridState = this.buildGridState(event);

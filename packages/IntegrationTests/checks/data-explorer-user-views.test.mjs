@@ -10,6 +10,8 @@ function createInMemoryWorldDb(platform) {
     const userRoles = [];
     const entityPermissions = [];
     const userSettings = new Map();
+    const userViewCategories = new Map();
+    const resourcePermissions = new Map();
     const userViews = new Map();
     let closed = false;
 
@@ -67,7 +69,9 @@ function createInMemoryWorldDb(platform) {
         },
         async query(sqlText) {
             if (sqlText.startsWith('DELETE FROM')) {
-                if (sqlText.includes('UserView')) userViews.clear();
+                if (sqlText.includes('ResourcePermission')) resourcePermissions.clear();
+                else if (sqlText.includes('UserViewCategory')) userViewCategories.clear();
+                else if (sqlText.includes('UserView')) userViews.clear();
                 else if (sqlText.includes('UserSetting')) userSettings.clear();
                 else if (sqlText.includes('EntityPermission')) entityPermissions.length = 0;
                 else if (sqlText.includes('UserRole')) userRoles.length = 0;
@@ -75,6 +79,10 @@ function createInMemoryWorldDb(platform) {
                 else if (sqlText.includes('Role')) roles.clear();
                 else if (sqlText.includes('Company')) companies.clear();
                 return [];
+            }
+
+            if (sqlText.startsWith('SELECT') && sqlText.includes('ResourceType') && !sqlText.includes('ResourcePermission')) {
+                return [{ ID: 'rt-user-views', Name: 'User Views' }];
             }
 
             if ((sqlText.includes('FROM') && sqlText.includes('Entity"')) || sqlText.includes('FROM [__mj].[Entity]')) {
@@ -97,18 +105,22 @@ function createInMemoryWorldDb(platform) {
             if (sqlText.startsWith('INSERT INTO')) {
                 const valuesMatch = sqlText.match(/VALUES \((.*)\)$/s);
                 const vals = valuesMatch ? parseTupleValues(valuesMatch[1]) : [];
-                if (sqlText.includes('Company')) {
-                    companies.set(String(vals[0]), { ID: vals[0], Name: vals[1], Description: vals[2], Website: vals[3] });
-                } else if (sqlText.includes('EntityPermission')) {
+                if (sqlText.includes('EntityPermission')) {
                     entityPermissions.push({ EntityID: vals[0], RoleID: vals[1], CanRead: Boolean(vals[2]), CanCreate: Boolean(vals[3]), CanUpdate: Boolean(vals[4]), CanDelete: Boolean(vals[5]) });
-                } else if (sqlText.includes('Role') && !sqlText.includes('UserRole')) {
-                    roles.set(String(vals[0]), { ID: vals[0], Name: vals[1], Description: vals[2] });
-                } else if (sqlText.includes('UserRole')) {
-                    userRoles.push({ UserID: vals[0], RoleID: vals[1] });
+                } else if (sqlText.includes('ResourcePermission')) {
+                    resourcePermissions.set(String(vals[0]), { ID: vals[0], ResourceTypeID: vals[1], ResourceRecordID: vals[2], Type: vals[3], RoleID: vals[4], UserID: vals[5], PermissionLevel: vals[6], Status: vals[7] });
+                } else if (sqlText.includes('UserViewCategory')) {
+                    userViewCategories.set(String(vals[0]), { ID: vals[0], Name: vals[1], Description: vals[2], EntityID: vals[3], UserID: vals[4] });
+                } else if (sqlText.includes('UserView')) {
+                    userViews.set(String(vals[0]), { ID: vals[0], UserID: vals[1], EntityID: vals[2], CategoryID: vals[3], Name: vals[4], Description: vals[5], IsShared: Boolean(vals[6]), IsDefault: Boolean(vals[7]), GridState: vals[8], FilterState: vals[9] });
                 } else if (sqlText.includes('UserSetting')) {
                     userSettings.set(String(vals[0]), { ID: vals[0], UserID: vals[1], Setting: vals[2], Value: vals[3] });
-                } else if (sqlText.includes('UserView')) {
-                    userViews.set(String(vals[0]), { ID: vals[0], UserID: vals[1], EntityID: vals[2], Name: vals[3], Description: vals[4], IsShared: Boolean(vals[5]), IsDefault: Boolean(vals[6]), GridState: vals[7], FilterState: vals[8] });
+                } else if (sqlText.includes('UserRole')) {
+                    userRoles.push({ UserID: vals[0], RoleID: vals[1] });
+                } else if (sqlText.includes('Company')) {
+                    companies.set(String(vals[0]), { ID: vals[0], Name: vals[1], Description: vals[2], Website: vals[3] });
+                } else if (sqlText.includes('Role')) {
+                    roles.set(String(vals[0]), { ID: vals[0], Name: vals[1], Description: vals[2] });
                 } else if (sqlText.includes('User')) {
                     users.set(String(vals[0]), { ID: vals[0], Name: vals[1], FirstName: vals[2], LastName: vals[3], Email: vals[4] });
                 }
@@ -117,6 +129,12 @@ function createInMemoryWorldDb(platform) {
 
             if (sqlText.startsWith('SELECT') && sqlText.includes('UserSetting')) {
                 return Array.from(userSettings.values());
+            }
+            if (sqlText.startsWith('SELECT') && sqlText.includes('UserViewCategory')) {
+                return Array.from(userViewCategories.values());
+            }
+            if (sqlText.startsWith('SELECT') && sqlText.includes('ResourcePermission')) {
+                return Array.from(resourcePermissions.values());
             }
             if (sqlText.startsWith('SELECT') && sqlText.includes('EntityPermission')) {
                 return entityPermissions;
@@ -156,7 +174,7 @@ describe('Data Explorer & User Views World Integration Check', () => {
         const db = createInMemoryWorldDb('sqlserver');
         const result = await runDataExplorerUserViewsCheck(db);
         assert.equal(result.passed, true);
-        assert.equal(result.assertionsPassed, 9);
+        assert.equal(result.assertionsPassed, 13);
         assert.equal(db.isClosed, true);
     });
 
@@ -164,7 +182,7 @@ describe('Data Explorer & User Views World Integration Check', () => {
         const db = createInMemoryWorldDb('postgresql');
         const result = await runDataExplorerUserViewsCheck(db);
         assert.equal(result.passed, true);
-        assert.equal(result.assertionsPassed, 9);
+        assert.equal(result.assertionsPassed, 13);
         assert.equal(db.isClosed, true);
     });
 });
