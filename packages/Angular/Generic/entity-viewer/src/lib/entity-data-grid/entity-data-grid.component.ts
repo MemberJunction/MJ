@@ -16,7 +16,7 @@ import type { EntityActionUXContext, EntityActionUXResult } from '@memberjunctio
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { ExportColumnTypeForSQLType } from '../utils/export-column.util';
-import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent } from '@memberjunction/core';
+import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
 import { EntityActionEngineBase } from '@memberjunction/actions-base';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
@@ -2911,11 +2911,18 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
 
-      // Build the ExtraFilter from params or view entity
+      // Build the RunView target from params or view entity.
+      // Runtime-compiled views store a fail-closed `1 = 0` placeholder in WhereClause and must
+      // execute through ViewID / ViewEntity so the server compiles FilterState with parameters.
+      const useViewEntityForAggregates =
+        !this._params?.ExtraFilter &&
+        Boolean(this._viewEntity) &&
+        this.viewRequiresRuntimeFilterCompilation(this._viewEntity);
+
       let extraFilter: string | undefined;
       if (this._params?.ExtraFilter) {
         extraFilter = typeof this._params.ExtraFilter === 'string' ? this._params.ExtraFilter : this._params.ExtraFilter.default;
-      } else if (this._viewEntity?.WhereClause) {
+      } else if (!useViewEntityForAggregates && this._viewEntity?.WhereClause) {
         extraFilter = this._viewEntity.WhereClause;
       }
 
@@ -2925,13 +2932,24 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this._viewEntity?.AlternateBaseView ||
         undefined;
 
-      const result = await rv.RunView({
-        EntityName: this._entityInfo.Name,
-        MaxRows: 0, // Only get aggregates, no row data
-        ExtraFilter: extraFilter,
-        AlternateBaseView: alternateBaseView,
-        Aggregates: aggregateExpressions
-      });
+      const aggregateRunParams: RunViewParams = useViewEntityForAggregates && this._viewEntity
+        ? {
+            EntityName: this._entityInfo.Name,
+            ...(this._viewEntity.ID ? { ViewID: this._viewEntity.ID } : {}),
+            ViewEntity: this._viewEntity,
+            MaxRows: 0, // Only get aggregates, no row data
+            AlternateBaseView: alternateBaseView,
+            Aggregates: aggregateExpressions,
+          }
+        : {
+            EntityName: this._entityInfo.Name,
+            MaxRows: 0, // Only get aggregates, no row data
+            ExtraFilter: extraFilter,
+            AlternateBaseView: alternateBaseView,
+            Aggregates: aggregateExpressions,
+          };
+
+      const result = await rv.RunView(aggregateRunParams);
 
       if (result.Success) {
         this.ngZone.run(() => {
@@ -2955,6 +2973,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   /** @deprecated Use {@link RefreshAggregates}. */
   public async refreshAggregates(): Promise<void> {
     return this.RefreshAggregates();
+  }
+
+  private viewRequiresRuntimeFilterCompilation(view: MJUserViewEntityExtended | null | undefined): boolean {
+    return UserViewRequiresRuntimeFilterCompilation(view);
   }
 
   private onFilterTextChanged(): void {
