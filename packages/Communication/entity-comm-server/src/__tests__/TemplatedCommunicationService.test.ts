@@ -745,6 +745,62 @@ describe('TemplatedCommunicationService', () => {
       expect(recordRunChunkDone).not.toHaveBeenCalled();
     });
   });
+
+  it('refuses asynchronous comms.render queueing when Envelope.DelegatedSender is set, while allowing RenderMode Inline', async () => {
+    service.Configure({
+      BatchSize: 500,
+      EnqueueWork: async (taskType, payload) => {
+        capturedEnqueued.push({ taskType, payload });
+      },
+    });
+    const delegatedEnvelope = {
+      SenderID: 'sender-1',
+      ChannelID: 'chan-email',
+      ProviderID: 'prov-1',
+      MessageClass: 'Operational' as const,
+      DelegatedSender: { UserID: '11111111-1111-4111-8111-111111111111' },
+    };
+
+    // 1. Default (WorkQueue) mode with EnqueueWork configured -> refused before StartRun or publish
+    const queuedAttempt = await service.RenderAndSend(
+      {
+        Envelope: delegatedEnvelope,
+        EntityID: 'ent-customers',
+        Templates: { SubjectTemplateID: 'tpl-subj', BodyTemplateID: 'tpl-body' },
+        Recipients: [
+          {
+            Principal: { EntityID: 'ent-customers', RecordID: 'cust-1', RecordData: { FirstName: 'Alice' } },
+          },
+        ],
+      },
+      MOCK_USER,
+    );
+    expect(queuedAttempt.Success).toBe(false);
+    expect(queuedAttempt.IsAsyncRun).toBe(false);
+    expect(queuedAttempt.ErrorMessage).toContain('DelegatedSender');
+    expect(capturedEnqueued).toHaveLength(0);
+    expect(runState.runs).toHaveLength(0);
+
+    // 2. RenderMode: 'Inline' -> executes synchronously in-process without publishing to work queue
+    const inlineResult = await service.RenderAndSend(
+      {
+        Envelope: delegatedEnvelope,
+        EntityID: 'ent-customers',
+        Templates: { SubjectTemplateID: 'tpl-subj', BodyTemplateID: 'tpl-body' },
+        RenderMode: 'Inline',
+        Recipients: [
+          {
+            Principal: { EntityID: 'ent-customers', RecordID: 'cust-1', RecordData: { FirstName: 'Alice' } },
+          },
+        ],
+      },
+      MOCK_USER,
+    );
+    expect(inlineResult.Success).toBe(true);
+    expect(inlineResult.IsAsyncRun).toBe(false);
+    expect(capturedEnqueued).toHaveLength(0);
+    expect(capturedSendCalls.length).toBeGreaterThan(0);
+  });
 });
 
 describe('EntityCommunicationsEngine — V1 Compatibility via V2 pipeline', () => {
