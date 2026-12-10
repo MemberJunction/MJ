@@ -277,7 +277,100 @@ describe('ChartViewRendererComponent (DOM)', () => {
       op: 'sum',
     });
     expect(fixture.componentInstance.EffectiveChartType).toBe('pie');
+    expect(fixture.componentInstance.EffectiveLegendPosition).toBe('right');
     expect(Query(fixture, 'mj-donut-chart')).not.toBeNull();
     expect(Query(fixture, 'mj-bar-chart')).toBeNull();
+    expect(Query(fixture, '[data-testid="chart-legend"]')?.getAttribute('data-legend-position')).toBe('right');
+  });
+
+  it('applies default Top 8 + Other rollup for pie charts, matches drill-down tab swatch colors, supports Other drill-down + Open as Grid Filter, and persists topN/legendPosition', () => {
+    const manyVendorRecords = Array.from({ length: 12 }, (_, idx) => ({
+      ID: `d-${idx + 1}`,
+      DealName: `Deal ${idx + 1}`,
+      Stage: `Vendor ${String(idx + 1).padStart(2, '0')}`,
+      Amount: (12 - idx) * 100, // Vendor 01 = 1200 ... Vendor 12 = 100
+    }));
+
+    const fixture = RenderComponentFixture(ChartViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (_instance, ref) => {
+        ref.setInput('entity', buildDealsEntity());
+        ref.setInput('records', manyVendorRecords);
+        ref.setInput('config', { chartType: 'pie', categoryField: 'Stage', valueField: 'Amount', op: 'sum' });
+      },
+    });
+    const comp = fixture.componentInstance;
+    const changes = Capture(comp.configChanged);
+    const openGrid = Capture(comp.DrilldownToGridRequested);
+
+    // 1. Default Top 8 + Other rollup = 9 slices (4 tail categories folded into Other)
+    expect(comp.EffectiveTopN).toBe(8);
+    expect(comp.Projection.TruncatedCategoryCount).toBe(4);
+    expect(comp.ThemedDonutSlices).toHaveLength(9);
+    expect(comp.ThemedDonutSlices[0].Label).toBe('Vendor 01');
+    expect(comp.ThemedDonutSlices[0].Color).toBe('var(--mj-viz-1)');
+    expect(comp.ThemedDonutSlices[8].Label).toBe('Other');
+    expect(comp.ThemedDonutSlices[8].Color).toBe('var(--mj-text-muted)');
+    expect(comp.ThemedDonutSlices[8].Value).toBe(400 + 300 + 200 + 100);
+
+    // 2. Right legend renders 9 clickable items with value + percent; clicking item 0 drills down with matching color
+    const legendItems = QueryAll(fixture, '[data-testid="chart-legend-item"]');
+    expect(legendItems).toHaveLength(9);
+    expect(legendItems[0].textContent).toContain('Vendor 01');
+    expect(legendItems[0].textContent).toContain('%');
+
+    (legendItems[0] as HTMLElement).click();
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(1);
+    expect(comp.DrilldownTabs[0].accentColor).toBe('var(--mj-viz-1)');
+    const firstSwatch = Query(fixture, '[data-testid="drilldown-tab-swatch"]') as HTMLElement;
+    expect(firstSwatch).not.toBeNull();
+    expect(firstSwatch.style.background).toBe('var(--mj-viz-1)');
+
+    // 3. Clicking the "Other" slice drills down to ALL 4 tail records (Vendor 09..12) with neutral accent color
+    comp.OnDonutSliceClick({ SliceIndex: 8, Label: 'Other', Value: 1000, Percent: 13 });
+    fixture.detectChanges();
+
+    expect(comp.DrilldownTabs).toHaveLength(2);
+    expect(comp.DrilldownTabs[1].label).toBe('Stage: Other');
+    expect(comp.DrilldownTabs[1].accentColor).toBe('var(--mj-text-muted)');
+    expect(comp.DrilldownRecords.map((r) => r['Stage'])).toEqual([
+      'Vendor 09',
+      'Vendor 10',
+      'Vendor 11',
+      'Vendor 12',
+    ]);
+
+    // 4. "Open as Grid Filter" on the "Other" tab emits ExcludeValues for the top 8 categories
+    (Query(fixture, '[data-testid="chart-drilldown-open-grid-btn"]') as HTMLElement).click();
+    expect(openGrid).toHaveLength(1);
+    expect(openGrid[0].Filters[0].ExcludeValues).toHaveLength(8);
+    expect(openGrid[0].Filters[0].ExcludeValues).toContain('Vendor 01');
+
+    // 5. Changing Top N and Legend position via property sheet updates chart & persists in configChanged
+    comp.ToggleSettings();
+    fixture.detectChanges();
+
+    const topNDropdown = fixture.debugElement.query(By.css('[data-testid="chart-top-n-select"]'))
+      .componentInstance as MJDropdownComponent;
+    topNDropdown.ValueChange.emit('5');
+    fixture.detectChanges();
+    expect(comp.EffectiveTopN).toBe(5);
+    expect(comp.ThemedDonutSlices).toHaveLength(6); // Top 5 + Other
+
+    const legendDropdown = fixture.debugElement.query(By.css('[data-testid="chart-legend-position-select"]'))
+      .componentInstance as MJDropdownComponent;
+    legendDropdown.ValueChange.emit('bottom');
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="chart-legend"]')?.getAttribute('data-legend-position')).toBe('bottom');
+
+    legendDropdown.ValueChange.emit('hidden');
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="chart-legend"]')).toBeNull();
+
+    const finalConfig = changes[changes.length - 1] as ChartViewConfig;
+    expect(finalConfig.topN).toBe(5);
+    expect(finalConfig.legendPosition).toBe('hidden');
   });
 });

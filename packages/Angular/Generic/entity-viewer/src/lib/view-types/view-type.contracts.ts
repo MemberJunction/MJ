@@ -213,8 +213,8 @@ export interface ViewDataRequest {
  * Payload emitted when a Chart or Pivot drill-down requests switching to a filtered Grid view.
  */
 export interface ViewDrilldownFilterRequest {
-  /** Field/value pairs describing the drilled-down slice. */
-  Filters: Array<{ Field: string; Value: string | null; IsBlank?: boolean }>;
+  /** Field/value pairs describing the drilled-down slice (`ExcludeValues` represents a rolled-up "Other" bucket). */
+  Filters: Array<{ Field: string; Value: string | null; IsBlank?: boolean; ExcludeValues?: string[] }>;
   /** Human-readable breadcrumb label for the slice. */
   Label: string;
 }

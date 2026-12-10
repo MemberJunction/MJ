@@ -1830,13 +1830,28 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (!request || !Array.isArray(request.Filters) || request.Filters.length === 0) {
       return;
     }
+    const filters: CompositeFilterDescriptor['filters'] = [];
+    for (const f of request.Filters) {
+      if (Array.isArray(f.ExcludeValues) && f.ExcludeValues.length > 0) {
+        for (const excluded of f.ExcludeValues) {
+          const isBlankExcluded = excluded === '(Blank)';
+          filters.push({
+            field: f.Field,
+            operator: isBlankExcluded ? 'isnotnull' : 'neq',
+            value: isBlankExcluded ? null : excluded,
+          });
+        }
+      } else {
+        filters.push({
+          field: f.Field,
+          operator: f.IsBlank || f.Value === null || f.Value === undefined ? 'isnull' : 'eq',
+          value: f.IsBlank ? null : f.Value,
+        });
+      }
+    }
     const composite: CompositeFilterDescriptor = {
       logic: 'and',
-      filters: request.Filters.map((f) => ({
-        field: f.Field,
-        operator: f.IsBlank || f.Value === null || f.Value === undefined ? 'isnull' : 'eq',
-        value: f.IsBlank ? null : f.Value,
-      })),
+      filters,
     };
     this.OnFilterPillChanged(composite);
     this.entityViewerRef?.SelectViewTypeByName('Grid');

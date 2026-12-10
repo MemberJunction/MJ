@@ -39,13 +39,24 @@ import { HydratedDrilldownTab, PersistedDrilldownTab } from './drilldown-tabs.he
               role="tab"
               tabindex="0"
               [class.drilldown-tab--active]="entry.Tab.id === EffectiveActiveTab?.Tab?.id"
+              [style.--drilldown-tab-accent]="entry.Tab.accentColor || null"
               [attr.aria-selected]="entry.Tab.id === EffectiveActiveTab?.Tab?.id"
               [attr.data-tab-id]="entry.Tab.id"
+              [attr.data-accent-color]="entry.Tab.accentColor || null"
               data-testid="drilldown-tab"
               (click)="TabSelected.emit(entry.Tab.id)"
               (keydown.enter)="TabSelected.emit(entry.Tab.id)"
               (keydown.space)="$event.preventDefault(); TabSelected.emit(entry.Tab.id)">
-              <i class="fa-solid fa-filter drilldown-tab-icon" aria-hidden="true"></i>
+              @if (entry.Tab.accentColor) {
+                <span
+                  class="drilldown-tab-swatch"
+                  data-testid="drilldown-tab-swatch"
+                  [style.background]="entry.Tab.accentColor"
+                  aria-hidden="true">
+                </span>
+              } @else {
+                <i class="fa-solid fa-filter drilldown-tab-icon" aria-hidden="true"></i>
+              }
               <span class="drilldown-tab-label">{{ entry.Tab.label }}</span>
               <span class="drilldown-tab-count">({{ entry.Records.length }})</span>
               <button
@@ -171,7 +182,14 @@ import { HydratedDrilldownTab, PersistedDrilldownTab } from './drilldown-tabs.he
       color: var(--mj-text-primary);
       font-weight: 600;
       border-color: var(--mj-border-default);
-      border-bottom-color: var(--mj-brand-primary);
+      border-bottom-color: var(--drilldown-tab-accent, var(--mj-brand-primary));
+    }
+    .drilldown-tab-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--mj-text-primary) 16%, transparent);
     }
     .drilldown-tab-icon {
       font-size: 11px;

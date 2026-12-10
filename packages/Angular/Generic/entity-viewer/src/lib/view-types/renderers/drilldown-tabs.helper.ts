@@ -16,10 +16,15 @@ export interface DrilldownTabPredicate {
   Field: string;
   /** Optional human-readable field label for rendering tab tooltips and chips. */
   FieldLabel?: string;
-  /** Target formatted value, or `null` when matching blank/empty values. */
+  /** Target formatted value, or `null` when matching blank/empty values or an `ExcludeValues` rollup. */
   Value: string | null;
   /** True when the predicate targets null/empty values (`(Blank)`). */
   IsBlank?: boolean;
+  /**
+   * Optional list of top-N formatted category values excluded by an "Other" rollup slice
+   * (matches all records whose formatted field value is NOT in `ExcludeValues`).
+   */
+  ExcludeValues?: string[];
 }
 
 /**
@@ -32,6 +37,8 @@ export interface PersistedDrilldownTab {
   label: string;
   /** Ordered field/value predicates defining which source records belong to this tab. */
   filterPredicates: DrilldownTabPredicate[];
+  /** Optional semantic CSS color token matching the source chart slice/bar (e.g. `var(--mj-viz-1)`). */
+  accentColor?: string;
 }
 
 /**
@@ -73,6 +80,13 @@ export function BuildDrilldownTabId(predicates: readonly DrilldownTabPredicate[]
   const normalized = predicates
     .map((p) => {
       const field = p.Field.trim().toLowerCase();
+      if (Array.isArray(p.ExcludeValues) && p.ExcludeValues.length > 0) {
+        const excluded = [...p.ExcludeValues]
+          .map((v) => String(v).trim().toLowerCase())
+          .sort()
+          .join(',');
+        return `${field}!in[${excluded}]`;
+      }
       const val = p.IsBlank || p.Value == null ? '__blank__' : String(p.Value).trim().toLowerCase();
       return `${field}=${val}`;
     })
@@ -153,7 +167,11 @@ export function FilterRecordsByDrilldownPredicates(
     for (const pred of predicates) {
       const raw = rec[pred.Field];
       const formatted = raw == null || String(raw).trim() === '' ? blankLabel : String(raw).trim();
-      if (pred.IsBlank || pred.Value == null) {
+      if (Array.isArray(pred.ExcludeValues) && pred.ExcludeValues.length > 0) {
+        if (pred.ExcludeValues.some((excluded) => excluded.trim() === formatted)) {
+          return false;
+        }
+      } else if (pred.IsBlank || pred.Value == null) {
         if (formatted !== blankLabel) {
           return false;
         }
@@ -209,11 +227,15 @@ export function NormalizePersistedDrilldownTabs(rawTabs: unknown): PersistedDril
       if (typeof p.Field !== 'string' || p.Field.trim().length === 0) {
         continue;
       }
+      const excludeValues = Array.isArray(p.ExcludeValues)
+        ? p.ExcludeValues.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+        : [];
       predicates.push({
         Field: p.Field.trim(),
         ...(typeof p.FieldLabel === 'string' && p.FieldLabel.trim().length > 0 ? { FieldLabel: p.FieldLabel.trim() } : {}),
-        Value: p.IsBlank || p.Value == null ? null : String(p.Value),
-        IsBlank: Boolean(p.IsBlank || p.Value == null),
+        Value: excludeValues.length > 0 || p.IsBlank || p.Value == null ? null : String(p.Value),
+        IsBlank: excludeValues.length === 0 && Boolean(p.IsBlank || p.Value == null),
+        ...(excludeValues.length > 0 ? { ExcludeValues: excludeValues } : {}),
       });
     }
     if (predicates.length === 0) {
@@ -229,7 +251,15 @@ export function NormalizePersistedDrilldownTabs(rawTabs: unknown): PersistedDril
     const label = typeof candidate.label === 'string' && candidate.label.trim().length > 0
       ? candidate.label.trim()
       : predicates.map((p) => `${p.FieldLabel ?? p.Field}: ${p.IsBlank ? '(Blank)' : String(p.Value)}`).join(' × ');
-    normalized.push({ id, label, filterPredicates: predicates });
+    const accentColor = typeof candidate.accentColor === 'string' && candidate.accentColor.trim().length > 0
+      ? candidate.accentColor.trim()
+      : undefined;
+    normalized.push({
+      id,
+      label,
+      filterPredicates: predicates,
+      ...(accentColor ? { accentColor } : {}),
+    });
   }
   return normalized;
 }
